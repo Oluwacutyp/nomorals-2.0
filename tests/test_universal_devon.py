@@ -304,6 +304,55 @@ class UniversalDevonTests(unittest.TestCase):
             receipts=[self._delivery()])
         self.assertEqual(out2["action"], "delivery_watch")
 
+    def test_deliver_delivery_plan_only(self):
+        out = universal_devon(action="deliver_delivery",
+                              receipts=[self._delivery()])
+        self.assertTrue(out["plan_only"])
+        self.assertFalse(out["external_send_claimed"])
+        self.assertFalse(out["fixed_claimed"])
+        self.assertFalse(out["gating_authorized"])
+        self.assertEqual(out["envelope"]["inline_receipts"], [])
+
+    def test_deliver_delivery_injected_sender_once(self):
+        calls = []
+        out = universal_devon(
+            action="deliver_delivery", receipts=[self._delivery()],
+            sender=lambda e: calls.append(e) or "ok", authorize=True)
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(out["sent_to_injected_sender"])
+        self.assertFalse(out["external_send_claimed"])
+
+    def test_deliver_delivery_non_true_authorize_plan_only(self):
+        calls = []
+        out = universal_devon(
+            action="deliver_delivery", receipts=[self._delivery()],
+            sender=lambda e: calls.append(e), authorize=1)
+        self.assertEqual(calls, [])
+        self.assertTrue(out["plan_only"])
+
+    def test_deliver_delivery_verify_and_forgery(self):
+        out = universal_devon(action="deliver_delivery",
+                              receipts=[self._delivery()])
+        v = universal_devon(action="deliver_delivery_verify",
+                            receipt=out)
+        self.assertTrue(v["valid"])
+        forged = dict(out, fixed_claimed=True,
+                      external_send_claimed=True)
+        v2 = universal_devon(action="deliver_delivery_verify",
+                             receipt=forged)
+        self.assertFalse(v2["valid"])
+        self.assertIn("fixed_claimed_forged", v2["critical"])
+
+    def test_deliver_delivery_plain_words_dirty_advisory(self):
+        d = self._delivery()
+        out = universal_devon(
+            query="deliver the universal devon delivery watch",
+            receipts=[d, d])
+        self.assertEqual(out["action"], "deliver_delivery")
+        self.assertIn("duplicate_delivery_keys_present",
+                      out["envelope"]["events"])
+        self.assertFalse(out["gating_authorized"])
+
 
 if __name__ == "__main__":
     unittest.main()
