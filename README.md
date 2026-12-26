@@ -47,7 +47,7 @@ Legend (ARCHITECTURE.md §12, verbatim): ✅ implemented & tested · 🟡 implem
 status, not a claim that the full suite has been run green — a full sharded
 pytest run is still owed (see [`docs/SUITE_RUNTIME.md`](docs/SUITE_RUNTIME.md)).
 
-**61,166 test functions across 3,095 test files** (measured 2026-12-24 wave-76 working tree); `grep -rhE '^\\s*(async )?def test_' tests | wc -l`;
+**61,166 test functions across 3,096 test files** (measured 2026-12-24 wave-76 working tree); `grep -rhE '^\\s*(async )?def test_' tests | wc -l`;
 `tests/test_stale_numbers.py` re-derives this and every other count
 quoted here, so a stale number fails the suite). `python3 -m pytest tests`
 — the suite runs offline by default (network calls are mocked); see `tests/taxonomy.py` for the unit/integration/live tier map and the `NM_RUN_INTEGRATION=1` gate for live tests. Suite shape is recorded in [`docs/SUITE_RUNTIME.md`](docs/SUITE_RUNTIME.md).
@@ -229,7 +229,7 @@ backups.
 ## Honest status
 
 This is a working system — past the 100,000-line target it was designed
-around. 2,885,035 non-blank, non-comment lines of Python across 7,207 files (1,935,874 lines in `nomorals/` across 4,064 files), with 61,222 test functions in 3,100 test files. Measured 2026-12-24 wave-76 working tree with
+around. 2,885,827 non-blank, non-comment lines of Python across 7,208 files (1,936,412 lines in `nomorals/` across 4,065 files), with 61,234 test functions in 3,101 test files. Measured 2026-12-24 wave-76 working tree with
 `scripts/count_lines.py` (non-blank, non-comment lines — the method
 `scripts/count_claims.py` uses; the older 2,381,223 figure counted blank
 lines and comments too, so the two numbers are not comparable).

@@ -40,6 +40,8 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import os
+import stat
 import json
 import math
 import re
@@ -47,7 +49,11 @@ from datetime import datetime, timezone
 from collections import Counter
 from typing import Any
 
-__all__ = ["apply_learned_lifecycle",
+__all__ = ["apply_and_persist_learned_lifecycle",
+           "apply_learned_lifecycle",
+           "load_learned_store",
+           "persist_learned_store",
+           "verify_learned_persist_receipt",
            "authorized_goal_execution",
            "learned_chain_lifecycle",
            "learned_store_fingerprint",
@@ -2097,7 +2103,8 @@ def apply_learned_lifecycle(
         "updated_store": updated
         if status == "applied_to_copy" else None,
         "next_actions": [
-            "host persists updated_store atomically itself; "
+            "host persists via apply_and_persist_learned_"
+            "lifecycle / persist_learned_store library call; "
             "nothing was written here",
             "preferred chains still need brain validate + "
             "dry-run before any reuse"],
@@ -2172,6 +2179,575 @@ def verify_learned_apply_receipt(
             "honesty": "consistency/binding only; unkeyed hash, "
                        "approval authenticity not proven"}
 
+
+_PERSIST_SCHEMA = "plain-word-learned-store-persist/1"
+_STORE_FILE_SCHEMA = "plain-word-learned-store/1"
+_MAX_STORE_BYTES = 8 * 1024 * 1024
+
+
+def _persist_blocker(kind: str, detail: str) -> dict[str, str]:
+    return {"kind": kind, "detail": detail}
+
+
+def _store_path(path: Any) -> tuple[str | None, str | None,
+                                     str | None]:
+    """(absolute path, basename, error kind); never resolves links."""
+    if isinstance(path, os.PathLike):
+        path = os.fspath(path)
+    if not isinstance(path, str) or not path.strip() \
+            or "\x00" in path:
+        return None, None, "path_invalid"
+    absolute = os.path.abspath(path)
+    base = os.path.basename(absolute)
+    if base in ("", ".", ".."):
+        return None, None, "path_invalid"
+    return absolute, base, None
+
+
+def _path_hash(absolute: str) -> str:
+    return hashlib.sha256(absolute.encode()).hexdigest()
+
+
+def _open_parent_dir(absolute: str, create_parent: bool):
+    """Walk parent components O_NOFOLLOW; (fd, error kind).
+
+    Every existing component must be a real directory, never a
+    symlink. Missing components refuse named unless the caller
+    explicitly opted into create_parent (mkdir 0700 per level).
+    """
+    parent = os.path.dirname(absolute) or "/"
+    parts = [c for c in parent.split(os.sep) if c not in ("", ".")]
+    try:
+        fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        return None, "parent_unopenable"
+    for part in parts:
+        if part == "..":
+            os.close(fd)
+            return None, "path_invalid"
+        try:
+            info = os.stat(part, dir_fd=fd, follow_symlinks=False)
+            if stat.S_ISLNK(info.st_mode):
+                os.close(fd)
+                return None, "parent_symlink_refused"
+        except FileNotFoundError:
+            info = None
+        except OSError:
+            os.close(fd)
+            return None, "parent_unopenable"
+        try:
+            nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY
+                          | os.O_NOFOLLOW, dir_fd=fd)
+        except FileNotFoundError:
+            if not create_parent:
+                os.close(fd)
+                return None, "parent_missing"
+            try:
+                os.mkdir(part, 0o700, dir_fd=fd)
+                nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY
+                              | os.O_NOFOLLOW, dir_fd=fd)
+            except OSError:
+                os.close(fd)
+                return None, "parent_uncreatable"
+        except NotADirectoryError:
+            os.close(fd)
+            return None, "parent_not_directory"
+        except OSError:
+            # ELOOP lands here: a symlinked component, refused.
+            os.close(fd)
+            return None, "parent_symlink_refused"
+        os.close(fd)
+        fd = nxt
+    return fd, None
+
+
+def _read_store_fd(dir_fd: int, base: str):
+    """(entries, fingerprint, error kind) for an existing file."""
+    try:
+        info = os.stat(base, dir_fd=dir_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None, None, "store_file_absent"
+    except OSError:
+        return None, None, "store_file_unreadable"
+    if stat.S_ISLNK(info.st_mode):
+        return None, None, "store_symlink_refused"
+    if not stat.S_ISREG(info.st_mode):
+        return None, None, "store_not_regular_file"
+    if info.st_size > _MAX_STORE_BYTES:
+        return None, None, "store_file_too_large"
+    try:
+        fd = os.open(base, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dir_fd)
+    except OSError:
+        return None, None, "store_file_unreadable"
+    try:
+        chunks = []
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+    except OSError:
+        return None, None, "store_file_unreadable"
+    finally:
+        os.close(fd)
+    try:
+        envelope = json.loads(b"".join(chunks).decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return None, None, "store_file_corrupt"
+    if not isinstance(envelope, dict) or set(envelope) != {
+            "schema", "fingerprint", "entries"} \
+            or envelope.get("schema") != _STORE_FILE_SCHEMA \
+            or not isinstance(envelope.get("entries"), list):
+        return None, None, "store_file_corrupt"
+    fingerprint = learned_store_fingerprint(envelope["entries"])
+    if fingerprint is None or fingerprint != envelope["fingerprint"]:
+        return None, None, "store_file_fingerprint_mismatch"
+    return envelope["entries"], fingerprint, None
+
+
+def load_learned_store(path: Any) -> dict[str, Any]:
+    """Reload a persisted learned store; corrupt is refused named.
+
+    The envelope fingerprint must re-derive from the entries.
+    Symlinks are never followed. A torn/partial tmp file beside
+    the store is ignored, never promoted. The receipt carries a
+    path hash, never the path or store values beyond the entries
+    the caller asked to load.
+    """
+    absolute, base, error = _store_path(path)
+    if error:
+        return {"ok": False, "findings": [error],
+                "store": None, "fingerprint": None}
+    dir_fd, error = _open_parent_dir(absolute, False)
+    if error:
+        return {"ok": False, "findings": [error],
+                "store": None, "fingerprint": None,
+                "path_hash": _path_hash(absolute)}
+    try:
+        entries, fingerprint, error = _read_store_fd(dir_fd, base)
+    finally:
+        os.close(dir_fd)
+    if error:
+        return {"ok": False, "findings": [error], "store": None,
+                "fingerprint": None,
+                "path_hash": _path_hash(absolute)}
+    return {"ok": True, "findings": [], "store": entries,
+            "fingerprint": fingerprint,
+            "path_hash": _path_hash(absolute),
+            "honesty": "envelope fingerprint re-derived on load; "
+                       "unkeyed hash, writer authenticity not "
+                       "proven"}
+
+
+def _persist_receipt(status: str, absolute: str | None,
+                     fingerprint: str | None, approver: Any,
+                     dry_run: bool, blockers: list,
+                     extra: dict[str, Any] | None = None,
+                     ) -> dict[str, Any]:
+    receipt: dict[str, Any] = {
+        "ok": True, "action": "learned_persist",
+        "schema": _PERSIST_SCHEMA, "status": status,
+        "executed": False, "reuse_authorized": False,
+        "dry_run": dry_run,
+        "store_persisted": status in ("persisted",
+                                      "already_persisted"),
+        "persisted_fingerprint": fingerprint
+        if status in ("persisted", "already_persisted",
+                      "dry_run_ready") else None,
+        "path_hash": _path_hash(absolute) if absolute else None,
+        "approver": approver.strip()
+        if isinstance(approver, str) and approver.strip()
+        and len(approver) <= 200 else None,
+        "atomic_method": "tmp_write_fsync_os_replace_dir_fsync",
+        "file_mode": "0600",
+        "lock": "advisory_flock_lockfile_retained_cooperating_"
+                "writers_only",
+        "blockers": blockers,
+        "honesty": "host library call only; tool/HTTP surface "
+                   "stays preview-only. Receipt binds persisted "
+                   "fingerprint + path hash, never store values "
+                   "or the path. Advisory lock binds cooperating "
+                   "writers only; a crash may leave an orphan "
+                   "tmp that is never auto-promoted.",
+    }
+    if extra:
+        receipt.update(extra)
+    receipt["persist_id"] = _sha({
+        "schema": receipt["schema"], "status": status,
+        "fingerprint": receipt["persisted_fingerprint"],
+        "path_hash": receipt["path_hash"],
+        "approver": receipt["approver"], "dry_run": dry_run,
+        "blockers": blockers,
+        "apply_id": receipt.get("apply_id"),
+        "lifecycle_id": receipt.get("lifecycle_id")})
+    return receipt
+
+
+def _persist_core(store: Any, absolute: str, base: str,
+                  expected_previous: str | None, dry_run: bool,
+                  create_parent: bool):
+    """Filesystem core. Returns (status, blockers, fingerprint).
+
+    Write path: advisory flock on <name>.lock, existing-file
+    honesty checks under the lock (corrupt/symlink/drifted files
+    are refused, never overwritten), tmp O_EXCL 0600 in the same
+    directory, full write + fsync, os.replace, parent-dir fsync,
+    reload + fingerprint verify. Any failure before replace
+    leaves the previous store byte-identical and unlinks the tmp.
+    """
+    entries, store_error = _learned_entries(store)
+    if entries is None or store_error:
+        return "blocked", [_persist_blocker(
+            "store_absent_or_malformed",
+            "only a well-formed learned store persists")], None
+    if len(entries) > _MAX_LEARNED_ENTRIES:
+        return "blocked", [_persist_blocker(
+            "store_too_many_entries",
+            f"learned_store cap {_MAX_LEARNED_ENTRIES} refused, "
+            "never clamped")], None
+    fingerprint = learned_store_fingerprint(entries)
+    if fingerprint is None:
+        return "blocked", [_persist_blocker(
+            "store_unfingerprintable",
+            "store cannot be hash-bound; persist refused")], None
+    try:
+        payload = json.dumps(
+            {"schema": _STORE_FILE_SCHEMA,
+             "fingerprint": fingerprint, "entries": entries},
+            sort_keys=True, separators=(",", ":"),
+            allow_nan=False).encode()
+    except (TypeError, ValueError):
+        return "blocked", [_persist_blocker(
+            "store_not_json_serializable",
+            "entries must be strict JSON; NaN/Infinity refused")], \
+            None
+    if len(payload) > _MAX_STORE_BYTES:
+        return "blocked", [_persist_blocker(
+            "store_too_large",
+            f"serialized store cap {_MAX_STORE_BYTES} bytes "
+            "refused, never truncated")], None
+    # JSON round-trip must preserve the type-tagged fingerprint:
+    # tuples/int keys would silently change identity on reload.
+    if learned_store_fingerprint(
+            json.loads(payload)["entries"]) != fingerprint:
+        return "blocked", [_persist_blocker(
+            "store_not_json_round_trippable",
+            "reload would change the store fingerprint; refused "
+            "before writing")], None
+    dir_fd, error = _open_parent_dir(
+        absolute, create_parent and not dry_run)
+    if error:
+        return "blocked", [_persist_blocker(
+            error, "parent directory handling is named, never "
+                   "silently created or followed")], None
+    lock_fd = None
+    try:
+        if not dry_run:
+            try:
+                import fcntl
+            except ImportError:
+                return "blocked", [_persist_blocker(
+                    "lock_unavailable",
+                    "no advisory lock on this platform; unlocked "
+                    "write refused")], None
+            try:
+                lock_fd = os.open(
+                    base + ".lock",
+                    os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW,
+                    0o600, dir_fd=dir_fd)
+                fcntl.flock(lock_fd,
+                            fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return "blocked", [_persist_blocker(
+                    "concurrent_writer",
+                    "another cooperating writer holds the store "
+                    "lock; refused, never queued silently")], None
+            except OSError:
+                return "blocked", [_persist_blocker(
+                    "lock_unopenable",
+                    "store lockfile could not be opened")], None
+        existing, existing_fp, read_error = _read_store_fd(
+            dir_fd, base)
+        if read_error not in (None, "store_file_absent"):
+            return "blocked", [_persist_blocker(
+                read_error,
+                "existing store refused and never overwritten")], \
+                None
+        if existing_fp == fingerprint:
+            return ("dry_run_ready" if dry_run
+                    else "already_persisted"), [], fingerprint
+        if existing_fp is not None \
+                and expected_previous is not None \
+                and existing_fp != expected_previous:
+            return "blocked", [_persist_blocker(
+                "store_drifted_on_disk",
+                "on-disk fingerprint matches neither the "
+                "expected previous nor the new store; refused")], \
+                None
+        if dry_run:
+            # Preview writes nothing: no tmp, no lock, no parent.
+            return "dry_run_ready", [], fingerprint
+        tmp_name = (f".{base}.tmp-{os.getpid()}-"
+                    f"{os.urandom(6).hex()}")
+        tmp_fd = None
+        try:
+            tmp_fd = os.open(
+                tmp_name,
+                os.O_CREAT | os.O_EXCL | os.O_WRONLY
+                | os.O_NOFOLLOW, 0o600, dir_fd=dir_fd)
+            view = memoryview(payload)
+            while view:
+                view = view[os.write(tmp_fd, view):]
+            os.fchmod(tmp_fd, 0o600)
+            os.fsync(tmp_fd)
+            os.close(tmp_fd)
+            tmp_fd = None
+            # Only a fully written + fsynced tmp is promoted; a
+            # partial tmp from a crash is never renamed over the
+            # store and load ignores it.
+            os.replace(tmp_name, base, src_dir_fd=dir_fd,
+                       dst_dir_fd=dir_fd)
+            os.fsync(dir_fd)
+        except OSError:
+            if tmp_fd is not None:
+                os.close(tmp_fd)
+            try:
+                os.unlink(tmp_name, dir_fd=dir_fd)
+            except OSError:
+                pass
+            return "blocked", [_persist_blocker(
+                "persist_write_failed",
+                "previous store left byte-identical; tmp "
+                "removed, nothing promoted")], None
+        reloaded, reloaded_fp, reload_error = _read_store_fd(
+            dir_fd, base)
+        if reload_error or reloaded_fp != fingerprint:
+            return "blocked", [_persist_blocker(
+                "persist_reload_unverified",
+                "replace landed but reload fingerprint did not "
+                "verify; not claimed as persisted")], None
+        return "persisted", [], fingerprint
+    finally:
+        if lock_fd is not None:
+            os.close(lock_fd)
+        os.close(dir_fd)
+
+
+def persist_learned_store(
+        store: Any, path: Any = None, authorize: Any = False,
+        approval: Any = None, dry_run: Any = True,
+        create_parent: Any = False,
+        expected_previous_fingerprint: Any = None,
+        ) -> dict[str, Any]:
+    """Atomically persist a learned store to a caller-owned path.
+
+    Host/brain library call only — no tool/HTTP action reaches
+    this. Nothing writes unless strict ``authorize=True``, a
+    strict approval {approved, approver, store_fingerprint}
+    binding the exact store being persisted, an explicit path,
+    and ``dry_run=False`` (default True: preview persists
+    nothing, creates nothing). See _persist_core for the atomic
+    write, symlink/corrupt/drift refusals and lock bound.
+    """
+    if not isinstance(dry_run, bool) \
+            or not isinstance(create_parent, bool):
+        return _err("bad_input",
+                    "dry_run/create_parent must be strict "
+                    "booleans")
+    absolute, base, error = _store_path(path)
+    approver = approval.get("approver") \
+        if isinstance(approval, dict) else None
+    blockers: list[dict[str, str]] = []
+    if error:
+        blockers.append(_persist_blocker(
+            error, "explicit caller-owned path required"))
+    if authorize is not True:
+        blockers.append(_persist_blocker(
+            "not_authorized",
+            "strict authorize=True required; preview persists "
+            "nothing"))
+    fingerprint = learned_store_fingerprint(store)
+    if not isinstance(approval, dict) or set(approval) != {
+            "approved", "approver", "store_fingerprint"}:
+        blockers.append(_persist_blocker(
+            "approval_malformed",
+            "approval must bind approved, approver and the exact "
+            "store_fingerprint being persisted"))
+    else:
+        if approval["approved"] is not True:
+            blockers.append(_persist_blocker(
+                "approval_not_granted", "approved must be true"))
+        if not isinstance(approver, str) or not approver.strip() \
+                or len(approver) > 200:
+            blockers.append(_persist_blocker(
+                "approver_invalid", "named approver required"))
+        if fingerprint is None \
+                or approval["store_fingerprint"] != fingerprint:
+            blockers.append(_persist_blocker(
+                "approval_store_mismatch",
+                "approval does not bind this exact store"))
+    if expected_previous_fingerprint is not None and not (
+            isinstance(expected_previous_fingerprint, str)
+            and len(expected_previous_fingerprint) == 64):
+        blockers.append(_persist_blocker(
+            "expected_previous_invalid",
+            "expected_previous_fingerprint must be a fingerprint"))
+    if blockers:
+        return _persist_receipt("blocked", absolute, None,
+                                approver, dry_run, blockers)
+    status, core_blockers, persisted_fp = _persist_core(
+        store, absolute, base, expected_previous_fingerprint,
+        dry_run, create_parent)
+    return _persist_receipt(status, absolute, persisted_fp,
+                            approver, dry_run, core_blockers)
+
+
+def apply_and_persist_learned_lifecycle(
+        plan: Any, specs: Any, learned_store: Any = None,
+        path: Any = None, goal: str = "", have: Any = (),
+        authorize: Any = False, policy: Any = None,
+        as_of: Any = None, approval: Any = None,
+        dry_run: Any = True,
+        create_parent: Any = False) -> dict[str, Any]:
+    """Apply an approved lifecycle and persist it, host-side only.
+
+    Composes apply_learned_lifecycle with the atomic persist:
+    the same authorize + approval (lifecycle_id, approver, exact
+    store fingerprint) gates, plus an explicit caller-owned
+    path. ``dry_run=True`` (default) is preview: nothing is
+    applied or written. A real run persists only an
+    applied_to_copy store, expecting the on-disk store to still
+    be the before-fingerprint (or already the after one:
+    idempotent re-run); already_applied verifies the file on
+    disk instead of rewriting it. The receipt strips
+    updated_store — store values are never echoed here.
+    """
+    if not isinstance(dry_run, bool):
+        return _err("bad_input", "dry_run must be a strict boolean")
+    absolute, base, path_error = _store_path(path)
+    applied = apply_learned_lifecycle(
+        plan, specs, learned_store=learned_store, goal=goal,
+        have=have, authorize=authorize, policy=policy,
+        as_of=as_of, approval=approval, dry_run=dry_run)
+    if not applied.get("ok"):
+        return applied
+    summary = {k: v for k, v in applied.items()
+               if k != "updated_store"}
+    extra = {"apply": summary, "apply_id": applied["apply_id"],
+             "lifecycle_id": applied["lifecycle_id"]}
+    approver = applied.get("approver")
+    if path_error:
+        return _persist_receipt(
+            "blocked", None, None, approver, dry_run,
+            [_persist_blocker(
+                path_error,
+                "explicit caller-owned path required; apply "
+                "receipt alone persists nothing")], extra)
+    if dry_run or applied["status"] in ("blocked", "no_changes"):
+        status = "dry_run_ready" if dry_run \
+            and applied["status"] == "dry_run_ready" \
+            else applied["status"]
+        if status == "dry_run_ready":
+            # Preview still names a corrupt/symlinked target it
+            # would refuse, without writing or locking anything.
+            probe_status, probe_blockers, _ = _persist_core(
+                learned_store, absolute, base,
+                applied["store_fingerprint_before"], True,
+                create_parent)
+            if probe_status == "blocked":
+                return _persist_receipt(
+                    "blocked", absolute, None, approver, dry_run,
+                    probe_blockers, extra)
+        return _persist_receipt(
+            status, absolute,
+            applied["store_fingerprint_after"]
+            if status == "dry_run_ready" else None,
+            approver, dry_run, applied["blockers"], extra)
+    if applied["status"] == "already_applied":
+        loaded = load_learned_store(absolute)
+        if loaded["ok"] and loaded["fingerprint"] == \
+                applied["store_fingerprint_after"]:
+            return _persist_receipt(
+                "already_persisted", absolute,
+                loaded["fingerprint"], approver, dry_run, [],
+                extra)
+        return _persist_receipt(
+            "blocked", absolute, None, approver, dry_run,
+            [_persist_blocker(
+                "already_applied_not_on_disk",
+                "lifecycle already applied in the supplied store "
+                "but the file on disk does not carry it; refused "
+                "rather than rewriting from a stale copy")],
+            extra)
+    status, blockers, persisted_fp = _persist_core(
+        applied["updated_store"], absolute, base,
+        applied["store_fingerprint_before"], False, create_parent)
+    if status == "persisted" and persisted_fp != \
+            applied["store_fingerprint_after"]:
+        status, blockers, persisted_fp = "blocked", [
+            _persist_blocker(
+                "persisted_fingerprint_mismatch",
+                "persisted fingerprint is not the apply "
+                "receipt after-fingerprint")], None
+    return _persist_receipt(status, absolute, persisted_fp,
+                            approver, dry_run, blockers, extra)
+
+
+def verify_learned_persist_receipt(
+        receipt: Any, path: Any = None) -> dict[str, Any]:
+    """Re-derive a persist receipt; tamper/forgery fails named.
+
+    With ``path``, also reloads the store and compares its
+    fingerprint and the path hash. Consistency/binding only:
+    unkeyed hash, approval/writer authenticity not proven.
+    """
+    findings: list[str] = []
+    if not isinstance(receipt, dict):
+        return {"ok": False, "findings": ["receipt_not_object"]}
+    if receipt.get("schema") != _PERSIST_SCHEMA:
+        findings.append("schema_mismatch")
+    status = receipt.get("status")
+    if status not in ("persisted", "already_persisted",
+                      "dry_run_ready", "blocked", "no_changes"):
+        findings.append("status_unknown")
+    if receipt.get("executed") is not False \
+            or receipt.get("reuse_authorized") is not False:
+        findings.append("forged_authority_claim")
+    if (status in ("persisted", "already_persisted")) != (
+            receipt.get("store_persisted") is True):
+        findings.append("persisted_flag_inconsistent")
+    if status in ("persisted", "already_persisted") and (
+            receipt.get("dry_run") is not False
+            or not receipt.get("persisted_fingerprint")):
+        findings.append("persisted_without_gates")
+    if "updated_store" in receipt or "store" in receipt:
+        findings.append("store_values_echoed")
+    expected = _sha({
+        "schema": receipt.get("schema"), "status": status,
+        "fingerprint": receipt.get("persisted_fingerprint"),
+        "path_hash": receipt.get("path_hash"),
+        "approver": receipt.get("approver"),
+        "dry_run": receipt.get("dry_run"),
+        "blockers": receipt.get("blockers"),
+        "apply_id": receipt.get("apply_id"),
+        "lifecycle_id": receipt.get("lifecycle_id")})
+    if expected != receipt.get("persist_id"):
+        findings.append("persist_id_mismatch")
+    if path is not None:
+        absolute, _, error = _store_path(path)
+        if error or _path_hash(absolute) != receipt.get(
+                "path_hash"):
+            findings.append("path_hash_mismatch")
+        else:
+            loaded = load_learned_store(absolute)
+            if not loaded["ok"]:
+                findings.extend(loaded["findings"])
+            elif loaded["fingerprint"] != receipt.get(
+                    "persisted_fingerprint"):
+                findings.append("persisted_store_mismatch")
+    return {"ok": not findings, "findings": findings,
+            "honesty": "consistency/binding only; unkeyed hash, "
+                       "approval authenticity not proven"}
 
 
 _DEFAULT_SPECS: list[Any] | None = None
