@@ -2,8 +2,13 @@
 
 import base64
 import hashlib
+import json
 import math
+import os
+import shutil
 import struct
+import subprocess
+import tempfile
 import unittest
 import zlib
 from unittest import mock
@@ -812,7 +817,7 @@ class TestAnimationExport(unittest.TestCase):
         for kwargs, fragment in (
                 ({"frame_count": 65}, "frame_count"),
                 ({"fps": 0}, "fps"),
-                ({"animation_format": "webm"}, "animation_format"),
+                ({"animation_format": "mov"}, "animation_format"),
                 ({"frame_count": 64, "stride": 1000}, "work")):
             out = world_render(action="animate",
                                preset="skyline", **kwargs)
@@ -1312,7 +1317,9 @@ class TestVideoGifExport(unittest.TestCase):
                          "world-render-video-manifest/1")
         self.assertEqual(manifest["kind"], "png_frame_sequence")
         self.assertEqual(manifest["mp4"]["status"],
-                         "provision_required")
+                         "probed_at_export")
+        self.assertEqual(manifest["webm"]["status"],
+                         "probed_at_export")
         self.assertEqual(out["dimensions"], [128, 96])
         total = 0
         for frame, row in zip(manifest["frames"], out["frames"]):
@@ -1347,24 +1354,6 @@ class TestVideoGifExport(unittest.TestCase):
                          out["export_sha256"])
         self.assertEqual(again["manifest_sha256"],
                          out["manifest_sha256"])
-
-    def test_mp4_provision_required_never_faked(self):
-        out = world_render(action="animate", preset="bouncing",
-                           animation_format="mp4")
-        self.assertFalse(out["ok"])
-        self.assertEqual(out["error_kind"], "provision_required")
-        self.assertIn("provision_required", out["error"])
-        self.assertIn("gif", out["error"])
-        self.assertNotIn("export", out)
-        plain = world_render(
-            action="ask", text="export bouncing balls as mp4")
-        self.assertFalse(plain["ok"])
-        self.assertEqual(plain["error_kind"],
-                         "provision_required")
-        described = world_render(action="describe")
-        self.assertEqual(described["mp4"]["status"],
-                         "provision_required")
-        self.assertIn("gif", described["animation_formats"])
 
     def test_binary_budgets_refused_named(self):
         for kwargs, fragment in (
@@ -1516,7 +1505,9 @@ class TestAudioMuxExport(unittest.TestCase):
         self.assertEqual(
             manifest["sync"]["duration_delta_samples"], 0)
         self.assertEqual(manifest["mp4"]["status"],
-                         "provision_required")
+                         "probed_at_export")
+        self.assertEqual(manifest["webm"]["status"],
+                         "probed_at_export")
         for frame, row in zip(manifest["frames"],
                               out["frames"]):
             self.assertEqual(frame["chain_hash"],
@@ -1718,6 +1709,324 @@ class TestAudioMuxExport(unittest.TestCase):
                 framed["chain_hash"])
             self.assertEqual(out["audio"]["samples"],
                              round(2 * 22050 / 4))
+
+
+
+class _FakeEncoderRunner:
+    """Labelled fixture for the ffmpeg provision seam.
+
+    Answers version/encoder probes from a fixed capability set,
+    writes fixture container bytes on encode, and answers
+    ffprobe/decode from the recorded encode argv. Every receipt
+    produced through it must say fixture, never live encode.
+    """
+
+    def __init__(self, encoders=("libvpx-vp9", "libopus",
+                                 "libx264", "aac"),
+                 timeout_encode=False, bad_dims=False):
+        self.encoders = encoders
+        self.timeout_encode = timeout_encode
+        self.bad_dims = bad_dims
+        self.calls = []
+        self.encode_argv = None
+        self.encode_input_bytes = 0
+
+    def __call__(self, argv, timeout_s, input_bytes=None):
+        self.calls.append(list(argv))
+        program = os.path.basename(argv[0])
+        if argv[1:] == ["-version"]:
+            return {"returncode": 0, "timed_out": False,
+                    "stdout": f"{program} version 9.9-fixture\n"
+                              .encode(), "stderr": ""}
+        if "-encoders" in argv:
+            lines = ["Encoders:", " ------"]
+            for name in self.encoders:
+                kind = "A" if name in ("libopus", "aac") \
+                    else "V"
+                lines.append(f" {kind}..... {name} fixture")
+            return {"returncode": 0, "timed_out": False,
+                    "stdout": "\n".join(lines).encode(),
+                    "stderr": ""}
+        if program == "ffprobe":
+            enc = self.encode_argv
+            width, height = (int(v) for v in
+                             enc[enc.index("-s") + 1]
+                             .split("x"))
+            if self.bad_dims:
+                width += 2
+            venc = enc[enc.index("-c:v") + 1]
+            aenc = enc[enc.index("-c:a") + 1]
+            vcodec = {"libvpx-vp9": "vp9",
+                      "libx264": "h264"}[venc]
+            acodec = {"libopus": "opus", "aac": "aac"}[aenc]
+            container = "matroska,webm" if vcodec == "vp9" \
+                else "mov,mp4,m4a,3gp,3g2,mj2"
+            frames = self.encode_input_bytes // (width * height
+                                                 * 3) \
+                if not self.bad_dims else 6
+            fps = int(enc[enc.index("-r") + 1])
+            payload = {
+                "streams": [
+                    {"codec_type": "video",
+                     "codec_name": vcodec,
+                     "width": width, "height": height},
+                    {"codec_type": "audio",
+                     "codec_name": acodec}],
+                "format": {"format_name": container,
+                           "duration": str(frames / fps)}}
+            return {"returncode": 0, "timed_out": False,
+                    "stdout": json.dumps(payload).encode(),
+                    "stderr": ""}
+        if "null" in argv:
+            return {"returncode": 0, "timed_out": False,
+                    "stdout": b"", "stderr": ""}
+        # Encode: record argv, write fixture container bytes.
+        self.encode_argv = list(argv)
+        self.encode_input_bytes = len(input_bytes or b"")
+        if self.timeout_encode:
+            return {"returncode": None, "timed_out": True,
+                    "stdout": b"",
+                    "stderr": "timed out (fixture)"}
+        out_path = argv[-1]
+        magic = b"\x1aE\xdf\xa3" if out_path.endswith(".webm") \
+            else b"\x00\x00\x00\x18ftypisom"
+        with open(out_path, "wb") as handle:
+            handle.write(magic + b"fixture-container-bytes")
+        return {"returncode": 0, "timed_out": False,
+                "stdout": b"", "stderr": ""}
+
+
+def _ffmpeg_provisioned(fmt):
+    spec = kernel.PROVISION_FORMATS[fmt]
+    if not shutil.which("ffmpeg") or not shutil.which(
+            "ffprobe"):
+        return False
+    out = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-encoders"],
+        capture_output=True, text=True, timeout=10)
+    listed = {line.split()[1] for line
+              in out.stdout.splitlines()
+              if len(line.split()) >= 2
+              and len(line.split()[0]) == 6}
+    return {spec["video_encoder"],
+            spec["audio_encoder"]} <= listed
+
+
+class TestWebmMp4Provision(unittest.TestCase):
+    def _export(self, fmt, **kw):
+        kwargs = dict(action="animate", scene=BALL_SCENE,
+                      animation_format=fmt, frame_count=6,
+                      stride=20, fps=6, pixel_width=96,
+                      pixel_height=72)
+        kwargs.update(kw)
+        return world_render(**kwargs)
+
+    def test_missing_binaries_provision_required_named(self):
+        with mock.patch.object(kernel.shutil, "which",
+                               return_value=None):
+            for fmt in ("webm", "mp4"):
+                out = self._export(fmt)
+                self.assertFalse(out["ok"], fmt)
+                self.assertEqual(out["error_kind"],
+                                 "provision_required")
+                self.assertIn("binary:ffmpeg", out["error"])
+                self.assertIn("binary:ffprobe", out["error"])
+                self.assertIn("install ffmpeg", out["error"])
+                self.assertIn("avi", out["error"])
+                self.assertIn("gif", out["error"])
+                self.assertNotIn("export", out)
+                self.assertNotIn("export_base64", out)
+                missing = out["provision_required"]["missing"]
+                self.assertIn("binary:ffmpeg", missing)
+        with mock.patch.object(kernel.shutil, "which",
+                               return_value=None):
+            plain = world_render(
+                action="ask",
+                text="export bouncing balls as webm")
+            self.assertFalse(plain["ok"])
+            self.assertEqual(plain["error_kind"],
+                             "provision_required")
+
+    def test_missing_codec_named_other_format_exports(self):
+        fake = _FakeEncoderRunner(
+            encoders=("libopus", "libx264", "aac"))
+        with mock.patch.object(kernel, "_ENCODER_RUNNER",
+                               fake):
+            out = self._export("webm")
+            self.assertFalse(out["ok"])
+            self.assertEqual(out["error_kind"],
+                             "provision_required")
+            self.assertIn("encoder:libvpx-vp9", out["error"])
+            self.assertNotIn("export_base64", out)
+            ok = self._export("mp4")
+            self.assertTrue(ok["ok"], ok)
+            self.assertIn("fixture",
+                          ok["encoder_receipt"]["proof"])
+            self.assertEqual(
+                ok["encoder_probe"]["runner"],
+                "injected-fixture")
+
+    def test_fixture_encode_binds_hashes_and_cleans_temp(self):
+        for fmt, magic in (("webm", b"\x1aE\xdf\xa3"),
+                           ("mp4", b"ftyp")):
+            fake = _FakeEncoderRunner()
+            with mock.patch.object(kernel, "_ENCODER_RUNNER",
+                                   fake):
+                out = self._export(fmt)
+            self.assertTrue(out["ok"], (fmt, out))
+            blob = base64.b64decode(out["export_base64"])
+            self.assertTrue(
+                blob.startswith(magic) if fmt == "webm"
+                else blob[4:8] == magic)
+            self.assertEqual(
+                hashlib.sha256(blob).hexdigest(),
+                out["export_sha256"])
+            receipt = out["encoder_receipt"]
+            self.assertEqual(receipt["sha256"],
+                             out["export_sha256"])
+            self.assertEqual(receipt["input_wav_sha256"],
+                             out["audio_sha256"])
+            self.assertIn("fixture", receipt["proof"])
+            self.assertIn("not a live encode",
+                          receipt["proof"])
+            manifest = out["mux_manifest"]
+            self.assertEqual(manifest["export_sha256"],
+                             out["export_sha256"])
+            self.assertEqual(manifest["chain_hash"],
+                             out["chain_hash"])
+            self.assertEqual(manifest[fmt]["status"],
+                             "exported_probe_verified")
+            self.assertEqual(
+                manifest["encoder_receipt"]["sha256"],
+                out["export_sha256"])
+            for row, mrow in zip(out["frames"],
+                                 manifest["frames"]):
+                self.assertEqual(mrow["chain_hash"],
+                                 row["chain_hash"])
+                self.assertEqual(mrow["raster_sha256"],
+                                 row["raster_sha256"])
+            # Argv allowlist: only ffmpeg/ffprobe, no shell
+            # metacharacters anywhere.
+            for argv in fake.calls:
+                self.assertIn(os.path.basename(argv[0]),
+                              ("ffmpeg", "ffprobe"))
+                for token in argv:
+                    self.assertRegex(
+                        token, r"^[A-Za-z0-9_@%+=:,./+\-]+$")
+            # Temp dir cleaned up after encode.
+            self.assertFalse(os.path.exists(
+                os.path.dirname(fake.encode_argv[-1])))
+
+    def test_encode_budgets_and_failures_refused_named(self):
+        fake = _FakeEncoderRunner()
+        with mock.patch.object(kernel, "_ENCODER_RUNNER",
+                               fake):
+            odd = self._export("webm", pixel_width=95)
+            self.assertFalse(odd["ok"])
+            self.assertIn("even pixel dimensions",
+                          odd["error"])
+            with mock.patch.object(
+                    kernel, "MAX_ENCODE_INPUT_BYTES", 100):
+                big = self._export("mp4")
+                self.assertFalse(big["ok"])
+                self.assertIn("encode input budget",
+                              big["error"])
+            with mock.patch.object(
+                    kernel, "MAX_ANIMATION_BYTES", 8):
+                capped = self._export("mp4")
+                self.assertFalse(capped["ok"])
+                self.assertIn("byte cap", capped["error"])
+                self.assertNotIn("export_base64", capped)
+        slow = _FakeEncoderRunner(timeout_encode=True)
+        with mock.patch.object(kernel, "_ENCODER_RUNNER",
+                               slow):
+            out = self._export("webm")
+            self.assertFalse(out["ok"])
+            self.assertEqual(out["error_kind"],
+                             "encode_timeout")
+            self.assertIn("encode-time budget", out["error"])
+            self.assertNotIn("export_base64", out)
+        lying = _FakeEncoderRunner(bad_dims=True)
+        with mock.patch.object(kernel, "_ENCODER_RUNNER",
+                               lying):
+            out = self._export("mp4")
+            self.assertFalse(out["ok"])
+            self.assertEqual(
+                out["error_kind"],
+                "encode_verification_failed")
+            self.assertIn("dimensions", out["error"])
+            self.assertNotIn("export_base64", out)
+
+    def test_plain_words_and_describe_provision(self):
+        for text, fmt in (
+                ("export bouncing balls as webm", "webm"),
+                ("export bouncing balls as mp4", "mp4")):
+            parsed = parse_ask(text)
+            self.assertEqual(parsed["action"], "animate")
+            self.assertEqual(parsed["animation_format"], fmt)
+            self.assertEqual(parsed["pixel_width"], 160)
+            self.assertEqual(parsed["pixel_height"], 120)
+        described = world_render(action="describe")
+        for fmt in ("webm", "mp4"):
+            self.assertIn(fmt, described["animation_formats"])
+            self.assertEqual(described[fmt]["status"],
+                             "probed_at_export")
+            self.assertIn("ffmpeg",
+                          described[fmt]["requires"])
+            self.assertIn("avi",
+                          described[fmt]["alternatives"])
+        self.assertIn("provision", described["contracts"])
+        self.assertEqual(
+            described["caps"]["encode_timeout_s"],
+            kernel.MAX_ENCODE_TIMEOUT_S)
+
+    def test_real_ffmpeg_encode_when_provisioned(self):
+        for fmt, magic in (("webm", b"\x1aE\xdf\xa3"),
+                           ("mp4", b"ftyp")):
+            if not _ffmpeg_provisioned(fmt):
+                # Honest provision_required, never a fake.
+                out = self._export(fmt)
+                self.assertFalse(out["ok"], fmt)
+                self.assertEqual(out["error_kind"],
+                                 "provision_required")
+                continue
+            out = self._export(fmt)
+            self.assertTrue(out["ok"], (fmt, out))
+            blob = base64.b64decode(out["export_base64"])
+            self.assertTrue(
+                blob.startswith(magic) if fmt == "webm"
+                else blob[4:8] == magic)
+            receipt = out["encoder_receipt"]
+            self.assertEqual(
+                receipt["proof"],
+                "ffmpeg-encode+ffprobe-verified")
+            self.assertIn("ffmpeg version",
+                          receipt["ffmpeg_version"])
+            self.assertAlmostEqual(
+                receipt["probed_duration_s"], 1.0, delta=0.35)
+            # Independent ffprobe cross-check of the bytes.
+            with tempfile.NamedTemporaryFile(
+                    suffix=f".{fmt}") as handle:
+                handle.write(blob)
+                handle.flush()
+                probe = subprocess.run(
+                    ["ffprobe", "-v", "error",
+                     "-show_streams", "-of", "json",
+                     handle.name], capture_output=True,
+                    text=True, timeout=15)
+            streams = json.loads(probe.stdout)["streams"]
+            kinds = {(s["codec_type"], s["codec_name"])
+                     for s in streams}
+            spec = kernel.PROVISION_FORMATS[fmt]
+            self.assertIn(("video", spec["video_codec"]),
+                          kinds)
+            self.assertIn(("audio", spec["audio_codec"]),
+                          kinds)
+            again = self._export(fmt)
+            self.assertEqual(again["export_sha256"],
+                             out["export_sha256"])
+            self.assertEqual(again["chain_hash"],
+                             out["chain_hash"])
 
 
 if __name__ == "__main__":

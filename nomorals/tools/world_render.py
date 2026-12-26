@@ -48,17 +48,24 @@ budgets refused by name. Binary video
 export is real where stdlib can encode it: ``gif`` is a GIF89a
 file (rasterized indexed frames, LZW, NETSCAPE loop, fps frame
 delays) returned base64, and ``png_sequence`` is a video manifest
-of base64 PNG frames (zlib IDAT) with per-frame hashes. ``mp4``
-has no stdlib encoder, so it is refused as
-``provision_required`` naming the missing encoder — never a
-renamed GIF/PNG passed off as MP4. Audio is synthesized
+of base64 PNG frames (zlib IDAT) with per-frame hashes.
+``webm``/``mp4`` have no stdlib encoder, so they are
+provisioned: ffmpeg/ffprobe and the VP9/Opus or H.264/AAC
+encoders are probed (version + capability receipt), the same
+raster frames + PCM soundtrack encode through a bounded
+subprocess, and the container is ffprobe- and decode-verified
+before any byte returns; unprovisioned, they refuse as
+``provision_required`` naming the exact missing binary/codec —
+never a renamed container passed off as webm/mp4. Audio is
+synthesized
 deterministically from the same states (ambient pad, motion
 tone, contact thumps, entity plucks): ``wav`` returns the real
 WAV soundtrack, ``avi`` muxes uncompressed DIB frames + PCM
 audio into a real RIFF AVI with an idx1 index, and
 ``audio=True`` on gif/png_sequence attaches the WAV plus a
 sync manifest binding the audio hash to the frame chain.
-Plain words: "export bouncing balls as avi", "... with sound".
+Plain words: "export bouncing balls as avi", "... with sound",
+"export bouncing balls as webm", "... as mp4".
 Plain words build procedural scenes from a seed: "render a bouncing
 ball scene", "make a solar system seed 7", "render a city skyline
 at night", "simulate rain over a skyline for 120 steps as ascii",
@@ -83,9 +90,14 @@ import hashlib
 import io
 import json
 import math
+import os
 import random
 import re
+import shutil
 import struct
+import subprocess
+import tempfile
+import time
 import wave
 import zlib
 from typing import Any
@@ -99,11 +111,11 @@ ACTIONS = ("describe", "validate", "simulate", "render",
            "replay", "ask", "bridge", "frames", "animate")
 ANIMATION_FORMATS = ("animated_svg", "ascii_filmstrip",
                      "json_manifest", "gif", "png_sequence",
-                     "avi", "wav", "mp4")
+                     "avi", "wav", "webm", "mp4")
 BINARY_ANIMATION_FORMATS = ("gif", "png_sequence", "avi",
-                            "wav")
+                            "wav", "webm", "mp4")
 AUDIO_ANIMATION_FORMATS = ("gif", "png_sequence", "avi",
-                           "wav")
+                           "wav", "webm", "mp4")
 MAX_ANIMATION_FRAMES = 64
 MAX_ANIMATION_WORK = 2_000_000
 MAX_ANIMATION_PAIR_CHECKS = 2_000_000
@@ -2049,24 +2061,374 @@ def _animate_states(norm: dict[str, Any], laws: dict[str, Any],
 # when the sequence uses <=256 colors, else deterministic RGB332
 # quantization, named in the receipt) with a real GIF LZW stream.
 # PNG frames are 8-bit truecolor, filter-0 scanlines, zlib IDAT.
-# MP4 is not faked: no stdlib H.264/AAC encoder exists, so the
-# mp4 format refuses as provision_required (see world_render).
+# WebM/MP4 are not faked: no stdlib VP9/H.264 encoder
+# exists, so they encode only through a probed
+# ffmpeg provision (below) or refuse as
+# provision_required.
 
-def _provision_mp4() -> dict[str, Any]:
+# --- WebM/MP4 encoder provision (ffmpeg subprocess) ------------
+# Stdlib has no VP9/Opus or H.264/AAC encoder, so webm/mp4 are
+# provisioned, never faked: probe ffmpeg/ffprobe binaries and
+# encoder support first (version + capability receipt), encode
+# the same raster frames + procedural PCM soundtrack through a
+# bounded subprocess (argv allowlist, no shell, timeouts, input
+# and output byte caps, temp dir always cleaned), then verify
+# the produced container with ffprobe (streams, dimensions,
+# duration) and a full decode pass before any byte is returned.
+# When the provision is missing the export refuses as
+# provision_required naming the exact missing binary/codec and
+# the avi/gif/wav alternatives. Encoder settings are bitexact
+# single-threaded, so the same ffmpeg build reproduces the same
+# container bytes; the frame/chain/audio hashes are the
+# cross-build receipt either way.
+
+PROVISION_FORMATS = {
+    "webm": {"video_encoder": "libvpx-vp9",
+             "video_codec": "vp9",
+             "audio_encoder": "libopus",
+             "audio_codec": "opus",
+             "media_type": "video/webm",
+             "container_tokens": ("webm", "matroska"),
+             "magic": b"\x1aE\xdf\xa3"},
+    "mp4": {"video_encoder": "libx264",
+            "video_codec": "h264",
+            "audio_encoder": "aac",
+            "audio_codec": "aac",
+            "media_type": "video/mp4",
+            "container_tokens": ("mp4", "mov"),
+            "magic": b"ftyp"},
+}
+MAX_ENCODE_INPUT_BYTES = 24_000_000
+MAX_ENCODE_TIMEOUT_S = 30
+PROBE_TIMEOUT_S = 5
+VERIFY_TIMEOUT_S = 15
+_INSTALL_HINT = (
+    "install ffmpeg with the named encoders (e.g. apt install "
+    "ffmpeg, brew install ffmpeg, or an equivalent static "
+    "build with libvpx/libopus/libx264) and put ffmpeg/ffprobe "
+    "on PATH")
+# Test seam only: a callable(argv, timeout_s, input_bytes) ->
+# {returncode, stdout, stderr, timed_out}. Never reachable from
+# tool/HTTP parameters; when injected, every receipt labels the
+# run as a fixture, never as a live encode.
+_ENCODER_RUNNER: Any = None
+_ARGV_TOKEN_RE = re.compile(r"^[A-Za-z0-9_@%+=:,./+\-]+$")
+
+
+def _run_bounded(argv: list[str], timeout_s: int,
+                 input_bytes: bytes | None = None) -> dict:
+    """One bounded subprocess: argv allowlist, no shell."""
+    program = os.path.basename(argv[0]) if argv else ""
+    if program not in ("ffmpeg", "ffprobe") or any(
+            not _ARGV_TOKEN_RE.match(token) for token in argv):
+        return {"returncode": None, "stdout": b"",
+                "stderr": "argv refused by allowlist",
+                "timed_out": False, "refused": True}
+    if _ENCODER_RUNNER is not None:
+        return _ENCODER_RUNNER(argv, timeout_s, input_bytes)
+    try:
+        proc = subprocess.run(
+            argv, input=input_bytes, capture_output=True,
+            timeout=timeout_s, shell=False, check=False)
+    except subprocess.TimeoutExpired:
+        return {"returncode": None, "stdout": b"",
+                "stderr": f"timed out after {timeout_s}s",
+                "timed_out": True}
+    except OSError as exc:
+        return {"returncode": None, "stdout": b"",
+                "stderr": f"spawn failed: {exc}",
+                "timed_out": False}
+    return {"returncode": proc.returncode,
+            "stdout": proc.stdout,
+            "stderr": proc.stderr.decode(
+                "utf-8", "replace")[-2000:],
+            "timed_out": False}
+
+
+def _probe_encoder() -> dict[str, Any]:
+    """Version + capability receipt for the ffmpeg provision."""
+    fixture = _ENCODER_RUNNER is not None
+    receipt: dict[str, Any] = {
+        "runner": "injected-fixture" if fixture else "subprocess",
+        "proof": "fixture-runner (labelled); not a live probe"
+                 if fixture else "live-binary-probe"}
+    paths = {}
+    for name in ("ffmpeg", "ffprobe"):
+        path = shutil.which(name)
+        paths[name] = path
+        version = None
+        if path:
+            out = _run_bounded([path, "-version"],
+                               PROBE_TIMEOUT_S)
+            if out["returncode"] == 0 and out["stdout"]:
+                version = out["stdout"].decode(
+                    "utf-8", "replace").splitlines()[0][:160]
+        receipt[name] = {"path": path, "version": version,
+                         "present": bool(path and version)}
+    encoders: dict[str, bool] = {}
+    wanted = sorted({spec[key] for spec
+                     in PROVISION_FORMATS.values()
+                     for key in ("video_encoder",
+                                 "audio_encoder")})
+    if receipt["ffmpeg"]["present"]:
+        out = _run_bounded(
+            [paths["ffmpeg"], "-hide_banner", "-encoders"],
+            PROBE_TIMEOUT_S)
+        listed = set()
+        if out["returncode"] == 0:
+            for line in out["stdout"].decode(
+                    "utf-8", "replace").splitlines():
+                parts = line.split()
+                if len(parts) >= 2 and len(parts[0]) == 6:
+                    listed.add(parts[1])
+        encoders = {name: name in listed for name in wanted}
+    else:
+        encoders = {name: False for name in wanted}
+    receipt["encoders"] = encoders
+    formats = {}
+    for fmt, spec in PROVISION_FORMATS.items():
+        missing = []
+        for name in ("ffmpeg", "ffprobe"):
+            if not receipt[name]["present"]:
+                missing.append(f"binary:{name}")
+        for key in ("video_encoder", "audio_encoder"):
+            if not encoders.get(spec[key]):
+                missing.append(f"encoder:{spec[key]}")
+        formats[fmt] = {"provisioned": not missing,
+                        "missing": missing,
+                        "requires": [
+                            "ffmpeg", "ffprobe",
+                            spec["video_encoder"],
+                            spec["audio_encoder"]]}
+    receipt["formats"] = formats
+    return receipt
+
+
+def _provision_required(fmt: str,
+                        probe: dict[str, Any]) -> dict:
+    spec = PROVISION_FORMATS[fmt]
+    missing = probe["formats"][fmt]["missing"]
     return {"ok": False, "error_kind": "provision_required",
-            "error": "provision_required: mp4 export needs an "
-                     "H.264/AAC encoder provision (ffmpeg or "
-                     "equivalent), which stdlib does not provide; "
-                     "use animation_format=avi for a real muxed "
-                     "RIFF AVI (DIB frames + PCM audio), gif "
-                     "for GIF89a, wav for the soundtrack, or "
-                     "png_sequence for PNG frames instead — "
-                     "no renamed container is passed off as mp4",
+            "error": (
+                f"provision_required: {fmt} export needs an "
+                f"ffmpeg provision ({spec['video_encoder']} + "
+                f"{spec['audio_encoder']} video/audio encoders, "
+                "ffprobe verification); missing: "
+                + ", ".join(missing)
+                + f"; {_INSTALL_HINT}; or use "
+                "animation_format=avi for a real muxed RIFF AVI "
+                "(DIB frames + PCM audio), gif for GIF89a, wav "
+                "for the soundtrack, or png_sequence for PNG "
+                f"frames instead — no renamed container is "
+                f"passed off as {fmt}"),
             "provision_required": {
-                "format": "mp4",
-                "missing": "h264_aac_encoder",
-                "alternatives": ["avi", "wav", "gif",
-                                 "png_sequence"]}}
+                "format": fmt, "missing": missing,
+                "requires": probe["formats"][fmt]["requires"],
+                "install_hint": _INSTALL_HINT,
+                "alternatives": ["avi", "gif", "wav",
+                                 "png_sequence"]},
+            "encoder_probe": probe}
+
+
+def _provision_contract(fmt: str) -> dict[str, Any]:
+    spec = PROVISION_FORMATS[fmt]
+    return {"status": "probed_at_export",
+            "requires": ["ffmpeg", "ffprobe",
+                         spec["video_encoder"],
+                         spec["audio_encoder"]],
+            "video_codec": spec["video_codec"],
+            "audio_codec": spec["audio_codec"],
+            "install_hint": _INSTALL_HINT,
+            "alternatives": ["avi", "gif", "wav",
+                             "png_sequence"],
+            "note": "exported only when the probe passes and "
+                    "the encoded container is ffprobe- and "
+                    "decode-verified; otherwise "
+                    "provision_required naming the missing "
+                    "binary/codec — never faked"}
+
+
+def _encode_provisioned(fmt: str, rasters: list[bytes],
+                        width: int, height: int, *, fps: int,
+                        audio: dict) -> dict[str, Any]:
+    """Real WebM/MP4 from raster frames + PCM soundtrack.
+
+    Returns {blob, encoder_receipt, probe} or a named refusal
+    (provision_required / encode budget / verification) with no
+    container bytes attached.
+    """
+    spec = PROVISION_FORMATS[fmt]
+    frame_count = len(rasters)
+    raw = b"".join(rasters)
+    if len(raw) > MAX_ENCODE_INPUT_BYTES:
+        return _bad(
+            f"{fmt} encode input {len(raw)} rawvideo bytes "
+            f"({frame_count} frames x {width}x{height} rgb24) "
+            f"exceeds encode input budget "
+            f"{MAX_ENCODE_INPUT_BYTES}; reduce frames or pixel "
+            "dimensions (refused, never clamped)")
+    probe = _probe_encoder()
+    if not probe["formats"][fmt]["provisioned"]:
+        return _provision_required(fmt, probe)
+    duration_s = frame_count / fps
+    settings = (
+        ["-c:v", "libvpx-vp9", "-pix_fmt", "yuv420p",
+         "-b:v", "0", "-crf", "32", "-deadline", "good",
+         "-cpu-used", "4", "-c:a", "libopus", "-b:a", "64k"]
+        if fmt == "webm" else
+        ["-c:v", "libx264", "-pix_fmt", "yuv420p",
+         "-crf", "23", "-preset", "veryfast",
+         "-c:a", "aac", "-b:a", "96k",
+         "-movflags", "+faststart"])
+    fixture = _ENCODER_RUNNER is not None
+    with tempfile.TemporaryDirectory(
+            prefix="world-render-encode-") as tmp:
+        wav_path = os.path.join(tmp, "soundtrack.wav")
+        out_path = os.path.join(tmp, f"export.{fmt}")
+        with open(wav_path, "wb") as handle:
+            handle.write(audio["wav"])
+        argv = [probe["ffmpeg"]["path"], "-hide_banner",
+                "-nostdin", "-y", "-f", "rawvideo",
+                "-pix_fmt", "rgb24", "-s", f"{width}x{height}",
+                "-r", str(fps), "-i", "pipe:0",
+                "-i", wav_path, "-threads", "1",
+                "-fflags", "+bitexact", "-flags:v", "+bitexact",
+                "-flags:a", "+bitexact",
+                "-t", f"{duration_s:.6f}"] + settings + [out_path]
+        started = time.monotonic()
+        enc = _run_bounded(argv, MAX_ENCODE_TIMEOUT_S, raw)
+        encode_s = round(time.monotonic() - started, 3)
+        if enc.get("timed_out"):
+            return {"ok": False,
+                    "error_kind": "encode_timeout",
+                    "error": f"{fmt} encode exceeded encode-time "
+                             f"budget {MAX_ENCODE_TIMEOUT_S}s "
+                             f"({frame_count} frames "
+                             f"{width}x{height} at {fps} fps); "
+                             "reduce frames or pixel dimensions "
+                             "(refused, never clamped); no "
+                             "partial container returned",
+                    "encoder_probe": probe}
+        if enc["returncode"] != 0 or not os.path.exists(
+                out_path):
+            return {"ok": False,
+                    "error_kind": "encode_failed",
+                    "error": f"{fmt} encode failed (ffmpeg "
+                             f"returncode {enc['returncode']}): "
+                             + enc["stderr"][-400:],
+                    "encoder_probe": probe}
+        with open(out_path, "rb") as handle:
+            blob = handle.read(MAX_ANIMATION_BYTES + 1)
+        if len(blob) > MAX_ANIMATION_BYTES:
+            return _bad(
+                f"{fmt} export exceeds byte cap "
+                f"{MAX_ANIMATION_BYTES} (encoded container "
+                f"larger than cap; {frame_count} frames "
+                f"{width}x{height}); reduce frames or pixel "
+                "dimensions (refused, never clamped)")
+        magic_ok = (blob.startswith(spec["magic"])
+                    if fmt == "webm"
+                    else blob[4:8] == spec["magic"])
+        verify = _run_bounded(
+            [probe["ffprobe"]["path"], "-v", "error",
+             "-show_streams", "-show_format", "-of", "json",
+             out_path], VERIFY_TIMEOUT_S)
+        problems = []
+        probed: dict[str, Any] = {}
+        if not magic_ok:
+            problems.append("container magic mismatch")
+        if verify["returncode"] != 0:
+            problems.append(
+                f"ffprobe returncode {verify['returncode']}")
+        else:
+            try:
+                probed = json.loads(verify["stdout"].decode(
+                    "utf-8", "replace"))
+            except (ValueError, UnicodeDecodeError):
+                problems.append("ffprobe output not JSON")
+        streams = probed.get("streams") or []
+        video = [s for s in streams
+                 if s.get("codec_type") == "video"]
+        sound = [s for s in streams
+                 if s.get("codec_type") == "audio"]
+        if len(video) != 1 or video[0].get(
+                "codec_name") != spec["video_codec"]:
+            problems.append(
+                f"video stream is not {spec['video_codec']}")
+        elif (video[0].get("width"), video[0].get("height")) \
+                != (width, height):
+            problems.append(
+                f"video dimensions {video[0].get('width')}x"
+                f"{video[0].get('height')} != {width}x{height}")
+        if len(sound) != 1 or sound[0].get(
+                "codec_name") != spec["audio_codec"]:
+            problems.append(
+                f"audio stream is not {spec['audio_codec']}")
+        container = str((probed.get("format") or {}).get(
+            "format_name") or "")
+        if not any(token in container.split(",")
+                   for token in spec["container_tokens"]):
+            problems.append(
+                f"container {container!r} is not {fmt}")
+        try:
+            probed_duration = float(
+                (probed.get("format") or {})["duration"])
+        except (KeyError, TypeError, ValueError):
+            probed_duration = None
+            problems.append("ffprobe duration missing")
+        tolerance = max(0.35, 1.0 / fps + 0.1)
+        if probed_duration is not None and abs(
+                probed_duration - duration_s) > tolerance:
+            problems.append(
+                f"duration {probed_duration}s differs from "
+                f"expected {duration_s:.3f}s by more than "
+                f"{tolerance:.3f}s")
+        decode = _run_bounded(
+            [probe["ffmpeg"]["path"], "-v", "error",
+             "-i", out_path, "-f", "null", "-"],
+            VERIFY_TIMEOUT_S)
+        if decode["returncode"] != 0:
+            problems.append(
+                f"decode check returncode "
+                f"{decode['returncode']}")
+        if problems:
+            return {"ok": False,
+                    "error_kind": "encode_verification_failed",
+                    "error": f"{fmt} encode produced a container "
+                             "that failed verification ("
+                             + "; ".join(problems)
+                             + "); bytes withheld, never "
+                             "claimed as exported",
+                    "encoder_probe": probe}
+    receipt = {
+        "format": fmt, "media_type": spec["media_type"],
+        "video_encoder": spec["video_encoder"],
+        "video_codec": spec["video_codec"],
+        "audio_encoder": spec["audio_encoder"],
+        "audio_codec": spec["audio_codec"],
+        "width": width, "height": height, "fps": fps,
+        "frame_count": frame_count,
+        "duration_s": round(duration_s, 6),
+        "probed_duration_s": probed_duration,
+        "duration_tolerance_s": round(tolerance, 6),
+        "container": container,
+        "bytes": len(blob),
+        "sha256": hashlib.sha256(blob).hexdigest(),
+        "input_rawvideo_bytes": len(raw),
+        "input_wav_sha256": audio["receipt"]["sha256"],
+        "settings": " ".join(settings)
+                    + " -threads 1 bitexact",
+        "encode_wall_s": encode_s,
+        "encode_timeout_s": MAX_ENCODE_TIMEOUT_S,
+        "ffmpeg_version": probe["ffmpeg"]["version"],
+        "ffprobe_version": probe["ffprobe"]["version"],
+        "verification": "ffprobe streams/dimensions/duration "
+                        "+ ffmpeg full decode to null",
+        "proof": "fixture-runner (labelled); not a live encode"
+                 if fixture else
+                 "ffmpeg-encode+ffprobe-verified"}
+    return {"blob": blob, "encoder_receipt": receipt,
+            "probe": probe}
 
 
 def _hex_rgb(color: str) -> tuple[int, int, int]:
@@ -2316,7 +2678,8 @@ def _encode_png(raster: bytes, width: int, height: int) -> bytes:
 # DIB frames into a real RIFF AVI (interleaved 00db/01wb chunks
 # in movi, idx1 index); ``audio=True`` on gif/png_sequence
 # attaches the WAV plus a sync manifest binding the audio hash
-# to the frame chain. MP4 stays provision_required.
+# to the frame chain. WebM/MP4 mux this same soundtrack
+# through the probed ffmpeg provision above.
 
 AUDIO_SAMPLE_RATES = (8000, 11025, 16000, 22050, 44100, 48000)
 MAX_AUDIO_SAMPLES = 1_500_000
@@ -2524,7 +2887,8 @@ def _synthesize_audio(scenes_states: list[tuple],
 
 def _mux_manifest(frame_rows: list, *, fps: int,
                   sample_rate: int, audio: dict,
-                  video: dict) -> dict[str, Any]:
+                  video: dict,
+                  encoder: dict | None = None) -> dict[str, Any]:
     receipt = audio["receipt"]
     offsets = audio["offsets"]
     frames = []
@@ -2543,8 +2907,10 @@ def _mux_manifest(frame_rows: list, *, fps: int,
         "kind": "audio_video_sync",
         "honest_name": "procedural WAV soundtrack + frame "
                        "chain sync manifest; avi carries both "
-                       "streams in one RIFF container, mp4 "
-                       "remains provision_required",
+                       "streams in one RIFF container, webm/mp4 "
+                       "carry both through a probed ffmpeg "
+                       "provision (ffprobe-verified) or refuse "
+                       "provision_required",
         "fps": fps, "frame_count": len(frame_rows),
         "frame_delay_s": round(1 / fps, 6),
         "video_duration_s": round(len(frame_rows) / fps, 6),
@@ -2567,11 +2933,22 @@ def _mux_manifest(frame_rows: list, *, fps: int,
             "rule": "frame i starts at sample "
                     "round(i*sample_rate/fps); audio slices "
                     "interleave with frames in avi movi"},
-        "mp4": {"status": "provision_required",
-                "missing": "h264_aac_encoder",
-                "alternatives": ["avi", "wav", "gif",
-                                 "png_sequence"]},
+        "mp4": ({"status": "exported_probe_verified",
+                 "sha256": encoder["sha256"],
+                 "video_codec": encoder["video_codec"],
+                 "audio_codec": encoder["audio_codec"]}
+                if encoder and encoder["format"] == "mp4"
+                else _provision_contract("mp4")),
+        "webm": ({"status": "exported_probe_verified",
+                  "sha256": encoder["sha256"],
+                  "video_codec": encoder["video_codec"],
+                  "audio_codec": encoder["audio_codec"]}
+                 if encoder and encoder["format"] == "webm"
+                 else _provision_contract("webm")),
         "frames": frames}
+    if encoder is not None:
+        manifest["encoder_receipt"] = encoder
+        manifest["export_sha256"] = encoder["sha256"]
     manifest["manifest_sha256"] = _hash(manifest)
     return manifest
 
@@ -2674,7 +3051,8 @@ def _binary_export(scenes_states: list[tuple], frame_rows: list,
     dimension/audio/mux fields, or an _bad refusal dict.
     """
     frame_count = len(scenes_states)
-    want_audio = audio or animation_format in ("avi", "wav")
+    want_audio = audio or animation_format in (
+        "avi", "wav", "webm", "mp4")
     audio_out: dict[str, Any] = {}
     if animation_format == "wav":
         synth = _synthesize_audio(
@@ -2705,6 +3083,13 @@ def _binary_export(scenes_states: list[tuple], frame_rows: list,
                 "mux_sha256": manifest["manifest_sha256"],
                 "duration_s": receipt["duration_s"],
                 "audio_work": synth["work"]}
+    if animation_format in PROVISION_FORMATS and (
+            width % 2 or height % 2):
+        return _bad(
+            f"{animation_format} export needs even pixel "
+            f"dimensions for yuv420p, got {width}x{height}; "
+            "use e.g. pixel_width=160 pixel_height=120 "
+            "(refused, never clamped or padded silently)")
     total_pixels = frame_count * width * height
     if total_pixels > MAX_EXPORT_TOTAL_PIXELS:
         return _bad(
@@ -2782,6 +3167,54 @@ def _binary_export(scenes_states: list[tuple], frame_rows: list,
                 "audio_sha256": receipt["sha256"],
                 "mux_manifest": manifest,
                 "mux_sha256": manifest["manifest_sha256"],
+                "width": width, "height": height,
+                "dimensions": [width, height],
+                "duration_s": duration_s,
+                "raster_work": work,
+                "audio_work": synth["work"]}
+    if animation_format in PROVISION_FORMATS:
+        encoded_out = _encode_provisioned(
+            animation_format, rasters, width, height,
+            fps=fps, audio=synth)
+        if encoded_out.get("ok") is False:
+            return encoded_out
+        blob = encoded_out["blob"]
+        encoder = encoded_out["encoder_receipt"]
+        receipt = synth["receipt"]
+        video = {"format": animation_format,
+                 "codec": encoder["video_codec"],
+                 "audio_codec": encoder["audio_codec"],
+                 "width": width, "height": height,
+                 "sha256": encoder["sha256"],
+                 "bytes": len(blob)}
+        manifest = _mux_manifest(
+            frame_rows, fps=fps,
+            sample_rate=audio_sample_rate, audio=synth,
+            video=video, encoder=encoder)
+        encoded = base64.b64encode(blob).decode()
+        export = {"format": animation_format,
+                  "encoding": "base64",
+                  "media_type": encoder["media_type"],
+                  "data_base64": encoded, "width": width,
+                  "height": height,
+                  "frame_count": frame_count, "fps": fps,
+                  "video_codec": encoder["video_codec"],
+                  "audio_codec": encoder["audio_codec"],
+                  "encoder_receipt": encoder,
+                  "encoder_probe": encoded_out["probe"],
+                  "audio": receipt,
+                  "mux_manifest": manifest}
+        return {"export": export,
+                "media_type": encoder["media_type"],
+                "export_bytes": len(blob),
+                "export_sha256": encoder["sha256"],
+                "export_base64": encoded,
+                "audio": receipt,
+                "audio_sha256": receipt["sha256"],
+                "mux_manifest": manifest,
+                "mux_sha256": manifest["manifest_sha256"],
+                "encoder_receipt": encoder,
+                "encoder_probe": encoded_out["probe"],
                 "width": width, "height": height,
                 "dimensions": [width, height],
                 "duration_s": duration_s,
@@ -2870,8 +3303,8 @@ def _binary_export(scenes_states: list[tuple], frame_rows: list,
         "kind": "png_frame_sequence",
         "honest_name": "PNG frame sequence + video manifest; "
                        "not an mp4 container",
-        "mp4": {"status": "provision_required",
-                "missing": "h264_aac_encoder"},
+        "mp4": _provision_contract("mp4"),
+        "webm": _provision_contract("webm"),
         "fps": fps, "loop": loop, "frame_count": frame_count,
         "width": width, "height": height,
         "duration_s": duration_s,
@@ -3198,6 +3631,7 @@ def parse_ask(text: str) -> dict[str, Any]:
         wants_sound = bool(re.search(
             r"\b(?:sound|audio|mux|soundtrack)\b", low))
         animation_format = (
+            "webm" if re.search(r"\bwebm\b", low) else
             "mp4" if re.search(r"\bmp4\b", low) else
             "avi" if (re.search(r"\bavi\b", low)
                       or re.search(r"\bmux\b", low)
@@ -3214,7 +3648,8 @@ def parse_ask(text: str) -> dict[str, Any]:
             "json_manifest" if re.search(r"\bmanifest\b", low) else
             "animated_svg")
         audio_flag: dict[str, Any] = {"audio": True} if (
-            wants_sound or animation_format in ("avi", "wav")
+            wants_sound or animation_format in (
+                "avi", "wav", "webm", "mp4")
         ) else {}
         rate_match = re.search(r"\b(\d+)\s*hz\b", low)
         if rate_match:
@@ -3227,7 +3662,9 @@ def parse_ask(text: str) -> dict[str, Any]:
         dims_match = re.search(r"\b(\d+)\s*x\s*(\d+)\b", low)
         pixel_dims: dict[str, int] = (
             {"pixel_width": 128, "pixel_height": 96}
-            if animation_format == "avi" else {})
+            if animation_format == "avi" else
+            {"pixel_width": 160, "pixel_height": 120}
+            if animation_format in ("webm", "mp4") else {})
         if dims_match:
             if len(dims_match.group(1)) > 7 or len(
                     dims_match.group(2)) > 7:
@@ -3439,12 +3876,16 @@ def world_render(action: str = "describe", scene: Any = None,
                              list(AUDIO_SAMPLE_RATES),
                          "audio_samples": MAX_AUDIO_SAMPLES,
                          "audio_events": MAX_AUDIO_EVENTS,
-                         "audio_work": MAX_AUDIO_WORK},
+                         "audio_work": MAX_AUDIO_WORK,
+                         "encode_input_bytes":
+                             MAX_ENCODE_INPUT_BYTES,
+                         "encode_timeout_s":
+                             MAX_ENCODE_TIMEOUT_S,
+                         "probe_timeout_s": PROBE_TIMEOUT_S,
+                         "verify_timeout_s": VERIFY_TIMEOUT_S},
                 "animation_formats": list(ANIMATION_FORMATS),
-                "mp4": {"status": "provision_required",
-                        "missing": "h264_aac_encoder",
-                        "alternatives": ["avi", "wav", "gif",
-                                         "png_sequence"]},
+                "mp4": _provision_contract("mp4"),
+                "webm": _provision_contract("webm"),
                 "living_world_module":
                     _living_world_module()[1],
                 "contracts": {
@@ -3492,9 +3933,13 @@ def world_render(action: str = "describe", scene: Any = None,
                                "+ pair-check + candidate-generation "
                                "+ pixel/raster/byte budgets "
                                "refused named, inapplicable "
-                               "parameters refused named; mp4 is "
-                               "provision_required (no stdlib "
-                               "H.264 encoder), never faked",
+                               "named; webm/mp4 encode only "
+                               "through a probed ffmpeg "
+                               "provision (VP9/Opus, H.264/AAC; "
+                               "ffprobe+decode verified) or "
+                               "refuse provision_required naming "
+                               "the missing binary/codec, never "
+                               "faked",
                     "audio": "procedural soundtrack from the "
                              "same states (ambient pad, "
                              "motion tone, contact thumps, "
@@ -3508,6 +3953,22 @@ def world_render(action: str = "describe", scene: Any = None,
                              "hash to frame chain; sample/"
                              "event/work/byte budgets refused "
                              "named",
+                    "provision": "webm (libvpx-vp9+libopus) "
+                                 "and mp4 (libx264+aac) probe "
+                                 "ffmpeg/ffprobe version + "
+                                 "encoder capability at export, "
+                                 "encode raster+PCM via bounded "
+                                 "subprocess (argv allowlist, no "
+                                 "shell, timeout/input/output "
+                                 "caps, temp cleanup), verify "
+                                 "streams/dimensions/duration "
+                                 "with ffprobe plus full decode, "
+                                 "and bind export/frame/chain/"
+                                 "audio hashes + encoder receipt "
+                                 "in the mux manifest; missing "
+                                 "provision refuses named with "
+                                 "install hint + avi/gif/wav "
+                                 "alternatives",
                 },
                 "proof": "local-deterministic-simulation"}
     if isinstance(seed, bool) or not isinstance(seed, int) \
@@ -3540,8 +4001,6 @@ def world_render(action: str = "describe", scene: Any = None,
             return _bad(
                 f"animation_format must be one of "
                 f"{ANIMATION_FORMATS}, got {animation_format!r}")
-        if animation_format == "mp4":
-            return _provision_mp4()
         pixel_w = 320 if pixel_width is None else pixel_width
         pixel_h = 240 if pixel_height is None else pixel_height
         for label, value, lo, hi in (
@@ -3558,7 +4017,7 @@ def world_render(action: str = "describe", scene: Any = None,
                 or pixel_height is not None):
             return _bad(
                 "pixel_width/pixel_height only apply to "
-                "gif/png_sequence/avi/wav animate, not "
+                "gif/png_sequence/avi/wav/webm/mp4 animate, not "
                 f"animation_format={animation_format!r} "
                 "(refused, never silently ignored)")
         if audio is not None and not isinstance(audio, bool):
@@ -3574,19 +4033,20 @@ def world_render(action: str = "describe", scene: Any = None,
                 AUDIO_ANIMATION_FORMATS:
             return _bad(
                 "audio mux requires animation_format in "
-                f"{AUDIO_ANIMATION_FORMATS} (avi muxes sound "
-                "into the container; gif/png_sequence attach "
-                "the WAV + sync manifest), got "
+                f"{AUDIO_ANIMATION_FORMATS} (avi/webm/mp4 mux "
+                "sound into the container; gif/png_sequence "
+                "attach the WAV + sync manifest), got "
                 f"{animation_format!r}")
         audio_value = bool(audio)
         rate_value = 22050 if audio_sample_rate is None \
             else audio_sample_rate
         if audio_sample_rate is not None and not (
-                audio_value or animation_format in ("avi", "wav")):
+                audio_value or animation_format in (
+                "avi", "wav", "webm", "mp4")):
             return _bad(
                 "audio_sample_rate only applies when audio "
                 "is synthesized (audio=True or "
-                "animation_format avi/wav), not "
+                "animation_format avi/wav/webm/mp4), not "
                 f"animation_format={animation_format!r} "
                 "without audio (refused, never silently "
                 "ignored)")
@@ -3842,11 +4302,17 @@ def register(registry: Any) -> None:
             "from the same states (ambient/motion/contact/"
             "pluck), audio=True attaches WAV+sync manifest "
             "to gif/png_sequence, under frames/fps/pixel/"
-            "byte/work/sample budgets; mp4 is "
-            "provision_required (no stdlib H.264 encoder), "
-            "never faked. Plain words: 'export bouncing "
-            "balls as gif', 'export bouncing balls as avi', "
-            "'export bouncing balls with sound'. "
+            "byte/work/sample/encode-time budgets; webm/mp4 "
+            "encode only through a probed ffmpeg provision "
+            "(VP9/Opus, H.264/AAC, bounded subprocess, "
+            "ffprobe+decode verified, encoder receipt bound "
+            "to frame/chain/audio hashes) or refuse "
+            "provision_required naming the missing "
+            "binary/codec, never faked. Plain words: "
+            "'export bouncing balls as gif', 'export "
+            "bouncing balls as avi', 'export bouncing balls "
+            "with sound', 'export bouncing balls as webm', "
+            "'export bouncing balls as mp4'. "
             "Actions: describe|validate|simulate|"
             "render|replay|ask|bridge|frames|animate. Local "
             "deterministic simulation, never observation."),
@@ -3877,7 +4343,9 @@ def register(registry: Any) -> None:
                         "render.gif", "render.png_sequence",
                         "render.video_manifest", "render.avi",
                         "render.wav", "render.audio",
-                        "render.mux_manifest"],
+                        "render.mux_manifest", "render.webm",
+                        "render.mp4",
+                        "render.encoder_receipt"],
             "cost": ["local"],
             "latency": ["local"],
             "idempotency": "true",
@@ -3908,11 +4376,14 @@ def register(registry: Any) -> None:
                                    "replay check hash",
             "animation_format": "str — animated_svg|"
                                 "ascii_filmstrip|json_manifest|"
-                                "gif|png_sequence|avi|wav|mp4 "
-                                "(provision_required)",
+                                "gif|png_sequence|avi|wav|webm|"
+                                "mp4 (webm/mp4 via probed ffmpeg "
+                                "provision, else "
+                                "provision_required)",
             "audio": "bool — attach procedural WAV "
                      "soundtrack + sync manifest "
-                     "(gif/png_sequence; implied by avi/wav)",
+                     "(gif/png_sequence; implied by "
+                     "avi/wav/webm/mp4)",
             "audio_sample_rate": "int — 8000|11025|16000|"
                                  "22050|44100|48000 "
                                  "(0 = default 22050)",
@@ -3938,7 +4409,9 @@ def register(registry: Any) -> None:
                   "animate my living world 24 frames",
                   "export bouncing balls as gif",
                   "export bouncing balls as avi",
-                  "export bouncing balls with sound"],
+                  "export bouncing balls with sound",
+                  "export bouncing balls as webm",
+                  "export bouncing balls as mp4"],
     )
     def world_render_tool(
             action: str = "describe", scene: str = "",

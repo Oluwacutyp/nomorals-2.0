@@ -43,13 +43,13 @@ operations. See [`ARCHITECTURE.md` §10](ARCHITECTURE.md).
 | L5 Missions | crash-resumable long-running goals, checkpoints, reflection | 🟡 |
 | L7 Surface | CLI · HTTP API · TUI | ✅ |
 
-The world-rendering kernel (`world_render`) also bridges the living-world organ: `bridge` converts a living_world snapshot/status payload into a deterministic kernel scene (entities, resource pillars, climate/season lighting and rain, journal annotations), and `frames` renders successive snapshots as hash-chained frames with replay verification — plain words: "render my living world as ascii". Binary video export: `animate` with `animation_format=gif` returns a real GIF89a (pure-stdlib rasterizer + LZW encoder, NETSCAPE loop, fps frame delays) as base64 with SHA-256/bytes/dimensions/per-frame raster hashes, and `png_sequence` returns a video manifest of base64 PNG frames (stdlib zlib) — plain words: "export bouncing balls as gif". Audio mux: the soundtrack is synthesized deterministically from the same simulated states (ambient pad, motion tone, contact thumps, entity plucks, stereo pan) — `animation_format=wav` returns the real WAV, `avi` muxes uncompressed DIB frames + PCM audio into a real RIFF AVI (interleaved chunks, idx1 index), and `audio=True` on gif/png_sequence attaches the WAV plus a sync manifest binding the audio hash to the frame chain — plain words: "export bouncing balls as avi" / "with sound". MP4 has no stdlib H.264 encoder, so `mp4` refuses as `provision_required` naming the missing encoder instead of passing a renamed container off as MP4; frames/fps/pixels/raster/bytes/work/sample budgets refuse named, census unchanged. Payloads are POST-only; aggregate bridge work is budget-refused named.
+The world-rendering kernel (`world_render`) also bridges the living-world organ: `bridge` converts a living_world snapshot/status payload into a deterministic kernel scene (entities, resource pillars, climate/season lighting and rain, journal annotations), and `frames` renders successive snapshots as hash-chained frames with replay verification — plain words: "render my living world as ascii". Binary video export: `animate` with `animation_format=gif` returns a real GIF89a (pure-stdlib rasterizer + LZW encoder, NETSCAPE loop, fps frame delays) as base64 with SHA-256/bytes/dimensions/per-frame raster hashes, and `png_sequence` returns a video manifest of base64 PNG frames (stdlib zlib) — plain words: "export bouncing balls as gif". Audio mux: the soundtrack is synthesized deterministically from the same simulated states (ambient pad, motion tone, contact thumps, entity plucks, stereo pan) — `animation_format=wav` returns the real WAV, `avi` muxes uncompressed DIB frames + PCM audio into a real RIFF AVI (interleaved chunks, idx1 index), and `audio=True` on gif/png_sequence attaches the WAV plus a sync manifest binding the audio hash to the frame chain — plain words: "export bouncing balls as avi" / "with sound". WebM/MP4 have no stdlib VP9/H.264 encoder, so they are provisioned: `animation_format=webm|mp4` probes ffmpeg/ffprobe plus the libvpx-vp9/libopus or libx264/aac encoders (version + capability receipt), encodes the same raster frames + PCM soundtrack through a bounded subprocess (argv allowlist, no shell, timeout/input/output caps, temp cleanup, bitexact single-thread), and returns bytes only after ffprobe stream/dimension/duration verification plus a full decode pass, with export/frame/chain/audio hashes and the encoder receipt bound in the mux manifest — plain words: "export bouncing balls as webm" / "as mp4". Unprovisioned, they refuse as `provision_required` naming the exact missing binary/codec with an install hint and avi/gif/wav alternatives instead of passing a renamed container off as webm/mp4; frames/fps/pixels/raster/bytes/work/sample/encode-time budgets refuse named, census unchanged. Payloads are POST-only; aggregate bridge work is budget-refused named.
 
 Legend (ARCHITECTURE.md §12, verbatim): ✅ implemented & tested · 🟡 implemented, partially verified · ⬜ designed, not yet written. The ✅/🟡 above are implementation
 status, not a claim that the full suite has been run green — a full sharded
 pytest run is still owed (see [`docs/SUITE_RUNTIME.md`](docs/SUITE_RUNTIME.md)).
 
-**61,219 test functions across 3,095 test files** (61,154/3,094 on main, +65/+1 world-render+bridge+animation+video+audio delta-derived); `grep -rhE '^\\s*(async )?def test_' tests | wc -l`;
+**61,224 test functions across 3,095 test files** (61,154/3,094 on main, +70/+1 world-render+bridge+animation+video+audio+webm/mp4 delta-derived); `grep -rhE '^\\s*(async )?def test_' tests | wc -l`;
 `tests/test_stale_numbers.py` re-derives this and every other count
 quoted here, so a stale number fails the suite). `python3 -m pytest tests`
 — the suite runs offline by default (network calls are mocked); see `tests/taxonomy.py` for the unit/integration/live tier map and the `NM_RUN_INTEGRATION=1` gate for live tests. Suite shape is recorded in [`docs/SUITE_RUNTIME.md`](docs/SUITE_RUNTIME.md).
@@ -231,7 +231,7 @@ backups.
 ## Honest status
 
 This is a working system — past the 100,000-line target it was designed
-around. 2,889,400 non-blank, non-comment lines of Python across 7,201 files (1,938,970 lines in `nomorals/` across 4,063 files), with 61,219 test functions in 3,095 test files. Main counts plus world-render delta-derived with
+around. 2,890,127 non-blank, non-comment lines of Python across 7,201 files (1,939,409 lines in `nomorals/` across 4,063 files), with 61,224 test functions in 3,095 test files. Main counts plus world-render delta-derived with
 `scripts/count_lines.py` (non-blank, non-comment lines — the method
 `scripts/count_claims.py` uses; the older 2,381,223 figure counted blank
 lines and comments too, so the two numbers are not comparable).
@@ -258,7 +258,7 @@ See [`ROADMAP.md`](ROADMAP.md).
 ## Development
 
 ```bash
-python3 -m pytest tests            # 61,219 test functions (61,154 on main, +65 world-render+bridge+animation+video+audio delta-derived); full run still owed, see docs/SUITE_RUNTIME.md)
+python3 -m pytest tests            # 61,224 test functions (61,154 on main, +70 world-render+bridge+animation+video+audio+webm/mp4 delta-derived); full run still owed, see docs/SUITE_RUNTIME.md)
 python3 -m nomorals doctor                   # environment report
 ```
 
