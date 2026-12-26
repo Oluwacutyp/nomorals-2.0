@@ -497,6 +497,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/commerce", "devon_commerce"),
     ("GET", "/v1/devon/economy", "devon_economy"),
     ("POST", "/v1/devon/economy", "devon_economy"),
+    ("GET", "/v1/devon/connectors", "devon_connectors"),
+    ("POST", "/v1/devon/connectors", "devon_connectors"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -666,6 +668,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/commerce": "Commerce provision/cart_webhook/run_due_steps/cart_expire/dunning_tick + write subs (products add, pay charge/refund, invoice create, stock set, sale record...) + reads (JSON {action, sub, product_id, name, price_minor, amount_minor, provider, reference, customer, carrier, weight_kg, distance_km, qty, days, event, limit, offset}; writes POST-only, secrets never in a query string, live charges never faked)",
     "GET /v1/devon/economy": "Economy status/home/actions/balance/shop/quests/gems/wallet/welcome/referral/directory/motw/addbot reads paged (?action=actions&limit=5&offset=5 | ?action=shop | ?action=balance&group=<group>; game coins/gems + group sparks, refusal-before-spending, provenance named)",
     "POST /v1/devon/economy": "Economy buy/use/claim/pay/convert + welcome step claim + reads (JSON {action, player, name, group, item, amount, target, quest, direction, bot, limit, offset}; money moves POST-only, nothing moves on a refusal)",
+    "GET /v1/devon/connectors": "Connectors status/home/actions/list/manifest/show/params reads paged (?action=list&limit=2&offset=2 | ?action=show&name=weather | ?action=params&name=github; keyless built-ins + http_api, required params named, provenance named)",
+    "POST /v1/devon/connectors": "Connectors call + reads (JSON {action, name, params, limit, offset}; call POST-only so tokens never ride a query string, unknown/missing params refused before network, upstream failure named never faked)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -6676,6 +6680,53 @@ class DevonEndpoints:
                                 or "economy_failed"),
                             str(out.get("error")
                                 or "economy failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_connectors(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 180: composed connectors query; GET reads only,
+        # call POST-only (network; params may carry a token).
+        from nomorals.tools.connectors import (connectors_is_write,
+                                               connectors_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        action = str(src.get("action") or "status").strip().lower() \
+            .replace("-", "_")
+        if not is_post and connectors_is_write(action):
+            raise HttpError(400, "bad_input",
+                            f"connectors {action} is POST-only")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0)):
+            raw = src.get(name_)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                fields[name_] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer") from None
+        raw_name = src.get("name")
+        if raw_name is not None:
+            if not isinstance(raw_name, str):
+                raise HttpError(400, "bad_input",
+                                "name must be a string")
+            fields["name"] = raw_name
+        if is_post and src.get("params") is not None:
+            fields["params"] = src["params"]
+        out = connectors_query(action=action, **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403,
+                      "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "connectors_failed"),
+                            str(out.get("error")
+                                or "connectors failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_figcraft(self, request: Request) -> tuple[int, str, bytes]:

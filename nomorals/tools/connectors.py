@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import re
+from urllib.parse import quote, quote_plus
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -28,7 +29,9 @@ from ..core.http import HttpClient
 from ..core.logging_setup import get_logger
 from ..core.policy import Capability
 
-__all__ = ["Connector", "ConnectorRegistry", "connectors", "register"]
+__all__ = ["Connector", "ConnectorRegistry", "connectors", "register",
+           "CONNECTORS_QUERY_ACTIONS", "connectors_is_write",
+           "connectors_query", "format_connectors_query"]
 
 _log = get_logger(__name__)
 
@@ -86,7 +89,8 @@ class ConnectorRegistry:
 
     def manifest(self) -> list[dict[str, Any]]:
         return [
-            {"name": c.name, "description": c.description, "params": c.params}
+            {"name": c.name, "description": c.description, "params": c.params,
+             "needs_network": c.needs_network}
             for c in (self._connectors[n] for n in self.names())
         ]
 
@@ -94,7 +98,10 @@ class ConnectorRegistry:
         connector = self.connector(name)
         unknown = set(params) - set(connector.params) - {"timeout"}
         if unknown:
-            _log.debug("connector %s got unknown params %s", name, sorted(unknown))
+            raise ToolError(
+                f"connector {name!r} got unknown params "
+                f"{sorted(unknown)}; known: "
+                f"{sorted(connector.params) or 'none'}")
         try:
             result = connector.fn(params, http)
         except ToolError:
@@ -153,14 +160,19 @@ def _http_error_check(response: Any) -> None:
     },
 )
 def _weather(params: dict[str, Any], http: HttpClient) -> dict[str, Any]:
-    settings = http._nm_api_settings  # type: ignore[attr-defined]
-    lat = params.get("lat") or getattr(settings, "weather_latitude", "")
-    lon = params.get("lon") or getattr(settings, "weather_longitude", "")
+    settings = getattr(http, "_nm_api_settings", None)
+    lat = params.get("lat")
+    if lat in ("", None):
+        lat = getattr(settings, "weather_latitude", "")
+    lon = params.get("lon")
+    if lon in ("", None):
+        lon = getattr(settings, "weather_longitude", "")
     city = str(params.get("city") or "").strip()
     if (lat in ("", None)) or (lon in ("", None)):
         if not city:
             raise ToolError("weather needs a city or lat/lon")
-        geo = http.get(f"https://geocoding-api.open-meteo.com/v1/search?name={city}&count=1")
+        geo = http.get("https://geocoding-api.open-meteo.com/v1/search"
+                       f"?name={quote_plus(city)}&count=1")
         _http_error_check(geo)
         results = (geo.json() or {}).get("results") or []
         if not results:
@@ -168,9 +180,15 @@ def _weather(params: dict[str, Any], http: HttpClient) -> dict[str, Any]:
         top = results[0]
         lat, lon = top.get("latitude"), top.get("longitude")
         city = top.get("name", city)
+    try:
+        lat_f, lon_f = float(lat), float(lon)
+    except (TypeError, ValueError):
+        raise ToolError("weather lat/lon must be numbers") from None
+    if not (-90 <= lat_f <= 90 and -180 <= lon_f <= 180):
+        raise ToolError("weather lat must be -90..90, lon -180..180")
     forecast = http.get(
         "https://api.open-meteo.com/v1/forecast"
-        f"?latitude={lat}&longitude={lon}"
+        f"?latitude={lat_f}&longitude={lon_f}"
         "&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m"
         "&timezone=auto"
     )
@@ -198,7 +216,11 @@ def _wmo_condition(code: Any) -> str:
         80: "rain showers", 81: "rain showers", 82: "violent rain showers",
         95: "thunderstorm", 96: "thunderstorm with hail", 99: "thunderstorm with heavy hail",
     }
-    return table.get(int(code) if code is not None else -1, f"code {code}")
+    try:
+        key = int(code)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return f"code {code}"
+    return table.get(key, f"code {code}")
 
 
 @connector(
@@ -211,13 +233,18 @@ def _wmo_condition(code: Any) -> str:
 )
 def _fx(params: dict[str, Any], http: HttpClient) -> dict[str, Any]:
     base = str(params.get("base") or "USD").strip().upper() or "USD"
+    if not re.fullmatch(r"[A-Z]{3}", base):
+        raise ToolError("fx base must be a 3-letter currency code")
     response = http.get(f"https://open.er-api.com/v6/latest/{base}")
     _http_error_check(response)
     data = response.json() or {}
     rates = data.get("rates") or {}
     wanted = {s.strip().upper() for s in str(params.get("symbols") or "").split(",") if s.strip()}
     if wanted:
-        rates = {k: v for k, v in rates.items() if k in wanted} or dict(list(rates.items())[:20])
+        rates = {k: v for k, v in rates.items() if k in wanted}
+        if not rates:
+            raise ToolError(
+                f"fx: none of {sorted(wanted)} in {base} rates")
     else:
         rates = dict(list(rates.items())[:25])
     return {
@@ -234,7 +261,8 @@ def _fx(params: dict[str, Any], http: HttpClient) -> dict[str, Any]:
 )
 def _ip_info(params: dict[str, Any], http: HttpClient) -> dict[str, Any]:
     ip = str(params.get("ip") or "").strip()
-    response = http.get(f"https://ipwho.is/{ip}" if ip else "https://ipwho.is/")
+    response = http.get(f"https://ipwho.is/{quote(ip, safe=':.')}"
+                        if ip else "https://ipwho.is/")
     _http_error_check(response)
     data = response.json() or {}
     if data.get("success") is False:
@@ -271,11 +299,14 @@ def _github(params: dict[str, Any], http: HttpClient) -> dict[str, Any]:
     if endpoint is None:
         raise ToolError("github kind must be repo, code, or user")
     headers = {}
-    token = getattr(http._nm_api_settings, "github_token", "")  # type: ignore[attr-defined]
+    token = getattr(getattr(http, "_nm_api_settings", None),
+                    "github_token", "")
     if token:
         headers["Authorization"] = f"Bearer {token}"
         headers["Accept"] = "application/vnd.github+json"
-    response = http.get(f"https://api.github.com/search/{endpoint}?q={query}&per_page=8", headers=headers)
+    response = http.get(
+        f"https://api.github.com/search/{endpoint}"
+        f"?q={quote_plus(query)}&per_page=8", headers=headers)
     _http_error_check(response)
     data = response.json() or {}
     items = data.get("items") or []
@@ -316,7 +347,7 @@ def _wikipedia(params: dict[str, Any], http: HttpClient) -> dict[str, Any]:
     title = str(params.get("title") or "").strip()
     if not title:
         raise ToolError("wikipedia needs a title")
-    safe = re.sub(r"\s+", "_", title)
+    safe = quote(re.sub(r"\s+", "_", title), safe="_")
     response = http.get(f"https://en.wikipedia.org/api/rest_v1/page/summary/{safe}")
     _http_error_check(response)
     data = response.json() or {}
@@ -411,3 +442,190 @@ def register(registry: Any) -> None:
     )
     def api_list() -> dict[str, Any]:
         return {"count": len(connectors.names()), "connectors": connectors.manifest()}
+
+
+# ── connectors_query: parity composition (Wave 180) ──────────────
+# Composes the connector organ (registry + built-ins + http_api
+# escape hatch) into one validated query surface for endpoint /
+# brain / plain-words parity. Calls delegate to the exact registry
+# the api_call tool drives — no second registry, no second HTTP
+# layer. Reads are paged; a call is POST-only (network, and params
+# may carry a token that must never ride a query string).
+
+CONNECTORS_QUERY_ACTIONS = (
+    "status", "home", "actions", "list", "manifest", "show",
+    "params", "call")
+_CONNECTORS_ALIASES = {"catalogue": "actions", "catalog": "actions",
+                       "connectors": "list", "describe": "show"}
+_CONNECTORS_WRITE_ACTIONS = frozenset(("call",))
+_CONNECTORS_SOURCE = ("Devon connector organ (keyless built-ins + "
+                      "http_api escape hatch; live upstream data "
+                      "as returned, never invented)")
+
+
+def connectors_is_write(action: str) -> bool:
+    """True when the action touches the network (POST-only)."""
+    act = str(action or "").strip().lower()
+    return _CONNECTORS_ALIASES.get(act, act) in \
+        _CONNECTORS_WRITE_ACTIONS
+
+
+def _cq_err(message: str, kind: str = "bad_input") -> dict[str, Any]:
+    return {"ok": False, "error": message, "error_kind": kind,
+            "source": _CONNECTORS_SOURCE}
+
+
+def _cq_page(rows: list, limit: int, offset: int):
+    page = rows[offset:offset + limit]
+    return page, {"count": len(page), "total": len(rows),
+                  "has_more": offset + len(page) < len(rows)}
+
+
+def _cq_required(conn: Connector) -> list[str]:
+    return [k for k, spec in conn.params.items()
+            if "optional" not in str(spec).lower()]
+
+
+def _cq_row(conn: Connector) -> dict[str, Any]:
+    return {"name": conn.name, "description": conn.description,
+            "params": dict(conn.params),
+            "required": _cq_required(conn),
+            "needs_network": conn.needs_network}
+
+
+def connectors_query(action: str = "status", *, name: str = "",
+                     params: Any = None, limit: Any = 20,
+                     offset: Any = 0, registry: Any = None,
+                     http: Any = None,
+                     context: Any = None) -> dict[str, Any]:
+    """Compose the connector organ. All validation (unknown
+    action/connector/param, missing required param, paging) runs
+    before any network touch; an unknown connector is not_found,
+    a dead upstream is upstream — never a faked result. Param
+    values (tokens included) are never echoed back."""
+    raw = str(action or "").strip().lower()
+    action = _CONNECTORS_ALIASES.get(raw, raw)
+    if action not in CONNECTORS_QUERY_ACTIONS:
+        return _cq_err(f"unknown action {action!r} — one of "
+                       f"{', '.join(CONNECTORS_QUERY_ACTIONS)}")
+    for label, value in (("limit", limit), ("offset", offset)):
+        if isinstance(value, bool) or not isinstance(value, int):
+            return _cq_err(f"{label} must be an integer")
+    if not 1 <= limit <= 100 or offset < 0:
+        return _cq_err("limit must be 1-100 and offset >= 0")
+    if not isinstance(name, str):
+        return _cq_err("name must be a string")
+    name = name.strip()
+    if params is None:
+        params = {}
+    elif isinstance(params, str):
+        try:
+            params = _json_body(params) or {}
+        except ToolError as exc:
+            return _cq_err(str(exc))
+    if not isinstance(params, dict):
+        return _cq_err("params must be a JSON object")
+    reg = registry if registry is not None else connectors
+
+    if action in ("status", "home", "actions"):
+        rows = [{"name": a, "write": connectors_is_write(a)}
+                for a in CONNECTORS_QUERY_ACTIONS]
+        page, meta = _cq_page(rows, limit, offset)
+        return {"ok": True, "action": action, "catalogue": page,
+                **meta, "connectors": len(reg.names()),
+                "post_only": [a for a in CONNECTORS_QUERY_ACTIONS
+                              if connectors_is_write(a)],
+                "source": _CONNECTORS_SOURCE}
+    if action in ("list", "manifest"):
+        rows = [_cq_row(reg.connector(n)) for n in reg.names()]
+        page, meta = _cq_page(rows, limit, offset)
+        return {"ok": True, "action": action, "connectors": page,
+                **meta, "source": _CONNECTORS_SOURCE}
+    if not name:
+        return _cq_err(f"connectors {action} needs name=<connector>")
+    if name not in reg.names():
+        return _cq_err(
+            f"unknown connector {name!r}; available: "
+            f"{', '.join(reg.names())}", "not_found")
+    conn = reg.connector(name)
+    if action == "show":
+        return {"ok": True, "action": action,
+                "connector": _cq_row(conn),
+                "source": _CONNECTORS_SOURCE}
+    if action == "params":
+        rows = [{"name": k, "spec": v,
+                 "required": k in _cq_required(conn)}
+                for k, v in conn.params.items()]
+        page, meta = _cq_page(rows, limit, offset)
+        return {"ok": True, "action": action, "connector": name,
+                "params": page, **meta, "source": _CONNECTORS_SOURCE}
+    # call: validate shape fully before the network
+    unknown = sorted(set(params) - set(conn.params) - {"timeout"})
+    if unknown:
+        return _cq_err(
+            f"connector {name!r} got unknown params {unknown}; "
+            f"known: {sorted(conn.params) or 'none'}")
+    missing = [k for k in _cq_required(conn)
+               if params.get(k) in (None, "")]
+    if missing:
+        return _cq_err(
+            f"connector {name!r} needs params {missing}")
+    client = http
+    if client is None:
+        settings = getattr(context, "settings", None) \
+            if context is not None else None
+        api_settings = getattr(settings, "api", None) \
+            if settings else None
+        timeout = float(getattr(api_settings, "request_timeout",
+                                20.0)) if api_settings else 20.0
+        client = HttpClient(timeout=timeout)
+        client._nm_api_settings = api_settings  # type: ignore[attr-defined]
+    try:
+        result = reg.call(name, dict(params), client)
+    except ToolError as exc:
+        msg = str(exc)
+        kind = "bad_input" if any(s in msg for s in (
+            "needs", "must", "not valid JSON", "unknown params",
+            "lat/lon", "lat must")) else "upstream"
+        return _cq_err(msg, kind)
+    return {"ok": True, "action": action, "connector": name,
+            "result": result, "source": _CONNECTORS_SOURCE}
+
+
+def format_connectors_query(out: dict[str, Any]) -> str:
+    """Plain-words rendering for TG/WA parity."""
+    if not out.get("ok"):
+        return f"Connectors: {out.get('error') or 'failed'}"
+    action = out.get("action")
+    lines: list[str] = []
+    if action in ("status", "home", "actions"):
+        lines.append(
+            f"Connector actions ({out.get('connectors')} "
+            f"connectors registered):")
+        lines += [f"• {r['name']}"
+                  + (" (POST-only)" if r.get("write") else "")
+                  for r in out.get("catalogue") or []]
+    elif action in ("list", "manifest"):
+        lines.append(f"Connectors ({out.get('total')}):")
+        for r in out.get("connectors") or []:
+            req = ", ".join(r.get("required") or []) or "none"
+            lines.append(f"• {r['name']} — {r['description']} "
+                         f"(required: {req})")
+    elif action == "show":
+        r = out.get("connector") or {}
+        lines.append(f"{r.get('name')}: {r.get('description')}")
+        lines += [f"• {k}: {v}"
+                  for k, v in (r.get("params") or {}).items()]
+    elif action == "params":
+        lines.append(f"{out.get('connector')} params:")
+        lines += [f"• {r['name']}: {r['spec']}"
+                  + (" [required]" if r.get("required") else "")
+                  for r in out.get("params") or []]
+    elif action == "call":
+        lines.append(f"{out.get('connector')} result:")
+        lines.append(json.dumps(out.get("result"), default=str,
+                                ensure_ascii=False)[:3000])
+    if out.get("has_more"):
+        lines.append("…more — ask for the next page.")
+    lines.append(f"Provenance: {out.get('source')}")
+    return "\n".join(lines)
