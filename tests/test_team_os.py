@@ -1021,6 +1021,566 @@ class TeamOSTests(unittest.TestCase):
         finally:
             del os.environ["NOMORALS_TEAM_OS_PATH"]
 
+    # ------------------------------------------------ sync transport
+
+    def _transport_pair(self):
+        sender_path = os.path.join(self.tmp.name, "sender.json")
+        receiver_path = os.path.join(self.tmp.name, "receiver.json")
+
+        def sender(action, **kw):
+            out = team_os(action=action, path=sender_path,
+                          now=self.now, **kw)
+            assert out["ok"], out
+            return out
+
+        def receiver(action, **kw):
+            return team_os(action=action, path=receiver_path,
+                           now=self.now, **kw)
+
+        sender("register", member="anu-muse",
+               departments=["queue"])
+        sender("claim", member="anu-muse", title="Transport lane A",
+               department="queue", files=["a.py"])
+        return sender_path, receiver_path, sender, receiver
+
+    def test_transport_pack_sequences_prev_chain_and_kinds(self):
+        _sp, _rp, sender, _receiver = self._transport_pair()
+        base = sender("export_board")["snapshot"]
+        first = sender("transport_pack", sender="anu-muse",
+                       recipient="merlin")
+        self.assertTrue(first["created"])
+        self.assertEqual(first["proof_level"],
+                         "encoded_not_delivered")
+        env1 = first["envelope"]
+        self.assertEqual((env1["kind"], env1["stream"],
+                          env1["sequence"]),
+                         ("snapshot", "board", 1))
+        self.assertEqual(env1["prev_hash"], "0" * 64)
+        sender("register", member="nova", departments=["sync"])
+        second = sender("transport_pack", sender="anu-muse",
+                        recipient="merlin", envelope_kind="diff",
+                        base_board=base)
+        env2 = second["envelope"]
+        self.assertEqual((env2["kind"], env2["sequence"]),
+                         ("diff", 2))
+        self.assertEqual(env2["prev_hash"], env1["envelope_hash"])
+        self.assertTrue(env2["prev_known"])
+        # Diff without a base ancestor is refused named.
+        bad = team_os(action="transport_pack", sender="anu-muse",
+                      envelope_kind="diff", path=_sp, now=self.now)
+        self.assertFalse(bad["ok"])
+        self.assertIn("base_board", bad["error"])
+        # Explicit duplicate sequence, same content: idempotent.
+        again = sender("transport_pack", sender="anu-muse",
+                       recipient="merlin", sequence=1,
+                       board=env1["payload"]["board"])
+        self.assertTrue(again["duplicate"])
+        self.assertEqual(again["envelope"]["envelope_hash"],
+                         env1["envelope_hash"])
+        # Same sequence, different content: conflict, never reuse.
+        clash = team_os(action="transport_pack", sender="anu-muse",
+                        recipient="merlin", sequence=1, path=_sp,
+                        now=self.now)
+        self.assertFalse(clash["ok"])
+        self.assertIn("already used", clash["error"])
+        # Ack/nack kinds live on the control stream.
+        ack_for = {"sender": "merlin", "stream": "board",
+                   "sequence": 7, "envelope_hash": "a" * 64}
+        ack = sender("transport_pack", sender="anu-muse",
+                     recipient="merlin", envelope_kind="ack",
+                     ack_for=ack_for, ack_status="applied")
+        self.assertEqual((ack["envelope"]["stream"],
+                          ack["envelope"]["sequence"]),
+                         ("control", 1))
+        nack = sender("transport_pack", sender="anu-muse",
+                      recipient="merlin", envelope_kind="nack",
+                      ack_for=ack_for, reason="conflict named")
+        self.assertEqual(nack["envelope"]["sequence"], 2)
+        # Bad identity / self-transport refused.
+        for kw in ({"sender": "bad;name"},
+                   {"sender": "anu-muse", "recipient": "anu-muse"}):
+            out = team_os(action="transport_pack", path=_sp,
+                          now=self.now, **kw)
+            self.assertFalse(out["ok"], kw)
+
+    def test_transport_receive_applies_ack_duplicate_replay(self):
+        _sp, _rp, sender, receiver = self._transport_pair()
+        packed = sender("transport_pack", sender="anu-muse",
+                        recipient="merlin", channel="telegram")
+        self.assertEqual(packed["encoded"]["proof_level"],
+                         "encoded_not_delivered")
+        got = receiver("transport_receive",
+                       envelope=packed["envelope"],
+                       recipient="merlin")
+        self.assertTrue(got["ok"], got)
+        self.assertEqual(got["status"], "applied")
+        self.assertEqual(got["proof_level"],
+                         "applied_by_receiver")
+        self.assertEqual(got["next_expected"], 2)
+        ack = got["ack_envelope"]
+        self.assertEqual((ack["kind"], ack["sender"],
+                          ack["payload"]["status"]),
+                         ("ack", "merlin", "applied"))
+        board = receiver("board")
+        self.assertEqual([m["name"] for m in board["members"]],
+                         ["anu-muse"])
+        self.assertEqual(len(board["lanes"]), 1)
+        # Duplicate delivery: named, not reapplied.
+        dup = receiver("transport_receive",
+                       envelope=packed["envelope"],
+                       recipient="merlin")
+        self.assertEqual(dup["status"], "duplicate")
+        self.assertEqual(dup["ack_envelope"]["payload"]["status"],
+                         "duplicate")
+        self.assertEqual(len(receiver("board")["lanes"]), 1)
+        # Replay: same sender/sequence, different content.
+        other = os.path.join(self.tmp.name, "other.json")
+        team_os(action="register", member="anu-muse",
+                departments=["other"], path=other, now=self.now)
+        replay = team_os(action="transport_pack",
+                         sender="anu-muse", recipient="merlin",
+                         path=other, now=self.now)
+        rejected = receiver("transport_receive",
+                            envelope=replay["envelope"],
+                            recipient="merlin")
+        self.assertEqual(rejected["status"], "rejected_replay")
+        self.assertEqual(
+            rejected["nack_envelope"]["payload"]["reason"],
+            "replay_with_different_content")
+        self.assertEqual(
+            receiver("board")["members"][0]["departments"],
+            ["queue"])
+        # Ack back to sender proves applied_by_peer; unacked clears.
+        back = sender("transport_receive", envelope=ack,
+                      recipient="anu-muse")
+        self.assertEqual(back["status"], "acked")
+        self.assertEqual(back["outcomes"][0]["proof_level"],
+                         "applied_by_peer")
+        self.assertEqual(back["response_envelopes"], [])
+        status = sender("transport_status")
+        self.assertEqual(status["unacked"], [])
+        self.assertIn("encoded_not_delivered",
+                      status["proof_levels"])
+
+    def test_transport_out_of_order_buffers_then_drains(self):
+        _sp, _rp, sender, receiver = self._transport_pair()
+        base = sender("export_board")["snapshot"]
+        first = sender("transport_pack", sender="anu-muse",
+                       recipient="merlin")
+        sender("register", member="nova", departments=["sync"])
+        sender("claim", member="nova", title="Transport lane B",
+               department="sync", files=["b.py"])
+        second = sender("transport_pack", sender="anu-muse",
+                        recipient="merlin", envelope_kind="diff",
+                        base_board=base)
+        early = receiver("transport_receive",
+                         envelope=second["envelope"],
+                         recipient="merlin")
+        self.assertEqual(early["status"], "buffered")
+        self.assertEqual(early["missing"], [1])
+        self.assertEqual(early["proof_level"],
+                         "received_buffered_not_applied")
+        self.assertEqual(
+            early["nack_envelope"]["payload"]["reason"],
+            "out_of_order_buffered")
+        self.assertEqual(receiver("board")["members"], [])
+        # Buffered duplicate is still a duplicate, not a re-buffer.
+        dup = receiver("transport_receive",
+                       envelope=second["envelope"],
+                       recipient="merlin")
+        self.assertEqual(dup["status"], "duplicate")
+        drained = receiver("transport_receive",
+                           envelope=first["envelope"],
+                           recipient="merlin")
+        self.assertEqual(
+            [(o["sequence"], o["status"])
+             for o in drained["outcomes"]],
+            [(1, "applied"), (2, "applied")])
+        self.assertEqual(drained["next_expected"], 3)
+        self.assertEqual(drained["buffered"], [])
+        self.assertEqual(
+            sorted(m["name"]
+                   for m in receiver("board")["members"]),
+            ["anu-muse", "nova"])
+        status = receiver("transport_status")
+        inbound = status["inbound"][0]
+        self.assertEqual(inbound["applied"], [1, 2])
+        self.assertEqual(inbound["duplicates"], 1)
+
+    def test_transport_baseline_and_buffer_cap(self):
+        _sp, _rp, sender, receiver = self._transport_pair()
+        packed = sender("transport_pack", sender="anu-muse",
+                        recipient="merlin", sequence=41)
+        refused = receiver("transport_receive",
+                           envelope=packed["envelope"],
+                           recipient="merlin")
+        self.assertEqual(refused["status"], "buffered")
+        self.assertEqual(refused["missing"][0], 1)
+        fresh = os.path.join(self.tmp.name, "fresh.json")
+        based = team_os(action="transport_receive",
+                        envelope=packed["envelope"],
+                        recipient="merlin", accept_baseline=True,
+                        path=fresh, now=self.now)
+        self.assertEqual(based["status"], "applied")
+        self.assertEqual(based["outcomes"][0]["status"],
+                         "baseline_accepted")
+        self.assertEqual(based["next_expected"], 42)
+        # Buffer cap: 64 out-of-order control envelopes held, the
+        # 65th is nack-rejected named, nothing silently dropped.
+        ack_for = {"sender": "merlin", "stream": "board",
+                   "sequence": 1, "envelope_hash": "b" * 64}
+        capped = os.path.join(self.tmp.name, "capped.json")
+        last = None
+        for seq in range(2, 67):
+            env = sender("transport_pack", sender="anu-muse",
+                         recipient="merlin", envelope_kind="ack",
+                         ack_for=ack_for, sequence=seq)["envelope"]
+            last = team_os(action="transport_receive", envelope=env,
+                           recipient="merlin", path=capped,
+                           now=self.now)
+        self.assertEqual(last["status"], "rejected_buffer_full")
+        self.assertEqual(len(last["buffered"]), 64)
+
+    def test_transport_ack_tracking_nack_and_retry_plan(self):
+        _sp, _rp, sender, receiver = self._transport_pair()
+        packed = sender("transport_pack", sender="anu-muse",
+                        recipient="merlin")
+        marked = sender("transport_mark_sent", sender="anu-muse",
+                        sequence=1, channel="whatsapp")
+        self.assertEqual(marked["proof_level"],
+                         "handed_off_claimed")
+        self.assertEqual(marked["attempts"], 1)
+        self.assertIn("delivery is proven only",
+                      marked["proof_note"])
+        plan = sender("transport_retry_plan", sender="anu-muse",
+                      sequence=1, base_delay_seconds=10,
+                      max_delay_seconds=100,
+                      max_attempts=5)["plans"][0]
+        again = sender("transport_retry_plan", sender="anu-muse",
+                       sequence=1, base_delay_seconds=10,
+                       max_delay_seconds=100,
+                       max_attempts=5)["plans"][0]
+        self.assertEqual(plan, again)  # deterministic jitter
+        delays = [s["delay_seconds"] for s in plan["schedule"]]
+        self.assertEqual([s["attempt"] for s in plan["schedule"]],
+                         [2, 3, 4, 5])
+        self.assertTrue(all(d <= 100 for d in delays))
+        self.assertTrue(all(
+            s["proof_level"] == "planned_not_sent"
+            for s in plan["schedule"]))
+        ats = [s["at"] for s in plan["schedule"]]
+        self.assertEqual(ats, sorted(ats))
+        self.assertFalse(plan["exhausted"])
+        # Nack from peer: rejected_by_peer + retry plan in outcome.
+        nack = receiver(
+            "transport_pack", sender="merlin",
+            recipient="anu-muse", envelope_kind="nack",
+            ack_for={"sender": "anu-muse", "stream": "board",
+                     "sequence": 1,
+                     "envelope_hash":
+                         packed["envelope"]["envelope_hash"]},
+            reason="sync conflict, resend snapshot")
+        self.assertTrue(nack["ok"], nack)
+        got = sender("transport_receive",
+                     envelope=nack["envelope"],
+                     recipient="anu-muse")
+        self.assertEqual(got["status"], "nacked")
+        self.assertEqual(got["outcomes"][0]["retry_plan"]
+                         ["proof_level"], "rejected_by_peer")
+        status = sender("transport_status")
+        self.assertEqual(len(status["unacked"]), 1)
+        self.assertEqual(status["unacked"][0]["nack_reason"],
+                         "sync conflict, resend snapshot")
+        # Orphan ack names nothing tracked: recorded, marks nothing.
+        orphan = receiver(
+            "transport_pack", sender="merlin",
+            recipient="anu-muse", envelope_kind="ack",
+            ack_for={"sender": "anu-muse", "stream": "board",
+                     "sequence": 99, "envelope_hash": "c" * 64})
+        got = sender("transport_receive",
+                     envelope=orphan["envelope"],
+                     recipient="anu-muse")
+        self.assertEqual(got["status"], "orphan_ack")
+        # Exhausted plan: attempts at ceiling, no next retry.
+        for _ in range(4):
+            sender("transport_mark_sent", sender="anu-muse",
+                   sequence=1)
+        plan = sender("transport_retry_plan", sender="anu-muse",
+                      sequence=1, max_attempts=5)["plans"][0]
+        self.assertTrue(plan["exhausted"])
+        self.assertEqual(plan["schedule"], [])
+        self.assertIsNone(plan["next_retry_at"])
+
+    def test_transport_channel_file_and_http_roundtrip(self):
+        _sp, rp, sender, _receiver = self._transport_pair()
+        envelope = sender("transport_pack", sender="anu-muse",
+                          recipient="merlin")["envelope"]
+        for channel in ("file", "http-payload", "http"):
+            encoded = team_os(action="transport_encode",
+                              envelope=envelope, channel=channel,
+                              path=rp, now=self.now)
+            self.assertTrue(encoded["ok"], encoded)
+            self.assertEqual(encoded["proof_level"],
+                             "encoded_not_delivered")
+            self.assertLessEqual(encoded["bytes"], encoded["cap"])
+            decoded = team_os(action="transport_decode",
+                              channel=channel, payload=encoded,
+                              path=rp, now=self.now)
+            self.assertTrue(decoded["ok"], decoded)
+            self.assertEqual(decoded["proof_level"],
+                             "decoded_not_applied")
+            self.assertEqual(decoded["envelope"]["envelope_hash"],
+                             envelope["envelope_hash"])
+        # Pure codecs never create/mutate the receiver store.
+        self.assertFalse(os.path.exists(rp))
+        encoded = team_os(action="transport_encode",
+                          envelope=envelope, channel="http-payload",
+                          path=rp, now=self.now)
+        self.assertEqual((encoded["method"], encoded["path"]),
+                         ("POST", "/v1/devon/team-os"))
+        tampered = json.loads(json.dumps(encoded))
+        tampered["body"]["envelope"]["sequence"] = 9
+        out = team_os(action="transport_decode",
+                      channel="http-payload", payload=tampered,
+                      path=rp, now=self.now)
+        self.assertFalse(out["ok"])
+        self.assertIn("tampered", out["error"])
+        wrong = json.loads(json.dumps(encoded))
+        wrong["path"] = "/v1/devon/elsewhere"
+        out = team_os(action="transport_decode",
+                      channel="http-payload", payload=wrong,
+                      path=rp, now=self.now)
+        self.assertFalse(out["ok"])
+        self.assertIn("refusing other targets", out["error"])
+        file_enc = team_os(action="transport_encode",
+                           envelope=envelope, channel="file",
+                           path=rp, now=self.now)
+        self.assertTrue(file_enc["filename"].endswith(".json"))
+        bad_file = dict(file_enc)
+        bad_file["content"] = file_enc["content"].replace(
+            "anu-muse", "eve-muse")
+        out = team_os(action="transport_decode", channel="file",
+                      payload=bad_file, path=rp, now=self.now)
+        self.assertFalse(out["ok"])
+
+    def test_transport_channel_text_chunking_reassembly(self):
+        _sp, rp, sender, _receiver = self._transport_pair()
+        for index in range(12):
+            sender("claim", member="anu-muse",
+                   title=f"Chunk filler lane {index} " + "x" * 160,
+                   department="queue",
+                   files=[f"dir{index}/file.py"])
+        envelope = sender("transport_pack", sender="anu-muse",
+                          recipient="merlin")["envelope"]
+        for channel in ("telegram", "whatsapp"):
+            encoded = team_os(action="transport_encode",
+                              envelope=envelope, channel=channel,
+                              path=rp, now=self.now)
+            self.assertTrue(encoded["ok"], encoded)
+            self.assertGreater(encoded["chunk_count"], 1)
+            self.assertLessEqual(encoded["max_chunk_chars"],
+                                 encoded["cap"])
+            self.assertTrue(all(len(c) <= 4096
+                                for c in encoded["chunks"]))
+            shuffled = list(reversed(encoded["chunks"]))
+            decoded = team_os(action="transport_decode",
+                              channel=channel, chunks=shuffled,
+                              path=rp, now=self.now)
+            self.assertTrue(decoded["ok"], decoded)
+            self.assertEqual(decoded["envelope"]["envelope_hash"],
+                             envelope["envelope_hash"])
+            # Exact duplicate chunk tolerated and counted.
+            decoded = team_os(
+                action="transport_decode", channel=channel,
+                chunks=encoded["chunks"] + [encoded["chunks"][0]],
+                path=rp, now=self.now)
+            self.assertEqual(
+                decoded["duplicate_chunks_ignored"], 1)
+            # Missing chunk named.
+            out = team_os(action="transport_decode",
+                          channel=channel,
+                          chunks=encoded["chunks"][1:],
+                          path=rp, now=self.now)
+            self.assertFalse(out["ok"])
+            self.assertIn("missing chunk(s) [1]", out["error"])
+            # Tampered chunk payload refused by chunk hash.
+            head, piece = encoded["chunks"][0].split("\n", 1)
+            flip = "A" if piece[0] != "A" else "B"
+            forged = head + "\n" + flip + piece[1:]
+            out = team_os(
+                action="transport_decode", channel=channel,
+                chunks=[forged] + encoded["chunks"][1:],
+                path=rp, now=self.now)
+            self.assertFalse(out["ok"])
+            self.assertIn("tampered chunk", out["error"])
+            # Oversized chunk refused by cap.
+            out = team_os(action="transport_decode",
+                          channel=channel,
+                          chunks=[encoded["chunks"][0] + "A" * 4096],
+                          path=rp, now=self.now)
+            self.assertFalse(out["ok"])
+            self.assertIn("exceeds cap", out["error"])
+            # Wrong channel label refused.
+            other = "whatsapp" if channel == "telegram" \
+                else "telegram"
+            out = team_os(action="transport_decode",
+                          channel=other, chunks=encoded["chunks"],
+                          path=rp, now=self.now)
+            self.assertFalse(out["ok"])
+
+    def test_transport_tamper_misdirected_and_sync_conflict(self):
+        _sp, rp, sender, receiver = self._transport_pair()
+        envelope = sender("transport_pack", sender="anu-muse",
+                          recipient="merlin")["envelope"]
+        receiver("register", member="merlin",
+                 departments=["runtime"])
+        with open(rp, "rb") as fh:
+            before = fh.read()
+        tampered = json.loads(json.dumps(envelope))
+        tampered["payload"]["board"]["members"][0][
+            "departments"] = ["pwned"]
+        out = receiver("transport_receive", envelope=tampered,
+                       recipient="merlin")
+        self.assertFalse(out["ok"])
+        self.assertIn("tampered", out["error"])
+        with open(rp, "rb") as fh:
+            self.assertEqual(fh.read(), before)
+        out = receiver("transport_receive", envelope=envelope,
+                       recipient="striker")
+        self.assertFalse(out["ok"])
+        self.assertIn("misdirected", out["error"])
+        bad = json.loads(json.dumps(envelope))
+        bad["sequence"] = 0
+        out = receiver("transport_receive", envelope=bad,
+                       recipient="merlin")
+        self.assertFalse(out["ok"])
+        # Sync conflict: receiver's anu-muse differs, no base proof.
+        receiver("register", member="anu-muse",
+                 departments=["different"])
+        got = receiver("transport_receive", envelope=envelope,
+                       recipient="merlin")
+        self.assertEqual(got["status"],
+                         "rejected_sync_conflict")
+        self.assertEqual(got["proof_level"],
+                         "received_not_applied")
+        self.assertEqual(
+            got["nack_envelope"]["payload"]["reason"],
+            "rejected_sync_conflict")
+        self.assertEqual(got["next_expected"], 2)
+        member = [m for m in receiver("board")["members"]
+                  if m["name"] == "anu-muse"][0]
+        self.assertEqual(member["departments"], ["different"])
+        # Stream advanced: a corrected next snapshot applies.
+        sender("register", member="anu-muse",
+               departments=["queue", "different"], override=True)
+        fixed = sender("transport_pack", sender="anu-muse",
+                       recipient="merlin")
+        # Local member now differs from snapshot again by the
+        # union above; align receiver first, then it applies.
+        receiver("register", member="anu-muse",
+                 departments=["queue", "different"], override=True)
+        got = receiver("transport_receive",
+                       envelope=fixed["envelope"],
+                       recipient="merlin")
+        self.assertEqual(got["status"], "applied", got)
+
+    def test_transport_plain_wrapper_and_endpoint(self):
+        sp, rp, sender, _receiver = self._transport_pair()
+        out = team_os(action="plain", query="pack sync snapshot",
+                      sender="anu-muse", recipient="merlin",
+                      path=sp, now=self.now)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["action"], "transport_pack")
+        envelope = out["envelope"]
+        out = team_os(action="plain",
+                      query="sync transport status", path=sp,
+                      now=self.now)
+        self.assertEqual(out["action"], "transport_status")
+        self.assertEqual(len(out["unacked"]), 1)
+        out = team_os(action="plain", query="sync retry plan",
+                      sender="anu-muse", path=sp, now=self.now)
+        self.assertEqual(out["action"], "transport_retry_plan")
+        self.assertEqual(out["count"], 1)
+        out = team_os(action="plain",
+                      query="encode sync envelope for telegram",
+                      envelope=envelope, path=sp, now=self.now)
+        self.assertEqual(out["action"], "transport_encode")
+        self.assertEqual(out["channel"], "telegram")
+        from nomorals.tools.team_os import register
+        captured = {}
+
+        class FakeRegistry:
+            def register(self, name, **kw):
+                captured["meta"] = kw
+
+                def deco(fn):
+                    captured["fn"] = fn
+                    return fn
+                return deco
+
+        register(FakeRegistry())
+        self.assertIn("team.sync-envelope",
+                      captured["meta"]["metadata"]["graph"]
+                      ["outputs"])
+        os.environ["NOMORALS_TEAM_OS_PATH"] = rp
+        try:
+            got = captured["fn"](action="transport_receive",
+                                 envelope=envelope,
+                                 recipient="merlin",
+                                 channel="file")
+            self.assertTrue(got["ok"], got)
+            self.assertEqual(got["status"], "applied")
+            self.assertEqual(got["encoded_response"]["channel"],
+                             "file")
+        finally:
+            del os.environ["NOMORALS_TEAM_OS_PATH"]
+        from types import SimpleNamespace
+
+        from nomorals.api.devon_endpoints import DevonEndpoints
+        endpoint = DevonEndpoints.__new__(DevonEndpoints)
+        os.environ["NOMORALS_TEAM_OS_PATH"] = sp
+        try:
+            def request(command, query=None, body=None):
+                return SimpleNamespace(
+                    handler=SimpleNamespace(command=command),
+                    query=query or {}, json=lambda: body or {})
+
+            status, _, payload = endpoint.h_devon_team_os(request(
+                "GET", {"action": "transport_status"}))
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(payload)["action"],
+                             "transport_status")
+            status, _, payload = endpoint.h_devon_team_os(request(
+                "GET", {"q": "sync retry plan",
+                        "action": "plain"}))
+            self.assertEqual(status, 200)
+            for query in ({"action": "transport_pack",
+                           "sender": "anu-muse"},
+                          {"action": "transport_receive"},
+                          {"action": "plain",
+                           "q": "pack sync snapshot"}):
+                with self.assertRaises(Exception) as caught:
+                    endpoint.h_devon_team_os(request("GET", query))
+                self.assertIn("read-only", str(caught.exception))
+            status, _, payload = endpoint.h_devon_team_os(request(
+                "POST", body={"action": "transport_encode",
+                              "envelope": envelope,
+                              "channel": "whatsapp"}))
+            self.assertEqual(status, 200)
+            encoded = json.loads(payload)
+            self.assertEqual(encoded["proof_level"],
+                             "encoded_not_delivered")
+            status, _, payload = endpoint.h_devon_team_os(request(
+                "POST", body={"action": "transport_decode",
+                              "channel": "whatsapp",
+                              "chunks": encoded["chunks"]}))
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(payload)["proof_level"],
+                             "decoded_not_applied")
+        finally:
+            del os.environ["NOMORALS_TEAM_OS_PATH"]
+
+
 
 class TeamOSBreakerRegressionTests(unittest.TestCase):
     """Striker BROKEN findings 1-10 on a2bb4cc, each test-pinned."""

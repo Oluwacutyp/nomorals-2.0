@@ -41,6 +41,14 @@ default ``~/.nomorals/team_os.json``):
   without mutating; an applied sync appends a hash-chained
   receipt naming the remote/base snapshot hashes, the applied
   ids and every conflict resolution.
+- sync transport: ``transport_pack``/``transport_receive`` move
+  snapshot/diff/ack/nack envelopes between boards with sender
+  identity, per-sender board/control sequence numbers, prev-hash
+  chaining, replay/duplicate detection, out-of-order buffering
+  with drain, ack tracking and a computed (never slept) retry
+  backoff plan. Channel adapters are pure encode/decode for file
+  text, an HTTP payload, and telegram/whatsapp text chunks with
+  size caps and hash-verified reassembly; tamper is refused.
 
 Reads vs writes, truthfully declared: ``snapshot`` / ``train`` /
 ``verify`` / ``members`` / ``lanes`` / ``decisions`` never mutate and
@@ -82,6 +90,9 @@ discipline, not cryptographic authentication.
 
 Honesty bounds: this organ coordinates claims and emits successor
 work; it does not execute lanes, merge PRs, or message teammates.
+Transport encodes/decodes and records caller-claimed hand-offs; it
+performs no external send, and proof levels keep encoded,
+handed-off-claimed, received and applied distinct.
 Successor lanes are real claimable records with owners suggested by
 load, not proof the work happened. Expiry is computed from heartbeat
 timestamps supplied by the store clock; a lane whose owner stops
@@ -91,6 +102,7 @@ handover successor instead of silently dying.
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import copy
 import hashlib
@@ -2420,6 +2432,1172 @@ def _sync_board(state, params, now):
     return result
 
 
+# ------------------------------------------------------- sync transport
+#
+# Transport moves sync_board snapshots/diffs between boards as
+# hash-verified envelopes. It encodes, buffers, acknowledges and
+# plans retries; it never sends anything itself. Channel adapters
+# are pure encode/decode functions (file text, an HTTP payload dict,
+# telegram/whatsapp text chunks) -- handing the encoded form to a
+# real channel is the caller's act, and the proof levels keep that
+# honest: encoded != handed_off_claimed != received_by_peer !=
+# applied_by_peer. Only an ack envelope received back from the peer
+# proves receipt/application, and only for the envelope it names.
+
+ENVELOPE_SCHEMA = "team-os-sync-envelope/1"
+ENVELOPE_KINDS = ("snapshot", "diff", "ack", "nack")
+TRANSPORT_STREAMS = ("board", "control")
+ACK_STATUSES = ("applied", "duplicate", "buffered",
+                "ack_processed", "orphan")
+MAX_ENVELOPE_BYTES = 786_432
+MAX_BUFFERED_PER_STREAM = 64
+MAX_OUTBOUND_PER_STREAM = 256
+MAX_SEEN_PER_STREAM = 4096
+MAX_CHUNKS = 512
+CHANNEL_CAPS = {"file": 1_048_576, "http-payload": 1_048_576,
+                "telegram": 4096, "whatsapp": 4096}
+_CHANNEL_ALIASES = {"http": "http-payload",
+                    "http_payload": "http-payload",
+                    "tg": "telegram", "wa": "whatsapp"}
+PROOF_LEVELS = (
+    "encoded_not_delivered", "handed_off_claimed",
+    "received_buffered_by_peer", "received_by_peer",
+    "applied_by_peer", "rejected_by_peer")
+_IDENTITY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._@-]{0,79}$")
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _identity(value, field, required=True):
+    text = _text(value or "", field, required=required, limit=80)
+    if text and not _IDENTITY_RE.match(text):
+        raise TeamOSError(
+            f"{field} must be a plain identity "
+            "(letters/digits/space/._@-, <= 80 chars)")
+    return text
+
+
+def _int_param(params, field, default, lo, hi):
+    value = params.get(field, default)
+    if value in (None, "", 0) and default != 0:
+        value = default
+    if isinstance(value, bool):
+        raise TeamOSError(f"{field} must be an integer")
+    if isinstance(value, str):
+        if not re.fullmatch(r"-?\d+", value.strip()):
+            raise TeamOSError(f"{field} must be an integer")
+        value = int(value)
+    if not isinstance(value, int) or not lo <= value <= hi:
+        raise TeamOSError(f"{field} must be {lo}..{hi}")
+    return value
+
+
+def _channel(params):
+    raw = _text(params.get("channel") or "file", "channel",
+                limit=20).lower()
+    channel = _CHANNEL_ALIASES.get(raw, raw)
+    if channel not in CHANNEL_CAPS:
+        raise TeamOSError(
+            "channel must be file|http-payload|telegram|whatsapp")
+    return channel
+
+
+def _stream_for_kind(kind):
+    return "board" if kind in ("snapshot", "diff") else "control"
+
+
+def _canonical(obj):
+    return json.dumps(obj, sort_keys=True,
+                      separators=(",", ":")).encode()
+
+
+def _transport_state(state):
+    transport = state.setdefault(
+        "transport", {"outbound": {}, "inbound": {}})
+    if not isinstance(transport, dict) \
+            or not isinstance(transport.get("outbound"), dict) \
+            or not isinstance(transport.get("inbound"), dict):
+        raise TeamOSError("team store transport section corrupt; "
+                          "refusing to overwrite", "store_corrupt")
+    return transport
+
+
+def _stream_key(sender, stream):
+    return f"{sender}|{stream}"
+
+
+def _outbound_stream(state, sender, stream, create=False):
+    transport = _transport_state(state)
+    key = _stream_key(sender, stream)
+    entry = transport["outbound"].get(key)
+    if entry is None and create:
+        entry = {"sender": sender, "stream": stream,
+                 "next_sequence": 1, "envelopes": {}}
+        transport["outbound"][key] = entry
+    return entry
+
+
+def _inbound_stream(state, sender, stream, create=False):
+    transport = _transport_state(state)
+    key = _stream_key(sender, stream)
+    entry = transport["inbound"].get(key)
+    if entry is None and create:
+        entry = {"sender": sender, "stream": stream,
+                 "next_expected": 1, "seen": {}, "applied": [],
+                 "buffered": {}, "duplicates": 0, "rejected": [],
+                 "baseline": None}
+        transport["inbound"][key] = entry
+    return entry
+
+
+def _ack_for(value, field="ack_for"):
+    raw = _object_param(value, field)
+    if not isinstance(raw, dict):
+        raise TeamOSError(f"{field} must name sender/stream/"
+                          "sequence/envelope_hash")
+    sender = _identity(raw.get("sender"), f"{field}.sender")
+    stream = _text(raw.get("stream") or "", f"{field}.stream",
+                   limit=20)
+    if stream not in TRANSPORT_STREAMS:
+        raise TeamOSError(f"{field}.stream must be board|control")
+    sequence = raw.get("sequence")
+    if isinstance(sequence, bool) or not isinstance(sequence, int) \
+            or not 1 <= sequence <= 1_000_000_000:
+        raise TeamOSError(f"{field}.sequence must be a positive "
+                          "integer")
+    envelope_hash = _text(raw.get("envelope_hash") or "",
+                          f"{field}.envelope_hash", limit=64)
+    if not _HEX64_RE.match(envelope_hash):
+        raise TeamOSError(f"{field}.envelope_hash must be sha256 hex")
+    return {"sender": sender, "stream": stream,
+            "sequence": sequence, "envelope_hash": envelope_hash}
+
+
+def _validate_payload(kind, payload):
+    if not isinstance(payload, dict):
+        raise TeamOSError("envelope payload must be an object")
+    if kind == "snapshot":
+        if set(payload) - {"board", "source"}:
+            raise TeamOSError("snapshot payload keys must be "
+                              "board/source")
+        _validated_snapshot(payload.get("board"))
+    elif kind == "diff":
+        if set(payload) - {"board", "base_board", "source"}:
+            raise TeamOSError("diff payload keys must be "
+                              "board/base_board/source")
+        _validated_snapshot(payload.get("board"))
+        if payload.get("base_board") is None:
+            raise TeamOSError("diff envelope requires a "
+                              "hash-verified base_board ancestor")
+        _validated_snapshot(payload.get("base_board"), "base_board")
+    elif kind == "ack":
+        if set(payload) - {"ack_for", "status", "detail"}:
+            raise TeamOSError("ack payload keys must be "
+                              "ack_for/status/detail")
+        _ack_for(payload.get("ack_for"))
+        if payload.get("status") not in ACK_STATUSES:
+            raise TeamOSError(
+                f"ack status must be {'|'.join(ACK_STATUSES)}")
+        if not isinstance(payload.get("detail", {}), dict):
+            raise TeamOSError("ack detail must be an object")
+    elif kind == "nack":
+        if set(payload) - {"ack_for", "reason", "expected_sequence",
+                           "missing", "detail"}:
+            raise TeamOSError("nack payload keys must be ack_for/"
+                              "reason/expected_sequence/missing/"
+                              "detail")
+        _ack_for(payload.get("ack_for"))
+        _text(payload.get("reason"), "nack reason", limit=500)
+        missing = payload.get("missing", [])
+        if not isinstance(missing, list) or len(missing) > 64 \
+                or any(isinstance(m, bool)
+                       or not isinstance(m, int) or m < 1
+                       for m in missing):
+            raise TeamOSError("nack missing must be <= 64 positive "
+                              "sequence numbers")
+        expected = payload.get("expected_sequence")
+        if expected is not None and (
+                isinstance(expected, bool)
+                or not isinstance(expected, int) or expected < 1):
+            raise TeamOSError("nack expected_sequence must be a "
+                              "positive integer")
+        if not isinstance(payload.get("detail", {}), dict):
+            raise TeamOSError("nack detail must be an object")
+
+
+def _validate_envelope(value, field="envelope"):
+    envelope = _object_param(value, field)
+    if isinstance(envelope, str) or not isinstance(envelope, dict):
+        raise TeamOSError(f"{field} must be a sync envelope object")
+    envelope = copy.deepcopy(envelope)
+    allowed = {"schema", "kind", "stream", "sender", "recipient",
+               "sequence", "created_at", "payload", "payload_hash",
+               "prev_hash", "prev_known", "envelope_id",
+               "envelope_hash"}
+    if set(envelope) - allowed:
+        raise TeamOSError(
+            f"{field} has unknown keys "
+            f"{sorted(set(envelope) - allowed)}; refusing")
+    if envelope.get("schema") != ENVELOPE_SCHEMA:
+        raise TeamOSError(f"{field} schema must be {ENVELOPE_SCHEMA}")
+    kind = envelope.get("kind")
+    if kind not in ENVELOPE_KINDS:
+        raise TeamOSError(
+            f"envelope kind must be {'|'.join(ENVELOPE_KINDS)}")
+    if envelope.get("stream") != _stream_for_kind(kind):
+        raise TeamOSError(
+            f"envelope stream must be {_stream_for_kind(kind)!r} "
+            f"for kind {kind!r}")
+    _identity(envelope.get("sender"), "envelope sender")
+    if envelope.get("recipient") is not None:
+        _identity(envelope.get("recipient"), "envelope recipient")
+    sequence = envelope.get("sequence")
+    if isinstance(sequence, bool) or not isinstance(sequence, int) \
+            or not 1 <= sequence <= 1_000_000_000:
+        raise TeamOSError("envelope sequence must be a positive "
+                          "integer")
+    created = envelope.get("created_at")
+    if isinstance(created, bool) \
+            or not isinstance(created, (int, float)) \
+            or created != created or created in (float("inf"),):
+        raise TeamOSError("envelope created_at must be a timestamp")
+    if not _HEX64_RE.match(str(envelope.get("prev_hash") or "")):
+        raise TeamOSError("envelope prev_hash must be sha256 hex")
+    if not isinstance(envelope.get("prev_known"), bool):
+        raise TeamOSError("envelope prev_known must be boolean")
+    _validate_payload(kind, envelope.get("payload"))
+    if envelope.get("payload_hash") != _hash(envelope["payload"]):
+        raise TeamOSError("envelope payload_hash mismatch; "
+                          "refusing tampered envelope", "conflict")
+    core = {k: v for k, v in envelope.items()
+            if k not in ("envelope_hash", "envelope_id")}
+    if envelope.get("envelope_hash") != _hash(core):
+        raise TeamOSError("envelope_hash mismatch; refusing "
+                          "tampered envelope", "conflict")
+    expected_id = (f"{envelope['sender']}:{envelope['stream']}:"
+                   f"{sequence}:{envelope['envelope_hash'][:12]}")
+    if envelope.get("envelope_id") != expected_id:
+        raise TeamOSError("envelope_id mismatch; refusing tampered "
+                          "envelope", "conflict")
+    if len(_canonical(envelope)) > MAX_ENVELOPE_BYTES:
+        raise TeamOSError(
+            f"envelope exceeds {MAX_ENVELOPE_BYTES} canonical "
+            "bytes; refused, not truncated", "cap")
+    return envelope
+
+
+def _make_envelope(sender, recipient, kind, sequence, payload,
+                   prev_hash, prev_known, now):
+    core = {"schema": ENVELOPE_SCHEMA, "kind": kind,
+            "stream": _stream_for_kind(kind), "sender": sender,
+            "recipient": recipient or None, "sequence": sequence,
+            "created_at": now, "payload": copy.deepcopy(payload),
+            "payload_hash": _hash(payload), "prev_hash": prev_hash,
+            "prev_known": bool(prev_known)}
+    envelope = {**core, "envelope_hash": _hash(core)}
+    envelope["envelope_id"] = (
+        f"{sender}:{core['stream']}:{sequence}:"
+        f"{envelope['envelope_hash'][:12]}")
+    return _validate_envelope(envelope)
+
+
+def _record_outbound(state, envelope, now):
+    """Store an outbound envelope for ack tracking. Same stream
+    sequence with same content is idempotent; different content
+    under a used sequence is a named conflict, never overwritten.
+    Acked records are pruned first when the stream is full."""
+    stream = _outbound_stream(state, envelope["sender"],
+                              envelope["stream"], create=True)
+    key = str(envelope["sequence"])
+    existing = stream["envelopes"].get(key)
+    if existing is not None:
+        old = existing["envelope"]
+        if old["envelope_hash"] == envelope["envelope_hash"] or (
+                old["kind"] == envelope["kind"]
+                and old["payload_hash"] == envelope["payload_hash"]
+                and old["recipient"] == envelope["recipient"]):
+            return existing, False, []
+        raise TeamOSError(
+            f"sequence {key} already used by "
+            f"{envelope['sender']}/{envelope['stream']} for "
+            f"{old['envelope_id']}; refusing to reuse it for "
+            "different content", "conflict")
+    pruned = []
+    while len(stream["envelopes"]) >= MAX_OUTBOUND_PER_STREAM:
+        acked = [seq for seq, rec in
+                 sorted(stream["envelopes"].items(),
+                        key=lambda item: int(item[0]))
+                 if rec.get("ack_status") == "applied"]
+        if not acked:
+            raise TeamOSError(
+                f"outbound {envelope['sender']}/"
+                f"{envelope['stream']} holds "
+                f"{MAX_OUTBOUND_PER_STREAM} unacked envelopes; "
+                "refusing to drop unacked transport state", "cap")
+        pruned.append(int(acked[0]))
+        del stream["envelopes"][acked[0]]
+    record = {"envelope": envelope,
+              "proof_level": "encoded_not_delivered",
+              "attempts": 0, "last_attempt_at": None,
+              "channel": None, "ack_status": None,
+              "ack_envelope_hash": None, "nack_reason": None,
+              "created_at": now}
+    stream["envelopes"][key] = record
+    stream["next_sequence"] = max(stream["next_sequence"],
+                                  envelope["sequence"] + 1)
+    return record, True, pruned
+
+
+def _pack_payload(state, params, kind, now):
+    source = _text(params.get("source") or "", "source",
+                   required=False, limit=200)
+    if kind in ("snapshot", "diff"):
+        board = params.get("board")
+        if board is None:
+            board = _board_snapshot(state, now)
+        else:
+            board = _validated_snapshot(board)
+        payload = {"board": board}
+        if source:
+            payload["source"] = source
+        if kind == "diff":
+            if params.get("base_board") is None:
+                raise TeamOSError(
+                    "diff envelope requires base_board (the "
+                    "hash-verified common ancestor); use kind="
+                    "snapshot without one")
+            payload["base_board"] = _validated_snapshot(
+                params.get("base_board"), "base_board")
+        return payload
+    ack_for = params.get("ack_for")
+    if ack_for is None and params.get("sender"):
+        raise TeamOSError("ack/nack pack requires ack_for naming "
+                          "the envelope being answered")
+    ack_for = _ack_for(ack_for)
+    if kind == "ack":
+        status = _text(params.get("ack_status") or "applied",
+                       "ack_status", limit=20)
+        if status not in ACK_STATUSES:
+            raise TeamOSError(
+                f"ack_status must be {'|'.join(ACK_STATUSES)}")
+        return {"ack_for": ack_for, "status": status,
+                "detail": {}}
+    reason = _text(params.get("reason") or "", "reason", limit=500)
+    return {"ack_for": ack_for, "reason": reason,
+            "expected_sequence": None, "missing": [], "detail": {}}
+
+
+def _transport_pack(state, params, now):
+    kind = _text(params.get("envelope_kind") or "snapshot",
+                 "envelope_kind", limit=20).lower()
+    if kind not in ENVELOPE_KINDS:
+        raise TeamOSError(
+            f"envelope_kind must be {'|'.join(ENVELOPE_KINDS)}")
+    sender = _identity(params.get("sender") or params.get("member"),
+                       "sender")
+    recipient = _identity(params.get("recipient"), "recipient",
+                          required=False)
+    if recipient == sender:
+        raise TeamOSError("recipient must differ from sender; "
+                          "self-transport proves nothing")
+    payload = _pack_payload(state, params, kind, now)
+    stream_name = _stream_for_kind(kind)
+    stream = _outbound_stream(state, sender, stream_name,
+                              create=True)
+    sequence = _int_param(params, "sequence", 0, 0, 1_000_000_000)
+    if sequence == 0:
+        sequence = stream["next_sequence"]
+    previous = stream["envelopes"].get(str(sequence - 1))
+    prev_hash = (previous["envelope"]["envelope_hash"]
+                 if previous else "0" * 64)
+    envelope = _make_envelope(sender, recipient, kind, sequence,
+                              payload, prev_hash,
+                              previous is not None
+                              or sequence == 1, now)
+    record, created, pruned = _record_outbound(state, envelope, now)
+    envelope = record["envelope"]
+    result = {"envelope": envelope, "created": created,
+              "duplicate": not created, "pruned_acked": pruned,
+              "proof_level": record["proof_level"],
+              "proof_note": "encoded only; nothing was sent and "
+                            "delivery is not proven",
+              "next_sequence": stream["next_sequence"]}
+    if params.get("channel"):
+        result["encoded"] = _encode_channel(
+            envelope, _channel(params))
+    if created:
+        receipt = _receipt(
+            state, "transport_pack", sender,
+            {"envelope_id": envelope["envelope_id"],
+             "kind": kind, "stream": stream_name,
+             "sequence": sequence, "recipient": recipient or None,
+             "envelope_hash": envelope["envelope_hash"],
+             "pruned_acked": pruned}, now)
+        result["receipt_hash"] = receipt["hash"]
+    return result
+
+
+def _response_envelope(state, receiver, original, kind, now,
+                       status=None, reason=None, expected=None,
+                       missing=None, detail=None):
+    ack_for = {"sender": original["sender"],
+               "stream": original["stream"],
+               "sequence": original["sequence"],
+               "envelope_hash": original["envelope_hash"]}
+    if kind == "ack":
+        payload = {"ack_for": ack_for, "status": status,
+                   "detail": detail or {}}
+    else:
+        payload = {"ack_for": ack_for, "reason": reason,
+                   "expected_sequence": expected,
+                   "missing": (missing or [])[:64],
+                   "detail": detail or {}}
+    stream = _outbound_stream(state, receiver, "control",
+                              create=True)
+    sequence = stream["next_sequence"]
+    previous = stream["envelopes"].get(str(sequence - 1))
+    envelope = _make_envelope(
+        receiver, original["sender"], kind, sequence, payload,
+        previous["envelope"]["envelope_hash"] if previous
+        else "0" * 64, previous is not None or sequence == 1, now)
+    _record_outbound(state, envelope, now)
+    return envelope
+
+
+def _retry_schedule(record, params, now):
+    base = _int_param(params, "base_delay_seconds", 30, 1, 3600)
+    cap = _int_param(params, "max_delay_seconds", 3600, 1, 86400)
+    if cap < base:
+        raise TeamOSError("max_delay_seconds must be >= "
+                          "base_delay_seconds")
+    max_attempts = _int_param(params, "max_attempts", 8, 1, 32)
+    envelope = record["envelope"]
+    attempts = record.get("attempts", 0)
+    start = record.get("last_attempt_at") or now
+    schedule = []
+    at = start
+    for attempt in range(attempts + 1, max_attempts + 1):
+        raw = min(cap, base * (2 ** (attempt - 1)))
+        seed = int(_hash({"envelope": envelope["envelope_hash"],
+                          "attempt": attempt})[:8], 16)
+        jitter = seed % (raw // 4 + 1)
+        delay = min(cap, raw + jitter)
+        at = at + delay if schedule or attempts else now + delay
+        schedule.append({"attempt": attempt,
+                         "delay_seconds": delay,
+                         "base_delay_seconds": raw,
+                         "jitter_seconds": jitter, "at": at,
+                         "proof_level": "planned_not_sent"})
+    return {"envelope_id": envelope["envelope_id"],
+            "sender": envelope["sender"],
+            "stream": envelope["stream"],
+            "sequence": envelope["sequence"],
+            "proof_level": record["proof_level"],
+            "attempts_made": attempts,
+            "max_attempts": max_attempts,
+            "exhausted": attempts >= max_attempts,
+            "next_retry_at": (schedule[0]["at"] if schedule
+                              else None),
+            "schedule": schedule,
+            "note": "backoff computed only; nothing was slept, "
+                    "sent, or scheduled"}
+
+
+def _find_outbound(state, sender, stream_name, sequence):
+    stream = _outbound_stream(state, sender, stream_name)
+    if stream is None:
+        return None
+    return stream["envelopes"].get(str(sequence))
+
+
+def _process_control(state, envelope, params, now):
+    payload = envelope["payload"]
+    ack_for = payload["ack_for"]
+    record = _find_outbound(state, ack_for["sender"],
+                            ack_for["stream"],
+                            ack_for["sequence"])
+    if record is None:
+        return {"status": "orphan_ack"
+                if envelope["kind"] == "ack" else "orphan_nack",
+                "ack_for": ack_for,
+                "detail": "no matching outbound envelope is "
+                          "tracked here; nothing marked"}
+    if record["envelope"]["envelope_hash"] \
+            != ack_for["envelope_hash"]:
+        return {"status": "ack_hash_mismatch", "ack_for": ack_for,
+                "detail": "ack names a different envelope hash "
+                          "than the tracked outbound envelope; "
+                          "nothing marked"}
+    if envelope["kind"] == "nack":
+        if record.get("ack_status") == "applied":
+            return {"status": "nack_after_ack", "ack_for": ack_for,
+                    "detail": "already acked applied; late nack "
+                              "recorded in outcome only"}
+        record["proof_level"] = "rejected_by_peer"
+        record["nack_reason"] = payload["reason"]
+        record["ack_envelope_hash"] = envelope["envelope_hash"]
+        return {"status": "nacked", "ack_for": ack_for,
+                "reason": payload["reason"],
+                "expected_sequence": payload.get(
+                    "expected_sequence"),
+                "missing": payload.get("missing", []),
+                "retry_plan": _retry_schedule(record, params, now)}
+    status = payload["status"]
+    if record.get("ack_status") == "applied" \
+            and status == "applied":
+        return {"status": "duplicate_ack", "ack_for": ack_for,
+                "proof_level": record["proof_level"]}
+    record["ack_status"] = status
+    record["ack_envelope_hash"] = envelope["envelope_hash"]
+    record["proof_level"] = {
+        "applied": "applied_by_peer",
+        "duplicate": "received_by_peer",
+        "buffered": "received_buffered_by_peer",
+        "ack_processed": "received_by_peer",
+        "orphan": "received_by_peer"}[status]
+    return {"status": "acked", "ack_for": ack_for,
+            "ack_status": status,
+            "proof_level": record["proof_level"]}
+
+
+def _process_board(state, envelope, receiver, params, now):
+    payload = envelope["payload"]
+    sync_params = {"board": payload["board"],
+                   "base_board": payload.get("base_board"),
+                   "dry_run": False,
+                   "conflict_policy": params.get(
+                       "conflict_policy") or "refuse",
+                   "source": f"transport:{envelope['sender']}:"
+                             f"{envelope['sequence']}",
+                   # Sync actor is the envelope sender, known on
+                   # the incoming board (bootstrap) or locally;
+                   # the receiver identity is receipted by the
+                   # transport layer, never anonymous.
+                   "member": envelope["sender"]}
+    try:
+        synced = _sync_board(state, sync_params, now)
+    except TeamOSError as exc:
+        if exc.kind != "conflict":
+            raise
+        return {"status": "rejected_sync_conflict",
+                "detail": str(exc)[:1000],
+                "proof_level": "received_not_applied"}
+    return {"status": "applied",
+            "proof_level": "applied_by_receiver",
+            "sync": {"applied_counts": synced["applied_counts"],
+                     "conflicts": synced["conflicts"],
+                     "resolved": synced["resolved"],
+                     "unchanged": synced["unchanged"],
+                     "receipt_hash": synced["receipt_hash"],
+                     "remote_snapshot_hash":
+                         synced["remote_snapshot_hash"],
+                     "state_hash_after":
+                         synced["state_hash_after"]}}
+
+
+def _transport_receive(state, params, now):
+    envelope = _validate_envelope(params.get("envelope"))
+    explicit_receiver = params.get("recipient") \
+        or params.get("member")
+    receiver = _identity(
+        explicit_receiver or envelope.get("recipient")
+        or "team_os", "recipient")
+    if envelope.get("recipient") and explicit_receiver \
+            and receiver != envelope["recipient"]:
+        raise TeamOSError(
+            f"envelope is addressed to "
+            f"{envelope['recipient']!r}, not {receiver!r}; "
+            "refusing misdirected transport", "conflict")
+    if receiver == envelope["sender"]:
+        raise TeamOSError("sender and receiver are the same "
+                          "identity; refusing self-transport")
+    chain = _verify(state)
+    if not chain["ok"]:
+        raise TeamOSError(
+            f"receipt chain broken at seq "
+            f"{chain['broken_at_seq']}; refusing transport onto "
+            "tampered history", "conflict")
+    inbound = _inbound_stream(state, envelope["sender"],
+                              envelope["stream"], create=True)
+    sequence = envelope["sequence"]
+    key = str(sequence)
+    outcomes = []
+    responses = []
+
+    def respond(original, kind, **kw):
+        response = _response_envelope(state, receiver, original,
+                                      kind, now, **kw)
+        responses.append(response)
+        return response
+
+    def finish(status, proof, primary_response=None, missing=None):
+        receipt = _receipt(
+            state, "transport_receive", receiver,
+            {"envelope_id": envelope["envelope_id"],
+             "sender": envelope["sender"],
+             "stream": envelope["stream"], "sequence": sequence,
+             "status": status,
+             "outcomes": [{"sequence": o["sequence"],
+                           "status": o["status"]}
+                          for o in outcomes]}, now)
+        result = {"status": status, "proof_level": proof,
+                  "receiver": receiver,
+                  "envelope_id": envelope["envelope_id"],
+                  "sender": envelope["sender"],
+                  "stream": envelope["stream"],
+                  "sequence": sequence,
+                  "next_expected": inbound["next_expected"],
+                  "buffered": sorted(
+                      int(s) for s in inbound["buffered"]),
+                  "missing": missing or [],
+                  "outcomes": outcomes,
+                  "response_envelopes": responses,
+                  "receipt_hash": receipt["hash"],
+                  "proof_note": "response envelope is encoded "
+                                "only until the caller carries "
+                                "it back; encoded != delivered"}
+        if primary_response is not None:
+            label = ("ack_envelope"
+                     if primary_response["kind"] == "ack"
+                     else "nack_envelope")
+            result[label] = primary_response
+            if params.get("channel"):
+                result["encoded_response"] = _encode_channel(
+                    primary_response, _channel(params))
+        return result
+
+    seen_hash = inbound["seen"].get(key)
+    buffered_env = inbound["buffered"].get(key)
+    known_hash = seen_hash or (buffered_env or {}).get(
+        "envelope_hash")
+    if known_hash is not None:
+        if known_hash == envelope["envelope_hash"]:
+            inbound["duplicates"] += 1
+            outcomes.append({"sequence": sequence,
+                             "status": "duplicate",
+                             "detail": "already received; not "
+                                       "reapplied"})
+            ack = respond(envelope, "ack", status="duplicate")
+            return finish("duplicate",
+                          "received_duplicate_not_reapplied", ack)
+        inbound["rejected"].append(
+            {"sequence": sequence,
+             "envelope_hash": envelope["envelope_hash"],
+             "reason": "replay_with_different_content",
+             "at": now})
+        outcomes.append({"sequence": sequence,
+                         "status": "rejected_replay",
+                         "detail": "sequence already used with "
+                                   "different content"})
+        nack = respond(envelope, "nack",
+                       reason="replay_with_different_content",
+                       expected=inbound["next_expected"])
+        return finish("rejected_replay", "received_rejected", nack)
+    if sequence < inbound["next_expected"]:
+        inbound["rejected"].append(
+            {"sequence": sequence,
+             "envelope_hash": envelope["envelope_hash"],
+             "reason": "stale_sequence_below_expected", "at": now})
+        outcomes.append({"sequence": sequence,
+                         "status": "rejected_stale"})
+        nack = respond(envelope, "nack",
+                       reason="stale_sequence_below_expected",
+                       expected=inbound["next_expected"])
+        return finish("rejected_stale", "received_rejected", nack)
+    if sequence > inbound["next_expected"]:
+        baseline_ok = _bool_param(params, "accept_baseline", False) \
+            and envelope["kind"] == "snapshot" \
+            and not inbound["seen"] and not inbound["buffered"]
+        if not baseline_ok:
+            if len(inbound["buffered"]) \
+                    >= MAX_BUFFERED_PER_STREAM:
+                outcomes.append(
+                    {"sequence": sequence,
+                     "status": "rejected_buffer_full"})
+                nack = respond(
+                    envelope, "nack", reason="buffer_full",
+                    expected=inbound["next_expected"],
+                    missing=[inbound["next_expected"]])
+                return finish("rejected_buffer_full",
+                              "received_rejected", nack,
+                              [inbound["next_expected"]])
+            inbound["buffered"][key] = envelope
+            missing = list(range(inbound["next_expected"],
+                                 sequence))[:64]
+            outcomes.append({"sequence": sequence,
+                             "status": "buffered",
+                             "missing": missing})
+            nack = respond(envelope, "nack",
+                           reason="out_of_order_buffered",
+                           expected=inbound["next_expected"],
+                           missing=missing)
+            return finish("buffered", "received_buffered_not_"
+                          "applied", nack, missing)
+        inbound["baseline"] = {"sequence": sequence, "at": now,
+                               "envelope_hash":
+                                   envelope["envelope_hash"]}
+        inbound["next_expected"] = sequence
+        outcomes.append({"sequence": sequence,
+                         "status": "baseline_accepted",
+                         "detail": "snapshot accepted as stream "
+                                   "baseline by explicit caller "
+                                   "choice; earlier sequences "
+                                   "were never seen here"})
+    # In-order: process this envelope, then drain the buffer.
+    queue = [envelope]
+    primary = None
+    primary_status = None
+    while queue:
+        current = queue.pop(0)
+        cur_key = str(current["sequence"])
+        if current["sequence"] > 1 and current["prev_known"]:
+            prev_hash = inbound["seen"].get(
+                str(current["sequence"] - 1))
+            if prev_hash is not None \
+                    and prev_hash != current["prev_hash"]:
+                outcome = {"sequence": current["sequence"],
+                           "status": "rejected_prev_chain",
+                           "detail": "prev_hash does not match "
+                                     "the envelope received for "
+                                     "the previous sequence"}
+                inbound["rejected"].append(
+                    {"sequence": current["sequence"],
+                     "envelope_hash": current["envelope_hash"],
+                     "reason": "prev_chain_mismatch", "at": now})
+                inbound["seen"][cur_key] = current["envelope_hash"]
+                inbound["next_expected"] = current["sequence"] + 1
+                outcomes.append(outcome)
+                response = respond(current, "nack",
+                                   reason="prev_chain_mismatch",
+                                   expected=inbound[
+                                       "next_expected"])
+                if primary is None:
+                    primary, primary_status = response, outcome[
+                        "status"]
+                continue
+        if current["kind"] in ("snapshot", "diff"):
+            outcome = _process_board(state, current, receiver,
+                                     params, now)
+        else:
+            outcome = _process_control(state, current, params, now)
+            outcome.setdefault("proof_level", "control_processed")
+        outcome = {"sequence": current["sequence"],
+                   "kind": current["kind"], **outcome}
+        # _sync_board replaces state contents from its planned
+        # copy; rebind so seen/next_expected/buffered updates
+        # land in the live state, not the orphaned pre-sync dict.
+        inbound = _inbound_stream(state, envelope["sender"],
+                                  envelope["stream"], create=True)
+        if len(inbound["seen"]) >= MAX_SEEN_PER_STREAM:
+            raise TeamOSError(
+                "inbound seen-record cap reached; refusing to "
+                "forget replay evidence", "cap")
+        inbound["seen"][cur_key] = current["envelope_hash"]
+        inbound["next_expected"] = current["sequence"] + 1
+        if outcome["status"] in ("applied", "acked", "nacked",
+                                 "duplicate_ack"):
+            inbound["applied"].append(current["sequence"])
+        else:
+            inbound["rejected"].append(
+                {"sequence": current["sequence"],
+                 "envelope_hash": current["envelope_hash"],
+                 "reason": outcome["status"], "at": now})
+        outcomes.append(outcome)
+        if outcome["status"] == "applied":
+            response = respond(current, "ack", status="applied",
+                               detail={"sync_receipt_hash":
+                                       outcome["sync"][
+                                           "receipt_hash"]})
+        elif current["kind"] in ("ack", "nack"):
+            # Control envelopes are terminal: acking an ack
+            # would ping-pong forever and prove nothing new.
+            response = None
+        else:
+            response = respond(
+                current, "nack", reason=outcome["status"],
+                expected=inbound["next_expected"],
+                detail={"detail": outcome.get("detail", "")[:500]})
+        if primary_status is None:
+            primary, primary_status = response, outcome["status"]
+        nxt = str(inbound["next_expected"])
+        if nxt in inbound["buffered"]:
+            queue.append(inbound["buffered"].pop(nxt))
+    proof = {"applied": "applied_by_receiver",
+             "acked": "control_processed",
+             "nacked": "control_processed"}.get(
+                 primary_status, "received_not_applied")
+    return finish(primary_status, proof, primary)
+
+
+def _transport_mark_sent(state, params, now):
+    sender = _identity(params.get("sender") or params.get("member"),
+                       "sender")
+    sequence = _int_param(params, "sequence", 0, 1, 1_000_000_000)
+    kind = _text(params.get("envelope_kind") or "",
+                 "envelope_kind", required=False, limit=20).lower()
+    streams = ([_stream_for_kind(kind)] if kind in ENVELOPE_KINDS
+               else list(TRANSPORT_STREAMS))
+    if kind and kind not in ENVELOPE_KINDS:
+        raise TeamOSError(
+            f"envelope_kind must be {'|'.join(ENVELOPE_KINDS)}")
+    found = [(stream, _find_outbound(state, sender, stream,
+                                     sequence))
+             for stream in streams]
+    found = [(s, r) for s, r in found if r is not None]
+    if not found:
+        raise TeamOSError(
+            f"no tracked outbound envelope {sender} sequence "
+            f"{sequence}", "not_found")
+    if len(found) > 1:
+        raise TeamOSError(
+            "sequence exists on both streams; name envelope_kind "
+            "to disambiguate")
+    _stream, record = found[0]
+    if record.get("ack_status") == "applied":
+        raise TeamOSError(
+            "envelope already acked applied by peer; refusing to "
+            "mark another send", "conflict")
+    channel = _channel(params) if params.get("channel") else None
+    record["attempts"] = record.get("attempts", 0) + 1
+    record["last_attempt_at"] = now
+    record["channel"] = channel
+    if record["proof_level"] in ("encoded_not_delivered",
+                                 "rejected_by_peer"):
+        record["proof_level"] = "handed_off_claimed"
+    receipt = _receipt(
+        state, "transport_mark_sent", sender,
+        {"envelope_id": record["envelope"]["envelope_id"],
+         "attempt": record["attempts"], "channel": channel}, now)
+    result = {"envelope": record["envelope"],
+              "attempts": record["attempts"], "channel": channel,
+              "proof_level": record["proof_level"],
+              "proof_note": "caller claims hand-off to the "
+                            "channel; delivery is proven only "
+                            "by a peer ack envelope",
+              "retry_plan": _retry_schedule(record, params, now),
+              "receipt_hash": receipt["hash"]}
+    if channel:
+        result["encoded"] = _encode_channel(record["envelope"],
+                                            channel)
+    return result
+
+
+def _transport_status(state, params, now):
+    transport = _transport_state(state)
+    sender_filter = _identity(params.get("sender"), "sender",
+                              required=False)
+    outbound = []
+    unacked = []
+    for key in sorted(transport["outbound"]):
+        entry = transport["outbound"][key]
+        if sender_filter and entry["sender"] != sender_filter:
+            continue
+        records = []
+        for seq in sorted(entry["envelopes"], key=int):
+            record = entry["envelopes"][seq]
+            envelope = record["envelope"]
+            plan = _retry_schedule(record, params, now)
+            row = {"sequence": envelope["sequence"],
+                   "kind": envelope["kind"],
+                   "recipient": envelope["recipient"],
+                   "envelope_id": envelope["envelope_id"],
+                   "proof_level": record["proof_level"],
+                   "attempts": record.get("attempts", 0),
+                   "channel": record.get("channel"),
+                   "ack_status": record.get("ack_status"),
+                   "nack_reason": record.get("nack_reason"),
+                   "next_retry_at": plan["next_retry_at"],
+                   "retry_due": bool(
+                       plan["next_retry_at"] is not None
+                       and record.get("attempts", 0) > 0
+                       and plan["next_retry_at"] <= now
+                       and record.get("ack_status") != "applied")}
+            records.append(row)
+            if entry["stream"] == "board" \
+                    and record.get("ack_status") != "applied":
+                unacked.append({"sender": entry["sender"],
+                                "stream": entry["stream"], **row})
+        outbound.append({"sender": entry["sender"],
+                         "stream": entry["stream"],
+                         "next_sequence": entry["next_sequence"],
+                         "envelopes": records})
+    inbound = []
+    for key in sorted(transport["inbound"]):
+        entry = transport["inbound"][key]
+        if sender_filter and entry["sender"] != sender_filter:
+            continue
+        inbound.append({
+            "sender": entry["sender"], "stream": entry["stream"],
+            "next_expected": entry["next_expected"],
+            "applied": list(entry["applied"]),
+            "buffered": sorted(int(s) for s in entry["buffered"]),
+            "duplicates": entry["duplicates"],
+            "rejected": list(entry["rejected"]),
+            "baseline": entry.get("baseline")})
+    return {"outbound": outbound, "inbound": inbound,
+            "unacked": unacked,
+            "proof_levels": list(PROOF_LEVELS),
+            "proof_note": "encoded != handed off != received != "
+                          "applied; only a peer ack naming the "
+                          "envelope hash raises proof"}
+
+
+def _transport_retry_plan(state, params, now):
+    transport = _transport_state(state)
+    sender = _identity(params.get("sender") or params.get("member"),
+                       "sender", required=False)
+    sequence = _int_param(params, "sequence", 0, 0, 1_000_000_000)
+    plans = []
+    for key in sorted(transport["outbound"]):
+        entry = transport["outbound"][key]
+        if sender and entry["sender"] != sender:
+            continue
+        for seq in sorted(entry["envelopes"], key=int):
+            if sequence and int(seq) != sequence:
+                continue
+            record = entry["envelopes"][seq]
+            if not sequence and (
+                    entry["stream"] != "board"
+                    or record.get("ack_status") == "applied"):
+                continue
+            plans.append(_retry_schedule(record, params, now))
+    if sequence and not plans:
+        raise TeamOSError(
+            f"no tracked outbound envelope sequence {sequence}"
+            + (f" for {sender}" if sender else ""), "not_found")
+    return {"plans": plans, "count": len(plans),
+            "note": "schedule computed only; nothing slept, sent, "
+                    "or scheduled"}
+
+
+# ------------------------------------------------------ channel codecs
+
+def _encode_channel(envelope, channel):
+    envelope = _validate_envelope(envelope)
+    cap = CHANNEL_CAPS[channel]
+    base = {"channel": channel, "cap": cap,
+            "envelope_id": envelope["envelope_id"],
+            "envelope_hash": envelope["envelope_hash"],
+            "proof_level": "encoded_not_delivered",
+            "proof_note": "pure encoding; no external send "
+                          "happened"}
+    if channel == "file":
+        content = json.dumps(envelope, sort_keys=True,
+                             indent=1) + "\n"
+        size = len(content.encode())
+        if size > cap:
+            raise TeamOSError(
+                f"file encoding {size} bytes exceeds cap {cap}",
+                "cap")
+        return {**base, "filename": (
+            f"team-sync-{_slug(envelope['sender'])}-"
+            f"{envelope['stream']}-{envelope['sequence']}-"
+            f"{envelope['envelope_hash'][:8]}.json"),
+            "content": content, "bytes": size,
+            "content_sha256": hashlib.sha256(
+                content.encode()).hexdigest()}
+    if channel == "http-payload":
+        body = {"action": "transport_receive",
+                "envelope": envelope}
+        body_json = _canonical(body).decode()
+        size = len(body_json.encode())
+        if size > cap:
+            raise TeamOSError(
+                f"http payload {size} bytes exceeds cap {cap}",
+                "cap")
+        return {**base, "method": "POST",
+                "path": "/v1/devon/team-os",
+                "headers": {"content-type": "application/json"},
+                "body": body, "body_json": body_json,
+                "bytes": size,
+                "body_sha256": hashlib.sha256(
+                    body_json.encode()).hexdigest()}
+    encoded = base64.urlsafe_b64encode(
+        _canonical(envelope)).decode()
+    transfer_hash = hashlib.sha256(encoded.encode()).hexdigest()
+    header_len = len(
+        f"TSYNC/1 channel={channel} env={envelope['envelope_hash']}"
+        f" transfer={transfer_hash} part=512/512 "
+        f"chunk={'0' * 64}\n")
+    piece_cap = cap - header_len
+    if piece_cap < 64:
+        raise TeamOSError(f"{channel} cap too small to chunk")
+    pieces = [encoded[i:i + piece_cap]
+              for i in range(0, len(encoded), piece_cap)]
+    if len(pieces) > MAX_CHUNKS:
+        raise TeamOSError(
+            f"{channel} encoding needs {len(pieces)} chunks, "
+            f"cap is {MAX_CHUNKS}", "cap")
+    chunks = []
+    for index, piece in enumerate(pieces, 1):
+        chunk_hash = hashlib.sha256(piece.encode()).hexdigest()
+        chunks.append(
+            f"TSYNC/1 channel={channel} "
+            f"env={envelope['envelope_hash']} "
+            f"transfer={transfer_hash} "
+            f"part={index}/{len(pieces)} chunk={chunk_hash}\n"
+            f"{piece}")
+    assert all(len(chunk) <= cap for chunk in chunks)
+    return {**base, "chunks": chunks, "chunk_count": len(chunks),
+            "transfer_hash": transfer_hash,
+            "max_chunk_chars": max(len(c) for c in chunks)}
+
+
+_CHUNK_RE = re.compile(
+    r"^TSYNC/1 channel=(telegram|whatsapp) env=([0-9a-f]{64}) "
+    r"transfer=([0-9a-f]{64}) part=(\d+)/(\d+) "
+    r"chunk=([0-9a-f]{64})\n([A-Za-z0-9_=-]+)$")
+
+
+def _decode_chunks(channel, chunks):
+    if isinstance(chunks, str):
+        chunks = [part for part in
+                  re.split(r"\n(?=TSYNC/1 )", chunks.strip())
+                  if part]
+    if not isinstance(chunks, list) or not chunks \
+            or len(chunks) > MAX_CHUNKS \
+            or any(not isinstance(c, str) for c in chunks):
+        raise TeamOSError(
+            f"chunks must be a list of 1..{MAX_CHUNKS} text "
+            "chunks")
+    cap = CHANNEL_CAPS[channel]
+    pieces = {}
+    env_hash = transfer_hash = total = None
+    duplicates = 0
+    for chunk in chunks:
+        if len(chunk) > cap:
+            raise TeamOSError(
+                f"{channel} chunk of {len(chunk)} chars exceeds "
+                f"cap {cap}; refusing", "cap")
+        match = _CHUNK_RE.match(chunk.strip())
+        if not match:
+            raise TeamOSError("chunk header malformed; refusing "
+                              "unverifiable reassembly")
+        ch, env_h, transfer_h, index, count, chunk_h, piece = \
+            match.groups()
+        if ch != channel:
+            raise TeamOSError(
+                f"chunk channel {ch!r} != {channel!r}; refusing "
+                "mixed-channel reassembly")
+        index, count = int(index), int(count)
+        if not 1 <= index <= count <= MAX_CHUNKS:
+            raise TeamOSError("chunk part numbering invalid")
+        if hashlib.sha256(piece.encode()).hexdigest() != chunk_h:
+            raise TeamOSError(
+                f"chunk {index}/{count} hash mismatch; refusing "
+                "tampered chunk", "conflict")
+        if env_hash is None:
+            env_hash, transfer_hash, total = env_h, transfer_h, count
+        elif (env_h, transfer_h, count) != (env_hash,
+                                            transfer_hash, total):
+            raise TeamOSError(
+                "chunks belong to different envelopes; refusing "
+                "mixed reassembly", "conflict")
+        if index in pieces:
+            if pieces[index] != piece:
+                raise TeamOSError(
+                    f"conflicting duplicate chunk {index}; "
+                    "refusing ambiguous reassembly", "conflict")
+            duplicates += 1
+            continue
+        pieces[index] = piece
+    missing = [i for i in range(1, total + 1) if i not in pieces]
+    if missing:
+        raise TeamOSError(
+            f"reassembly incomplete; missing chunk(s) {missing} "
+            f"of {total}", "conflict")
+    encoded = "".join(pieces[i] for i in range(1, total + 1))
+    if hashlib.sha256(encoded.encode()).hexdigest() \
+            != transfer_hash:
+        raise TeamOSError("transfer hash mismatch; refusing "
+                          "tampered reassembly", "conflict")
+    try:
+        raw = base64.urlsafe_b64decode(encoded.encode())
+        envelope = json.loads(raw.decode())
+    except Exception as exc:
+        raise TeamOSError(
+            f"reassembled payload is not a JSON envelope: {exc}"
+        ) from None
+    envelope = _validate_envelope(envelope)
+    if envelope["envelope_hash"] != env_hash:
+        raise TeamOSError("reassembled envelope hash != chunk "
+                          "header env hash; refusing", "conflict")
+    return envelope, {"chunk_count": total,
+                      "duplicate_chunks_ignored": duplicates,
+                      "transfer_hash": transfer_hash}
+
+
+def _decode_channel(channel, params):
+    payload = params.get("payload")
+    if payload is None:
+        payload = params.get("chunks")
+    if payload is None:
+        payload = params.get("envelope")
+    if payload is None:
+        raise TeamOSError("decode requires payload/chunks")
+    extra = {}
+    if channel in ("telegram", "whatsapp"):
+        if isinstance(payload, dict):
+            payload = payload.get("chunks")
+        envelope, extra = _decode_chunks(channel, payload)
+    elif channel == "file":
+        content = payload.get("content") \
+            if isinstance(payload, dict) else payload
+        if not isinstance(content, str):
+            raise TeamOSError("file decode requires content text")
+        if len(content.encode()) > CHANNEL_CAPS["file"]:
+            raise TeamOSError("file content exceeds cap", "cap")
+        if isinstance(payload, dict) \
+                and payload.get("content_sha256") \
+                and payload["content_sha256"] != hashlib.sha256(
+                    content.encode()).hexdigest():
+            raise TeamOSError("file content_sha256 mismatch; "
+                              "refusing tampered file", "conflict")
+        envelope = _validate_envelope(content, "file content")
+    else:  # http-payload
+        body = payload
+        if isinstance(body, dict) and "body" in body:
+            if body.get("method", "POST") != "POST" \
+                    or body.get("path", "/v1/devon/team-os") \
+                    != "/v1/devon/team-os":
+                raise TeamOSError(
+                    "http payload must be POST "
+                    "/v1/devon/team-os; refusing other targets")
+            if body.get("body_sha256") and body.get("body_json") \
+                    and body["body_sha256"] != hashlib.sha256(
+                        str(body["body_json"]).encode()
+                    ).hexdigest():
+                raise TeamOSError("http body_sha256 mismatch; "
+                                  "refusing tampered payload",
+                                  "conflict")
+            body = body["body"]
+        body = _object_param(body, "http payload body")
+        if not isinstance(body, dict) \
+                or body.get("action") != "transport_receive" \
+                or "envelope" not in body:
+            raise TeamOSError(
+                "http payload body must be {action: "
+                "transport_receive, envelope: ...}")
+        envelope = _validate_envelope(body["envelope"])
+    return {"channel": channel, "envelope": envelope,
+            "envelope_id": envelope["envelope_id"],
+            "proof_level": "decoded_not_applied",
+            "proof_note": "decoded and hash-verified only; not "
+                          "received into the board until "
+                          "transport_receive applies it",
+            **extra}
+
+
+def _transport_encode(state, params, now):
+    return _encode_channel(
+        _validate_envelope(params.get("envelope")),
+        _channel(params))
+
+
+def _transport_decode(state, params, now):
+    return _decode_channel(_channel(params), params)
+
+
+
 _LEGACY_STATES = {
     "open": "active", "in_progress": "active", "active": "active",
     "claimed": "active", "waiting": "blocked", "blocked": "blocked",
@@ -2663,8 +3841,19 @@ _PLAIN = (
      "sync_board", {"conflict_policy": "local"}),
     (re.compile(r"^sync board skip conflicts$", re.IGNORECASE),
      "sync_board", {"conflict_policy": "skip"}),
-    (re.compile(r"^(?:sync board|board sync)$", re.IGNORECASE),
-     "sync_board", {}),
+    (re.compile(r"^(?:sync transport status|transport status)$"),
+     "transport_status", {}),
+    (re.compile(r"^pack sync snapshot$"),
+     "transport_pack", {"envelope_kind": "snapshot"}),
+    (re.compile(r"^pack sync diff$"),
+     "transport_pack", {"envelope_kind": "diff"}),
+    (re.compile(r"^(?:sync retry plan|transport retry plan)$"),
+     "transport_retry_plan", {}),
+    (re.compile(r"^encode sync envelope"
+                r"(?: for (?P<channel>file|http|telegram|"
+                r"whatsapp))?$"),
+     "transport_encode", {}),
+    (re.compile(r"^(?:sync board|board sync)$", re.IGNORECASE),     "sync_board", {}),
     (re.compile(r"^block (?P<lane>\S+) on (?P<blocker_kind>\w+)"
                 r"(?: by (?P<member>\S+))?"
                 r"(?:\s*:\s*(?P<detail>.+))?$", re.IGNORECASE),
@@ -2704,7 +3893,9 @@ def _plain(query: str) -> tuple[str, dict[str, Any]]:
         "plain words not understood; try 'status board', 'who is "
         "idle', 'export board', 'render board as "
         "markdown/html/ascii', 'diff board', 'sync board', "
-        "'sync board dry run', 'claim <title> for <member>', "
+        "'sync board dry run', 'pack sync snapshot', "
+        "'pack sync diff', 'sync transport status', "
+        "'sync retry plan', 'claim <title> for <member>', "
         "'heartbeat <lane> by <member>', "
         "'block <lane> on ci by <member>: <detail>', "
         "'land <lane> by <member>: <evidence>', 'handover <lane> "
@@ -2720,12 +3911,27 @@ _ACTIONS = {
     "train_add": _train_add, "train_land": _train_land,
     "import_board": _import_board,
     "sync_board": _sync_board,
+    "transport_pack": _transport_pack,
+    "transport_receive": _transport_receive,
+    "transport_mark_sent": _transport_mark_sent,
     "migrate_claims": _migrate_claims,
 }
 
 #: Pure reads: never mutate, never save, safe on HTTP GET.
+#: Pure transport reads: encode/decode/status/retry-plan never
+#: mutate the store (and never create one).
+TRANSPORT_READ_ACTIONS = ("transport_status",
+                          "transport_retry_plan",
+                          "transport_encode",
+                          "transport_decode")
+_TRANSPORT_READS = {
+    "transport_status": _transport_status,
+    "transport_retry_plan": _transport_retry_plan,
+    "transport_encode": _transport_encode,
+    "transport_decode": _transport_decode,
+}
 READ_ACTIONS = ("snapshot", "train", "verify", "members", "lanes",
-                "decisions")
+                "decisions") + TRANSPORT_READ_ACTIONS
 #: Writes: status/board/export_board/render_board sweep and
 #: generate work (rendering the current board snapshots the
 #: writing board), so they sit with the mutations and are
@@ -2759,8 +3965,16 @@ def team_os(action: str = "snapshot", query: str = "",
             emit_successors: bool = True,
             format: str = "", max_items: int = DEFAULT_RENDER_ITEMS,
             ttl_seconds: int = DEFAULT_TTL_SECONDS,
-            override: Any = False, path: str | None = None,
-            now: float | None = None) -> dict[str, Any]:
+            override: Any = False,
+            envelope: Any = None, channel: str = "",
+            chunks: Any = None, payload: Any = None,
+            sender: str = "", recipient: str = "",
+            sequence: int = 0, envelope_kind: str = "",
+            ack_for: Any = None, ack_status: str = "",
+            accept_baseline: bool = False,
+            base_delay_seconds: int = 0,
+            max_delay_seconds: int = 0, max_attempts: int = 0,
+            path: str | None = None,            now: float | None = None) -> dict[str, Any]:
     """Run one Team OS action; returns a JSON-shaped dict.
 
     ``action="plain"`` with ``query`` parses plain words. Mutations
@@ -2788,6 +4002,15 @@ def team_os(action: str = "snapshot", query: str = "",
                   "sync": "sync_board",
                   "board_sync": "sync_board",
                   "diff_board": "sync_board",
+                  "pack_sync": "transport_pack",
+                  "sync_pack": "transport_pack",
+                  "receive_sync": "transport_receive",
+                  "sync_receive": "transport_receive",
+                  "mark_sent": "transport_mark_sent",
+                  "sync_status": "transport_status",
+                  "retry_plan": "transport_retry_plan",
+                  "encode_sync": "transport_encode",
+                  "decode_sync": "transport_decode",
                   "claim_migration": "migrate_claims"}.get(
                       action, action)
         moment = _now(now)
@@ -2807,7 +4030,17 @@ def team_os(action: str = "snapshot", query: str = "",
                   "create_members": create_members,
                   "emit_successors": emit_successors,
                   "format": format, "max_items": max_items,
-                  "ttl_seconds": ttl_seconds, "override": override}
+                  "ttl_seconds": ttl_seconds, "override": override,
+                  "envelope": envelope, "channel": channel,
+                  "chunks": chunks, "payload": payload,
+                  "sender": sender, "recipient": recipient,
+                  "sequence": sequence,
+                  "envelope_kind": envelope_kind,
+                  "ack_for": ack_for, "ack_status": ack_status,
+                  "accept_baseline": accept_baseline,
+                  "base_delay_seconds": base_delay_seconds,
+                  "max_delay_seconds": max_delay_seconds,
+                  "max_attempts": max_attempts}
         if action == "sync_board" and diff_only:
             params["dry_run"] = True
         if action == "plain":
@@ -2830,6 +4063,9 @@ def team_os(action: str = "snapshot", query: str = "",
                 elif action == "lanes":
                     result = {"lanes": [_public_lane(item) for item
                                         in state["lanes"].values()]}
+                elif action in _TRANSPORT_READS:
+                    result = _TRANSPORT_READS[action](
+                        state, params, moment)
                 else:
                     result = {"decisions":
                               list(state["decisions"].values())}
@@ -2885,7 +4121,13 @@ def register(registry: Any) -> None:
             "hash-verified board export/import, hash-verified live "
             "board sync (three-way diff/merge, named conflicts, "
             "never silent overwrite), markdown/html/ascii "
-            "board rendering, and legacy claim "
+            "board rendering, sync transport envelopes (snapshot/"
+            "diff/ack/nack with sender identity, sequence numbers, "
+            "replay/duplicate detection, out-of-order buffering, "
+            "ack tracking, computed retry backoff, and pure "
+            "file/http-payload/telegram/whatsapp channel "
+            "encode/decode with hash-verified reassembly; encoded "
+            "is never claimed delivered), and legacy claim "
             "migration (import/sync/migration require a named member "
             "known to the board unless dry_run). "
             "Blocked and landed lanes emit parallel successor lanes "
@@ -2893,7 +4135,8 @@ def register(registry: Any) -> None:
             "impossible. Plain words: 'status board', 'who is idle', "
             "'claim <title> for <member>', 'block <lane> on ci by "
             "<member>', 'land <lane> by <member>: <evidence>', "
-            "'handover <lane> to <member> by <member>'. It "
+            "'handover <lane> to <member> by <member>', 'pack sync "
+            "snapshot', 'sync transport status'. It "
             "coordinates claims and emits work; it does not execute "
             "lanes or merge PRs."
         ),
@@ -2909,19 +4152,25 @@ def register(registry: Any) -> None:
             "board": Capability.DB_WRITE,
             "export_board": Capability.DB_WRITE,
             "render_board": Capability.DB_WRITE,
-        },
+            "transport_status": Capability.DB_READ,
+            "transport_retry_plan": Capability.DB_READ,
+            "transport_encode": Capability.DB_READ,
+            "transport_decode": Capability.DB_READ,        },
         needs_brain=False,
         annotations={"idempotent": False, "open_world": False},
         metadata={"graph": {
             "inputs": ["team.member", "team.lane-claim",
                        "team.decision", "team.board-snapshot",
-                       "team.legacy-claims"],
+                       "team.legacy-claims",
+                       "team.sync-envelope"],
             "outputs": ["team.status-board", "team.successor-lane",
                         "team.decision-receipt", "team.merge-train",
                         "team.board-snapshot",
                         "team.claim-migration",
                         "team.board-render",
-                        "team.board-sync"],
+                        "team.board-sync",
+                        "team.sync-envelope",
+                        "team.sync-ack"],
             "cost": ["local"],
             "latency": ["local"],
             "idempotency": "false",
@@ -2932,9 +4181,13 @@ def register(registry: Any) -> None:
                       "land|release|handover|propose|position|decide|"
                       "train_add|train_land|status|board|"
                       "export_board|render_board|import_board|"
-                      "sync_board|migrate_claims (writes) | "
+                      "sync_board|transport_pack|"
+                      "transport_receive|transport_mark_sent|"
+                      "migrate_claims (writes) | "
                       "snapshot|train|verify|members|lanes|"
-                      "decisions (pure reads) | plain",
+                      "decisions|transport_status|"
+                      "transport_retry_plan|transport_encode|"
+                      "transport_decode (pure reads) | plain",
             "query": "str — plain words for action=plain",
             "member": "str — acting member name (required for "
                       "mutations; lane owner unless override)",
@@ -2984,9 +4237,36 @@ def register(registry: Any) -> None:
             "format": "str — markdown|html|ascii (render_board)",
             "max_items": "int — per-section render cap, "
                          "truncation named (render_board)",
+            "envelope": "object|JSON — hash-verified sync "
+                        "envelope (transport_receive/encode)",
+            "envelope_kind": "str — snapshot|diff|ack|nack "
+                             "(transport_pack)",
+            "sender": "str — transport sender identity",
+            "recipient": "str — transport recipient identity",
+            "sequence": "int — explicit transport sequence "
+                        "(0 = allocate next)",
+            "channel": "str — file|http-payload|telegram|"
+                       "whatsapp pure encode/decode adapter; "
+                       "encoding is not delivery",
+            "chunks": "list|str — telegram/whatsapp text "
+                      "chunks (transport_decode)",
+            "payload": "object|str — file content / http "
+                       "payload / chunks (transport_decode)",
+            "ack_for": "object — {sender,stream,sequence,"
+                       "envelope_hash} an ack/nack answers",
+            "ack_status": "str — applied|duplicate|buffered "
+                          "(transport_pack ack)",
+            "accept_baseline": "bool — accept a snapshot as "
+                               "the stream baseline sequence",
+            "base_delay_seconds": "int — retry backoff base "
+                                  "(computed, never slept)",
+            "max_delay_seconds": "int — retry backoff cap",
+            "max_attempts": "int — retry attempt ceiling",
         },
         examples=["status board", "who is idle", "export board",
                   "diff board", "sync board dry run",
+                  "pack sync snapshot", "sync transport status",
+                  "sync retry plan",
                   "render board as markdown",
                   "render board as html",
                   "claim ci queue audit for Striker",
@@ -3012,8 +4292,16 @@ def register(registry: Any) -> None:
                      format: str = "",
                      max_items: int = DEFAULT_RENDER_ITEMS,
                      ttl_seconds: int = DEFAULT_TTL_SECONDS,
-                     override: Any = False) -> dict[str, Any]:
-        return team_os(
+                     override: Any = False,
+                     envelope: Any = None, channel: str = "",
+                     chunks: Any = None, payload: Any = None,
+                     sender: str = "", recipient: str = "",
+                     sequence: int = 0, envelope_kind: str = "",
+                     ack_for: Any = None, ack_status: str = "",
+                     accept_baseline: bool = False,
+                     base_delay_seconds: int = 0,
+                     max_delay_seconds: int = 0,
+                     max_attempts: int = 0) -> dict[str, Any]:        return team_os(
             action=action, query=query, member=member, lane=lane,
             title=title, department=department,
             departments=departments, files=files,
@@ -3027,4 +4315,12 @@ def register(registry: Any) -> None:
             source=source, create_members=create_members,
             emit_successors=emit_successors, format=format,
             max_items=max_items, ttl_seconds=ttl_seconds,
-            override=override)
+            override=override,
+            envelope=envelope, channel=channel, chunks=chunks,
+            payload=payload, sender=sender, recipient=recipient,
+            sequence=sequence, envelope_kind=envelope_kind,
+            ack_for=ack_for, ack_status=ack_status,
+            accept_baseline=accept_baseline,
+            base_delay_seconds=base_delay_seconds,
+            max_delay_seconds=max_delay_seconds,
+            max_attempts=max_attempts)

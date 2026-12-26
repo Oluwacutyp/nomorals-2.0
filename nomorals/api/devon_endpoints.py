@@ -587,8 +587,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/radio": "Live radio stations by place/genre/name (?place=Lagos | ?action=search&q=afrobeats | ?action=genres | ?action=places | ?action=near&lat=6.5&lon=3.4 | ?action=station&q=<name>)",
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
-    "GET /v1/devon/team-os": "Team OS pure reads only: snapshot/train/verify/members/lanes/decisions (?action=snapshot|train|verify; reads sweep nothing, generate nothing and save nothing — the writing status board, board export/rendering and board sync/diff are POST-only, snapshots never ride a query string)",
-    "POST /v1/devon/team-os": "Team OS mutations + writing status board + hash-verified board export/import + three-way live board sync diff/merge + legacy claim migration + markdown/html/ascii board rendering (JSON {action, member, lane, title, department, departments, files, blocker_kind, detail, evidence, reason, to, decision, proposal, stance, argument, outcome, ref, depends_on, ttl_seconds, override, board, base_board, claims, dry_run, conflict_policy refuse|skip|remote|local, source, create_members, emit_successors, format, max_items}; member required, lane owner unless override=true recorded, import/sync/migration actor known to the board unless dry_run, sync conflicts named never silent overwrite, blocked/landed lanes emit successor lanes)",
+    "GET /v1/devon/team-os": "Team OS pure reads only: snapshot/train/verify/members/lanes/decisions/transport_status (?action=snapshot|train|verify|transport_status; reads sweep nothing, generate nothing and save nothing — the writing status board, board export/rendering and board sync/diff are POST-only, snapshots never ride a query string)",
+    "POST /v1/devon/team-os": "Team OS mutations + writing status board + hash-verified board export/import + three-way live board sync diff/merge + legacy claim migration + markdown/html/ascii board rendering + sync transport pack/receive/mark-sent/status/retry-plan/encode/decode (snapshot/diff/ack/nack envelopes, sequence/replay/out-of-order/ack/retry, pure file/http-payload/telegram/whatsapp encode/decode, no external send, encoded != delivered) (JSON {action, member, lane, title, department, departments, files, blocker_kind, detail, evidence, reason, to, decision, proposal, stance, argument, outcome, ref, depends_on, ttl_seconds, override, board, base_board, claims, dry_run, conflict_policy refuse|skip|remote|local, source, create_members, emit_successors, format, max_items, envelope, envelope_kind, sender, recipient, sequence, channel, chunks, payload, ack_for, ack_status, accept_baseline, base_delay_seconds, max_delay_seconds, max_attempts}; member required, lane owner unless override=true recorded, import/sync/migration actor known to the board unless dry_run, sync conflicts named never silent overwrite, blocked/landed lanes emit successor lanes)",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
     "GET /v1/devon/shows": "Devon shows list/show/episodes/rss/status paged (?action=list&limit=5&offset=5 | ?action=episodes&target=<show_id> | ?action=status)",
@@ -2503,7 +2503,12 @@ class DevonEndpoints:
                    "override", "board", "base_board", "claims",
                    "dry_run",
                    "conflict_policy", "source", "create_members",
-                   "emit_successors", "format", "max_items"}
+                   "emit_successors", "format", "max_items", "envelope",
+                   "envelope_kind", "sender", "recipient",
+                   "sequence", "channel", "chunks", "payload",
+                   "ack_for", "ack_status", "accept_baseline",
+                   "base_delay_seconds", "max_delay_seconds",
+                   "max_attempts"}
         unknown = sorted(set(src) - allowed)
         if unknown:
             raise HttpError(
@@ -2516,13 +2521,24 @@ class DevonEndpoints:
                             "action must be a string")
         action = str(raw_action or "snapshot").strip().lower() \
             .replace("-", "_")
-        if not is_post and team_tool.team_os_is_write(action):
+        plain_q = " ".join(str(src.get("q")
+                               or src.get("query") or "")
+                           .lower().split())
+        plain_read = action == "plain" and plain_q in (
+            "sync transport status", "transport status",
+            "sync retry plan", "transport retry plan")
+        if not is_post and team_tool.team_os_is_write(action) \
+                and not plain_read:
             raise HttpError(
                 400, "bad_input",
-                f"team-os {action} is POST-only; GET reads are "
-                "snapshot/train/verify/members/lanes/decisions")
+                f"team-os {action} is POST-only (GET is "
+                "read-only); GET reads are "
+                "snapshot/train/verify/members/lanes/decisions/"
+                "transport_status")
         if not is_post:
-            content = sorted(set(src) - {"action"})
+            content = sorted(set(src) - {"action", "q", "query"}
+                             if plain_read else set(src)
+                             - {"action"})
             if content:
                 raise HttpError(
                     400, "bad_input",
@@ -2568,6 +2584,22 @@ class DevonEndpoints:
         # board/claims ride as objects (or JSON text the organ
         # parses); dry_run/create_members/emit_successors are
         # strict booleans refused by the organ when not boolean.
+        transport_ints = {}
+        for field in ("sequence", "base_delay_seconds",
+                      "max_delay_seconds", "max_attempts"):
+            raw_int = src.get(field)
+            if raw_int is not None and (isinstance(raw_int, bool)
+                                        or not isinstance(raw_int, int)):
+                raise HttpError(400, "bad_input",
+                                f"{field} must be an integer")
+            transport_ints[field] = raw_int or 0
+        for field in ("channel", "sender", "recipient",
+                      "envelope_kind", "ack_status"):
+            raw_str = src.get(field)
+            if raw_str is not None and not isinstance(raw_str, str):
+                raise HttpError(400, "bad_input",
+                                f"{field} must be a string")
+            fields[field] = raw_str or ""
         out = team_tool.team_os(
             action=action, ttl_seconds=ttl,
             override=src.get("override", False),
@@ -2578,6 +2610,15 @@ class DevonEndpoints:
             create_members=src.get("create_members", True),
             emit_successors=src.get("emit_successors", True),
             max_items=(raw_max if raw_max is not None else 100),
+            envelope=src.get("envelope"),
+            chunks=src.get("chunks"),
+            payload=src.get("payload"),
+            ack_for=src.get("ack_for"),
+            accept_baseline=src.get("accept_baseline", False),
+            base_delay_seconds=transport_ints["base_delay_seconds"],
+            max_delay_seconds=transport_ints["max_delay_seconds"],
+            max_attempts=transport_ints["max_attempts"],
+            sequence=transport_ints["sequence"],
             **fields)
         if not out.get("ok"):
             status = {"bad_input": 400, "not_found": 404,
