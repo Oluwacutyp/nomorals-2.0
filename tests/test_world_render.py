@@ -2270,5 +2270,404 @@ class TestGalleryPublishPacket(unittest.TestCase):
         self.assertFalse(out["deployed"])
 
 
+class TestGalleryPublishAudit(unittest.TestCase):
+    def _gallery(self, **kw):
+        kwargs = dict(action="gallery", scene=BALL_SCENE,
+                      frame_count=6, stride=20, fps=6,
+                      pixel_width=96, pixel_height=72,
+                      thumbnail_width=48, thumbnail_height=36,
+                      publish_title="drop <b>gallery</b> |x|")
+        kwargs.update(kw)
+        out = world_render(**kwargs)
+        self.assertTrue(out["ok"], out)
+        return out
+
+    def _audit(self, out, packet=None, manifest=None):
+        return world_render(
+            action="gallery_audit",
+            publish_packet=packet if packet is not None
+            else out["publish_packet"],
+            gallery_manifest=manifest if manifest is not None
+            else out["gallery_manifest"])
+
+    @staticmethod
+    def _codes(audit):
+        return [row["code"] for row in audit["findings"]]
+
+    def test_audit_clean_receipt_verify_reaudit(self):
+        out = self._gallery()
+        audit = self._audit(out)
+        self.assertTrue(audit["ok"], audit)
+        self.assertTrue(audit["valid"], audit["findings"])
+        self.assertEqual(audit["verdict"], "clean")
+        self.assertFalse(audit["deployed"])
+        self.assertFalse(audit["published"])
+        # Every exported payload + poster + thumbnail rehashed.
+        self.assertGreaterEqual(audit["payloads_rehashed"], 5)
+        receipt = audit["audit_receipt"]
+        self.assertEqual(receipt["kind"],
+                         "world-gallery-audit/1")
+        core = {k: v for k, v in receipt.items()
+                if k != "audit_hash"}
+        self.assertEqual(kernel._hash(core),
+                         receipt["audit_hash"])
+        # Title rides only escaped in digest/receipt.
+        self.assertIn("&lt;b&gt;", audit["digest"])
+        self.assertNotIn("<b>", audit["digest"])
+        self.assertIn("\\|x\\|", audit["digest"])
+        verified = world_render(
+            action="gallery_audit_verify",
+            audit_receipt=receipt,
+            publish_packet=out["publish_packet"],
+            gallery_manifest=out["gallery_manifest"])
+        self.assertTrue(verified["valid"], verified)
+        self.assertEqual(verified["reaudit_hash"],
+                         audit["audit_hash"])
+        self.assertFalse(verified["published"])
+        # Deterministic: same pair, same audit hash.
+        self.assertEqual(self._audit(out)["audit_hash"],
+                         audit["audit_hash"])
+        # Tampered receipt (verdict flipped, rehashed) fails
+        # verdict recomputation.
+        forged = json.loads(json.dumps(receipt))
+        forged["verdict"] = "critical"
+        forged["valid"] = False
+        core = {k: v for k, v in forged.items()
+                if k != "audit_hash"}
+        forged["audit_hash"] = kernel._hash(core)
+        verified = world_render(
+            action="gallery_audit_verify",
+            audit_receipt=forged)
+        self.assertFalse(verified["valid"])
+        self.assertIn("verdict_mismatch",
+                      verified["findings"])
+
+    def test_audit_unprovisioned_honest_and_claimed_encoded(self):
+        with mock.patch.object(kernel.shutil, "which",
+                               return_value=None):
+            out = self._gallery()
+        audit = self._audit(out)
+        self.assertTrue(audit["valid"], audit["findings"])
+        self.assertEqual(audit["unavailable_formats"],
+                         ["webm", "mp4"])
+        honest = [r for r in audit["findings"]
+                  if r["code"] == "provision_required_honest"]
+        self.assertEqual(len(honest), 2)
+        self.assertTrue(all(r["severity"] == "info"
+                            for r in honest))
+        # Claiming the unprovisioned webm encoded is critical.
+        manifest = json.loads(json.dumps(
+            out["gallery_manifest"]))
+        webm = next(e for e in manifest["entries"]
+                    if e["format"] == "webm")
+        gif = next(e for e in manifest["entries"]
+                   if e["format"] == "gif")
+        webm["exported"] = True
+        webm["data_base64"] = gif["data_base64"]
+        webm["sha256"] = gif["sha256"]
+        audit = self._audit(out, manifest=manifest)
+        self.assertFalse(audit["valid"])
+        self.assertEqual(audit["verdict"], "critical")
+        self.assertIn("provision_claimed_encoded",
+                      self._codes(audit))
+        # Exported webm/mp4 without encoder receipt: proof
+        # missing, never claimed encoded on trust (only when
+        # the provision actually encoded them here).
+        out = self._gallery()
+        manifest = json.loads(json.dumps(
+            out["gallery_manifest"]))
+        stripped = 0
+        for entry in manifest["entries"]:
+            if entry["format"] in ("webm", "mp4") \
+                    and entry["exported"]:
+                entry.pop("encoder_receipt", None)
+                entry.pop("proof", None)
+                stripped += 1
+        if stripped:
+            audit = self._audit(out, manifest=manifest)
+            self.assertIn("provision_proof_missing",
+                          self._codes(audit))
+            self.assertFalse(audit["valid"])
+
+    def test_audit_forged_deployed_published_critical(self):
+        out = self._gallery(gallery_formats=["gif", "avi"])
+        packet = json.loads(json.dumps(out["publish_packet"]))
+        packet["deployed"] = True
+        packet["published"] = True
+        packet["publish_status"] = "live"
+        # Even a re-hashed forgery is critical, never fact.
+        core = {k: v for k, v in packet.items()
+                if k != "packet_hash"}
+        packet["packet_hash"] = kernel._hash(core)
+        audit = self._audit(out, packet=packet)
+        self.assertEqual(audit["verdict"], "critical")
+        self.assertFalse(audit["valid"])
+        for code in ("deployed_claim_forged",
+                     "published_claim_forged",
+                     "publish_status_claim_forged"):
+            row = next(r for r in audit["findings"]
+                       if r["code"] == code)
+            self.assertEqual(row["severity"], "critical")
+        self.assertFalse(audit["deployed"])
+        self.assertFalse(audit["published"])
+        self.assertIn("deployed=false", audit["digest"])
+
+    def test_audit_tamper_matrix(self):
+        out = self._gallery(
+            gallery_formats=["gif", "avi", "png"])
+
+        def mutated(fn):
+            manifest = json.loads(json.dumps(
+                out["gallery_manifest"]))
+            fn(manifest)
+            return self._audit(out, manifest=manifest)
+
+        # Payload swapped under an unchanged manifest hash:
+        # gallery_verify cannot see this, audit rehash does.
+        audit = mutated(lambda m: m["entries"][0].update(
+            data_base64=m["entries"][1]["data_base64"]))
+        self.assertIn("entry_payload_hash_mismatch",
+                      self._codes(audit))
+        self.assertIn("container_signature_mismatch",
+                      self._codes(audit))
+        audit = mutated(lambda m: m["entries"][0].update(
+            width=999))
+        self.assertIn("dimension_mismatch",
+                      self._codes(audit))
+        self.assertIn("manifest_hash_mismatch",
+                      self._codes(audit))
+        audit = mutated(lambda m: m["entries"][0].update(
+            duration_s=99.0))
+        self.assertIn("duration_mismatch",
+                      self._codes(audit))
+        audit = mutated(lambda m: m["entries"][0].update(
+            media_type="video/mp4"))
+        self.assertIn("media_type_mismatch",
+                      self._codes(audit))
+        audit = mutated(lambda m: m.update(
+            total_export_bytes=1))
+        self.assertIn("total_bytes_mismatch",
+                      self._codes(audit))
+        audit = mutated(lambda m: m["entries"].append(
+            dict(m["entries"][0])))
+        self.assertIn("duplicate_format", self._codes(audit))
+        audit = mutated(lambda m: m["entries"][0].update(
+            format="mov"))
+        self.assertIn("unknown_format", self._codes(audit))
+        # Unavailable format unnamed in the packet.
+        packet = json.loads(json.dumps(out["publish_packet"]))
+        packet["unavailable_formats"] = ["webm"]
+        audit = self._audit(out, packet=packet)
+        self.assertIn("unavailable_formats_mismatch",
+                      self._codes(audit))
+        # Closed vocabulary: every finding code/severity is
+        # from the fixed table.
+        for row in audit["findings"]:
+            self.assertEqual(
+                kernel.AUDIT_FINDING_SEVERITY[row["code"]],
+                row["severity"])
+
+    def test_audit_poster_thumbnail_binding(self):
+        out = self._gallery(gallery_formats=["gif", "png"])
+
+        def mutated(fn):
+            manifest = json.loads(json.dumps(
+                out["gallery_manifest"]))
+            fn(manifest)
+            return self._audit(out, manifest=manifest)
+
+        audit = mutated(lambda m: m["poster"].update(
+            sha256="0" * 64))
+        self.assertIn("poster_hash_mismatch",
+                      self._codes(audit))
+        self.assertIn("poster_binding_mismatch",
+                      self._codes(audit))
+        audit = mutated(lambda m: m["poster"].update(
+            index=99))
+        self.assertIn("poster_index_out_of_range",
+                      self._codes(audit))
+        # Thumbnail payload swapped for the poster: hash and
+        # re-derivation both refuse it.
+        audit = mutated(lambda m: m["thumbnail"].update(
+            data_base64=m["poster"]["data_base64"]))
+        self.assertIn("thumbnail_hash_mismatch",
+                      self._codes(audit))
+        self.assertIn("thumbnail_derivation_mismatch",
+                      self._codes(audit))
+        audit = mutated(lambda m: m["thumbnail"].update(
+            width=9999))
+        self.assertIn("thumbnail_upscale_claim",
+                      self._codes(audit))
+        packet = json.loads(json.dumps(out["publish_packet"]))
+        packet["poster_sha256"] = "f" * 64
+        audit = self._audit(out, packet=packet)
+        self.assertIn("poster_binding_mismatch",
+                      self._codes(audit))
+
+    def test_audit_secret_path_refusal_and_inapplicable(self):
+        out = self._gallery(gallery_formats=["gif"])
+        packet = json.loads(json.dumps(out["publish_packet"]))
+        packet["title"] = "token=supersecretvalue /home/x/y"
+        audit = self._audit(out, packet=packet)
+        self.assertFalse(audit["ok"])
+        self.assertIn("never echoes", audit["error"])
+        self.assertNotIn("supersecretvalue", audit["error"])
+        self.assertNotIn("/home/x", audit["error"])
+        manifest = json.loads(json.dumps(
+            out["gallery_manifest"]))
+        manifest["note"] = "/home/anu/private.txt"
+        audit = self._audit(out, manifest=manifest)
+        self.assertFalse(audit["ok"])
+        self.assertNotIn("/home/anu", audit["error"])
+        # Packet alone cannot be audited; manifest required.
+        audit = world_render(
+            action="gallery_audit",
+            publish_packet=out["publish_packet"])
+        self.assertFalse(audit["ok"])
+        self.assertIn("gallery_manifest is required",
+                      audit["error"])
+        # Inapplicable params refused named, never ignored.
+        for kw in (dict(action="gallery",
+                        preset="bouncing",
+                        audit_receipt="{}"),
+                   dict(action="render", preset="bouncing",
+                        publish_packet=out["publish_packet"]),
+                   dict(action="gallery_audit",
+                        publish_packet=out["publish_packet"],
+                        gallery_manifest=out[
+                            "gallery_manifest"],
+                        frame_count=4)):
+            refused = world_render(**kw)
+            self.assertFalse(refused["ok"], kw)
+            self.assertIn("refused, never",
+                          refused["error"])
+
+    def test_audit_plain_words_describe_register_endpoint(self):
+        for text in ("audit publish packet",
+                     "audit bouncing balls gallery",
+                     "audit the gallery packet"):
+            self.assertEqual(parse_ask(text)["action"],
+                             "gallery_audit", text)
+        # Word-boundary: gallery export words still export.
+        self.assertEqual(
+            parse_ask("export bouncing balls gallery")
+            ["action"], "gallery")
+        out = self._gallery(gallery_formats=["gif", "avi"])
+        asked = world_render(
+            action="ask", text="audit publish packet",
+            publish_packet=out["publish_packet"],
+            gallery_manifest=out["gallery_manifest"])
+        self.assertTrue(asked["valid"], asked)
+        described = world_render(action="describe")
+        for action in ("gallery_audit",
+                       "gallery_audit_verify"):
+            self.assertIn(action, described["actions"])
+        self.assertIn("gallery_audit",
+                      described["contracts"])
+        self.assertEqual(described["caps"]["audit_chars"],
+                         kernel.MAX_AUDIT_CHARS)
+        self.assertIn(
+            "deployed_claim_forged",
+            described["caps"]["audit_finding_codes"])
+        import pathlib
+        endpoint = pathlib.Path(
+            "nomorals/api/devon_endpoints.py").read_text()
+        self.assertIn("gallery_audit", endpoint)
+        self.assertIn(
+            'audit_receipt=params.get("audit_receipt")',
+            endpoint)
+        # Endpoint parity: POST audit 200, GET payload
+        # POST-only refused, GET audit without payload is a
+        # pure-read named refusal (no mutation surface).
+        from nomorals.api.devon_endpoints import (
+            DevonEndpoints, HttpError)
+        handler = DevonEndpoints.__new__(DevonEndpoints)
+
+        class FakeRequest:
+            def __init__(self, command, query, body=None):
+                self.query = query
+                self.handler = type(
+                    "H", (), {"command": command})
+                self._body = body or {}
+
+            def json(self):
+                return self._body
+
+        status, _ctype, payload = \
+            handler.h_devon_world_render(FakeRequest(
+                "POST", {}, {
+                    "action": "gallery_audit",
+                    "publish_packet": out["publish_packet"],
+                    "gallery_manifest":
+                        out["gallery_manifest"]}))
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(payload)["valid"])
+        for query in ({"action": "gallery_audit",
+                       "publish_packet": "{}"},
+                      {"action": "gallery_audit_verify",
+                       "audit_receipt": "{}"}):
+            with self.assertRaises(HttpError) as caught:
+                handler.h_devon_world_render(
+                    FakeRequest("GET", query))
+            self.assertEqual(caught.exception.status, 400)
+            self.assertIn("POST-only",
+                          caught.exception.message)
+        with self.assertRaises(HttpError) as caught:
+            handler.h_devon_world_render(FakeRequest(
+                "GET", {"action": "gallery_audit"}))
+        self.assertEqual(caught.exception.status, 400)
+        # Register parity: MEM_READ audit actions, receipt
+        # output, tool function audits from JSON strings.
+        captured = {}
+
+        class Registry:
+            def register(self, name, **kw):
+                captured.update(kw)
+                captured["name"] = name
+
+                def deco(fn):
+                    captured["func"] = fn
+                    return fn
+                return deco
+
+        import enum
+        import sys
+        import types
+        policy = types.ModuleType("nomorals.core.policy")
+        policy.Capability = enum.Enum(
+            "Capability", ["MEDIA", "MEM_READ"])
+        core = types.ModuleType("nomorals.core")
+        core.policy = policy
+        saved = {name: sys.modules.get(name) for name in
+                 ("nomorals.core", "nomorals.core.policy")}
+        sys.modules["nomorals.core"] = core
+        sys.modules["nomorals.core.policy"] = policy
+        try:
+            kernel.register(Registry())
+        finally:
+            for name, module in saved.items():
+                if module is None:
+                    sys.modules.pop(name, None)
+                else:
+                    sys.modules[name] = module
+        for action in ("gallery_audit",
+                       "gallery_audit_verify"):
+            self.assertEqual(
+                captured["action_capabilities"][action].name,
+                "MEM_READ")
+        self.assertIn("audit_receipt",
+                      captured["parameters"])
+        self.assertIn(
+            "render.gallery_audit_receipt",
+            captured["metadata"]["graph"]["outputs"])
+        audited = captured["func"](
+            action="gallery_audit",
+            publish_packet=json.dumps(out["publish_packet"]),
+            gallery_manifest=json.dumps(
+                out["gallery_manifest"]))
+        self.assertTrue(audited["valid"], audited)
+        self.assertFalse(audited["published"])
+
+
 if __name__ == "__main__":
     unittest.main()

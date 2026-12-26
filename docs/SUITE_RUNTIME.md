@@ -12,12 +12,12 @@ shard records its executed-vs-collected counts.
 
 - **Date:** 2026-12-24, wave-76 working tree
 - **Test files:** 3,095 (`tests/test_*.py`)
-- **Test functions:** 61,229 test functions (`def test_` in
+- **Test functions:** 61,236 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo :** 2,891,044 non-blank, non-comment lines across 7,201 files (1,940,099 lines in `nomorals/` across 4,063 files)
+- **Python in repo :** 2,892,268 non-blank, non-comment lines across 7,201 files (1,940,970 lines in `nomorals/` across 4,063 files)
 - **Tool census:** 1188 tools (1187 measured live 2026-12-23 wave-29
   integrator, isolated venv; +1 world_render delta-derived,
   exact-head measurement owed): 1188 names, 0 failed
@@ -33,6 +33,7 @@ shard records its executed-vs-collected counts.
 - **World video/GIF export:** `world_render` animate also exports real GIF89a (stdlib rasterize + LZW, NETSCAPE loop, fps delays, base64 + hashes) and a PNG frame-sequence video manifest; mp4 is `provision_required` (no stdlib H.264 encoder), never faked; no new tool, census unchanged.
 - **World audio mux:** `world_render` animate synthesizes a deterministic procedural soundtrack from the same states (ambient/motion/contact/pluck, stereo PCM): `wav` real WAV, `avi` real RIFF AVI muxing DIB frames + PCM interleaved with idx1, `audio=True` attaches WAV + sync manifest (audio hash bound to frame chain) to gif/png_sequence; sample/event/work/byte budgets refuse named; webm/mp4 then provisioned below; no new tool, census unchanged.
 - **World WebM/MP4 provision:** `world_render` animate `webm`/`mp4` probe ffmpeg/ffprobe + libvpx-vp9/libopus or libx264/aac encoders (version/capability receipt), encode the same raster frames + procedural PCM soundtrack via bounded subprocess (argv allowlist, no shell, timeout/input/output caps, temp cleanup, bitexact single-thread), verify streams/dimensions/duration with ffprobe plus full decode, and bind export/frame/chain/audio hashes + encoder receipt in the mux manifest; unprovisioned refuses `provision_required` naming the exact missing binary/codec + install hint + avi/gif/wav alternatives, never a faked container; encode budgets refuse named; no new tool, census unchanged.
+- **World gallery publish audit:** `world_render` `gallery_audit` read-only-audits the publish packet + gallery manifest (payload hash/bytes, container magic, media type, dimensions/duration/frame-count/fps/chain recomputed; `provision_required` never claimed encoded, exported webm/mp4 require encoder receipt; poster/thumbnail bound to frame hashes, thumbnail re-derived; unavailable formats named; forged deployed/published critical in a closed finding vocabulary; secret/path echo refused; escaped digest + hash-bound receipt, `gallery_audit_verify` recomputes/re-audits; packet/manifest/receipt POST-only, GET pure-read refusal; deployed/published always false); no new tool, census unchanged.
 - **How counted:** `scripts/count_lines.py` for lines and
   `grep -rhE '^\s*(async )?def test_' tests | wc -l` for test
   functions — same method `scripts/count_claims.py` uses for the
@@ -316,5 +317,5 @@ executed 61,972, passed 60,881, failed 0, errors 0,
 skipped 1,091.** Recorded green at wave-80 tree; live proof
 with Stephanie still owed (WA buttons tap, sparks, arena).
 
-Census 61,229 test functions / 3,095 test files; commands 1016
+Census 61,236 test functions / 3,095 test files; commands 1016
 (566 public), parity missing 0.

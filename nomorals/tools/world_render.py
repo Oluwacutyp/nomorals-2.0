@@ -36,7 +36,8 @@ color, depth-sorts by z, and projects through the camera.
 
 Actions: describe | validate | simulate | render | replay | ask |
 bridge | frames | animate | gallery |
-gallery_verify. Bridge converts a living_world
+gallery_verify | gallery_audit | gallery_audit_verify.
+Bridge converts a living_world
 snapshot/status payload (or a world id when that organ is in tree)
 into a kernel scene; frames renders successive snapshots as
 hash-chained frames; animate exports a bounded deterministic
@@ -77,7 +78,15 @@ publish packet binds manifest/poster/thumbnail/entry hashes
 for a host to act on -- deployed/published are always False
 from this organ; exporting a packet is not deploying it, and
 gallery_verify re-checks the packet hash without ever
-certifying a host deployment.
+certifying a host deployment. gallery_audit is the read-only
+publish audit over packet+manifest: payload/container/dimension/
+duration/chain recomputation, provision honesty, poster/
+thumbnail binding, unavailable naming, forged deployed/
+published as critical findings in a closed vocabulary, secret/
+path echo refusal, escaped digest, hash-bound audit receipt;
+gallery_audit_verify recomputes that receipt (and re-audits
+when packet+manifest ride along). Plain words: "audit publish
+packet" / "audit bouncing balls gallery" with the packet.
 Plain words build procedural scenes from a seed: "render a bouncing
 ball scene", "make a solar system seed 7", "render a city skyline
 at night", "simulate rain over a skyline for 120 steps as ascii",
@@ -121,7 +130,8 @@ __all__ = ["world_render", "register", "ACTIONS", "ENGINE_VERSION",
 ENGINE_VERSION = "world-kernel/1"
 ACTIONS = ("describe", "validate", "simulate", "render",
            "replay", "ask", "bridge", "frames", "animate",
-           "gallery", "gallery_verify")
+           "gallery", "gallery_verify", "gallery_audit",
+           "gallery_audit_verify")
 ANIMATION_FORMATS = ("animated_svg", "ascii_filmstrip",
                      "json_manifest", "gif", "png_sequence",
                      "avi", "wav", "webm", "mp4")
@@ -3904,6 +3914,841 @@ def _gallery_verify(packet: Any, manifest: Any = None
                      "cannot issue"}
 
 
+# --- Gallery publish audit ---------------------------------------
+# Read-only audit of a gallery manifest + publish packet pair.
+# gallery_verify only re-checks two hashes; the audit recomputes
+# everything a host would rely on before serving the packet:
+# payload hashes/bytes from the base64 itself, container magic,
+# media types, dimensions/duration/frame-count/fps/chain
+# consistency, provision honesty (a provision_required entry is
+# never claimed encoded, an exported webm/mp4 must carry its
+# encoder receipt), poster/thumbnail binding to the frame chain
+# (thumbnail re-derived from the poster raster), unavailable
+# formats named with reasons, and deployed/published enforced
+# False -- a forged True is a critical finding, never echoed as
+# fact. Findings use a closed vocabulary with fixed severities;
+# caller strings are never echoed raw (title rides only escaped
+# in the digest), and a packet/manifest carrying a secret or a
+# filesystem path in a free-text field is refused named without
+# echoing the value. The audit issues a hash-bound receipt;
+# gallery_audit_verify recomputes that receipt (and, when the
+# packet+manifest ride along, re-runs the whole audit).
+
+AUDIT_SEVERITIES = ("critical", "high", "medium", "low", "info")
+AUDIT_FINDING_SEVERITY = {
+    "deployed_claim_forged": "critical",
+    "published_claim_forged": "critical",
+    "publish_status_claim_forged": "critical",
+    "provision_claimed_encoded": "critical",
+    "unavailable_payload_present": "critical",
+    "packet_hash_mismatch": "high",
+    "manifest_hash_mismatch": "high",
+    "packet_manifest_binding_mismatch": "high",
+    "packet_entry_mismatch": "high",
+    "entry_payload_hash_mismatch": "high",
+    "entry_payload_missing": "high",
+    "poster_hash_mismatch": "high",
+    "thumbnail_hash_mismatch": "high",
+    "thumbnail_derivation_mismatch": "high",
+    "poster_binding_mismatch": "high",
+    "thumbnail_binding_mismatch": "high",
+    "provision_proof_missing": "high",
+    "container_signature_mismatch": "high",
+    "chain_hash_mismatch": "high",
+    "duplicate_format": "high",
+    "unknown_format": "high",
+    "entry_bytes_mismatch": "medium",
+    "poster_bytes_mismatch": "medium",
+    "thumbnail_bytes_mismatch": "medium",
+    "dimension_mismatch": "medium",
+    "duration_mismatch": "medium",
+    "frame_count_mismatch": "medium",
+    "fps_mismatch": "medium",
+    "media_type_mismatch": "medium",
+    "exported_formats_mismatch": "medium",
+    "unavailable_formats_mismatch": "medium",
+    "unavailable_reason_missing": "medium",
+    "total_bytes_mismatch": "medium",
+    "gallery_byte_budget_exceeded": "medium",
+    "manifest_kind_mismatch": "medium",
+    "poster_index_out_of_range": "medium",
+    "thumbnail_upscale_claim": "medium",
+    "png_frame_hash_mismatch": "high",
+    "png_manifest_hash_mismatch": "high",
+    "host_action_required_missing": "low",
+    "unavailable_format_named": "info",
+    "provision_required_honest": "info",
+}
+MAX_AUDIT_CHARS = 12_000_000
+_AUDIT_MEDIA_TYPES = {
+    "gif": "image/gif", "webm": "video/webm",
+    "mp4": "video/mp4", "avi": "video/x-msvideo",
+    "png_sequence": "application/json", "wav": "audio/wav"}
+_AUDIT_SECRET_RES = (
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+    re.compile(r"\b(?:ghp|gho|github_pat)_[A-Za-z0-9_]{8,}"),
+    re.compile(r"\bsk-[A-Za-z0-9_\-]{8,}"),
+    re.compile(r"\bAKIA[A-Z0-9]{12,}"),
+    re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._\-]{8,}"),
+    re.compile(r"(?i)\b(?:api[_-]?key|password|passwd|"
+               r"secret|access[_-]?token)\s*[:=]\s*\S+"),
+    re.compile(r"(?:^|[\s\"'(=])/(?:home|Users|root|etc|var|"
+               r"tmp|private)/\S*"),
+    re.compile(r"\b[A-Za-z]:\\\\\S+"),
+    re.compile(r"file://\S+"),
+)
+_AUDIT_SECRET_KEYS = {"password", "passwd", "secret",
+                      "api_key", "apikey", "access_token",
+                      "private_key", "credential",
+                      "credentials"}
+# Subtrees whose strings are organ-issued receipts/payloads, not
+# caller free text: base64 payloads, the encoder receipt (it
+# legitimately names the probed ffmpeg path), and the
+# provision_required contract (install hint).
+_AUDIT_SCAN_SKIP = {"data_base64", "encoder_receipt",
+                    "provision_required"}
+
+
+def _audit_escape(text: Any) -> str:
+    """Escape caller text for the plain-word digest: HTML and
+    markdown metacharacters neutralized, newlines flattened.
+    The raw value never rides in audit output."""
+    out = " ".join(str(text).split())
+    out = out.replace("\\", "\\\\")
+    for raw, esc in (("&", "&amp;"), ("<", "&lt;"),
+                     (">", "&gt;"), ('"', "&quot;"),
+                     ("'", "&#x27;"), ("`", "\\`"),
+                     ("|", "\\|"), ("[", "\\["),
+                     ("]", "\\]")):
+        out = out.replace(raw, esc)
+    return out[:200]
+
+
+def _audit_secret_field(obj: Any, path: str = "") -> str | None:
+    """Field path carrying a secret/filesystem path in caller
+    free text, or None. Returns the path only, never the
+    value, so the refusal cannot echo what it refuses."""
+    if isinstance(obj, dict):
+        for key, value in obj.items():
+            label = f"{path}.{key}" if path else str(key)
+            if str(key).lower() in _AUDIT_SECRET_KEYS \
+                    and value not in (None, "", False):
+                return label
+            if key in _AUDIT_SCAN_SKIP:
+                continue
+            found = _audit_secret_field(value, label)
+            if found:
+                return found
+    elif isinstance(obj, list):
+        for idx, value in enumerate(obj[:64]):
+            found = _audit_secret_field(value, f"{path}[{idx}]")
+            if found:
+                return found
+    elif isinstance(obj, str):
+        for pattern in _AUDIT_SECRET_RES:
+            if pattern.search(obj):
+                return path or "value"
+    return None
+
+
+def _audit_b64(value: Any) -> bytes | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return base64.b64decode(value, validate=True)
+    except (ValueError, binascii.Error):
+        return None
+
+
+def _audit_signature_ok(fmt: str, blob: bytes) -> bool:
+    if fmt == "gif":
+        return blob[:6] in (b"GIF89a", b"GIF87a")
+    if fmt == "avi":
+        return blob[:4] == b"RIFF" and blob[8:12] == b"AVI "
+    if fmt == "wav":
+        return blob[:4] == b"RIFF" and blob[8:12] == b"WAVE"
+    if fmt == "webm":
+        return blob[:4] == b"\x1a\x45\xdf\xa3"
+    if fmt == "mp4":
+        return len(blob) >= 8 and blob[4:8] == b"ftyp"
+    return True
+
+
+def _audit_unwrap(value: Any, label: str) -> tuple[Any, str | None]:
+    if isinstance(value, str):
+        if len(value) > MAX_AUDIT_CHARS:
+            return None, (f"{label} exceeds {MAX_AUDIT_CHARS} "
+                          "chars; audit input refused named, "
+                          "never truncated")
+        try:
+            return json.loads(value), None
+        except ValueError:
+            return None, f"{label} must be an object or its JSON"
+    return value, None
+
+
+def _gallery_audit(packet: Any, manifest: Any = None
+                   ) -> dict[str, Any]:
+    if isinstance(packet, dict) and isinstance(
+            packet.get("publish_packet"), dict):
+        manifest = manifest or packet.get("gallery_manifest") \
+            or packet.get("manifest")
+        packet = packet["publish_packet"]
+    packet, problem = _audit_unwrap(packet, "publish_packet")
+    if problem:
+        return _bad(problem)
+    manifest, problem = _audit_unwrap(
+        manifest, "gallery_manifest")
+    if problem:
+        return _bad(problem)
+    if not isinstance(packet, dict) \
+            or packet.get("kind") != "world-publish-packet/1":
+        return _bad(
+            "publish_packet must be a world-publish-packet/1 "
+            "from action=gallery; audit needs the packet "
+            "(POST-only, never a query string)")
+    if not isinstance(manifest, dict):
+        return _bad(
+            "gallery_manifest is required for audit: the "
+            "packet alone binds hashes, the manifest carries "
+            "the entries/poster/thumbnail to recompute "
+            "(POST-only, never a query string)")
+    for label, obj in (("publish_packet", packet),
+                       ("gallery_manifest", manifest)):
+        size = len(json.dumps(obj, default=str))
+        if size > MAX_AUDIT_CHARS:
+            return _bad(
+                f"{label} exceeds {MAX_AUDIT_CHARS} chars; "
+                "audit input refused named, never truncated")
+        field = _audit_secret_field(obj, label)
+        if field:
+            return _bad(
+                f"{field} carries a secret or filesystem "
+                "path; audit refuses and never echoes it -- "
+                "remove it and re-export the gallery")
+    findings: list[dict[str, Any]] = []
+
+    def add(code: str, detail: str,
+            fmt: str | None = None) -> None:
+        row: dict[str, Any] = {
+            "code": code,
+            "severity": AUDIT_FINDING_SEVERITY[code],
+            "detail": detail}
+        if fmt in GALLERY_FORMATS:
+            row["format"] = fmt
+        findings.append(row)
+
+    # Deployed/published enforcement: forged claims critical.
+    if packet.get("deployed") is not False:
+        add("deployed_claim_forged",
+            "packet claims deployed; this organ never deploys "
+            "and a caller claim is not a host receipt")
+    if packet.get("published") is not False:
+        add("published_claim_forged",
+            "packet claims published; this organ never "
+            "publishes and a caller claim is not a host "
+            "receipt")
+    if packet.get("publish_status") != "not_published":
+        add("publish_status_claim_forged",
+            "publish_status is not not_published; only a host "
+            "receipt outside this organ can change it")
+    if not packet.get("host_action_required"):
+        add("host_action_required_missing",
+            "packet names no host action still required")
+    # Hash/manifest recomputation.
+    packet_core = {k: v for k, v in packet.items()
+                   if k != "packet_hash"}
+    recomputed_packet = _hash(packet_core)
+    if recomputed_packet != packet.get("packet_hash"):
+        add("packet_hash_mismatch",
+            "packet_hash does not recompute from packet core")
+    if manifest.get("kind") != "world-export-gallery/1":
+        add("manifest_kind_mismatch",
+            "manifest kind is not world-export-gallery/1")
+    recomputed_manifest = _hash(_manifest_core(manifest))
+    if recomputed_manifest != manifest.get("manifest_hash"):
+        add("manifest_hash_mismatch",
+            "manifest_hash does not recompute from manifest "
+            "core (entry/poster/thumbnail hashes + metadata)")
+    if packet.get("gallery_manifest_hash") \
+            != manifest.get("manifest_hash"):
+        add("packet_manifest_binding_mismatch",
+            "packet gallery_manifest_hash does not bind this "
+            "manifest")
+    for field in ("scene_hash", "world_id", "chain_hash",
+                  "frame_count", "fps", "dimensions"):
+        if packet.get(field) != manifest.get(field):
+            add("packet_manifest_binding_mismatch",
+                f"packet {field} disagrees with manifest")
+    entries = manifest.get("entries")
+    if not isinstance(entries, list) or not entries:
+        return _bad("gallery_manifest.entries must be a "
+                    "non-empty list to audit")
+    if len(entries) > len(GALLERY_FORMATS):
+        add("duplicate_format",
+            f"{len(entries)} entries for "
+            f"{len(GALLERY_FORMATS)} gallery formats")
+    dims = manifest.get("dimensions")
+    frame_count = manifest.get("frame_count")
+    fps = manifest.get("fps")
+    expected_duration = None
+    if isinstance(frame_count, int) \
+            and isinstance(fps, int) and fps:
+        expected_duration = round(frame_count / fps, 6)
+    seen: set[str] = set()
+    exported: list[str] = []
+    unavailable: list[str] = []
+    payloads_rehashed = 0
+    total_bytes = 0
+    for idx, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            add("unknown_format",
+                f"entry {idx} is not an object")
+            continue
+        fmt = entry.get("format")
+        if fmt not in GALLERY_FORMATS:
+            add("unknown_format",
+                f"entry {idx} format is not one of "
+                "gif|webm|mp4|avi|png_sequence|wav")
+            continue
+        if fmt in seen:
+            add("duplicate_format",
+                "format exported twice in one gallery", fmt)
+        seen.add(fmt)
+        status = entry.get("status")
+        is_exported = entry.get("exported") is True
+        if status == "exported" and not is_exported:
+            add("provision_claimed_encoded",
+                "status exported but exported flag is not "
+                "true", fmt)
+        if status != "exported" and is_exported:
+            add("provision_claimed_encoded",
+                f"status {status} but exported flag claims "
+                "encoded bytes", fmt)
+        if status == "provision_required" and (
+                entry.get("data_base64") or entry.get("export")
+                or entry.get("sha256")):
+            add("provision_claimed_encoded",
+                "provision_required entry carries payload/"
+                "sha256 as if encoded; unprovisioned is "
+                "never encoded", fmt)
+        if not is_exported:
+            unavailable.append(fmt)
+            if entry.get("data_base64") or entry.get("export"):
+                add("unavailable_payload_present",
+                    "unavailable entry carries a payload", fmt)
+            if status == "provision_required":
+                contract = entry.get("provision_required")
+                missing = contract.get("missing") \
+                    if isinstance(contract, dict) else None
+                if missing:
+                    add("provision_required_honest",
+                        "unavailable named provision_required "
+                        "with missing binary/codec named", fmt)
+                else:
+                    add("unavailable_reason_missing",
+                        "provision_required without the exact "
+                        "missing binary/codec named", fmt)
+            elif entry.get("error") or entry.get("error_kind"):
+                add("unavailable_format_named",
+                    "unavailable format named with its "
+                    "refusal reason", fmt)
+            else:
+                add("unavailable_reason_missing",
+                    "unavailable entry names no reason", fmt)
+            continue
+        exported.append(fmt)
+        if entry.get("media_type") != _AUDIT_MEDIA_TYPES[fmt]:
+            add("media_type_mismatch",
+                f"media_type is not "
+                f"{_AUDIT_MEDIA_TYPES[fmt]} for this "
+                "container", fmt)
+        if fmt != "wav" and isinstance(dims, list) \
+                and len(dims) == 2 and (
+                    entry.get("width"), entry.get("height")) \
+                != tuple(dims):
+            add("dimension_mismatch",
+                "entry dimensions disagree with manifest "
+                "dimensions", fmt)
+        if entry.get("frame_count") != frame_count:
+            add("frame_count_mismatch",
+                "entry frame_count disagrees with manifest",
+                fmt)
+        if entry.get("fps") != fps:
+            add("fps_mismatch",
+                "entry fps disagrees with manifest", fmt)
+        if expected_duration is not None \
+                and entry.get("duration_s") is not None \
+                and abs(float(entry["duration_s"])
+                        - expected_duration) > max(
+                            0.35, 1.0 / fps + 0.1):
+            add("duration_mismatch",
+                "entry duration_s disagrees with "
+                "frame_count/fps", fmt)
+        if entry.get("chain_hash") != manifest.get(
+                "chain_hash"):
+            add("chain_hash_mismatch",
+                "entry chain_hash disagrees with manifest "
+                "frame chain", fmt)
+        if fmt in ("webm", "mp4"):
+            receipt = entry.get("encoder_receipt")
+            if not isinstance(receipt, dict) \
+                    or not entry.get("proof"):
+                add("provision_proof_missing",
+                    "exported provisioned container without "
+                    "encoder receipt/proof; never claimed "
+                    "encoded on trust", fmt)
+            elif receipt.get("sha256") not in (
+                    None, entry.get("sha256")):
+                add("entry_payload_hash_mismatch",
+                    "encoder receipt sha256 disagrees with "
+                    "entry sha256", fmt)
+        if fmt == "png_sequence":
+            export = entry.get("export")
+            frames = export.get("frames") \
+                if isinstance(export, dict) else None
+            if not isinstance(frames, list) or not frames:
+                add("entry_payload_missing",
+                    "png_sequence exported without frames", fmt)
+                continue
+            if len(frames) != frame_count:
+                add("frame_count_mismatch",
+                    "png frame list length disagrees with "
+                    "frame_count", fmt)
+            blobs = []
+            for fidx, frame in enumerate(frames):
+                blob = _audit_b64(
+                    frame.get("data_base64")
+                    if isinstance(frame, dict) else None)
+                if blob is None:
+                    add("entry_payload_missing",
+                        f"png frame {fidx} payload missing "
+                        "or not base64", fmt)
+                    continue
+                blobs.append(blob)
+                payloads_rehashed += 1
+                if hashlib.sha256(blob).hexdigest() \
+                        != frame.get("sha256"):
+                    add("png_frame_hash_mismatch",
+                        f"png frame {fidx} sha256 does not "
+                        "recompute from its payload", fmt)
+                if len(blob) != frame.get("bytes"):
+                    add("entry_bytes_mismatch",
+                        f"png frame {fidx} bytes disagree "
+                        "with payload", fmt)
+                if not blob.startswith(b"\x89PNG\r\n\x1a\n"):
+                    add("container_signature_mismatch",
+                        f"png frame {fidx} is not a PNG", fmt)
+                if isinstance(dims, list) and (
+                        frame.get("width"),
+                        frame.get("height")) != tuple(dims):
+                    add("dimension_mismatch",
+                        f"png frame {fidx} dimensions "
+                        "disagree with manifest", fmt)
+                if frame.get("chain_hash") is not None \
+                        and manifest.get("chain_hash") \
+                        is not None and fidx == len(
+                            frames) - 1 and frame.get(
+                            "chain_hash") != manifest.get(
+                            "chain_hash"):
+                    add("chain_hash_mismatch",
+                        "last png frame chain_hash disagrees "
+                        "with manifest chain", fmt)
+            joined = b"".join(blobs)
+            if hashlib.sha256(joined).hexdigest() \
+                    != entry.get("sha256"):
+                add("entry_payload_hash_mismatch",
+                    "png_sequence sha256 does not recompute "
+                    "from concatenated frame payloads", fmt)
+            audio_blob = _audit_b64(
+                ((export.get("audio") or {}).get("data_base64")
+                 if isinstance(export, dict) else None))
+            expected_bytes = len(joined) + (
+                len(audio_blob) if audio_blob else 0)
+            if entry.get("bytes") != expected_bytes:
+                add("entry_bytes_mismatch",
+                    "png_sequence bytes disagree with frame "
+                    "payloads (+attached audio)", fmt)
+            total_bytes += int(entry.get("bytes") or 0)
+            manifest_sha = _hash([
+                {k: v for k, v in frame.items()
+                 if k != "data_base64"}
+                for frame in frames
+                if isinstance(frame, dict)])
+            if entry.get("manifest_sha256") not in (
+                    None, manifest_sha):
+                add("png_manifest_hash_mismatch",
+                    "png manifest_sha256 does not recompute "
+                    "from frame metadata", fmt)
+            continue
+        blob = _audit_b64(entry.get("data_base64"))
+        if blob is None:
+            add("entry_payload_missing",
+                "exported entry payload missing or not "
+                "base64; hash cannot be recomputed", fmt)
+            continue
+        payloads_rehashed += 1
+        if hashlib.sha256(blob).hexdigest() \
+                != entry.get("sha256"):
+            add("entry_payload_hash_mismatch",
+                "entry sha256 does not recompute from its "
+                "payload", fmt)
+        # gif bytes may include an attached WAV soundtrack.
+        if entry.get("bytes") not in (len(blob),) and not (
+                fmt == "gif"
+                and isinstance(entry.get("bytes"), int)
+                and entry["bytes"] > len(blob)
+                and entry.get("audio_sha256")):
+            add("entry_bytes_mismatch",
+                "entry bytes disagree with payload length",
+                fmt)
+        if not _audit_signature_ok(fmt, blob):
+            add("container_signature_mismatch",
+                "payload magic bytes are not this container "
+                "(renamed container refused)", fmt)
+        total_bytes += int(entry.get("bytes") or 0)
+    if manifest.get("exported_formats") != exported:
+        add("exported_formats_mismatch",
+            "manifest exported_formats disagrees with "
+            "exported entries")
+    if manifest.get("unavailable_formats") != unavailable:
+        add("unavailable_formats_mismatch",
+            "manifest unavailable_formats does not name "
+            "exactly the unavailable entries")
+    if packet.get("exported_formats") != exported:
+        add("exported_formats_mismatch",
+            "packet exported_formats disagrees with "
+            "exported entries")
+    if packet.get("unavailable_formats") != unavailable:
+        add("unavailable_formats_mismatch",
+            "packet unavailable_formats does not name "
+            "exactly the unavailable entries")
+    packet_entries = [
+        (e.get("format"), e.get("status"),
+         e.get("media_type"), e.get("bytes"), e.get("sha256"))
+        for e in packet.get("entries") or []
+        if isinstance(e, dict)]
+    manifest_entries = [
+        (e.get("format"), e.get("status"),
+         e.get("media_type"), e.get("bytes"), e.get("sha256"))
+        for e in entries if isinstance(e, dict)]
+    if packet_entries != manifest_entries:
+        add("packet_entry_mismatch",
+            "packet entries disagree with manifest entries "
+            "(format/status/media_type/bytes/sha256)")
+    if manifest.get("total_export_bytes") != total_bytes:
+        add("total_bytes_mismatch",
+            "total_export_bytes disagrees with exported "
+            "entry bytes")
+    if total_bytes > MAX_GALLERY_BYTES:
+        add("gallery_byte_budget_exceeded",
+            f"exported bytes exceed gallery budget "
+            f"{MAX_GALLERY_BYTES}")
+    # Poster/thumbnail binding to frame hashes.
+    poster = manifest.get("poster") or {}
+    thumb = manifest.get("thumbnail") or {}
+    poster_blob = _audit_b64(poster.get("data_base64")) \
+        if isinstance(poster, dict) else None
+    if poster_blob is None:
+        add("poster_hash_mismatch",
+            "poster payload missing or not base64")
+    else:
+        payloads_rehashed += 1
+        if hashlib.sha256(poster_blob).hexdigest() \
+                != poster.get("sha256"):
+            add("poster_hash_mismatch",
+                "poster sha256 does not recompute from its "
+                "payload")
+        if len(poster_blob) != poster.get("bytes"):
+            add("poster_bytes_mismatch",
+                "poster bytes disagree with payload")
+        if not poster_blob.startswith(b"\x89PNG\r\n\x1a\n"):
+            add("container_signature_mismatch",
+                "poster payload is not a PNG")
+        decoded = _decode_own_png(poster_blob)
+        if decoded is not None:
+            raster, pw, ph = decoded
+            if (pw, ph) != (poster.get("width"),
+                            poster.get("height")):
+                add("dimension_mismatch",
+                    "poster PNG dimensions disagree with "
+                    "poster metadata")
+            if poster.get("raster_sha256") not in (
+                    None, hashlib.sha256(raster).hexdigest()):
+                add("poster_binding_mismatch",
+                    "poster raster_sha256 does not recompute "
+                    "from poster PNG raster")
+    if isinstance(dims, list) and len(dims) == 2 and (
+            poster.get("width"), poster.get("height")) \
+            != tuple(dims):
+        add("dimension_mismatch",
+            "poster dimensions disagree with manifest "
+            "dimensions")
+    if not isinstance(poster.get("index"), int) \
+            or isinstance(poster.get("index"), bool) \
+            or not isinstance(frame_count, int) \
+            or not 0 <= poster["index"] < frame_count:
+        add("poster_index_out_of_range",
+            "poster index outside frame_count")
+    if not poster.get("frame_hash") \
+            or len(str(poster.get("frame_hash"))) != 64:
+        add("poster_binding_mismatch",
+            "poster carries no frame_hash binding it to "
+            "the frame chain")
+    # Poster chain_hash is the cumulative chain at the poster
+    # frame, not the final manifest chain: bind it to the png
+    # frame at the poster index when that entry rode along.
+    png_frames = []
+    for entry in entries:
+        if isinstance(entry, dict) and entry.get(
+                "format") == "png_sequence" and isinstance(
+                entry.get("export"), dict):
+            png_frames = entry["export"].get("frames") or []
+    pidx = poster.get("index")
+    if png_frames and isinstance(pidx, int) \
+            and 0 <= pidx < len(png_frames):
+        frame = png_frames[pidx]
+        if poster.get("frame_hash") != frame.get(
+                "frame_hash") or poster.get(
+                "chain_hash") != frame.get("chain_hash") \
+                or poster.get("sha256") != frame.get(
+                    "sha256"):
+            add("poster_binding_mismatch",
+                "poster frame/chain/png hashes disagree "
+                "with the png frame at poster index")
+    if packet.get("poster_sha256") != poster.get("sha256"):
+        add("poster_binding_mismatch",
+            "packet poster_sha256 does not bind manifest "
+            "poster")
+    thumb_blob = _audit_b64(thumb.get("data_base64")) \
+        if isinstance(thumb, dict) else None
+    if thumb_blob is None:
+        add("thumbnail_hash_mismatch",
+            "thumbnail payload missing or not base64")
+    else:
+        payloads_rehashed += 1
+        if hashlib.sha256(thumb_blob).hexdigest() \
+                != thumb.get("sha256"):
+            add("thumbnail_hash_mismatch",
+                "thumbnail sha256 does not recompute from "
+                "its payload")
+        if len(thumb_blob) != thumb.get("bytes"):
+            add("thumbnail_bytes_mismatch",
+                "thumbnail bytes disagree with payload")
+        if not thumb_blob.startswith(b"\x89PNG\r\n\x1a\n"):
+            add("container_signature_mismatch",
+                "thumbnail payload is not a PNG")
+    if isinstance(thumb.get("width"), int) \
+            and isinstance(poster.get("width"), int) and (
+                thumb["width"] > poster["width"]
+                or thumb.get("height", 0)
+                > poster.get("height", 0)):
+        add("thumbnail_upscale_claim",
+            "thumbnail larger than poster; thumbnails only "
+            "downscale")
+    if thumb.get("source_width") not in (
+            None, poster.get("width")) \
+            or thumb.get("source_height") not in (
+                None, poster.get("height")):
+        add("thumbnail_binding_mismatch",
+            "thumbnail source dimensions disagree with "
+            "poster")
+    if packet.get("thumbnail_sha256") != thumb.get("sha256"):
+        add("thumbnail_binding_mismatch",
+            "packet thumbnail_sha256 does not bind manifest "
+            "thumbnail")
+    if poster_blob is not None \
+            and isinstance(thumb.get("width"), int) \
+            and isinstance(thumb.get("height"), int):
+        derived = _thumbnail_png(
+            poster_blob, thumb["width"], thumb["height"])
+        if derived is None \
+                or derived["sha256"] != thumb.get("sha256") \
+                or (thumb_blob is not None and derived[
+                    "sha256"] != hashlib.sha256(
+                        thumb_blob).hexdigest()):
+            add("thumbnail_derivation_mismatch",
+                "thumbnail does not re-derive from the "
+                "poster raster (nearest-neighbour downscale)")
+    counts = {sev: 0 for sev in AUDIT_SEVERITIES}
+    for row in findings:
+        counts[row["severity"]] += 1
+    if counts["critical"]:
+        verdict = "critical"
+    elif counts["high"]:
+        verdict = "failed"
+    elif counts["medium"] or counts["low"]:
+        verdict = "warnings"
+    else:
+        verdict = "clean"
+    valid = verdict in ("clean", "warnings")
+    title_escaped = _audit_escape(packet.get("title") or "")
+    digest = _audit_digest(
+        title_escaped, verdict, exported, unavailable,
+        counts)
+    receipt_core = {
+        "kind": "world-gallery-audit/1",
+        "packet_hash": packet.get("packet_hash"),
+        "recomputed_packet_hash": recomputed_packet,
+        "gallery_manifest_hash":
+            manifest.get("manifest_hash"),
+        "recomputed_manifest_hash": recomputed_manifest,
+        "chain_hash": manifest.get("chain_hash"),
+        "frame_count": frame_count, "fps": fps,
+        "dimensions": dims,
+        "exported_formats": exported,
+        "unavailable_formats": unavailable,
+        "entries_checked": len(entries),
+        "payloads_rehashed": payloads_rehashed,
+        "total_export_bytes": total_bytes,
+        "poster_sha256": poster.get("sha256"),
+        "thumbnail_sha256": thumb.get("sha256"),
+        "findings": findings,
+        "severity_counts": counts,
+        "verdict": verdict, "valid": valid,
+        "title_escaped": title_escaped,
+        "digest": digest,
+        # Auditing a packet is not deploying it either.
+        "deployed": False, "published": False,
+        "publish_status": "not_published",
+        "proof": "read-only recomputation over packet + "
+                 "manifest payloads; deployment requires a "
+                 "host receipt this organ cannot issue",
+    }
+    receipt = {**receipt_core,
+               "audit_hash": _hash(receipt_core)}
+    return {"ok": True, "action": "gallery_audit",
+            "valid": valid, "verdict": verdict,
+            "findings": findings,
+            "severity_counts": counts,
+            "exported_formats": exported,
+            "unavailable_formats": unavailable,
+            "entries_checked": len(entries),
+            "payloads_rehashed": payloads_rehashed,
+            "packet_hash": packet.get("packet_hash"),
+            "gallery_manifest_hash":
+                manifest.get("manifest_hash"),
+            "audit_receipt": receipt,
+            "audit_hash": receipt["audit_hash"],
+            "digest": digest,
+            "deployed": False, "published": False,
+            "publish_status": "not_published",
+            "proof": receipt_core["proof"]}
+
+
+def _audit_digest(title_escaped: str, verdict: str,
+                  exported: list, unavailable: list,
+                  counts: dict) -> str:
+    return (
+        f"gallery audit [{verdict}] title={title_escaped} "
+        f"exported={','.join(exported) or 'none'} "
+        f"unavailable={','.join(unavailable) or 'none'} "
+        f"findings critical={counts.get('critical', 0)} "
+        f"high={counts.get('high', 0)} "
+        f"medium={counts.get('medium', 0)} "
+        f"low={counts.get('low', 0)} "
+        f"info={counts.get('info', 0)}; "
+        "deployed=false published=false "
+        "(host receipt still required)")
+
+
+def _gallery_audit_verify(receipt: Any, packet: Any = None,
+                          manifest: Any = None
+                          ) -> dict[str, Any]:
+    """Recompute an audit receipt: hash, closed finding
+    vocabulary/severities, verdict consistency, escaped
+    digest, deployed/published False. When packet+manifest
+    ride along, re-run the audit and compare hashes."""
+    if isinstance(receipt, dict) and isinstance(
+            receipt.get("audit_receipt"), dict):
+        packet = packet or receipt.get("publish_packet")
+        manifest = manifest or receipt.get("gallery_manifest")
+        receipt = receipt["audit_receipt"]
+    receipt, problem = _audit_unwrap(receipt, "audit_receipt")
+    if problem:
+        return _bad(problem)
+    if not isinstance(receipt, dict) \
+            or receipt.get("kind") != "world-gallery-audit/1":
+        return _bad(
+            "audit_receipt must be a world-gallery-audit/1 "
+            "from action=gallery_audit (POST-only)")
+    field = _audit_secret_field(receipt, "audit_receipt")
+    if field:
+        return _bad(
+            f"{field} carries a secret or filesystem path; "
+            "verify refuses and never echoes it")
+    findings: list[str] = []
+    core = {k: v for k, v in receipt.items()
+            if k != "audit_hash"}
+    if _hash(core) != receipt.get("audit_hash"):
+        findings.append("audit_hash_mismatch")
+    rows = receipt.get("findings")
+    counts = {sev: 0 for sev in AUDIT_SEVERITIES}
+    if not isinstance(rows, list):
+        findings.append("findings_not_a_list")
+        rows = []
+    for row in rows:
+        if not isinstance(row, dict) \
+                or row.get("code") \
+                not in AUDIT_FINDING_SEVERITY:
+            findings.append("finding_code_outside_vocabulary")
+            continue
+        if row.get("severity") != AUDIT_FINDING_SEVERITY[
+                row["code"]]:
+            findings.append("finding_severity_mismatch")
+        counts[AUDIT_FINDING_SEVERITY[row["code"]]] += 1
+    if receipt.get("severity_counts") != counts:
+        findings.append("severity_counts_mismatch")
+    verdict = ("critical" if counts["critical"] else
+               "failed" if counts["high"] else
+               "warnings" if counts["medium"]
+               or counts["low"] else "clean")
+    if receipt.get("verdict") != verdict:
+        findings.append("verdict_mismatch")
+    if receipt.get("valid") is not (verdict in (
+            "clean", "warnings")):
+        findings.append("valid_flag_mismatch")
+    if receipt.get("deployed") is not False:
+        findings.append("deployed_claim_forged")
+    if receipt.get("published") is not False:
+        findings.append("published_claim_forged")
+    if receipt.get("publish_status") != "not_published":
+        findings.append("publish_status_claim_forged")
+    digest = _audit_digest(
+        str(receipt.get("title_escaped") or ""), verdict,
+        receipt.get("exported_formats") or [],
+        receipt.get("unavailable_formats") or [], counts)
+    if receipt.get("digest") != digest:
+        findings.append("digest_mismatch")
+    if _audit_escape(receipt.get("title_escaped") or "") \
+            != receipt.get("title_escaped"):
+        # Escaped once is stable under re-escape only for
+        # text without entities; a raw < or | proves the
+        # title rode unescaped.
+        raw_title = str(receipt.get("title_escaped"))
+        if "<" in raw_title or ">" in raw_title or \
+                re.search(r"(?<!\\)[|`]", raw_title):
+            findings.append("title_not_escaped")
+    reaudit_hash = None
+    if packet not in (None, ""):
+        again = _gallery_audit(packet, manifest)
+        if again.get("ok") is False:
+            return again
+        reaudit_hash = again["audit_hash"]
+        if reaudit_hash != receipt.get("audit_hash"):
+            findings.append("reaudit_hash_mismatch")
+    valid = not findings
+    return {"ok": True, "action": "gallery_audit_verify",
+            "valid": valid, "findings": findings,
+            "audit_hash": receipt.get("audit_hash"),
+            "reaudit_hash": reaudit_hash,
+            "verdict": receipt.get("verdict"),
+            "deployed": False, "published": False,
+            "publish_status": "not_published",
+            "proof": "audit receipt recomputed; deployment "
+                     "requires a host receipt this organ "
+                     "cannot issue"}
+
 
 def _run_gallery(animate_one, formats, *, poster_index,
                  thumbnail_width, thumbnail_height, title,
@@ -4059,6 +4904,13 @@ def parse_ask(text: str) -> dict[str, Any]:
     if low in ("describe world kernel", "world kernel contracts",
                "what can world render do"):
         return {"action": "describe"}
+    if re.search(r"\baudit\b", low) and (
+            re.search(r"\bgallery\b", low)
+            or re.search(r"\bpublish\b", low)
+            or re.search(r"\bpacket\b", low)):
+        # Audit is over a packet+manifest the caller holds;
+        # plain words name the action, payloads ride POST.
+        return {"action": "gallery_audit"}
     if re.search(r"\bgallery\b", low) or re.search(
             r"\bpublish packet\b", low):
         frames_match = re.search(r"\b(\d+)\s+frames?\b", low)
@@ -4317,7 +5169,8 @@ def world_render(action: str = "describe", scene: Any = None,
                  thumbnail_height: int | None = None,
                  publish_title: str | None = None,
                  publish_packet: Any = None,
-                 gallery_manifest: Any = None
+                 gallery_manifest: Any = None,
+                 audit_receipt: Any = None
                  ) -> dict[str, Any]:
     # steps=None (or -1 from tool/HTTP surfaces) means the action
     # default: 120 for scene actions, 0 for bridge/frames/animate
@@ -4330,7 +5183,9 @@ def world_render(action: str = "describe", scene: Any = None,
     raw_steps = steps
     if steps is None or steps == -1:
         steps = 0 if action in BRIDGE_ACTIONS + (
-            "animate", "gallery", "gallery_verify") else 120
+            "animate", "gallery", "gallery_verify",
+            "gallery_audit",
+            "gallery_audit_verify") else 120
     if action == "ask":
         parsed = parse_ask(text)
         if parsed.get("ok") is False:
@@ -4349,7 +5204,8 @@ def world_render(action: str = "describe", scene: Any = None,
             ("thumbnail_height", thumbnail_height),
             ("publish_title", publish_title),
             ("publish_packet", publish_packet),
-            ("gallery_manifest", gallery_manifest))
+            ("gallery_manifest", gallery_manifest),
+            ("audit_receipt", audit_receipt))
             if value is not None and value != ""}
         return world_render(**{**parsed, **extra,
                                "cols": cols, "rows": rows})
@@ -4396,6 +5252,11 @@ def world_render(action: str = "describe", scene: Any = None,
                          "gallery_bytes": MAX_GALLERY_BYTES,
                          "gallery_formats":
                              list(GALLERY_FORMATS),
+                         "audit_chars": MAX_AUDIT_CHARS,
+                         "audit_severities":
+                             list(AUDIT_SEVERITIES),
+                         "audit_finding_codes": sorted(
+                             AUDIT_FINDING_SEVERITY),
                          "verify_timeout_s": VERIFY_TIMEOUT_S},
                 "animation_formats": list(ANIMATION_FORMATS),
                 "mp4": _provision_contract("mp4"),
@@ -4489,6 +5350,34 @@ def world_render(action: str = "describe", scene: Any = None,
                                       "re-checks hashes and "
                                       "never certifies host "
                                       "deployment",
+                    "gallery_audit": "read-only publish "
+                                     "audit over packet+"
+                                     "manifest: payload hash/"
+                                     "bytes, container magic, "
+                                     "media type, dimensions/"
+                                     "duration/frame-count/"
+                                     "fps/chain recomputed; "
+                                     "provision_required "
+                                     "never claimed encoded, "
+                                     "exported webm/mp4 need "
+                                     "encoder receipt; "
+                                     "poster/thumbnail bound "
+                                     "to frame hashes, "
+                                     "thumbnail re-derived; "
+                                     "unavailable formats "
+                                     "named with reasons; "
+                                     "forged deployed/"
+                                     "published critical in "
+                                     "closed finding "
+                                     "vocabulary; secret/path "
+                                     "echo refused; escaped "
+                                     "digest + hash-bound "
+                                     "audit receipt, "
+                                     "gallery_audit_verify "
+                                     "recomputes it (re-audit "
+                                     "with packet+manifest); "
+                                     "deployed/published "
+                                     "always False",
                     "provision": "webm (libvpx-vp9+libopus) "
                                  "and mp4 (libx264+aac) probe "
                                  "ffmpeg/ffprobe version + "
@@ -4541,15 +5430,28 @@ def world_render(action: str = "describe", scene: Any = None,
                     "publish_title only apply to "
                     f"action=gallery, not action={action!r} "
                     "(refused, never silently ignored)")
-    if action != "gallery_verify" and (
+    if action not in ("gallery_verify", "gallery_audit",
+                      "gallery_audit_verify") and (
             publish_packet not in (None, "")
             or gallery_manifest not in (None, "")):
         return _bad("publish_packet/gallery_manifest only "
-                    "apply to action=gallery_verify, not "
+                    "apply to action=gallery_verify/"
+                    "gallery_audit/gallery_audit_verify, not "
+                    f"action={action!r} (refused, never "
+                    "silently ignored)")
+    if action != "gallery_audit_verify" and audit_receipt \
+            not in (None, ""):
+        return _bad("audit_receipt only applies to "
+                    "action=gallery_audit_verify, not "
                     f"action={action!r} (refused, never "
                     "silently ignored)")
     if action == "gallery_verify":
         return _gallery_verify(publish_packet, gallery_manifest)
+    if action == "gallery_audit":
+        return _gallery_audit(publish_packet, gallery_manifest)
+    if action == "gallery_audit_verify":
+        return _gallery_audit_verify(
+            audit_receipt, publish_packet, gallery_manifest)
     if action in ("animate", "gallery"):
         if action == "gallery" and animation_format \
                 != "animated_svg":
@@ -4975,10 +5877,19 @@ def register(registry: Any) -> None:
             "unavailable formats named per entry; publish "
             "packet binds the hashes for a host, "
             "deployed/published always False from this "
-            "organ. "
+            "organ. gallery_audit read-only publish audit "
+            "recomputes payload/container/dimension/"
+            "duration/chain, provision honesty, poster/"
+            "thumbnail binding, unavailable naming; forged "
+            "deployed/published critical, closed finding "
+            "vocabulary, secret/path echo refused, escaped "
+            "digest, hash receipt; gallery_audit_verify "
+            "recomputes the receipt. Plain words: 'audit "
+            "publish packet'. "
             "Actions: describe|validate|simulate|"
             "render|replay|ask|bridge|frames|animate|"
-            "gallery|gallery_verify. Local "
+            "gallery|gallery_verify|gallery_audit|"
+            "gallery_audit_verify. Local "
             "deterministic simulation, never observation."),
         capability=Capability.MEDIA,
         action_capabilities={
@@ -4993,6 +5904,8 @@ def register(registry: Any) -> None:
             "animate": Capability.MEDIA,
             "gallery": Capability.MEDIA,
             "gallery_verify": Capability.MEM_READ,
+            "gallery_audit": Capability.MEM_READ,
+            "gallery_audit_verify": Capability.MEM_READ,
         },
         needs_brain=False,
         annotations={"idempotent": True, "open_world": False},
@@ -5015,7 +5928,8 @@ def register(registry: Any) -> None:
                         "render.gallery_manifest",
                         "render.poster",
                         "render.thumbnail",
-                        "render.publish_packet"],
+                        "render.publish_packet",
+                        "render.gallery_audit_receipt"],
             "cost": ["local"],
             "latency": ["local"],
             "idempotency": "true",
@@ -5024,7 +5938,8 @@ def register(registry: Any) -> None:
         parameters={
             "action": "str — describe|validate|simulate|render|"
                       "replay|ask|bridge|frames|animate|gallery|"
-                      "gallery_verify",
+                      "gallery_verify|gallery_audit|"
+                      "gallery_audit_verify",
             "scene": "str — scene JSON (entities/lights/camera/"
                      "bounds/gravity/time)",
             "preset": "str — bouncing|orbit|skyline|rain|pendulum|"
@@ -5092,7 +6007,12 @@ def register(registry: Any) -> None:
                               "published",
             "gallery_manifest": "str — manifest JSON to "
                                 "cross-check against the "
-                                "packet (gallery_verify)",
+                                "packet (gallery_verify/"
+                                "gallery_audit)",
+            "audit_receipt": "str — audit receipt JSON to "
+                             "recompute (gallery_audit_"
+                             "verify); valid never means "
+                             "deployed/published",
         },
         examples=["render a bouncing ball scene",
                   "make a solar system seed 7",
@@ -5107,7 +6027,8 @@ def register(registry: Any) -> None:
                   "export bouncing balls as webm",
                   "export bouncing balls as mp4",
                   "export bouncing balls gallery",
-                  "publish packet for bouncing balls"],
+                  "publish packet for bouncing balls",
+                  "audit publish packet"],
     )
     def world_render_tool(
             action: str = "describe", scene: str = "",
@@ -5130,7 +6051,8 @@ def register(registry: Any) -> None:
             thumbnail_height: int = 0,
             publish_title: str = "",
             publish_packet: str = "",
-            gallery_manifest: str = "") -> dict[str, Any]:
+            gallery_manifest: str = "",
+            audit_receipt: str = "") -> dict[str, Any]:
         return world_render(
             action=action, scene=scene or None, preset=preset,
             seed=seed, steps=steps, format=format, text=text,
@@ -5152,4 +6074,5 @@ def register(registry: Any) -> None:
             thumbnail_height=thumbnail_height or None,
             publish_title=publish_title or None,
             publish_packet=publish_packet or None,
-            gallery_manifest=gallery_manifest or None)
+            gallery_manifest=gallery_manifest or None,
+            audit_receipt=audit_receipt or None)
