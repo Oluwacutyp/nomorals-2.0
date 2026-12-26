@@ -15,6 +15,7 @@ on:
       - tests/test_streaming.py
       - tests/test_card_arena.py
       - tests/test_verification_fabric.py
+      - tests/test_plain_word.py
       - tests/test_search_everything.py
       - tests/test_graph_declarations.py
       - tests/test_temp_comms.py
@@ -42,6 +43,7 @@ on:
       - tests/test_streaming.py
       - tests/test_card_arena.py
       - tests/test_verification_fabric.py
+      - tests/test_plain_word.py
       - tests/test_search_everything.py
       - tests/test_graph_declarations.py
       - tests/test_temp_comms.py

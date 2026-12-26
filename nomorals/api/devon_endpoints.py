@@ -367,6 +367,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("GET", "/v1/devon/radio", "devon_radio"),
     ("GET", "/v1/devon/card-arena", "devon_card_arena"),
     ("POST", "/v1/devon/card-arena", "devon_card_arena"),
+    ("GET", "/v1/devon/plain-word", "devon_plain_word"),
+    ("POST", "/v1/devon/plain-word", "devon_plain_word"),
     ("GET", "/v1/devon/search-everything", "devon_search_everything"),
     ("POST", "/v1/devon/search-everything", "devon_search_everything"),
     ("GET", "/v1/devon/septorch", "devon_septorch"),
@@ -776,6 +778,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/septorch": "Septorch join/deposit/withdraw/safe/transfer/buy/sell/long/short/close/quick_buy/ticket_buy/land_buy/land_sell/rent/nuke/insurance/bunker/icu + reads (JSON {action, player, target, symbol, amount, qty, leverage, item, country, op_id}; leverage cap 5x refused, op_id dedupes, real_money=false)",
     "GET /v1/devon/verify-fabric": "Verification fabric status/contract/generate/mutate reads only (?action=contract&tool=card_arena | ?action=generate&tool=card_arena&seed=7; text/plain words and run/fuzz execution are POST-only in every casing, proof labelled fixture/live/unknown by derived provenance)",
     "POST /v1/devon/verify-fabric": "Verification fabric run/fuzz/ask POST-only (JSON {action, tool, text, seed, count, deadline_s, total_budget_s}; only allowlisted or author-opted-in safe tools execute through registry dispatch under one total budget, unsafe refused by name)",
+    "GET /v1/devon/plain-word": "Plain-word intent compiler status/compile/render/parity (?action=compile&text=search+memory+for+tide+then+summarise&surface=whatsapp; entities, candidate tools, ambiguity questions, plan receipt, unknowns named never defaulted)",
+    "POST /v1/devon/plain-word": "Plain-word intent compiler (JSON {action, text, surface, max_candidates, answers})",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
@@ -2898,6 +2902,40 @@ class DevonEndpoints:
                 else "search_everything_failed"
             raise HttpError(status, code,
                             str(out.get("error") or "search failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_plain_word(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import plain_word as plain_tool
+
+        # Same words, every surface: GET query or POST JSON compile
+        # to the identical plan receipt; surface only changes the
+        # rendering. Caps/ambiguity live in the organ, named there.
+        params = dict(request.query)
+        if request.handler.command == "POST":
+            body = request.json()
+            params.update({k: v if isinstance(v, (bool, int, dict))
+                           else str(v) for k, v in body.items()})
+        raw_limit = params.get("max_candidates")
+        try:
+            limit = int(raw_limit) if raw_limit not in (None, "") else 5
+        except (TypeError, ValueError):
+            raise HttpError(400, "bad_input",
+                            "max_candidates must be an integer, got "
+                            f"{raw_limit!r}") from None
+        answers = params.get("answers")
+        out = plain_tool.plain_word(
+            action=str(params.get("action") or "status").strip(),
+            text=str(params.get("text") or params.get("q")
+                     or "").strip(),
+            surface=str(params.get("surface") or "http").strip(),
+            max_candidates=limit,
+            answers=answers if isinstance(answers, dict) else None)
+        if not out.get("ok"):
+            status = {"bad_input": 400}.get(str(out.get("error_kind")),
+                                            502)
+            code = "bad_input" if status == 400 else "plain_word_failed"
+            raise HttpError(status, code,
+                            str(out.get("error") or "compile failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_verify_fabric(self, request: Request) -> tuple[int, str, bytes]:
