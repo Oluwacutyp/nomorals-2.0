@@ -373,6 +373,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/shows", "devon_shows"),
     ("GET", "/v1/devon/map", "devon_map"),
     ("GET", "/v1/devon/finance", "devon_finance"),
+    ("GET", "/v1/devon/health", "devon_health"),
+    ("GET", "/v1/devon/personal-finance", "devon_personal_finance"),
     ("GET", "/v1/devon/travel", "devon_travel"),
     ("POST", "/v1/devon/travel", "devon_travel"),
     ("GET", "/v1/devon/flight", "devon_flight"),
@@ -606,6 +608,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/shows": "Devon shows list/show/episodes/rss/status paged (?action=list&limit=5&offset=5 | ?action=episodes&target=<show_id> | ?action=status)",
     "POST /v1/devon/shows": "Devon shows create/episode/publish/delete/remove/schedule/tick (JSON {action, target, title, text, approve, limit, offset}; publish needs approve=true)",
     "GET /v1/devon/finance": "Finance price/sources/health/analyze/signal/backtest/macro/status paged sources (?symbol=BTC | ?action=sources&limit=5&offset=5 | ?action=signal&symbol=XAUUSD&market=forex | ?action=status; freshness + source named)",
+    "GET /v1/devon/health": "Health organ reads status/caps/timeline/summary/search/ask/readiness/week/patterns/costs/prep/gate/burnout/failures/help (?action=summary&days=30 | ?q=sleep | ?action=status; tracking/coaching only, never diagnosis; read-only, log/meal/form/path writes 403, garbage 400)",
+    "GET /v1/devon/personal-finance": "Personal finance reads status/summary/budgets/search/recurring/upcoming/subscriptions/insights/goals/alerts/mandates/mandate (?action=summary&period=month | ?q=netflix | ?action=budgets; ledger/budgets, distinct from market /v1/devon/finance; read-only, log/send/trade/issue writes 403, garbage 400)",
     "GET /v1/devon/travel": "Travel visa/airport/airports/watches/trips/clients/templates/status paged lines (?action=visa&origin=NG&destination=GH&passport=NG | ?action=airport&code=LOS | ?action=watches&limit=5&offset=5 | ?action=status; prices advisory, visa curated-only unknown stays unknown)",
     "POST /v1/devon/travel": "Travel watch/grid/check/trip/client mutations (JSON {action, sub, origin, destination, date, id, text, name, kind, limit, offset})",
     "GET /v1/devon/flight": "Flight track/area/watches/feed/status live ADS-B paged (?flight=BA249 | ?action=area&near=LOS&limit=5&offset=5 | ?action=status; never schedule-filled)",
@@ -2660,6 +2664,78 @@ class DevonEndpoints:
             raise HttpError(status, code,
                             str(out.get("error") or "finance failed")[:400])
         return 200, "application/json", _json_bytes(out)
+
+    def _personal_door(self, request: Request, allowed: tuple,
+                       query_fn: Any, implied: str,
+                       text_field: str) -> tuple[int, str, bytes]:
+        # Shared strict door for health + personal-finance reads:
+        # unknown parameters named, q aliases the text field and
+        # implies search, integers must be integers, and the
+        # composition's error kinds map onto honest statuses.
+        q = dict(request.query)
+        unknown = sorted(set(q) - set(allowed))
+        if unknown:
+            raise HttpError(400, "bad_input",
+                            "unknown parameter(s): "
+                            + ", ".join(unknown))
+        if q.get("q") and q.get(text_field) \
+                and q["q"] != q[text_field]:
+            raise HttpError(400, "bad_input",
+                            f"q and {text_field} disagree")
+        kwargs: dict[str, Any] = {}
+        for name in allowed:
+            if name in ("action", "q"):
+                continue
+            raw = q.get(name)
+            if raw in (None, ""):
+                continue
+            if name in ("days", "limit"):
+                try:
+                    kwargs[name] = int(raw)
+                except (TypeError, ValueError):
+                    raise HttpError(
+                        400, "bad_input",
+                        f"{name} must be an integer") from None
+                if isinstance(raw, bool) or str(kwargs[name]) != str(raw).strip().lstrip("+"):
+                    raise HttpError(400, "bad_input",
+                                    f"{name} must be an integer")
+            else:
+                kwargs[name] = str(raw)
+        text = q.get(text_field) or q.get("q") or ""
+        if text:
+            kwargs[text_field] = str(text)
+        action = str(q.get("action") or
+                     (implied if text else "status"))
+        out = query_fn(action=action, **kwargs)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "write_gate": 403,
+                      "spend_gate": 403,
+                      "not_configured": 503}.get(
+                          str(out.get("error_kind")), 502)
+            code = str(out.get("error_kind") or "door_failed")
+            raise HttpError(status, code,
+                            str(out.get("error")
+                                or "request failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_health(self, request: Request) -> tuple[int, str, bytes]:
+        # 6b: health organ HTTP door (read-only; /health stays
+        # the liveness probe). Delegates to personal_query.
+        from nomorals.tools.personal_query import health_query
+        return self._personal_door(
+            request, ("action", "text", "q", "days", "limit"),
+            health_query, "search", "text")
+
+    def h_devon_personal_finance(self, request: Request) -> tuple[int, str, bytes]:
+        # 6b: personal-finance HTTP door (read-only; market
+        # prices stay on /v1/devon/finance).
+        from nomorals.tools.personal_query import (
+            personal_finance_query)
+        return self._personal_door(
+            request,
+            ("action", "period", "category", "query", "q",
+             "days", "limit", "mandate_id"),
+            personal_finance_query, "search", "query")
 
     def h_devon_travel(self, request: Request) -> tuple[int, str, bytes]:
         # Wave 118: composed travel query over control_travel.
