@@ -63,10 +63,24 @@ ASSETS: dict[str, dict[str, Any]] = {
     "TSLA": {"name": "Tesla", "market": "stocks", "icon": "🚗"},
     "NVDA": {"name": "Nvidia", "market": "stocks", "icon": "🟩"},
     "SPX": {"name": "S&P 500", "market": "stocks", "icon": "📊"},
+    "MSFT": {"name": "Microsoft", "market": "stocks", "icon": "🪟"},
+    "AMZN": {"name": "Amazon", "market": "stocks", "icon": "📦"},
+    "NGX": {"name": "NGX All-Share Index", "market": "ngx",
+            "icon": "🇳🇬", "ngn_priced": True},
+    "MTNN": {"name": "MTN Nigeria", "market": "ngx", "icon": "📱",
+             "ngn_priced": True},
+    "GTCO": {"name": "GTCO", "market": "ngx", "icon": "🏦",
+             "ngn_priced": True},
+    "ZENITH": {"name": "Zenith Bank", "market": "ngx", "icon": "🏦",
+               "ngn_priced": True},
+    "DANGCEM": {"name": "Dangote Cement", "market": "ngx",
+                "icon": "🏭", "ngn_priced": True},
 }
 _ALIASES = {"bitcoin": "BTC", "ethereum": "ETH", "ether": "ETH",
             "solana": "SOL", "dogecoin": "DOGE", "apple": "AAPL",
-            "tesla": "TSLA", "nvidia": "NVDA"}
+            "tesla": "TSLA", "nvidia": "NVDA", "microsoft": "MSFT",
+            "amazon": "AMZN", "mtn": "MTNN", "zenith": "ZENITH",
+            "dangote": "DANGCEM"}
 
 # base prices in coins; inflation surge multiplies live
 SHOP: dict[str, dict[str, Any]] = {
@@ -127,7 +141,7 @@ FLOOR_COMMANDS = (
     "support", "tickets", "wallet", "deposit", "withdraw",
     "safe", "rob", "shoot", "fish", "mine", "grant",
     "military", "hire", "armoury", "clash", "bankheist",
-    "bail", "lockdown", "patrol",
+    "bail", "lockdown", "patrol", "ngx",
 )
 
 # Recruitment balanced to Devon economy (gun 15k, vest 12k,
@@ -207,6 +221,54 @@ def _live_prices() -> dict[str, float]:
     out["GBPUSD"] = 1.0 / float(fx["GBP"])
     out["USDJPY"] = float(fx["JPY"])
     out["_NGN"] = float(fx["NGN"])
+    # Equities via Stooq free CSV (no key): LIVE when it answers.
+    try:
+        syms = {"AAPL": "aapl.us", "MSFT": "msft.us",
+                "AMZN": "amzn.us", "NVDA": "nvda.us",
+                "TSLA": "tsla.us", "SPX": "^spx"}
+        url = ("https://stooq.com/q/l/?s="
+               + ",".join(syms.values())
+               + "&f=sd2t2ohlcv&h&e=csv")
+        req = urllib.request.Request(
+            url, headers={"User-Agent": "devon-arena/1.0"})
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            rows = resp.read().decode().strip().splitlines()[1:]
+        by_code = {v.upper(): k for k, v in syms.items()}
+        for row in rows:
+            parts = row.split(",")
+            if len(parts) >= 7 and parts[0].upper() in by_code:
+                try:
+                    close = float(parts[6])
+                except ValueError:
+                    continue
+                if close > 0:
+                    out[by_code[parts[0].upper()]] = close
+    except Exception:  # noqa: BLE001 - board labels cached/dead
+        pass
+    # NGX: Stooq Nigerian listings when available; absence is
+    # honest CACHED/unavailable at the board, never invented.
+    try:
+        syms = {"MTNN": "mtnn.ng", "GTCO": "gtco.ng",
+                "ZENITH": "zenithbank.ng", "DANGCEM": "dangcem.ng"}
+        url = ("https://stooq.com/q/l/?s="
+               + ",".join(syms.values())
+               + "&f=sd2t2ohlcv&h&e=csv")
+        req = urllib.request.Request(
+            url, headers={"User-Agent": "devon-arena/1.0"})
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            rows = resp.read().decode().strip().splitlines()[1:]
+        by_code = {v.upper(): k for k, v in syms.items()}
+        for row in rows:
+            parts = row.split(",")
+            if len(parts) >= 7 and parts[0].upper() in by_code:
+                try:
+                    close = float(parts[6])
+                except ValueError:
+                    continue
+                if close > 0:
+                    out[by_code[parts[0].upper()]] = close
+    except Exception:  # noqa: BLE001
+        pass
     return out
 
 
@@ -314,6 +376,7 @@ class Floor:
         self._ngn_fn = ngn_fn
         self._cache_ttl = cache_ttl
         self._cache: tuple[float, dict[str, float]] | None = None
+        self._last_good: tuple[float, dict[str, float]] | None = None
         self._lock = threading.RLock()
 
     # ── state ────────────────────────────────────────────────
@@ -377,16 +440,32 @@ class Floor:
 
     def _prices(self, now: float) -> tuple[dict[str, float],
                                             float]:
+        prices, ngn, _fresh = self._prices_fresh(now)
+        return prices, ngn
+
+    def _prices_fresh(self, now: float):
+        """(prices, ngn, freshness) — live, or cached with age
+        in freshness tuple, or raise when never fetched."""
         if self._cacheable and self._cache and now - self._cache[0] < self._cache_ttl:
             prices = self._cache[1]
+            fresh = ("live", 0.0)
         else:
-            prices = self._price_fn()
-            self._cache = (now, prices)
+            try:
+                prices = self._price_fn()
+            except Exception:
+                if self._last_good is None:
+                    raise
+                ts, prices = self._last_good
+                fresh = ("cached", now - ts)
+            else:
+                self._cache = (now, prices)
+                self._last_good = (now, prices)
+                fresh = ("live", 0.0)
         ngn = self._ngn_fn() if self._ngn_fn else \
             float(prices.get("_NGN") or 0)
         if ngn <= 0:
             raise RuntimeError("NGN rate unavailable")
-        return prices, ngn
+        return prices, ngn, fresh
 
     @staticmethod
     def _ok(command: str, reply: str, result: dict | None = None,
@@ -426,7 +505,7 @@ class Floor:
                     "heal", "treatment", "discharge", "wallet",
                     "support", "tickets", "shop", "crypto",
                     "forex", "stocks", "portfolio", "military",
-                    "bail", "lockdown", "patrol"):
+                    "bail", "lockdown", "patrol", "ngx"):
                 return self._no(
                     command,
                     "🏥 You are in the ICU — games, trading, "
@@ -537,32 +616,60 @@ class Floor:
     # ── exchange ─────────────────────────────────────────────
     def _board(self, market: str, now: float):
         try:
-            prices, ngn = self._prices(now)
+            prices, ngn, (freshness, age) = \
+                self._prices_fresh(now)
         except Exception as exc:  # noqa: BLE001 - named refusal
             return self._no(
                 market, "📡 Live prices unavailable right now "
                 f"({type(exc).__name__}) — not faking a board. "
                 "Try again shortly.")
-        lines = [f"🪙 LIVE {market.upper()} EXCHANGE",
+        label = "🟢 LIVE" if freshness == "live" else \
+            f"🟡 CACHED ({int(age)}s old — feed down, last " \
+            "real prices, not invented)"
+        title = "NGX 🇳🇬" if market == "ngx" else market.upper()
+        lines = [f"🪙 {title} EXCHANGE — {label}",
                  f"💱 1 USD = ₦{ngn:,.1f} · spot or leveraged "
                  f"long/short up to {_MAX_LEVERAGE}x"]
         rows = []
+        shown = 0
         for sym, meta in ASSETS.items():
             if meta["market"] != market or sym not in prices:
                 continue
-            usd = prices[sym]
-            lines.append(
-                f"{meta['icon']} {meta['name']} ({sym}) — "
-                f"${usd:,.2f} ≈ ₦{usd * ngn:,.0f}")
+            shown += 1
+            price = prices[sym]
+            if meta.get("ngn_priced"):
+                lines.append(
+                    f"{meta['icon']} {meta['name']} ({sym}) — "
+                    f"₦{price:,.2f} · {label}")
+                blurb = f"₦{price:,.2f}"
+            else:
+                lines.append(
+                    f"{meta['icon']} {meta['name']} ({sym}) — "
+                    f"${price:,.2f} ≈ ₦{price * ngn:,.0f} · "
+                    f"{label}")
+                blurb = f"${price:,.2f}"
             rows.append({"id": f"floor:buy:{sym}",
-                         "label": f"{meta['icon']} Buy {sym}",
-                         "blurb": f"${usd:,.2f}"})
+                         "label": f"{meta['icon']} Long {sym}",
+                         "blurb": blurb})
+        if not shown:
+            return self._no(
+                market, f"📡 {title} prices unavailable — feed "
+                "carries none right now, not faking a board.")
+        rows += [{"id": "floor:portfolio",
+                  "label": "📊 Portfolio"},
+                 {"id": "floor:sell:all",
+                  "label": "💸 Close all positions"},
+                 {"id": "floor:trade",
+                  "label": "⚡ Quick Trade"}]
         lines.append("💡 .buycrypto BTC 5000 2x · "
-                     ".trade short BTC 5000 2x · .portfolio")
+                     ".trade short BTC 5000 2x · .portfolio · "
+                     ".sellcrypto all")
         return self._ok(market, "\n".join(lines),
                         {"prices": {k: prices[k] for k in prices
                                     if not k.startswith("_")},
-                         "ngn_rate": ngn, "market": market},
+                         "ngn_rate": ngn, "market": market,
+                         "freshness": freshness,
+                         "cache_age_seconds": age},
                         menu=_menu(f"Quick Trade {market}", rows))
 
     def _cmd_crypto(self, state, player, member, args, *, role,
@@ -576,6 +683,9 @@ class Floor:
     def _cmd_stocks(self, state, player, member, args, *, role,
                     now):
         return self._board("stocks", now)
+
+    def _cmd_ngx(self, state, player, member, args, *, role, now):
+        return self._board("ngx", now)
 
     def _open_position(self, player, side, sym, stake, lev, now):
         sym = _ALIASES.get(str(sym).lower(), str(sym).upper())
@@ -924,11 +1034,17 @@ class Floor:
                             f"₦{player['wallet']:,}")
         player["wallet"] -= bill
         target["icu_until"] = 0.0
+        ally = target_name != member
         return self._ok(
             command,
             f"💊 @{target_name} discharged from ICU · bill "
-            f"₦{bill:,}",
-            {"discharged": target_name, "bill": bill})
+            f"{_ICU_BILL} 💎 diamonds (₦{bill:,}) paid by "
+            f"@{member}{' (ally)' if ally else ''} · payer "
+            f"balance ₦{player['wallet']:,}",
+            {"discharged": target_name, "bill": bill,
+             "bill_diamonds": _ICU_BILL, "payer": member,
+             "ally": ally, "payer_wallet": player["wallet"],
+             "payer_balance": player["wallet"]})
 
     def _cmd_heal(self, state, player, member, args, *, role,
                   now):

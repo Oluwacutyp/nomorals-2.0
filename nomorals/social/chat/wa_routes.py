@@ -1590,7 +1590,7 @@ ARENA_WA_FLOOR_COMMANDS: tuple[str, ...] = (
     'arena_floor_withdraw', 'arena_floor_safe',
     'arena_floor_rob', 'arena_floor_shoot', 'arena_floor_fish',
     'arena_floor_mine', 'arena_floor_grant',
-    'arena_floor_military', 'arena_floor_hire', 'arena_floor_armoury', 'arena_floor_clash', 'arena_floor_bankheist', 'arena_floor_bail', 'arena_floor_lockdown', 'arena_floor_patrol',
+    'arena_floor_military', 'arena_floor_hire', 'arena_floor_armoury', 'arena_floor_clash', 'arena_floor_bankheist', 'arena_floor_bail', 'arena_floor_lockdown', 'arena_floor_patrol', 'arena_floor_ngx',
 )
 ARENA_WA_ALL_COMMANDS: tuple[str, ...] = \
     ARENA_WA_COMMANDS + ARENA_WA_DEPARTMENT_COMMANDS \
