@@ -52,9 +52,9 @@ _log = logging.getLogger(__name__)
 DEPARTMENT = "builders"
 SCHEMA = "builders-department/1"
 
-MODULES = ('__init__', 'app_builder', 'deliver', 'department', 'export', 'install', 'run', 'scaffold', 'smoke', 'style', 'verify')
+MODULES = ('__init__', 'app_builder', 'deliver', 'department', 'export', 'install', 'run', 'scaffold', 'smoke', 'style', 'verify', 'query', '__main__')
 
-CAPABILITIES = ('app_generation', 'scaffolding_templates', 'run_serve_lifecycle', 'smoke_tests', 'dependency_install', 'export_archives', 'delivery', 'terminal_style', 'build_verify_lifecycle', 'source_validation', 'parallel_pipeline', 'learning', 'metrics', 'doctor', 'snapshot_store')
+CAPABILITIES = ('app_generation', 'scaffolding_templates', 'run_serve_lifecycle', 'smoke_tests', 'dependency_install', 'export_archives', 'delivery', 'terminal_style', 'build_verify_lifecycle', 'source_validation', 'parallel_pipeline', 'learning', 'metrics', 'doctor', 'snapshot_store', 'parity_query')
 
 PROFILE_KINDS = ("embedded", "termux", "mobile", "vps", "pc",
                  "workstation")
@@ -95,6 +95,8 @@ SPECIALISTS: tuple[Specialist, ...] = (
     _spec('style', 'style', ('terminal_style',), 'nomorals.builders.style.banner', 'God-tier terminal presentation, stdlib only.'),
     _spec('verify', 'verify', ('build_verify_lifecycle', 'source_validation'), 'nomorals.builders.verify.build_and_verify', 'Full lifecycle verification and parallel source validation.'),
     _spec('package-surface', '__init__', ('build_verify_lifecycle',), 'nomorals.builders', 'Package exports.'),
+    _spec('parity-query', 'query', ('parity_query',), 'nomorals.builders.query.builders_query',
+          'One validated parity surface: catalog counts create nothing, caller content tenant+owner scoped, corrupt/symlinked store refused never emptied.'),
     _spec('department', 'department', ('parallel_pipeline', 'learning', 'metrics', 'doctor', 'snapshot_store'), 'nomorals.builders.department.run_builders_department', 'This corporation: registry, lanes, learning, QA, proofs.'),
 )
 
@@ -129,7 +131,9 @@ def specialist_registry() -> dict[str, Any]:
         "unowned_capabilities": [c for c in CAPABILITIES
                                  if c not in owners],
         "modules": list(MODULES),
-        "uncovered_modules": [m for m in MODULES if m not in units],
+        "uncovered_modules": [m for m in MODULES
+                              if m not in units
+                              and m != "__main__"],
     }
 
 
@@ -138,6 +142,8 @@ def builders_sizing(profile_kind: str = "", tune: Any = None
     """Lane widths adapt; capabilities never do. Owner pins win and
     are unlimited: ``NM_BUILDERS_WORKERS`` / ``NM_BUILDERS_OWNER_RESERVE``
     accept any width the owner chooses, on any profile."""
+    if profile_kind is not None and not isinstance(profile_kind, str):
+        raise ValueError("profile_kind must be a string")
     kind = (profile_kind or "").strip().lower()
     workers = _PROFILE_WORKERS.get(kind, 8)
     source = f"profile:{kind}" if kind in _PROFILE_WORKERS else "default"
@@ -266,6 +272,21 @@ def record_builders_outcome(action: str, success: bool, *,
     ``errored``/``stale`` grade as failure, ``denied``/``permission``
     grade only the access path and never as success. Fail-open:
     learning never breaks, blocks or gates the work itself."""
+    if not isinstance(action, str) or not action.strip():
+        raise ValueError("action must be a non-empty string")
+    if not isinstance(success, bool):
+        raise ValueError("success must be a boolean")
+    if detail is not None and not isinstance(detail, str):
+        raise ValueError("detail must be a string")
+    if latency_ms is not None and (
+            isinstance(latency_ms, bool)
+            or not isinstance(latency_ms, (int, float))
+            or latency_ms != latency_ms
+            or latency_ms in (float("inf"), float("-inf"))
+            or latency_ms < 0):
+        raise ValueError("latency_ms must be a number >= 0")
+    if status is not None and not isinstance(status, str):
+        raise ValueError("status must be a string")
     label = status or ("success" if success else "failure")
     _METRICS.record(action, success, latency_ms=latency_ms, label=label)
     if not _learning_enabled():
@@ -573,6 +594,11 @@ def build_many(requests: Sequence[dict[str, Any]],
             detail=f"{kind}/{name} broken={','.join(report.broken)}")
         return {"kind": kind, "name": name, "ok": report.ok,
                 "report": report.to_dict()}
+    if isinstance(requests, (str, bytes, dict)) \
+            or requests is None:
+        raise ValueError(
+            "requests must be a list (a bare string is never "
+            "char-split)")
     with BuildersPipeline(workers=workers) as pipeline:
         return pipeline.map_many(
             _one, list(requests),
@@ -585,6 +611,11 @@ def validate_many(project_dirs: Sequence[str | Path],
                   workers: int | None = None) -> list[dict[str, Any]]:
     """Validate many projects' sources in parallel lanes."""
     from .verify import validate_sources
+    if isinstance(project_dirs, (str, bytes, dict)) \
+            or project_dirs is None:
+        raise ValueError(
+            "project_dirs must be a list (a bare string is "
+            "never char-split)")
     with BuildersPipeline(workers=workers) as pipeline:
         steps = pipeline.map_many(
             lambda d: validate_sources(d), list(project_dirs),
@@ -634,6 +665,14 @@ def speed_proof(projects: int = 8, *, workers: int = 4,
     """Parallel source-validation proof: many projects validated
     across lanes (per-project FIFO), owner lane answering under
     saturation, no __pycache__ pollution of the projects."""
+    if isinstance(projects, bool) \
+            or not isinstance(projects, int) or projects < 1:
+        raise ValueError(
+            "projects must be a whole number >= 1 (0 is "
+            "named, never defaulted)")
+    if isinstance(workers, bool) or not isinstance(workers, int) \
+            or workers < 1:
+        raise ValueError("workers must be a whole number >= 1")
     import tempfile
     with tempfile.TemporaryDirectory(prefix="nm-builders-speed-") as tmp:
         from .verify import validate_sources
@@ -705,6 +744,23 @@ def self_test() -> dict[str, Any]:
 def run_builders_department(action: str, args: str = "",
                           **kwargs: Any) -> dict[str, Any]:
     """Dispatch one department action (tool/CLI surface)."""
+    if action is not None and not isinstance(action, str):
+        return {"department": DEPARTMENT, "ok": False,
+                "error_kind": "bad_input",
+                "error": "action must be a string"}
+    if args is not None and not isinstance(args, str):
+        return {"department": DEPARTMENT, "ok": False,
+                "error_kind": "bad_input",
+                "error": "args must be a string"}
+    _act = (action or "health").strip().lower().replace("-", "_")
+    if _act not in ('status', 'health', 'doctor', 'metrics', 'learning', 'qa', 'demo', 'specialists', 'capabilities', 'self_test', 'speed_proof', 'snapshot'):
+        from .query import BUILDERS_QUERY_ACTIONS, builders_query
+        if _act in BUILDERS_QUERY_ACTIONS:
+            kwargs.setdefault("tenant_id", "local-tool")
+            kwargs.setdefault("owner_id", "owner")
+            if args and "text" not in kwargs:
+                kwargs["text"] = args
+            return builders_query(_act, **kwargs)
     action = (action or "health").strip().lower().replace("-", "_")
     if action == "health":
         return health()

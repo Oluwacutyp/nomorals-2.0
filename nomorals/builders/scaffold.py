@@ -130,6 +130,8 @@ class ScaffoldResult:
 
 def template_dir(kind: str) -> Path:
     """Absolute path of the template tree for ``kind``."""
+    if not isinstance(kind, str) or not kind.strip():
+        raise ToolError("template kind must be a non-empty string")
     if kind not in KINDS:
         raise ToolError(f"unknown template kind {kind!r}; choose from {', '.join(KINDS)}")
     path = _TEMPLATES_ROOT / kind

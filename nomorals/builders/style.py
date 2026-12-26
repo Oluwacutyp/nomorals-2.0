@@ -114,6 +114,13 @@ def paint(text: str, color: str, theme: Theme | None = None) -> str:
 def banner(title: str, subtitle: str = "",
            theme: Theme | None = None, width: int = 64) -> str:
     """A boxed banner header."""
+    if not isinstance(title, str) or not isinstance(subtitle, str):
+        raise ValueError("banner title/subtitle must be strings")
+    if isinstance(width, bool) or not isinstance(width, int) \
+            or width < 8:
+        raise ValueError(
+            "width must be a whole number >= 8 (0 is named, "
+            "never defaulted)")
     th = theme or resolve_theme()
     top = th.paint("┌" + "─" * (width - 2) + "┐", th.border)
     bot = th.paint("└" + "─" * (width - 2) + "┘", th.border)
@@ -187,6 +194,8 @@ def render_steps(steps: Iterable[Mapping[str, Any]],
 
 def spinner_frames(style: str = "dots") -> list[str]:
     """Spinner frames for live progress (dots / line / arc)."""
+    if not isinstance(style, str):
+        raise ValueError("spinner style must be a string")
     return {
         "dots": ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"],
         "line": ["-", "\\", "|", "/"],
