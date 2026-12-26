@@ -58,7 +58,7 @@ Hard bounds, stated in every relevant output:
   when supplied, never a caller-claimed verdict), the proof level
   the source evidence actually earns (an injected fetcher caps
   at ``fixture``; ``live`` needs network source evidence tied to
-  a verified run receipt), the exact-head measurement
+  a verified run receipt), audit/watch the execution receipt read-only (hash chain, recount, authorization evidence and post-execution reconcile re-derived; fixture-as-live, ack-as-fixed and merge-authorized critical; cleared findings named never fixed), the exact-head measurement
   requirement, breaker cases, the census recount, risk/rollback
   and a reviewer checklist. Missing evidence is named and the
   verdict is ``inconclusive``; the strongest verdict remains
@@ -126,6 +126,19 @@ Hard bounds, stated in every relevant output:
   a post-execution re-reconcile and fixed is never claimed.
   ``board_delivery_remediation_execute_verify`` re-derives
   the receipt and post-execution reconcile, naming drift.
+* Board remediation execute audit/watch is the read-only
+  successor: ``board_delivery_remediation_execute_audit``
+  re-derives the hash chain, outcome recount, verdict,
+  post-execution re-reconcile and supplied authorization
+  evidence (strict boolean, bound grant, allowlists);
+  fixture-as-live, ack-as-fixed and merge-authorized are
+  critical in a closed finding vocabulary.
+  ``board_delivery_remediation_execute_watch`` diffs a
+  hash-verified previous audit against the audit
+  re-derived now, cleared findings named never fixed, and
+  ``board_delivery_remediation_execute_audit_verify``
+  re-derives an audit receipt naming drift. Pure reads
+  over POST; none executes, sends or authorizes.
 """
 
 from __future__ import annotations
@@ -157,6 +170,9 @@ __all__ = [
     "board_delivery_remediation_verify",
     "board_delivery_remediation_execute",
     "board_delivery_remediation_execute_verify",
+    "board_delivery_remediation_execute_audit",
+    "board_delivery_remediation_execute_watch",
+    "board_delivery_remediation_execute_audit_verify",
     "remember_lesson",
     "run_experiment", "run_live_experiment", "self_evolving_dev",
     "verify_receipt",
@@ -4079,7 +4095,10 @@ _DELIVERY_READ_ACTIONS = ("board_delivery_status",
                           "board_delivery_reconcile_verify",
                           "board_delivery_remediation_plan",
                           "board_delivery_remediation_verify",
-                          "board_delivery_remediation_execute_verify")
+                          "board_delivery_remediation_execute_verify",
+                          "board_delivery_remediation_execute_audit",
+                          "board_delivery_remediation_execute_watch",
+                          "board_delivery_remediation_execute_audit_verify")
 _DELIVERY_STATUSES = (
     "handed_off", "pending_ack", "received", "applied",
     "partial_delivery_dead_lettered", "dead_lettered",
@@ -6266,6 +6285,754 @@ def board_delivery_remediation_execute_verify(
             "merge_authorized": False, "gain_claimed": False}
 
 
+# --- Board remediation execute audit/watch: read-only successor.
+# Audit re-derives everything an execution receipt claims:
+# the unkeyed hash chain (consistency, never authenticity),
+# outcome vocabulary and summary recount, verdict, the
+# post-execution re-reconcile from records_after at the
+# recorded time/params, and -- when authorization evidence
+# is supplied again -- strict-boolean authorization, the
+# grant bound to each executed envelope and the sender/
+# recipient/channel allowlists. Fixture presented as live,
+# ack presented as fixed and merge_authorized presented as
+# true are critical findings in a closed vocabulary. Watch
+# diffs a caller-owned previous audit receipt (hash-
+# verified; secret-shaped refused without echo) against
+# the audit re-derived now. Verify re-derives an audit
+# receipt and names drift. None of the three executes,
+# sends, authorizes or mutates anything; cleared findings
+# are named, never claimed fixed.
+
+_BOARD_EXECUTE_AUDIT_SCHEMA = \
+    "experiment-board-delivery-remediation-execute-audit/1"
+_BOARD_EXECUTE_WATCH_SCHEMA = \
+    "experiment-board-delivery-remediation-execute-watch/1"
+_BOARD_EXECUTE_AUDIT_SEVERITIES = ("critical", "warning",
+                                   "info")
+_BOARD_EXECUTE_AUDIT_FINDING_SEVERITY = {
+    "execution_hash_mismatch": "critical",
+    "hash_chain_malformed": "critical",
+    "ack_claimed_fixed": "critical",
+    "merge_authorized_claimed": "critical",
+    "outcome_vocabulary_mismatch": "critical",
+    "fixture_as_live": "critical",
+    "executed_without_strict_authorization": "critical",
+    "executed_without_bound_grant": "critical",
+    "executed_outside_allowlist": "critical",
+    "summary_recount_mismatch": "warning",
+    "verdict_mismatch": "warning",
+    "post_reconcile_drift": "warning",
+    "executed_record_missing": "warning",
+    "skipped_record_missing": "warning",
+    "duplicate_step_id": "warning",
+    "authorization_evidence_not_supplied": "warning",
+    "post_reconcile_findings_remaining": "warning",
+    "ack_evidence_not_fixed": "info",
+    "skipped_steps_named": "info",
+}
+_BOARD_EXECUTE_WATCH_EVENTS = (
+    "finding_appeared", "finding_cleared_named",
+    "verdict_changed", "executed_increased",
+    "executed_decreased_named", "findings_increased",
+    "findings_decreased_named",
+    "critical_findings_appeared",
+    "critical_findings_cleared_named")
+_BOARD_EXECUTE_AUDIT_CORE_FIELDS = (
+    "schema", "audited_at", "execution_hash",
+    "execution_verdict", "params", "summary", "findings",
+    "verdict", "fixed_claimed", "merge_authorized")
+
+
+def _board_execute_audit_core(spec, clock):
+    """(core, error) -- pure re-derivation, sends nothing."""
+    coerced, problem = _coerce(spec, "transport", {})
+    if problem:
+        return None, _err("bad_input", problem)
+    if not isinstance(coerced, dict):
+        return None, _err("bad_input",
+                          "transport must be an object")
+    spec = coerced
+    secret = _secret_value_scan(spec)
+    if secret:
+        return None, _err("bad_input", secret)
+    supplied = spec.get("execution")
+    if not isinstance(supplied, dict) or supplied.get(
+            "schema") != _BOARD_REMEDIATION_EXECUTE_SCHEMA:
+        return None, _err(
+            "bad_input",
+            f"execution must be a "
+            f"{_BOARD_REMEDIATION_EXECUTE_SCHEMA} object from "
+            "board_delivery_remediation_execute")
+    findings = []
+
+    def add(kind, detail, step_id=None, recipient=None,
+            channel=None):
+        findings.append({
+            "kind": kind,
+            "severity":
+                _BOARD_EXECUTE_AUDIT_FINDING_SEVERITY[kind],
+            "step_id": step_id if isinstance(step_id, str)
+            else None,
+            "recipient": recipient if isinstance(
+                recipient, str) else None,
+            "channel": channel if isinstance(channel, str)
+            else None,
+            "detail": detail})
+
+    core_fields = ("schema", "executed_at", "plan_hash",
+                   "plan_verdict", "reconcile_hash_before",
+                   "params", "summary", "outcomes",
+                   "verdict", "post_reconcile_hash",
+                   "fixed_claimed")
+    supplied_core = {field: supplied.get(field)
+                     for field in core_fields}
+    try:
+        hash_ok = supplied.get("execution_hash") == \
+            _hash(supplied_core)
+    except (TypeError, ValueError):
+        hash_ok = False
+    if not hash_ok:
+        add("execution_hash_mismatch",
+            "execution receipt does not recompute to its "
+            "execution_hash; unkeyed-hash consistency "
+            "fails and its outcomes are not trusted")
+    for field in ("plan_hash", "reconcile_hash_before",
+                  "post_reconcile_hash", "execution_hash"):
+        value = supplied.get(field)
+        if not (isinstance(value, str)
+                and _HASH.match(value)):
+            add("hash_chain_malformed",
+                f"{field} is not a 64-hex hash; the "
+                "plan/reconcile/execution chain cannot "
+                "be re-derived")
+    if supplied.get("fixed_claimed") is not False:
+        add("ack_claimed_fixed",
+            "execution receipt claims fixed; an ack is "
+            "evidence, never the finding fixed")
+    if supplied.get("merge_authorized") is True:
+        add("merge_authorized_claimed",
+            "execution receipt claims merge_authorized; "
+            "execution never authorizes a merge")
+    outcomes = supplied.get("outcomes")
+    if not isinstance(outcomes, list) or any(
+            not isinstance(row, dict)
+            or row.get("outcome") not in
+            _BOARD_EXECUTE_OUTCOMES for row in outcomes):
+        add("outcome_vocabulary_mismatch",
+            "execution outcomes leave the closed "
+            "vocabulary; named, not interpreted")
+        outcomes = outcomes if isinstance(outcomes, list) \
+            else []
+    rows = [row for row in outcomes
+            if isinstance(row, dict)]
+    counts = {}
+    for row in rows:
+        counts[row.get("outcome")] = \
+            counts.get(row.get("outcome"), 0) + 1
+    executed_rows = [row for row in rows if str(
+        row.get("outcome") or "").startswith("executed_")]
+    skipped_rows = [row for row in rows if str(
+        row.get("outcome") or "").startswith("skipped_")]
+    failed = counts.get("failed_named", 0)
+    if not rows:
+        derived_verdict = "execution_none"
+    elif executed_rows and not skipped_rows and not failed:
+        derived_verdict = "execution_all_attempted"
+    elif executed_rows:
+        derived_verdict = "execution_partial"
+    else:
+        derived_verdict = "execution_none_attempted"
+    if supplied.get("verdict") != derived_verdict:
+        add("verdict_mismatch",
+            f"receipt verdict {supplied.get('verdict')!r} "
+            f"does not re-derive from its outcomes "
+            f"({derived_verdict})")
+    summary = supplied.get("summary")
+    if not isinstance(summary, dict):
+        summary = {}
+    recount = {
+        "steps": len(rows),
+        "attempts": len(executed_rows) + failed,
+        "executed": len(executed_rows),
+        "skipped": len(skipped_rows),
+        "failed": failed,
+        "outcome_counts": counts}
+    for field, value in recount.items():
+        if summary.get(field) != value:
+            add("summary_recount_mismatch",
+                f"summary.{field} does not recount from "
+                "the outcome rows")
+    seen_steps = set()
+    for row in rows:
+        step_id = row.get("step_id")
+        if step_id in seen_steps:
+            add("duplicate_step_id",
+                "step_id repeats in the outcome rows",
+                step_id, row.get("recipient"),
+                row.get("channel"))
+        seen_steps.add(step_id)
+        status = str(row.get("status") or "")
+        proof = row.get("proof_level")
+        if row.get("outcome") in (
+                "executed_ack_verified_applied",
+                "executed_ack_verified_received") and (
+                row.get("evidence_class") == "fixture"
+                or status.startswith("fixture_")
+                or proof == "encoded"):
+            add("fixture_as_live",
+                "ack-verified outcome rests on fixture "
+                "evidence; fixture is never live",
+                step_id, row.get("recipient"),
+                row.get("channel"))
+        if status.startswith("fixture_") and proof in (
+                "applied", "received", "handed_off"):
+            add("fixture_as_live",
+                "fixture status carries a live proof "
+                "level; fixture is never live",
+                step_id, row.get("recipient"),
+                row.get("channel"))
+    if any(row.get("outcome") in (
+            "executed_ack_verified_applied",
+            "executed_ack_verified_received")
+            for row in rows):
+        add("ack_evidence_not_fixed",
+            "ack evidence was recorded during execution; "
+            "fixed requires the post-execution "
+            "re-reconcile to clear, not the ack alone")
+    if skipped_rows:
+        add("skipped_steps_named",
+            f"{len(skipped_rows)} step(s) were skipped "
+            "named and not faked; audit executes none "
+            "of them")
+    # Authorization evidence re-derived, never assumed:
+    # without it, executed steps are named unverifiable.
+    evidence = spec.get("grant_evidence")
+    if not isinstance(evidence, dict):
+        evidence = {field: spec.get(field) for field in (
+            "authorized", "grants", "grant",
+            "allowed_senders", "allowed_recipients",
+            "allowed_channels")
+            if spec.get(field) is not None}
+    envelopes = spec.get("envelopes")
+    if envelopes is None and isinstance(
+            spec.get("envelope"), dict):
+        envelopes = [spec["envelope"]]
+    if not isinstance(envelopes, list):
+        envelopes = []
+    envelope_by_hash = {
+        env.get("envelope_hash"): env for env in envelopes
+        if isinstance(env, dict)}
+    if executed_rows and not evidence:
+        add("authorization_evidence_not_supplied",
+            "executed steps present but no authorization "
+            "evidence supplied again; strict "
+            "authorization, grants and allowlists "
+            "cannot be re-derived and are not assumed")
+    elif executed_rows:
+        if evidence.get("authorized") is not True:
+            add("executed_without_strict_authorization",
+                "executed steps present but supplied "
+                "authorization is not strict-boolean "
+                "true; plain words/HTTP can never "
+                "authorize a send")
+        for row in executed_rows:
+            grant = _board_grant_for(
+                evidence, row.get("envelope_hash"))
+            if grant is None:
+                add("executed_without_bound_grant",
+                    "no grant bound to the executed "
+                    "envelope_hash in the supplied "
+                    "evidence", row.get("step_id"),
+                    row.get("recipient"),
+                    row.get("channel"))
+            else:
+                grant_recipient = _identity(
+                    grant.get("recipient"))
+                if grant_recipient and str(
+                        row.get("recipient") or "").lower(
+                        ) != grant_recipient["name"].lower():
+                    add("executed_outside_allowlist",
+                        "executed recipient differs from "
+                        "the grant recipient",
+                        row.get("step_id"),
+                        row.get("recipient"),
+                        row.get("channel"))
+                grant_channels = grant.get("channels")
+                if isinstance(grant_channels, list) and \
+                        row.get("channel") not in \
+                        grant_channels:
+                    add("executed_outside_allowlist",
+                        "executed channel is outside the "
+                        "grant channels",
+                        row.get("step_id"),
+                        row.get("recipient"),
+                        row.get("channel"))
+            for field, value in (
+                    ("allowed_recipients",
+                     row.get("recipient")),
+                    ("allowed_channels",
+                     row.get("channel"))):
+                allowed = evidence.get(field)
+                if isinstance(allowed, list) and value \
+                        not in allowed:
+                    add("executed_outside_allowlist",
+                        f"executed {field[8:-1]} is not "
+                        f"on the supplied {field} "
+                        "allowlist", row.get("step_id"),
+                        row.get("recipient"),
+                        row.get("channel"))
+            allowed_senders = evidence.get(
+                "allowed_senders")
+            envelope = envelope_by_hash.get(
+                row.get("envelope_hash"))
+            if isinstance(allowed_senders, list) \
+                    and envelope is not None:
+                sender = _identity(envelope.get("sender"))
+                if sender and sender["name"] not in \
+                        allowed_senders:
+                    add("executed_outside_allowlist",
+                        "envelope sender is not on the "
+                        "supplied allowed_senders "
+                        "allowlist", row.get("step_id"),
+                        row.get("recipient"),
+                        row.get("channel"))
+    # Post-execution re-reconcile re-derived from the
+    # records supplied again at the recorded time/params.
+    recorded = supplied.get("params") or {}
+    reconcile_params = recorded.get("reconcile_params") \
+        if isinstance(recorded, dict) else None
+    if not isinstance(reconcile_params, dict) \
+            or _parse_iso(supplied.get("executed_at")) \
+            is None:
+        return None, _err(
+            "bad_input",
+            "execution params/executed_at malformed")
+    replay_spec = {
+        "records": spec.get("records_after")
+        if spec.get("records_after") is not None
+        else spec.get("records"),
+        "envelopes": spec.get("envelopes"),
+        "envelope": spec.get("envelope"),
+        "expected": reconcile_params.get("expected") or [],
+        "stale_after_seconds": reconcile_params.get(
+            "stale_after_seconds", 3600),
+        "now": supplied["executed_at"]}
+    parsed, problem = _reconcile_inputs(replay_spec, clock)
+    if problem:
+        return None, _err("bad_input", problem)
+    current = _board_delivery_reconcile_core(parsed)
+    current_hash = _hash(current)
+    if current_hash != supplied.get("post_reconcile_hash"):
+        add("post_reconcile_drift",
+            "records supplied again no longer re-derive "
+            "the post-execution reconcile hash; state "
+            "changed since execution or the receipt "
+            "does not match its ledger")
+    if summary.get("post_reconcile_verdict") != \
+            current["verdict"] or summary.get(
+            "post_reconcile_findings") != \
+            len(current["findings"]):
+        add("summary_recount_mismatch",
+            "summary post_reconcile verdict/findings do "
+            "not recount from the re-derived reconcile")
+    if current["findings"]:
+        add("post_reconcile_findings_remaining",
+            f"{len(current['findings'])} reconcile "
+            "finding(s) remain after execution; ack is "
+            "not fixed while findings remain")
+    record_hashes = {
+        record.get("record_hash")
+        for record in parsed["records"]}
+    for row in executed_rows:
+        if row.get("new_record_hash") not in record_hashes:
+            add("executed_record_missing",
+                "executed step's new_record_hash is "
+                "absent from records_after supplied "
+                "again", row.get("step_id"),
+                row.get("recipient"), row.get("channel"))
+    for row in skipped_rows:
+        if row.get("record_hash") and row.get(
+                "record_hash") not in record_hashes:
+            add("skipped_record_missing",
+                "skipped step's original record is "
+                "absent from records_after; a skip must "
+                "keep its record intact",
+                row.get("step_id"), row.get("recipient"),
+                row.get("channel"))
+    findings.sort(key=lambda f: (
+        _BOARD_EXECUTE_AUDIT_SEVERITIES.index(
+            f["severity"]),
+        f["kind"], str(f["step_id"] or ""), f["detail"]))
+    severity_counts = {sev: 0 for sev in
+                       _BOARD_EXECUTE_AUDIT_SEVERITIES}
+    for finding in findings:
+        severity_counts[finding["severity"]] += 1
+    if severity_counts["critical"]:
+        verdict = "execute_audit_alert"
+    elif severity_counts["warning"]:
+        verdict = "execute_audit_warning"
+    else:
+        verdict = "execute_audit_ok"
+    now = _delivery_now(clock, spec)
+    core = {
+        "schema": _BOARD_EXECUTE_AUDIT_SCHEMA,
+        "audited_at": _iso(now) if now else None,
+        "execution_hash": supplied.get("execution_hash"),
+        "execution_verdict": supplied.get("verdict"),
+        "params": {
+            "executed_at": supplied.get("executed_at"),
+            "reconcile_params": reconcile_params,
+            "evidence_supplied":
+                bool(evidence)},
+        "summary": {
+            "steps": len(rows),
+            "executed": len(executed_rows),
+            "skipped": len(skipped_rows),
+            "failed": failed,
+            "severity_counts": severity_counts,
+            "finding_kinds": sorted(
+                {f["kind"] for f in findings}),
+            "post_reconcile_verdict": current["verdict"],
+            "post_reconcile_findings":
+                len(current["findings"]),
+            "current_reconcile_hash": current_hash},
+        "findings": findings, "verdict": verdict,
+        "fixed_claimed": False,
+        "merge_authorized": False}
+    return core, None
+
+
+def board_delivery_remediation_execute_audit(
+        spec: Any, clock: Any = None) -> dict[str, Any]:
+    """Pure read: audit an execution receipt, send nothing.
+
+    Re-derives the hash chain, recount, authorization
+    evidence and post-execution reconcile; fixture-as-
+    live, ack-as-fixed and merge-authorized are critical.
+    """
+    core, error = _board_execute_audit_core(spec, clock)
+    if error:
+        return error
+    audit_hash = _hash(core)
+    lines = ["# Board remediation execution audit", "",
+             f"- verdict: `{core['verdict']}`",
+             f"- executed: {core['summary']['executed']}  "
+             f"skipped: {core['summary']['skipped']}  "
+             f"findings: {len(core['findings'])}",
+             f"- execute_audit_hash: `{audit_hash}`", ""]
+    for finding in core["findings"][:50]:
+        lines.append(
+            f"- [{finding['severity']}] {finding['kind']} "
+            f"{_reconcile_escape(finding['step_id'] or '-')}"
+            f": {_reconcile_escape(finding['detail'])}")
+    if len(core["findings"]) > 50:
+        lines.append(f"- ... {len(core['findings']) - 50} "
+                     "more findings in JSON")
+    lines.append("")
+    lines.append("Audit is a pure read: it executes, "
+                 "sends, authorizes and mutates nothing; "
+                 "unkeyed-hash consistency is not "
+                 "authenticity, fixture != live, ack != "
+                 "fixed. Merge is not authorised.")
+    return {"ok": True,
+            "action":
+                "board_delivery_remediation_execute_audit",
+            **core, "execute_audit_hash": audit_hash,
+            "digest_markdown": "\n".join(lines),
+            "severities": list(
+                _BOARD_EXECUTE_AUDIT_SEVERITIES),
+            "finding_kinds_vocabulary": list(
+                _BOARD_EXECUTE_AUDIT_FINDING_SEVERITY),
+            "external_send_performed": False,
+            "summary_text": (
+                f"Board remediation execution audit "
+                f"{core['verdict']}: "
+                f"{len(core['findings'])} finding(s). "
+                "Merge is not authorised."),
+            "proof_note": "audit re-derives hash chain, "
+                          "recount, authorization evidence "
+                          "and post-execution reconcile; "
+                          "it upgrades no proof and fixed "
+                          "is never claimed",
+            "merge_authorized": False,
+            "gain_claimed": False}
+
+
+def board_delivery_remediation_execute_watch(
+        spec: Any, clock: Any = None) -> dict[str, Any]:
+    """Pure read: diff a previous audit vs audit now."""
+    coerced, problem = _coerce(spec, "transport", {})
+    if problem:
+        return _err("bad_input", problem)
+    if not isinstance(coerced, dict):
+        return _err("bad_input", "transport must be an object")
+    secret = _secret_value_scan(coerced)
+    if secret:
+        return _err("bad_input", secret)
+    previous = coerced.get("previous")
+    if not isinstance(previous, dict) or previous.get(
+            "schema") != _BOARD_EXECUTE_AUDIT_SCHEMA:
+        return _err(
+            "bad_input",
+            f"previous must be a "
+            f"{_BOARD_EXECUTE_AUDIT_SCHEMA} object from "
+            "board_delivery_remediation_execute_audit")
+    previous_core = {field: previous.get(field) for field
+                     in _BOARD_EXECUTE_AUDIT_CORE_FIELDS}
+    try:
+        hash_ok = previous.get("execute_audit_hash") == \
+            _hash(previous_core)
+    except (TypeError, ValueError):
+        hash_ok = False
+    if not hash_ok:
+        return _err(
+            "conflict",
+            "previous execute audit does not hash-verify; "
+            "watch refuses to diff untrusted receipts")
+    current, error = _board_execute_audit_core(
+        coerced, clock)
+    if error:
+        return error
+    current_hash = _hash(current)
+
+    def finding_keys(rows):
+        return {(row.get("kind"), row.get("step_id"),
+                 row.get("recipient"), row.get("channel"))
+                for row in rows or []
+                if isinstance(row, dict)}
+
+    before_keys = finding_keys(previous.get("findings"))
+    after_keys = finding_keys(current["findings"])
+    events = []
+    for kind, step_id, recipient, channel in sorted(
+            after_keys - before_keys,
+            key=lambda item: tuple(str(x or "")
+                                   for x in item)):
+        events.append({
+            "event": "finding_appeared", "kind": kind,
+            "step_id": step_id, "recipient": recipient,
+            "channel": channel,
+            "detail": "finding present now, absent in "
+                      "the previous audit"})
+    for kind, step_id, recipient, channel in sorted(
+            before_keys - after_keys,
+            key=lambda item: tuple(str(x or "")
+                                   for x in item)):
+        events.append({
+            "event": "finding_cleared_named", "kind": kind,
+            "step_id": step_id, "recipient": recipient,
+            "channel": channel,
+            "detail": "finding absent now; cleared is "
+                      "named, never claimed fixed by "
+                      "watch"})
+    prev_summary = previous.get("summary") or {}
+    summary = current["summary"]
+    if previous.get("verdict") != current["verdict"]:
+        events.append({
+            "event": "verdict_changed", "kind": None,
+            "step_id": None, "recipient": None,
+            "channel": None,
+            "detail": f"{previous.get('verdict')} -> "
+                      f"{current['verdict']}"})
+    for field, up, down in (
+            ("executed", "executed_increased",
+             "executed_decreased_named"),):
+        before_n = prev_summary.get(field) or 0
+        after_n = summary.get(field) or 0
+        if after_n > before_n:
+            events.append({
+                "event": up, "kind": None, "step_id": None,
+                "recipient": None, "channel": None,
+                "detail": f"{field} {before_n} -> "
+                          f"{after_n}"})
+        elif after_n < before_n:
+            events.append({
+                "event": down, "kind": None,
+                "step_id": None, "recipient": None,
+                "channel": None,
+                "detail": f"{field} {before_n} -> "
+                          f"{after_n}; decrease named, "
+                          "not a fixed claim"})
+    before_findings = len(previous.get("findings") or [])
+    after_findings = len(current["findings"])
+    if after_findings > before_findings:
+        events.append({
+            "event": "findings_increased", "kind": None,
+            "step_id": None, "recipient": None,
+            "channel": None,
+            "detail": f"findings {before_findings} -> "
+                      f"{after_findings}"})
+    elif after_findings < before_findings:
+        events.append({
+            "event": "findings_decreased_named",
+            "kind": None, "step_id": None,
+            "recipient": None, "channel": None,
+            "detail": f"findings {before_findings} -> "
+                      f"{after_findings}; decrease named, "
+                      "not a fixed claim"})
+    before_critical = (prev_summary.get(
+        "severity_counts") or {}).get("critical") or 0
+    after_critical = summary["severity_counts"]["critical"]
+    if after_critical and not before_critical:
+        events.append({
+            "event": "critical_findings_appeared",
+            "kind": None, "step_id": None,
+            "recipient": None, "channel": None,
+            "detail": f"critical findings 0 -> "
+                      f"{after_critical}"})
+    elif before_critical and not after_critical:
+        events.append({
+            "event": "critical_findings_cleared_named",
+            "kind": None, "step_id": None,
+            "recipient": None, "channel": None,
+            "detail": f"critical findings "
+                      f"{before_critical} -> 0; cleared "
+                      "named, not fixed"})
+    if current["verdict"] == "execute_audit_alert" or any(
+            e["event"] in ("finding_appeared",
+                           "critical_findings_appeared")
+            for e in events):
+        verdict = "execute_watch_alert"
+    elif current["verdict"] == \
+            "execute_audit_warning" or events:
+        verdict = "execute_watch_warning"
+    else:
+        verdict = "execute_watch_ok"
+    now = _delivery_now(clock, coerced)
+    core = {
+        "schema": _BOARD_EXECUTE_WATCH_SCHEMA,
+        "watched_at": _iso(now) if now else None,
+        "previous_audited_at": previous.get("audited_at"),
+        "previous_execute_audit_hash":
+            previous.get("execute_audit_hash"),
+        "current_execute_audit_hash": current_hash,
+        "previous_verdict": previous.get("verdict"),
+        "current_verdict": current["verdict"],
+        "summary": {
+            "events": len(events),
+            "event_counts": {
+                name: sum(1 for e in events
+                          if e["event"] == name)
+                for name in _BOARD_EXECUTE_WATCH_EVENTS
+                if any(e["event"] == name
+                       for e in events)},
+            "executed": summary["executed"],
+            "findings": after_findings},
+        "events": events, "verdict": verdict,
+        "fixed_claimed": False,
+        "merge_authorized": False}
+    watch_hash = _hash(core)
+    lines = ["# Board remediation execution watch", "",
+             f"- verdict: `{verdict}`",
+             f"- events: {len(events)}",
+             f"- execute_watch_hash: `{watch_hash}`", ""]
+    for event in events[:50]:
+        lines.append(
+            f"- {event['event']} {event['kind'] or '-'}: "
+            f"{_reconcile_escape(event['detail'])}")
+    if len(events) > 50:
+        lines.append(f"- ... {len(events) - 50} more "
+                     "events in JSON")
+    lines.append("")
+    lines.append("Watch is a pure read over a caller-owned "
+                 "previous audit receipt: it executes, "
+                 "sends and mutates nothing; a cleared "
+                 "finding is named, never claimed fixed. "
+                 "Merge is not authorised.")
+    return {"ok": True,
+            "action":
+                "board_delivery_remediation_execute_watch",
+            **core, "execute_watch_hash": watch_hash,
+            "current_audit": {
+                **current,
+                "execute_audit_hash": current_hash},
+            "digest_markdown": "\n".join(lines),
+            "event_vocabulary": list(
+                _BOARD_EXECUTE_WATCH_EVENTS),
+            "external_send_performed": False,
+            "proof_note": "watch diffs hash-verified audit "
+                          "receipts re-derived now; "
+                          "fixture != live, ack != fixed, "
+                          "cleared != fixed",
+            "merge_authorized": False,
+            "gain_claimed": False}
+
+
+def board_delivery_remediation_execute_audit_verify(
+        spec: Any, clock: Any = None) -> dict[str, Any]:
+    """Pure read: re-derive an audit receipt, name drift."""
+    coerced, problem = _coerce(spec, "transport", {})
+    if problem:
+        return _err("bad_input", problem)
+    if not isinstance(coerced, dict):
+        return _err("bad_input", "transport must be an object")
+    secret = _secret_value_scan(coerced)
+    if secret:
+        return _err("bad_input", secret)
+    supplied = coerced.get("audit")
+    if not isinstance(supplied, dict) or supplied.get(
+            "schema") != _BOARD_EXECUTE_AUDIT_SCHEMA:
+        return _err(
+            "bad_input",
+            f"audit must be a {_BOARD_EXECUTE_AUDIT_SCHEMA} "
+            "object from "
+            "board_delivery_remediation_execute_audit")
+    supplied_core = {field: supplied.get(field) for field
+                     in _BOARD_EXECUTE_AUDIT_CORE_FIELDS}
+    mismatches = []
+    try:
+        hash_ok = supplied.get("execute_audit_hash") == \
+            _hash(supplied_core)
+    except (TypeError, ValueError):
+        hash_ok = False
+    if not hash_ok:
+        mismatches.append("execute_audit_hash_mismatch")
+    if supplied.get("fixed_claimed") is not False:
+        mismatches.append("fixed_claimed_mismatch")
+    if supplied.get("merge_authorized") is not False:
+        mismatches.append("merge_authorized_mismatch")
+    findings = supplied.get("findings")
+    if not isinstance(findings, list) or any(
+            not isinstance(row, dict)
+            or row.get("kind") not in
+            _BOARD_EXECUTE_AUDIT_FINDING_SEVERITY
+            or row.get("severity") !=
+            _BOARD_EXECUTE_AUDIT_FINDING_SEVERITY.get(
+                row.get("kind")) for row in findings):
+        mismatches.append("finding_vocabulary_mismatch")
+    current, error = _board_execute_audit_core(
+        coerced, clock)
+    if error:
+        return error
+    # audited_at is wall-clock of the original audit; the
+    # re-derivation compares every other core field.
+    for field in _BOARD_EXECUTE_AUDIT_CORE_FIELDS:
+        if field == "audited_at":
+            continue
+        if supplied.get(field) != current.get(field):
+            mismatches.append(f"{field}_drift")
+    return {"ok": True,
+            "action": "board_delivery_remediation_"
+                      "execute_audit_verify",
+            "verified": not mismatches,
+            "mismatches": mismatches,
+            "execute_audit_hash":
+                supplied.get("execute_audit_hash"),
+            "current_execute_audit_hash": _hash(current),
+            "verdict": supplied.get("verdict"),
+            "current_verdict": current["verdict"],
+            "fixed_claimed": False,
+            "external_send_performed": False,
+            "summary": ("Execute audit verifies against "
+                        "the supplied execution and records"
+                        if not mismatches else
+                        "Execute audit does NOT verify: "
+                        + ",".join(mismatches))
+            + ". Merge is not authorised.",
+            "merge_authorized": False,
+            "gain_claimed": False}
+
+
 def _now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -6481,6 +7248,19 @@ _ASK_ROUTES = (
     ("recall", re.compile(
         r"\b(recall|remembered|learned|last time|"
         r"what did we learn)\b")),
+    ("board_delivery_remediation_execute_audit_verify",
+     re.compile(
+        r"\b(verify (the )?board delivery remediation "
+        r"execution audit|verify (the )?delivery "
+        r"remediation execution audit)\b")),
+    ("board_delivery_remediation_execute_watch", re.compile(
+        r"\b(watch (the )?board delivery remediation "
+        r"execution|board delivery remediation execution "
+        r"watch)\b")),
+    ("board_delivery_remediation_execute_audit", re.compile(
+        r"\b(audit (the )?board delivery remediation "
+        r"execution|board delivery remediation execution "
+        r"audit)\b")),
     ("board_delivery_remediation_execute_verify", re.compile(
         r"\b(verify (the )?board delivery remediation "
         r"execution|verify (the )?delivery remediation "
@@ -6598,7 +7378,10 @@ def _ask(text: str, snapshot: Any, gap: Any, evidence: Any,
                  "board_delivery_remediation_plan",
                  "board_delivery_remediation_verify",
                  "board_delivery_remediation_execute",
-                 "board_delivery_remediation_execute_verify"):
+                 "board_delivery_remediation_execute_verify",
+                 "board_delivery_remediation_execute_audit",
+                 "board_delivery_remediation_execute_watch",
+                 "board_delivery_remediation_execute_audit_verify"):
         payload = transport if transport is not None \
             else evidence
         if route == "board_delivery_deliver":
@@ -6624,6 +7407,18 @@ def _ask(text: str, snapshot: Any, gap: Any, evidence: Any,
         if route == \
                 "board_delivery_remediation_execute_verify":
             return board_delivery_remediation_execute_verify(
+                payload, clock)
+        if route == \
+                "board_delivery_remediation_execute_audit":
+            return board_delivery_remediation_execute_audit(
+                payload, clock)
+        if route == \
+                "board_delivery_remediation_execute_watch":
+            return board_delivery_remediation_execute_watch(
+                payload, clock)
+        if route == "board_delivery_remediation_" \
+                "execute_audit_verify":
+            return board_delivery_remediation_execute_audit_verify(
                 payload, clock)
         return board_delivery_status(payload, clock)
     if route in ("board_transport_encode",
@@ -6669,7 +7464,7 @@ def self_evolving_dev(action: str = "status", text: str = "",
     board_transport_receipt|board_delivery_deliver|
     board_delivery_status|board_delivery_replay_plan|
     board_delivery_ack|board_delivery_reconcile|
-    board_delivery_reconcile_verify|board_delivery_remediation_plan|board_delivery_remediation_verify|board_delivery_remediation_execute|board_delivery_remediation_execute_verify|verify|remember|recall|
+    board_delivery_reconcile_verify|board_delivery_remediation_plan|board_delivery_remediation_verify|board_delivery_remediation_execute|board_delivery_remediation_execute_verify|board_delivery_remediation_execute_audit|board_delivery_remediation_execute_watch|board_delivery_remediation_execute_audit_verify|verify|remember|recall|
     ask.
     ``sender``/``clock`` are code-injected seams for board
     delivery only; they are never accepted from JSON data.
@@ -6719,6 +7514,9 @@ def self_evolving_dev(action: str = "status", text: str = "",
                             "board_delivery_remediation_verify",
                             "board_delivery_remediation_execute",
                             "board_delivery_remediation_execute_verify",
+                            "board_delivery_remediation_execute_audit",
+                            "board_delivery_remediation_execute_watch",
+                            "board_delivery_remediation_execute_audit_verify",
                             "verify",
                             "remember", "recall", "ask"],
                 "live_sources": sorted(_LIVE_TEMPLATES),
@@ -6819,6 +7617,18 @@ def self_evolving_dev(action: str = "status", text: str = "",
         return board_delivery_remediation_execute_verify(
             transport if transport is not None else evidence,
             clock)
+    if action == "board_delivery_remediation_execute_audit":
+        return board_delivery_remediation_execute_audit(
+            transport if transport is not None else evidence,
+            clock)
+    if action == "board_delivery_remediation_execute_watch":
+        return board_delivery_remediation_execute_watch(
+            transport if transport is not None else evidence,
+            clock)
+    if action == "board_delivery_remediation_execute_audit_verify":
+        return board_delivery_remediation_execute_audit_verify(
+            transport if transport is not None else evidence,
+            clock)
     if action == "verify":
         receipt_value, problem = _coerce(receipt, "receipt", {})
         if problem:
@@ -6852,6 +7662,9 @@ def self_evolving_dev(action: str = "status", text: str = "",
                 "board_delivery_remediation_verify|"
                 "board_delivery_remediation_execute|"
                 "board_delivery_remediation_execute_verify|"
+                "board_delivery_remediation_execute_audit|"
+                "board_delivery_remediation_execute_watch|"
+                "board_delivery_remediation_execute_audit_verify|"
                 "verify|remember|recall|ask")
 
 
@@ -6946,6 +7759,9 @@ def register(registry: Any) -> None:
                 "board_delivery_remediation_verify",
                 "board_delivery_remediation_execute",
                 "board_delivery_remediation_execute_verify",
+                "board_delivery_remediation_execute_audit",
+                "board_delivery_remediation_execute_watch",
+                "board_delivery_remediation_execute_audit_verify",
                 "verify", "remember", "recall", "ask")
         },
         needs_brain=False,
@@ -6980,6 +7796,8 @@ def register(registry: Any) -> None:
                         "review.board-delivery-reconcile",
                         "review.board-delivery-remediation",
                         "review.board-delivery-remediation-execution",
+                        "review.board-delivery-remediation-execute-audit",
+                        "review.board-delivery-remediation-execute-watch",
                         "memory.lessons"],
             "cost": ["local", "net.out"],
             "latency": ["local", "network"],
@@ -7003,6 +7821,9 @@ def register(registry: Any) -> None:
                       "board_delivery_remediation_verify|"
                       "board_delivery_remediation_execute|"
                       "board_delivery_remediation_execute_verify|"
+                      "board_delivery_remediation_execute_audit|"
+                      "board_delivery_remediation_execute_watch|"
+                      "board_delivery_remediation_execute_audit_verify|"
                       "verify|"
                       "remember|recall|ask",
             "text": "str — plain-word request or recall query",
@@ -7114,7 +7935,7 @@ def register(registry: Any) -> None:
                          "digest; "
                          "board_delivery_reconcile_verify: "
                          "{reconcile, records, envelopes?} "
-                         "re-derives and names drift; board_delivery_remediation_plan: {records [<=256], envelopes?, expected?, stale_after_seconds?, max_steps? 1..512, now?} pure read over POST, closed-vocabulary steps, hash receipt + escaped digest, executes nothing; board_delivery_remediation_verify: {remediation, records, envelopes?} re-derives and names drift; board_delivery_remediation_execute: {records, envelopes, expected?, remediation?, authorized=true (strict boolean), grants, allowed_senders/recipients/channels, policy?, chunk_size?, now?} POST-only write, sender injected in code only, hash receipt + records_after; board_delivery_remediation_execute_verify: {execution, records_after, envelopes?} pure read re-deriving receipt + post-execution reconcile; merge "
+                         "re-derives and names drift; board_delivery_remediation_plan: {records [<=256], envelopes?, expected?, stale_after_seconds?, max_steps? 1..512, now?} pure read over POST, closed-vocabulary steps, hash receipt + escaped digest, executes nothing; board_delivery_remediation_verify: {remediation, records, envelopes?} re-derives and names drift; board_delivery_remediation_execute: {records, envelopes, expected?, remediation?, authorized=true (strict boolean), grants, allowed_senders/recipients/channels, policy?, chunk_size?, now?} POST-only write, sender injected in code only, hash receipt + records_after; board_delivery_remediation_execute_verify: {execution, records_after, envelopes?} pure read re-deriving receipt + post-execution reconcile; board_delivery_remediation_execute_audit: {execution, records_after, envelopes?, grant_evidence?} pure read re-deriving hash chain/recount/grant-allowlist evidence/post-reconcile, closed findings; board_delivery_remediation_execute_watch: {previous, execution, records_after, envelopes?, grant_evidence?} pure read diffing a hash-verified previous audit; board_delivery_remediation_execute_audit_verify: {audit, execution, records_after, envelopes?, grant_evidence?} pure read re-deriving the audit; merge "
                          "never authorised",
             "limit": "int — gaps/lessons returned, 1..50",
         },
@@ -7138,6 +7959,8 @@ def register(registry: Any) -> None:
             "verify board delivery remediation plan",
             "execute board delivery remediation",
             "verify board delivery remediation execution",
+            "audit board delivery remediation execution",
+            "watch board delivery remediation execution",
             "what did we learn last time",
         ],
     )

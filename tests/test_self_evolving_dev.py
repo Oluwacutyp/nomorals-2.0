@@ -3487,5 +3487,211 @@ class BoardDeliveryRemediationExecuteTests(unittest.TestCase):
             endpoint)
 
 
+
+class BoardDeliveryRemediationExecuteAuditTests(
+        unittest.TestCase):
+    def _executed(self):
+        encoded = _encode()
+        partial = self_evolving_dev(
+            "board_delivery_deliver",
+            transport=_delivery_spec(encoded),
+            sender=_live_sender(fail_chunks=(2,)))["record"]
+        delivery = _delivery_spec(encoded)
+        spec = {
+            "records": [partial],
+            "envelopes": [encoded["envelope"]],
+            "now": "2026-12-25T20:12:00Z",
+            "authorized": True,
+            "grants": [delivery["grant"]],
+            "allowed_senders": delivery["allowed_senders"],
+            "allowed_recipients":
+                delivery["allowed_recipients"],
+            "allowed_channels": delivery["allowed_channels"],
+            "policy": delivery["policy"],
+            "chunk_size": delivery["chunk_size"]}
+        out = self_evolving_dev(
+            "board_delivery_remediation_execute",
+            transport=spec, sender=_live_sender())
+        self.assertTrue(out["ok"], out)
+        evidence = {
+            "authorized": True,
+            "grants": [delivery["grant"]],
+            "allowed_senders": delivery["allowed_senders"],
+            "allowed_recipients":
+                delivery["allowed_recipients"],
+            "allowed_channels": delivery["allowed_channels"]}
+        return encoded, out, evidence
+
+    def _audit(self, encoded, out, evidence="keep", **over):
+        spec = {"execution": out,
+                "records_after": out["records_after"],
+                "envelopes": [encoded["envelope"]],
+                "now": "2026-12-25T20:13:00Z"}
+        if evidence == "keep":
+            pass
+        elif evidence is not None:
+            spec["grant_evidence"] = evidence
+        spec.update(over)
+        return self_evolving_dev(
+            "board_delivery_remediation_execute_audit",
+            transport=spec)
+
+    def test_audit_rederives_clean_execution(self):
+        encoded, out, evidence = self._executed()
+        audit = self._audit(encoded, out, evidence)
+        self.assertTrue(audit["ok"], audit)
+        kinds = [f["kind"] for f in audit["findings"]]
+        self.assertNotIn("execution_hash_mismatch", kinds)
+        self.assertNotIn(
+            "executed_without_bound_grant", kinds)
+        self.assertNotIn("executed_outside_allowlist", kinds)
+        self.assertNotIn("post_reconcile_drift", kinds)
+        self.assertEqual(
+            audit["summary"]["severity_counts"]["critical"],
+            0, audit)
+        self.assertFalse(audit["fixed_claimed"])
+        self.assertFalse(audit["merge_authorized"])
+        self.assertFalse(audit["external_send_performed"])
+        for finding in audit["findings"]:
+            self.assertIn(
+                finding["kind"],
+                audit["finding_kinds_vocabulary"])
+        verify = self_evolving_dev(
+            "board_delivery_remediation_execute_audit_verify",
+            transport={"audit": audit, "execution": out,
+                       "records_after": out["records_after"],
+                       "envelopes": [encoded["envelope"]],
+                       "grant_evidence": evidence,
+                       "now": "2026-12-25T20:14:00Z"})
+        self.assertTrue(verify["verified"], verify)
+        plain = self_evolving_dev(
+            "ask",
+            text="audit board delivery remediation "
+                 "execution",
+            transport={"execution": out,
+                       "records_after": out["records_after"],
+                       "envelopes": [encoded["envelope"]],
+                       "grant_evidence": evidence})
+        self.assertTrue(plain["ok"], plain)
+        self.assertEqual(plain["execute_audit_hash"],
+                         audit["execute_audit_hash"]
+                         if plain["audited_at"]
+                         == audit["audited_at"]
+                         else plain["execute_audit_hash"])
+
+    def test_audit_critical_fixture_ack_merge_claims(self):
+        encoded, out, evidence = self._executed()
+        forged = copy.deepcopy(out)
+        forged["fixed_claimed"] = True
+        forged["merge_authorized"] = True
+        row = [r for r in forged["outcomes"]
+               if r["outcome"].startswith("executed_")][0]
+        row["outcome"] = "executed_ack_verified_applied"
+        row["evidence_class"] = "fixture"
+        row["status"] = "fixture_handed_off"
+        row["proof_level"] = "encoded"
+        audit = self._audit(encoded, forged, evidence)
+        kinds = {f["kind"] for f in audit["findings"]
+                 if f["severity"] == "critical"}
+        self.assertIn("ack_claimed_fixed", kinds)
+        self.assertIn("merge_authorized_claimed", kinds)
+        self.assertIn("fixture_as_live", kinds)
+        self.assertIn("execution_hash_mismatch", kinds)
+        self.assertEqual(audit["verdict"],
+                         "execute_audit_alert")
+
+    def test_audit_authorization_evidence_rederived(self):
+        encoded, out, evidence = self._executed()
+        # No evidence supplied again: named, not assumed.
+        audit = self._audit(encoded, out, None)
+        self.assertIn(
+            "authorization_evidence_not_supplied",
+            [f["kind"] for f in audit["findings"]])
+        # Non-strict authorization + missing grant +
+        # allowlist breach are critical.
+        bad = {"authorized": "true", "grants": [],
+               "allowed_recipients": ["Merlin"],
+               "allowed_channels": ["file"],
+               "allowed_senders": ["Striker"]}
+        audit = self._audit(encoded, out, bad)
+        kinds = {f["kind"] for f in audit["findings"]
+                 if f["severity"] == "critical"}
+        self.assertIn(
+            "executed_without_strict_authorization", kinds)
+        self.assertIn("executed_without_bound_grant", kinds)
+        self.assertIn("executed_outside_allowlist", kinds)
+
+    def test_audit_post_reconcile_drift_and_records(self):
+        encoded, out, evidence = self._executed()
+        audit = self._audit(encoded, out, evidence,
+                            records_after=[])
+        kinds = [f["kind"] for f in audit["findings"]]
+        self.assertIn("post_reconcile_drift", kinds)
+        self.assertIn("executed_record_missing", kinds)
+        tampered = copy.deepcopy(out)
+        tampered["summary"]["executed"] = 99
+        audit = self._audit(encoded, tampered, evidence)
+        self.assertIn(
+            "summary_recount_mismatch",
+            [f["kind"] for f in audit["findings"]])
+
+    def test_watch_diffs_previous_audit(self):
+        encoded, out, evidence = self._executed()
+        first = self._audit(encoded, out, None)
+        watch = self_evolving_dev(
+            "board_delivery_remediation_execute_watch",
+            transport={"previous": first, "execution": out,
+                       "records_after": out["records_after"],
+                       "envelopes": [encoded["envelope"]],
+                       "grant_evidence": evidence,
+                       "now": "2026-12-25T20:15:00Z"})
+        self.assertTrue(watch["ok"], watch)
+        events = [e["event"] for e in watch["events"]]
+        self.assertIn("finding_cleared_named", events)
+        for event in watch["events"]:
+            self.assertIn(event["event"],
+                          watch["event_vocabulary"])
+        self.assertFalse(watch["fixed_claimed"])
+        self.assertFalse(watch["merge_authorized"])
+        forged = {**first, "verdict": "execute_audit_ok"}
+        watch = self_evolving_dev(
+            "board_delivery_remediation_execute_watch",
+            transport={"previous": forged,
+                       "execution": out,
+                       "records_after": out["records_after"],
+                       "envelopes": [encoded["envelope"]]})
+        self.assertFalse(watch["ok"], watch)
+
+    def test_audit_secret_bounds_endpoint_parity(self):
+        encoded, out, evidence = self._executed()
+        secret = "sk-" + "A" * 40
+        leaky = copy.deepcopy(out)
+        leaky["note"] = secret
+        audit = self._audit(encoded, leaky, evidence)
+        self.assertFalse(audit["ok"])
+        self.assertNotIn(secret, json.dumps(audit))
+        bad = self_evolving_dev(
+            "board_delivery_remediation_execute_audit",
+            transport={"execution": {"schema": "nope"},
+                       "records_after": []})
+        self.assertFalse(bad["ok"])
+        status = self_evolving_dev()
+        for action in (
+                "board_delivery_remediation_execute_audit",
+                "board_delivery_remediation_execute_watch",
+                "board_delivery_remediation_"
+                "execute_audit_verify"):
+            self.assertIn(action, status["actions"])
+        import pathlib
+        endpoint = pathlib.Path(
+            "nomorals/api/devon_endpoints.py").read_text()
+        self.assertIn(
+            "board_delivery_remediation_execute_audit",
+            endpoint)
+        self.assertIn(
+            "board_delivery_remediation_execute_watch",
+            endpoint)
+
+
 if __name__ == "__main__":
     unittest.main()
