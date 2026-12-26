@@ -83,7 +83,9 @@ def known_kinds() -> tuple[str, ...]:
 
 def register_kind(kind: str) -> str:
     """Register an owner-defined asset kind (unlimited, idempotent)."""
-    kind = str(kind or "").strip().lower()
+    if not isinstance(kind, str):
+        raise ValueError("asset kind must be a non-empty string")
+    kind = kind.strip().lower()
     if not kind:
         raise ValueError("asset kind must be a non-empty string")
     with _KINDS_LOCK:
@@ -97,18 +99,22 @@ def _parse_date(value: Any) -> date | None:
         return None
     if isinstance(value, date):
         return value
+    if not isinstance(value, str):
+        raise ValueError("bad date value")
     try:
-        return date.fromisoformat(str(value))
+        return date.fromisoformat(value.strip())
     except ValueError:
-        raise ValueError(f"bad date {value!r}") from None
+        raise ValueError("bad date value") from None
 
 
 def _finite(value: Any, name: str) -> float:
     if isinstance(value, bool) or value is None:
         raise ValueError(f"{name} must be a finite number")
+    if isinstance(value, str) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a finite number")
     out = float(value)
     if not math.isfinite(out):
-        raise ValueError(f"{name} must be a finite number, got {value!r}")
+        raise ValueError(f"{name} must be a finite number")
     return out
 
 
@@ -121,9 +127,9 @@ def _as_float(value: Any) -> float | None:
 def _as_int(value: Any) -> int | None:
     if value is None:
         return None
-    if isinstance(value, bool):
-        raise ValueError("boolean is not an integer here")
-    return int(value)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError("value must be an integer")
+    return value
 
 
 @dataclass
@@ -157,7 +163,12 @@ class Asset:
         if not isinstance(self.name, str) or not self.name.strip():
             raise ValueError("asset name must be a non-empty string")
         self.name = self.name.strip()
-        self.kind = str(self.kind or "").strip().lower()
+        if not isinstance(self.kind, str):
+            raise ValueError("asset kind must be a string")
+        self.kind = self.kind.strip().lower()
+        for _f in ("currency","pack","notes","status","id"):
+            if not isinstance(getattr(self,_f), str):
+                raise ValueError(f"asset {_f} must be a string")
         with _KINDS_LOCK:
             known = self.kind in _KINDS
         if not known:
@@ -174,7 +185,9 @@ class Asset:
         if self.interval_days is not None:
             if isinstance(self.interval_days, bool):
                 raise ValueError("interval_days must be a positive integer")
-            self.interval_days = int(self.interval_days)
+            if not isinstance(self.interval_days, int):
+                raise ValueError("interval_days must be a positive integer")
+            self.interval_days = self.interval_days
             if self.interval_days <= 0:
                 raise ValueError("interval_days must be positive")
         self.odometer_km = _finite(self.odometer_km, "odometer_km")
@@ -234,7 +247,7 @@ class Asset:
                                     "last_service_km"),
             notes=str(row.get("notes", "")),
             status=str(row.get("status", "active")),
-            metadata=dict(metadata) if isinstance(metadata, dict) else {},
+            metadata=dict(metadata) if isinstance(metadata, dict) else (_ for _ in ()).throw(ValueError("bad asset row: metadata must be an object")),
         )
 
 
@@ -307,11 +320,11 @@ class ServiceRecord:
             asset_id=str(row["asset_id"]),
             service_date=service_date,
             description=str(row.get("description", "")),
-            cost_minor=int(cost),
+            cost_minor=cost if isinstance(cost,int) and not isinstance(cost,bool) else (_ for _ in ()).throw(ValueError("bad service record row: cost_minor must be integer")),
             odometer_km=_as_float(row.get("odometer_km")),
             vendor=str(row.get("vendor", "")),
             receipt_ref=str(row.get("receipt_ref", "")),
-            adjustment=bool(row.get("adjustment", False)),
+            adjustment=row.get("adjustment", False) if isinstance(row.get("adjustment", False), bool) else (_ for _ in ()).throw(ValueError("bad service record row: adjustment must be boolean")),
         )
 
 

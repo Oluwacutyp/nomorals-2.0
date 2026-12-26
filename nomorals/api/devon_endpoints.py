@@ -619,6 +619,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/reviews", "devon_reviews"),
     ("GET", "/v1/devon/learning", "devon_learning"),
     ("POST", "/v1/devon/learning", "devon_learning"),
+    ("GET", "/v1/devon/assets", "devon_assets"),
+    ("POST", "/v1/devon/assets", "devon_assets"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -854,6 +856,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/reviews": "Reviews archive/remove/prune/tick + reads (JSON {action, query, id, kind, first, second, weeks, keep, limit, offset}; search/id content POST-only never a query string, garbage/false types named, symlinked/damaged archive refused/unavailable never emptied)",
     "GET /v1/devon/learning": "Learning status/home/actions/skills/modules/runs/frontier/config/health/doctor/metrics/learning/qa/capabilities/specialists reads paged (?action=skills&limit=2&offset=2; reads create nothing, only verified skills learned, provenance learning organ, no path echoed)",
     "POST /v1/devon/learning": "Learning teach/tick/reverify + reads (JSON {action, text, module, skill, status_filter, limit, offset}; teach area/skill content POST-only never a query string, garbage/false types named, symlinked/damaged registry refused/unavailable never emptied)",
+    "GET /v1/devon/assets": "Assets status/home/actions/kinds/list/show/history/due/forecast/costs/summary/integrity/valuation/replacement/warranties/export/health/doctor/metrics/learning/qa reads paged (?action=list&limit=2&offset=2; reads create nothing, provenance assets organ, no path echoed)",
+    "POST /v1/devon/assets": "Assets add/update/retire/remove/service/repair/import/import_csv/register_kind + reads (JSON {action, asset_id, name, kind, description, cost_minor, fields, snapshot, limit, offset}; content POST-only never a query string, garbage/false types named, symlinked/damaged ledger refused/unavailable never emptied)",
     "GET /v1/devon/paper-reader": "Paper-reader status/home/actions/styles/list/show/findings/questions/cite reads paged (?action=list&limit=2&offset=2 | ?action=findings&reading_id=<id> | ?action=cite&reading_id=<id>&style=bibtex; stored readings only, reads create nothing and check no scholarly source, every finding quoted verbatim from the paper, unknown reading 404, provenance named)",
     "POST /v1/devon/paper-reader": "Paper-reader read/explain/ask/paraphrase/explain_span + reads (JSON {action, query, reading_id, question, text, style, limit, offset}; content actions POST-only so pasted text, a question or a span never rides a query string, read/explain ingest from the open-access or arXiv PDF, the abstract, pasted text or a local file and store the reading, ask logs the question, style apa|mla|chicago|bibtex, no paper/reading/span 404, question the paper does not cover 403, unwritable store 503, dead paper source 502)",
     "GET /v1/devon/paper-record": "Paper-record status/home/actions/intents/list/show/influential/feeds reads paged (?action=list&limit=2&offset=2 | ?action=influential&record_id=<id> | ?action=intents; stored records and watched topics only, reads create nothing and check no scholarly source, TLDR is Semantic Scholar's own or generated locally and stored, unknown record 404, provenance named)",
@@ -11850,6 +11854,56 @@ class DevonEndpoints:
         if not out.get("ok"):
             status = {"bad_input":400,"not_found":404,"refused":403,"unavailable":503,"upstream":502}.get(str(out.get("error_kind")),502)
             raise HttpError(status, str(out.get("error_kind") or "learning_failed"), str(out.get("error") or "learning failed")[:400])
+        return 200, "application/json", _json_bytes(_learning_public(out, include_content=is_post))
+
+    def h_devon_assets(self, request: Request) -> tuple[int, str, bytes]:
+        from types import SimpleNamespace
+        from nomorals.assets.query import assets_is_write, assets_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = {"action","text","args","query","asset_id","name","kind","status","search","description","vendor","receipt_ref","service_date","as_of","since","until","method","currency","pack","notes","purchase_date","last_service_date","assets_csv","service_csv","cost_minor","interval_days","upcoming_days","horizon_days","workers","annual_service_cost_minor","odometer_km","interval_km","last_service_km","current_km","km_per_day","retired","include_retired","include_expired","adjustment","replace_existing","fields","snapshot","metadata","limit","offset"}
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(400, "bad_input", f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input", "action must be a string")
+        action = str(raw_action or "status").strip().lower().replace("-", "_")
+        if not is_post:
+            for name_ in allowed - {"action","limit","offset","status","kind","upcoming_days","horizon_days","include_retired","include_expired","as_of"}:
+                if name_ in src:
+                    raise HttpError(400, "bad_input", f"{name_} is POST-only and never rides a query string")
+            if assets_is_write(action):
+                raise HttpError(400, "bad_input", f"assets {action} is POST-only")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0), ("upcoming_days", None), ("horizon_days", None)):
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                if default is not None: fields[name_] = default
+                continue
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer")
+            try: fields[name_] = int(raw)
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer") from None
+            if isinstance(raw, str) and str(fields[name_]) != raw.strip().lstrip("+"):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer")
+        for name_ in ("include_retired","include_expired"):
+            if name_ in src:
+                raw = src[name_]
+                if isinstance(raw, bool): fields[name_] = raw
+                elif raw in ("true","false"): fields[name_] = raw == "true"
+                else: raise HttpError(400, "bad_input", f"{name_} must be a boolean")
+        for name_ in allowed - {"action","limit","offset","upcoming_days","horizon_days","include_retired","include_expired"}:
+            if name_ in src: fields[name_] = src.get(name_)
+        home = os.path.expanduser((os.environ.get("NM_HOME") or "").strip() or (os.environ.get("NOMORALS_HOME") or "").strip() or "~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(home_path=home))
+        out = assets_query(action=action, context=context, **fields)
+        if not out.get("ok"):
+            status = {"bad_input":400,"not_found":404,"refused":403,"unavailable":503,"upstream":502}.get(str(out.get("error_kind")),502)
+            raise HttpError(status, str(out.get("error_kind") or "assets_failed"), str(out.get("error") or "assets failed")[:400])
         return 200, "application/json", _json_bytes(_learning_public(out, include_content=is_post))
 
     def h_devon_family(self, request: Request) -> tuple[int, str, bytes]:

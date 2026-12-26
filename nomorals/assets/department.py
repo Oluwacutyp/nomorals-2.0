@@ -478,17 +478,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         prog="python -m nomorals.assets",
         description="Assets maintenance department standalone proof / doctor.")
     parser.add_argument("action", nargs="?", default="demo",
-                        choices=["demo", "doctor", "health", "json",
+                        choices=["demo", "doctor", "health", "json", "status", "actions", "kinds",
                                  "list", "due", "costs", "summary",
                                  "integrity", "metrics", "learning"])
     parser.add_argument("--path", default=None,
                         help="ledger path (default $NM_HOME/data/assets.json)")
     args = parser.parse_args(list(argv) if argv is not None else None)
-    if args.action in ("list", "due", "costs", "summary", "integrity",
+    if args.action in ("status", "actions", "kinds", "list", "due", "costs", "summary", "integrity",
                        "metrics", "learning"):
-        from .surface import dispatch
+        from .query import assets_query
 
-        result = dispatch(args.action, path=args.path)
+        result = assets_query(args.action, path=args.path)
         print(json.dumps(result, indent=2, default=str))
         return 0 if result.get("ok") else 1
     try:

@@ -117,7 +117,7 @@ def _ledger(path: str | None) -> Any:
 def _resolve(ledger: Any, ref: str) -> Any:
     asset = ledger.resolve_asset(ref or "")
     if asset is None:
-        raise ValueError(f"no asset matching {ref!r}")
+        raise ValueError("no asset matching reference")
     return asset
 
 
@@ -126,7 +126,30 @@ def _date_or_none(value: Any) -> date | None:
         return None
     if isinstance(value, date):
         return value
-    return date.fromisoformat(str(value))
+    if not isinstance(value, str):
+        raise ValueError("date must be an ISO date string")
+    return date.fromisoformat(value.strip())
+
+def _bool(value: Any, name: str, default: bool = False) -> bool:
+    if value is None:
+        return default
+    if not isinstance(value, bool):
+        raise ValueError(f"{name} must be a boolean")
+    return value
+
+def _int(value: Any, name: str, default: int) -> int:
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{name} must be an integer")
+    return value
+
+def _str(value: Any, name: str) -> str:
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ValueError(f"{name} must be a string")
+    return value
 
 
 def dispatch(action: str, *, path: str | None = None,
@@ -177,23 +200,23 @@ def _run(action: str, *, path: str | None, **kw: Any) -> dict[str, Any]:
         qa = _dept.qa_self_check()
         return {"qa": qa, "qa_ok": qa["ok"]}
     if action == "register_kind":
-        return {"kind": register_kind(str(kw.get("kind") or ""))}
+        return {"kind": register_kind(_str(kw.get("kind"),"kind"))}
 
     ledger = _ledger(path)
     if action == "list":
         assets = ledger.list_assets(
-            kind=kw.get("kind"), status=kw.get("status"),
-            search=str(kw.get("search") or ""))
+            kind=_str(kw.get("kind"),"kind") or None, status=_str(kw.get("status"),"status") or None,
+            search=_str(kw.get("search"),"search"))
         return {"assets": [a.to_dict() for a in assets],
                 "count": len(assets)}
     if action == "show":
-        asset = _resolve(ledger, str(kw.get("asset_id") or ""))
+        asset = _resolve(ledger, _str(kw.get("asset_id"),"asset_id"))
         return {"asset": asset.to_dict(),
                 "total_cost_minor": ledger.total_cost(asset.id),
                 "history": [r.to_dict()
                             for r in ledger.history(asset.id)]}
     if action == "add":
-        fields = dict(kw.get("fields") or {})
+        fields = dict(kw.get("fields") or {}) if isinstance(kw.get("fields") or {}, dict) else (_ for _ in ()).throw(ValueError("fields must be an object"))
         for key in ("name", "kind", "currency", "pack", "interval_km",
                     "interval_days", "odometer_km", "notes"):
             if kw.get(key) is not None:
@@ -204,59 +227,59 @@ def _run(action: str, *, path: str | None, **kw: Any) -> dict[str, Any]:
         asset = ledger.add_asset(Asset(**fields))
         return {"asset": asset.to_dict()}
     if action == "update":
-        asset = _resolve(ledger, str(kw.get("asset_id") or ""))
-        fields = dict(kw.get("fields") or {})
+        asset = _resolve(ledger, _str(kw.get("asset_id"),"asset_id"))
+        fields = dict(kw.get("fields") or {}) if isinstance(kw.get("fields") or {}, dict) else (_ for _ in ()).throw(ValueError("fields must be an object"))
         for key in ("purchase_date", "last_service_date"):
             if key in fields:
                 fields[key] = _date_or_none(fields[key])
         return {"asset": ledger.update_asset(asset.id, **fields).to_dict()}
     if action == "retire":
-        asset = _resolve(ledger, str(kw.get("asset_id") or ""))
+        asset = _resolve(ledger, _str(kw.get("asset_id"),"asset_id"))
         return {"asset": ledger.retire_asset(
-            asset.id, retired=bool(kw.get("retired", True))).to_dict()}
+            asset.id, retired=_bool(kw.get("retired"),"retired",True)).to_dict()}
     if action == "remove":
-        asset = _resolve(ledger, str(kw.get("asset_id") or ""))
+        asset = _resolve(ledger, _str(kw.get("asset_id"),"asset_id"))
         removed = ledger.remove_asset(asset.id)
         return {"removed": removed.to_dict(),
                 "orphaned_records": len(ledger.orphaned_records)}
     if action == "service":
-        asset = _resolve(ledger, str(kw.get("asset_id") or ""))
+        asset = _resolve(ledger, _str(kw.get("asset_id"),"asset_id"))
         record = ledger.log_service(ServiceRecord(
             asset_id=asset.id,
             service_date=_date_or_none(kw.get("service_date"))
             or date.today(),
-            description=str(kw.get("description") or ""),
-            cost_minor=int(kw.get("cost_minor") or 0),
+            description=_str(kw.get("description"),"description"),
+            cost_minor=_int(kw.get("cost_minor"),"cost_minor",0),
             odometer_km=kw.get("odometer_km"),
-            vendor=str(kw.get("vendor") or ""),
-            receipt_ref=str(kw.get("receipt_ref") or ""),
-            adjustment=bool(kw.get("adjustment", False))))
+            vendor=_str(kw.get("vendor"),"vendor"),
+            receipt_ref=_str(kw.get("receipt_ref"),"receipt_ref"),
+            adjustment=_bool(kw.get("adjustment"),"adjustment")))
         return {"record": record.to_dict(),
                 "total_cost_minor": ledger.total_cost(asset.id)}
     if action == "history":
-        asset = _resolve(ledger, str(kw.get("asset_id") or ""))
+        asset = _resolve(ledger, _str(kw.get("asset_id"),"asset_id"))
         rows = ledger.history(
             asset.id, since=_date_or_none(kw.get("since")),
             until=_date_or_none(kw.get("until")),
-            vendor=str(kw.get("vendor") or ""))
+            vendor=_str(kw.get("vendor"),"vendor"))
         return {"history": [r.to_dict() for r in rows],
                 "count": len(rows)}
     if action == "due":
         reminders = ledger.due_reminders(
             _date_or_none(kw.get("as_of")) or date.today(),
-            upcoming_days=int(kw.get("upcoming_days", 14)),
-            include_retired=bool(kw.get("include_retired", False)))
+            upcoming_days=_int(kw.get("upcoming_days"),"upcoming_days",14),
+            include_retired=_bool(kw.get("include_retired"),"include_retired"))
         return {"reminders": [r.to_dict() for r in reminders],
                 "count": len(reminders)}
     if action == "forecast":
-        asset = _resolve(ledger, str(kw.get("asset_id") or ""))
+        asset = _resolve(ledger, _str(kw.get("asset_id"),"asset_id"))
         return {"forecast": ledger.forecast(
             asset.id, as_of=_date_or_none(kw.get("as_of")),
             current_km=kw.get("current_km"),
             km_per_day=kw.get("km_per_day"))}
     if action == "costs":
         if kw.get("asset_id"):
-            asset = _resolve(ledger, str(kw["asset_id"]))
+            asset = _resolve(ledger, _str(kw["asset_id"],"asset_id"))
             total = ledger.total_cost(asset.id)
             return {"asset_id": asset.id, "total_cost_minor": total,
                     "formatted": ledger.format_cost(total, asset.currency)}
@@ -273,19 +296,19 @@ def _run(action: str, *, path: str | None, **kw: Any) -> dict[str, Any]:
         from .valuation import value_asset, value_portfolio
 
         if kw.get("asset_id"):
-            asset = _resolve(ledger, str(kw["asset_id"]))
+            asset = _resolve(ledger, _str(kw["asset_id"],"asset_id"))
             return {"valuation": value_asset(
                 asset, as_of=_date_or_none(kw.get("as_of")),
-                method=str(kw.get("method") or "straight_line"))}
+                method=_str(kw.get("method"),"method") or "straight_line")}
         return {"portfolio": value_portfolio(
             ledger.list_assets(),
             as_of=_date_or_none(kw.get("as_of")),
-            method=str(kw.get("method") or "straight_line"),
+            method=_str(kw.get("method"),"method") or "straight_line",
             workers=kw.get("workers"))}
     if action == "replacement":
         from .valuation import replacement_horizon
 
-        asset = _resolve(ledger, str(kw.get("asset_id") or ""))
+        asset = _resolve(ledger, _str(kw.get("asset_id"),"asset_id"))
         return {"replacement": replacement_horizon(
             asset, as_of=_date_or_none(kw.get("as_of")),
             annual_service_cost_minor=kw.get(
@@ -296,8 +319,8 @@ def _run(action: str, *, path: str | None, **kw: Any) -> dict[str, Any]:
         return {"warranties": expiring_warranties(
             ledger.list_assets(),
             as_of=_date_or_none(kw.get("as_of")),
-            horizon_days=int(kw.get("horizon_days", 90)),
-            include_expired=bool(kw.get("include_expired", False)),
+            horizon_days=_int(kw.get("horizon_days"),"horizon_days",90),
+            include_expired=_bool(kw.get("include_expired"),"include_expired"),
             workers=kw.get("workers"))}
     if action == "export_csv":
         from .interchange import export_assets_csv, export_service_csv
@@ -310,11 +333,11 @@ def _run(action: str, *, path: str | None, **kw: Any) -> dict[str, Any]:
         out: dict[str, Any] = {}
         if kw.get("assets_csv"):
             out["assets"] = import_assets_csv(
-                ledger, str(kw["assets_csv"]),
-                replace_existing=bool(kw.get("replace_existing", False)))
+                ledger, _str(kw["assets_csv"],"assets_csv"),
+                replace_existing=_bool(kw.get("replace_existing"),"replace_existing"))
         if kw.get("service_csv"):
             out["service"] = import_service_csv(
-                ledger, str(kw["service_csv"]))
+                ledger, _str(kw["service_csv"],"service_csv"))
         if not out:
             raise ValueError(
                 "import_csv needs assets_csv and/or service_csv")
@@ -323,8 +346,8 @@ def _run(action: str, *, path: str | None, **kw: Any) -> dict[str, Any]:
         return {"snapshot": ledger.export_dict()}
     if action == "import":
         return {"import": ledger.import_dict(
-            dict(kw.get("snapshot") or {}),
-            replace_existing=bool(kw.get("replace_existing", False)))}
+            dict(kw.get("snapshot") or {}) if isinstance(kw.get("snapshot") or {},dict) else (_ for _ in ()).throw(ValueError("snapshot must be an object")),
+            replace_existing=_bool(kw.get("replace_existing"),"replace_existing"))}
     raise ValueError(f"unhandled action {action!r}")  # pragma: no cover
 
 
