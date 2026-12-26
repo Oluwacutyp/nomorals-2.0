@@ -304,6 +304,17 @@ def _read_epub_bytes(manifest, text: str) -> bytes:
         extra_meta=_epub_stamp_meta(manifest))
 
 
+def _search_private_audience(message, is_operator) -> bool:
+    """Private audience for federated search (claim #16 rule):
+    owner identity AND a DM room. Owner-in-group, stranger DM,
+    and absent message are all restricted (fail closed)."""
+    if message is None:
+        return False
+    chat = getattr(message, "chat", None)
+    return bool(is_operator
+                and str(getattr(chat, "kind", "") or "") == "dm")
+
+
 class RuntimeSearchMixin:
     """RuntimeSearchMixin for :class:`PartnerRuntime`."""
 
@@ -317,7 +328,8 @@ class RuntimeSearchMixin:
         plat, _, cid = (key or "").partition(":")
         return ChatRef(platform=plat or "local", chat_id=cid or key)
 
-    def _control_search(self, tail: str, mode: str, chat_key: str) -> str:
+    def _control_search(self, tail: str, mode: str, chat_key: str,
+                        message=None) -> str:
         from ..features import feature_enabled
         from ..power import power_mode_for
         from ..search.engine import SearchEngine
@@ -347,9 +359,14 @@ class RuntimeSearchMixin:
                 return render_search_status(search_status(self.context))
             for prefix, local_only in (("all ", False), ("local ", True)):
                 if low.startswith(prefix) and query[len(prefix):].strip():
+                    is_operator = bool(
+                        message is not None
+                        and self._is_operator(message))
                     return self._control_search_federated(
                         query[len(prefix):].strip(),
-                        local_only=local_only)
+                        local_only=local_only,
+                        private_audience=_search_private_audience(
+                            message, is_operator))
         if mode == "deep" and not power_mode_for(self.context).active:
             return "deep research is a power-mode capability: /power on <key> first"
         chat = self._ref_from_key(chat_key)
@@ -377,9 +394,13 @@ class RuntimeSearchMixin:
             title="search", frame_title="search")  # report already delivered in chunks
 
     def _control_search_federated(self, query: str, *,
-                                  local_only: bool = False) -> str:
+                                  local_only: bool = False,
+                                  private_audience: bool = False) -> str:
         """Federated search surface: everything Devon knows, fused,
-        with skipped sources named — never silent."""
+        with skipped sources named — never silent. ``search`` is a
+        public command, so the room's audience decides: restricted
+        rooms get public sources only, private sources named
+        skipped ``audience_restricted`` (claim #16 sibling)."""
         from ...search.federated import federated_search
         from ...search.sources import valid_source_names
 
@@ -388,8 +409,10 @@ class RuntimeSearchMixin:
             sources = [n for n in valid_source_names()
                        if not n.startswith(("web_", "osint_"))]
         try:
-            resp = federated_search(query, context=self.context,
-                                    sources=sources, limit=10)
+            resp = federated_search(
+                query, context=self.context, sources=sources, limit=10,
+                audience=("private" if private_audience
+                          else "restricted"))
         except Exception as exc:  # noqa: BLE001
             return f"federated search failed: {exc}"
         lines = [f"🔎 {'local' if local_only else 'federated'} "
@@ -406,9 +429,16 @@ class RuntimeSearchMixin:
         searched = ", ".join(resp.sources_searched) or "(none)"
         lines.append(f"searched: {searched}")
         if resp.sources_skipped:
+            # Audience-restricted skips are always named in full;
+            # other skips keep the historic six-entry cap.
+            restricted = [(k, v) for k, v in
+                          resp.sources_skipped.items()
+                          if str(v).startswith("audience_restricted")]
+            other = [(k, v) for k, v in
+                     resp.sources_skipped.items()
+                     if not str(v).startswith("audience_restricted")]
             skipped = "; ".join(
-                f"{k} ({v})" for k, v in
-                list(resp.sources_skipped.items())[:6])
+                f"{k} ({v})" for k, v in restricted + other[:6])
             lines.append(f"skipped: {skipped}")
         lines.append("`/search status` · `/search local <query>` · "
                      "`/search <query>` for web research")
