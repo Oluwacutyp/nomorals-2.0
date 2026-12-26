@@ -8,6 +8,7 @@ on:
       - 'nomorals/**/*.py'
       - tests/test_registry_measurement.py
       - tests/test_menu_pagination.py
+      - tests/test_semantic_merge.py
       - tests/test_agents_verdict_synthesis.py
       - tests/test_braindispatch_ratchet.py
       - tests/test_capability_adjudication.py
@@ -39,6 +40,7 @@ on:
       - 'nomorals/**/*.py'
       - tests/test_registry_measurement.py
       - tests/test_menu_pagination.py
+      - tests/test_semantic_merge.py
       - tests/test_agents_verdict_synthesis.py
       - tests/test_braindispatch_ratchet.py
       - tests/test_capability_adjudication.py

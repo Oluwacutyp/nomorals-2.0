@@ -22,7 +22,8 @@ from ..core.diff import (
     DiffApplyError,
 )
 
-__all__ = ["apply_unified_diff", "parse_unified_diff", "FilePatch", "Hunk"]
+__all__ = ["apply_unified_diff", "parse_unified_diff", "FilePatch", "Hunk",
+           "apply_semantic_merge"]
 
 
 @dataclass
@@ -146,3 +147,32 @@ def apply_unified_diff(patch_text: str, root: str | Path) -> dict[str, Any]:
             target.write_text(new_text, encoding="utf-8")
         result["applied_files"].append(rel)
     return result
+
+
+def apply_semantic_merge(base: Any, ours: Any, theirs: Any,
+                         root: str | Path, rel: str) -> dict[str, Any]:
+    """Semantic-merge three Python sources and write ``rel`` under ``root``.
+
+    The reachable door for ``agents/semantic_merge.merge_python`` next to
+    ``apply_unified_diff``: disjoint-definition edits merge and write;
+    conflict or bad input writes nothing and leaves any existing target
+    byte-identical. Only ``.py`` targets; path escapes are refused by
+    the same ``_resolve_under`` guard as patch application.
+    """
+    from .semantic_merge import merge_python
+
+    if not isinstance(rel, str) or not rel.endswith(".py"):
+        return {"verdict": "bad_input", "field": "rel",
+                "detail": "rel must be a .py path", "written": None}
+    root_path = Path(root).expanduser().resolve()
+    try:
+        target = _resolve_under(root_path, rel)
+    except ValueError as exc:
+        return {"verdict": "bad_input", "field": "rel",
+                "detail": str(exc), "written": None}
+    result = merge_python(base, ours, theirs)
+    if result["verdict"] != "merged":
+        return {**result, "written": None}
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(result["merged"], encoding="utf-8")
+    return {**result, "written": rel}
