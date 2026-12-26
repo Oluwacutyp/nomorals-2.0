@@ -367,6 +367,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("GET", "/v1/devon/radio", "devon_radio"),
     ("GET", "/v1/devon/card-arena", "devon_card_arena"),
     ("POST", "/v1/devon/card-arena", "devon_card_arena"),
+    ("GET", "/v1/devon/space-observatory", "devon_space_observatory"),
+    ("POST", "/v1/devon/space-observatory", "devon_space_observatory"),
     ("POST", "/v1/devon/translate", "devon_translate"),
     ("GET", "/v1/devon/anime", "devon_anime"),
     ("GET", "/v1/devon/shows", "devon_shows"),
@@ -599,6 +601,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/radio": "Live radio stations by place/genre/name (?place=Lagos | ?action=search&q=afrobeats | ?action=genres | ?action=places | ?action=near&lat=6.5&lon=3.4 | ?action=station&q=<name>)",
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
+    "GET /v1/devon/space-observatory": "ISS position/passes, upcoming launches, NEO close approaches, space weather, exoplanets, sky brief (?action=iss&latitude=6.45&longitude=3.39&hours=24 | ?action=launches&limit=5 | ?action=neo&days=14 | ?action=solar | ?action=exoplanet&q=TRAPPIST-1 | ?action=ask&text=where+is+the+iss; provenance per row, rung-down named, caps refused not clamped)",
+    "POST /v1/devon/space-observatory": "Space observatory (JSON {action, q, text, latitude, longitude, days, limit, hours, min_elevation, max_dist_au, sort})",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
     "GET /v1/devon/shows": "Devon shows list/show/episodes/rss/status paged (?action=list&limit=5&offset=5 | ?action=episodes&target=<show_id> | ?action=status)",
@@ -2502,6 +2506,45 @@ class DevonEndpoints:
             code = "bad_input" if status == 400 else "card_arena_failed"
             raise HttpError(status, code,
                             str(out.get("error") or "card arena failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_space_observatory(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import space_observatory as space_tool
+
+        params = dict(request.query)
+        if request.handler.command == "POST":
+            params.update({k: str(v) for k, v in request.json().items()})
+
+        def _num(name, cast, default):
+            raw = params.get(name)
+            if raw in (None, ""):
+                return default
+            try:
+                return cast(raw)
+            except ValueError:
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name} must be a number, got {raw!r}") from None
+
+        out = space_tool.space_observatory(
+            action=(params.get("action") or "status").strip(),
+            query=(params.get("q") or params.get("query")
+                   or "").strip(),
+            text=(params.get("text") or "").strip(),
+            latitude=_num("latitude", float, None),
+            longitude=_num("longitude", float, None),
+            days=_num("days", int, 14),
+            limit=_num("limit", int, 10),
+            hours=_num("hours", int, 24),
+            min_elevation=_num("min_elevation", float, 10),
+            max_dist_au=_num("max_dist_au", float, 0.05),
+            sort=(params.get("sort") or "date").strip())
+        if not out.get("ok"):
+            status = 400 if out.get("error_kind") == "bad_input" else 502
+            code = "bad_input" if status == 400 else "space_observatory_failed"
+            raise HttpError(status, code,
+                            str(out.get("error")
+                                or "space observatory failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_anime(self, request: Request) -> tuple[int, str, bytes]:
