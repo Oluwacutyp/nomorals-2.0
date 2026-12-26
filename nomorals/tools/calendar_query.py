@@ -7,10 +7,12 @@ stack (``integrations/calendar_integration.py``) re-implements
 Google with its own token/sync store; the household shared
 calendar is a separate member-visible list; and chat
 ``/calendar`` is the *content* calendar, not personal events.
-The brain tool, HTTP door and CLI door delegate here; there
-is still no chat delegation — plain-word "what's on my
+The brain tool, HTTP door, CLI door and chat ``/gcal``
+read verbs delegate here; plain-word "what's on my
 calendar tomorrow" reaches this composition, not the
-generic bridge.
+generic bridge.  Chat ``/gcal add`` remains the owner's
+explicit connector write; every other write verb surfaces
+this composition's ``write_gate``.
 
 First slice, mirroring the places/weather parity compositions:
 ONE composed, read-only query surface over the canonical
@@ -174,10 +176,11 @@ def _status(action: str) -> dict[str, Any]:
         "writes": "write_gate — create/update/delete need the "
                   "connector confirm/checkpoint claim",
         "doors": "HTTP GET /v1/devon/calendar, brain tool "
-                 "personal_calendar and CLI nm calendar "
-                 "wired; chat delegation is a follow-on "
-                 "claim; chat /gcal and the generic service "
-                 "bridge also reach the personal calendar",
+                 "personal_calendar, CLI nm calendar and "
+                 "chat /gcal read verbs wired (chat add is "
+                 "the owner's explicit write); the generic "
+                 "service bridge also reaches the personal "
+                 "calendar",
     }
 
 

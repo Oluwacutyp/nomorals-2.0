@@ -1819,7 +1819,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "reactwipe": (0, None),   # /reactwipe @member — admin: wipe a member's recent reactions in this chat (§16 P5)
     "boosters": (0, 1),       # /boosters [@member] — the room's boost board, or one member's boosts (§16 P5)
     "notion": (0, None),      # /notion dbs|query|add — Notion reads + page writes
-    "gcal": (0, None),        # /gcal [agenda] | add — Google Calendar
+    "gcal": (0, None),        # /gcal [status|agenda [days]|search <words>|calendars|get <id>] | add — Google Calendar (owner-only)
     "trello": (0, None),      # /trello boards|lists|cards|add — Trello
     "exness": (0, None),      # /exness balance|positions|price|buy|sell|close — Exness trading
     "stripe": (0, None),      # /stripe balance|customers|charges|link — Stripe payments
@@ -7230,8 +7230,8 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
             "usage": "/notion dbs [query] | /notion query <db> [text] | /notion add <page-id> <title> [| <body>]",
             "example": "/notion add <page-id> Shopping list | milk | eggs",
             "related": "/connectors /gcal /trello"},
-    "gcal": {"what": "Google Calendar: today's agenda, upcoming days, create events — through your connected Google account.",
-            "usage": "/gcal | /gcal agenda [days] | /gcal add <summary> | <YYYY-MM-DD HH:MM> | <end or minutes>",
+    "gcal": {"what": "Google Calendar: today's agenda, upcoming days, search, calendars, create events — through your connected Google account. Reads delegate to the personal-calendar composition (attendee addresses never echoed, not-connected named); /calendar is the content calendar and the household calendar is separate.",
+            "usage": "/gcal | /gcal agenda [days] [--limit n] | /gcal search <words> | /gcal calendars | /gcal get <event-id> | /gcal status | /gcal add <summary> | <YYYY-MM-DD HH:MM> | <end or minutes>",
             "example": "/gcal add Dentist | 2026-10-10 14:00 | 60",
             "related": "/connectors /notion /trello"},
     "trello": {"what": "Trello: boards, lists, cards — create cards, through your connected Trello account.",
@@ -9367,7 +9367,7 @@ LIST_ONELINERS: dict[str, str] = {
     "trend": "what's hot: trending videos for any topic, ranked by views-per-hour",
     "trendops": "trend-driven video editing: cut footage to a trending format",
     "notion": "Notion databases, rows, and page creation",
-    "gcal": "Google Calendar agenda and event creation",
+    "gcal": "Google Calendar agenda, search and event creation",
     "trello": "Trello boards, lists, cards — create cards",
     "proxy": "proxy lab: status|test|set|scrape|refresh|health|pool|pick|affinity|rotate|rotate-probe|rotate-pick|schedule|ssh",
     "record": "capture actions into a macro",

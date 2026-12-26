@@ -8029,67 +8029,137 @@ class RuntimeSystemMixin:
 
     # ── google calendar: /gcal ─────────────────────────────────────────
     def _control_gcal(self, tail: str) -> str:
-        """/gcal | agenda [days] | add <summary> | <start> | <end-or-minutes>
+        """/gcal [status|home|agenda [days]|search <words>|
+        calendars|get <event-id>] [--days/--limit/--offset/
+        --calendar-id] | add <summary> | <start> | <end-or-minutes>
 
-        Reads and event-writes through the Google Calendar connector.
-        Times: "YYYY-MM-DD HH:MM" or "YYYY-MM-DD"; naive times are read in
-        the owner's timezone. Writes are the owner's explicit command.
-        Never raises.
+        Read verbs delegate to the calendar_query composition
+        (identical answers to the HTTP/brain/CLI doors by
+        construction): attendee addresses never echoed,
+        not-connected / provider failure named, never an empty
+        agenda dressed as nothing on.  ``add`` stays the
+        owner's explicit chat write through the connector;
+        every other write verb surfaces the composition's
+        ``write_gate``.  Chat /calendar is the CONTENT
+        calendar and the household calendar is separate —
+        neither is read here.  Never raises.
         """
         def _usage() -> str:
             return (
                 "/gcal — today's agenda\n"
-                "/gcal agenda [days] — upcoming days (default 7)\n"
-                "/gcal add <summary> | <YYYY-MM-DD HH:MM> | <end or minutes>\n"
+                "/gcal agenda [days] [--limit n] [--offset n] "
+                "[--calendar-id id] — upcoming days (default 7)\n"
+                "/gcal search <words> [--days n] — search events\n"
+                "/gcal calendars — calendars on the account\n"
+                "/gcal get <event-id> — one event\n"
+                "/gcal status — every calendar stack, named\n"
+                "/gcal add <summary> | <YYYY-MM-DD HH:MM> | "
+                "<end or minutes>\n"
                 '  e.g. /gcal add Dentist | 2026-10-10 14:00 | 60')
 
         parts = (tail or "").strip().split(None, 1)
         verb = parts[0].lower() if parts else ""
         rest = parts[1] if len(parts) > 1 else ""
-        if verb in ("", "agenda"):
-            days = 7
-            if verb == "agenda" and rest.strip():
-                try:
-                    days = max(1, min(int(rest.strip().split()[0]), 31))
-                except ValueError:
-                    return "usage: /gcal agenda [days]"
-            return self._gcal_agenda(0 if verb == "" else days,
-                                     today_only=(verb == ""))
         if verb == "add":
             return self._gcal_add(rest)
-        return _usage()
-
-    def _gcal_agenda(self, days: int, today_only: bool) -> str:
+        if verb in ("create", "create_event", "update",
+                    "update_event", "delete", "delete_event",
+                    "remove", "cancel"):
+            from ...tools.calendar_query import (
+                calendar_query, format_calendar_query)
+            return format_calendar_query(calendar_query(verb))
+        if verb not in ("", "status", "home", "agenda",
+                        "search", "calendars", "get"):
+            return f"usage: unknown verb {verb!r}\n" + _usage()
+        action = verb or "agenda"
+        # Strict flag tail: unknown flags and garbage numbers
+        # refuse by name instead of being silently clamped or
+        # ignored (the pre-delegation handler clamped days).
+        words, kw, i = [], {}, 0
+        tokens = rest.split()
+        flag_names = {"--days": "days", "--limit": "limit",
+                      "--offset": "offset",
+                      "--calendar-id": "calendar_id"}
+        while i < len(tokens):
+            tok = tokens[i]
+            if tok.startswith("--"):
+                name = flag_names.get(tok)
+                if name is None:
+                    return f"usage: unknown flag {tok!r}\n" + _usage()
+                if i + 1 >= len(tokens):
+                    return f"usage: {tok} needs a value\n" + _usage()
+                value = tokens[i + 1]
+                if name != "calendar_id":
+                    try:
+                        value = int(value)
+                    except ValueError:
+                        return (f"usage: {tok} must be an integer, "
+                                f"got {value!r}\n" + _usage())
+                    if str(value) != tokens[i + 1].lstrip("+"):
+                        return (f"usage: {tok} must be an integer, "
+                                f"got {tokens[i + 1]!r}\n" + _usage())
+                kw[name] = value
+                i += 2
+            else:
+                words.append(tok)
+                i += 1
+        if action in ("status", "home", "calendars"):
+            if words or kw:
+                return (f"usage: /gcal {action} takes no "
+                        f"arguments\n" + _usage())
+        elif action == "agenda":
+            if len(words) > 1:
+                return "usage: /gcal agenda [days]\n" + _usage()
+            if words:
+                if "days" in kw:
+                    return ("usage: days given twice\n"
+                            + _usage())
+                try:
+                    kw["days"] = int(words[0])
+                except ValueError:
+                    return (f"usage: days must be an integer, "
+                            f"got {words[0]!r}\n" + _usage())
+                if str(kw["days"]) != words[0].lstrip("+"):
+                    return (f"usage: days must be an integer, "
+                            f"got {words[0]!r}\n" + _usage())
+            elif not verb:
+                kw.setdefault("days", 1)
+        elif action == "search":
+            if not words:
+                return "usage: /gcal search <words>\n" + _usage()
+            kw["query"] = " ".join(words)
+        elif action == "get":
+            if len(words) != 1:
+                return "usage: /gcal get <event-id>\n" + _usage()
+            if any(name in kw for name in
+                   ("days", "limit", "offset")):
+                return ("usage: /gcal get takes no "
+                        "--days/--limit/--offset\n" + _usage())
+            kw["event_id"] = words[0]
+        from ...tools.calendar_query import (
+            calendar_query, format_calendar_query)
+        if action in ("status", "home"):
+            # Touches nothing — no vault, no socket.
+            return format_calendar_query(calendar_query(action))
         try:
             conn = self._chat_connector("gcalendar")
         except _ConnectorsChatError as exc:
             return f"gcal: {exc}"
-        try:
-            from ..weather import now_in_tz, owner_tz
-            tz_name = owner_tz(getattr(self.context, "settings", None))
-            now = now_in_tz(tz_name)
-            start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-            if today_only:
-                end = start.replace(hour=23, minute=59, second=59)
-                label = "today"
-            else:
-                from datetime import timedelta
-                end = start + timedelta(days=days)
-                label = f"next {days} day(s)"
-            data = conn.list_events(
-                time_min=start.isoformat(), time_max=end.isoformat(),
-                max_results=50)
-            events = data.get("events", []) if isinstance(data, dict) else []
-            if not events:
-                return f"📅 nothing on the calendar {label}"
-            lines = [f"📅 {label}:"]
-            for ev in events[:20]:
-                lines.append("  " + self._gcal_line(ev, tz_name))
-            if len(events) > 20:
-                lines.append(f"  … {len(events) - 20} more")
-            return "\n".join(lines)
-        except Exception as exc:  # noqa: BLE001 - surfaced as text
-            return f"gcal failed: {exc}"
+        # Preserve the legacy window: agenda/search start at
+        # owner-tz midnight today, not rolling now+days.
+        now = None
+        if action in ("agenda", "search"):
+            try:
+                from ..weather import now_in_tz, owner_tz
+                tz_name = owner_tz(
+                    getattr(self.context, "settings", None))
+                moment = now_in_tz(tz_name)
+                now = moment.replace(hour=0, minute=0, second=0,
+                                     microsecond=0)
+            except Exception as exc:  # noqa: BLE001
+                record_failure("runtime_system._control_gcal", exc)
+        return format_calendar_query(calendar_query(
+            action, connector=conn, now=now, **kw))
 
     @staticmethod
     def _gcal_line(ev: dict[str, Any], tz_name: str) -> str:
