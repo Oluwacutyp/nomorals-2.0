@@ -732,3 +732,64 @@ class DeliveryAuditWatchTests(unittest.TestCase):
         self.assertIn("delivery_watch", status["actions"])
         many = [{"receipt": {}}] * (review.MAX_RECEIPTS + 1)
         self.assertFalse(review.audit_delivery(many)["ok"])
+
+
+class AuditDeliveryTests(unittest.TestCase):
+    def _deliveries(self):
+        return DeliveryAuditWatchTests()._deliveries()
+
+    def test_deliver_audit_plan_only_summary(self):
+        out = review.deliver_audit(self._deliveries())
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["envelope"]["deliveries"], 2)
+        self.assertEqual(out["envelope"]["sent_recounted"], 1)
+        self.assertTrue(out["envelope"]["summary_only"])
+        self.assertEqual(out["envelope"]["inline_comments"], [])
+        self.assertFalse(out["receipt"]["sent_via_injected_sender"])
+        self.assertFalse(out["receipt"]["external_send_claimed"])
+        self.assertFalse(out["receipt"]["gating_authorized"])
+        self.assertFalse(out["receipt"]["fixed_claimed"])
+
+    def test_deliver_audit_injected_sender_strict_bool(self):
+        calls = []
+        out = review.deliver_audit(
+            self._deliveries(),
+            sender=lambda env: calls.append(env), authorize=1)
+        self.assertEqual(calls, [])
+        out = review.deliver_audit(
+            self._deliveries(),
+            sender=lambda env: calls.append(env) or {"id": 2},
+            authorize=True, target="team")
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(out["receipt"]["sent_via_injected_sender"])
+        self.assertFalse(out["external_send_claimed"])
+
+    def test_deliver_audit_dirty_advisory_not_gate(self):
+        plan = self._deliveries()[0]
+        out = review.deliver_audit([plan, plan])
+        self.assertIn("duplicate_delivery_keys_over_threshold",
+                      out["envelope"]["events"])
+        self.assertTrue(out["envelope"]["advisory_only"])
+        self.assertFalse(out["envelope"]["gating_authorized"])
+
+    def test_deliver_audit_verify_forgery_refused(self):
+        out = review.deliver_audit(self._deliveries())
+        self.assertTrue(
+            review.verify_audit_delivery(out)["verified"])
+        forged = json.loads(json.dumps(out))
+        forged["receipt"]["external_send_claimed"] = True
+        bad = review.verify_audit_delivery(forged)
+        self.assertFalse(bad["ok"])
+        self.assertIn("external_send_claimed", bad["findings"])
+
+    def test_deliver_audit_plain_words_status_caps(self):
+        out = review.code_review(
+            query="deliver audit of these review receipts",
+            receipts=json.dumps(self._deliveries()))
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["receipt"]["deliveries"], 2)
+        status = review.code_review(action="status")
+        self.assertIn("deliver_audit", status["actions"])
+        self.assertIn("deliver_audit_verify", status["actions"])
+        many = [{"receipt": {}}] * (review.MAX_RECEIPTS + 1)
+        self.assertFalse(review.deliver_audit(many)["ok"])
