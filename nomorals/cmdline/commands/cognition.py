@@ -80,6 +80,20 @@ def _cmd_cognition(args: argparse.Namespace, context: Any) -> int:
     from ...cognition.surfaces import cognition_action
 
     action = (getattr(args, "action", "") or "overview").lower()
+    if action in ("status", "actions", "help", "specialists",
+                  "capabilities", "catalog", "clusters", "trend",
+                  "rank", "recommend", "strategies", "strategy",
+                  "department", "health", "metrics", "learning",
+                  "qa", "store", "doctor",
+                  "calibration_records"):
+        # Wave 272 parity verbs; legacy verbs below keep shapes.
+        from ...cognition.query import (cognition_query,
+                                        format_cognition_query)
+        out = cognition_query(action, context=context,
+                              tenant_id="local-cli",
+                              owner_id="owner")
+        _emit(args, out, format_cognition_query(out))
+        return 0 if out.get("ok") else 1
     kw: dict[str, Any] = {}
     if getattr(args, "limit", ""):
         kw["limit"] = args.limit

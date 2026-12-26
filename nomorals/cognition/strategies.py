@@ -193,6 +193,8 @@ def _row_to_dict(row: Any) -> dict[str, Any]:
 
 
 def _clean_strs(values: Any) -> list[str]:
+    if isinstance(values, str):
+        values = [values]  # one tag, never char-split (wave 272)
     out: list[str] = []
     for v in values or ():
         s = str(v or "").strip().lower()

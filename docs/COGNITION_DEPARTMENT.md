@@ -30,3 +30,25 @@ Standalone (throwaway DB, no network/credentials):
 Width: `NM_COGNITION_WORKERS` / `workers=` (0 = sized to the work);
 profile-aware sizing adapts width only, never capability. The owner
 rides the interactive lane and is never gated.
+
+## Parity surface (wave 272)
+
+`GET/POST /v1/devon/cognition`, `python -m nomorals.cognition
+<action>` (legacy demo/doctor/health/json preserved), new
+`nm cognition` verbs (legacy verbs preserved) and the existing
+`cognition_department` brain tool (reads only; writes named,
+never faked) delegate to `nomorals.cognition.query` — catalog
+reads paged and create-nothing (counts only, no database
+opened), trajectory/calibration/failure/proposal content and
+writes POST-only behind tenant+owner, garbage/`"false"`/
+bare-string/falsy-zero types named (confidence/latency/cost 0
+honoured, workers 0 = sized to the work, candidates never
+char-split), absolute path/tenant/filter identity stripped,
+missing database reads empty labelled missing and reads create
+nothing, symlinked/corrupt database refused/unavailable for
+writes and never emptied or overwritten (scoped `store` names
+the damage), proposal-approval handoff unwired named never
+faked.
+
+Tests: `tests/test_cognition_query.py` (wave 272) plus the
+cognition department/surfaces/calibration/trajectories suites.

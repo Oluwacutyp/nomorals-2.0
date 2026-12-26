@@ -332,6 +332,8 @@ class TrajectoryStore:
         ``sync=True`` (the default here, for tests and other callers
         that read the row back) waits for the write to land.
         """
+        if not isinstance(success, bool):
+            raise ValueError("success must be a boolean")
         row_id = new_short_id("traj_")
         params = (
             row_id,

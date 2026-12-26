@@ -1751,7 +1751,11 @@ def _build_cmd_cognition_48(sub: Any, _shared: dict[str, Any]) -> None:
         "action", nargs="?", default="overview",
         choices=["overview", "failures", "calibration", "thresholds",
                  "trajectories", "thinking", "abstention", "lessons",
-                 "proposals", "distill"],
+                 "proposals", "distill", "status", "actions", "help",
+                 "specialists", "capabilities", "catalog", "clusters",
+                 "trend", "rank", "recommend", "strategies", "strategy",
+                 "department", "health", "metrics", "learning", "qa",
+                 "store", "doctor", "calibration_records"],
         help="Surface to show (default overview)")
     cognition.add_argument("--limit", default="",
                            help="max rows to show")

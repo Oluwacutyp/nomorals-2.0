@@ -124,6 +124,11 @@ SPECIALISTS: dict[str, dict[str, str]] = {
     "tool": {"module": "nomorals.cognition.department",
         "responsibility": "brain tool surface (TOOL_SPEC + "
                           "register_tool hook)"},
+    "parity_query": {"module": "nomorals.cognition.query",
+        "responsibility": "one validated parity surface: catalog "
+                          "counts create nothing, store content/"
+                          "writes tenant+owner scoped, corrupt/"
+                          "symlinked database refused, never emptied"},
     "corporation": {"module": "nomorals.cognition.department",
         "responsibility": "lanes, metrics, health, learning, QA, "
                           "standalone proof"},
@@ -654,7 +659,14 @@ def register_tool(registry: Any, context: Any = None) -> Any:
                   "fn": (lambda n=n: cognition_action(
                       n, context=context, db=db))}
                  for n in names], workers=workers, owner=True)
-        return {"ok": False, "error": f"unknown action {action!r}",
+        # Wave 272: parity-query reads delegate (reads only;
+        # writes named, never faked on the brain tool).
+        from .query import READS, cognition_query
+        if isinstance(action, str) and action in READS:
+            return cognition_query(
+                action, context=context, tenant_id="local-tool",
+                owner_id="owner")
+        return {"ok": False, "error": f"unknown or write action {action!r} — brain tool is reads-only",
                 "actions": list(TOOL_SPEC["actions"])}
 
     register = getattr(registry, "register", None)

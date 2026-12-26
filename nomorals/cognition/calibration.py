@@ -127,6 +127,13 @@ class CalibrationStore:
         ``predicted_confidence`` must be in [0, 1]; ``success`` is the
         0/1 outcome.  Returns the stored record.
         """
+        if isinstance(predicted_confidence, bool) or not isinstance(
+                predicted_confidence, (int, float)):
+            raise ValueError("predicted_confidence must be a number")
+        if not isinstance(success, bool):
+            raise ValueError("success must be a boolean")
+        if not isinstance(task, str) or not isinstance(model, str):
+            raise ValueError("task and model must be strings")
         predicted = float(predicted_confidence)
         if not 0.0 <= predicted <= 1.0:
             raise ValueError(
