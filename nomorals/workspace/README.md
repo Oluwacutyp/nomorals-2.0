@@ -24,3 +24,16 @@ Standalone proof (hermetic, temp dir only):
 Brain tool: `nomorals/workspace/tools.py` (`workspace_department`,
 coordinator registers). Learning: true labels via
 `core.department_learning` (dispatch failures, inbox outcomes, QA).
+
+Parity surface (wave 298): `python -m nomorals.workspace actions`
+counts the surface, `python -m nomorals.workspace status
+--json-out` reports catalog counts and store state, and scoped
+verbs compute hermetically (`python -m nomorals.workspace aging
+--priority 0 --waited-s 60`). The same composition answers at
+`GET/POST /v1/devon/workspace` (catalog reads on GET; caller
+values, filters and writes POST-only, tenant+owner fail-closed)
+and through the brain `workspace_department` tool parity verbs.
+Legacy department verbs are preserved. A missing ledger reads
+empty labelled missing; a corrupt ledger is named and never
+emptied, moved or overwritten by this surface. The parity query
+never submits to the live farm and opens no room or inbox.

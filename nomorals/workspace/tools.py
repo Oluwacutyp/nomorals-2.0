@@ -14,14 +14,34 @@ from . import department as _dept
 __all__ = ["register", "workspace_department_tool", "ACTIONS"]
 
 ACTIONS = ("status", "health", "qa", "speed", "demo", "learning",
-           "capabilities")
+           "capabilities",
+           # Wave 298 parity verbs delegate to workspace.query.
+           "home", "actions", "specialists", "catalog", "modules",
+           "caps", "department", "metrics", "doctor", "sizing",
+           "store", "profile", "aging", "farm",
+           "outcome_record", "proof", "command", "dispatch")
+_PARITY = ("home", "actions", "specialists", "catalog", "modules",
+           "caps", "department", "metrics", "doctor", "sizing",
+           "store", "profile", "aging", "farm",
+           "outcome_record", "proof", "command", "dispatch")
 
 
 def workspace_department_tool(action: str = "status",
                               params: dict | None = None,
                               context: Any = None,
                               **kw: Any) -> dict[str, Any]:
-    action = (action or "status").strip().lower()
+    if action is not None and not isinstance(action, str):
+        return {"ok": False, "error_kind": "bad_input",
+                "error": "action must be a string"}
+    action = (action or "status").strip().lower().replace("-", "_")
+    if action in _PARITY:
+        from .query import workspace_query
+        fields = dict(params or {})
+        fields.update({k: v for k, v in kw.items()
+                       if v not in (None, "")})
+        fields.setdefault("tenant_id", "local-tool")
+        fields.setdefault("owner_id", "owner")
+        return workspace_query(action, context=context, **fields)
     if action not in ACTIONS:
         raise ValueError(f"unknown workspace_department action "
                          f"{action!r}; use one of {', '.join(ACTIONS)}")

@@ -48,20 +48,22 @@ __all__ = [
     "TOOL_SPEC", "specialist_registry", "capability_matrix",
     "record_workspace_outcome", "learning_stats",
     "department_status", "health", "qa_self_check", "speed_proof",
-    "demo", "main",
+    "demo", "main", "metrics", "doctor", "workspace_sizing",
+    "run_workspace_department",
 ]
 
 DEPARTMENT = "workspace"
 SCHEMA = "workspace-department/1"
 MODULES = ("__init__", "department", "inbox", "profile", "remote_vcpu",
-           "rooms", "spawn", "tools", "vcpu", "workspace")
+           "rooms", "spawn", "tools", "vcpu", "workspace",
+           "query", "__main__")
 CAPABILITIES = (
     "vcpu_farm", "autoscaling", "priority_aging", "owner_reserve",
     "work_stealing", "conversation_lanes", "bounded_overtake",
     "process_pools", "box_farm", "remote_farm", "rooms",
     "inbox_intake", "parallel_sweep", "crash_recovery",
     "profile_sizing", "learning", "health_qa", "speed_proof",
-    "metrics",
+    "metrics", "parity_query",
 )
 
 SPECIALISTS = (
@@ -103,6 +105,10 @@ SPECIALISTS = (
      "entrypoint": "nomorals.workspace.profile",
      "description": "Environment profile re-export (scheduling "
                     "width only, never capability)."},
+    {"name": "parity-query", "unit": "query",
+     "capabilities": ("parity_query",),
+     "entrypoint": "nomorals.workspace.query.workspace_query",
+     "description": "One validated parity surface: catalog counts create nothing, caller values tenant+owner scoped, corrupt/symlinked store refused never emptied."},
     {"name": "department", "unit": "department",
      "capabilities": ("learning", "health_qa", "speed_proof"),
      "entrypoint": "nomorals.workspace.department.health",
@@ -146,6 +152,21 @@ def record_workspace_outcome(action: str, success: bool, *,
                              status: str | None = None
                              ) -> dict[str, Any]:
     """True-label department learning, fail-open, never blocking."""
+    if not isinstance(action, str) or not action.strip():
+        raise ValueError("action must be a non-empty string")
+    if not isinstance(success, bool):
+        raise ValueError("success must be a boolean")
+    if detail is not None and not isinstance(detail, str):
+        raise ValueError("detail must be a string")
+    if latency_ms is not None and (
+            isinstance(latency_ms, bool)
+            or not isinstance(latency_ms, (int, float))
+            or latency_ms != latency_ms
+            or latency_ms in (float("inf"), float("-inf"))
+            or latency_ms < 0):
+        raise ValueError("latency_ms must be a number >= 0")
+    if status is not None and not isinstance(status, str):
+        raise ValueError("status must be a string")
     try:
         from ..core.department_learning import record_outcome
         return record_outcome(DEPARTMENT, action, success,
@@ -285,7 +306,8 @@ def qa_self_check() -> dict[str, Any]:
     check("every capability owned", not matrix["uncovered"],
           str(matrix["uncovered"]))
     check("every module covered",
-          {s["unit"] for s in SPECIALISTS} >= set(MODULES), "")
+          {s["unit"] for s in SPECIALISTS} >= set(MODULES)
+          - {"__main__"}, "")
     ok_all = all(c["ok"] for c in checks)
     record_workspace_outcome(
         "department_qa", ok_all,
@@ -350,6 +372,73 @@ def health() -> dict[str, Any]:
     return {"ok": qa["ok"], "department": DEPARTMENT,
             "checks_failed": [c["name"] for c in qa["checks"]
                               if not c["ok"]]}
+
+
+def metrics() -> dict[str, Any]:
+    stats = learning_stats()
+    return {"department": DEPARTMENT, "learning": stats.get("stats", {}),
+            "evolution_targets": len(stats.get("evolution_targets", []))}
+
+
+def workspace_sizing(profile_kind: str = "") -> dict[str, Any]:
+    """Lane widths adapt; capabilities never do. Owner pins win and
+    are unlimited: ``NM_WORKSPACE_WORKERS`` accepts any width."""
+    if profile_kind is not None and not isinstance(profile_kind, str):
+        raise ValueError("profile_kind must be a string")
+    import os
+    raw = (os.environ.get("NM_WORKSPACE_WORKERS") or "").strip()
+    workers = None
+    if raw:
+        try:
+            workers = int(raw)
+        except ValueError:
+            workers = None
+    if workers is None or workers < 1:
+        workers = max(1, (os.cpu_count() or 2))
+    return {"workers": workers, "owner_reserve": 1,
+            "capability_invariant": True}
+
+
+def doctor() -> dict[str, Any]:
+    matrix = capability_matrix()
+    ok = not matrix["uncovered"]
+    return {"ok": ok, "department": DEPARTMENT,
+            "uncovered_capabilities": matrix["uncovered"],
+            "specialists": len(SPECIALISTS),
+            "modules": len(MODULES)}
+
+
+def run_workspace_department(action: str, args: str = "",
+                             **kwargs: Any) -> dict[str, Any]:
+    """Dispatch one department action (tool/CLI surface)."""
+    if action is not None and not isinstance(action, str):
+        return {"department": DEPARTMENT, "ok": False,
+                "error_kind": "bad_input",
+                "error": "action must be a string"}
+    if args is not None and not isinstance(args, str):
+        return {"department": DEPARTMENT, "ok": False,
+                "error_kind": "bad_input",
+                "error": "args must be a string"}
+    _act = (action or "health").strip().lower().replace("-", "_")
+    legacy = {"health": health, "qa": qa_self_check,
+              "speed": speed_proof, "speed_proof": speed_proof,
+              "demo": demo, "learning": learning_stats,
+              "status": department_status,
+              "capabilities": capability_matrix,
+              "metrics": metrics, "doctor": doctor}
+    if _act not in legacy or kwargs:
+        from .query import WORKSPACE_QUERY_ACTIONS, workspace_query
+        if _act in WORKSPACE_QUERY_ACTIONS:
+            kwargs.setdefault("tenant_id", "local-tool")
+            kwargs.setdefault("owner_id", "owner")
+            if args and "text" not in kwargs:
+                kwargs["text"] = args
+            return workspace_query(_act, **kwargs)
+    if _act in legacy:
+        return {"ok": True, **legacy[_act]()}
+    return {"department": DEPARTMENT, "ok": False,
+            "error_kind": "bad_input",
+            "error": "unknown workspace action"}
 
 
 def main(argv: list[str] | None = None) -> int:
