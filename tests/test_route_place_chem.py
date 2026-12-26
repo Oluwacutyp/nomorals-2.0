@@ -102,6 +102,16 @@ def fake_fetch(url, timeout_s=25, post_data=None):
                           "lon": 13.3694},
                  "to": place, "intermediateStops": []},
                 {"mode": "METRO", "routeShortName": "S5",
+                 "alerts": [{
+                     "cause": "CONSTRUCTION",
+                     "effect": "REDUCED_SERVICE",
+                     "headerText": "S5 works",
+                     "descriptionText":
+                         "<p>Fewer trains &amp; buses</p>",
+                     "impactPeriod": [{
+                         "start": "2026-12-28T00:00:00Z",
+                         "end": "2026-12-29T00:00:00Z"}],
+                     "communicationPeriod": []}],
                  "routeLongName": "",
                  "headsign": "S Strausberg Nord",
                  "agencyName": "S-Bahn Berlin GmbH",
@@ -134,6 +144,145 @@ def fake_fetch(url, timeout_s=25, post_data=None):
              "lat": 52.60, "lon": 13.50,
              "tz": "Europe/Berlin", "modes": ["BUS"],
              "vertexType": "TRANSIT"}]
+    if "transitous" in url and "/api/v6/stoptimes" in url:
+        alert = {"cause": "TECHNICAL_PROBLEM",
+                 "causeDetail": "signal failure",
+                 "effect": "REDUCED_SERVICE",
+                 "headerText": "RER B disruption",
+                 "descriptionText":
+                     "<p>Trafic interrompu &#233;</p>",
+                 "url": "https://example.org/alert",
+                 "impactPeriod": [{
+                     "start": "2026-12-25T02:00:00Z",
+                     "end": "2026-12-28T02:00:00Z"}],
+                 "communicationPeriod": [{
+                     "start": "2026-12-25T02:00:00Z",
+                     "end": "2026-12-28T02:00:00Z"}]}
+        future = {"cause": "CONSTRUCTION",
+                  "effect": "UNKNOWN_EFFECT",
+                  "severityLevel": "WARNING",
+                  "headerText": "Future works",
+                  "descriptionText": "Fewer trains",
+                  "impactPeriod": [{
+                      "start": "2027-05-13T23:00:00Z",
+                      "end": "2027-05-17T03:00:00Z"}],
+                  "communicationPeriod": []}
+        weird = {"cause": "ALIEN_INVASION",
+                 "effect": "SOMETHING",
+                 "headerText": "Odd feed value",
+                 "descriptionText": "x",
+                 "url": "javascript:alert(1)",
+                 "impactPeriod": [],
+                 "communicationPeriod": []}
+
+        def v6entry(mode, route, dep, sched, alerts,
+                    cancelled=False, realtime=True):
+            return {"mode": mode, "routeShortName": route,
+                    "headsign": "Somewhere",
+                    "agencyName": "Agency",
+                    "realTime": realtime,
+                    "cancelled": cancelled,
+                    "tripCancelled": cancelled,
+                    "place": {"name": "Gare du Nord",
+                              "stopId": "fr_x:1",
+                              "lat": 48.8809, "lon": 2.3553,
+                              "tz": "Europe/Paris",
+                              "departure": dep,
+                              "scheduledDeparture": sched,
+                              "alerts": alerts},
+                    "tripFrom": {"name": "A"},
+                    "tripTo": {"name": "B"}}
+        return {"stopTimes": [
+            v6entry("SUBURBAN", "B",
+                    "2026-12-26T10:10:00Z",
+                    "2026-12-26T10:00:00Z",
+                    [alert, future]),
+            v6entry("SUBURBAN", "B",
+                    "2026-12-26T10:20:00Z",
+                    "2026-12-26T10:20:00Z", [alert],
+                    cancelled=True),
+            v6entry("BUS", "38",
+                    "2026-12-26T10:05:00Z",
+                    "2026-12-26T10:05:00Z", [weird],
+                    realtime=False)]}
+    if "transitous" in url and "/map/trips" in url:
+        def seg(mode, route, dep, sched, lat, lon):
+            return {"mode": mode,
+                    "trips": [{"tripId": "trip-" + route,
+                               "routeShortName": route}],
+                    "from": {"name": "Near",
+                             "stopId": "de_x:1", "lat": lat,
+                             "lon": lon, "tz": "Europe/Berlin",
+                             "modes": [mode]},
+                    "to": {"name": "Next", "stopId": "de_x:2",
+                           "lat": lat + 0.005,
+                           "lon": lon + 0.005,
+                           "tz": "Europe/Berlin",
+                           "modes": [mode]},
+                    "departure": dep,
+                    "scheduledDeparture": sched,
+                    "arrival": dep, "scheduledArrival": sched,
+                    "realTime": dep != sched,
+                    "distance": 800.0, "polyline": "abc"}
+        return [
+            seg("TRAM", "M5", "2026-12-26T10:03:00Z",
+                "2026-12-26T10:00:00Z", 52.5209, 13.4062),
+            seg("BUS", "100", "2026-12-26T10:01:00Z",
+                "2026-12-26T10:01:00Z", 52.5188, 13.4079),
+            seg("BUS", "999", "2026-12-26T10:02:00Z",
+                "2026-12-26T10:02:00Z", 52.60, 13.50)]
+    if "transitous" in url and "/api/v6/trip" in url:
+        def tplace(name, arr, sched_arr, dep, sched_dep,
+                   track="1", sched_track="1"):
+            return {"name": name, "stopId": "de_x:" + name,
+                    "lat": 52.52, "lon": 13.40,
+                    "tz": "Europe/Berlin", "arrival": arr,
+                    "scheduledArrival": sched_arr,
+                    "departure": dep,
+                    "scheduledDeparture": sched_dep,
+                    "track": track,
+                    "scheduledTrack": sched_track,
+                    "cancelled": False,
+                    "arrivalTimestampReason": "PREDICTED",
+                    "departureTimestampReason": "PREDICTED",
+                    "modes": ["METRO"]}
+        return {"duration": 720, "transfers": 0,
+                "startTime": "2026-12-26T10:03:00Z",
+                "endTime": "2026-12-26T10:15:00Z",
+                "legs": [{
+                    "mode": "METRO", "routeShortName": "S5",
+                    "headsign": "S Strausberg Nord",
+                    "agencyName": "S-Bahn Berlin GmbH",
+                    "tripId": "trip-S5", "duration": 720,
+                    "startTime": "2026-12-26T10:03:00Z",
+                    "endTime": "2026-12-26T10:15:00Z",
+                    "scheduledStartTime":
+                        "2026-12-26T10:00:00Z",
+                    "scheduledEndTime":
+                        "2026-12-26T10:12:00Z",
+                    "realTime": True, "scheduled": True,
+                    "cancelled": False,
+                    "from": tplace(
+                        "Hauptbahnhof", None, None,
+                        "2026-12-26T10:03:00Z",
+                        "2026-12-26T10:00:00Z", "16", "15"),
+                    "to": tplace(
+                        "Hackescher Markt",
+                        "2026-12-26T10:15:00Z",
+                        "2026-12-26T10:12:00Z", None, None),
+                    "intermediateStops": [tplace(
+                        "Friedrichstr",
+                        "2026-12-26T10:08:00Z",
+                        "2026-12-26T10:06:00Z",
+                        "2026-12-26T10:09:00Z",
+                        "2026-12-26T10:07:00Z")],
+                    "alerts": [{
+                        "cause": "MAINTENANCE",
+                        "effect": "MODIFIED_SERVICE",
+                        "headerText": "Track works",
+                        "descriptionText": "Delays",
+                        "impactPeriod": [],
+                        "communicationPeriod": []}]}]}
     if "transitous" in url and "/stoptimes" in url:
         def entry(mode, route, headsign, dep):
             return {"mode": mode, "routeShortName": route,
@@ -543,20 +692,153 @@ class TestTransitIsochrone(unittest.TestCase):
         with self.assertRaises(ValueError):
             mod._fetch_json("https://example.com/x")
 
+    def test_transit_alerts_stop_dedupe_and_honesty(self):
+        out = call(action="transit_alerts", stop_id="fr_x:1",
+                   depart_at="2026-12-26T10:00:00Z", limit=10)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["scope"]["kind"], "stop")
+        # alert attached twice dedupes to one row
+        self.assertEqual(out["alerts_found_named"], 3)
+        first = out["results"][0]
+        self.assertEqual(first["header_text"],
+                         "RER B disruption")
+        self.assertTrue(first["active_at_depart_at"])
+        self.assertEqual(first["attachments_named"], 2)
+        self.assertEqual(first["affected_routes"], ["B"])
+        self.assertEqual(first["cause"], "TECHNICAL_PROBLEM")
+        self.assertIsNone(first["severity_level"])
+        self.assertTrue(first["severity_absent_named"])
+        self.assertNotIn("<p>", first["description_text"])
+        self.assertIn("é", first["description_text"])
+        future = [r for r in out["results"]
+                  if r["header_text"] == "Future works"][0]
+        self.assertFalse(future["active_at_depart_at"])
+        self.assertEqual(future["severity_level"], "WARNING")
+        weird = [r for r in out["results"]
+                 if r["header_text"] == "Odd feed value"][0]
+        self.assertEqual(weird["cause"], "UNKNOWN_CAUSE")
+        self.assertEqual(weird["cause_raw_named"],
+                         "ALIEN_INVASION")
+        self.assertIsNone(weird["url"])
+        self.assertTrue(weird["url_dropped_named"])
+        self.assertTrue(weird["active_unknown_named"])
+        summary = out["disruption_summary_derived"]
+        self.assertEqual(summary["departures_scanned_named"], 3)
+        self.assertEqual(summary["cancelled_named"], 1)
+        self.assertEqual(
+            summary["delayed_300s_or_more_named"], 1)
+        self.assertIn("not proof", out["coverage_note"])
+        routed = call(action="transit_alerts",
+                      stop_id="fr_x:1", route_name="b",
+                      depart_at="2026-12-26T10:00:00Z")
+        self.assertEqual(routed["alerts_found_named"], 2)
+        self.assertEqual(routed["route_filtered_named"], 1)
+        named = call(action="transit_alerts",
+                     query="Alexanderplatz",
+                     depart_at="2026-12-26T10:00:00Z")
+        self.assertTrue(named["ok"], named)
+        self.assertEqual(named["scope"]["kind"], "stop")
+
+    def test_transit_alerts_area_sampling_named(self):
+        out = call(action="transit_alerts", latitude=52.52,
+                   longitude=13.405, radius_m=1000,
+                   depart_at="2026-12-26T10:00:00Z", limit=10)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["scope"]["kind"], "area")
+        self.assertEqual(out["stops_within_radius_named"], 2)
+        self.assertEqual(out["stops_sampled_named"], 2)
+        self.assertIn("sampling_gap_note", out)
+        self.assertTrue(out["results"][0]["affected_stops"])
+        self.assertFalse(call(
+            action="transit_alerts", latitude=52.52,
+            longitude=13.405, radius_m=9000)["ok"])
+        self.assertFalse(call(
+            action="transit_alerts",
+            stop_id="has space")["ok"])
+
+    def test_transit_vehicles_segments_not_gps(self):
+        out = call(action="transit_vehicles", latitude=52.52,
+                   longitude=13.405, radius_m=1000,
+                   minutes=15,
+                   depart_at="2026-12-26T10:00:00Z", limit=10)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["segments_found_named"], 2)
+        self.assertEqual(
+            out["outside_radius_filtered_named"], 1)
+        self.assertEqual(out["results"][0]
+                         ["route_short_names"], ["100"])
+        tram = out["results"][1]
+        self.assertEqual(tram["departure_delay_s"], 180)
+        self.assertTrue(tram["real_time"])
+        self.assertTrue(tram["polyline_omitted_named"])
+        self.assertIn("not GPS", out["position_honesty_note"])
+        self.assertFalse(call(
+            action="transit_vehicles", latitude=52.52,
+            longitude=13.405, radius_m=9000)["ok"])
+        self.assertFalse(call(
+            action="transit_vehicles", latitude=52.52,
+            longitude=13.405, minutes=60)["ok"])
+
+    def test_transit_trip_updates_and_alerts(self):
+        out = call(action="transit_trip", trip_id="trip-S5")
+        self.assertTrue(out["ok"], out)
+        leg = out["legs"][0]
+        self.assertEqual(leg["start_delay_s"], 180)
+        self.assertEqual(leg["from"]["track"], "16")
+        self.assertEqual(leg["from"]["scheduled_track"], "15")
+        stop = leg["intermediate_stops"][0]
+        self.assertEqual(stop["arrival_delay_s"], 120)
+        self.assertEqual(
+            stop["arrival_timestamp_reason"], "PREDICTED")
+        self.assertEqual(leg["alerts"][0]["cause"],
+                         "MAINTENANCE")
+        self.assertFalse(call(
+            action="transit_trip", trip_id="has space")["ok"])
+        self.assertFalse(call(action="transit_trip")["ok"])
+
+    def test_alerts_plain_words_and_passthrough(self):
+        self.assertEqual(
+            parse_ask("alerts at Amsterdam Centraal")
+            ["action"], "transit_alerts")
+        self.assertEqual(
+            parse_ask("disruptions at Gare du Nord")
+            ["action"], "transit_alerts")
+        veh = parse_ask("vehicles near 52.52, 13.405")
+        self.assertEqual(veh["action"], "transit_vehicles")
+        self.assertEqual(
+            parse_ask("transit trip trip-S5")["trip_id"],
+            "trip-S5")
+        route = call(action="transit_route",
+                     points="52.5251,13.3694;52.5200,13.4050",
+                     depart_at="2026-12-28T10:00:00Z")
+        leg = route["itineraries"][0]["legs"][1]
+        self.assertEqual(leg["alerts"][0]["header_text"],
+                         "S5 works")
+        self.assertEqual(
+            leg["alerts"][0]["description_text"],
+            "Fewer trains & buses")
+
     def test_status_sources_and_docs(self):
         status = call(action="status")
         for action in ("transit_route", "transit_stops",
-                       "transit_departures", "isochrone",
-                       "reachable"):
+                       "transit_departures", "transit_alerts",
+                       "transit_vehicles", "transit_trip",
+                       "isochrone", "reachable"):
             self.assertIn(action, status["actions"])
         sources = call(action="sources")
         self.assertIn("api.transitous.org",
                       sources["allowed_hosts"])
         self.assertIn("transit_route", sources["sources"])
+        self.assertIn("transit_alerts", sources["sources"])
+        self.assertIn("CONSTRUCTION",
+                      status["alert_causes"])
         import pathlib
         docs = pathlib.Path(
             "docs/TRANSIT_ISOCHRONE.md").read_bytes()
         self.assertGreater(len(docs), 10_000)
+        alerts_docs = pathlib.Path(
+            "docs/TRANSIT_ALERTS.md").read_bytes()
+        self.assertGreater(len(alerts_docs), 10_000)
 
 
 if __name__ == "__main__":
