@@ -64,6 +64,8 @@ def _cmd_search(args: Any, context: Any) -> int:
                 timeline=tl,
                 fusion=getattr(args, "fusion", "") or None,
                 parallel=bool(getattr(args, "parallel", False)),
+                # Local operator surface: explicit private opt-in.
+                audience="private",
             )
         except SearchError as exc:
             print(f"error: {exc}", file=sys.stderr)

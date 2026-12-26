@@ -1501,6 +1501,13 @@ class APIServer:
                     since=body.get("since"),
                     before=body.get("before"),
                     timeline=timeline,
+                    # Private sources require MEM_READ on the
+                    # principal; NET_OUT alone gets public sources
+                    # with private ones named skipped.
+                    audience=("private"
+                              if principal.grant.grants(
+                                  Capability.MEM_READ)
+                              else "restricted"),
                 )
             except SearchError as exc:
                 raise NoMoralsError(str(exc)) from exc

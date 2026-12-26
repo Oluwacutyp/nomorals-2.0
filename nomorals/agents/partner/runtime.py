@@ -17213,9 +17213,11 @@ class PartnerRuntime(
 
         # ── search engine ────────────────────────────────────────────────────
         if kind == "search":
-            return self._control_search(command.tail, mode="quick", chat_key=chat_key)
+            return self._control_search(command.tail, mode="quick", chat_key=chat_key,
+                                        message=message)
         if kind == "searchdeep":
-            return self._control_search(command.tail, mode="deep", chat_key=chat_key)
+            return self._control_search(command.tail, mode="deep", chat_key=chat_key,
+                                        message=message)
         if kind == "searchleads":
             return self._control_search_leads()
         if kind == "searchhist":

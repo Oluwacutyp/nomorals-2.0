@@ -70,6 +70,7 @@ from .model import (
     reciprocal_rank_fusion,
 )
 from .sources import (
+    PRIVATE_SOURCE_NAMES,
     SourceAdapter,
     build_adapters,
     build_osint_adapter,
@@ -324,6 +325,7 @@ def federated_search(
     source_weights: dict[str, float] | list[float] | None = None,
     deadline_s: float | None = None,
     probe_timeout_s: float = DEFAULT_PROBE_TIMEOUT_S,
+    audience: str | None = None,
 ) -> SearchResponse:
     """Run ``query`` across the selected sources and return merged results.
 
@@ -349,6 +351,18 @@ def federated_search(
     ``SearchResponse.timings`` records per-source wall-clock seconds and
     ``SearchResponse.elapsed`` the total — every metasearch reports
     per-engine latency, and operators need it to spot a slow backend.
+
+    ``audience`` is ``"private"`` (owner in a private DM, or an
+    owner surface opting in explicitly) or ``"restricted"`` (every
+    other room/sender). Restricted excludes the private sources
+    (``PRIVATE_SOURCE_NAMES``: memory/wisdom/books/docs/code/
+    timeline) before any adapter is built or probed, naming each
+    skipped ``audience_restricted`` — never silent, never searched.
+    Unspecified fails closed to restricted, except when the caller
+    injects prebuilt ``adapters``: that caller already holds the
+    source objects (tests/programmatic use), so the historic
+    all-sources behaviour stands unless it passes an audience.
+    Surfaces reachable by a non-owner must always pass it.
     """
     t_start = time.perf_counter()
     query = (query or "").strip()
@@ -391,6 +405,24 @@ def federated_search(
     for name in names:
         if name not in valid:
             raise UnknownSourceError(name, valid)
+
+    if audience is None:
+        audience = "private" if adapters is not None else "restricted"
+    if audience not in ("private", "restricted"):
+        raise SearchError(
+            f"unknown audience: {audience!r}; "
+            "valid: 'private', 'restricted'")
+    audience_skipped: dict[str, str] = {}
+    if audience == "restricted":
+        kept_names = []
+        for name in names:
+            if name in PRIVATE_SOURCE_NAMES:
+                audience_skipped[name] = (
+                    "audience_restricted: private source not "
+                    "reachable from this audience")
+            else:
+                kept_names.append(name)
+        names = kept_names
 
     wanted_types = _split_types(types)
     known_types = valid_types()
@@ -443,6 +475,7 @@ def federated_search(
     names = _apply_web_ordering(names, adapters, context)
 
     response = SearchResponse(query=query)
+    response.sources_skipped.update(audience_skipped)
     _mult = _env_float("NM_SEARCH_PER_SOURCE_MULT", 2.0)
     per_source = (max(int(limit * _mult), 10) if _mult > 0
                   else max(limit, 1_000_000))

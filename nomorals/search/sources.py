@@ -82,6 +82,7 @@ __all__ = [
     "TimelineAdapter",
     "WebSearchSource",
     "SOURCE_SPECS",
+    "PRIVATE_SOURCE_NAMES",
     "list_sources",
     "build_adapters",
     "default_doc_index_path",
@@ -653,6 +654,16 @@ SOURCE_SPECS: list[tuple[str, str, str, type[SourceAdapter]]] = [
         for name, rtype, desc, cls in BROWSER_OSINT_SPECS
     ],
 ]
+
+
+#: Sources holding the owner's own stores/library. A restricted
+#: audience (anyone but the owner in a private DM — claim #16 rule)
+#: must never receive their hits: federated search excludes them
+#: and names them skipped ``audience_restricted``. Web/OSINT
+#: sources are public and stay reachable.
+PRIVATE_SOURCE_NAMES = frozenset({
+    "memory", "wisdom", "books", "docs", "code", "timeline",
+})
 
 
 def list_sources() -> list[dict[str, str]]:
