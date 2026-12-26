@@ -22,8 +22,8 @@ import sqlite3
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any
 from pathlib import Path
+from typing import Any
 
 from .models import ChatRef, NotFoundError, ThemeSetting
 

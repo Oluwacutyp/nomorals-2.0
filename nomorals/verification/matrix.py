@@ -85,12 +85,8 @@ from .direction import (
     summarize,
 )
 from .domains import (
-    DOMAINS,
-    _DOMAIN_WEIGHT,
-    _REGISTERED_DOMAINS,
     _RISK,
-    _SEVERITY,
-    _registry_lock,
+    DOMAINS,
     _record,
     domain_risk,
     domain_weight,
@@ -100,9 +96,7 @@ from .domains import (
     unregister_domain,
 )
 from .intake import (
-    _intake_specialists,
     _record_cmd,
-    _seed_cache,
     clear_seed_cache,
     repo_root,
     seed_rows,
@@ -117,7 +111,7 @@ from .ledger import (
     load_ledger,
     record_verification,
 )
-from .qa import _parse_date, parse_date, run_evidence_qa
+from .qa import parse_date, run_evidence_qa
 from .records import DEPARTMENTS, STATUSES, Row, org_chart
 from .report import render_csv, render_gaps, render_human, render_markdown
 

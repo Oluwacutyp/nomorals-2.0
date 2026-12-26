@@ -142,6 +142,7 @@ def load_wav_to_torch(full_path):
 
 
 from .data import load_filepaths_and_text  # noqa: F401  (slice 50)
+
 # Single implementation: this was a byte-identical copy of
 # ``nomorals.voice.vits.data.load_filepaths_and_text`` (same body,
 # zero callers — every call site uses the ``data`` home). The name

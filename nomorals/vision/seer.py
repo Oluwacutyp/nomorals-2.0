@@ -17,16 +17,15 @@ clear message — never a silent empty result.
 from __future__ import annotations
 
 import io
-import os
 import threading
 import time
 from pathlib import Path
 from typing import Any
 
-from ..llm.brain import brain_for
 from ..core.errors import ToolError
 from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
+from ..llm.brain import brain_for
 
 _log = get_logger(__name__)
 

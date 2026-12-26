@@ -8,7 +8,6 @@ from transformers import AutoFeatureExtractor, HubertModel
 
 from .cuda_graph import run_cuda_graph
 
-
 logger = logging.getLogger(__name__)
 
 class HubertModelWithFinalProj(HubertModel):

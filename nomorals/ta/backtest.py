@@ -10,21 +10,30 @@ fast approximation for research loops.
 
 from __future__ import annotations
 
-
-from .data import split_embargo
-from .math import (atr, calmar, cagr, deflated_sharpe, ensure_ohlcv,
-                   expected_shortfall, max_drawdown, max_drawdown_duration,
-                   omega_ratio, probabilistic_sharpe, profit_factor, sharpe,
-                   sortino, tail_ratio, ulcer_index, value_at_risk)
-from .signals import fuse_all
-from .strategies import run_zoo
-
-
 # ── lazy optional deps ──────────────────────────────────────────────────
 # numpy/pandas are optional. The package imports without them; functions
 # that need them raise TAError with a clear install hint.
-
 from .errors import TAError  # noqa: F401  (canonical: nomorals.ta.errors)
+from .math import (
+    atr,
+    calmar,
+    deflated_sharpe,
+    ensure_ohlcv,
+    expected_shortfall,
+    max_drawdown,
+    max_drawdown_duration,
+    omega_ratio,
+    probabilistic_sharpe,
+    profit_factor,
+    sharpe,
+    sortino,
+    tail_ratio,
+    ulcer_index,
+    value_at_risk,
+)
+from .signals import fuse_all
+from .strategies import run_zoo
+from .data import split_embargo
 
 try:
     import numpy as _np

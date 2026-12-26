@@ -12,9 +12,8 @@ doesn't flicker.
 
 from __future__ import annotations
 
-
-from .math import effective_n, softmax
 from ..core.logging_setup import get_logger
+from .math import softmax
 
 _log = get_logger(__name__)
 

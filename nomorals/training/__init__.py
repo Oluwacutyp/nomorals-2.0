@@ -22,34 +22,34 @@ anything.
 
 from __future__ import annotations
 
-from .dataset import (
-    Dataset, DatasetRegistry, Example, Turn, corpus_stats, decode_example,
-    example_stats, file_checksum, read_jsonl, to_alpaca, to_chatml,
-    to_sharegpt, write_format_bundles, write_jsonl,
-)
-from .preprocess import (
-    CleanStats, check_leakage, clean_text, dedupe, group_split, hamming,
-    prepare, quality_filter, refined_quality_signals, simhash, split,
-)
-from .evaluate import (
-    GoldenCase, build_gate_scores, contamination_report, eval_fingerprint,
-    grade_battery, grade_golden_set, grade_multiturn_set, judge_golden_set,
-    pairwise_judge, wilson_interval,
-)
-from .department import (
-    TOOL_SPEC as TRAINING_TOOL_SPEC, run_training_department,
-)
-from .registry import PROMOTION_STAGES, RunStatus, TrainingRegistry, TrainingRun
-from .style import (
-    Theme, card, format_seconds, progress_bar, render_eval_report,
-    render_gate_report, render_policy_card, render_run_card, sparkline, table,
-)
-from .tokenize import (
-    BPETokenizer, HFTokenizer, build_tokenizer, encode_batch,
-    tokenizer_corpus_stats,
+from .conditioning import (
+    ConditioningConfig,
+    ConditioningError,
+    ConditioningUnavailable,
+    ConditionSpec,
+    NumpyTensorIO,
+    PrecomputedStore,
+    Precomputer,
+    PrecomputeReport,
+    RealEncoders,
+    TorchTensorIO,
+    decode_video_frames,
+    get_condition_spec,
+    load_condition_models,
+    load_dataset,
+    load_latent_models,
+    post_latent_preparation,
+    prepare_conditions,
+    preprocess_video,
+    probe_video,
+    select_tensor_io,
+    should_perform_precomputation,
 )
 from .continual import (
-    ContinualUpdater, FixedEvalHarness, ReplayBuffer, confined_update,
+    ContinualUpdater,
+    FixedEvalHarness,
+    ReplayBuffer,
+    confined_update,
     due_for_update,
 )
 from .continual_driver import (
@@ -61,6 +61,28 @@ from .continual_driver import (
     load_saved_adapter,
     run_continual_update_once,
 )
+from .dataset import (
+    Dataset,
+    DatasetRegistry,
+    Example,
+    Turn,
+    corpus_stats,
+    decode_example,
+    example_stats,
+    file_checksum,
+    read_jsonl,
+    to_alpaca,
+    to_chatml,
+    to_sharegpt,
+    write_format_bundles,
+    write_jsonl,
+)
+from .department import (
+    TOOL_SPEC as TRAINING_TOOL_SPEC,
+)
+from .department import (
+    run_training_department,
+)
 from .distill_driver import (
     DISTILL_JOB,
     DISTILL_SPEC,
@@ -71,33 +93,93 @@ from .distill_driver import (
     run_distill_once,
 )
 from .distillation import (
-    DistillationPair, DistillationStore, capture, capture_owner_kept,
-    capture_owner_passed, judge_and_capture, periodic_distill,
+    DistillationPair,
+    DistillationStore,
+    capture,
+    capture_owner_kept,
+    capture_owner_passed,
+    judge_and_capture,
+    periodic_distill,
     train_local_adapter,
 )
-from .preference import (
-    DISAPPROVAL_WEIGHT, PreferenceAdapter, PreferencePair,
-    build_preference_pairs, evaluate_on_held_out, gate_with_registry,
-    production_gate, split_held_out, train_preference_adapter,
-)
-from .quick import QuickResult, collect_quick_dataset, run_quick_training
-from .trainer import (
-    NativeTrainer, TrainConfig, TrainMetrics, TrainedModel, clip_grads,
-    global_grad_norm, lr_factor,
-)
-from .conditioning import (
-    ConditionSpec, ConditioningConfig, ConditioningError,
-    ConditioningUnavailable, NumpyTensorIO, PrecomputeReport,
-    PrecomputedStore, Precomputer, RealEncoders, TorchTensorIO,
-    decode_video_frames, get_condition_spec, load_condition_models,
-    load_dataset, load_latent_models, post_latent_preparation,
-    prepare_conditions, preprocess_video, probe_video, select_tensor_io,
-    should_perform_precomputation,
+from .evaluate import (
+    GoldenCase,
+    build_gate_scores,
+    contamination_report,
+    eval_fingerprint,
+    grade_battery,
+    grade_golden_set,
+    grade_multiturn_set,
+    judge_golden_set,
+    pairwise_judge,
+    wilson_interval,
 )
 from .export import (
-    EXPORT_FORMAT_VERSION, ExportError, ExportReceipt, LoadedExport,
-    Verification, diagnose_script_error, export_module, load_exported,
-    receipt_path_for, resolve_device, verify_export,
+    EXPORT_FORMAT_VERSION,
+    ExportError,
+    ExportReceipt,
+    LoadedExport,
+    Verification,
+    diagnose_script_error,
+    export_module,
+    load_exported,
+    receipt_path_for,
+    resolve_device,
+    verify_export,
+)
+from .preference import (
+    DISAPPROVAL_WEIGHT,
+    PreferenceAdapter,
+    PreferencePair,
+    build_preference_pairs,
+    evaluate_on_held_out,
+    gate_with_registry,
+    production_gate,
+    split_held_out,
+    train_preference_adapter,
+)
+from .preprocess import (
+    CleanStats,
+    check_leakage,
+    clean_text,
+    dedupe,
+    group_split,
+    hamming,
+    prepare,
+    quality_filter,
+    refined_quality_signals,
+    simhash,
+    split,
+)
+from .quick import QuickResult, collect_quick_dataset, run_quick_training
+from .registry import PROMOTION_STAGES, RunStatus, TrainingRegistry, TrainingRun
+from .style import (
+    Theme,
+    card,
+    format_seconds,
+    progress_bar,
+    render_eval_report,
+    render_gate_report,
+    render_policy_card,
+    render_run_card,
+    sparkline,
+    table,
+)
+from .tokenize import (
+    BPETokenizer,
+    HFTokenizer,
+    build_tokenizer,
+    encode_batch,
+    tokenizer_corpus_stats,
+)
+from .trainer import (
+    NativeTrainer,
+    TrainConfig,
+    TrainedModel,
+    TrainMetrics,
+    clip_grads,
+    global_grad_norm,
+    lr_factor,
 )
 
 __all__ = [

@@ -356,8 +356,7 @@ def _visuals_action_inner(action: str = "status", *,
                 graph_spec, target=target, out_dir=out)
         return result
     if verb_name == "bridge":
-        from .bridge import bridge_status, start_bridge, stop_bridge
-        from .bridge import _RUNNING
+        from .bridge import _RUNNING, bridge_status, start_bridge, stop_bridge
 
         sub = (verb or "status").strip().lower()
         if sub == "status":

@@ -158,8 +158,7 @@ def record_workspace_outcome(action: str, success: bool, *,
 
 def learning_stats() -> dict[str, Any]:
     try:
-        from ..core.department_learning import (
-            department_learning_stats, evolution_targets)
+        from ..core.department_learning import department_learning_stats, evolution_targets
         return {"stats": department_learning_stats(DEPARTMENT),
                 "evolution_targets": [
                     t for t in evolution_targets()

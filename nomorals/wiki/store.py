@@ -754,7 +754,7 @@ class WikiStore:
         parsed: dict[int, Any] = {}
         if len(texts) >= 16:
             try:
-                from ..core.lanes import PriorityLaneExecutor, STANDARD
+                from ..core.lanes import STANDARD, PriorityLaneExecutor
                 from .index import workers
 
                 with PriorityLaneExecutor(

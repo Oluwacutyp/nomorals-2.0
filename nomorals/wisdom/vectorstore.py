@@ -22,7 +22,7 @@ from __future__ import annotations
 import math
 import sqlite3
 import struct
-from typing import Any, Iterable
+from typing import Any
 
 from ..core.logging_setup import get_logger
 from .embeddings import EmbeddingBackend, embed_texts

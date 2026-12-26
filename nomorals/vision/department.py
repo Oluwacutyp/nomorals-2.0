@@ -261,8 +261,7 @@ def vision_sizing(profile_kind: str = "") -> dict[str, Any]:
     sizing: dict[str, Any] = {}
     capability: dict[str, Any] = {}
     try:
-        from ..core.profile import (ENVELOPES, EnvironmentProfile,
-                                    LiveSignals)
+        from ..core.profile import ENVELOPES, EnvironmentProfile, LiveSignals
         from ..core.runtune import build_tune
 
         if kind in PROFILE_KINDS:

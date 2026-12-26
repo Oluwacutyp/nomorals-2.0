@@ -9,7 +9,6 @@ of failing at import time. Weights are cached in Devon's voice model
 store (see ``model_files``) when a ``cache_dir`` is given.
 """
 
-import os
 
 DEFAULT_MODEL = "huawei-noah/TinyBERT_General_4L_312D"
 

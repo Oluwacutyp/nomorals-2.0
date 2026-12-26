@@ -12,7 +12,6 @@ never touches the network.
 
 from __future__ import annotations
 
-
 # ── lazy optional deps ──────────────────────────────────────────────────
 from .errors import TAError  # noqa: F401  (canonical: nomorals.ta.errors)
 
@@ -47,9 +46,8 @@ from .math import atr, ensure_ohlcv
 from .meta import MetaGate, labeled_matrix, sklearn_available
 from .regime import RegimeDetector, regime_playbook
 from .risk import PROFILES, RiskManager, position_size
-from .signals import explain_vote, fuse_all, vote_quality
-from .strategies import (STRATEGIES, list_strategies, rank_strategies,
-                         run_zoo)
+from .signals import explain_vote, fuse_all
+from .strategies import STRATEGIES, list_strategies, rank_strategies, run_zoo
 
 _log = get_logger(__name__)
 

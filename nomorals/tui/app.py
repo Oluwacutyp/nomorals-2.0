@@ -24,9 +24,9 @@ def _require_curses() -> None:
 import os
 import threading
 import time
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from typing import Any, Callable
 
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from ..core.logging_setup import get_logger
 from .keybindings import merge_bindings
 from .model import KeyAction, Panel, TuiState, action_for, render

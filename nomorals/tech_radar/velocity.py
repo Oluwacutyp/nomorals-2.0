@@ -4,6 +4,7 @@ autonomous doesn't even deserve been called a system not to talk
 of autonomy."  Static = regression.  Measures capability delta
 over time, stale assumptions, and tech adoption lag."""
 from __future__ import annotations
+
 from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 

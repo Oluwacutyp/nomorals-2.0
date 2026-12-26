@@ -421,6 +421,7 @@ def add_knowledge(client_id: str, title: str, text: str) -> bool:
     """Inject one document into a client's corpus. Never raises."""
     try:
         import json
+
         from ..documents.model import Document, Section
         idx = client_knowledge(client_id)
         doc = Document(id="doc_" + uuid.uuid4().hex[:8], title=title,

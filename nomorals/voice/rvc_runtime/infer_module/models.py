@@ -1,17 +1,18 @@
-import math
 import logging
-from typing import Optional
+import math
 
 logger = logging.getLogger(__name__)
 
 import numpy as np
 import torch
 from torch import nn
-from torch.nn import AvgPool1d, Conv1d, Conv2d, ConvTranspose1d
+from torch.nn import Conv1d, Conv2d, ConvTranspose1d
 from torch.nn import functional as F
 from torch.nn.utils import remove_weight_norm, spectral_norm, weight_norm
+
 from nomorals.voice.rvc_runtime.infer_module import attentions, commons, modules
 from nomorals.voice.rvc_runtime.infer_module.commons import get_padding, init_weights
+
 
 class TextEncoder(nn.Module):
     def __init__(

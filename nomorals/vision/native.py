@@ -307,7 +307,7 @@ def exif_data(data: bytes) -> dict[str, Any]:
     if not raw:
         return {"present": False}
     try:
-        from PIL.ExifTags import TAGS, GPSTAGS
+        from PIL.ExifTags import GPSTAGS, TAGS
     except ImportError:
         return {"present": False, "note": "PIL ExifTags unavailable"}
     out: dict[str, Any] = {"present": True}
@@ -1327,8 +1327,9 @@ def analyze(data: bytes, *, profile_kind: str = "",
     }
     results: dict[str, Any] = {}
     if parallel and len(stages) > 1:
-        from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
         from concurrent.futures import TimeoutError as _FutureTimeout
+
+        from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
         workers = _analyze_workers(profile_kind, len(stages))
         pool = ThreadPoolExecutor(max_workers=workers,

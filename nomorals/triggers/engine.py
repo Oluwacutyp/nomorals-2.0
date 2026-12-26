@@ -67,16 +67,16 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import hashlib
+import hmac
 import json
 import os
-import hmac
 import threading
 import time
 import uuid
 from typing import Any, Callable
 
-from ..core.logging_setup import get_logger
 from ..core.events import Event, global_bus
+from ..core.logging_setup import get_logger
 from ..storage.db import Database
 from . import actions as _actions
 from . import config as _cfg
@@ -700,7 +700,8 @@ class TriggerEngine:
         # Canonical engine: a tool job calling __trigger_fire__.
         # The engine's own scheduler loop is owned by the runtime
         # (or the daemon sharing this DB) — this only registers.
-        from datetime import datetime as _dt, timezone as _tz
+        from datetime import datetime as _dt
+        from datetime import timezone as _tz
 
         from ..scheduler.ensure import ensure_job
 

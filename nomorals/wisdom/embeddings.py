@@ -39,13 +39,13 @@ import asyncio
 import hashlib
 import json
 import math
-import urllib.request
 import urllib.error
+import urllib.request
 from abc import ABC, abstractmethod
 from typing import Any, Iterable
 
-from .errors import EmbeddingError
 from ..core.logging_setup import get_logger
+from .errors import EmbeddingError
 
 _log = get_logger(__name__)
 

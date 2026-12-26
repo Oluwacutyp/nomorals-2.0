@@ -18,7 +18,6 @@ _log = logging.getLogger(__name__)
 
 from .errors import TAError  # noqa: F401  (canonical: nomorals.ta.errors)
 
-
 try:
     import pandas as _pd
     _HAS_PANDAS = True

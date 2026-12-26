@@ -9,16 +9,13 @@ warmup (warmup is backfilled, never forward-leaked).
 
 from __future__ import annotations
 
-
-from .math import atr as _atr
-from .math import ema, ensure_ohlcv, rsi as _rsi, sma, true_range
-
-
 # ── lazy optional deps ──────────────────────────────────────────────────
 # numpy/pandas are optional. The package imports without them; functions
 # that need them raise TAError with a clear install hint.
-
 from .errors import TAError  # noqa: F401  (canonical: nomorals.ta.errors)
+from .math import atr as _atr
+from .math import ema, ensure_ohlcv, sma, true_range
+from .math import rsi as _rsi
 
 try:
     import numpy as _np

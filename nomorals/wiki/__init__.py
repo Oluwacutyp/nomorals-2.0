@@ -42,7 +42,6 @@ from .links import (
     orphan_pages,
     resolve_link,
 )
-from .operations import doctor, health, integrity_report, metrics, repair
 from .nav import (
     CANONICAL_PAGES,
     canonical_missing,
@@ -52,6 +51,7 @@ from .nav import (
     sidebar_tree,
     sitemap,
 )
+from .operations import doctor, health, integrity_report, metrics, repair
 from .pages import PAGE_TYPES, Page, slugify
 from .render import render_chat, render_html
 from .search import search_pages

@@ -129,7 +129,7 @@ def build_graph(store: Any) -> dict[str, Any]:
     extracted: dict[str, list[str]] = {}
     if len(pages) >= 64:
         try:
-            from ..core.lanes import PriorityLaneExecutor, STANDARD
+            from ..core.lanes import STANDARD, PriorityLaneExecutor
             from .index import workers
 
             with PriorityLaneExecutor(

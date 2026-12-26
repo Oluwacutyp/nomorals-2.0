@@ -70,7 +70,6 @@ from pathlib import Path
 from typing import Any
 
 from ..core.errors import NoMoralsError, http_status_of
-from .failures import record_failure
 from ..core.http import HttpClient, HttpResponse
 from ..core.logging_setup import get_logger
 from ..documents.errors import DocumentError
@@ -81,6 +80,7 @@ from ..tools.browser import parse_html
 from ..tools.web import RobotsCache
 from .corpus import CanonCorpus, ManifestEntry
 from .errors import CorpusError, IngestError
+from .failures import record_failure
 from .learning import record_outcome as _record_outcome
 
 __all__ = [

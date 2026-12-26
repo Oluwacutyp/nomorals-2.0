@@ -15,12 +15,19 @@ from pathlib import Path
 from typing import Any
 
 from ..books.library import Library
-from .errors import CorpusError
-from .reading import (PAGE_CHARS, SEEDS, TRADITION_INFO, dehyphenate,
-                      normalize_tradition, paginate_text, sentence_passage,
-                      tradition_description, tradition_label,
-                      trim_to_sentences)
 from ..core.logging_setup import get_logger
+from .errors import CorpusError
+from .reading import (
+    PAGE_CHARS,
+    SEEDS,
+    dehyphenate,
+    normalize_tradition,
+    paginate_text,
+    sentence_passage,
+    tradition_description,
+    tradition_label,
+    trim_to_sentences,
+)
 
 _log = get_logger(__name__)
 
@@ -843,8 +850,8 @@ class CanonCorpus:
         take the most salient terms from the top hits, and append the
         ones not already in the query. Returns the original query when
         nothing useful comes back."""
-        from collections import Counter
         import re as _re
+        from collections import Counter
         stop = {
             "the", "a", "an", "and", "or", "of", "to", "in", "is", "are",
             "was", "were", "be", "been", "on", "at", "for", "with", "by",
@@ -1119,6 +1126,7 @@ class CanonCorpus:
     def semantic_index_status(self) -> dict[str, Any]:
         """Backend, engine, and vector counts for the semantic index."""
         import sqlite3
+
         from .embeddings import available_backends
         path = self._wisdom_root() / "vectors.db"
         status: dict[str, Any] = {

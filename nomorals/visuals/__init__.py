@@ -24,7 +24,6 @@ from .bridge import (
     stop_bridge,
     token_path,
 )
-from .codegraph import callgraph_scene
 from .chromium3d import (
     Chromium3DError,
     ensure_motion_vendor,
@@ -33,7 +32,7 @@ from .chromium3d import (
     render_scene_chromium,
     vendor_dir,
 )
-from .limits import default_3d_engine, visuals_limits
+from .codegraph import callgraph_scene
 from .flight import flight_duration, flight_frames
 from .idle import (
     DEFAULT_IDLE_SECONDS,
@@ -48,6 +47,7 @@ from .interactive import (
     render_interactive_page,
     write_interactive_page,
 )
+from .limits import default_3d_engine, visuals_limits
 from .profile import pick_target
 from .raster3d import (
     Raster3DError,
@@ -64,6 +64,12 @@ from .render import (
     render_text,
     write_live_page,
 )
+from .spec import (
+    SceneSpecError,
+    auto_layout,
+    diagram_from_parts,
+    validate_scene_spec,
+)
 from .standalone import (
     format_status_text,
     render_probe,
@@ -71,14 +77,8 @@ from .standalone import (
     visuals_action,
     visuals_status,
 )
-from .spec import (
-    SceneSpecError,
-    auto_layout,
-    diagram_from_parts,
-    validate_scene_spec,
-)
-from .understand import analyse_png, spatial_notes, understand_scene
 from .tags import ParsedTags, Tag, parse_tags, strip_tags, tags_to_annotations
+from .understand import analyse_png, spatial_notes, understand_scene
 
 __all__ = [
     "DEFAULT_BRIDGE_PORT",

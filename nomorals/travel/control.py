@@ -258,7 +258,8 @@ def _grid_cmd(paths: dict[str, str], words: list[str]) -> str:
         except ValueError:
             return "days must be a number."
     try:
-        from datetime import date as _date, timedelta as _td
+        from datetime import date as _date
+        from datetime import timedelta as _td
 
         start = _date.fromisoformat(words[2])
         dates = [(start + _td(days=n)).isoformat()
@@ -413,6 +414,7 @@ def _airports_cmd(context: Any, paths: dict[str, str],
 def _client_cmd(paths: dict[str, str], words: list[str]) -> str:
     from .whitelabel import (
         TEMPLATES,
+        add_knowledge,
         answer,
         client_analytics,
         client_onboarding,
@@ -420,7 +422,6 @@ def _client_cmd(paths: dict[str, str], words: list[str]) -> str:
         list_knowledge,
         route_to_human,
         template_for,
-        add_knowledge,
     )
 
     store = _clients(paths.get("clients", ""))

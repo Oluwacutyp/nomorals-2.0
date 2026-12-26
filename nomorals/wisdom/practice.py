@@ -21,10 +21,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from .errors import PracticeError
 from ..core.events import Event, global_bus
 from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
+from .errors import PracticeError
 
 _log = get_logger(__name__)
 

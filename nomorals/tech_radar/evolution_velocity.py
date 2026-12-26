@@ -38,7 +38,7 @@ measures movement of verified local slices until live proof passes.
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from typing import Any, Mapping, Sequence
 
 from .velocity import PRINCIPLE, evolution_velocity

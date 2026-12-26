@@ -7,15 +7,11 @@ trade plans and position sizing. Pure numpy/pandas — no exchange needed.
 
 from __future__ import annotations
 
-
-from .math import clamp
-
-
 # ── lazy optional deps ──────────────────────────────────────────────────
 # numpy/pandas are optional. The package imports without them; functions
 # that need them raise TAError with a clear install hint.
-
 from .errors import TAError  # noqa: F401  (canonical: nomorals.ta.errors)
+from .math import clamp
 
 try:
     import numpy as _np

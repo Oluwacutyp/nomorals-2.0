@@ -34,10 +34,8 @@ Design notes:
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import hashlib
-import inspect
 import json
 import mimetypes
 import os

@@ -23,35 +23,70 @@ from __future__ import annotations
 from typing import Any
 
 from .assumptions import AssumptionRegistry, seed_assumptions
+from .evolution_velocity import (
+    VelocitySample,
+    evolution_velocity_report,
+    velocity_from_ladder_entries,
+)
+from .fetchers import (
+    FeedFetcher,
+    FeedWatch,
+    FetchError,
+    GitHubReleasesFetcher,
+    HttpClient,
+    PackageWatch,
+    ProviderModelsFetcher,
+    ProviderWatch,
+    PyPIFetcher,
+    RepoWatch,
+    WatchlistConfig,
+    WhatsAppBetaFeature,
+    build_live_producers,
+    config_from_env,
+    declared_packages,
+    default_watchlist,
+    load_watchlist,
+    parse_whatsapp_beta_feature,
+    run_live_fetchers,
+)
+from .idle import (
+    IdleScheduleSpec,
+    register_idle_schedule,
+    run_idle_cycle,
+    submit_idle_cycle,
+    tech_radar_idle_schedule,
+)
 from .ledger import Ledger
-from .models import (Assumption, BeFirstMission, Benchmark,
-                     DepartmentProfile, Evaluation, GateResult, Maturity,
-                     Proposal, Prototype, Signal, SignalKind, Verdict)
-from .radar import (GateSpec, IdleJob, Source, TechRadar,
-                    default_departments)
-from .idle import (IdleScheduleSpec, register_idle_schedule,
-                   run_idle_cycle, submit_idle_cycle,
-                   tech_radar_idle_schedule)
-from .evolution_velocity import (VelocitySample,
-                                 evolution_velocity_report,
-                                 velocity_from_ladder_entries)
+from .models import (
+    Assumption,
+    BeFirstMission,
+    Benchmark,
+    DepartmentProfile,
+    Evaluation,
+    GateResult,
+    Maturity,
+    Proposal,
+    Prototype,
+    Signal,
+    SignalKind,
+    Verdict,
+)
+from .producers import (
+    DepartmentBenchmarkProducer,
+    DependencyDriftProducer,
+    LiveFetcherProducer,
+    PlatformMatrixProducer,
+    ProducerContext,
+    StaleAssumptionProducer,
+    default_producers,
+    ladder_inputs,
+    producer_idle_schedule,
+    run_local_producers,
+    run_producers,
+    write_ladder_inputs,
+)
+from .radar import GateSpec, IdleJob, Source, TechRadar, default_departments
 from .sandbox import Sandbox
-from .fetchers import (FeedFetcher, FeedWatch, FetchError,
-                       GitHubReleasesFetcher, HttpClient, PackageWatch,
-                       ProviderModelsFetcher, ProviderWatch, PyPIFetcher,
-                       RepoWatch,
-                       WatchlistConfig, WhatsAppBetaFeature,
-                       build_live_producers, config_from_env,
-                       declared_packages, default_watchlist,
-                       load_watchlist, parse_whatsapp_beta_feature,
-                       run_live_fetchers)
-from .producers import (DepartmentBenchmarkProducer,
-                        DependencyDriftProducer, LiveFetcherProducer,
-                        PlatformMatrixProducer, ProducerContext,
-                        StaleAssumptionProducer, default_producers,
-                        ladder_inputs, producer_idle_schedule,
-                        run_local_producers, run_producers,
-                        write_ladder_inputs)
 
 __all__ = [
     "Assumption", "AssumptionRegistry", "BeFirstMission", "Benchmark",

@@ -34,7 +34,7 @@ import re
 import sqlite3
 import time
 import uuid
-from dataclasses import dataclass, field, asdict
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from ..core.logging_setup import get_logger
@@ -1124,7 +1124,6 @@ def _parse_dt(raw: str):
 
 def format_countdown(ts: float, now: float | None = None) -> str:
     """'in 3d 4h' / 'tomorrow' / 'in 2h' / 'boarding soon' / '3d ago'."""
-    import datetime as _dt
     now = now if now is not None else time.time()
     delta = ts - now
     if delta < -86400:
@@ -1185,7 +1184,6 @@ _STATUS_EMOJI = {"upcoming": "🗓️", "in-progress": "✈️",
 def trip_timeline(trip: Trip,
                   now: float | None = None) -> list[dict[str, Any]]:
     """Chronological travel-day cards with countdowns. Pure."""
-    import datetime as _dt
     now = now if now is not None else time.time()
     events: list[dict[str, Any]] = []
     for f in trip.flights:

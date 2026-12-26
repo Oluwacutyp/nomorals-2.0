@@ -37,7 +37,7 @@ import json
 import sys
 import tempfile
 import time
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
@@ -150,7 +150,7 @@ def integrity_report(store: Any, *, parallel: bool = True) -> dict[str, Any]:
 
     if parallel and len(checks) > 1:
         try:
-            from ..core.lanes import PriorityLaneExecutor, STANDARD
+            from ..core.lanes import STANDARD, PriorityLaneExecutor
             from .index import workers
 
             with PriorityLaneExecutor(

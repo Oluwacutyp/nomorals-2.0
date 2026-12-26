@@ -1,6 +1,5 @@
-import os
-import traceback
 import logging
+import os
 
 logger = logging.getLogger(__name__)
 
@@ -14,8 +13,8 @@ import torch
 import torch.nn.functional as F
 from scipy import signal
 
-from .hubert import extract_hubert_features
 from .cuda_graph import cuda_graph_enabled, run_cuda_graph
+from .hubert import extract_hubert_features
 
 bh, ah = signal.butter(N=5, Wn=48, btype="high", fs=16000)
 

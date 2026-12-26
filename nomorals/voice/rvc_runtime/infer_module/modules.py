@@ -1,18 +1,16 @@
-import copy
 import math
-from typing import Optional, Tuple
 
-import numpy as np
-import scipy
 import torch
 from torch import nn
-from torch.nn import AvgPool1d, Conv1d, Conv2d, ConvTranspose1d
+from torch.nn import Conv1d
 from torch.nn import functional as F
 from torch.nn.utils import remove_weight_norm, weight_norm
 
 from nomorals.voice.rvc_runtime.infer_module import commons
 from nomorals.voice.rvc_runtime.infer_module.commons import get_padding, init_weights
-from nomorals.voice.rvc_runtime.infer_module.transforms import piecewise_rational_quadratic_transform
+from nomorals.voice.rvc_runtime.infer_module.transforms import (
+    piecewise_rational_quadratic_transform,
+)
 
 LRELU_SLOPE = 0.1
 

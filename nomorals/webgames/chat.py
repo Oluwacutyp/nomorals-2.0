@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.logging_setup import get_logger
-from .runner import RunConfig, get_runner
+from .runner import get_runner
 
 _log = get_logger(__name__)
 USAGE = """/webgame — autonomous web-game farming (Life Sim default)

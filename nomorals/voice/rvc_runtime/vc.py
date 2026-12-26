@@ -224,7 +224,9 @@ def extract_plan(input_wav: str, model: dict[str, Any] | str, *,
     needs. Raises on any failure.
     """
     import time as _time
+
     import torch
+
     from .hubert import load_hubert_model
     from .pipeline import Pipeline
     if f0_method != "pm":
@@ -299,7 +301,9 @@ def _extract_segment(pipeline, hubert, seg_audio, seg_pitch, seg_pitchf,
                      version, times) -> dict[str, Any]:
     """One segment's features, exactly as vc() extracts them."""
     import time as _time
+
     import torch
+
     from .hubert import extract_hubert_features
     feats = torch.from_numpy(np.asarray(seg_audio))
     if pipeline.is_half:
@@ -390,6 +394,7 @@ def _assemble_arrays(audio_arrays, audio_filt, tgt_sr,
     the tail pipeline() ran (and synthesize_from_plan ran before
     this was factored out) — the same math, one place."""
     import librosa
+
     from .pipeline import change_rms
     audio_opt = np.concatenate(audio_arrays)
     if rms_mix_rate != 1:
@@ -446,6 +451,7 @@ def synthesize_segment(features_path: str, segment_index: int,
     """
     import soundfile as sf
     import torch
+
     from .pipeline import Pipeline
     cfg = config or default_config()
     loaded = model if isinstance(model, dict) else load_model(model, cfg)
@@ -528,6 +534,7 @@ def synthesize_from_plan(features_path: str,
     """
     import soundfile as sf
     import torch
+
     from .pipeline import Pipeline
     cfg = config or default_config()
     loaded = model if isinstance(model, dict) else load_model(model, cfg)

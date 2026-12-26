@@ -25,13 +25,28 @@ from typing import Any, Protocol
 
 from .commands import Intent, parse_command
 from .media import FakeUploadTransport, UploadTransport, prepare_custom_image
-from .models import (Actor, Argb, ChatRef, CustomImage, NotFoundError,
-                     PermissionDeniedError, ThemeError, ThemeSetting,
-                     TransportError, UnsupportedRouteError,
-                     WallpaperKind, authorize, find_preset,
-                     preset_names, validate_dim)
-from .preflight import (SENT_UNVERIFIED, DiscardPredictedError,
-                        PreflightReport, SenderContext, preflight)
+from .models import (
+    Actor,
+    Argb,
+    ChatRef,
+    CustomImage,
+    NotFoundError,
+    PermissionDeniedError,
+    ThemeError,
+    ThemeSetting,
+    TransportError,
+    UnsupportedRouteError,
+    WallpaperKind,
+    authorize,
+    validate_dim,
+)
+from .preflight import (
+    SENT_UNVERIFIED,
+    DiscardPredictedError,
+    PreflightReport,
+    SenderContext,
+    preflight,
+)
 from .routes import route_capability
 from .store import ThemeStore
 from .wire import FIELD_PROVENANCE, encode_message, setting_to_spec

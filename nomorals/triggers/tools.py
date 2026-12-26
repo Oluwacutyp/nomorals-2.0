@@ -41,8 +41,7 @@ def trigger_dispatch(context: Any, action: str = "list", *,
                 public_trigger(t)
                 for t in eng.list(source=source or None)]}
         if act in ("department", "metrics", "learning", "qa", "proof"):
-            from .department import (run_triggers_department,
-                                     suppress_learning)
+            from .department import run_triggers_department, suppress_learning
             with suppress_learning():
                 return run_triggers_department(
                     {"department": "health"}.get(act, act))

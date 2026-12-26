@@ -25,7 +25,7 @@ from typing import Any, Sequence
 
 from ..core.ids import new_id
 from .dataset import Example, Turn
-from .style import Theme, card, format_seconds, sparkline
+from .style import Theme, card, format_seconds
 from .tokenize import BPETokenizer
 from .trainer import NativeTrainer, TrainConfig
 
@@ -168,7 +168,6 @@ def run_quick_training(context: Any, *,
                        ctx: int = 16,
                        max_pairs: int = 240) -> QuickResult:
     """The whole demo.  Returns a QuickResult; ok=False carries a note."""
-    from .. import native
 
     examples = collect_quick_dataset(context, max_pairs=max_pairs)
     if len(examples) < 12:
