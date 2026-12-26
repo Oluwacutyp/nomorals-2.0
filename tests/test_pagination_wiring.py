@@ -196,3 +196,176 @@ class BindingPeekTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _wide_menu(menu_id="wide", theme=None, body=""):
+    from nomorals.arena.menus import Menu, MenuAction
+    return Menu(id="wide", title="Wide", body=body, actions=[
+        MenuAction(f"leaf_{i:02d}", f"Leaf {i}",
+                   "arena_home",
+                   "day" if i == 11 else "any")
+        for i in range(25)])
+
+
+def _arena(tmp):
+    from nomorals.arena.engine import Arena
+    return Arena(data_dir=f"{tmp}/arena",
+                 economy_dir=f"{tmp}/econ")
+
+
+class CoreWiringTests(unittest.TestCase):
+    """W2: synthetic >10 core menu (static MENUS are <=10)."""
+
+    def _open_wide(self, tmp):
+        import nomorals.arena.engine as engine_mod
+        from unittest import mock
+        arena = _arena(tmp)
+        patcher = mock.patch.object(
+            engine_mod, "build_menu", _wide_menu)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        opened = arena.open_menu(
+            "t", "m", "wide", now=NOW, op_id="open1")
+        return arena, opened
+
+    def test_open_wide_page1_and_session_peek(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            arena, opened = self._open_wide(tmp)
+            self.assertEqual(opened["pagination"]["page"], 1)
+            self.assertEqual(opened["pagination"]["total"], 3)
+            self.assertEqual(len(opened["actions"]), 10)
+            self.assertEqual(opened["actions"][-1], "menuPage2")
+            self.assertLessEqual(
+                len(opened["whatsapp"].get("rows") or []), 10)
+            for row in opened["telegram"]["keyboard"]:
+                for button in row:
+                    self.assertLessEqual(
+                        len(button["callback_data"].encode()),
+                        47)
+            peek = arena.menu_session("t", "m", now=NOW)
+            self.assertTrue(peek["live"])
+            self.assertEqual((peek["page"], peek["total"]),
+                             (1, 3))
+            self.assertEqual(peek["nav_ids"], ["menuPage2"])
+            self.assertEqual(len(peek["action_ids"]), 25)
+            self.assertEqual(
+                peek["pagination"]["schema"],
+                "menu-pagination-session/v1")
+
+    def test_nav_walk_past10_leaf_and_wrong_page_digit(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            arena, _ = self._open_wide(tmp)
+            # digit printed on page 3 is not a page-1 reply
+            out = arena.handle_menu_reply(
+                "t", "m", "20", now=NOW, op_id="bad1")
+            self.assertFalse(out["ok"])
+            self.assertEqual(out["reason"],
+                             "not_a_menu_reply")
+            out = arena.handle_menu_reply(
+                "t", "m", "arena:menuPage2",
+                now=NOW, op_id="nav1")
+            self.assertTrue(out["ok"])
+            self.assertEqual(out["opened_page"], 2)
+            self.assertNotIn("opened_menu", out)
+            self.assertIn("10. Leaf 9", out["numbered"])
+            peek = arena.menu_session("t", "m", now=NOW)
+            self.assertEqual(peek["page"], 2)
+            # past-10 leaf: command + phase from built menu
+            out = arena.handle_menu_reply(
+                "t", "m", "12", now=NOW, op_id="leaf1")
+            self.assertTrue(out["ok"])
+            self.assertEqual(out["action"], "leaf_11")
+            self.assertEqual(out["command"], "arena_home")
+            self.assertEqual(out["phase"], "day")
+
+    def test_unknown_schema_refused_by_name(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            arena, _ = self._open_wide(tmp)
+            # corrupt the stored schema in engine state
+            path = next(Path(tmp).rglob("arena.json"))
+            state = json.loads(path.read_text())
+            member = next(iter(state["members"].values()))
+            member["menu"]["pagination"]["schema"] = "v99"
+            path.write_text(json.dumps(state))
+            peek = arena.menu_session("t", "m", now=NOW)
+            self.assertIn("unknown", peek["pagination_error"])
+            out = arena.handle_menu_reply(
+                "t", "m", "arena:menuPage2",
+                now=NOW, op_id="nav-bad")
+            self.assertFalse(out["ok"])
+            self.assertEqual(out["reason"],
+                             "menu_session_invalid")
+            self.assertIn("unknown", out["detail"])
+
+    def test_legacy_menu_shape_unchanged(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            arena = _arena(tmp)
+            opened = arena.open_menu(
+                "t", "m", "home", now=NOW, op_id="open-home")
+            self.assertTrue(opened["ok"])
+            self.assertNotIn("pagination", opened)
+            self.assertNotIn("menu_actions", opened)
+            peek = arena.menu_session("t", "m", now=NOW)
+            self.assertEqual((peek["page"], peek["total"]),
+                             (1, 1))
+            self.assertEqual(peek["nav_ids"], [])
+            self.assertIsNone(peek["pagination"])
+
+    def test_core_claims_page_scoped(self):
+        import tempfile
+        from nomorals.arena.binding import (
+            _core_session_claims, _hub_session_claims)
+        with tempfile.TemporaryDirectory() as tmp:
+            arena, _ = self._open_wide(tmp)
+            peek = arena.menu_session("t", "m", now=NOW)
+            self.assertTrue(_core_session_claims(
+                peek, "arena:menuPage2"))
+            self.assertTrue(_core_session_claims(peek, "3"))
+            self.assertFalse(_core_session_claims(peek, "20"))
+            self.assertFalse(_core_session_claims(
+                peek, "arena:menuPage9"))
+            # hub claimant unchanged: most-recent arbitration
+            # in handle_arena_menu_text compares opened_at of
+            # the two peeks; both peeks expose it.
+            self.assertIn("opened_at", peek)
+            self.assertFalse(_hub_session_claims(None, "3"))
+
+
+class DispatchPageTests(unittest.TestCase):
+    def test_opened_page_never_delegates(self):
+        from nomorals.arena.commands import (
+            dispatch_menu_reply)
+
+        class Stub:
+            def handle_menu_reply(self, *a, **kw):
+                return {"ok": True, "opened_page": 2,
+                        "action": "menuPage2",
+                        "numbered": "page two"}
+
+        out = dispatch_menu_reply(Stub(), "t", "m",
+                                  "arena:menuPage2", now=NOW)
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["opened_page"], 2)
+        self.assertIsNone(out["command"])
+        self.assertEqual(out["reply"], "page two")
+
+    def test_menu_page_command_never_delegates(self):
+        from nomorals.arena.commands import (
+            dispatch_menu_reply)
+
+        class Stub:
+            def handle_menu_reply(self, *a, **kw):
+                return {"ok": True, "command": "menu_page",
+                        "action": "menuPage2"}
+
+        out = dispatch_menu_reply(Stub(), "t", "m",
+                                  "arena:menuPage2", now=NOW)
+        self.assertFalse(out["ok"])
+        self.assertIsNone(out["command"])
+        self.assertNotIn("delegate", out)

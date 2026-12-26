@@ -288,7 +288,21 @@ def dispatch_menu_reply(arena: Any, tenant: str, member: str,
                 "result": opened,
                 "reply": opened.get("numbered") or "",
                 "notify": []}
+    if opened.get("opened_page"):
+        # pagination nav: page numbered reply, never a
+        # delegated menu_page command, no quest explore feed
+        return {"ok": True, "command": None,
+                "opened_page": opened["opened_page"],
+                "result": opened,
+                "reply": opened.get("numbered") or "",
+                "notify": []}
     command = opened.get("command")
+    if command == "menu_page":
+        return {"ok": False, "command": None,
+                "result": opened,
+                "reply": "That menu action is navigation, "
+                         "not a command.",
+                "notify": []}
     if not command:
         return {"ok": False, "command": None, "result": opened,
                 "reply": "That menu action has no command.",

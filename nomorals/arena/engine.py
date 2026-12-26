@@ -3104,6 +3104,54 @@ class Arena:
     monopoly_state = board_state
 
     # ── menu sessions ────────────────────────────────────────────
+    @staticmethod
+    def _menu_record(menu, tenant, member, moment):
+        """(record, paginated|None): legacy record byte-shape
+        for <=10 menus; wider menus store the schema-v1
+        pagination session (unknown schemas refuse by name on
+        read) plus page + full action_ids.  Core static menus
+        are <=10 today — this is future-proofing (W2)."""
+        record = {"id": menu.id, "opened_at": moment,
+                  "expires_at": moment + 1800,
+                  "action_ids": menu.action_ids()}
+        if len(menu.actions) <= 10:
+            return record, None
+        from .menu_pagination import (
+            PaginatedMenuSession, session_to_dict)
+        session = PaginatedMenuSession.open(
+            menu, tenant=tenant, room=tenant, member=member,
+            now=moment)
+        record["page"] = 1
+        record["pagination"] = session_to_dict(session)
+        return record, session.paginated
+
+    @staticmethod
+    def _page_render(paginated, page):
+        """Page render dict in the core open_menu shape:
+        numbered global text, WA/TG unbound page renders
+        (platform picked downstream, as today), page action
+        ids (items + nav — downstream binding mints from
+        these, a full list would re-truncate and drop nav)."""
+        page_menu = paginated.page(page).menu
+        return {
+            "numbered": paginated.render_text(page),
+            "whatsapp": paginated.render_page(
+                page, platform="whatsapp"),
+            "telegram": paginated.render_page(
+                page, platform="telegram"),
+            "actions": page_menu.action_ids(),
+            "menu_actions": [
+                {"id": a.id, "label": a.label,
+                 "command": a.command, "args": "",
+                 "handler": "command"}
+                for a in page_menu.actions],
+            "pagination": {
+                "menu_id": paginated.source.id,
+                "page": page, "total": paginated.total,
+                "action_ids": list(
+                    paginated.page(page).action_ids),
+                "nav": dict(paginated.page(page).nav)}}
+
     def open_menu(self, tenant: str, member: str,
                   menu_id: str = "home", *,
                   now: float | None = None,
@@ -3124,10 +3172,12 @@ class Arena:
                     f"{cfg['theme']['heat_name']} "
                     f"{self._heat(cfg, record, moment):.0f}%")
             menu = build_menu(menu_id, cfg["theme"], body=body)
-            record["menu"] = {"id": menu.id,
-                              "opened_at": moment,
-                              "expires_at": moment + 1800,
-                              "action_ids": menu.action_ids()}
+            record["menu"], paginated = self._menu_record(
+                menu, tenant, member, moment)
+            if paginated is not None:
+                return {"ok": True, "menu": menu.id,
+                        **self._page_render(paginated, 1),
+                        "clock": facts}
             return {"ok": True, "menu": menu.id,
                     "numbered": render_numbered(menu),
                     "whatsapp": render_whatsapp(menu),
@@ -3152,27 +3202,71 @@ class Arena:
                               detail="open the menu again")
             menu = build_menu(str(session.get("id") or "home"),
                               cfg["theme"])  # legacy id resolves
-            action_id = parse_reply(text, menu)
-            if action_id is None:
-                raise _Refuse("not_a_menu_reply", text=str(text)[:40])
+            pagination = session.get("pagination")
+            if isinstance(pagination, dict):
+                # paginated core session (schema v1): digits /
+                # labels resolve page-scoped, nav re-renders
+                # the page — never opened_menu, never a leaf
+                # command, fixed expiry unchanged.
+                from .menu_pagination import session_from_dict
+                try:
+                    page_session = session_from_dict(pagination)
+                except Exception as exc:  # noqa: BLE001
+                    raise _Refuse(
+                        "menu_session_invalid",
+                        detail=str(exc)[:160]) from exc
+                action_id = page_session.parse_reply(text)
+                if action_id is None:
+                    raise _Refuse("not_a_menu_reply",
+                                  text=str(text)[:40])
+                target = page_session.paginated.nav_target(
+                    action_id)
+                if target is not None:
+                    stored = dict(pagination)
+                    stored["current_page"] = target
+                    record["menu"] = {
+                        **session, "page": target,
+                        "pagination": stored}
+                    return {
+                        "ok": True, "action": action_id,
+                        "opened_page": target,
+                        "menu": page_session.paginated
+                        .source.id,
+                        **self._page_render(
+                            page_session.paginated, target),
+                        "clock": phase_at(cfg, moment)}
+            else:
+                action_id = parse_reply(text, menu)
+                if action_id is None:
+                    raise _Refuse("not_a_menu_reply",
+                                  text=str(text)[:40])
             if action_id in MENUS:
                 record["menu"] = None
                 # nested open inside the same state transition
                 facts = phase_at(cfg, moment)
                 next_menu = build_menu(action_id, cfg["theme"])
-                record["menu"] = {
-                    "id": next_menu.id,
-                    "opened_at": moment,
-                    "expires_at": moment + 1800,
-                    "action_ids": next_menu.action_ids()}
+                record["menu"], paginated = \
+                    self._menu_record(
+                        next_menu, tenant, member, moment)
+                if paginated is not None:
+                    return {"ok": True, "action": action_id,
+                            "opened_menu": action_id,
+                            **self._page_render(paginated, 1),
+                            "clock": facts}
                 return {"ok": True, "action": action_id,
                         "opened_menu": action_id,
                         "numbered": render_numbered(next_menu),
                         "whatsapp": render_whatsapp(next_menu),
                         "telegram": render_telegram(next_menu),
                         "clock": facts}
-            action = next(a for a in menu.actions
-                          if a.id == action_id)
+            # leaf metadata (command/phase) from the built
+            # menu; a paginated stored projection has no phase
+            action = next(
+                (a for a in menu.actions if a.id == action_id),
+                None)
+            if action is None:
+                raise _Refuse("not_a_menu_reply",
+                              text=str(text)[:40])
             return {"ok": True, "action": action_id,
                     "command": action.command,
                     "phase": action.phase}
@@ -3190,7 +3284,37 @@ class Arena:
             session = record.get("menu") or {}
             live = bool(session) and float(
                 session.get("expires_at") or 0) > moment
+            page, total, nav_ids = 1, 1, []
+            page_action_ids = list(
+                session.get("action_ids") or []) if live else []
+            pagination = session.get("pagination") \
+                if live else None
+            pagination_error = ""
+            if isinstance(pagination, dict):
+                try:
+                    from .menu_pagination import \
+                        session_from_dict
+                    page_session = session_from_dict(
+                        pagination)
+                    page = page_session.current_page
+                    total = page_session.paginated.total
+                    current = page_session.paginated.page(page)
+                    nav_ids = list(current.nav)
+                    page_action_ids = \
+                        current.menu.action_ids()
+                except Exception as exc:  # noqa: BLE001
+                    # peek never raises; binding claims
+                    # nav-shaped taps so handle refuses named
+                    page, total = 0, 0
+                    pagination_error = str(exc)[:160]
             return {"ok": True, "live": live,
+                    "page": page if live else 0,
+                    "total": total if live else 0,
+                    "nav_ids": nav_ids if live else [],
+                    "page_action_ids": page_action_ids,
+                    "pagination": pagination
+                    if isinstance(pagination, dict) else None,
+                    "pagination_error": pagination_error,
                     "menu": session.get("id") if live else None,
                     "action_ids": list(
                         session.get("action_ids") or [])
