@@ -99,6 +99,8 @@ SPECIALISTS: dict[str, dict[str, str]] = {
                 "responsibility": "registry tool + CLI surface: views/commands/search/transcript dispatch, true-label learning"},
     "pipeline": {"module": "nomorals.console.department",
                  "responsibility": "parallel panel/command/search lanes, per-session FIFO, owner lane, backpressure"},
+    "parity-query": {"module": "nomorals.console.query",
+                "responsibility": "one validated parity surface: catalog/scoped reads + writes, endpoint/CLI/brain/plain-words delegation"},
     "corporation": {"module": "nomorals.console.department",
                     "responsibility": "metrics, health/status, audit, recovery supervision, learning/evolution, QA, standalone proof, docs"},
 }

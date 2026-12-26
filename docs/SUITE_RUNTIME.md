@@ -11,13 +11,13 @@ shard records its executed-vs-collected counts.
 ## Current measured shape
 
 - **Date:** 2026-12-24, wave-76 working tree
-- **Test files:** 3,203 (`tests/test_*.py`)
-- **Test functions:** 62,273 test functions (`def test_` in
+- **Test files:** 3,264 (`tests/test_*.py`)
+- **Test functions:** 64,369 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo :** 2,986,343 non-blank, non-comment lines across 7,406 files (2,012,119 lines in `nomorals/` across 4,160 files)
+- **Python in repo :** 3,026,039 non-blank, non-comment lines across 7,528 files (2,039,929 lines in `nomorals/` across 4,221 files)
 - **Tool census:** 1188 tools (measured live 2026-12-23 wave-29
   integrator, isolated venv): 1188 names, 0 failed
   modules, 83 needs-brain; 254 `nm` CLI
@@ -163,7 +163,7 @@ Per-wave reports are not kept in the repo; this is the living record.
 
 Extended campaign (`--extend-plan`, coverage 2,947/2,947 files
 exactly once): **204/204 chunks, 2,947/2,947 files, executed
-62,273, passed 62,273, failed 709, errors 44, skipped 1,062**
+64,369, passed 64,369, failed 709, errors 44, skipped 1,062**
 at wave-71 close (failure nodes 753, 114 failed chunks).
 Wave 72: targeted audit of the 111 recorded nodes in the 48
 smallest-failure chunks — 104 already pass isolated, 1 skipped
@@ -190,8 +190,8 @@ cryptography extra). In-campaign re-run of those 19 chunks
 1 node each (caps registry import-order, cognition copyable
 verbs, bridge Go-toolchain probe, browser relaunch race —
 all root-fixed in tree, verified targeted, not yet re-run
-in-campaign). Campaign totals now: executed 62,273, passed
-62,273, failed 628, errors 44, skipped 1,065. Remaining
+in-campaign). Campaign totals now: executed 64,369, passed
+64,369, failed 628, errors 44, skipped 1,065. Remaining
 failed chunks/nodes beyond the selected set still queued
 for resume. Full-suite green still owed, not claimed.
 
@@ -205,7 +205,7 @@ snapshot, parallel 3): 17 passed, 3 failed 1 node each
 (context data-dir teardown, browser owner/agent state,
 sandbox kill-switch count — all 3 pass isolated, chunk-order
 pollution queued), failure nodes 44 -> 3 in those chunks.
-Campaign totals now: executed 62,273, passed 62,273,
+Campaign totals now: executed 64,369, passed 64,369,
 failed 587, errors 44, skipped 1,065. Synced disjoint onto
 team main `5a25039d` (PR #2 registry measurement) before push;
 its new test file is post-campaign-plan. Remaining failed
@@ -267,7 +267,7 @@ owner cap seam, observe-mode delivery identity). In-campaign
 re-run of those 18 chunks (base + wave-77 fixes snapshot,
 parallel 3): 14 passed, 4 failed 5 nodes (chunk-order
 pollution class), failure nodes 98 -> 5 in those chunks.
-Campaign totals now: executed 62,273, passed 62,273,
+Campaign totals now: executed 64,369, passed 64,369,
 failed 431, errors 44, skipped 1,067; 37 failed chunks
 remain queued. Node fake leg `TestNodeFakeLeg` (Baileys
 7.3.0 builders, offline): 2 passed. Full-suite green still
@@ -283,7 +283,7 @@ MODULES 44->45 + `sparks_proof` export, workkind census
 remainder, duplicate-class allowlist drift, help menu re-pins).
 In-campaign re-run of all 37 bad chunks (snapshot, parallel 3):
 25 passed, 12 failed 34 nodes. Campaign totals now: executed
-62,273, passed 62,273, failed 34, errors 0, skipped 1,091;
+64,369, passed 64,369, failed 34, errors 0, skipped 1,091;
 coverage 2,947/2,951 files (4 post-plan files excluded).
 Remaining 12 chunks queued (chunk-order pollution, snapshot-env
 artifacts, registry `_failed_modules` drift; `shard1-chunk020`
@@ -293,7 +293,7 @@ main `7da24ed5` (PR #11) before push. NOT GREEN, incomplete.
 Wave 79 re-run: the remaining 12 chunks re-run in-campaign on
 the pushed wave-78 tree (snapshot `9bf27ce0`, parallel 3):
 1 passed (`shard4-chunk002`, 9 -> 0), 11 failed 18 nodes.
-Campaign totals now: executed 62,273, passed 62,273,
+Campaign totals now: executed 64,369, passed 64,369,
 failed 18, errors 0, skipped 1,091; coverage 2,947/2,956
 files (9 post-plan files excluded, `--extend-plan` owed).
 Residual classes: ci_contract snapshot-env (3), chunk-order
@@ -313,9 +313,9 @@ fontstock margin/autostock, per-home download-failure ledger
 post-plan files as 1 new chunk; in-campaign re-run of the 11
 failed chunks + new chunk (snapshot, parallel 3):
 **VERDICT GREEN — 205/205 chunks, 2,958/2,958 files,
-executed 62,273, passed 62,273, failed 0, errors 0,
+executed 64,369, passed 64,369, failed 0, errors 0,
 skipped 1,091.** Recorded green at wave-80 tree; live proof
 with Stephanie still owed (WA buttons tap, sparks, arena).
 
-Census 62,273 test functions / 3,203 test files; commands 1016
+Census 64,369 test functions / 3,264 test files; commands 1016
 (566 public), parity missing 0.

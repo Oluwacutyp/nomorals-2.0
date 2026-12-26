@@ -117,9 +117,19 @@ def _dispatch(action: str, kw: dict[str, Any]) -> dict[str, Any]:
 
         return {"ok": True, "themes": list_themes(),
                 "active": theme_name()}
+    # Wave 278: parity verbs delegate to the one validated
+    # query under the local tool scope; legacy verbs above keep
+    # their exact shapes.
+    from .query import CONSOLE_QUERY_ACTIONS, console_query
+
+    if action in CONSOLE_QUERY_ACTIONS:
+        kw.setdefault("tenant_id", "local-tool")
+        kw.setdefault("owner_id", "owner")
+        return console_query(action, **kw)
     return {"ok": False, "department": "console",
             "error": f"unknown action {action!r}",
-            "actions": list(ACTIONS)}
+            "actions": list(ACTIONS)
+            + list(CONSOLE_QUERY_ACTIONS)}
 
 
 def run_console_tool(action: str = "health",

@@ -57,3 +57,22 @@ dashboard, commands, discovery, godconsole, cockpit, alerts, widgets).
   "(sent to Devon)"/echo. GodScreen Esc clears an active feed
   filter before quitting. Per-control audit:
   `tests/test_console_rebuild_audit.py`.
+
+## Parity surface (wave 278)
+
+`nomorals.console.query.console_query` — 35 actions. Catalog reads
+(status/home/actions/help/specialists/capabilities) create nothing
+and answer counts only; content, filters and writes are
+tenant+owner scoped and POST-only at `GET|POST /v1/devon/console`.
+`python -m nomorals.console <action>` (legacy demo/doctor/health/
+json/tool-spec JSON preserved), the `console_department` brain
+tool and `nomorals.console.tools` (legacy verb shapes preserved)
+delegate here. There is no `nm` console verb and no chat
+`/console` verb in the tree; plain words ride the `command`
+action (`console status`, `/console themes`). Terminal-only verbs
+(fullscreen `console`, `dashboard --watch`, `clear`, arbitrary-path
+`export`) are refused in words on this surface; `export` is the
+confined action. State: failure ledger `<home>/failures/console.json`,
+recordings/exports under `<home>/data/console/`; missing reads
+empty and creates nothing, corrupt/symlinked stores are refused
+and never emptied or overwritten.
