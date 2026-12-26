@@ -588,8 +588,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/news": "News headlines/search/trending/sources composed from live RSS + topic rung (?category=tech | ?action=search&q=Dangote | ?action=trending | ?action=sources)",
     "GET /v1/devon/radio": "Live radio stations by place/genre/name (?place=Lagos | ?action=search&q=afrobeats | ?action=genres | ?action=places | ?action=near&lat=6.5&lon=3.4 | ?action=station&q=<name>)",
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
-    "GET /v1/devon/plain-word": "Plain-word intent compiler status/compile/render/parity/handoff (?action=compile&text=search+memory+for+tide+then+summarise&surface=whatsapp; entities, candidate tools, ambiguity questions, plan receipt, unknowns named never defaulted; brain_check/goal_execution/learned_audit POST-only)",
-    "POST /v1/devon/plain-word": "Plain-word intent compiler + brain validate/dry-run (JSON {action, text, surface, max_candidates, answers, authorize, goal, have, policy, allow_derived, allow_widening}; brain_check validates + dry-runs only; goal_execution returns awaiting-brain-runner receipt, learned_audit audits caller-supplied learned entries without reuse authorization, neither executes over HTTP)",
+    "GET /v1/devon/plain-word": "Plain-word intent compiler status/compile/render/parity/handoff (?action=compile&text=search+memory+for+tide+then+summarise&surface=whatsapp; entities, candidate tools, ambiguity questions, plan receipt, unknowns named never defaulted; brain_check/goal_execution/learned_audit/learned_lifecycle POST-only)",
+    "POST /v1/devon/plain-word": "Plain-word intent compiler + brain validate/dry-run (JSON {action, text, surface, max_candidates, answers, authorize, goal, have, policy, allow_derived, allow_widening}; brain_check validates + dry-runs only; goal_execution returns awaiting-brain-runner receipt, learned_audit audits caller-supplied learned entries without reuse authorization, learned_lifecycle proposes promotion/quarantine/retirement without applying it, neither executes over HTTP)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
@@ -2448,10 +2448,16 @@ class DevonEndpoints:
         # to the identical plan receipt; surface only changes the
         # rendering. Caps/ambiguity live in the organ, named there.
         params = dict(request.query)
+        body_keys: set[str] = set()
         if request.handler.command == "POST":
             body = request.json()
-            params.update({k: v if isinstance(v, (bool, int, dict))
-                           else str(v) for k, v in body.items()})
+            body_keys = set(body)
+            # Preserve JSON list shapes (have/learned_store are
+            # documented lists); stringifying them silently
+            # dropped the store. Wrong shapes refuse below.
+            params.update({k: v if isinstance(
+                v, (bool, int, dict, list)) else str(v)
+                for k, v in body.items()})
         raw_limit = params.get("max_candidates")
         try:
             limit = int(raw_limit) if raw_limit not in (None, "") else 5
@@ -2460,14 +2466,27 @@ class DevonEndpoints:
                             "max_candidates must be an integer, got "
                             f"{raw_limit!r}") from None
         answers = params.get("answers")
-        if str(params.get("action") or "").strip() in (
+        if str(params.get("action") or "").strip().lower() in (
                 "brain_check", "goal_execution",
-                "learned_audit") \
+                "learned_audit", "learned_lifecycle") \
                 and request.handler.command != "POST":
             raise HttpError(400, "bad_input",
-                            "brain_check/goal_execution/learned_audit are "
+                            "brain_check/goal_execution/learned_audit/"
+                            "learned_lifecycle are "
                             "POST-only; authorization and policy "
                             "never ride a query string")
+        if request.handler.command == "POST":
+            if "learned_store" in body_keys and not isinstance(
+                    params["learned_store"], (list, dict)):
+                raise HttpError(
+                    400, "bad_input",
+                    "learned_store must be a list of entries or "
+                    "an object wrapping entries")
+            if "have" in body_keys and not isinstance(
+                    params["have"], list):
+                raise HttpError(400, "bad_input",
+                                "have must be a list of "
+                                "artifact names")
         out = plain_tool.plain_word(
             action=str(params.get("action") or "status").strip(),
             text=str(params.get("text") or params.get("q")
@@ -2485,7 +2504,9 @@ class DevonEndpoints:
             allow_widening=params.get("allow_widening") is True,
             learned_store=params.get("learned_store")
             if isinstance(params.get("learned_store"),
-                          (list, dict)) else None)
+                          (list, dict)) else None,
+            as_of=params.get("as_of")
+            if isinstance(params.get("as_of"), str) else None)
         if not out.get("ok"):
             status = {"bad_input": 400}.get(str(out.get("error_kind")),
                                             502)
