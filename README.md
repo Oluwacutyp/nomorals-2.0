@@ -43,11 +43,13 @@ operations. See [`ARCHITECTURE.md` §10](ARCHITECTURE.md).
 | L5 Missions | crash-resumable long-running goals, checkpoints, reflection | 🟡 |
 | L7 Surface | CLI · HTTP API · TUI | ✅ |
 
+The world-rendering kernel (`world_render`) also bridges the living-world organ: `bridge` converts a living_world snapshot/status payload into a deterministic kernel scene (entities, resource pillars, climate/season lighting and rain, journal annotations), and `frames` renders successive snapshots as hash-chained frames with replay verification — plain words: "render my living world as ascii". Payloads are POST-only; aggregate bridge work is budget-refused named.
+
 Legend (ARCHITECTURE.md §12, verbatim): ✅ implemented & tested · 🟡 implemented, partially verified · ⬜ designed, not yet written. The ✅/🟡 above are implementation
 status, not a claim that the full suite has been run green — a full sharded
 pytest run is still owed (see [`docs/SUITE_RUNTIME.md`](docs/SUITE_RUNTIME.md)).
 
-**61,179 test functions across 3,095 test files** (61,154/3,094 on main, +25/+1 world-render delta-derived); `grep -rhE '^\\s*(async )?def test_' tests | wc -l`;
+**61,195 test functions across 3,095 test files** (61,154/3,094 on main, +41/+1 world-render+bridge delta-derived); `grep -rhE '^\\s*(async )?def test_' tests | wc -l`;
 `tests/test_stale_numbers.py` re-derives this and every other count
 quoted here, so a stale number fails the suite). `python3 -m pytest tests`
 — the suite runs offline by default (network calls are mocked); see `tests/taxonomy.py` for the unit/integration/live tier map and the `NM_RUN_INTEGRATION=1` gate for live tests. Suite shape is recorded in [`docs/SUITE_RUNTIME.md`](docs/SUITE_RUNTIME.md).
@@ -229,7 +231,7 @@ backups.
 ## Honest status
 
 This is a working system — past the 100,000-line target it was designed
-around. 2,885,450 non-blank, non-comment lines of Python across 7,201 files (1,936,295 lines in `nomorals/` across 4,063 files), with 61,179 test functions in 3,095 test files. Main counts plus world-render delta-derived with
+around. 2,886,619 non-blank, non-comment lines of Python across 7,201 files (1,937,074 lines in `nomorals/` across 4,063 files), with 61,195 test functions in 3,095 test files. Main counts plus world-render delta-derived with
 `scripts/count_lines.py` (non-blank, non-comment lines — the method
 `scripts/count_claims.py` uses; the older 2,381,223 figure counted blank
 lines and comments too, so the two numbers are not comparable).
@@ -256,7 +258,7 @@ See [`ROADMAP.md`](ROADMAP.md).
 ## Development
 
 ```bash
-python3 -m pytest tests            # 61,179 test functions (61,154 on main, +25 world-render delta-derived); full run still owed, see docs/SUITE_RUNTIME.md)
+python3 -m pytest tests            # 61,195 test functions (61,154 on main, +41 world-render+bridge delta-derived); full run still owed, see docs/SUITE_RUNTIME.md)
 python3 -m nomorals doctor                   # environment report
 ```
 

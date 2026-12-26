@@ -34,10 +34,14 @@ bounds bounce and a sleep threshold. Rendering shades each entity
 by ambient + directional + point diffuse terms over its material
 color, depth-sorts by z, and projects through the camera.
 
-Actions: describe | validate | simulate | render | replay | ask.
+Actions: describe | validate | simulate | render | replay | ask |
+bridge | frames. Bridge converts a living_world snapshot/status
+payload (or a world id when that organ is in tree) into a kernel
+scene; frames renders successive snapshots as hash-chained frames.
 Plain words build procedural scenes from a seed: "render a bouncing
 ball scene", "make a solar system seed 7", "render a city skyline
-at night", "simulate rain over a skyline for 120 steps as ascii".
+at night", "simulate rain over a skyline for 120 steps as ascii",
+"render my living world as ascii".
 Caps refuse named, never clamp: entities/lights/steps, serialized
 scene size, unknown or mistyped fields at every object level, and a
 work budget (dynamic collision pair-steps) so no in-cap scene can
@@ -58,10 +62,12 @@ import re
 from typing import Any
 
 __all__ = ["world_render", "register", "ACTIONS", "ENGINE_VERSION",
-           "build_preset", "simulate_scene", "render_frame"]
+           "build_preset", "simulate_scene", "render_frame",
+           "normalize_living_snapshot", "living_snapshot_to_scene"]
 
 ENGINE_VERSION = "world-kernel/1"
-ACTIONS = ("describe", "validate", "simulate", "render", "replay", "ask")
+ACTIONS = ("describe", "validate", "simulate", "render",
+           "replay", "ask", "bridge", "frames")
 MAX_ENTITIES = 256
 MAX_LIGHTS = 32
 MAX_STEPS = 1000
@@ -915,6 +921,728 @@ def _simulate_with_laws(scene: dict[str, Any],
     state["entities"] = final["entities"]
     return state
 
+# --- Living-world bridge -------------------------------------------------
+# PR #42's living_world organ owns persistent society state; this bridge
+# is the integration seam that renders that state through the kernel.
+# It accepts the exact payload shapes living_world returns (status:
+# {world, entities}, snapshot: {world, map, text}, tick: {world,
+# events}, feed: {events}, or a bare world snapshot dict, optionally
+# with embedded entities/events), duck-typed and validated against the
+# living_world contract ranges. When the living_world module is present
+# in the tree, a world id alone fetches status+feed read-only from the
+# organ; when it is absent (this stack predates that merge) the absence
+# is named and the payload bridge still works. Conversion is a pure
+# function of the snapshot: entities become bodies/materials/glyphs,
+# resources become pillars, climate/season become lights/background/
+# rain field, journal events become annotations + markers. Caps refuse
+# named, never clamp; representation sampling under the entity budget
+# is named in the mapping receipt, source counts are never altered.
+
+BRIDGE_ACTIONS = ("bridge", "frames")
+MAX_SNAPSHOT_CHARS = 400_000
+MAX_FRAMES = 64
+# Aggregate bridge/frames work budget, in entity-pair steps:
+# sum over frames of max(1, steps) * scene_entities**2 (collision
+# is pairwise per step; steps=0 still projects/renders once).
+# Per-axis caps alone allowed 64 frames x 1000 steps x 256
+# entities (~6 minutes measured extrapolation); this refuses the
+# aggregate named, never clamps frames/steps/entities to fit.
+MAX_BRIDGE_WORK = 2_000_000
+# Generated scene ids live under this reserved prefix; living
+# entity ids using it are refused in normalize, so a valid living
+# id like "resource-food"/"event-1"/"rain-0" can never collide
+# with a bridge-minted pillar/marker/drop/dot id.
+GENERATED_ID_PREFIX = "bridge-"
+MAX_LIVING_ENTITIES = 256
+MAX_LIVING_EVENTS = 500
+SEASONS = ("spring", "summer", "autumn", "winter")
+LIVING_KINDS = ("person", "animal", "plant", "machine", "spirit",
+                "place")
+_KIND_STYLE = {
+    # kind: (glyph, color, shape, radius, width, height, z)
+    "person": ("P", "#ffd47f", "circle", 14.0, 28.0, 28.0, 4),
+    "animal": ("A", "#9dff8f", "circle", 12.0, 24.0, 24.0, 3),
+    "plant": ("T", "#3fae5a", "box", 10.0, 18.0, 30.0, 1),
+    "machine": ("M", "#8fb7ff", "box", 12.0, 26.0, 22.0, 2),
+    "spirit": ("S", "#c49dff", "none", 11.0, 22.0, 22.0, 5),
+    "place": ("#", "#b08968", "box", 22.0, 46.0, 34.0, 0),
+}
+_SEASON_BG = {"spring": "#0d2016", "summer": "#10233b",
+              "autumn": "#241610", "winter": "#101826"}
+_SEASON_SUN = {"spring": 0.75, "summer": 1.0, "autumn": 0.6,
+               "winter": 0.4}
+_RESOURCE_STYLE = {
+    "food": ("f", "#3fae5a"), "water": ("w", "#4da3ff"),
+    "energy": ("e", "#ffd47f"), "materials": ("m", "#b08968"),
+}
+_EVENT_COLORS = {
+    "festival": "#ff8fb2", "drought": "#e0a458", "storm": "#8fb7ff",
+    "discovery": "#8fffe3", "harvest": "#9dff8f",
+    "migration": "#ffd47f", "plague": "#c49dff", "boom": "#ffb27f",
+    "note": "#cccccc", "tick": "#5a6a8a",
+}
+
+
+def _frac(*parts: Any) -> float:
+    """Deterministic [0,1) fraction from named parts (layout hash)."""
+    blob = ":".join(str(p) for p in parts).encode()
+    return int(hashlib.sha256(blob).hexdigest()[:12], 16) / 16 ** 12
+
+
+def _living_world_module() -> tuple[Any, str]:
+    """Optional sibling organ; absence is named, never faked."""
+    # import_module (not `from . import`) so a genuinely absent
+    # sibling raises ModuleNotFoundError naming living_world,
+    # distinct from a present-but-broken module.
+    import importlib
+
+    try:
+        module = importlib.import_module(
+            f"{__package__}.living_world")
+    except ModuleNotFoundError as exc:
+        if exc.name and exc.name.endswith("living_world"):
+            return None, "absent-in-tree"
+        return None, f"unavailable:{type(exc).__name__}"
+    except Exception as exc:  # broken sibling must not break renders
+        return None, f"unavailable:{type(exc).__name__}"
+    return module, "present"
+
+
+def _fetch_living_payload(world_id: str) -> dict[str, Any]:
+    module, status = _living_world_module()
+    if module is None:
+        return _bad(
+            f"living_world module is {status} in this tree; pass a "
+            "snapshot payload (status/snapshot shape) to bridge, or "
+            "merge the living-world organ first")
+    if not world_id:
+        return _bad("bridge by world id requires world=<slug>; or "
+                    "pass a snapshot payload")
+    if not _ID_RE.match(world_id):
+        return _bad("bridge world id is not a plain id")
+    organ = getattr(module, "living_world", None)
+    if not callable(organ):
+        return _bad("living_world module is present but exposes no "
+                    "callable living_world(); pass a snapshot "
+                    "payload to bridge")
+    fetched: dict[str, Any] = {}
+    for label, action in (("status", "status"), ("feed", "feed")):
+        try:
+            out = organ(action=action, world=world_id, limit=100)
+        except Exception as exc:  # organ fault = named refusal
+            return _bad(f"living_world {label} fetch failed: "
+                        f"{type(exc).__name__}: {exc}"[:240])
+        if not isinstance(out, dict):
+            return _bad(f"living_world {label} fetch returned "
+                        f"{type(out).__name__}, not an object; "
+                        "refusing to bridge a malformed payload")
+        if out.get("ok") is not True:
+            return _bad(f"living_world {label} refused: "
+                        f"{str(out.get('error', 'unknown'))[:200]}")
+        fetched[label] = out
+    status_out, feed_out = fetched["status"], fetched["feed"]
+    world = status_out.get("world")
+    if not isinstance(world, dict):
+        return _bad("living_world status returned no world object; "
+                    "refusing to bridge a malformed payload")
+    entities = status_out.get("entities", [])
+    if not isinstance(entities, list):
+        return _bad("living_world status entities is not a list; "
+                    "refusing to bridge a malformed payload")
+    feed_events = feed_out.get("events", [])
+    if not isinstance(feed_events, list):
+        return _bad("living_world feed events is not a list; "
+                    "refusing to bridge a malformed payload")
+    # Feed is newest-first in the living_world contract; a short
+    # feed against world.event_count is named as journal
+    # truncation in normalize/mapping, never silently complete.
+    events = list(reversed(feed_events))
+    return {"ok": True, "source": "living_world-module",
+            "payload": {"world": world, "entities": entities,
+                        "events": events}}
+
+
+def _req_int(name: str, value: Any, lo: int, hi: int) -> int | dict:
+    if isinstance(value, bool) or not isinstance(value, int) \
+            or not lo <= value <= hi:
+        return _bad(f"{name} must be an integer {lo}..{hi}, "
+                    f"got {value!r}")
+    return value
+
+
+def normalize_living_snapshot(payload: Any) -> dict[str, Any]:
+    """Validate a living_world payload against its contract ranges.
+
+    Accepts status/snapshot/tick/feed-merged shapes and bare world
+    dicts. Refuses named outside the living_world ranges; never
+    clamps a value into range.
+    """
+    if isinstance(payload, str):
+        if len(payload) > MAX_SNAPSHOT_CHARS:
+            return _bad(f"snapshot JSON exceeds "
+                        f"{MAX_SNAPSHOT_CHARS} chars")
+        try:
+            payload = json.loads(payload)
+        except ValueError as exc:
+            return _bad(f"snapshot is not valid JSON: {exc}")
+    if not isinstance(payload, dict):
+        return _bad("snapshot payload must be a JSON object (living_"
+                    "world status/snapshot shape or bare world dict)")
+    # The char cap binds the dict form too, not only JSON strings:
+    # a POST body dict with a multi-MB junk field refuses named.
+    try:
+        serialized = json.dumps(payload, sort_keys=True)
+    except (TypeError, ValueError) as exc:
+        return _bad(f"snapshot payload is not JSON-serializable: "
+                    f"{type(exc).__name__}")
+    if len(serialized) > MAX_SNAPSHOT_CHARS:
+        return _bad(f"snapshot payload exceeds "
+                    f"{MAX_SNAPSHOT_CHARS} chars serialized, got "
+                    f"{len(serialized)}")
+    if payload.get("ok") is False:
+        return _bad("living_world payload is a refusal, not a "
+                    "snapshot: "
+                    f"{str(payload.get('error', 'unknown'))[:200]}")
+    world = payload.get("world") or payload.get("snapshot") \
+        or payload.get("status") or payload
+    if isinstance(world, dict) and isinstance(world.get("world"),
+                                              dict):
+        world = world["world"]
+    if not isinstance(world, dict) or "tick" not in world \
+            or "climate" not in world or "resources" not in world:
+        return _bad("snapshot payload has no living world: expected "
+                    "{world:{id,seed,tick,climate,resources,...}} "
+                    "or a bare world snapshot dict")
+    entities = payload.get("entities", world.get("entities", []))
+    events = payload.get("events", world.get("events", []))
+    if not isinstance(entities, list):
+        return _bad("snapshot.entities must be a list")
+    if len(entities) > MAX_LIVING_ENTITIES:
+        return _bad(f"snapshot.entities accepts at most "
+                    f"{MAX_LIVING_ENTITIES}, got {len(entities)}")
+    if not isinstance(events, list):
+        return _bad("snapshot.events must be a list")
+    if len(events) > MAX_LIVING_EVENTS:
+        return _bad(f"snapshot.events accepts at most "
+                    f"{MAX_LIVING_EVENTS}, got {len(events)}")
+    wid = world.get("id") or "world"
+    if not isinstance(wid, str) or not _ID_RE.match(wid):
+        return _bad("world.id is not a plain id")
+    name = world.get("name") or wid
+    if not isinstance(name, str) or len(name) > 80:
+        return _bad("world.name must be a string of at most 80 chars")
+    seed = world.get("seed", 0)
+    if isinstance(seed, bool) or not isinstance(seed, int) \
+            or not -2 ** 31 <= seed < 2 ** 31:
+        return _bad("world.seed must be a 32-bit integer, got "
+                    f"{seed!r}"[:160])
+    tick = _req_int("world.tick", world.get("tick"), 0, 10 ** 9)
+    if isinstance(tick, dict):
+        return tick
+    season = world.get("season") or SEASONS[(tick // 30) % 4]
+    if season not in SEASONS:
+        return _bad(f"world.season must be one of {SEASONS}, "
+                    f"got {season!r}")
+    climate_raw = world.get("climate") or {}
+    resources_raw = world.get("resources") or {}
+    if not isinstance(climate_raw, dict) \
+            or not isinstance(resources_raw, dict):
+        return _bad("world.climate and world.resources must be "
+                    "objects")
+    climate: dict[str, float] = {}
+    for field, lo, hi in (("temp_c", -15.0, 45.0),
+                          ("rain_mm", 0.0, 60.0),
+                          ("wind_kph", 0.0, 90.0)):
+        got = _num(f"climate.{field}", climate_raw.get(field),
+                   lo, hi)
+        if isinstance(got, dict):
+            return got
+        climate[field] = got
+    resources: dict[str, float] = {}
+    for field in ("food", "water", "energy", "materials"):
+        got = _num(f"resources.{field}", resources_raw.get(field),
+                   0.0, 100000.0)
+        if isinstance(got, dict):
+            return got
+        resources[field] = got
+    population = _req_int("world.population",
+                          world.get("population", 0), 0, 10 ** 9)
+    if isinstance(population, dict):
+        return population
+    morale = _num("world.morale", world.get("morale"), 0.0, 100.0,
+                  0.0)
+    if isinstance(morale, dict):
+        return morale
+    norm_entities, seen, unknown_kinds, layout_fallback = [], set(), \
+        set(), 0
+    for idx, raw in enumerate(entities):
+        if not isinstance(raw, dict):
+            return _bad(f"entities[{idx}] must be an object")
+        eid = raw.get("id") or f"{GENERATED_ID_PREFIX}e{idx}"
+        if not isinstance(eid, str) or not _ID_RE.match(eid):
+            return _bad(f"entities[{idx}].id is not a plain id")
+        if raw.get("id") and eid.startswith(GENERATED_ID_PREFIX):
+            return _bad(f"entities[{idx}].id {eid!r} uses the "
+                        f"reserved {GENERATED_ID_PREFIX!r} prefix "
+                        "for bridge-generated scene ids")
+        if eid in seen:
+            return _bad(f"duplicate entity id {eid!r}")
+        seen.add(eid)
+        kind = raw.get("kind") or "person"
+        if not isinstance(kind, str) or not _ID_RE.match(kind):
+            return _bad(f"entities[{idx}].kind is not a plain name")
+        if kind not in LIVING_KINDS:
+            unknown_kinds.add(kind)
+        gx, gy = raw.get("x"), raw.get("y")
+        if gx is None or gy is None:
+            layout_fallback += 1
+            gx = gy = None
+        else:
+            gx = _req_int(f"entities[{idx}].x", gx, 0, 99)
+            if isinstance(gx, dict):
+                return gx
+            gy = _req_int(f"entities[{idx}].y", gy, 0, 99)
+            if isinstance(gy, dict):
+                return gy
+        vitals: dict[str, float] = {}
+        for field, default in (("health", 100.0), ("energy", 80.0),
+                               ("mood", morale)):
+            got = _num(f"entities[{idx}].{field}", raw.get(field),
+                       0.0, 100.0, default)
+            if isinstance(got, dict):
+                return got
+            vitals[field] = got
+        ent_name = raw.get("name") or eid
+        if not isinstance(ent_name, str) or len(ent_name) > 80:
+            return _bad(f"entities[{idx}].name must be a string of "
+                        "at most 80 chars")
+        norm_entities.append({"id": eid, "kind": kind,
+                              "name": ent_name, "x": gx, "y": gy,
+                              **vitals})
+    norm_events, seen_seq = [], set()
+    for idx, raw in enumerate(events):
+        if not isinstance(raw, dict):
+            return _bad(f"events[{idx}] must be an object")
+        seq = _req_int(f"events[{idx}].seq", raw.get("seq", idx + 1),
+                       0, 10 ** 9)
+        if isinstance(seq, dict):
+            return seq
+        if seq in seen_seq:
+            return _bad(f"duplicate journal seq {seq}: events "
+                        "must carry unique seq values")
+        seen_seq.add(seq)
+        etick = _req_int(f"events[{idx}].tick",
+                         raw.get("tick", tick), 0, 10 ** 9)
+        if isinstance(etick, dict):
+            return etick
+        ekind = raw.get("kind") or "note"
+        if not isinstance(ekind, str) or not _ID_RE.match(ekind):
+            return _bad(f"events[{idx}].kind is not a plain name")
+        text = raw.get("text") or ekind
+        if not isinstance(text, str) or len(text) > 500:
+            return _bad(f"events[{idx}].text must be a string of at "
+                        "most 500 chars")
+        norm_events.append({"seq": seq, "tick": etick,
+                            "kind": ekind, "text": text})
+    norm_events.sort(key=lambda e: (e["seq"], e["tick"]))
+    day = _req_int("world.day", world.get("day", tick % 30 + 1),
+                   0, 10 ** 9)
+    if isinstance(day, dict):
+        return day
+    entity_count = _req_int("world.entity_count",
+                            world.get("entity_count",
+                                      len(norm_entities)),
+                            0, 10 ** 9)
+    if isinstance(entity_count, dict):
+        return entity_count
+    if entity_count < len(norm_entities):
+        return _bad(f"world.entity_count {entity_count} is below "
+                    f"the {len(norm_entities)} entities supplied; "
+                    "inconsistent snapshot, refusing")
+    event_count = _req_int("world.event_count",
+                           world.get("event_count",
+                                     len(norm_events)),
+                           0, 10 ** 9)
+    if isinstance(event_count, dict):
+        return event_count
+    if event_count < len(norm_events):
+        return _bad(f"world.event_count {event_count} is below "
+                    f"the {len(norm_events)} events supplied; "
+                    "inconsistent snapshot, refusing")
+    normalized = {
+        "id": wid, "name": name, "seed": seed, "tick": tick,
+        "day": day, "season": season,
+        "climate": climate, "resources": resources,
+        "population": population, "morale": morale,
+        "entity_count": entity_count,
+        "event_count": event_count,
+        "entities": norm_entities, "events": norm_events,
+        "entities_truncated": entity_count - len(norm_entities),
+        "events_truncated": event_count - len(norm_events),
+        "unknown_kinds": sorted(unknown_kinds),
+        "layout_fallback": layout_fallback,
+    }
+    normalized["snapshot_hash"] = _hash(
+        {k: v for k, v in normalized.items()
+         if k != "snapshot_hash"})
+    return {"ok": True, "snapshot": normalized}
+
+
+def living_snapshot_to_scene(snap: dict[str, Any]) -> dict[str, Any]:
+    """Pure conversion: normalized living snapshot -> kernel scene.
+
+    Returns {scene (raw spec), annotations, mapping}. Representation
+    sampling under the kernel entity budget (rain drops, event
+    markers, population dots, pillars) is counted in mapping; the
+    snapshot's own counts ride untouched in annotations/receipt.
+    """
+    seed, tick = snap["seed"], snap["tick"]
+    climate, resources = snap["climate"], snap["resources"]
+    entities: list[dict[str, Any]] = []
+    for ent in snap["entities"]:
+        glyph, color, shape, radius, width, height, z = \
+            _KIND_STYLE.get(ent["kind"],
+                            ("?", "#cccccc", "circle", 12.0, 24.0,
+                             24.0, 3))
+        if ent["x"] is None:
+            px = 40 + _frac(seed, ent["id"], "x") * 720
+            py = 40 + _frac(seed, ent["id"], "y") * 520
+        else:
+            # Grid 0..99 -> bounds, plus deterministic de-overlap
+            # jitter keyed by seed+id (stable across ticks).
+            px = 40 + ent["x"] / 99 * 720 \
+                + (_frac(seed, ent["id"], "jx") - 0.5) * 10
+            py = 40 + ent["y"] / 99 * 520 \
+                + (_frac(seed, ent["id"], "jy") - 0.5) * 10
+        emissive = ent["mood"] * 0.005 \
+            + (0.3 if ent["kind"] == "spirit" else 0.0)
+        entities.append({
+            "id": ent["id"], "kind": ent["kind"],
+            "transform": {"x": round(px, 3), "y": round(py, 3),
+                          "z": z,
+                          "scale": round(0.7 + ent["energy"]
+                                         * 0.006, 4)},
+            "velocity": [round(climate["wind_kph"] * 0.5, 3), 0.0]
+            if ent["kind"] == "spirit" else [0.0, 0.0],
+            "body": {"shape": shape, "radius": radius,
+                     "width": width, "height": height,
+                     "static": ent["kind"] != "spirit",
+                     "restitution": 0.4, "friction": 0.2},
+            "material": {"color": color, "glyph": glyph,
+                         "opacity": round(0.35 + ent["health"]
+                                          * 0.0065, 4),
+                         "emissive": round(emissive, 4)},
+        })
+    budget = MAX_ENTITIES - len(entities)
+    mapping: dict[str, Any] = {
+        "living_entities": len(snap["entities"]),
+        "entity_budget": MAX_ENTITIES,
+        "layout": "grid 0..99 -> 800x600, seed+id hash jitter; "
+                  "missing x/y placed by seed+id hash",
+        "layout_fallback": snap["layout_fallback"],
+        "unknown_kinds": snap["unknown_kinds"],
+        "entities_truncated": snap["entities_truncated"],
+    }
+    # Resource pillars along the floor, log-scaled heights.
+    pillars = 0
+    for i, field in enumerate(("food", "water", "energy",
+                               "materials")):
+        if budget <= 0:
+            break
+        glyph, color = _RESOURCE_STYLE[field]
+        frac = math.log1p(resources[field]) / math.log1p(100000.0)
+        height = 16 + 140 * frac
+        entities.append({
+            "id": f"{GENERATED_ID_PREFIX}resource-{field}",
+            "kind": f"resource-{field}",
+            "transform": {"x": 90 + i * 60, "y": 600 - height / 2,
+                          "z": 1},
+            "body": {"shape": "box", "width": 36, "height": height,
+                     "static": True},
+            "material": {"color": color, "glyph": glyph,
+                         "opacity": 0.85,
+                         "emissive": 0.5 if field == "energy"
+                         else 0.1},
+        })
+        pillars += 1
+        budget -= 1
+    mapping["resource_pillars"] = pillars
+    # Journal markers for the latest events, top band.
+    latest = snap["events"][-8:]
+    markers = 0
+    for event in latest:
+        if budget <= 0:
+            break
+        entities.append({
+            "id": f"{GENERATED_ID_PREFIX}event-{event['seq']}",
+            "kind": f"event-{event['kind']}",
+            "transform": {
+                "x": round(40 + _frac(seed, event["seq"],
+                                      event["kind"]) * 720, 3),
+                "y": 26.0, "z": 8},
+            "body": {"shape": "circle", "radius": 7,
+                     "static": True},
+            "material": {"color": _EVENT_COLORS.get(
+                             event["kind"], "#cccccc"),
+                         "glyph": "!", "emissive": 0.7},
+        })
+        markers += 1
+        budget -= 1
+    mapping["event_markers"] = markers
+    mapping["events_total"] = snap["event_count"]
+    mapping["events_supplied"] = len(snap["events"])
+    mapping["events_truncated"] = snap["events_truncated"]
+    # Rain field from climate; drops keyed by tick so frames move.
+    drops_wanted = round(climate["rain_mm"])
+    drops = 0
+    for i in range(drops_wanted):
+        if budget <= 0:
+            break
+        entities.append({
+            "id": f"{GENERATED_ID_PREFIX}rain-{i}", "kind": "rain",
+            "transform": {"x": round(_frac(seed, tick, i, "rx")
+                                     * 800, 3),
+                          "y": round(_frac(seed, tick, i, "ry")
+                                     * 600, 3), "z": 9},
+            "velocity": [round(climate["wind_kph"] * 2.0, 3), 520.0],
+            "body": {"shape": "none"},
+            "material": {"color": "#9fd8ff", "glyph": "|",
+                         "opacity": 0.7},
+        })
+        drops += 1
+        budget -= 1
+    mapping["rain_drops"] = drops
+    mapping["rain_drops_wanted"] = drops_wanted
+    # Population dots only when no entities were supplied: a named
+    # sampled representation, never invented named entities.
+    dots = 0
+    if not snap["entities"] and snap["population"] > 0:
+        for i in range(min(snap["population"], 64)):
+            if budget <= 0:
+                break
+            entities.append({
+                "id": f"{GENERATED_ID_PREFIX}pop-{i}", "kind": "population",
+                "transform": {
+                    "x": round(40 + _frac(seed, i, "px") * 720, 3),
+                    "y": round(80 + _frac(seed, i, "py") * 440, 3),
+                    "z": 3},
+                "body": {"shape": "none"},
+                "material": {"color": "#ffd47f", "glyph": ".",
+                             "opacity": 0.8, "emissive": 0.2},
+            })
+            dots += 1
+            budget -= 1
+    mapping["population_dots_sampled"] = dots
+    mapping["population"] = snap["population"]
+    mapping["scene_entities"] = len(entities)
+    sun_angle = (tick % 30) / 30 * math.tau
+    energy_frac = math.log1p(resources["energy"]) \
+        / math.log1p(100000.0)
+    lights = [
+        {"id": "ambient", "kind": "ambient",
+         "intensity": round(0.25 + (climate["temp_c"] + 15) / 60
+                            * 0.5, 4),
+         "color": "#ffffff"},
+        {"id": "sun", "kind": "directional",
+         "intensity": _SEASON_SUN[snap["season"]],
+         "direction": [round(math.sin(sun_angle), 4),
+                       round(-abs(math.cos(sun_angle)) - 0.2, 4)],
+         "color": "#fff2d9"},
+        {"id": "morale", "kind": "point",
+         "intensity": round(snap["morale"] / 100 * 0.9, 4),
+         "position": [400, 300], "radius": 650,
+         "color": "#ffd9a0"},
+        {"id": "energy", "kind": "point",
+         "intensity": round(0.15 + energy_frac * 0.85, 4),
+         "position": [210, 520], "radius": 500,
+         "color": "#ffe9a8"},
+    ]
+    annotations = [{
+        "seq": 0, "tick": tick, "kind": "state",
+        "text": f"{snap['name']} tick {tick} ({snap['season']} "
+                f"day {snap['day']}): {climate['temp_c']}C, rain "
+                f"{climate['rain_mm']}mm, wind "
+                f"{climate['wind_kph']}kph, pop "
+                f"{snap['population']}, morale {snap['morale']}, "
+                f"food {resources['food']}, water "
+                f"{resources['water']}, energy "
+                f"{resources['energy']}, materials "
+                f"{resources['materials']}",
+    }] + snap["events"][-12:]
+    scene = {
+        "name": f"living-{snap['id'][:40]}-"
+                f"{_hash([snap['id'], seed])[:8]}",
+        "seed": seed,  # bounded 32-bit in normalize
+        "bounds": {"width": 800, "height": 600},
+        "gravity": [0, 0], "drag": 0.01, "time": {"dt": 1 / 60},
+        "camera": {"background": _SEASON_BG[snap["season"]]},
+        "entities": entities, "lights": lights,
+    }
+    return {"scene": scene, "annotations": annotations,
+            "mapping": mapping}
+
+
+def _bridge_work(scene_entity_counts: list[int],
+                 steps: int) -> int:
+    """Aggregate pair-step work across every frame in a request."""
+    return sum(max(1, steps) * count * count
+               for count in scene_entity_counts)
+
+
+def _work_refusal(work: int, frames: int, steps: int) -> dict:
+    return _bad(f"bridge work budget exceeded: {frames} frame(s) "
+                f"x {steps} steps over the converted scene "
+                f"entities is {work} entity-pair steps, over the "
+                f"{MAX_BRIDGE_WORK} aggregate budget; reduce "
+                "frames, steps, or entities (refused, not "
+                "clamped)")
+
+
+def _bridge_one(payload: Any, fmt: str, steps: int, cols: int,
+                rows: int, source: str,
+                snap: dict[str, Any] | None = None,
+                converted: dict[str, Any] | None = None,
+                work_checked: bool = False) -> dict[str, Any]:
+    if snap is None:
+        checked = normalize_living_snapshot(payload)
+        if checked.get("ok") is False:
+            return checked
+        snap = checked["snapshot"]
+    if converted is None:
+        converted = living_snapshot_to_scene(snap)
+    if not work_checked:
+        work = _bridge_work(
+            [len(converted["scene"]["entities"])], steps)
+        if work > MAX_BRIDGE_WORK:
+            return _work_refusal(work, 1, steps)
+    valid = validate_scene(converted["scene"])
+    if valid.get("ok") is False:
+        return _bad(f"converted scene refused by kernel: "
+                    f"{valid['error']}")
+    norm = valid["scene"]
+    state = _simulate_with_laws(norm, steps)
+    receipt = _receipt(norm, state, fmt)
+    _, module_status = _living_world_module()
+    bridge_receipt = {
+        "world_id": snap["id"], "world_name": snap["name"],
+        "world_seed": snap["seed"], "tick": snap["tick"],
+        "season": snap["season"],
+        "snapshot_hash": snap["snapshot_hash"],
+        "scene_hash": receipt["scene_hash"],
+        "frame_hash": receipt["frame_hash"],
+        "source": source, "living_world_module": module_status,
+        "mapping": converted["mapping"],
+        "annotations": len(converted["annotations"]),
+        "proof": "local-deterministic-simulation",
+        "provenance": {
+            "organ": "world_render",
+            "bridge": "living_world snapshot -> world_render scene",
+            "deterministic": True,
+            "replay": "same snapshot+steps -> same frame_hash; "
+                      "simulation of a simulation, never "
+                      "observation",
+        },
+    }
+    return {"ok": True, "action": "bridge", "format": fmt,
+            "render": render_frame(norm, state, fmt, cols, rows),
+            "annotations": converted["annotations"],
+            "receipt": receipt, "bridge_receipt": bridge_receipt,
+            "scene": converted["scene"],
+            "proof": "local-deterministic-simulation"}
+
+
+def _bridge_frames(snapshots: Any, fmt: str, steps: int, cols: int,
+                   rows: int) -> dict[str, Any]:
+    if isinstance(snapshots, str):
+        if len(snapshots) > MAX_SNAPSHOT_CHARS * 4:
+            return _bad(f"snapshots JSON exceeds "
+                        f"{MAX_SNAPSHOT_CHARS * 4} chars")
+        try:
+            snapshots = json.loads(snapshots)
+        except ValueError as exc:
+            return _bad(f"snapshots is not valid JSON: {exc}")
+    if not isinstance(snapshots, list) or not snapshots:
+        return _bad("frames requires a non-empty snapshots list of "
+                    "living_world payloads in tick order")
+    if len(snapshots) > MAX_FRAMES:
+        return _bad(f"frames accepts at most {MAX_FRAMES} snapshots, "
+                    f"got {len(snapshots)}")
+    try:
+        serialized = json.dumps(snapshots, sort_keys=True)
+    except (TypeError, ValueError) as exc:
+        return _bad("snapshots payload is not JSON-serializable: "
+                    f"{type(exc).__name__}")
+    if len(serialized) > MAX_SNAPSHOT_CHARS * 4:
+        return _bad(f"snapshots payload exceeds "
+                    f"{MAX_SNAPSHOT_CHARS * 4} chars serialized, "
+                    f"got {len(serialized)}")
+    # Normalize + convert every frame first so the aggregate work
+    # budget refuses before any frame is simulated.
+    snaps, converted_frames = [], []
+    world_id = seed = prev_tick = None
+    for idx, payload in enumerate(snapshots):
+        checked = normalize_living_snapshot(payload)
+        if checked.get("ok") is False:
+            return _bad(f"snapshots[{idx}]: {checked['error']}")
+        snap = checked["snapshot"]
+        if idx == 0:
+            world_id, seed = snap["id"], snap["seed"]
+        elif snap["id"] != world_id or snap["seed"] != seed:
+            return _bad(f"snapshots[{idx}] is world "
+                        f"{snap['id']!r}/seed {snap['seed']}, frames "
+                        f"must be one world ({world_id!r}/seed "
+                        f"{seed})")
+        if prev_tick is not None and snap["tick"] <= prev_tick:
+            return _bad(f"snapshots[{idx}] tick {snap['tick']} does "
+                        f"not advance past previous tick "
+                        f"{prev_tick}; frames are successive ticks")
+        prev_tick = snap["tick"]
+        snaps.append(snap)
+        converted_frames.append(living_snapshot_to_scene(snap))
+    work = _bridge_work(
+        [len(c["scene"]["entities"]) for c in converted_frames],
+        steps)
+    if work > MAX_BRIDGE_WORK:
+        return _work_refusal(work, len(snaps), steps)
+    frames: list[dict[str, Any]] = []
+    prev_chain = _hash({"genesis": "living-bridge",
+                        "world_id": world_id, "seed": seed})
+    for idx, (payload, snap, converted) in enumerate(
+            zip(snapshots, snaps, converted_frames)):
+        out = _bridge_one(payload, fmt, steps, cols, rows,
+                          "payload", snap=snap,
+                          converted=converted, work_checked=True)
+        if out.get("ok") is False:
+            return out
+        chain = _hash({"prev_chain_hash": prev_chain,
+                       "snapshot_hash":
+                           out["bridge_receipt"]["snapshot_hash"],
+                       "frame_hash":
+                           out["bridge_receipt"]["frame_hash"],
+                       "tick": snap["tick"]})
+        frames.append({
+            "index": idx, "tick": snap["tick"],
+            "season": snap["season"], "render": out["render"],
+            "annotations": out["annotations"],
+            "receipt": out["receipt"],
+            "bridge_receipt": out["bridge_receipt"],
+            "prev_chain_hash": prev_chain, "chain_hash": chain,
+        })
+        prev_chain = chain
+    return {"ok": True, "action": "frames", "format": fmt,
+            "world_id": world_id, "world_seed": seed,
+            "frames": frames, "frame_count": len(frames),
+            "chain_hash": prev_chain,
+            "proof": "local-deterministic-simulation",
+            "provenance": {
+                "organ": "world_render",
+                "bridge": "successive living_world snapshots -> "
+                          "hash-chained frames",
+                "replay": "same snapshots in order -> same "
+                          "chain_hash; any altered snapshot breaks "
+                          "the chain from that frame on",
+            }}
+
 
 def parse_ask(text: str) -> dict[str, Any]:
     if not isinstance(text, str):
@@ -928,6 +1656,24 @@ def parse_ask(text: str) -> dict[str, Any]:
     if low in ("describe world kernel", "world kernel contracts",
                "what can world render do"):
         return {"action": "describe"}
+    if re.search(r"\bliving world\b", low) or (
+            re.search(r"\bbridge\b", low)
+            and re.search(r"\bsnapshot\b", low)):
+        fmt = "ascii" if re.search(r"\bmap\b", low) else "svg"
+        for candidate in FORMATS:
+            if re.search(rf"\bas {candidate}\b", low):
+                fmt = candidate
+        slug = ""
+        match = re.search(
+            r"\bworld\s+(?:called\s+)?"
+            r"([a-z0-9][a-z0-9_-]{0,63})", low)
+        if match and match.group(1) not in (
+                "as", "seed", "for", "snapshot", "frames", "map",
+                "in", "on"):
+            slug = match.group(1)
+        return {"action": "frames" if re.search(r"\bframes\b", low)
+                else "bridge", "format": fmt, "world": slug,
+                "steps": 0}
     preset = None
     for pattern, name in (
             (r"bouncing|balls?", "bouncing"),
@@ -941,7 +1687,8 @@ def parse_ask(text: str) -> dict[str, Any]:
     if preset is None:
         return _bad("could not parse plain words; name a world: "
                     "bouncing balls, solar system, city skyline, "
-                    "rain, pendulum, garden — optionally 'seed N', "
+                    "rain, pendulum, garden, or 'render my living "
+                    "world as ascii' — optionally 'seed N', "
                     "'for N steps', 'as ascii|svg|json'")
     seed_match = re.search(r"\bseed\s+(-?\d+)\b", low)
     if seed_match and len(seed_match.group(1).lstrip("-")) > 10:
@@ -984,15 +1731,29 @@ def _receipt(scene: dict[str, Any], state: dict[str, Any],
 
 
 def world_render(action: str = "describe", scene: Any = None,
-                 preset: str = "", seed: int = 0, steps: int = 120,
+                 preset: str = "", seed: int = 0,
+                 steps: int | None = None,
                  format: str = "svg", text: str = "",
                  expected_frame_hash: str = "",
-                 cols: int = 72, rows: int = 24) -> dict[str, Any]:
+                 cols: int = 72, rows: int = 24,
+                 snapshot: Any = None, snapshots: Any = None,
+                 world: str = "",
+                 expected_chain_hash: str = "") -> dict[str, Any]:
+    # steps=None (or -1 from tool/HTTP surfaces) means the action
+    # default: 120 for scene actions, 0 for bridge/frames so a
+    # snapshot renders at its own tick state.
+    if steps is None or steps == -1:
+        steps = 0 if action in BRIDGE_ACTIONS else 120
     if action == "ask":
         parsed = parse_ask(text)
         if parsed.get("ok") is False:
             return parsed
-        return world_render(**{**parsed, "cols": cols, "rows": rows})
+        extra = {key: value for key, value in (
+            ("snapshot", snapshot), ("snapshots", snapshots),
+            ("expected_chain_hash", expected_chain_hash))
+            if value is not None and value != ""}
+        return world_render(**{**parsed, **extra,
+                               "cols": cols, "rows": rows})
     if action not in ACTIONS:
         return _bad(f"action must be one of {ACTIONS}, got {action!r}")
     if action == "describe":
@@ -1004,7 +1765,15 @@ def world_render(action: str = "describe", scene: Any = None,
                          "lights": MAX_LIGHTS, "steps": MAX_STEPS,
                          "scene_chars": MAX_SCENE_CHARS,
                          "work_pairs": MAX_WORK_PAIRS,
-                         "ask_chars": MAX_ASK_CHARS},
+                         "ask_chars": MAX_ASK_CHARS,
+                         "snapshot_chars": MAX_SNAPSHOT_CHARS,
+                         "frames": MAX_FRAMES,
+                         "living_entities": MAX_LIVING_ENTITIES,
+                         "living_events": MAX_LIVING_EVENTS,
+                         "bridge_work_pair_steps":
+                             MAX_BRIDGE_WORK},
+                "living_world_module":
+                    _living_world_module()[1],
                 "contracts": {
                     "scene": "name, seed, bounds, gravity, drag, "
                              "time.dt, entities, lights, camera, "
@@ -1020,7 +1789,19 @@ def world_render(action: str = "describe", scene: Any = None,
                     "render": "json frame | ascii raster | svg, "
                               "camera projection, z-sort, diffuse "
                               "ambient+directional+point per-channel "
-                             "color shading",
+                              "color shading",
+                    "bridge": "living_world status/snapshot payload "
+                              "(or world id when that organ is in "
+                              "tree) -> scene: entities bodies/"
+                              "materials/glyphs, resources pillars, "
+                              "climate/season lights/background/"
+                              "rain, journal annotations+markers; "
+                              "deterministic seed+id layout",
+                    "frames": "successive snapshots, one world, "
+                              "strictly advancing ticks, hash-"
+                              "chained frame receipts, chain replay "
+                              "verification; aggregate entity-pair-"
+                              "step work budget refused named",
                 },
                 "proof": "local-deterministic-simulation"}
     if isinstance(seed, bool) or not isinstance(seed, int) \
@@ -1036,6 +1817,39 @@ def world_render(action: str = "describe", scene: Any = None,
         if isinstance(value, bool) or not isinstance(value, int) \
                 or not lo <= value <= hi:
             return _bad(f"{label} must be {lo}..{hi}, got {value!r}")
+    if action in BRIDGE_ACTIONS:
+        if scene is not None or preset:
+            return _bad("bridge/frames take snapshot(s) or world, "
+                        "not scene/preset")
+        if action == "frames":
+            if snapshots is None:
+                return _bad("frames requires snapshots: successive "
+                            "living_world payloads in tick order "
+                            "(JSON list); a single snapshot bridges "
+                            "with action=bridge")
+            out = _bridge_frames(snapshots, format, steps, cols,
+                                 rows)
+            if out.get("ok") and expected_chain_hash:
+                out["chain_match"] = \
+                    expected_chain_hash == out["chain_hash"]
+                out["expected_chain_hash"] = expected_chain_hash
+            return out
+        source = "payload"
+        payload = snapshot
+        if payload is None:
+            if not isinstance(world, str):
+                return _bad("world must be a living world slug")
+            fetched = _fetch_living_payload(world.strip())
+            if fetched.get("ok") is False:
+                return fetched
+            payload, source = fetched["payload"], fetched["source"]
+        out = _bridge_one(payload, format, steps, cols, rows,
+                          source)
+        if out.get("ok") and expected_frame_hash:
+            out["replay_match"] = expected_frame_hash == \
+                out["bridge_receipt"]["frame_hash"]
+            out["expected_frame_hash"] = expected_frame_hash
+        return out
     raw_scene: Any = scene
     if preset:
         if preset not in PRESETS:
@@ -1094,8 +1908,13 @@ def register(registry: Any) -> None:
             "hash receipts and replay. Plain words: 'render a "
             "bouncing ball scene', 'make a solar system seed 7', "
             "'render a city skyline at night as ascii', 'simulate "
-            "rain for 120 steps'. Actions: describe|validate|"
-            "simulate|render|replay|ask. Local deterministic "
+            "rain for 120 steps', 'render my living world as "
+            "ascii', 'bridge living world snapshot'. Bridge/frames "
+            "convert living_world snapshot/status payloads (or a "
+            "world id when that organ is in tree) into kernel "
+            "scenes with annotations and hash-chained frame "
+            "receipts. Actions: describe|validate|simulate|"
+            "render|replay|ask|bridge|frames. Local deterministic "
             "simulation, never observation."),
         capability=Capability.MEDIA,
         action_capabilities={
@@ -1105,13 +1924,18 @@ def register(registry: Any) -> None:
             "render": Capability.MEDIA,
             "replay": Capability.MEDIA,
             "ask": Capability.MEDIA,
+            "bridge": Capability.MEDIA,
+            "frames": Capability.MEDIA,
         },
         needs_brain=False,
         annotations={"idempotent": True, "open_world": False},
         metadata={"graph": {
-            "inputs": ["world.scene", "world.seed", "render.format"],
+            "inputs": ["world.scene", "world.seed", "render.format",
+                       "living_world.snapshot",
+                       "living_world.snapshots"],
             "outputs": ["world.frame", "render.svg", "render.ascii",
-                        "world.receipt"],
+                        "world.receipt", "world.annotations",
+                        "world.chain_receipt"],
             "cost": ["local"],
             "latency": ["local"],
             "idempotency": "true",
@@ -1119,31 +1943,47 @@ def register(registry: Any) -> None:
         }},
         parameters={
             "action": "str — describe|validate|simulate|render|"
-                      "replay|ask",
+                      "replay|ask|bridge|frames",
             "scene": "str — scene JSON (entities/lights/camera/"
                      "bounds/gravity/time)",
             "preset": "str — bouncing|orbit|skyline|rain|pendulum|"
                       "garden",
             "seed": "int — procedural seed",
-            "steps": "int — fixed-dt steps 0..1000",
+            "steps": "int — fixed-dt steps 0..1000 (-1 = action "
+                     "default: 120 scene, 0 bridge/frames)",
             "format": "str — json|ascii|svg",
             "text": "str — plain words for ask",
             "expected_frame_hash": "str — replay check hash",
             "cols": "int — ascii columns 16..200",
             "rows": "int — ascii rows 6..80",
+            "snapshot": "str — living_world status/snapshot JSON "
+                        "for bridge",
+            "snapshots": "str — JSON list of successive living_"
+                         "world payloads for frames",
+            "world": "str — living world slug (bridge by id when "
+                     "the organ is in tree)",
+            "expected_chain_hash": "str — frames chain replay "
+                                   "check hash",
         },
         examples=["render a bouncing ball scene",
                   "make a solar system seed 7",
-                  "render a city skyline at night as ascii"],
+                  "render a city skyline at night as ascii",
+                  "render my living world as ascii",
+                  "bridge living world snapshot"],
     )
     def world_render_tool(
             action: str = "describe", scene: str = "",
-            preset: str = "", seed: int = 0, steps: int = 120,
+            preset: str = "", seed: int = 0, steps: int = -1,
             format: str = "svg", text: str = "",
             expected_frame_hash: str = "",
-            cols: int = 72, rows: int = 24) -> dict[str, Any]:
+            cols: int = 72, rows: int = 24,
+            snapshot: str = "", snapshots: str = "",
+            world: str = "",
+            expected_chain_hash: str = "") -> dict[str, Any]:
         return world_render(
             action=action, scene=scene or None, preset=preset,
             seed=seed, steps=steps, format=format, text=text,
             expected_frame_hash=expected_frame_hash,
-            cols=cols, rows=rows)
+            cols=cols, rows=rows, snapshot=snapshot or None,
+            snapshots=snapshots or None, world=world,
+            expected_chain_hash=expected_chain_hash)
