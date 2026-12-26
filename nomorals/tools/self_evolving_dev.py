@@ -83,11 +83,21 @@ Hard bounds, stated in every relevant output:
   and issues ack/nack receipts. The organ performs no external
   send: encoded is not handed off, handed off (a caller claim)
   is not received, and received is not applied.
+* Board delivery is the send successor: chunks move only
+  through a sender callable injected in code per channel, under
+  a grant bound to the envelope hash/recipient/channel plus
+  sender/recipient/channel allowlists. Chunk receipts are
+  hash-chained, ack timeout and bounded retry run on an
+  injected clock, partial delivery and dead letters are named
+  with a replay plan, and fixture evidence never advances
+  proof past encoded. Status/replay-plan are pure reads;
+  deliver/ack are writes. Merge is never authorised.
 """
 
 from __future__ import annotations
 
 import base64
+import copy
 import hashlib
 import json
 import math
@@ -105,7 +115,9 @@ __all__ = [
     "promotion_packet", "propose_candidate", "recall_lessons",
     "review_board", "review_board_import",
     "board_transport_encode", "board_transport_decode",
-    "board_transport_receipt", "remember_lesson",
+    "board_transport_receipt", "board_delivery_deliver",
+    "board_delivery_status", "board_delivery_replay_plan",
+    "board_delivery_ack", "remember_lesson",
     "run_experiment", "run_live_experiment", "self_evolving_dev",
     "verify_receipt",
     "register",
@@ -4010,6 +4022,870 @@ def board_transport_receipt(spec: Any) -> dict[str, Any]:
             "gain_claimed": False}
 
 
+# --- Board delivery: the send successor to board transport. ---
+# Transport encoded; delivery hands chunks to an injected sender
+# seam under a strict grant + allowlists. The organ owns no
+# built-in external send, no credential and no URL: a sender is a
+# callable injected in code per channel, never JSON data. Fixture
+# evidence (the default for any seam that does not declare
+# evidence_class="live") never advances proof past encoded.
+
+_DELIVERY_WRITE_ACTIONS = ("board_delivery_deliver",
+                           "board_delivery_ack")
+_DELIVERY_READ_ACTIONS = ("board_delivery_status",
+                          "board_delivery_replay_plan")
+_DELIVERY_STATUSES = (
+    "handed_off", "pending_ack", "received", "applied",
+    "partial_delivery_dead_lettered", "dead_lettered",
+    "rejected_dead_lettered", "ack_timeout_pending_retry",
+    "ack_timeout_dead_lettered", "fixture_handed_off",
+    "fixture_partial_delivery", "fixture_failed",
+    "fixture_ack_recorded")
+
+
+def _delivery_now(clock: Any, spec: dict[str, Any]
+                  ) -> datetime | None:
+    value = None
+    if callable(clock):
+        try:
+            value = clock()
+        except Exception:
+            return None
+    elif clock is not None:
+        value = clock
+    if value is None:
+        value = spec.get("now") or spec.get("at")
+    if value is None:
+        return datetime.now(timezone.utc).replace(microsecond=0)
+    if isinstance(value, datetime):
+        parsed = value
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc).replace(
+            microsecond=0)
+    return _parse_iso(value)
+
+
+def _allowlist(value: Any) -> list[str] | None:
+    if not isinstance(value, list) or not value \
+            or len(value) > 64:
+        return None
+    names = []
+    for item in value:
+        identity = _identity(item)
+        if identity is None:
+            return None
+        names.append(identity["name"])
+    return names
+
+
+def _delivery_policy(spec: dict[str, Any]
+                     ) -> tuple[dict[str, Any] | None, str | None]:
+    raw = spec.get("policy") or {}
+    if not isinstance(raw, dict):
+        return None, "policy must be an object"
+    bounds = {"max_attempts": (3, 1, 5),
+              "ack_timeout_seconds": (300, 0, 3600),
+              "backoff_base_seconds": (5, 1, 3600),
+              "backoff_cap_seconds": (300, 1, 86400)}
+    policy: dict[str, Any] = {}
+    for field, (default, low, high) in bounds.items():
+        value = raw.get(field, spec.get(field, default))
+        if isinstance(value, bool) or not isinstance(value, int) \
+                or not low <= value <= high:
+            return None, f"{field} must be an int {low}..{high}"
+        policy[field] = value
+    if policy["backoff_cap_seconds"] < \
+            policy["backoff_base_seconds"]:
+        return None, "backoff cap must be >= backoff base"
+    require_ack = raw.get("require_ack",
+                          spec.get("require_ack", False))
+    if not isinstance(require_ack, bool):
+        return None, "require_ack must be a boolean"
+    policy["require_ack"] = require_ack
+    chunk_size = spec.get("chunk_size")
+    if chunk_size is not None and (
+            isinstance(chunk_size, bool)
+            or not isinstance(chunk_size, int)
+            or not 256 <= chunk_size <= 262144):
+        return None, "chunk_size must be an int 256..262144"
+    policy["chunk_size"] = chunk_size
+    return policy, None
+
+
+def _delivery_grant_check(spec: dict[str, Any],
+                          envelope: dict[str, Any],
+                          channel: str, now: datetime
+                          ) -> tuple[dict[str, Any] | None,
+                                     str | None]:
+    """Strict grant + sender/recipient/channel allowlists."""
+    sender = _identity(envelope.get("sender")) or {}
+    recipient = _identity(envelope.get("recipient"))
+    if recipient is None:
+        return None, ("delivery requires an envelope recipient; "
+                      "broadcast envelopes are not delivered")
+    allowed_senders = _allowlist(spec.get("allowed_senders"))
+    allowed_recipients = _allowlist(
+        spec.get("allowed_recipients"))
+    allowed_channels = spec.get("allowed_channels")
+    if allowed_senders is None or allowed_recipients is None \
+            or not isinstance(allowed_channels, list) \
+            or not allowed_channels \
+            or any(c not in _TRANSPORT_CHANNELS
+                   for c in allowed_channels):
+        return None, ("allowed_senders, allowed_recipients and "
+                      "allowed_channels allowlists are all "
+                      "required and must be valid")
+    if sender.get("name", "").lower() not in {
+            n.lower() for n in allowed_senders}:
+        return None, "envelope sender is not in allowed_senders"
+    if recipient["name"].lower() not in {
+            n.lower() for n in allowed_recipients}:
+        return None, ("envelope recipient is not in "
+                      "allowed_recipients")
+    if channel not in allowed_channels:
+        return None, "channel is not in allowed_channels"
+    grant = spec.get("grant")
+    if not isinstance(grant, dict):
+        return None, ("a delivery grant {granted_by, scope, "
+                      "envelope_hash, recipient, channels, "
+                      "expires_at} is required; encoding alone "
+                      "never authorises a send")
+    if grant.get("scope") != "board_delivery":
+        return None, "grant scope must be exactly board_delivery"
+    granted_by = _identity(grant.get("granted_by"))
+    if granted_by is None or granted_by["name"].lower() != \
+            str(sender.get("name") or "").lower():
+        return None, "grant granted_by must be the envelope sender"
+    if grant.get("envelope_hash") != envelope.get("envelope_hash"):
+        return None, "grant is not bound to this envelope_hash"
+    grant_recipient = _identity(grant.get("recipient"))
+    if grant_recipient is None or \
+            grant_recipient["name"].lower() != \
+            recipient["name"].lower():
+        return None, "grant recipient does not match envelope"
+    grant_channels = grant.get("channels")
+    if not isinstance(grant_channels, list) \
+            or channel not in grant_channels or any(
+                c not in _TRANSPORT_CHANNELS
+                for c in grant_channels):
+        return None, "grant does not cover this channel"
+    grant_expires = _parse_iso(grant.get("expires_at"))
+    envelope_expires = _parse_iso(envelope.get("expires_at"))
+    issued = _parse_iso(envelope.get("issued_at"))
+    if grant_expires is None or grant_expires <= now:
+        return None, "grant is expired or has no valid expiry"
+    if envelope_expires is None or grant_expires > envelope_expires:
+        return None, "grant expiry must not outlive the envelope"
+    if issued is None or now < issued or now >= envelope_expires:
+        return None, "envelope is not valid at delivery time"
+    if grant.get("merge_authorized"):
+        return None, "grant claims merge authorization; refused"
+    return {"granted_by": granted_by, "scope": "board_delivery",
+            "recipient": recipient, "channels": grant_channels,
+            "expires_at": _iso(grant_expires),
+            "grant_hash": _hash(grant)}, None
+
+
+def _delivery_receipt(envelope: dict[str, Any], channel: str,
+                      recipient: dict[str, Any], chunk_index: Any,
+                      chunk_count: int, chunk_hash: Any,
+                      attempt: int, outcome: str, at: datetime,
+                      previous: str, evidence: str,
+                      external_ref: Any = None,
+                      failure: Any = None,
+                      delay: Any = None) -> dict[str, Any]:
+    body = {
+        "kind": "board-delivery-chunk-receipt",
+        "envelope_id": envelope.get("envelope_id"),
+        "envelope_hash": envelope.get("envelope_hash"),
+        "sequence": envelope.get("sequence"),
+        "channel": channel, "recipient": recipient,
+        "chunk_index": chunk_index, "chunk_count": chunk_count,
+        "chunk_hash": chunk_hash, "attempt": attempt,
+        "outcome": outcome, "at": _iso(at),
+        "external_ref": external_ref, "failure": failure,
+        "next_retry_delay_seconds": delay,
+        "evidence_class": evidence,
+        "idempotency_key": _hash({
+            "envelope_hash": envelope.get("envelope_hash"),
+            "channel": channel,
+            "recipient": recipient.get("name"),
+            "chunk_index": chunk_index})[:32],
+        "previous_receipt_hash": previous or None,
+        "external_send_performed_by_organ": False,
+        "merge_authorized": False,
+    }
+    return {**body, "receipt_hash": _hash(body)}
+
+
+def _seal_delivery_record(core: dict[str, Any]) -> dict[str, Any]:
+    record = {k: v for k, v in core.items()
+              if k != "record_hash"}
+    return {**record, "record_hash": _hash(record)}
+
+
+def _verify_delivery_record(record: Any) -> list[str]:
+    if not isinstance(record, dict):
+        return ["delivery_record_not_an_object"]
+    findings: list[str] = []
+    if record.get("kind") != "experiment-board-delivery" \
+            or record.get("version") != 1:
+        findings.append("delivery_record_kind_unrecognised")
+    if record.get("merge_authorized"):
+        findings.append("record_claims_merge_authorization")
+    body = {k: v for k, v in record.items() if k != "record_hash"}
+    if record.get("record_hash") != _hash(body):
+        findings.append("delivery_record_hash_mismatch")
+    if record.get("status") not in _DELIVERY_STATUSES:
+        findings.append("delivery_status_unrecognised")
+    receipts = record.get("receipts")
+    if not isinstance(receipts, list) or len(receipts) > 10000:
+        findings.append("delivery_receipts_invalid")
+        receipts = []
+    previous = None
+    for receipt in receipts:
+        if not isinstance(receipt, dict):
+            findings.append("delivery_receipt_invalid")
+            continue
+        rbody = {k: v for k, v in receipt.items()
+                 if k != "receipt_hash"}
+        if receipt.get("receipt_hash") != _hash(rbody):
+            findings.append("delivery_receipt_hash_mismatch")
+        if receipt.get("previous_receipt_hash") != previous:
+            findings.append("delivery_receipt_chain_broken")
+        if receipt.get("envelope_hash") != \
+                record.get("envelope_hash"):
+            findings.append("delivery_receipt_envelope_mismatch")
+        if receipt.get("merge_authorized"):
+            findings.append("receipt_claims_merge_authorization")
+        previous = receipt.get("receipt_hash")
+    delivered = record.get("delivered_chunks") or []
+    failed = record.get("failed_chunks") or []
+    count = record.get("chunk_count")
+    if not isinstance(count, int) or isinstance(count, bool) \
+            or count < 1 or any(
+                not isinstance(i, int) or not 1 <= i <= count
+                for i in list(delivered) + list(failed)) \
+            or set(delivered) & set(failed):
+        findings.append("delivery_chunk_sets_invalid")
+    return sorted(set(findings))
+
+
+def _replay_plan(record: dict[str, Any], now: datetime,
+                 envelope: Any = None) -> dict[str, Any]:
+    failed = list(record.get("failed_chunks") or [])
+    blocked: list[str] = []
+    if record.get("status") in ("applied", "handed_off",
+                                "received", "pending_ack"):
+        blocked.append("nothing_to_replay_delivery_complete")
+    if not failed and record.get("status") not in (
+            "ack_timeout_pending_retry",
+            "ack_timeout_dead_lettered",
+            "rejected_dead_lettered"):
+        blocked.append("no_failed_chunks_to_replay")
+    expires = None
+    if isinstance(envelope, dict):
+        expires = _parse_iso(envelope.get("expires_at"))
+        if envelope.get("envelope_hash") != \
+                record.get("envelope_hash"):
+            blocked.append("envelope_does_not_match_record")
+    if expires is not None and now >= expires:
+        blocked.append("envelope_expired_reencode_required")
+    resend = failed or list(range(
+        1, int(record.get("chunk_count") or 0) + 1))
+    return {
+        "replayable": not blocked,
+        "blocked_reasons": blocked,
+        "action": "board_delivery_deliver",
+        "resend_chunks": resend if not blocked else [],
+        "idempotency_keys": [
+            _hash({"envelope_hash": record.get("envelope_hash"),
+                   "channel": record.get("channel"),
+                   "recipient": (record.get("recipient") or {})
+                   .get("name"),
+                   "chunk_index": index})[:32]
+            for index in resend],
+        "requires_fresh_grant": True,
+        "requires_allowlists": True,
+        "envelope_expires_at": _iso(expires) if expires else None,
+        "steps": [
+            "re-encode if the envelope has expired; never replay "
+            "an expired envelope",
+            "issue a fresh board_delivery grant bound to the "
+            "envelope hash, recipient and channel",
+            "re-check sender/recipient/channel allowlists",
+            "resend only the named chunks through the injected "
+            "sender seam with the same idempotency keys",
+            "continue the chunk receipt hash chain from the "
+            "dead-letter record; do not restart it",
+            "a fixture replay never advances proof; only a "
+            "live seam plus a verified ack earns received/"
+            "applied"],
+        "merge_authorized": False,
+    }
+
+
+def _dead_letter(record_core: dict[str, Any], reason: str,
+                 now: datetime, envelope: Any = None
+                 ) -> dict[str, Any]:
+    plan = _replay_plan(record_core, now, envelope)
+    return {"reason": reason, "dead_lettered_at": _iso(now),
+            "failed_chunks": list(
+                record_core.get("failed_chunks") or []),
+            "replay_plan": plan, "merge_authorized": False}
+
+
+def board_delivery_deliver(spec: Any, sender: Any = None,
+                           clock: Any = None) -> dict[str, Any]:
+    """Deliver board envelope chunks via an injected sender seam.
+
+    Strictly authorised: a grant bound to the envelope hash,
+    recipient and channel, granted by the envelope sender, plus
+    sender/recipient/channel allowlists, all checked before any
+    chunk moves. The sender is a callable injected in code --
+    one callable, or a per-channel dict of callables -- called as
+    ``sender(channel, recipient, chunk_text, chunk_index,
+    chunk_count, envelope_id)``; the organ has no built-in
+    external send, credential or URL, and a sender named in JSON
+    data is refused. Each attempt issues a hash-chained chunk
+    receipt; failures retry bounded by policy with deterministic
+    backoff recorded (never slept; time comes from the injected
+    clock). Partial delivery is named, exhausted chunks
+    dead-letter with a replay plan, and fixture evidence -- any
+    seam not declaring ``evidence_class="live"`` -- never
+    advances proof past ``encoded``. A verified live ack earns
+    received/applied; merge is never authorised.
+    """
+    deliver_spec, problem = _coerce(spec, "transport", {})
+    if problem:
+        return _err("bad_input", problem)
+    if not isinstance(deliver_spec, dict):
+        return _err("bad_input", "transport must be an object")
+    spec = deliver_spec
+    if "sender" in spec or "sender_seam" in spec:
+        return _err("bad_input",
+                    "sender seam must be injected in code as a "
+                    "callable, never named in JSON data")
+    secret = _secret_value_scan(spec, skip=frozenset({"envelope"}))
+    if secret:
+        return _err("bad_input", secret)
+    envelope = spec.get("envelope")
+    if not isinstance(envelope, dict):
+        return _err("bad_input", "envelope is required")
+    secret = _secret_value_scan(envelope)
+    if secret:
+        return _err("bad_input", secret)
+    findings = _envelope_findings(envelope)
+    if findings:
+        return _err("bad_input",
+                    "envelope does not verify; refused, not "
+                    "delivered: " + ",".join(findings))
+    channel = str(spec.get("channel") or "").lower()
+    if channel not in _TRANSPORT_CHANNELS:
+        return _err("bad_input",
+                    "channel must be file|http|telegram|whatsapp")
+    seam = sender.get(channel) if isinstance(sender, dict) \
+        else sender
+    if not callable(seam):
+        return _err("bad_input",
+                    f"injected sender seam required for channel "
+                    f"{channel}; the organ has no built-in "
+                    "external send")
+    now = _delivery_now(clock, spec)
+    if now is None:
+        return _err("bad_input", "clock/now must be ISO-8601")
+    grant, problem = _delivery_grant_check(
+        spec, envelope, channel, now)
+    if problem:
+        return _err("refused", problem)
+    policy, problem = _delivery_policy(spec)
+    if problem:
+        return _err("bad_input", problem)
+    recipient = grant["recipient"]
+    cap = min(_TRANSPORT_CHANNELS[channel],
+              policy["chunk_size"] or _TRANSPORT_CHANNELS[channel])
+    chunks = _chunk_envelope(envelope, cap)
+    if len(chunks) > _TRANSPORT_MAX_CHUNKS:
+        return _err("bad_input", "chunking exceeds chunk cap")
+    chunk_hashes = [hashlib.sha256(c.encode()).hexdigest()
+                    for c in chunks]
+    replay_of = spec.get("replay_of") or spec.get("record")
+    receipts: list[dict[str, Any]] = []
+    delivered: set[int] = set()
+    attempts: dict[str, int] = {}
+    created = now
+    if replay_of is not None:
+        record_findings = _verify_delivery_record(replay_of)
+        if record_findings:
+            return _err("bad_input",
+                        "replay record does not verify: "
+                        + ",".join(record_findings))
+        if replay_of.get("envelope_hash") != \
+                envelope.get("envelope_hash") \
+                or replay_of.get("channel") != channel \
+                or (replay_of.get("recipient") or {}).get(
+                    "name", "").lower() != recipient["name"].lower():
+            return _err("refused",
+                        "replay record does not match envelope, "
+                        "channel and recipient")
+        plan = _replay_plan(replay_of, now, envelope)
+        if not plan["replayable"]:
+            return _err("refused",
+                        "not replayable: "
+                        + ",".join(plan["blocked_reasons"]))
+        if replay_of.get("chunk_hashes") != chunk_hashes:
+            return _err("refused",
+                        "replay chunking differs from the "
+                        "dead-letter record; use the same "
+                        "channel and chunk_size")
+        receipts = list(replay_of.get("receipts") or [])
+        delivered = set(replay_of.get("delivered_chunks") or [])
+        attempts = dict(replay_of.get("attempts") or {})
+        created = _parse_iso(replay_of.get("created_at")) or now
+        targets = plan["resend_chunks"]
+    else:
+        targets = list(range(1, len(chunks) + 1))
+    seam_evidence = getattr(seam, "evidence_class", None)
+    evidence = "live" if seam_evidence == "live" else "fixture"
+    ack_receipt = None
+    ack_at = None
+    failed: set[int] = set()
+    last_sent_at = None
+    for index in targets:
+        sent = False
+        for try_no in range(policy["max_attempts"]):
+            attempt = int(attempts.get(str(index), 0)) + 1
+            attempts[str(index)] = attempt
+            at = _delivery_now(clock, spec) or now
+            outcome, failure, external_ref = "failed", None, None
+            try:
+                result = seam(channel, recipient, chunks[index - 1],
+                              index, len(chunks),
+                              envelope["envelope_id"])
+            except Exception as exc:  # seam failure, named only
+                result = {"ok": False,
+                          "failure": f"sender_error:{type(exc).__name__}"}
+            if isinstance(result, bool):
+                result = {"ok": result}
+            elif isinstance(result, str):
+                result = {"ok": True, "external_ref": result}
+            if not isinstance(result, dict):
+                result = {"ok": False,
+                          "failure": "sender_result_unrecognised"}
+            if _secret_value_scan(result) or any(
+                    _SECRET_KEY.search(str(k))
+                    for k in result):
+                result = {"ok": False,
+                          "failure": "secret_refused_from_sender",
+                          "evidence_class":
+                              result.get("evidence_class")}
+            if result.get("evidence_class") != "live":
+                evidence = "fixture"
+            if result.get("ok") or result.get("sent"):
+                outcome, sent = "sent", True
+                external_ref = _packet_text(
+                    result.get("external_ref"), 200) or None
+                last_sent_at = at
+                if isinstance(result.get("ack"), dict):
+                    ack_receipt = result["ack"]
+                    ack_at = _parse_iso(
+                        result.get("ack_at")
+                        or ack_receipt.get("received_at")) or at
+            else:
+                failure = _packet_text(
+                    result.get("failure") or result.get("error")
+                    or "sender_refused", 120)
+            delay = None
+            if not sent and try_no < policy["max_attempts"] - 1:
+                base = policy["backoff_base_seconds"]
+                delay = min(
+                    policy["backoff_cap_seconds"],
+                    base * (2 ** (attempt - 1))
+                    + int(_hash({"envelope": envelope[
+                        "envelope_hash"], "chunk": index,
+                        "attempt": attempt})[:4], 16) % base)
+            receipts.append(_delivery_receipt(
+                envelope, channel, recipient, index, len(chunks),
+                chunk_hashes[index - 1], attempt, outcome, at,
+                receipts[-1]["receipt_hash"] if receipts else None,
+                evidence, external_ref, failure, delay))
+            if sent:
+                break
+        if sent:
+            delivered.add(index)
+        else:
+            failed.add(index)
+    failed -= delivered
+    updated = _delivery_now(clock, spec) or now
+    all_sent = len(delivered) == len(chunks) and not failed
+    proof = {"encoded": True, "handed_off": False,
+             "received": False, "applied": False}
+    ack_info = None
+    dead = None
+    ack_deadline = None
+    next_retry_at = None
+    if evidence != "live":
+        status = ("fixture_handed_off" if all_sent else
+                  "fixture_partial_delivery" if delivered
+                  else "fixture_failed")
+        proof_level = "encoded"
+    elif not all_sent:
+        status = ("partial_delivery_dead_lettered" if delivered
+                  else "dead_lettered")
+        proof_level = "encoded"
+    else:
+        proof["handed_off"] = True
+        proof_level = "handed_off"
+        status = "handed_off"
+        if policy["ack_timeout_seconds"] > 0 or \
+                policy["require_ack"]:
+            status = "pending_ack"
+            ack_deadline = _iso(
+                (last_sent_at or updated) + timedelta(
+                    seconds=policy["ack_timeout_seconds"]))
+        if ack_receipt is not None:
+            verified = board_transport_receipt(
+                {"envelope": envelope, "receipt": ack_receipt})
+            ack_info = {
+                "outcome": verified.get("outcome"),
+                "valid": bool(verified.get("valid")),
+                "receipt_hash": ack_receipt.get("receipt_hash"),
+                "ack_at": _iso(ack_at) if ack_at else None}
+            timed_out = bool(
+                policy["ack_timeout_seconds"] > 0 and ack_at
+                and last_sent_at and (ack_at - last_sent_at)
+                .total_seconds() > policy["ack_timeout_seconds"])
+            if timed_out:
+                status = "ack_timeout_pending_retry"
+                proof_level = "handed_off"
+                ack_info["outcome"] = "ack_timeout"
+                next_retry_at = _iso(updated + timedelta(
+                    seconds=policy["backoff_base_seconds"]))
+            elif not verified.get("valid"):
+                status = "pending_ack"
+                ack_info["outcome"] = "ack_invalid_not_proof"
+            elif verified.get("proof_level") == "applied":
+                status, proof_level = "applied", "applied"
+                proof.update(received=True, applied=True)
+                ack_deadline = None
+            elif ack_receipt.get("kind") == "board-transport-nack":
+                status = "rejected_dead_lettered"
+                proof_level = "received"
+                proof["received"] = True
+                ack_deadline = None
+            else:
+                status, proof_level = "received", "received"
+                proof["received"] = True
+                ack_deadline = None
+    core = {
+        "kind": "experiment-board-delivery", "version": 1,
+        "envelope_id": envelope["envelope_id"],
+        "envelope_hash": envelope["envelope_hash"],
+        "sequence": envelope["sequence"],
+        "sender": envelope["sender"], "recipient": recipient,
+        "channel": channel, "chunk_count": len(chunks),
+        "chunk_hashes": chunk_hashes,
+        "delivered_chunks": sorted(delivered),
+        "failed_chunks": sorted(failed),
+        "attempts": attempts, "receipts": receipts,
+        "status": status, "evidence_class": evidence,
+        "proof_level": proof_level, "proof": proof,
+        "ack": ack_info, "ack_deadline": ack_deadline,
+        "ack_timeout_count": 1 if status ==
+        "ack_timeout_pending_retry" else 0,
+        "next_retry_at": next_retry_at,
+        "policy": policy, "grant": grant,
+        "created_at": _iso(created), "updated_at": _iso(updated),
+        "replay_of_record_hash": (replay_of or {}).get(
+            "record_hash"),
+        "external_send_performed_by_organ": False,
+        "send_performed_by_injected_seam": bool(delivered),
+        "merge_authorized": False,
+    }
+    if status in ("partial_delivery_dead_lettered",
+                  "dead_lettered", "rejected_dead_lettered",
+                  "fixture_partial_delivery", "fixture_failed"):
+        reason = ("partial_delivery_chunks_exhausted" if delivered
+                  and failed else
+                  "recipient_nack" if status ==
+                  "rejected_dead_lettered" else
+                  "chunk_attempts_exhausted")
+        dead = _dead_letter(core, reason, updated, envelope)
+    core["dead_letter"] = dead
+    record = _seal_delivery_record(core)
+    summary = (
+        f"Board delivery {status} via {channel} to "
+        f"{recipient['name']}: {len(delivered)}/{len(chunks)} "
+        f"chunks sent by the injected seam, evidence "
+        f"{evidence}, proof {proof_level}"
+        + ("; fixture evidence never advances proof"
+           if evidence != "live" else "")
+        + ("; partial delivery is named, failed chunks "
+           "dead-lettered with a replay plan" if dead and
+           delivered and failed else "")
+        + ". Merge is not authorised.")
+    return {"ok": True, "action": "board_delivery_deliver",
+            "status": status, "record": record,
+            "receipts": receipts, "dead_letter": dead,
+            "delivered_chunks": sorted(delivered),
+            "failed_chunks": sorted(failed),
+            "partial_delivery": bool(delivered and failed),
+            "proof_level": proof_level, "proof": proof,
+            "evidence_class": evidence,
+            "delivered": proof_level in ("received", "applied"),
+            "external_send_performed_by_organ": False,
+            "send_performed_by_injected_seam": bool(delivered),
+            "summary": summary, "merge_authorized": False,
+            "gain_claimed": proof_level == "applied"}
+
+
+def _delivery_record_from(spec: dict[str, Any]
+                          ) -> tuple[dict[str, Any] | None,
+                                     str | None]:
+    record = spec.get("record") or spec.get("delivery_record")
+    if record is None and spec.get("kind") == \
+            "experiment-board-delivery":
+        record = spec
+    if not isinstance(record, dict):
+        return None, "delivery record is required"
+    findings = _verify_delivery_record(record)
+    if findings:
+        return None, ("delivery record does not verify: "
+                      + ",".join(findings))
+    return record, None
+
+
+def board_delivery_status(spec: Any, clock: Any = None
+                          ) -> dict[str, Any]:
+    """Pure read: verify a delivery record and name its state.
+
+    Recomputes the record hash and chunk receipt chain, then
+    reports the effective status at the injected clock: a
+    pending ack past its deadline is ``ack_timeout`` with retry
+    due/dead-letter named, partial and dead-lettered states keep
+    their names, and fixture records report proof ``encoded``
+    however they were sent. Mutates nothing, sends nothing.
+    """
+    status_spec, problem = _coerce(spec, "transport", {})
+    if problem:
+        return _err("bad_input", problem)
+    if not isinstance(status_spec, dict):
+        return _err("bad_input", "transport must be an object")
+    spec = status_spec
+    secret = _secret_value_scan(spec, skip=frozenset({"envelope"}))
+    if secret:
+        return _err("bad_input", secret)
+    record, problem = _delivery_record_from(spec)
+    if problem:
+        return _err("bad_input", problem)
+    now = _delivery_now(clock, spec)
+    if now is None:
+        return _err("bad_input", "clock/now must be ISO-8601")
+    effective = record["status"]
+    ack_overdue = False
+    retry_due = False
+    deadline = _parse_iso(record.get("ack_deadline"))
+    if effective == "pending_ack" and deadline and now > deadline:
+        ack_overdue = True
+        policy = record.get("policy") or {}
+        exhausted = int(record.get("ack_timeout_count") or 0) \
+            + 1 >= int(policy.get("max_attempts") or 3)
+        effective = ("ack_timeout_dead_lettered" if exhausted
+                     else "ack_timeout_pending_retry")
+        retry_due = not exhausted
+    next_retry = _parse_iso(record.get("next_retry_at"))
+    if effective == "ack_timeout_pending_retry" and next_retry \
+            and now >= next_retry:
+        retry_due = True
+    fixture = record.get("evidence_class") != "live"
+    proof = {"encoded": True, "handed_off": False,
+             "received": False, "applied": False} if fixture \
+        else dict(record.get("proof") or {})
+    return {"ok": True, "action": "board_delivery_status",
+            "status": record["status"],
+            "effective_status": effective,
+            "ack_overdue": ack_overdue, "retry_due": retry_due,
+            "ack_deadline": record.get("ack_deadline"),
+            "next_retry_at": record.get("next_retry_at"),
+            "delivered_chunks": record.get("delivered_chunks"),
+            "failed_chunks": record.get("failed_chunks"),
+            "partial_delivery": bool(
+                record.get("delivered_chunks")
+                and record.get("failed_chunks")),
+            "dead_letter": record.get("dead_letter"),
+            "replay_plan": _replay_plan(
+                record, now, spec.get("envelope")),
+            "evidence_class": record.get("evidence_class"),
+            "proof_level": "encoded" if fixture else
+            record.get("proof_level"),
+            "proof": proof, "record_hash": record["record_hash"],
+            "receipt_count": len(record.get("receipts") or []),
+            "external_send_performed": False,
+            "summary": (f"Board delivery {effective} via "
+                        f"{record.get('channel')}; proof "
+                        f"{'encoded (fixture)' if fixture else record.get('proof_level')}. "
+                        "Merge is not authorised."),
+            "merge_authorized": False, "gain_claimed": False}
+
+
+def board_delivery_replay_plan(spec: Any, clock: Any = None
+                               ) -> dict[str, Any]:
+    """Pure read: dead-letter replay plan, no send performed."""
+    plan_spec, problem = _coerce(spec, "transport", {})
+    if problem:
+        return _err("bad_input", problem)
+    if not isinstance(plan_spec, dict):
+        return _err("bad_input", "transport must be an object")
+    spec = plan_spec
+    secret = _secret_value_scan(spec, skip=frozenset({"envelope"}))
+    if secret:
+        return _err("bad_input", secret)
+    record, problem = _delivery_record_from(spec)
+    if problem:
+        return _err("bad_input", problem)
+    now = _delivery_now(clock, spec)
+    if now is None:
+        return _err("bad_input", "clock/now must be ISO-8601")
+    plan = _replay_plan(record, now, spec.get("envelope"))
+    return {"ok": True, "action": "board_delivery_replay_plan",
+            "status": record["status"], "replay_plan": plan,
+            "dead_letter": record.get("dead_letter"),
+            "external_send_performed": False,
+            "summary": ("Replay plan for dead-lettered board "
+                        "delivery: "
+                        + ("replayable with a fresh grant"
+                           if plan["replayable"] else
+                           "blocked: " + ",".join(
+                               plan["blocked_reasons"]))
+                        + "; plan only, nothing sent. Merge is "
+                        "not authorised."),
+            "merge_authorized": False, "gain_claimed": False}
+
+
+def board_delivery_ack(spec: Any, clock: Any = None
+                       ) -> dict[str, Any]:
+    """Apply a verified ack/nack receipt to a delivery record.
+
+    The ack is verified against the envelope by recomputation;
+    a late ack past the ack deadline is named ``ack_timeout``
+    and bounded-retry/dead-letter state is recorded instead of
+    proof. Fixture records never advance proof from an ack.
+    Returns the updated caller-owned record with the ack entry
+    hash-chained onto the chunk receipts.
+    """
+    ack_spec, problem = _coerce(spec, "transport", {})
+    if problem:
+        return _err("bad_input", problem)
+    if not isinstance(ack_spec, dict):
+        return _err("bad_input", "transport must be an object")
+    spec = ack_spec
+    secret = _secret_value_scan(spec, skip=frozenset({"envelope"}))
+    if secret:
+        return _err("bad_input", secret)
+    record, problem = _delivery_record_from(spec)
+    if problem:
+        return _err("bad_input", problem)
+    envelope = spec.get("envelope")
+    if not isinstance(envelope, dict) or envelope.get(
+            "envelope_hash") != record.get("envelope_hash"):
+        return _err("bad_input",
+                    "envelope matching the delivery record is "
+                    "required")
+    ack = spec.get("ack") or spec.get("ack_receipt") \
+        or spec.get("receipt")
+    if not isinstance(ack, dict):
+        return _err("bad_input", "ack receipt is required")
+    now = _delivery_now(clock, spec)
+    if now is None:
+        return _err("bad_input", "clock/now must be ISO-8601")
+    verified = board_transport_receipt(
+        {"envelope": envelope, "receipt": ack})
+    if not verified.get("valid"):
+        return {"ok": True, "action": "board_delivery_ack",
+                "status": record["status"],
+                "outcome": "ack_invalid_not_proof",
+                "findings": verified.get("findings"),
+                "record": record,
+                "proof_level": record.get("proof_level"),
+                "proof": record.get("proof"),
+                "external_send_performed": False,
+                "merge_authorized": False, "gain_claimed": False}
+    updated = copy.deepcopy(record)
+    deadline = _parse_iso(record.get("ack_deadline"))
+    ack_at = _parse_iso(ack.get("received_at")) or now
+    fixture = record.get("evidence_class") != "live"
+    policy = record.get("policy") or {}
+    if deadline and ack_at > deadline and not fixture:
+        count = int(record.get("ack_timeout_count") or 0) + 1
+        updated["ack_timeout_count"] = count
+        exhausted = count >= int(policy.get("max_attempts") or 3)
+        updated["status"] = ("ack_timeout_dead_lettered"
+                             if exhausted else
+                             "ack_timeout_pending_retry")
+        updated["next_retry_at"] = None if exhausted else _iso(
+            now + timedelta(seconds=int(
+                policy.get("backoff_base_seconds") or 5)))
+        outcome = "ack_timeout"
+    elif fixture:
+        updated["status"] = "fixture_ack_recorded"
+        updated["proof_level"] = "encoded"
+        updated["proof"] = {"encoded": True, "handed_off": False,
+                            "received": False, "applied": False}
+        outcome = "fixture_ack_not_proof"
+    elif verified.get("proof_level") == "applied":
+        updated["status"] = "applied"
+        updated["proof_level"] = "applied"
+        updated["proof"] = {"encoded": True, "handed_off": True,
+                            "received": True, "applied": True}
+        updated["ack_deadline"] = None
+        outcome = "accepted"
+    elif ack.get("kind") == "board-transport-nack":
+        updated["status"] = "rejected_dead_lettered"
+        updated["proof_level"] = "received"
+        updated["proof"] = {"encoded": True, "handed_off": True,
+                            "received": True, "applied": False}
+        updated["ack_deadline"] = None
+        outcome = str(ack.get("outcome") or "nack")
+    else:
+        updated["status"] = "received"
+        updated["proof_level"] = "received"
+        updated["proof"] = {"encoded": True, "handed_off": True,
+                            "received": True, "applied": False}
+        updated["ack_deadline"] = None
+        outcome = str(ack.get("outcome") or "received")
+    updated["ack"] = {"outcome": outcome, "valid": True,
+                      "receipt_hash": ack.get("receipt_hash"),
+                      "ack_at": _iso(ack_at)}
+    updated["updated_at"] = _iso(now)
+    receipts = list(updated.get("receipts") or [])
+    receipts.append(_delivery_receipt(
+        envelope, record["channel"], record["recipient"], None,
+        int(record["chunk_count"]), None, 0,
+        f"ack:{outcome}", now,
+        receipts[-1]["receipt_hash"] if receipts else None,
+        record.get("evidence_class") or "fixture",
+        ack.get("receipt_hash")))
+    updated["receipts"] = receipts
+    if updated["status"] in ("rejected_dead_lettered",
+                             "ack_timeout_dead_lettered"):
+        updated["dead_letter"] = _dead_letter(
+            updated, outcome, now, envelope)
+    sealed = _seal_delivery_record(updated)
+    return {"ok": True, "action": "board_delivery_ack",
+            "status": sealed["status"], "outcome": outcome,
+            "record": sealed, "proof_level": sealed["proof_level"],
+            "proof": sealed["proof"],
+            "dead_letter": sealed.get("dead_letter"),
+            "external_send_performed": False,
+            "summary": (f"Board delivery ack {outcome}: status "
+                        f"{sealed['status']}, proof "
+                        f"{sealed['proof_level']}. Merge is not "
+                        "authorised."),
+            "merge_authorized": False,
+            "gain_claimed": sealed["proof_level"] == "applied"}
+
+
 def _now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -4225,6 +5101,18 @@ _ASK_ROUTES = (
     ("recall", re.compile(
         r"\b(recall|remembered|learned|last time|"
         r"what did we learn)\b")),
+    ("board_delivery_replay_plan", re.compile(
+        r"\b(board delivery replay|delivery replay plan|"
+        r"replay plan for (the )?board|dead[- ]letter replay)\b")),
+    ("board_delivery_status", re.compile(
+        r"\b(board delivery status|delivery status|"
+        r"board dead[- ]letters?)\b")),
+    ("board_delivery_ack", re.compile(
+        r"\b(board delivery ack|ack(nowl)?edge (the )?board "
+        r"delivery)\b")),
+    ("board_delivery_deliver", re.compile(
+        r"\b(deliver (the )?board|board delivery|"
+        r"deliver (the )?envelope)\b")),
     ("board_transport_receipt", re.compile(
         r"\b(transport|envelope)\b[^.]*"
         r"\b(receipt|handed off|handoff)\b|"
@@ -4266,7 +5154,9 @@ def _ask(text: str, snapshot: Any, gap: Any, evidence: Any,
          memory: Any, lesson: Any, receipt: Any, limit: int,
          surface: str, runner: Any = None,
          board: Any = None,
-         transport: Any = None) -> dict[str, Any]:
+         transport: Any = None,
+         sender: Any = None,
+         clock: Any = None) -> dict[str, Any]:
     words = text.strip()
     if not words or len(words) > _MAX_TEXT:
         return _err("bad_input", f"text must be 1..{_MAX_TEXT} chars")
@@ -4296,6 +5186,19 @@ def _ask(text: str, snapshot: Any, gap: Any, evidence: Any,
     if route == "run":
         return run_experiment(runner if runner is not None
                               else evidence)
+    if route in ("board_delivery_deliver",
+                 "board_delivery_status",
+                 "board_delivery_replay_plan",
+                 "board_delivery_ack"):
+        payload = transport if transport is not None \
+            else evidence
+        if route == "board_delivery_deliver":
+            return board_delivery_deliver(payload, sender, clock)
+        if route == "board_delivery_ack":
+            return board_delivery_ack(payload, clock)
+        if route == "board_delivery_replay_plan":
+            return board_delivery_replay_plan(payload, clock)
+        return board_delivery_status(payload, clock)
     if route in ("board_transport_encode",
                  "board_transport_decode",
                  "board_transport_receipt"):
@@ -4328,14 +5231,19 @@ def self_evolving_dev(action: str = "status", text: str = "",
                       runner: Any = None, packet: Any = None,
                       board: Any = None,
                       transport: Any = None,
-                      limit: int = 20, *,
+                      limit: int = 20, sender: Any = None,
+                      clock: Any = None, *,
                       surface: str = "full") -> dict[str, Any]:
     """Plain-word self-evolving Dev surface.
 
     Actions: status|gaps|experiment|run|live_run|propose|evaluate|
     promotion_packet|review_board|review_board_import|
     board_transport_encode|board_transport_decode|
-    board_transport_receipt|verify|remember|recall|ask.
+    board_transport_receipt|board_delivery_deliver|
+    board_delivery_status|board_delivery_replay_plan|
+    board_delivery_ack|verify|remember|recall|ask.
+    ``sender``/``clock`` are code-injected seams for board
+    delivery only; they are never accepted from JSON data.
     Structured
     inputs accept objects
     or JSON
@@ -4371,7 +5279,11 @@ def self_evolving_dev(action: str = "status", text: str = "",
                             "review_board_import",
                             "board_transport_encode",
                             "board_transport_decode",
-                            "board_transport_receipt", "verify",
+                            "board_transport_receipt",
+                            "board_delivery_deliver",
+                            "board_delivery_status",
+                            "board_delivery_replay_plan",
+                            "board_delivery_ack", "verify",
                             "remember", "recall", "ask"],
                 "live_sources": sorted(_LIVE_TEMPLATES),
                 "get_actions": list(_GET_ACTIONS),
@@ -4380,6 +5292,9 @@ def self_evolving_dev(action: str = "status", text: str = "",
                            "promotion packet spec",
                            "review board spec/bundle",
                            "board transport envelope/chunks",
+                           "board delivery grant/allowlists/"
+                           "record (sender seam injected in "
+                           "code, never JSON)",
                            "caller-owned learned memory"],
                 "bounds": {"max_tools": _MAX_TOOLS,
                            "max_goals": _MAX_GOALS,
@@ -4428,6 +5343,22 @@ def self_evolving_dev(action: str = "status", text: str = "",
     if action == "board_transport_receipt":
         return board_transport_receipt(
             transport if transport is not None else evidence)
+    if action == "board_delivery_deliver":
+        return board_delivery_deliver(
+            transport if transport is not None else evidence,
+            sender, clock)
+    if action == "board_delivery_status":
+        return board_delivery_status(
+            transport if transport is not None else evidence,
+            clock)
+    if action == "board_delivery_replay_plan":
+        return board_delivery_replay_plan(
+            transport if transport is not None else evidence,
+            clock)
+    if action == "board_delivery_ack":
+        return board_delivery_ack(
+            transport if transport is not None else evidence,
+            clock)
     if action == "verify":
         receipt_value, problem = _coerce(receipt, "receipt", {})
         if problem:
@@ -4445,15 +5376,17 @@ def self_evolving_dev(action: str = "status", text: str = "",
     if action == "ask":
         return _ask(text, snapshot, gap, evidence, memory, lesson,
                     receipt, limit_i, surface, runner, board,
-                    transport)
+                    transport, sender, clock)
     return _err("bad_input",
                 "action must be status|gaps|experiment|run|live_run|"
                 "propose|evaluate|promotion_packet|"
                 "review_board|review_board_import|"
                 "board_transport_encode|"
                 "board_transport_decode|"
-                "board_transport_receipt|verify|"
-                "remember|recall|ask")
+                "board_transport_receipt|"
+                "board_delivery_deliver|board_delivery_status|"
+                "board_delivery_replay_plan|board_delivery_ack|"
+                "verify|remember|recall|ask")
 
 
 def register(registry: Any) -> None:
@@ -4494,8 +5427,18 @@ def register(registry: Any) -> None:
             "out-of-order/expired/stale named, ack/nack "
             "receipts, dissent preserved; codec and plan only, "
             "no external send, encoded is not handed off is "
-            "not received is not applied), verify unsigned "
-            "tamper-evidence receipts, and recall hash-chained "
+            "not received is not applied), deliver that board "
+            "only through a sender callable injected in code "
+            "per channel under a grant bound to envelope hash/"
+            "recipient/channel plus sender/recipient/channel "
+            "allowlists (hash-chained chunk receipts, ack "
+            "timeout and bounded retry on an injected clock, "
+            "partial delivery and dead letters named with a "
+            "replay plan, fixture evidence never advances "
+            "proof past encoded; status/replay-plan pure "
+            "reads over POST, deliver/ack POST writes), "
+            "verify unsigned tamper-evidence receipts, and "
+            "recall hash-chained "
             "learned lessons. Plain words: 'what capability gaps "
             "should we fix next', 'design an experiment for this "
             "gap', 'run the experiment trials', 'run a live "
@@ -4519,6 +5462,10 @@ def register(registry: Any) -> None:
                 "board_transport_encode",
                 "board_transport_decode",
                 "board_transport_receipt",
+                "board_delivery_deliver",
+                "board_delivery_status",
+                "board_delivery_replay_plan",
+                "board_delivery_ack",
                 "verify", "remember", "recall", "ask")
         },
         needs_brain=False,
@@ -4532,6 +5479,8 @@ def register(registry: Any) -> None:
                        "review.board-envelope",
                        "review.board-chunks",
                        "review.board-ledger",
+                       "review.board-delivery-grant",
+                       "review.board-delivery-record",
                        "memory.lessons"],
             "outputs": ["capability.gap-report",
                         "experiment.design",
@@ -4545,6 +5494,9 @@ def register(registry: Any) -> None:
                         "review.board-envelope",
                         "review.board-chunks",
                         "review.board-transport-receipt",
+                        "review.board-delivery-record",
+                        "review.board-delivery-receipts",
+                        "review.board-dead-letter",
                         "memory.lessons"],
             "cost": ["local", "net.out"],
             "latency": ["local", "network"],
@@ -4557,7 +5509,11 @@ def register(registry: Any) -> None:
                       "review_board|review_board_import|"
                       "board_transport_encode|"
                       "board_transport_decode|"
-                      "board_transport_receipt|verify|"
+                      "board_transport_receipt|"
+                      "board_delivery_deliver|"
+                      "board_delivery_status|"
+                      "board_delivery_replay_plan|"
+                      "board_delivery_ack|verify|"
                       "remember|recall|ask",
             "text": "str — plain-word request or recall query",
             "snapshot": "object|JSON — {tools, goals, "
@@ -4637,7 +5593,27 @@ def register(registry: Any) -> None:
                          "handoff {channel, external_ref, at, "
                          "by} claim-unverified | receipt} "
                          "proof handed_off/received/applied "
-                         "never blurred; merge never "
+                         "never blurred; "
+                         "board_delivery_deliver: {envelope, "
+                         "channel file|http|telegram|whatsapp, "
+                         "grant {granted_by=sender, scope "
+                         "board_delivery, envelope_hash, "
+                         "recipient, channels, expires_at}, "
+                         "allowed_senders, allowed_recipients, "
+                         "allowed_channels, policy "
+                         "{max_attempts 1..5, "
+                         "ack_timeout_seconds, backoff bounds, "
+                         "require_ack}, replay_of?} with sender "
+                         "seam and clock injected in code only, "
+                         "never JSON; hash-chained chunk "
+                         "receipts, partial/dead-letter named, "
+                         "fixture never advances proof; "
+                         "board_delivery_status/"
+                         "board_delivery_replay_plan: {record, "
+                         "envelope?, now?} pure reads; "
+                         "board_delivery_ack: {record, "
+                         "envelope, ack} verified ack, late "
+                         "ack named ack_timeout; merge never "
                          "authorised",
             "limit": "int — gaps/lessons returned, 1..50",
         },
@@ -4652,6 +5628,9 @@ def register(registry: Any) -> None:
             "convene the review board",
             "transport the review board envelope",
             "receive the board transport envelope",
+            "deliver the board envelope",
+            "board delivery status",
+            "board delivery replay plan",
             "what did we learn last time",
         ],
     )
@@ -4665,9 +5644,12 @@ def register(registry: Any) -> None:
                                packet: Any = None,
                                board: Any = None,
                                transport: Any = None,
-                               limit: int = 20) -> dict[str, Any]:
+                               limit: int = 20,
+                               sender: Any = None,
+                               clock: Any = None) -> dict[str, Any]:
         return self_evolving_dev(
             action=action, text=text, snapshot=snapshot, gap=gap,
             evidence=evidence, memory=memory, lesson=lesson,
             receipt=receipt, runner=runner, packet=packet,
-            board=board, transport=transport, limit=limit)
+            board=board, transport=transport, limit=limit,
+            sender=sender, clock=clock)

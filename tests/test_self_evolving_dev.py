@@ -2364,5 +2364,469 @@ class BoardTransportTests(unittest.TestCase):
         self.assertFalse(out["merge_authorized"])
 
 
+def _delivery_spec(encoded, **over):
+    envelope = encoded["envelope"]
+    spec = {
+        "envelope": envelope, "channel": "telegram",
+        "chunk_size": 1000, "now": "2026-12-25T20:10:00Z",
+        "grant": {"granted_by": "Merlin",
+                  "scope": "board_delivery",
+                  "envelope_hash": envelope["envelope_hash"],
+                  "recipient": "Striker",
+                  "channels": ["telegram", "file"],
+                  "expires_at": "2026-12-25T20:30:00Z"},
+        "allowed_senders": ["Merlin"],
+        "allowed_recipients": ["Striker"],
+        "allowed_channels": ["telegram", "file"],
+        "policy": {"max_attempts": 3,
+                   "ack_timeout_seconds": 300,
+                   "backoff_base_seconds": 5,
+                   "backoff_cap_seconds": 60}}
+    spec.update(over)
+    return spec
+
+
+def _live_sender(calls=None, fail_chunks=(), ack=None,
+                 flaky=None):
+    state = {"seen": {}}
+
+    def sender(channel, recipient, chunk, index, count,
+               envelope_id):
+        if calls is not None:
+            calls.append((channel, recipient["name"], index,
+                          count, envelope_id))
+        state["seen"][index] = state["seen"].get(index, 0) + 1
+        if index in fail_chunks:
+            return {"ok": False, "failure": "channel_down",
+                    "evidence_class": "live"}
+        if flaky and state["seen"][index] <= flaky.get(index, 0):
+            return {"ok": False, "failure": "transient",
+                    "evidence_class": "live"}
+        out = {"ok": True, "external_ref": f"msg-{index}",
+               "evidence_class": "live"}
+        if ack is not None and index == count:
+            out["ack"] = ack
+        return out
+
+    sender.evidence_class = "live"
+    return sender
+
+
+class BoardDeliveryTests(unittest.TestCase):
+    def test_live_delivery_pending_ack_then_ack_applies(self):
+        encoded = _encode()
+        calls = []
+        out = self_evolving_dev(
+            "board_delivery_deliver",
+            transport=_delivery_spec(encoded),
+            sender={"telegram": _live_sender(calls)})
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["status"], "pending_ack")
+        self.assertEqual(out["proof_level"], "handed_off")
+        self.assertTrue(out["proof"]["handed_off"])
+        self.assertFalse(out["proof"]["received"])
+        self.assertFalse(out["proof"]["applied"])
+        self.assertFalse(out["delivered"])
+        self.assertFalse(out["external_send_performed_by_organ"])
+        self.assertTrue(out["send_performed_by_injected_seam"])
+        self.assertFalse(out["merge_authorized"])
+        self.assertGreater(len(calls), 1)
+        receipts = out["receipts"]
+        self.assertEqual(receipts[0]["previous_receipt_hash"],
+                         None)
+        for prev, cur in zip(receipts, receipts[1:]):
+            self.assertEqual(cur["previous_receipt_hash"],
+                             prev["receipt_hash"])
+        record = out["record"]
+        snapshot = copy.deepcopy(record)
+        status = self_evolving_dev(
+            "board_delivery_status",
+            transport={"record": record,
+                       "envelope": encoded["envelope"],
+                       "now": "2026-12-25T20:12:00Z"})
+        self.assertEqual(status["effective_status"],
+                         "pending_ack")
+        self.assertEqual(record, snapshot)  # pure read
+        ack = _decode(encoded)["receipt"]
+        applied = self_evolving_dev(
+            "board_delivery_ack",
+            transport={"record": record,
+                       "envelope": encoded["envelope"],
+                       "ack": ack,
+                       "now": "2026-12-25T20:12:00Z"})
+        self.assertEqual(applied["status"], "applied")
+        self.assertEqual(applied["proof_level"], "applied")
+        self.assertTrue(applied["proof"]["applied"])
+        self.assertTrue(applied["gain_claimed"])
+        self.assertFalse(applied["merge_authorized"])
+        self.assertEqual(
+            applied["record"]["receipts"][-1]
+            ["previous_receipt_hash"],
+            receipts[-1]["receipt_hash"])
+
+    def test_live_ack_in_sender_return_applies(self):
+        encoded = _encode()
+        ack = _decode(encoded)["receipt"]
+        out = self_evolving_dev(
+            "board_delivery_deliver",
+            transport=_delivery_spec(encoded),
+            sender=_live_sender(ack=ack))
+        self.assertEqual(out["status"], "applied")
+        self.assertTrue(out["delivered"])
+        self.assertTrue(out["proof"]["received"])
+
+    def test_fixture_never_advances_proof(self):
+        encoded = _encode()
+
+        def fixture_sender(channel, recipient, chunk, index,
+                           count, envelope_id):
+            return {"ok": True, "external_ref": f"fx-{index}"}
+
+        out = self_evolving_dev(
+            "board_delivery_deliver",
+            transport=_delivery_spec(
+                encoded, evidence_class="live"),
+            sender=fixture_sender)
+        self.assertEqual(out["status"], "fixture_handed_off")
+        self.assertEqual(out["evidence_class"], "fixture")
+        self.assertEqual(out["proof_level"], "encoded")
+        self.assertFalse(out["proof"]["handed_off"])
+        self.assertFalse(out["delivered"])
+        ack = _decode(encoded)["receipt"]
+        acked = self_evolving_dev(
+            "board_delivery_ack",
+            transport={"record": out["record"],
+                       "envelope": encoded["envelope"],
+                       "ack": ack,
+                       "now": "2026-12-25T20:12:00Z"})
+        self.assertEqual(acked["outcome"],
+                         "fixture_ack_not_proof")
+        self.assertEqual(acked["proof_level"], "encoded")
+        self.assertFalse(acked["proof"]["applied"])
+        status = self_evolving_dev(
+            "board_delivery_status",
+            transport={"record": out["record"],
+                       "now": "2026-12-25T20:12:00Z"})
+        self.assertEqual(status["proof_level"], "encoded")
+
+    def test_strict_grant_and_allowlists(self):
+        encoded = _encode()
+        sender = _live_sender()
+        cases = []
+        spec = _delivery_spec(encoded)
+        del spec["grant"]
+        cases.append(spec)
+        spec = _delivery_spec(encoded)
+        spec["grant"] = dict(spec["grant"], scope="send_anything")
+        cases.append(spec)
+        spec = _delivery_spec(encoded)
+        spec["grant"] = dict(spec["grant"], granted_by="Striker")
+        cases.append(spec)
+        spec = _delivery_spec(encoded)
+        spec["grant"] = dict(spec["grant"],
+                             envelope_hash="b" * 64)
+        cases.append(spec)
+        spec = _delivery_spec(encoded)
+        spec["grant"] = dict(spec["grant"], recipient="Vrede")
+        cases.append(spec)
+        spec = _delivery_spec(encoded)
+        spec["grant"] = dict(spec["grant"], channels=["file"])
+        cases.append(spec)
+        spec = _delivery_spec(encoded)
+        spec["grant"] = dict(
+            spec["grant"], expires_at="2026-12-25T20:05:00Z")
+        cases.append(spec)
+        cases.append(_delivery_spec(
+            encoded, allowed_recipients=["Vrede"]))
+        cases.append(_delivery_spec(
+            encoded, allowed_senders=["Vrede"]))
+        cases.append(_delivery_spec(
+            encoded, allowed_channels=["file"]))
+        cases.append(_delivery_spec(encoded, sender="telegram"))
+        for spec in cases:
+            out = self_evolving_dev(
+                "board_delivery_deliver", transport=spec,
+                sender=sender)
+            self.assertFalse(out["ok"], out)
+        out = self_evolving_dev(
+            "board_delivery_deliver",
+            transport=_delivery_spec(encoded))
+        self.assertFalse(out["ok"])
+        self.assertIn("injected sender seam", out["error"])
+        out = self_evolving_dev(
+            "board_delivery_deliver",
+            transport=_delivery_spec(encoded),
+            sender={"file": sender})
+        self.assertFalse(out["ok"])
+        self.assertIn("telegram", out["error"])
+
+    def test_partial_dead_letter_replay_only_failed(self):
+        encoded = _encode()
+        out = self_evolving_dev(
+            "board_delivery_deliver",
+            transport=_delivery_spec(encoded),
+            sender=_live_sender(fail_chunks={2}))
+        self.assertEqual(out["status"],
+                         "partial_delivery_dead_lettered")
+        self.assertTrue(out["partial_delivery"])
+        self.assertEqual(out["failed_chunks"], [2])
+        self.assertEqual(out["proof_level"], "encoded")
+        self.assertFalse(out["proof"]["handed_off"])
+        dead = out["dead_letter"]
+        self.assertEqual(dead["reason"],
+                         "partial_delivery_chunks_exhausted")
+        plan_out = self_evolving_dev(
+            "board_delivery_replay_plan",
+            transport={"record": out["record"],
+                       "envelope": encoded["envelope"],
+                       "now": "2026-12-25T20:15:00Z"})
+        plan = plan_out["replay_plan"]
+        self.assertTrue(plan["replayable"])
+        self.assertEqual(plan["resend_chunks"], [2])
+        self.assertTrue(plan["requires_fresh_grant"])
+        self.assertFalse(plan_out["external_send_performed"])
+        calls = []
+        replay = self_evolving_dev(
+            "board_delivery_deliver",
+            transport=_delivery_spec(
+                encoded, replay_of=out["record"],
+                now="2026-12-25T20:16:00Z"),
+            sender=_live_sender(calls))
+        self.assertTrue(replay["ok"], replay)
+        self.assertEqual([c[2] for c in calls], [2])
+        self.assertEqual(replay["status"], "pending_ack")
+        self.assertEqual(replay["failed_chunks"], [])
+        self.assertEqual(
+            replay["receipts"][len(out["receipts"])]
+            ["previous_receipt_hash"],
+            out["receipts"][-1]["receipt_hash"])
+
+    def test_bounded_retry_with_recorded_backoff(self):
+        encoded = _encode()
+        out = self_evolving_dev(
+            "board_delivery_deliver",
+            transport=_delivery_spec(encoded),
+            sender=_live_sender(flaky={1: 2}))
+        self.assertEqual(out["status"], "pending_ack")
+        first = [r for r in out["receipts"]
+                 if r["chunk_index"] == 1]
+        self.assertEqual([r["outcome"] for r in first],
+                         ["failed", "failed", "sent"])
+        self.assertIsNotNone(first[0]["next_retry_delay_seconds"])
+        self.assertLessEqual(first[0]["next_retry_delay_seconds"],
+                             60)
+        spec = _delivery_spec(encoded)
+        spec["policy"] = dict(spec["policy"], max_attempts=2)
+        out = self_evolving_dev(
+            "board_delivery_deliver", transport=spec,
+            sender=_live_sender(fail_chunks=set(range(1, 100))))
+        self.assertEqual(out["status"], "dead_lettered")
+        self.assertTrue(all(
+            v == 2 for v in out["record"]["attempts"].values()))
+        spec = _delivery_spec(encoded)
+        spec["policy"] = dict(spec["policy"], max_attempts=99)
+        self.assertFalse(self_evolving_dev(
+            "board_delivery_deliver", transport=spec,
+            sender=_live_sender())["ok"])
+
+    def test_ack_timeout_named_and_bounded(self):
+        encoded = _encode()
+        out = self_evolving_dev(
+            "board_delivery_deliver",
+            transport=_delivery_spec(encoded),
+            sender=_live_sender())
+        status = self_evolving_dev(
+            "board_delivery_status",
+            transport={"record": out["record"],
+                       "envelope": encoded["envelope"],
+                       "now": "2026-12-25T20:20:00Z"})
+        self.assertTrue(status["ack_overdue"])
+        self.assertEqual(status["effective_status"],
+                         "ack_timeout_pending_retry")
+        self.assertTrue(status["retry_due"])
+        ack = _decode(encoded,
+                      received_at="2026-12-25T20:20:00Z")["receipt"]
+        late = self_evolving_dev(
+            "board_delivery_ack",
+            transport={"record": out["record"],
+                       "envelope": encoded["envelope"],
+                       "ack": ack,
+                       "now": "2026-12-25T20:20:00Z"})
+        self.assertEqual(late["outcome"], "ack_timeout")
+        self.assertEqual(late["status"],
+                         "ack_timeout_pending_retry")
+        self.assertFalse(late["proof"]["applied"])
+        self.assertIsNotNone(late["record"]["next_retry_at"])
+
+    def test_nack_dead_letters_and_invalid_ack_not_proof(self):
+        encoded = _encode()
+        nack = _decode(encoded, receiver="Vrede")["receipt"]
+        self.assertEqual(nack["kind"], "board-transport-nack")
+        out = self_evolving_dev(
+            "board_delivery_deliver",
+            transport=_delivery_spec(encoded),
+            sender=_live_sender(ack=nack))
+        self.assertEqual(out["status"],
+                         "rejected_dead_lettered")
+        self.assertEqual(out["proof_level"], "received")
+        self.assertTrue(out["proof"]["received"])
+        self.assertFalse(out["proof"]["applied"])
+        self.assertIsNotNone(out["dead_letter"])
+        pending = self_evolving_dev(
+            "board_delivery_deliver",
+            transport=_delivery_spec(encoded),
+            sender=_live_sender())
+        forged = dict(_decode(encoded)["receipt"],
+                      outcome="accepted", sequence=9)
+        invalid = self_evolving_dev(
+            "board_delivery_ack",
+            transport={"record": pending["record"],
+                       "envelope": encoded["envelope"],
+                       "ack": forged,
+                       "now": "2026-12-25T20:12:00Z"})
+        self.assertEqual(invalid["outcome"],
+                         "ack_invalid_not_proof")
+        self.assertEqual(invalid["status"], "pending_ack")
+
+    def test_secret_refusal_not_echoed(self):
+        token = "ghp_" + "A" * 24
+        encoded = _encode()
+        spec = _delivery_spec(encoded)
+        spec["grant"] = dict(spec["grant"], note=f"see {token}")
+        out = self_evolving_dev(
+            "board_delivery_deliver", transport=spec,
+            sender=_live_sender())
+        self.assertFalse(out["ok"])
+        self.assertNotIn(token, json.dumps(out))
+
+        def leaky(channel, recipient, chunk, index, count,
+                  envelope_id):
+            return {"ok": True, "external_ref": token,
+                    "evidence_class": "live"}
+
+        leaky.evidence_class = "live"
+        out = self_evolving_dev(
+            "board_delivery_deliver",
+            transport=_delivery_spec(encoded), sender=leaky)
+        self.assertEqual(out["status"], "dead_lettered")
+        self.assertNotIn(token, json.dumps(out))
+        self.assertIn("secret_refused_from_sender",
+                      json.dumps(out))
+
+    def test_tampered_record_and_expired_or_broadcast(self):
+        encoded = _encode()
+        out = self_evolving_dev(
+            "board_delivery_deliver",
+            transport=_delivery_spec(encoded),
+            sender=_live_sender())
+        forged = copy.deepcopy(out["record"])
+        forged["status"] = "applied"
+        status = self_evolving_dev(
+            "board_delivery_status",
+            transport={"record": forged,
+                       "now": "2026-12-25T20:12:00Z"})
+        self.assertFalse(status["ok"])
+        forged = copy.deepcopy(out["record"])
+        forged["receipts"][0]["outcome"] = "sent"
+        forged["receipts"][0]["external_ref"] = "forged"
+        status = self_evolving_dev(
+            "board_delivery_status",
+            transport={"record": forged,
+                       "now": "2026-12-25T20:12:00Z"})
+        self.assertFalse(status["ok"])
+        expired = self_evolving_dev(
+            "board_delivery_deliver",
+            transport=_delivery_spec(
+                encoded, now="2026-12-25T21:30:00Z"),
+            sender=_live_sender())
+        self.assertFalse(expired["ok"])
+        broadcast = _encode(recipient=None)
+        spec = _delivery_spec(broadcast)
+        out = self_evolving_dev(
+            "board_delivery_deliver", transport=spec,
+            sender=_live_sender())
+        self.assertFalse(out["ok"])
+        self.assertIn("recipient", out["error"])
+
+    def test_plain_word_status_registry_endpoint_parity(self):
+        status = self_evolving_dev()
+        for action in ("board_delivery_deliver",
+                       "board_delivery_status",
+                       "board_delivery_replay_plan",
+                       "board_delivery_ack"):
+            self.assertIn(action, status["actions"])
+        encoded = _encode()
+        delivered = self_evolving_dev(
+            "ask", text="deliver the board envelope",
+            transport=_delivery_spec(encoded),
+            sender=_live_sender())
+        self.assertEqual(delivered["status"], "pending_ack")
+        read = self_evolving_dev(
+            "ask", text="board delivery status",
+            transport={"record": delivered["record"],
+                       "now": "2026-12-25T20:12:00Z"})
+        self.assertEqual(read["action"], "board_delivery_status")
+        plan = self_evolving_dev(
+            "ask", text="board delivery replay plan",
+            transport={"record": delivered["record"],
+                       "now": "2026-12-25T20:12:00Z"})
+        self.assertEqual(plan["action"],
+                         "board_delivery_replay_plan")
+        import pathlib
+        endpoint = pathlib.Path(
+            "nomorals/api/devon_endpoints.py").read_text()
+        self.assertIn("board_delivery_deliver", endpoint)
+        self.assertIn("board_delivery_status", endpoint)
+        self.assertIn("GET is pure reads only", endpoint)
+        self.assertIn("POST writes", endpoint)
+        import enum
+        import sys
+        import types
+        policy = types.ModuleType("nomorals.core.policy")
+        policy.Capability = enum.Enum(
+            "Capability", ["AGENT_PLAN"])
+        core = types.ModuleType("nomorals.core")
+        core.policy = policy
+        saved = {name: sys.modules.get(name) for name in
+                 ("nomorals.core", "nomorals.core.policy")}
+        sys.modules["nomorals.core"] = core
+        sys.modules["nomorals.core.policy"] = policy
+        captured = {}
+
+        class FakeRegistry:
+            def register(self, name, **kwargs):
+                captured.update(kwargs, name=name)
+
+                def decorate(func):
+                    captured["func"] = func
+                    return func
+
+                return decorate
+
+        try:
+            evolve_module.register(FakeRegistry())
+        finally:
+            for name, module in saved.items():
+                if module is None:
+                    sys.modules.pop(name, None)
+                else:
+                    sys.modules[name] = module
+        self.assertEqual(captured["name"], "self_evolving_dev")
+        for action in ("board_delivery_deliver",
+                       "board_delivery_status",
+                       "board_delivery_replay_plan",
+                       "board_delivery_ack"):
+            self.assertIn(action,
+                          captured["action_capabilities"])
+        self.assertIn("review.board-delivery-record",
+                      captured["metadata"]["graph"]["outputs"])
+        out = captured["func"](
+            action="board_delivery_deliver",
+            transport=_delivery_spec(encoded),
+            sender=_live_sender())
+        self.assertEqual(out["status"], "pending_ack")
+        self.assertFalse(out["merge_authorized"])
+
+
 if __name__ == "__main__":
     unittest.main()
