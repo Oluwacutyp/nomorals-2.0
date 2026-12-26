@@ -724,7 +724,10 @@ def test_button_menus_wa_tg_numbered(arena):
     # model-level renders
     menu = build_menu("wallet", {"dirty_name": "dirty cash"})
     assert render_whatsapp(menu)["kind"] == "list"
-    assert parse_reply("2", menu) == "deposit"
+    # wave 281 Treasury Card: quick actions lead the wallet
+    # menu; legacy delivered-button ids still resolve
+    assert parse_reply("1", menu) == "deposit_all"
+    assert parse_reply("arena:deposit", menu) == "deposit_all"
     assert "dirty cash" in render_numbered(menu)
     assert render_telegram(menu)["keyboard"]
     commands = declared_commands()

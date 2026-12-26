@@ -33,6 +33,12 @@ persisted fairness, ledger notify), routes the 57 primaries +
 role/message-id exactly-once, and preserves the PvP/content
 ``/arena`` verbs untouched.
 
+Waves 281-282 add the Treasury Card (``.treasury_card``):
+text + image wallet card, quick actions carrying their leaf
+arguments, honest aggregated net worth across departments,
+living generated daily/seasonal state in the rotating
+Neon Empire / Royal Ledger / Lagos Pop identity.
+
 Wave-by-wave arena reports are in git history
 (compacted wave 62).
 """
@@ -47,6 +53,12 @@ from .events import (advance_events, calendar_anchors,
                      novelty_score, validate_candidate)
 from .living import (advance_living, headline_novelty,
                      living_effects, living_snapshot, news_feed)
+from .treasury_card import (DEEP_DOORS, PLAIN_HINTS,
+                            QUICK_ACTIONS, TreasuryCardError,
+                            aggregate_snapshot,
+                            build_treasury_packet, core_snapshot,
+                            living_wallet_state,
+                            treasury_integrator_bundle)
 from .menus import (COMMAND_INTENTS, MENUS, build_menu,
                     declared_commands, parse_reply,
                     render_numbered, render_telegram,
@@ -287,4 +299,10 @@ __all__ = [
     "audit_guilds", "declared_guild_commands",
     "generate_charter", "generate_quest_board",
     "guild_integrator_bundle", "resolve_guild_policy",
+    # waves 281-282: Treasury Card (living wallet card,
+    # quick actions, aggregated net worth, deep doors)
+    "TreasuryCardError", "QUICK_ACTIONS", "DEEP_DOORS",
+    "PLAIN_HINTS", "core_snapshot", "aggregate_snapshot",
+    "living_wallet_state", "build_treasury_packet",
+    "treasury_integrator_bundle",
 ]

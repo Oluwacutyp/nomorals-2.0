@@ -47,6 +47,10 @@ class MenuAction:
     command: str            # declared command intent name
     phase: str = "any"      # any | day | night | 24/7
     hint: str = ""
+    # Wave 281: arguments the leaf needs, carried by the tap
+    # itself (deposit-all taps really deposit all) instead of
+    # dead-ending on a usage error asking for an amount.
+    args: tuple = ()
 
 
 @dataclass
@@ -61,8 +65,8 @@ class Menu:
 
 
 def _a(id: str, label: str, command: str, phase: str = "any",
-       hint: str = "") -> MenuAction:
-    return MenuAction(id, label, command, phase, hint)
+       hint: str = "", args: tuple = ()) -> MenuAction:
+    return MenuAction(id, label, command, phase, hint, tuple(args))
 
 
 #: Declared menu tree.  Labels are defaults; theme names (club,
@@ -114,13 +118,27 @@ MENUS: dict[str, dict[str, Any]] = {
            "arena_seasonal", "24/7"),
         _a("home", "⬅ Back", "arena_home"),
     ]},
-    "wallet": {"title": "👛 Wallet & bank", "actions": [
-        _a("balance", "Balance", "arena_wallet", "24/7"),
-        _a("deposit", "Deposit (clean)", "arena_deposit", "24/7"),
-        _a("withdraw", "Withdraw", "arena_withdraw", "24/7"),
-        _a("interest", "Claim interest", "arena_interest", "24/7"),
-        _a("launder", "Launder {dirty_name}", "arena_launder"),
-        _a("shield", "Robbery shield", "arena_shield"),
+    # Wave 281 Treasury Card: quick actions first (deposit
+    # all / crypto desk / stocks / board), each carrying its
+    # leaf arguments; deep doors follow within the WA cap.
+    "wallet": {"title": "👛 Treasury Card", "actions": [
+        _a("deposit_all", "🏦 Deposit all", "arena_deposit",
+           "24/7", "Clean money into the bank vault", ("all",)),
+        _a("crypto_desk", "🪙 Crypto desk", "arena_markets",
+           "24/7", "Crypto prices, 24/7", ("crypto",)),
+        _a("stocks_desk", "📈 Stocks", "arena_markets",
+           "24/7", "Stock prices, 24/7", ("stocks",)),
+        _a("board_door", "🎲 Board", "arena_board", "24/7",
+           "Devon Board game, 24/7"),
+        _a("withdraw_all", "💸 Withdraw all", "arena_withdraw",
+           "24/7", "Bank vault back to wallet", ("all",)),
+        _a("interest", "✨ Claim interest", "arena_interest",
+           "24/7"),
+        _a("launder_all", "🧺 Launder {dirty_name} (all)",
+           "arena_launder", "any", "", ("all",)),
+        _a("portfolio_door", "🧾 Portfolio", "arena_portfolio",
+           "24/7", "Holdings and profit/loss"),
+        _a("shield", "🛡 Robbery shield", "arena_shield"),
         _a("home", "⬅ Back", "arena_home"),
     ]},
     "work_menu": {"title": "💼 Work", "actions": [
@@ -195,7 +213,8 @@ COMMAND_INTENTS: tuple[dict[str, Any], ...] = (
      "blurb": "Daily check-in streak (tenant-local day)"},
     {"name": "arena_wallet", "aliases": ["wallet"],
      "args": "", "phase": "24/7", "menu": "wallet",
-     "blurb": "Wallet clean/dirty, bank, heat"},
+     "blurb": "Treasury Card: net worth, vault, markets, "
+              "property, heat, quick actions"},
     {"name": "arena_deposit", "aliases": ["deposit2"],
      "args": "<amount|all>", "phase": "24/7", "menu": "wallet",
      "blurb": "Deposit clean money to bank"},
@@ -327,7 +346,10 @@ def declared_commands() -> list[dict[str, Any]]:
 #: Pre-rename menu/action ids on delivered buttons and live
 #: sessions (wave-50 naming): hidden aliases, never minted.
 LEGACY_MENU_IDS = {"monopoly_menu": "board_menu"}
-LEGACY_ACTION_IDS = {"mono_create": "board_create",
+LEGACY_ACTION_IDS = {"deposit": "deposit_all",
+                     "withdraw": "withdraw_all",
+                     "launder": "launder_all",
+                     "mono_create": "board_create",
                      "mono_join": "board_join",
                      "mono_roll": "board_roll",
                      "mono_buy": "board_buy",
@@ -351,7 +373,7 @@ def build_menu(menu_id: str, theme: dict[str, Any] | None = None,
         id=menu_id if menu_id in MENUS else "home",
         title=fill(str(spec["title"])), body=body,
         actions=[MenuAction(a.id, fill(a.label), a.command,
-                            a.phase, a.hint)
+                            a.phase, fill(a.hint), tuple(a.args))
                  for a in spec["actions"]])
 
 

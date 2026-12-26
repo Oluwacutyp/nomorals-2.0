@@ -485,8 +485,9 @@ def test_menu_reply_dispatches_leaf(arena):
     opened = dispatch_menu_reply(arena, T, "ada", "arena:wallet",
                                  now=DAY)
     assert opened["ok"] and opened["opened_menu"] == "wallet"
+    # wave 281: wallet menu leads with deposit-all, args carried
     leaf = dispatch_menu_reply(arena, T, "ada", "1", now=DAY)
-    assert leaf["ok"] and leaf["command"] == "arena_wallet"
+    assert leaf["ok"] and leaf["command"] == "arena_deposit"
 
 
 # ── living world depth ──────────────────────────────────────────

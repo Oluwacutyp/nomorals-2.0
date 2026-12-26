@@ -158,6 +158,20 @@ for _legacy, _canonical in (
     _BY_TOKEN.setdefault(_legacy, _canonical)
 
 
+#: Wave-281 plain words: what a member actually says
+#: ("crypto", "fx", "stocks") with the desk argument implied.
+#: Hidden resolution only — never catalogued, no new primary.
+_PLAIN_WORDS = {
+    "crypto": ("arena_markets", ("crypto",)),
+    "stocks": ("arena_markets", ("stocks",)),
+    "stock": ("arena_markets", ("stocks",)),
+    "fx": ("arena_markets", ("forex",)),
+    "forex": ("arena_markets", ("forex",)),
+    "treasury": ("arena_wallet", ()),
+    "networth": ("arena_wallet", ()),
+}
+
+
 def resolve_command(token: Any) -> dict[str, Any] | None:
     """Resolve a command token (``/arena_checkin``, ``checkin``,
     ``daily2``) to its catalog entry, or None."""
@@ -192,6 +206,13 @@ def parse_command_text(text: Any) -> dict[str, Any] | None:
                   or head in entry["aliases"]):
         return {"command": entry["name"], "args": parts[1:],
                 "entry": entry}
+    plain = _PLAIN_WORDS.get(head)
+    if plain is not None:
+        entry = resolve_command(plain[0])
+        if entry:
+            return {"command": entry["name"],
+                    "args": list(plain[1]) + parts[1:],
+                    "entry": entry}
     return None
 
 
@@ -308,7 +329,8 @@ def dispatch_menu_reply(arena: Any, tenant: str, member: str,
     # leaf action: distinct op_id so the menu receipt and the
     # command receipt never collide on redelivery
     leaf_op = f"{op_id}:leaf" if op_id else ""
-    out = dispatch(arena, tenant, member, command, (),
+    out = dispatch(arena, tenant, member, command,
+                   tuple(opened.get("args") or ()),
                    role=role, now=now, op_id=leaf_op, rng=rng)
     out["action"] = opened.get("action")
     return out
@@ -316,10 +338,13 @@ def dispatch_menu_reply(arena: Any, tenant: str, member: str,
 
 def _reply(entry: dict[str, Any] | None,
            result: dict[str, Any]) -> str:
-    if result.get("numbered"):
-        return str(result["numbered"])
+    # Wave 281: an explicit reply_text (Treasury Card text +
+    # its numbered quick actions) outranks the bare numbered
+    # menu render it already contains.
     if result.get("reply_text"):
         return str(result["reply_text"])
+    if result.get("numbered"):
+        return str(result["numbered"])
     if not result.get("ok"):
         reason = str(result.get("reason") or "refused")
         detail = result.get("detail")
@@ -1287,10 +1312,57 @@ def _poster(arena, tenant, member, argv, **kw):
             "reply_text": poster["plain"]}
 
 
+def _wallet_card(arena, tenant, member, argv, **kw):
+    """Wave 281: /arena wallet answers with the Treasury
+    Card (text + image packet) AND opens the wallet menu, so
+    quick actions are tappable on TG/WA with the numbered
+    fallback riding the same reply.  Menu session is the
+    member's own; a duplicate message replays receipts."""
+    factory = getattr(arena, "treasury_readers_factory", None)
+    readers = factory(now=kw["now"]) if factory else None
+    packet_out = arena.treasury_packet(tenant, member,
+                                       now=kw["now"],
+                                       readers=readers)
+    if not packet_out.get("ok"):
+        return packet_out
+    wallet = dict(packet_out["wallet"])
+    packet = packet_out["treasury_card"]
+    menu_op = f"{kw['op_id']}:wallet-menu" if kw.get("op_id") else ""
+    opened = arena.open_menu(tenant, member, "wallet",
+                             now=kw["now"], op_id=menu_op)
+    wallet.update({
+        "treasury_card": packet,
+        "menu": opened.get("menu"),
+        "numbered": opened.get("numbered"),
+        "whatsapp": opened.get("whatsapp"),
+        "telegram": opened.get("telegram"),
+        "actions": opened.get("actions"),
+        "reply_text": packet["text"] + "\n\n"
+                      + str(opened.get("numbered") or ""),
+    })
+    return wallet
+
+
+def _markets(arena, tenant, member, argv, **kw):
+    desk = argv[0] if argv else ""
+    out = arena.markets(tenant, desk, now=kw["now"])
+    if out.get("ok") and out.get("assets"):
+        label = {"crypto": "🪙 Crypto desk",
+                 "stocks": "📈 Stocks",
+                 "forex": "💱 FX desk"}.get(out.get("market"),
+                                            "📈 Markets (24/7)")
+        out = dict(out)
+        out["reply_text"] = label + "\n" + "\n".join(
+            f"· {a.get('id')} {a.get('name', '')}: {a.get('price')}"
+            for a in out["assets"]) + \
+            "\nSay: buy <asset> <units> · portfolio · wallet"
+    return out
+
+
 HANDLERS: dict[str, Any] = {
     "arena_home": _menu("home"),
     "arena_checkin": _simple("checkin"),
-    "arena_wallet": _simple("wallet", mutating=False),
+    "arena_wallet": _wallet_card,
     "arena_deposit": _amount_command("deposit", "clean"),
     "arena_withdraw": _amount_command("withdraw", "bank"),
     "arena_interest": _simple("claim_interest"),
@@ -1311,8 +1383,7 @@ HANDLERS: dict[str, Any] = {
     "arena_heist_go": _heist_go,
     "arena_rob": _target_command("rob"),
     "arena_snitch": _target_command("snitch"),
-    "arena_markets": _simple("markets", mutating=False,
-                             tenant_only=True),
+    "arena_markets": _markets,
     "arena_buy": _asset_command("buy_asset"),
     "arena_sell": _asset_command("sell_asset"),
     "arena_portfolio": _simple("portfolio", mutating=False),

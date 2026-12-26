@@ -849,12 +849,49 @@ class Arena:
 
     def wallet(self, tenant: str, member: str, *,
                now: float | None = None) -> dict[str, Any]:
+        """Wave 281 Treasury Card read: clean/dirty/bank plus
+        season, market holdings at live prices, rent property
+        value/rent/upkeep, tax rate and one honest net worth.
+        Read-only; corrupt holdings/property rows raise named
+        through the snapshot builder, never zeroed."""
         def fn(state, cfg, moment):
             key, record = self._member(state, member)
             wallet = self._wallet(tenant, key)
             dirty = self._dirty(tenant, key, record)
             bank = self.economy.bank_balance(tenant, key)
-            return {
+            season = state.get("season") or {}
+            prices = self._advance_prices(tenant, state, cfg,
+                                          moment)
+            rows, mkt_value, mkt_cost = [], 0.0, 0.0
+            for asset_id, holding in \
+                    (record.get("holdings") or {}).items():
+                if asset_id not in prices:
+                    raise ArenaError(
+                        f"arena holdings corrupt for {key}: "
+                        f"unknown asset {asset_id!r}; kept, "
+                        "wallet refused rather than emptied")
+                price = float(prices[asset_id]["price"])
+                units = float(holding.get("units") or 0)
+                value = price * units
+                cost = float(holding.get("avg_cost") or 0) * units
+                rows.append({"asset": asset_id, "units": units,
+                             "price": price,
+                             "value": round(value, 2),
+                             "pnl": round(value - cost, 2)})
+                mkt_value += value; mkt_cost += cost
+            prop_value = rent_day = upkeep_day = 0
+            for owned in record.get("properties") or []:
+                tier = next((t for t in PROPERTIES
+                             if t["id"] == owned.get("tier")), None)
+                if tier is None:
+                    raise ArenaError(
+                        f"arena properties corrupt for {key}: "
+                        f"unknown tier {owned.get('tier')!r}; "
+                        "kept, wallet refused rather than emptied")
+                prop_value += int(tier["price"])
+                rent_day += int(tier["rent_per_day"])
+                upkeep_day += int(tier["upkeep_per_day"])
+            base = {
                 "ok": True, "member": key, "wallet": wallet,
                 "clean": wallet - dirty, "dirty": dirty,
                 "bank": bank, "total": wallet + bank,
@@ -865,6 +902,21 @@ class Arena:
                 "shield_until": float(record.get("shield_until")
                                       or 0),
                 "jail_until": float(record.get("jail_until") or 0),
+                "season": {k: season.get(k) for k in
+                           ("number", "name", "status", "ends_at")},
+                "season_score": int((season.get("scores") or {})
+                                    .get(key) or 0),
+                "holdings": rows,
+                "markets_value": round(mkt_value, 2),
+                "markets_pnl": round(mkt_value - mkt_cost, 2),
+                "properties_count": len(
+                    record.get("properties") or []),
+                "properties_value": prop_value,
+                "rent_per_day": rent_day,
+                "upkeep_per_day": upkeep_day,
+                "tax_rate_pct": self._tax_rate(cfg, state, record,
+                                               moment),
+                "world": cfg["theme"]["world_name"],
                 "display": {
                     "wallet": format_money(cfg, wallet),
                     "clean": format_money(cfg, wallet - dirty),
@@ -872,7 +924,69 @@ class Arena:
                     "bank": format_money(cfg, bank)},
                 "currency": cfg["currency"], "locale": cfg["locale"],
                 "disclaimer": CURRENCY_DISCLAIMER}
+            from .treasury_card import core_snapshot
+            snap = core_snapshot(
+                tenant, key, base,
+                portfolio={"holdings": rows,
+                           "value": round(mkt_value, 2),
+                           "pnl": round(mkt_value - mkt_cost, 2)},
+                properties_value=prop_value,
+                properties_count=base["properties_count"],
+                rent_per_day=rent_day, upkeep_per_day=upkeep_day,
+                season=base["season"],
+                tax_rate_pct=base["tax_rate_pct"])
+            base["net_worth"] = snap["net_worth"]
+            base["treasury"] = snap
+            return base
         return self._read(tenant, now, fn)
+
+    def treasury_packet(self, tenant: str, member: str, *,
+                        now: float | None = None,
+                        display_name: str = "",
+                        readers: Any = None) -> dict[str, Any]:
+        """Text + image Treasury Card packet (waves 281-282):
+        core snapshot, optional department readers aggregated
+        (land/vaults/empire, named unavailable when unbound),
+        rotating tenant theme for the tenant-local day."""
+        from datetime import date as _date
+        moment = float(now if now is not None else time.time())
+        wallet = self.wallet(tenant, member, now=moment)
+        if not wallet.get("ok"):
+            return wallet
+        snap = wallet["treasury"]
+        # Always aggregate: unbound departments are named
+        # unavailable, so a core-only card never claims a
+        # complete net worth it did not read.
+        from .treasury_card import aggregate_snapshot
+        snap = aggregate_snapshot(
+            tenant, wallet["member"], core=snap,
+            readers=readers or {}, display_name=display_name)
+        cfg = (self.config(tenant, now=moment).get("config")
+               or {})
+        day = _date.fromisoformat(
+            local_date(cfg.get("timezone") or "UTC", moment))
+        theme, display = "", ""
+        try:
+            from ..designux.identity import theme_for_day
+            decision = theme_for_day(tenant, day)
+            theme = decision.theme
+            display = decision.to_dict().get("display") or ""
+        except Exception:  # noqa: BLE001 - card still renders
+            theme, display = "neon", "Neon Empire"
+        from .treasury_card import build_treasury_packet
+        packet = build_treasury_packet(
+            snap, day=day, theme=theme, theme_display=display,
+            world_name=wallet.get("world") or "")
+        # Surface-bound packet: raw member key (possibly
+        # phone-shaped) never rides it — fingerprint only.
+        safe_wallet = {k: v for k, v in wallet.items()
+                       if k != "member"}
+        return {"ok": True,
+                "member_fingerprint":
+                    snap["member_fingerprint"],
+                "wallet": safe_wallet, "treasury_card": packet,
+                "net_worth": snap["net_worth"],
+                "reply_text": packet["text"]}
 
     def status(self, tenant: str, member: str, *,
                now: float | None = None) -> dict[str, Any]:
@@ -1942,12 +2056,29 @@ class Arena:
             out[asset["id"]] = {**asset, "price": book["price"]}
         return out
 
-    def markets(self, tenant: str, *,
+    def markets(self, tenant: str, market: str = "", *,
                 now: float | None = None) -> dict[str, Any]:
+        """24/7 prices; ``market`` filters to one desk
+        (crypto / forex / stocks) for the Treasury Card
+        quick actions.  Unknown desk = named refusal."""
+        desk = str(market or "").strip().lower()
+        desk = {"fx": "forex", "stock": "stocks"}.get(desk, desk)
         def fn(state, cfg, moment):
             prices = self._advance_prices(tenant, state, cfg, moment)
             self._save(tenant, state)
-            return {"ok": True, "assets": list(prices.values()),
+            assets = list(prices.values())
+            if desk:
+                assets = [a for a in assets
+                          if a.get("market") == desk]
+                if not assets:
+                    return {"ok": False,
+                            "reason": "unknown_market",
+                            "market": desk,
+                            "known": ["crypto", "forex",
+                                      "stocks"],
+                            "detail": "say crypto, fx or stocks"}
+            return {"ok": True, "assets": assets,
+                    "market": desk or "all",
                     "fee_pct": cfg["markets"]["fee_pct"],
                     "clock": phase_at(cfg, moment),
                     "note": "24/7 — markets never sleep"}
@@ -3175,6 +3306,7 @@ class Arena:
                           if a.id == action_id)
             return {"ok": True, "action": action_id,
                     "command": action.command,
+                    "args": list(getattr(action, "args", ()) or ()),
                     "phase": action.phase}
         return self._run(tenant, op_id, now, fn)
 
