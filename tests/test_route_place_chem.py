@@ -1441,7 +1441,7 @@ class TestTransitRerouteWatch(unittest.TestCase):
         status = call(action="status")
         self.assertIn("transit_reroute_watch",
                       status["actions"])
-        self.assertEqual(len(status["actions"]), 39)
+        self.assertEqual(len(status["actions"]), 40)
         self.assertIn("watched_cancelled",
                       status["watch_events"])
         self.assertEqual(
@@ -1835,7 +1835,7 @@ class TestTransitWatchDelivery(unittest.TestCase):
         status = call(action="status")
         self.assertIn("transit_reroute_watch_delivery",
                       status["actions"])
-        self.assertEqual(len(status["actions"]), 39)
+        self.assertEqual(len(status["actions"]), 40)
         self.assertEqual(status["delivery_channels"],
                          ["telegram", "whatsapp", "http",
                           "file"])
@@ -2244,7 +2244,7 @@ class TestTransitWatchDeliveryAudit(unittest.TestCase):
         self.assertIn(
             "transit_reroute_watch_delivery_audit",
             status["actions"])
-        self.assertEqual(len(status["actions"]), 39)
+        self.assertEqual(len(status["actions"]), 40)
         self.assertIn("fixture_sender_claimed_live",
                       status["delivery_audit_findings"])
         self.assertIn(
@@ -2610,7 +2610,7 @@ class TestTransitWatchDeliveryAuditWatch(unittest.TestCase):
         self.assertIn(
             "transit_reroute_watch_delivery_audit_watch",
             status["actions"])
-        self.assertEqual(len(status["actions"]), 39)
+        self.assertEqual(len(status["actions"]), 40)
         self.assertEqual(
             status["delivery_audit_watch_events"],
             ["baseline", "no_change", "new_finding",
@@ -3025,7 +3025,7 @@ class TestTransitWatchDeliveryAuditWatchDelivery(
         self.assertIn(
             "transit_reroute_watch_delivery_audit_watch_"
             "delivery", status["actions"])
-        self.assertEqual(len(status["actions"]), 39)
+        self.assertEqual(len(status["actions"]), 40)
         self.assertIn("encode_only",
                       status["delivery_audit_watch_delivery"])
         self.assertIn(
@@ -3300,7 +3300,7 @@ class TestTransitAuditWatchDeliveryAudit(
         self.assertIn(
             "transit_reroute_watch_delivery_audit_watch_"
             "delivery_audit", status["actions"])
-        self.assertEqual(len(status["actions"]), 39)
+        self.assertEqual(len(status["actions"]), 40)
         self.assertIn(
             "mem_read",
             status["delivery_audit_watch_delivery_audit"])
@@ -3602,7 +3602,7 @@ class TestTransitAuditWatchDeliveryAuditWatch(
         self.assertIn(
             "transit_reroute_watch_delivery_audit_watch_"
             "delivery_audit_watch", status["actions"])
-        self.assertEqual(len(status["actions"]), 39)
+        self.assertEqual(len(status["actions"]), 40)
         self.assertIn(
             "mem_read",
             status["delivery_audit_watch_delivery_audit_"
@@ -4087,7 +4087,7 @@ class TestTransitAuditWatchDeliveryAuditWatchDeliveryAudit(
             "transit_reroute_watch_delivery_audit_watch_"
             "delivery_audit_watch_delivery_audit",
             status["actions"])
-        self.assertEqual(len(status["actions"]), 39)
+        self.assertEqual(len(status["actions"]), 40)
         self.assertIn(
             "mem_read",
             status["delivery_audit_watch_delivery_audit_"
@@ -4319,7 +4319,7 @@ class TestTransitAuditWatchDeliveryAuditWatchDeliveryAuditWatch(
                 "watch_delivery_audit_watch_delivery_"
                 "audit_watch", text)
         status = call(action="status")
-        self.assertEqual(len(status["actions"]), 39)
+        self.assertEqual(len(status["actions"]), 40)
         self.assertIn(
             "transit_reroute_watch_delivery_audit_watch_"
             "delivery_audit_watch_delivery_audit_watch",
@@ -4486,7 +4486,7 @@ class TestTransitAuditWatchDeliveryAuditWatchDeliveryAuditWatchDelivery(
         self.assertEqual(parsed["action"], "transit_reroute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery")
         self.assertEqual(parsed["delivery_channels"], "telegram")
         status = call(action="status")
-        self.assertEqual(len(status["actions"]), 39)
+        self.assertEqual(len(status["actions"]), 40)
         self.assertIn("transit_reroute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery", status["actions"])
         self.assertIn("transit_reroute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery", call(action="sources")["sources"])
         import pathlib
@@ -4724,7 +4724,7 @@ class TestTransitAuditWatchDeliveryAuditWatchDeliveryAuditWatchDeliveryAudit(
             "delivery_audit_watch_delivery_audit_watch_"
             "delivery_audit",
             status["actions"])
-        self.assertEqual(len(status["actions"]), 39)
+        self.assertEqual(len(status["actions"]), 40)
         self.assertIn(
             "mem_read",
             status["delivery_audit_watch_delivery_audit_"
@@ -4968,7 +4968,7 @@ class TestTransitAuditWatchDeliveryAuditWatchDeliveryAuditWatchDeliveryAuditWatc
             "delivery_audit_watch_delivery_audit_watch_"
             "delivery_audit")
         status = call(action="status")
-        self.assertEqual(len(status["actions"]), 39)
+        self.assertEqual(len(status["actions"]), 40)
         self.assertIn(
             "transit_reroute_watch_delivery_audit_watch_"
             "delivery_audit_watch_delivery_audit_watch_"
@@ -5240,7 +5240,7 @@ class TestTransitAuditWatchDeliveryAuditWatchDeliveryAuditWatchDeliveryAuditWatc
             "delivery_audit_watch_delivery_audit_watch_"
             "delivery")
         status = call(action="status")
-        self.assertEqual(len(status["actions"]), 39)
+        self.assertEqual(len(status["actions"]), 40)
         self.assertIn(self.ACTION, status["actions"])
         self.assertIn(
             self.ACTION, call(action="sources")["sources"])
@@ -5273,3 +5273,297 @@ class TestTransitAuditWatchDeliveryAuditWatchDeliveryAuditWatchDeliveryAuditWatc
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestTransitAuditWatchDeliveryAuditWatchDeliveryAuditWatchDeliveryAuditWatchDeliveryAudit(
+        unittest.TestCase):
+    """Audit-watch delivery audit-watch delivery audit-watch
+    delivery audit-watch delivery audit (stacked on
+    PR #257): read-only recomputation over fabricated
+    delivery receipts, MEM_READ, endpoint GET pure-read.
+    Fixture senders only; no test claims external or live
+    delivery, and an ack never means findings are fixed.
+    Actions 39 -> 40, census 1188."""
+
+    clean_audit = TestTransitAuditWatchDeliveryAuditWatch.clean_audit
+    dead_audit = TestTransitAuditWatchDeliveryAuditWatch.dead_audit
+    watch = TestTransitAuditWatchDeliveryAuditWatch.watch
+    changed = TestTransitAuditWatchDeliveryAuditWatch.changed
+    audit = TestTransitAuditWatchDeliveryAuditWatch.audit
+    audit_receipt = TestTransitAuditWatchDeliveryAuditWatch.audit_receipt
+    audit_watch = TestTransitAuditWatchDeliveryAuditWatch.audit_watch
+    deliver = TestTransitAuditWatchDeliveryAuditWatch.deliver
+    watched = TestTransitAuditWatchDeliveryAuditWatchDelivery.watched
+    deliver_awdaw = TestTransitAuditWatchDeliveryAuditWatchDelivery.deliver_awdaw
+    audit_awdaw = TestTransitAuditWatchDeliveryAuditWatchDeliveryAudit.audit_awdaw
+    watch_awdaw = TestTransitAuditWatchDeliveryAuditWatchDeliveryAuditWatch.watch_awdaw
+    clean_awdaw_audit = TestTransitAuditWatchDeliveryAuditWatchDeliveryAuditWatch.clean_awdaw_audit
+    watched241 = TestTransitAuditWatchDeliveryAuditWatchDeliveryAuditWatchDeliveryAuditWatchDelivery.watched241
+    deliver241 = TestTransitAuditWatchDeliveryAuditWatchDeliveryAuditWatchDeliveryAuditWatchDelivery.deliver241
+    clean_awdawd_audit = TestTransitAuditWatchDeliveryAuditWatchDeliveryAuditWatchDeliveryAuditWatch.clean_awdawd_audit
+    watch_awdawd = TestTransitAuditWatchDeliveryAuditWatchDeliveryAuditWatchDeliveryAuditWatch.watch_awdawd
+    watched203 = TestTransitAuditWatchDeliveryAuditWatchDeliveryAuditWatchDelivery.watched203
+    deliver203 = TestTransitAuditWatchDeliveryAuditWatchDeliveryAuditWatchDelivery.deliver203
+    audit_awdawd = TestTransitAuditWatchDeliveryAuditWatchDeliveryAuditWatchDeliveryAudit.audit_awdawd
+    ACTION = ("transit_reroute_watch_delivery_audit_watch_"
+              "delivery_audit_watch_delivery_audit_watch_"
+              "delivery_audit_watch_delivery")
+
+    def audit_awdawdawd(self, delivery, **kw):
+        kw.setdefault(
+            "action",
+            "transit_reroute_watch_delivery_audit_watch_"
+            "delivery_audit_watch_delivery_audit_watch_"
+            "delivery_audit_watch_delivery_audit")
+        kw.setdefault("delivery_receipts", delivery)
+        kw.setdefault("audit_as_of_epoch", 1_800_000_200.0)
+        return call(**kw)
+
+    def test_clean_ack_receipt_verify_and_ack_not_fixed(self):
+        watched = self.watched241()
+        out = self.deliver241(watched, sender=_FixtureSender())
+        audit = self.audit_awdawdawd(out, audit_watch_result=watched)
+        self.assertTrue(audit["ok"], audit)
+        self.assertEqual(audit["verdict"], "clean",
+                         audit["findings"])
+        self.assertTrue(audit["valid"])
+        self.assertEqual(audit["finding_codes"], [])
+        self.assertEqual(audit["completeness"]["acked"], 1)
+        self.assertEqual(
+            audit["completeness"]["fixture_receipts"], 1)
+        self.assertFalse(audit["live_delivery_claimed"])
+        self.assertIn("ack is not fixed", audit["digest"])
+        self.assertIn("fixture is never live", audit["digest"])
+        self.assertEqual(
+            audit["receipt"]["kind"],
+            "transit_reroute_watch_delivery_audit_watch_"
+            "delivery_audit_watch_delivery_audit_watch_"
+            "delivery_audit_watch_delivery_audit_receipt")
+        verified = self.audit_awdawdawd(
+            out, audit_watch_result=watched,
+            delivery_audit_receipt=audit["receipt"])
+        self.assertTrue(verified["audit_receipt_verified"])
+        self.assertEqual(verified["verdict"], "clean")
+        import copy
+        forged = copy.deepcopy(audit["receipt"])
+        forged["verdict"] = "attention"
+        refused = self.audit_awdawdawd(
+            out, delivery_audit_receipt=forged)
+        self.assertIn("audit_receipt_hash_mismatch",
+                      refused["finding_codes"])
+        self.assertEqual(refused["verdict"], "invalid")
+        claimed = copy.deepcopy(out)
+        claimed["ack_means_fixed_named"] = True
+        audit = self.audit_awdawdawd(claimed)
+        self.assertIn("ack_claimed_fixed",
+                      audit["finding_codes"])
+        self.assertEqual(audit["verdict"], "invalid")
+
+    def test_partial_retry_dead_letter_completeness(self):
+        watched = self.watched241()
+        out = self.deliver241(
+            watched,
+            sender=_FixtureSender({
+                "telegram": {"status": "ack"},
+                "file": {"status": "nack",
+                         "error": "disk full named",
+                         "retryable": True}}),
+            delivery_channels="telegram,file",
+            delivery_targets={
+                "telegram": "@transit_watch",
+                "file": "alerts/awdawdawd-audit.txt"})
+        self.assertEqual(out["delivery_state"],
+                         "partial_delivery_named")
+        audit = self.audit_awdawdawd(
+            out, audit_watch_result=watched,
+            audit_as_of_epoch=1_800_000_130.0)
+        self.assertEqual(
+            audit["completeness"]["partial_receipts"], 1)
+        self.assertEqual(
+            audit["completeness"]["retry_pending"], 1)
+        self.assertEqual(audit["verdict"], "clean",
+                         audit["findings"])
+        overdue = self.audit_awdawdawd(
+            out, audit_as_of_epoch=1_800_001_000.0)
+        self.assertIn("retry_overdue_unattempted",
+                      overdue["finding_codes"])
+        self.assertEqual(overdue["verdict"], "attention")
+        dead = self.deliver241(
+            watched,
+            sender=_FixtureSender({"telegram": {
+                "status": "nack", "error": "gone",
+                "retryable": False}}))
+        audit = self.audit_awdawdawd(dead)
+        self.assertIn("dead_letter_named_unresolved",
+                      audit["finding_codes"])
+        self.assertEqual(
+            audit["completeness"]["dead_letters"], 1)
+        self.assertEqual(audit["verdict"], "attention")
+
+    def test_hash_tamper_foreign_prior_and_dedupe(self):
+        import copy
+        watched = self.watched241()
+        out = self.deliver241(
+            watched, sender=_FixtureSender(),
+            delivery_cooldown_s=3600)
+        tampered = copy.deepcopy(out)
+        tampered["receipt"]["event_names"] = ["recovered"]
+        audit = self.audit_awdawdawd(tampered)
+        self.assertIn("delivery_receipt_hash_mismatch",
+                      audit["finding_codes"])
+        self.assertEqual(audit["verdict"], "invalid")
+        foreign = copy.deepcopy(out["receipt"])
+        foreign["kind"] = (
+            "transit_reroute_watch_delivery_audit_watch_"
+            "delivery_audit_watch_delivery_audit_watch_"
+            "delivery_audit_receipt")
+        audit = self.audit_awdawdawd(out, prior_delivery=foreign)
+        self.assertIn("prior_receipt_kind_mismatch",
+                      audit["finding_codes"])
+        self.assertEqual(audit["verdict"], "invalid")
+        again = self.deliver241(
+            watched, sender=_FixtureSender(),
+            delivery_cooldown_s=3600, prior_delivery=out,
+            clock=lambda: 1_800_000_200.0)
+        self.assertEqual(again["delivery_state"],
+                         "cooldown_suppressed_named")
+        audit = self.audit_awdawdawd(
+            [out, again], audit_as_of_epoch=1_800_000_300.0)
+        self.assertEqual(audit["verdict"], "clean",
+                         audit["findings"])
+        self.assertEqual(
+            audit["completeness"]["cooldown_suppressed"], 1)
+        audit = self.audit_awdawdawd(
+            [out, out], audit_as_of_epoch=1_800_000_300.0)
+        self.assertIn("duplicate_handoff_dedupe_key",
+                      audit["finding_codes"])
+        self.assertEqual(audit["verdict"], "invalid")
+
+    def test_fixture_as_live_secret_and_bare_receipt(self):
+        import copy
+        watched = self.watched241()
+        out = self.deliver241(watched, sender=_FixtureSender())
+        forged = copy.deepcopy(out)
+        forged["live_delivery_claimed"] = True
+        audit = self.audit_awdawdawd(forged)
+        self.assertIn("fixture_sender_claimed_live",
+                      audit["finding_codes"])
+        self.assertIn("external_claim_flag_true",
+                      audit["finding_codes"])
+        self.assertEqual(audit["verdict"], "invalid")
+        poisoned = copy.deepcopy(out)
+        poisoned["channels"][0]["payload"] = (
+            "token=" + "supersecretvalue123")
+        refused = self.audit_awdawdawd(poisoned)
+        self.assertFalse(refused["ok"])
+        self.assertNotIn("supersecretvalue123",
+                         refused["error"])
+        refused = self.audit_awdawdawd("")
+        self.assertFalse(refused["ok"])
+        self.assertIn("delivery_receipts is required",
+                      refused["error"])
+        refused = self.audit_awdawdawd([out] * 51)
+        self.assertFalse(refused["ok"])
+        encoded = self.deliver241(watched)
+        audit = self.audit_awdawdawd(
+            encoded, audit_watch_result=watched)
+        self.assertEqual(audit["verdict"], "clean",
+                         audit["findings"])
+        bare = self.audit_awdawdawd(encoded["receipt"])
+        self.assertIn("channel_rows_absent_named",
+                      bare["finding_codes"])
+        self.assertEqual(
+            bare["completeness"]["bare_receipts"], 1)
+
+    def test_plain_words_status_docs_endpoint(self):
+        for text in (
+                "audit audit watch delivery audit watch "
+                "delivery audit watch delivery audit watch "
+                "delivery receipts",
+                "verify audit watch delivery audit watch "
+                "delivery audit watch delivery audit watch "
+                "delivery chain",
+                "audit transit audit watch delivery audit "
+                "watch delivery audit watch delivery audit "
+                "watch delivery"):
+            parsed = parse_ask(text)
+            self.assertEqual(
+                parsed["action"],
+                "transit_reroute_watch_delivery_audit_"
+                "watch_delivery_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_"
+                "delivery_audit", text)
+        # Predecessor plain words still route to their seams.
+        self.assertEqual(
+            parse_ask("audit audit watch delivery audit "
+                      "watch delivery audit watch delivery "
+                      "receipts")["action"],
+            "transit_reroute_watch_delivery_audit_watch_"
+            "delivery_audit_watch_delivery_audit_watch_"
+            "delivery_audit")
+        self.assertEqual(
+            parse_ask("deliver audit watch delivery audit "
+                      "watch delivery audit watch delivery "
+                      "audit watch alerts to telegram")["action"],
+            "transit_reroute_watch_delivery_audit_watch_"
+            "delivery_audit_watch_delivery_audit_watch_"
+            "delivery_audit_watch_delivery")
+        status = call(action="status")
+        self.assertIn(
+            "transit_reroute_watch_delivery_audit_watch_"
+            "delivery_audit_watch_delivery_audit_watch_"
+            "delivery_audit_watch_delivery_audit",
+            status["actions"])
+        self.assertEqual(len(status["actions"]), 40)
+        self.assertIn(
+            "mem_read",
+            status["delivery_audit_watch_delivery_audit_"
+                   "watch_delivery_audit_watch_delivery_"
+                   "audit_watch_delivery_audit"])
+        self.assertIn(
+            "ack_claimed_fixed",
+            status["delivery_audit_watch_delivery_audit_"
+                   "watch_delivery_audit_watch_delivery_"
+                   "audit_watch_delivery_audit_findings"])
+        self.assertIn(
+            "transit_reroute_watch_delivery_audit_watch_"
+            "delivery_audit_watch_delivery_audit_watch_"
+            "delivery_audit_watch_delivery_audit",
+            call(action="sources")["sources"])
+        watched = self.watched241()
+        out = self.deliver241(watched)
+        asked = call(
+            action="ask",
+            text="audit audit watch delivery audit watch "
+                 "delivery audit watch delivery audit watch "
+                 "delivery receipts",
+            delivery_receipts=out,
+            audit_watch_result=watched,
+            audit_as_of_epoch=1_800_000_200.0)
+        self.assertTrue(asked["ok"], asked)
+        self.assertEqual(asked["verdict"], "clean")
+        import pathlib
+        docs = pathlib.Path(
+            "docs/TRANSIT_DELIVERY_AUDIT_WATCH_DELIVERY_"
+            "AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_"
+            "AUDIT_WATCH_DELIVERY_AUDIT.md").read_bytes()
+        self.assertGreater(len(docs), 10_240)
+        self.assertIn(b"CI-unproven", docs)
+        self.assertIn(b"1188", docs)
+        endpoint = pathlib.Path(
+            "nomorals/api/devon_endpoints.py").read_text()
+        self.assertIn(
+            "transit_reroute_watch_delivery_audit_watch_"
+            "delivery_audit_watch_delivery_audit_watch_"
+            "delivery_audit_watch_delivery_audit", endpoint)
+        self.assertIn("MEM_READ", endpoint)
+        self.assertIn("GET pure-read", endpoint)
+        organ = pathlib.Path(
+            "nomorals/tools/route_place_chem.py").read_text()
+        self.assertIn(
+            '"delivery_audit_watch_delivery_audit_watch_"\n'
+            '            "delivery_audit_watch_delivery_audit":\n'
+            '                Capability.MEM_READ',
+            organ)
+
+

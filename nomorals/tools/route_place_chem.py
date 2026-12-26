@@ -182,6 +182,14 @@ invented:
   injected clock, partial/dead-letter named, fixture
   sender labelled never live, ack never means fixed,
   proof encoded != handed_off != received != acked.
+- ``transit_reroute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit``
+  — read-only delivery audit + verify over PR #257
+  delivery receipts: delivery/channel/dedupe hash
+  recomputation, ack/nack/partial/retry/dead-letter
+  completeness, dedupe/cooldown, fixture-as-live and
+  ack-as-fixed critical, closed findings, hash receipt
+  + verify, no sender called, no socket, MEM_READ,
+  endpoint GET pure-read.
 - ``isochrone`` — reachability contours by deterministic local
   computation over one OSRM table request: sampled grid durations,
   per-contour reachable cells, cell-count area estimate, compass
@@ -267,6 +275,9 @@ ACTIONS = ("status", "sources", "geocode", "reverse", "places",
            "transit_reroute_watch_delivery_audit_watch_"
            "delivery_audit_watch_delivery_audit_watch_"
            "delivery_audit_watch_delivery",
+           "transit_reroute_watch_delivery_audit_watch_"
+           "delivery_audit_watch_delivery_audit_watch_"
+           "delivery_audit_watch_delivery_audit",
            "isochrone",
            "reachable", "element", "compound",
            "formula", "molar_mass", "constants", "convert",
@@ -382,6 +393,16 @@ _SOURCES = {
                        "sender, endpoint encode-only "
                        "named, delivery POST-only / verify "
                        "GET pure-read, no external send "
+                       "claimed)",
+    "transit_reroute_watch_delivery_audit_watch_delivery_"
+    "audit_watch_delivery_audit_watch_delivery_audit_watch_"
+    "delivery_audit":
+                       "local read-only hash-chain audit "
+                       "over caller-owned PR #257 "
+                       "audit-watch delivery receipts "
+                       "(no sender called, no socket, "
+                       "receipt-only, MEM_READ, GET "
+                       "pure-read, no external send "
                        "claimed)",
     "transit_reroute": "local disruption scoring over "
                        "Transitous MOTIS plan pool (GTFS + "
@@ -14405,6 +14426,1042 @@ def _transit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watc
             "injected sender seam only")}
 
 
+
+# --- Transit PR #257 audit-watch delivery audit (read-only) --
+# Read-only audit over caller-owned PR #257 audit-watch
+# delivery results/receipts (the PR #257 seam, stacked on
+# PR #241): delivery, channel, and dedupe hash
+# recomputation exactly as that seam issued them,
+# ack/nack/partial/retry/dead-letter completeness,
+# dedupe/cooldown violations, fixture-as-live and
+# ack-as-fixed critical, secret-echo refusal, closed
+# finding vocabulary, hash receipt + verify, escaped
+# digest. No sender is called, no socket opened, nothing
+# persisted: MEM_READ, and the HTTP endpoint shape is a
+# pure read. Even a clean verdict proves only internal
+# consistency of caller-owned receipts under unkeyed
+# sha256 -- not authenticity, not far-side receipt, and
+# never that the underlying audit findings are fixed.
+AWDAWDAWD_DELIVERY_AUDIT_FINDINGS = (
+    "receipt_entry_not_object",
+    "delivery_receipt_hash_missing",
+    "delivery_receipt_hash_mismatch",
+    "receipt_kind_mismatch",
+    "receipt_version_unsupported",
+    "duplicate_receipt_hash",
+    "chain_link_mismatch",
+    "chain_head_unanchored",
+    "prior_receipt_hash_mismatch",
+    "prior_receipt_kind_mismatch",
+    "audit_watch_receipt_hash_missing",
+    "audit_watch_receipt_mismatch",
+    "audit_watch_receipt_hash_mismatch",
+    "event_names_outside_vocab",
+    "event_names_mismatch",
+    "suppressed_overlap_deliverable",
+    "suppressed_not_receipted",
+    "authorized_not_bool",
+    "handoff_without_authorization",
+    "delivered_dedupe_keys_mismatch",
+    "delivery_state_mismatch",
+    "partial_flag_mismatch",
+    "channel_rows_absent_named",
+    "channel_receipt_count_mismatch",
+    "channel_receipt_hashes_mismatch",
+    "channel_receipt_hash_mismatch",
+    "channel_outside_allowlist",
+    "duplicate_channel_row",
+    "proof_level_outside_vocab",
+    "proof_rank_mismatch",
+    "status_proof_mismatch",
+    "sender_status_proof_mismatch",
+    "ack_without_sender_status",
+    "sender_kind_missing_on_handoff",
+    "built_in_sender_claimed",
+    "nack_without_error_named",
+    "retry_disposition_missing",
+    "retry_plan_invalid",
+    "retry_not_before_mismatch",
+    "retry_attempt_exceeds_max",
+    "attempt_outside_bounds",
+    "attempt_mismatch_within_receipt",
+    "retries_exhausted_with_retry_plan",
+    "dead_letter_named_unresolved",
+    "dead_letter_flag_mismatch",
+    "retry_overdue_unattempted",
+    "attempt_replay",
+    "attempt_sequence_gap",
+    "duplicate_handoff_dedupe_key",
+    "dedupe_violation_prior_delivery",
+    "duplicate_suppressed_without_prior",
+    "cooldown_row_mismatch",
+    "redelivery_not_justified",
+    "dedupe_key_mismatch",
+    "target_hash_missing",
+    "raw_target_present",
+    "payload_on_suppressed_row",
+    "payload_hash_mismatch",
+    "payload_chars_mismatch",
+    "payload_over_cap",
+    "cooldown_violation",
+    "issued_at_missing",
+    "issued_at_regression",
+    "issued_at_in_future",
+    "external_claim_flag_true",
+    "fixture_sender_claimed_live",
+    "fixture_labelling_mismatch",
+    "fixture_as_live_not_named",
+    "ack_claimed_fixed",
+    "audit_receipt_hash_mismatch",
+    "audit_receipt_binding_mismatch",
+)
+_AWDAWDAWD_AUDIT_CRITICAL = frozenset({
+    "delivery_receipt_hash_mismatch",
+    "channel_receipt_hash_mismatch",
+    "channel_receipt_hashes_mismatch",
+    "chain_link_mismatch",
+    "prior_receipt_hash_mismatch",
+    "prior_receipt_kind_mismatch",
+    "audit_watch_receipt_mismatch",
+    "audit_watch_receipt_hash_mismatch",
+    "handoff_without_authorization",
+    "duplicate_handoff_dedupe_key",
+    "dedupe_violation_prior_delivery",
+    "dedupe_key_mismatch",
+    "raw_target_present",
+    "built_in_sender_claimed",
+    "external_claim_flag_true",
+    "fixture_sender_claimed_live",
+    "fixture_as_live_not_named",
+    "ack_claimed_fixed",
+    "audit_receipt_hash_mismatch",
+    "audit_receipt_binding_mismatch",
+})
+_AWDAWDAWD_AUDIT_INFO = frozenset({
+    "chain_head_unanchored",
+    "channel_rows_absent_named",
+})
+_AWDAWDAWD_AUDIT_ENCODED_STATUSES = frozenset({
+    "suppressed_quiet_named", "duplicate_suppressed_named",
+    "cooldown_suppressed_named", "payload_too_large_named",
+    "encoded_not_authorized_named",
+    "encoded_no_sender_injected_named",
+    "sender_nack_named"})
+
+
+def _awdawdawd_audit_prov(note: str) -> dict[str, Any]:
+    return {"organ": "route_place_chem",
+            "action": "transit_reroute_watch_delivery_"
+                      "audit_watch_delivery_audit_watch_"
+                      "delivery_audit_watch_delivery_audit_"
+                      "watch_delivery_audit",
+            "source": _SOURCES[
+                "transit_reroute_watch_delivery_audit_"
+                "watch_delivery_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_"
+                "delivery_audit"],
+            "note": note}
+
+
+def _awdawdawd_delivery_receipt_expected(receipt: dict) -> str:
+    return _canonical_hash({
+        "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt_hash":
+            receipt.get(
+                "audit_watch_delivery_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_"
+                "receipt_hash"),
+        "event_names": receipt.get("event_names"),
+        "channel_receipt_hashes":
+            receipt.get("channel_receipt_hashes"),
+        "suppressed_event_names":
+            receipt.get("suppressed_event_names"),
+        "authorized": receipt.get("authorized")})
+
+
+def _transit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit(
+        delivery_receipts: Any, prior_delivery: Any,
+        audit_watch_result: Any, delivery_audit_receipt: Any,
+        audit_cooldown_s: Any, audit_as_of_epoch: Any,
+        now: float) -> dict[str, Any]:
+    cooldown = _int("audit_cooldown_s", audit_cooldown_s, 0,
+                    MAX_AUDIT_COOLDOWN_S)
+    if isinstance(cooldown, dict):
+        return cooldown
+    if audit_as_of_epoch in (None, ""):
+        as_of = float(now)
+    else:
+        parsed_as_of = _num("audit_as_of_epoch",
+                            audit_as_of_epoch, 0, 4_102_444_800)
+        if isinstance(parsed_as_of, dict):
+            return parsed_as_of
+        as_of = parsed_as_of
+    receipts_obj, error = _parse_audit_input(
+        "delivery_receipts", delivery_receipts)
+    if error:
+        return error
+    prior_obj, error = _parse_audit_input(
+        "prior_delivery", prior_delivery)
+    if error:
+        return error
+    watch_obj, error = _parse_audit_input(
+        "audit_watch_result", audit_watch_result)
+    if error:
+        return error
+    audit_receipt_obj, error = _parse_audit_input(
+        "delivery_audit_receipt", delivery_audit_receipt)
+    if error:
+        return error
+    if receipts_obj is None and audit_receipt_obj is None:
+        return _bad(
+            "delivery_receipts is required: PR #257 "
+            "audit-watch delivery result(s)/"
+            "receipt(s) to audit (or a "
+            "delivery_audit_receipt to verify)")
+    # Secret echo refusal before any finding: paths only,
+    # never values, in findings, digest, or receipt.
+    for label, payload in (
+            ("delivery_receipts", receipts_obj),
+            ("prior_delivery", prior_obj),
+            ("audit_watch_result", watch_obj),
+            ("delivery_audit_receipt", audit_receipt_obj)):
+        if payload is None:
+            continue
+        found = _secret_shaped(payload, label)
+        if found:
+            return _bad(
+                "secret-shaped payload refused named at "
+                f"{found}; an audit never echoes a "
+                "credential into a finding, digest, or "
+                "receipt (nothing audited)")
+    items: list = []
+    if receipts_obj is not None:
+        items = receipts_obj if isinstance(
+            receipts_obj, list) else [receipts_obj]
+        if not 1 <= len(items) <= MAX_AUDIT_RECEIPTS:
+            return _bad(
+                "delivery_receipts must carry 1.."
+                f"{MAX_AUDIT_RECEIPTS} receipts "
+                "(refused, not truncated)")
+    findings: list[dict[str, Any]] = []
+
+    def flag(code: str, receipt_index: Any = None,
+             channel: Any = None, detail: str = "") -> None:
+        assert code in AWDAWDAWD_DELIVERY_AUDIT_FINDINGS, code
+        severity = ("critical"
+                    if code in _AWDAWDAWD_AUDIT_CRITICAL
+                    else "info" if code in _AWDAWDAWD_AUDIT_INFO
+                    else "major")
+        findings.append({
+            "code": code, "severity": severity,
+            "receipt_index": receipt_index,
+            "channel": (_audit_escape(channel, 40)
+                        if channel is not None else None),
+            "detail_named": _audit_escape(detail)})
+
+    # Optional audit-watch receipt cross-binding, lenient: a
+    # tampered audit-watch receipt is a finding, not a
+    # refusal, because naming the break is the audit's job.
+    watch_hash = None
+    if watch_obj is not None:
+        watch_receipt = _audit_receipt_of(watch_obj)
+        if not isinstance(watch_receipt, dict) or not \
+                watch_receipt.get("receipt_hash"):
+            flag("audit_watch_receipt_hash_missing",
+                 detail="audit_watch_result carries no "
+                        "receipt_hash")
+        else:
+            watch_hash = watch_receipt["receipt_hash"]
+            expected_watch = _canonical_hash({
+                "spec": watch_receipt.get("spec"),
+                "previous_hash":
+                    watch_receipt.get("previous_hash"),
+                "snapshot": watch_receipt.get("snapshot"),
+                "event_names":
+                    watch_receipt.get("event_names")})
+            if expected_watch != watch_hash:
+                flag("audit_watch_receipt_hash_mismatch",
+                     detail="audit-watch receipt does not "
+                            "bind spec/previous/snapshot/"
+                            "events")
+    # Prior chain context for this seam only, lenient: its
+    # delivered dedupe keys and head anchor the audited
+    # chain; foreign-seam or tampered priors are flagged,
+    # never trusted silently.
+    prior_delivered: dict[str, Any] = {}
+    prior_head = None
+    if prior_obj is not None:
+        prior_items = prior_obj if isinstance(
+            prior_obj, list) else [prior_obj]
+        if len(prior_items) > MAX_AUDIT_RECEIPTS:
+            return _bad(
+                "prior_delivery must carry at most "
+                f"{MAX_AUDIT_RECEIPTS} receipts for audit")
+        for prior_item in prior_items:
+            prior_receipt = _audit_receipt_of(prior_item)
+            if not isinstance(prior_receipt, dict) or not \
+                    prior_receipt.get("receipt_hash"):
+                flag("prior_receipt_hash_mismatch",
+                     detail="prior entry carries no "
+                            "receipt_hash")
+                continue
+            if prior_receipt.get("kind") not in (
+                    None, _AWDAWDAWD_DELIVERY_KIND):
+                flag("prior_receipt_kind_mismatch",
+                     detail="prior receipt is from another "
+                            "seam and does not dedupe this one")
+            if _awdawdawd_delivery_receipt_expected(prior_receipt) \
+                    != prior_receipt["receipt_hash"]:
+                flag("prior_receipt_hash_mismatch",
+                     detail="prior PR #257 audit-watch delivery "
+                            "receipt hash does not recompute")
+            prior_head = prior_receipt["receipt_hash"]
+            issued_prior = prior_receipt.get("issued_at_epoch")
+            if isinstance(prior_item, dict):
+                for row in prior_item.get("channels") or []:
+                    if isinstance(row, dict) and row.get(
+                            "proof_level") in (
+                            "handed_off", "received",
+                            "acked") and row.get("dedupe_key"):
+                        prior_delivered[row["dedupe_key"]] = \
+                            issued_prior
+            for key in prior_receipt.get(
+                    "delivered_dedupe_keys") or []:
+                prior_delivered.setdefault(key, issued_prior)
+    counts = {"receipts": len(items), "bare_receipts": 0,
+              "channel_rows": 0, "acked": 0, "received": 0,
+              "handed_off": 0, "encoded": 0, "nack": 0,
+              "duplicate_suppressed": 0,
+              "cooldown_suppressed": 0,
+              "quiet_suppressed": 0, "partial_receipts": 0,
+              "dead_letters": 0, "retry_pending": 0,
+              "retry_overdue": 0, "fixture_receipts": 0}
+    dead_letters: list[dict[str, Any]] = []
+    retry_pending: list[dict[str, Any]] = []
+    audited_hashes: list = []
+    seen_receipt_hashes: set = set()
+    handed_dedupe: dict[str, int] = {}
+    attempts_by_dedupe: dict[str, list] = {}
+    last_handoff_by_target: dict[tuple, float] = {}
+    previous_hash = prior_head
+    previous_issued: float | None = None
+    for index, item in enumerate(items):
+        if not isinstance(item, dict):
+            flag("receipt_entry_not_object", index,
+                 detail="entry is not an object")
+            audited_hashes.append(None)
+            continue
+        receipt = _audit_receipt_of(item)
+        rows = item.get("channels")
+        rows_present = isinstance(rows, list)
+        if not rows_present:
+            rows = []
+            counts["bare_receipts"] += 1
+            flag("channel_rows_absent_named", index,
+                 detail="bare receipt: ack/nack/retry "
+                        "completeness unverifiable named")
+        receipt_hash = receipt.get("receipt_hash")
+        audited_hashes.append(receipt_hash)
+        if not receipt_hash:
+            flag("delivery_receipt_hash_missing", index)
+        else:
+            if receipt_hash in seen_receipt_hashes:
+                flag("duplicate_receipt_hash", index)
+            seen_receipt_hashes.add(receipt_hash)
+            if _awdawdawd_delivery_receipt_expected(receipt) \
+                    != receipt_hash:
+                flag("delivery_receipt_hash_mismatch", index,
+                     detail="receipt hash does not "
+                            "recompute from audit-watch hash, "
+                            "events, channel hashes, "
+                            "suppressed, authorized")
+        if receipt.get("kind") not in (
+                None, _AWDAWDAWD_DELIVERY_KIND):
+            flag("receipt_kind_mismatch", index,
+                 detail=f"kind={receipt.get('kind')}")
+        if receipt.get("receipt_version") not in (None, 1):
+            flag("receipt_version_unsupported", index,
+                 detail="receipt_version="
+                        f"{receipt.get('receipt_version')}")
+        link = receipt.get("previous_delivery_hash")
+        if index == 0 and prior_head is None:
+            if link is not None:
+                flag("chain_head_unanchored", index,
+                     detail="first previous_delivery_hash "
+                            "has no prior_delivery anchor")
+        elif link != previous_hash:
+            flag("chain_link_mismatch", index,
+                 detail="previous_delivery_hash does not "
+                        "name the preceding receipt")
+        previous_hash = receipt_hash
+        issued = receipt.get("issued_at_epoch")
+        issued_ok = isinstance(issued, (int, float)) \
+            and not isinstance(issued, bool) \
+            and math.isfinite(float(issued))
+        if not issued_ok:
+            flag("issued_at_missing", index)
+            issued = None
+        else:
+            issued = float(issued)
+            if previous_issued is not None \
+                    and issued < previous_issued:
+                flag("issued_at_regression", index)
+            if issued > as_of + 300:
+                flag("issued_at_in_future", index)
+            previous_issued = issued
+        authorized = receipt.get("authorized")
+        if not isinstance(authorized, bool):
+            flag("authorized_not_bool", index,
+                 detail="authorized must be a strict bool")
+        if not receipt.get(
+                "audit_watch_delivery_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_"
+                "receipt_hash"):
+            flag("audit_watch_receipt_hash_missing", index)
+        elif watch_hash is not None and receipt.get(
+                "audit_watch_delivery_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_"
+                "receipt_hash") != watch_hash:
+            flag("audit_watch_receipt_mismatch", index,
+                 detail="delivery binds a different "
+                        "audit-watch receipt than supplied")
+        event_names = receipt.get("event_names")
+        if not isinstance(event_names, list) or any(
+                name not in AWDAWD_DELIVERY_AUDIT_WATCH_EVENTS
+                for name in event_names or []):
+            flag("event_names_outside_vocab", index)
+            event_names = event_names if isinstance(
+                event_names, list) else []
+        suppressed = receipt.get("suppressed_event_names")
+        suppressed = suppressed if isinstance(
+            suppressed, list) else []
+        if set(suppressed) & set(event_names):
+            flag("suppressed_overlap_deliverable", index)
+        if rows_present:
+            if item.get("deliverable_event_names") \
+                    is not None and item.get(
+                        "deliverable_event_names") \
+                    != event_names:
+                flag("event_names_mismatch", index)
+            if item.get("suppressed_event_names") \
+                    is not None and item.get(
+                        "suppressed_event_names") \
+                    != suppressed:
+                flag("suppressed_not_receipted", index)
+            channel_hashes = receipt.get(
+                "channel_receipt_hashes")
+            if not isinstance(channel_hashes, list) \
+                    or len(channel_hashes) != len(rows):
+                flag("channel_receipt_count_mismatch", index)
+            elif channel_hashes != [
+                    row.get("channel_receipt_hash")
+                    if isinstance(row, dict) else None
+                    for row in rows]:
+                flag("channel_receipt_hashes_mismatch",
+                     index)
+        # Claim and fixture labelling: this organ never
+        # claims external or live delivery, a scheduler,
+        # persistence, or a built-in sender; a fixture
+        # sender behind such a claim is fixture-as-live.
+        claim_true = [name for name in _AUDIT_CLAIM_FLAGS
+                      if item.get(name) is True
+                      or receipt.get(name) is True]
+        sender_kind = str(item.get("sender_kind_named")
+                          or "")
+        fixture_sender = "fixture" in sender_kind.lower() \
+            or item.get("fixture_sender_labelled_named") \
+            is True
+        if fixture_sender:
+            counts["fixture_receipts"] += 1
+            if item.get("fixture_sender_labelled_named") \
+                    is not True or item.get(
+                        "fixture_never_live_named") is not True:
+                flag("fixture_labelling_mismatch", index,
+                     detail="fixture sender not labelled "
+                            "fixture/never-live")
+        if claim_true:
+            flag("external_claim_flag_true", index,
+                 detail="claimed: " + ",".join(claim_true))
+            if fixture_sender:
+                flag("fixture_sender_claimed_live", index,
+                     detail="fixture sender behind a live/"
+                            "external claim; fixture is "
+                            "never live")
+        if item.get("built_in_sender_named") is True:
+            flag("built_in_sender_claimed", index,
+                 detail="seam has no built-in sender")
+        if rows_present and item.get(
+                "ack_means_fixed_named") is not False:
+            flag("ack_claimed_fixed", index,
+                 detail="ack_means_fixed_named is not "
+                        "false; an ack never means the "
+                        "underlying findings are fixed")
+        if "fixture_as_live" in event_names and rows_present:
+            if item.get("fixture_as_live_named") is not True \
+                    or item.get(
+                        "fixture_never_live_named") is not True:
+                flag("fixture_as_live_not_named", index,
+                     detail="fixture_as_live event delivered "
+                            "without never-live naming")
+        handed_rows = []
+        attempts_seen: set = set()
+        seen_channels: set = set()
+        dead_channels: list = []
+        for row in rows:
+            if not isinstance(row, dict):
+                flag("receipt_entry_not_object", index,
+                     detail="channel row is not an object")
+                continue
+            counts["channel_rows"] += 1
+            channel = row.get("channel")
+            if channel not in DELIVERY_CHANNELS:
+                flag("channel_outside_allowlist", index,
+                     channel)
+            if channel in seen_channels:
+                flag("duplicate_channel_row", index, channel)
+            seen_channels.add(channel)
+            proof = row.get("proof_level")
+            if proof not in DELIVERY_PROOF_LEVELS:
+                flag("proof_level_outside_vocab", index,
+                     channel, f"proof_level={proof}")
+                proof_rank = -1
+            else:
+                proof_rank = DELIVERY_PROOF_LEVELS.index(
+                    proof)
+                counts[proof] += 1
+                if row.get("proof_rank") != proof_rank:
+                    flag("proof_rank_mismatch", index,
+                         channel)
+            status = row.get("status")
+            sender_status = row.get("sender_status_named")
+            if isinstance(status, str) and status.startswith(
+                    "handed_to_sender_"):
+                if status != f"handed_to_sender_{proof}":
+                    flag("status_proof_mismatch", index,
+                         channel)
+            elif status in _AWDAWDAWD_AUDIT_ENCODED_STATUSES:
+                if proof != "encoded":
+                    flag("status_proof_mismatch", index,
+                         channel)
+            if sender_status is not None:
+                lowered = str(sender_status).lower()
+                if lowered in _DELIVERY_SENDER_STATUSES:
+                    if _DELIVERY_SENDER_STATUSES[lowered] \
+                            != proof:
+                        flag("sender_status_proof_mismatch",
+                             index, channel)
+                elif lowered in _AUDIT_NACK_STATUSES:
+                    if proof != "encoded":
+                        flag("sender_status_proof_mismatch",
+                             index, channel)
+                else:
+                    flag("sender_status_proof_mismatch",
+                         index, channel,
+                         "sender status outside vocabulary")
+            if proof_rank >= 1:
+                handed_rows.append(row)
+                if authorized is not True:
+                    flag("handoff_without_authorization",
+                         index, channel)
+                if sender_status is None:
+                    flag("ack_without_sender_status", index,
+                         channel)
+                if item.get("sender_injected_named") \
+                        is not True or not sender_kind:
+                    flag("sender_kind_missing_on_handoff",
+                         index, channel)
+            attempt = row.get("attempt")
+            if not isinstance(attempt, int) \
+                    or isinstance(attempt, bool) \
+                    or not 1 <= attempt <= \
+                    MAX_DELIVERY_ATTEMPTS:
+                flag("attempt_outside_bounds", index, channel)
+                attempt = None
+            else:
+                attempts_seen.add(attempt)
+            if "target" in row:
+                flag("raw_target_present", index, channel,
+                     detail="rows carry masked target + "
+                            "hash only")
+            if not row.get("target_hash"):
+                flag("target_hash_missing", index, channel)
+            dedupe_key = row.get("dedupe_key")
+            if dedupe_key and row.get("target_hash") \
+                    and channel in DELIVERY_CHANNELS:
+                expected_dedupe = _canonical_hash({
+                    "audit_watch_delivery_audit_watch_delivery_"
+                    "audit_watch_delivery_audit_watch_"
+                    "receipt_hash": receipt.get(
+                        "audit_watch_delivery_audit_watch_"
+                        "delivery_audit_watch_delivery_"
+                        "audit_watch_receipt_hash"),
+                    "event_names": event_names,
+                    "channel": channel,
+                    "target_hash": row["target_hash"]})
+                if expected_dedupe != dedupe_key:
+                    flag("dedupe_key_mismatch", index,
+                         channel)
+            payload = row.get("payload")
+            if status in ("duplicate_suppressed_named",
+                          "suppressed_quiet_named",
+                          "cooldown_suppressed_named"):
+                counts[{"duplicate_suppressed_named":
+                        "duplicate_suppressed",
+                        "cooldown_suppressed_named":
+                        "cooldown_suppressed"}.get(
+                            status, "quiet_suppressed")] += 1
+                if payload is not None:
+                    flag("payload_on_suppressed_row", index,
+                         channel)
+                if status in ("duplicate_suppressed_named",
+                              "cooldown_suppressed_named") \
+                        and dedupe_key not in prior_delivered \
+                        and dedupe_key not in handed_dedupe:
+                    flag("duplicate_suppressed_without_prior",
+                         index, channel)
+                if status == "cooldown_suppressed_named":
+                    prior_issued = row.get(
+                        "prior_issued_at_epoch_named")
+                    cooldown_named = row.get("cooldown_s_named")
+                    retry_after = row.get("retry_after_epoch")
+                    if not isinstance(
+                            prior_issued, (int, float)) \
+                            or not isinstance(
+                                cooldown_named, (int, float)) \
+                            or not isinstance(
+                                retry_after, (int, float)) \
+                            or abs(retry_after - (
+                                prior_issued
+                                + cooldown_named)) > 1:
+                        flag("cooldown_row_mismatch", index,
+                             channel,
+                             "retry_after != prior_issued "
+                             "+ cooldown")
+            if row.get("redelivery_after_cooldown_named") \
+                    is True:
+                prior_issued = row.get(
+                    "prior_issued_at_epoch_named")
+                cooldown_named = row.get("cooldown_s_named")
+                if dedupe_key not in prior_delivered \
+                        or not isinstance(
+                            prior_issued, (int, float)) \
+                        or not isinstance(
+                            cooldown_named, (int, float)) \
+                        or issued is None \
+                        or issued - prior_issued \
+                        < cooldown_named:
+                    flag("redelivery_not_justified", index,
+                         channel)
+            if payload is not None:
+                if row.get("payload_hash") != \
+                        _canonical_hash(payload):
+                    flag("payload_hash_mismatch", index,
+                         channel)
+                if row.get("payload_chars") is not None \
+                        and row["payload_chars"] != \
+                        len(str(payload)):
+                    flag("payload_chars_mismatch", index,
+                         channel)
+                cap = _DELIVERY_PAYLOAD_CAPS.get(channel)
+                if cap and len(str(payload)) > cap \
+                        and status != \
+                        "payload_too_large_named":
+                    flag("payload_over_cap", index, channel)
+            if row.get("channel_receipt_hash"):
+                expected_channel = _canonical_hash({
+                    "previous_delivery_hash": link,
+                    "dedupe_key": dedupe_key,
+                    "channel": channel,
+                    "target_hash": row.get("target_hash"),
+                    "payload_hash": row.get("payload_hash"),
+                    "proof_level": proof,
+                    "status": status,
+                    "attempt": attempt})
+                if expected_channel != row[
+                        "channel_receipt_hash"]:
+                    flag("channel_receipt_hash_mismatch",
+                         index, channel)
+            # Nack / retry / dead-letter completeness.
+            row_dead = row.get("dead_letter_named") is True
+            if status == "payload_too_large_named" \
+                    and not row_dead:
+                flag("dead_letter_flag_mismatch", index,
+                     channel,
+                     "over-cap payload not dead-lettered")
+            if row_dead:
+                dead_channels.append(channel)
+                counts["dead_letters"] += 1
+                dead_letters.append({
+                    "receipt_index": index,
+                    "channel": _audit_escape(channel, 40),
+                    "dedupe_key": dedupe_key,
+                    "attempt": attempt,
+                    "reason_named": _audit_escape(
+                        row.get("dead_letter_reason_named")
+                        or "dead_letter_named"),
+                    "disposition_named":
+                        "dead_letter_unresolved_"
+                        "operator_action_required"})
+                flag("dead_letter_named_unresolved",
+                     index, channel)
+            if status == "sender_nack_named":
+                counts["nack"] += 1
+                if not row.get("sender_error_named"):
+                    flag("nack_without_error_named", index,
+                         channel)
+                plan = row.get("retry_plan")
+                exhausted = row.get(
+                    "retries_exhausted_named") is True
+                if plan and exhausted:
+                    flag("retries_exhausted_with_retry_plan",
+                         index, channel)
+                if not plan and not exhausted and row.get(
+                        "retryable_named") is not False:
+                    flag("retry_disposition_missing", index,
+                         channel)
+                if (exhausted or row.get(
+                        "retryable_named") is False) \
+                        and not row_dead:
+                    flag("dead_letter_flag_mismatch", index,
+                         channel,
+                         "terminal nack not dead-lettered")
+                if isinstance(plan, dict):
+                    counts["retry_pending"] += 1
+                    next_attempt = plan.get("next_attempt")
+                    max_attempts = plan.get("max_attempts")
+                    delay = plan.get("delay_s")
+                    not_before = plan.get(
+                        "not_before_epoch")
+                    if attempt is not None and \
+                            next_attempt != attempt + 1:
+                        flag("retry_plan_invalid", index,
+                             channel,
+                             "next_attempt != attempt+1")
+                    if not isinstance(delay, (int, float)) \
+                            or isinstance(delay, bool) \
+                            or not 1 <= delay <= \
+                            MAX_DELIVERY_RETRY_DELAY_S:
+                        flag("retry_plan_invalid", index,
+                             channel, "delay_s outside "
+                                      "1..86400")
+                    if isinstance(max_attempts, int) \
+                            and attempt is not None \
+                            and attempt >= max_attempts:
+                        flag("retry_attempt_exceeds_max",
+                             index, channel)
+                    if issued is not None and isinstance(
+                            delay, (int, float)) \
+                            and isinstance(not_before,
+                                           (int, float)) \
+                            and abs(not_before
+                                    - (issued + delay)) > 1:
+                        flag("retry_not_before_mismatch",
+                             index, channel)
+                    if plan.get("scheduler_claimed") is True:
+                        flag("external_claim_flag_true",
+                             index, channel,
+                             "retry plan claims a "
+                             "scheduler")
+                    retry_pending.append({
+                        "receipt_index": index,
+                        "channel": _audit_escape(
+                            channel, 40),
+                        "dedupe_key": dedupe_key,
+                        "next_attempt": next_attempt,
+                        "not_before_epoch": not_before})
+            if dedupe_key and attempt is not None and (
+                    status == "sender_nack_named"
+                    or (isinstance(status, str)
+                        and status.startswith(
+                            "handed_to_sender_"))):
+                attempts_by_dedupe.setdefault(
+                    dedupe_key, []).append(
+                        (index, attempt, channel, status))
+            if proof_rank >= 1 and dedupe_key:
+                redelivery = row.get(
+                    "redelivery_after_cooldown_named") is True
+                if dedupe_key in prior_delivered \
+                        and not redelivery:
+                    flag("dedupe_violation_prior_delivery",
+                         index, channel)
+                if dedupe_key in handed_dedupe \
+                        and not redelivery:
+                    flag("duplicate_handoff_dedupe_key",
+                         index, channel)
+                handed_dedupe.setdefault(dedupe_key, index)
+                if cooldown and issued is not None:
+                    target_key = (channel,
+                                  row.get("target_hash"))
+                    last = last_handoff_by_target.get(
+                        target_key)
+                    if last is not None and \
+                            0 <= issued - last < cooldown:
+                        flag("cooldown_violation", index,
+                             channel,
+                             "handoff to same channel+"
+                             "target inside cooldown")
+                    if last is None or issued > last:
+                        last_handoff_by_target[
+                            target_key] = issued
+        if len(attempts_seen) > 1:
+            flag("attempt_mismatch_within_receipt", index)
+        if rows_present:
+            expected_delivered = sorted(
+                row["dedupe_key"] for row in handed_rows
+                if row.get("dedupe_key"))
+            if sorted(receipt.get(
+                    "delivered_dedupe_keys") or []) \
+                    != expected_delivered:
+                flag("delivered_dedupe_keys_mismatch", index)
+            if sorted(receipt.get(
+                    "dead_letter_channel_names") or []) \
+                    != sorted(dead_channels):
+                flag("dead_letter_flag_mismatch", index,
+                     detail="receipt dead-letter channels "
+                            "do not match rows")
+            if item.get("dead_letter_named") is not None \
+                    and bool(item.get("dead_letter_named")) \
+                    != bool(dead_channels):
+                flag("dead_letter_flag_mismatch", index,
+                     detail="result dead-letter flag does "
+                            "not match rows")
+            not_handed = [row for row in rows
+                          if isinstance(row, dict)
+                          and row.get("proof_level")
+                          == "encoded"]
+            partial = bool(handed_rows and not_handed
+                           and event_names)
+            if partial:
+                counts["partial_receipts"] += 1
+            if item.get("partial_delivery_named") \
+                    is not None and bool(item.get(
+                        "partial_delivery_named")) != partial:
+                flag("partial_flag_mismatch", index)
+            suppressed_rows = [
+                row for row in rows
+                if isinstance(row, dict) and row.get(
+                    "status") in (
+                    "suppressed_quiet_named",
+                    "duplicate_suppressed_named",
+                    "cooldown_suppressed_named")]
+            if not event_names:
+                expected_states = {"suppressed_quiet_named"}
+            elif handed_rows and not_handed:
+                expected_states = {"partial_delivery_named"}
+            elif handed_rows:
+                expected_states = {
+                    "handed_to_sender_seam_named"}
+            elif dead_channels and len(dead_channels) \
+                    == len(rows):
+                expected_states = {"dead_letter_named"}
+            elif suppressed_rows and len(suppressed_rows) \
+                    == len(rows):
+                expected_states = {
+                    "cooldown_suppressed_named",
+                    "duplicate_suppressed_named"}
+            elif authorized is False:
+                expected_states = {
+                    "encoded_not_authorized_named"}
+            else:
+                expected_states = {
+                    "encoded_no_sender_injected_named",
+                    "no_handoff_named"}
+            for claimed_state in (
+                    item.get("delivery_state"),
+                    receipt.get("delivery_state")):
+                if claimed_state is not None and \
+                        claimed_state not in expected_states:
+                    flag("delivery_state_mismatch", index,
+                         detail="claimed "
+                                f"{claimed_state}")
+                    break
+    for dedupe_key, sequence in attempts_by_dedupe.items():
+        seen_attempts: set = set()
+        ordered = [entry[1] for entry in sequence]
+        for entry_index, attempt, channel, _st in sequence:
+            if attempt in seen_attempts:
+                flag("attempt_replay", entry_index, channel)
+            seen_attempts.add(attempt)
+        if ordered != sorted(ordered) or (
+                ordered and max(ordered)
+                - min(ordered) + 1 != len(set(ordered))):
+            flag("attempt_sequence_gap",
+                 sequence[0][0], sequence[0][2])
+    for pending in retry_pending:
+        dedupe_key = pending["dedupe_key"]
+        not_before = pending["not_before_epoch"]
+        if not isinstance(not_before, (int, float)):
+            continue
+        later = [entry for entry in
+                 attempts_by_dedupe.get(dedupe_key, [])
+                 if entry[0] > pending["receipt_index"]]
+        if as_of >= not_before and not later:
+            counts["retry_overdue"] += 1
+            flag("retry_overdue_unattempted",
+                 pending["receipt_index"],
+                 pending["channel"])
+    severity_counts = {"critical": 0, "major": 0, "info": 0}
+    for finding in findings:
+        severity_counts[finding["severity"]] += 1
+    valid = severity_counts["critical"] == 0 \
+        and severity_counts["major"] == 0
+    verdict = ("invalid" if severity_counts["critical"]
+               else "attention" if severity_counts["major"]
+               else "clean")
+    audit_digest = _canonical_hash({
+        "audited_receipt_hashes": audited_hashes,
+        "prior_delivery_hash": prior_head,
+        "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt_hash":
+                watch_hash,
+        "finding_codes": [f["code"] for f in findings],
+        "severity_counts": severity_counts,
+        "counts": counts, "valid": valid,
+        "cooldown_s": cooldown, "as_of_epoch": as_of})
+    audit_receipt_verified = None
+    if audit_receipt_obj is not None:
+        supplied = _audit_receipt_of(audit_receipt_obj)
+        supplied = supplied if isinstance(
+            supplied, dict) else {}
+        expected_audit = _canonical_hash({
+            "audited_receipt_hashes":
+                supplied.get("audited_receipt_hashes"),
+            "prior_delivery_hash":
+                supplied.get("prior_delivery_hash"),
+            "audit_watch_delivery_audit_watch_delivery_"
+            "audit_watch_delivery_audit_watch_"
+            "receipt_hash": supplied.get(
+                "audit_watch_delivery_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_"
+                "receipt_hash"),
+            "audit_digest": supplied.get("audit_digest"),
+            "valid": supplied.get("valid"),
+            "verdict": supplied.get("verdict")})
+        audit_receipt_verified = bool(
+            supplied.get("receipt_hash")
+            and expected_audit == supplied["receipt_hash"])
+        if not audit_receipt_verified:
+            flag("audit_receipt_hash_mismatch",
+                 detail="supplied audit receipt hash does "
+                        "not recompute")
+        elif items and (
+                supplied.get("audited_receipt_hashes")
+                != audited_hashes
+                or supplied.get("audit_digest")
+                != audit_digest):
+            audit_receipt_verified = False
+            flag("audit_receipt_binding_mismatch",
+                 detail="audit receipt binds different "
+                        "receipts/digest than supplied")
+        if findings and findings[-1]["code"] in (
+                "audit_receipt_hash_mismatch",
+                "audit_receipt_binding_mismatch"):
+            severity_counts["critical"] += 1
+            valid = False
+            verdict = "invalid"
+    codes = sorted({f["code"] for f in findings})
+    digest = _audit_escape(
+        f"Audit-watch delivery audit-watch delivery "
+        f"audit-watch delivery audit-watch delivery "
+        f"audit: {verdict}; "
+        f"{counts['receipts']} receipts, "
+        f"{counts['channel_rows']} channel rows "
+        f"(acked={counts['acked']} "
+        f"received={counts['received']} "
+        f"handed_off={counts['handed_off']} "
+        f"encoded={counts['encoded']} "
+        f"nack={counts['nack']} "
+        f"dead_letters={counts['dead_letters']} "
+        f"retry_pending={counts['retry_pending']} "
+        f"retry_overdue={counts['retry_overdue']} "
+        f"partial={counts['partial_receipts']}); "
+        f"findings critical={severity_counts['critical']} "
+        f"major={severity_counts['major']} "
+        f"info={severity_counts['info']}"
+        + (f" [{','.join(codes)}]" if codes else "")
+        + f"; chain head "
+          f"{str(audited_hashes[-1])[:12] if audited_hashes else 'none'}"
+          f"; digest {audit_digest[:12]}; ack is not "
+          "fixed; fixture is never live; receipt-only, "
+          "no external send claimed.", 800)
+    audit_receipt = {
+        "receipt_version": 1,
+        "kind": "transit_reroute_watch_delivery_audit_"
+                "watch_delivery_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_"
+                "delivery_audit_receipt",
+        "audited_receipt_hashes": audited_hashes,
+        "prior_delivery_hash": prior_head,
+        "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt_hash":
+                watch_hash,
+        "audit_digest": audit_digest,
+        "valid": valid, "verdict": verdict,
+        "severity_counts": severity_counts,
+        "finding_codes": codes,
+        "counts": counts,
+        "cooldown_s": cooldown,
+        "as_of_epoch": as_of,
+        "delivery": _WATCH_DELIVERY,
+        "external_send_claimed": False,
+        "live_delivery_claimed": False,
+        "scheduler_claimed": False,
+        "persistence_claimed": False}
+    audit_receipt["receipt_hash"] = _canonical_hash({
+        "audited_receipt_hashes": audited_hashes,
+        "prior_delivery_hash": prior_head,
+        "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt_hash":
+                watch_hash,
+        "audit_digest": audit_digest,
+        "valid": valid, "verdict": verdict})
+    return {
+        "ok": True,
+        "action": "transit_reroute_watch_delivery_audit_"
+                  "watch_delivery_audit_watch_delivery_"
+                  "audit_watch_delivery_audit_watch_"
+                  "delivery_audit",
+        "valid": valid, "verdict": verdict,
+        "findings": findings, "finding_codes": codes,
+        "finding_vocabulary":
+            list(AWDAWDAWD_DELIVERY_AUDIT_FINDINGS),
+        "severity_counts": severity_counts,
+        "completeness": counts,
+        "chain": {"receipts": len(items),
+                  "head_hash": (audited_hashes[-1]
+                                if audited_hashes
+                                else None),
+                  "anchored_to_prior": prior_head
+                  is not None,
+                  "prior_delivery_hash": prior_head},
+        "dead_letters": dead_letters,
+        "retry_pending": retry_pending,
+        "audit_digest": audit_digest,
+        "digest": digest,
+        "audit_receipt_verified": audit_receipt_verified,
+        "delivery": _WATCH_DELIVERY,
+        "external_send_claimed": False,
+        "live_delivery_claimed": False,
+        "scheduler_claimed": False,
+        "persistence_claimed": False,
+        "receipt": audit_receipt,
+        "coverage_note": (
+            "read-only audit over caller-owned PR #257 "
+            "audit-watch delivery receipts: chain/channel/dedupe hashes "
+            "are recomputed exactly as the delivery seam "
+            "issued them, ack/nack/partial/retry/"
+            "dead-letter completeness and dedupe/cooldown "
+            "violations are named from a closed vocabulary, "
+            "and fixture-as-live claims are critical; no "
+            "sender is called, no socket opened, nothing "
+            "persisted, and even a clean verdict proves "
+            "only that the receipts are internally "
+            "consistent under unkeyed sha256 -- not "
+            "authenticity, not that any far side received "
+            "anything, and never that the underlying "
+            "audit findings are fixed"),
+        "provenance": _awdawdawd_audit_prov(
+            "hash-chain recomputation over caller-owned "
+            "PR #257 audit-watch delivery receipts; "
+            "receipt-only, "
+            "no external send")}
+
 def parse_ask(text: str) -> dict[str, Any]:
     t = " ".join((text or "").strip().split())
     if not t:
@@ -14440,6 +15497,19 @@ def parse_ask(text: str) -> dict[str, Any]:
                        ("bike", "bike"), ("cycl", "bike")):
         if word in low:
             profile = prof
+    m = re.search(
+        r"(?:audit|verify)\s+(?:transit\s+)?"
+        r"(?:watch\s+delivery\s+)?audit\s+watch\s+"
+        r"delivery\s+audit\s+watch\s+delivery\s+"
+        r"audit\s+watch\s+delivery\s+audit\s+watch\s+"
+        r"delivery"
+        r"(?:\s+(?:receipts?|chain|audit))?$", t, re.I)
+    if m:
+        return {"action":
+                "transit_reroute_watch_delivery_audit_"
+                "watch_delivery_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_"
+                "delivery_audit"}
     m = re.search(
         r"(?:audit|verify)\s+(?:transit\s+)?"
         r"(?:watch\s+delivery\s+)?audit\s+watch\s+"
@@ -15078,6 +16148,17 @@ def route_place_chem(action: str = "status", query: str = "",
                     "sender_endpoint_encode_only_named_"
                     "delivery_post_only_verify_get_pure_"
                     "read_no_external_send_claimed",
+                "delivery_audit_watch_delivery_audit_"
+                "watch_delivery_audit_watch_delivery_"
+                "audit_watch_delivery_audit_findings":
+                    list(
+                        AWDAWDAWD_DELIVERY_AUDIT_FINDINGS),
+                "delivery_audit_watch_delivery_audit_"
+                "watch_delivery_audit_watch_delivery_"
+                "audit_watch_delivery_audit":
+                    "read_only_hash_chain_audit_"
+                    "receipt_only_no_external_send_"
+                    "mem_read_get_pure_read",
                 "provenance": {"organ": "route_place_chem",
                                "action": "status",
                                "retrieved_at": now}}
@@ -15216,6 +16297,15 @@ def route_place_chem(action: str = "status", query: str = "",
             retry_base_s, delivery_attempt,
             delivery_cooldown_s, prior_delivery, sender,
             clock, now, delivery_receipt=delivery_receipt)
+    if action == \
+            "transit_reroute_watch_delivery_audit_" \
+            "watch_delivery_audit_watch_delivery_" \
+            "audit_watch_delivery_audit_watch_" \
+            "delivery_audit":
+        return _transit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit(
+            delivery_receipts, prior_delivery,
+            audit_watch_result, delivery_audit_receipt,
+            audit_cooldown_s, audit_as_of_epoch, now)
     lim = _int("limit", limit, 1, MAX_LIMIT)
     if isinstance(lim, dict):
         return lim
@@ -15862,7 +16952,16 @@ def register(registry: Any) -> None:
             "receipts, bounded retry injected clock, "
             "partial/dead-letter named, fixture labelled "
             "never live, ack never fixed, proof "
-            "encoded!=handed_off!=received!=acked) "
+            "encoded!=handed_off!=received!=acked) + "
+            "audit-watch "
+            "delivery audit-watch delivery audit-watch "
+            "delivery audit-watch delivery audit (read-"
+            "only hash-chain recomputation over PR #257 "
+            "delivery receipts, ack/nack/partial/retry/"
+            "dead-letter completeness, dedupe/cooldown, "
+            "fixture-as-live and ack-as-fixed critical, "
+            "closed findings, hash receipt + verify, "
+            "MEM_READ, GET pure-read, no sender) "
             "(Transitous MOTIS "
             "GTFS+GTFS-RT, keyless; alerts composed from v6 "
             "stoptimes attachments, empty never proof none "
@@ -15904,6 +17003,9 @@ def register(registry: Any) -> None:
             "'deliver audit watch delivery audit watch "
             "delivery audit watch delivery audit watch "
             "alerts to telegram', "
+            "'audit audit watch delivery audit watch "
+            "delivery audit watch delivery audit watch "
+            "delivery receipts', "
             "'vehicles near 52.52, "
             "13.405', 'isochrone "
             "15,30 minutes walk from 52.52, 13.405'. Actions: "
@@ -15939,6 +17041,10 @@ def register(registry: Any) -> None:
             "transit_reroute_watch_delivery_audit_"
             "watch_delivery_audit_watch_delivery_"
             "audit_watch_delivery_audit_watch_delivery|"
+            "transit_reroute_watch_delivery_audit_"
+            "watch_delivery_audit_watch_delivery_"
+            "audit_watch_delivery_audit_watch_"
+            "delivery_audit|"
             "isochrone|"
             "reachable|element|"
             "compound|formula|molar_mass|constants|convert|"
@@ -15995,6 +17101,10 @@ def register(registry: Any) -> None:
             "delivery_audit_watch_delivery_audit_watch_"
             "delivery_audit_watch_delivery":
                 Capability.NET_OUT,
+            "transit_reroute_watch_delivery_audit_watch_"
+            "delivery_audit_watch_delivery_audit_watch_"
+            "delivery_audit_watch_delivery_audit":
+                Capability.MEM_READ,
             "isochrone": Capability.NET_OUT,
             "reachable": Capability.NET_OUT,
             "element": Capability.MEM_READ,
@@ -16049,6 +17159,10 @@ def register(registry: Any) -> None:
                         "delivery_audit_watch_delivery_"
                         "audit_watch_delivery_audit_watch_"
                         "delivery_audit_watch_delivery",
+                        "geo.transit_reroute_watch_"
+                        "delivery_audit_watch_delivery_"
+                        "audit_watch_delivery_audit_watch_"
+                        "delivery_audit_watch_delivery_audit",
                         "geo.isochrone", "geo.reachability",
                         "chem.element", "chem.compound",
                         "science.constant", "science.conversion"],
@@ -16093,6 +17207,10 @@ def register(registry: Any) -> None:
                       "audit_watch_delivery_audit_watch_"
                       "delivery_audit_watch_delivery_"
                       "audit_watch_delivery|"
+                      "transit_reroute_watch_delivery_"
+                      "audit_watch_delivery_audit_watch_"
+                      "delivery_audit_watch_delivery_"
+                      "audit_watch_delivery_audit|"
                       "isochrone|"
                       "reachable|"
                       "element|compound|"
