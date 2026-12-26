@@ -11,6 +11,9 @@ single model vendor.
 Delivery audit (stacked on #674): read-only audit+verify over PR674 audit-watch delivery receipts on verify_fabric, hash recomputation, completeness, dedupe/cooldown/retry/dead-letter re-derived, envelopes re-derived from hash-verified watch + policy, fixture-as-live/ack-as-fixed/no_change-delivered critical even rehashed, secret by code no echo, caps refuse named, closed findings, plain-word parity, GET audit/audit-verify pure-read, plan/deliver and prior/now POST-only, POST parity, verify re-audits refusing forged authority, no sender called, fixture never live, ack/watch never fixed (fixed_claimed=false), unkeyed sha256 consistency not authenticity; census unchanged 1188/83/13 delta-derived CI-unproven. Parallel proof chain and PR159/PR162 untouched.
 
 
+Audit watch (stacked on #680): read-only audit-watch+verify over PR680 delivery audit receipts on verify_fabric, previous+current hash-verified through PR680 verify before diffing, baseline/no_change/clean lost+regained/new+resolved+grown findings/severity/chain/totals/outcome/partial/rederived shifts sealed closed-vocabulary, fixture-as-live/ack-as-fixed/forged-authority critical watch events, resolved finding never a fix, secret refused no echo, caps refuse named, plain-word parity, GET watch/watch-verify pure-read, previous-audit and plan/deliver and prior/now POST-only, POST parity, verify re-watches refusing forged events, no sender called, fixture never live, ack/watch never fixed (fixed_claimed=false), unkeyed sha256 consistency not authenticity; census unchanged 1188/83/13 delta-derived CI-unproven. Parallel proof chain and PR159/PR162 untouched.
+
+
 ---
 
 ## 0. Reading guide
