@@ -172,8 +172,7 @@ def detect_challenge_signal(html: str = "", url: str = "", *,
     # Question captchas next — invisible to both detectors above
     # and below (no wall marker, no image, no token widget).
     try:
-        from .question_solver import (
-            QUESTION_KIND, detect_question_challenge)
+        from .question_solver import QUESTION_KIND, detect_question_challenge
         qinfo = detect_question_challenge(html or "")
     except Exception:  # noqa: BLE001 - detection never blocks
         _log.debug("question challenge detection failed", exc_info=True)

@@ -189,8 +189,7 @@ def record_browser_outcome(action: str, success: bool, *,
 
 def learning_stats() -> dict[str, Any]:
     try:
-        from ..core.department_learning import (
-            department_learning_stats, evolution_targets)
+        from ..core.department_learning import department_learning_stats, evolution_targets
         return {"stats": department_learning_stats(DEPARTMENT),
                 "evolution_targets": [
                     t for t in evolution_targets()
@@ -275,7 +274,7 @@ def qa_self_check() -> dict[str, Any]:
               == 4)
 
     # shared tab: lease re-check at execution + close fails pending
-    from .shared_tab import HOLDER_AGENT, SharedTab
+    from .shared_tab import SharedTab
     class FakeTab:
         tab_id = "fake-1"
         url = "about:blank"

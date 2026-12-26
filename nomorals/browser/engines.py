@@ -100,11 +100,9 @@ crashes — otherwise profiles stay locked and sessions unsaved.
 """
 from __future__ import annotations
 
-import importlib.util
 import json
 import os
 import socket
-import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -293,8 +291,7 @@ def probe_engine(name: str, *, timeout_s: float = 1.5) -> tuple[bool, str]:
         # Package importable is NOT Chromium present: check the
         # build on disk too (provision.playwright_usable), or the
         # first launch fails after this probe said ✅.
-        from .provision import (chromium_present,
-                                playwright_package_present)
+        from .provision import chromium_present, playwright_package_present
         if not playwright_package_present():
             return False, ("Chromium is not drivable here — the "
                            "'playwright' package is missing "

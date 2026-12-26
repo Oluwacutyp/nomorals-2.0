@@ -17,7 +17,7 @@ from .accounts import AccountRegistry, FleetAccount
 from .drivers import BrowserDriver, FakeDriver, SessionContext
 from .metrics import FleetMetrics, StrategyLearner
 from .perception import VisionFallback
-from .planner import PlanResult, Planner, Step, compile_intent
+from .planner import Planner, PlanResult, compile_intent
 from .policy import AccountRegistration, DomainRateLimiter, PolicyError
 from .proxy_pool import ProxyPool
 from .scheduler import FleetScheduler, FleetSizing

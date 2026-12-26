@@ -28,12 +28,12 @@ import os
 import threading
 import time
 import urllib.request
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from ..core.logging_setup import get_logger
 from ..core.ids import ulid_now
+from ..core.logging_setup import get_logger
 from .failures import record_failure
 
 __all__ = [

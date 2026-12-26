@@ -47,8 +47,7 @@ def record_outcome(action: str, success: bool, *, detail: str = "",
                                 latency_ms=latency_ms, status=status)
     except Exception:  # noqa: BLE001 — learning never breaks work
         try:
-            from ..core.department_learning import (
-                record_outcome as _shared)
+            from ..core.department_learning import record_outcome as _shared
             _shared("builders", action, success, detail=detail,
                     latency_ms=latency_ms, status=status)
         except Exception:  # noqa: BLE001

@@ -589,7 +589,6 @@ def ship_manifest_to_repo(
     from .manifest import (
         BACKUP_REPO_GITIGNORE,
         BACKUP_REPO_README,
-        MANIFEST_NAME,
         render_restore_recipe,
         write_manifest,
     )

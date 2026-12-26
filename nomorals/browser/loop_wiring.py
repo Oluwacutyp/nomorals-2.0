@@ -32,7 +32,6 @@ from ..core.logging_setup import get_logger
 from .agent import (
     Action,
     AgentLoop,
-    BrowserDriver,
     Page,
 )
 from .challenge import ChallengeSolver

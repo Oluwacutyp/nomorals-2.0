@@ -555,8 +555,8 @@ def _retry_after_seconds(headers: Any) -> int | None:
     # HTTP-date form: convert to a delta against now.
     if raw:
         try:
-            from email.utils import parsedate_to_datetime
             from datetime import datetime, timezone
+            from email.utils import parsedate_to_datetime
             dt = parsedate_to_datetime(raw)
             if dt.tzinfo is None:
                 dt = dt.replace(tzinfo=timezone.utc)

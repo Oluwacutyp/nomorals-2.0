@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 
 from .drivers import BrowserDriver, DriverError, host_of
 from .metrics import StrategyLearner
-from .perception import Node, PageSnapshot
+from .perception import PageSnapshot
 from .policy import PolicyError, is_secret_ref, redact
 
 STEP_KINDS = ("goto", "click", "fill", "select", "assert_text",

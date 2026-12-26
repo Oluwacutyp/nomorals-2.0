@@ -21,7 +21,7 @@ Proxy routing (identity continuity, NOT evasion):
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Callable
 
 from ..core.logging_setup import get_logger

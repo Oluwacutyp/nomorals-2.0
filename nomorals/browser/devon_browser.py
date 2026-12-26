@@ -100,6 +100,7 @@ from .guarded_cdp import (
     GuardError,
 )
 from .humanize import resolve_input_mode
+from .profiles import ProfileError  # noqa: F401  (canonical: nomorals.browser.profiles)
 from .proxy_guard import (
     ProxyDropWatcher,
     ProxyProofError,
@@ -109,7 +110,6 @@ from .proxy_guard import (
     webrtc_launch_args,
 )
 from .spoof_overrides import spoof_scripts
-from .profiles import ProfileError  # noqa: F401  (canonical: nomorals.browser.profiles)
 
 _log = get_logger(__name__)
 
@@ -821,8 +821,7 @@ class DevonBrowserStore:
         estate_path = self._dir / "cookies.sqlite3"
         if estate_path.is_file():
             try:
-                from ..storage.cookie_estate import (
-                    devon_profile_source, home_estate)
+                from ..storage.cookie_estate import devon_profile_source, home_estate
                 from ..storage.db import open_database
 
                 db, _recovered, _note = open_database(
