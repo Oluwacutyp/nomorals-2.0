@@ -85,7 +85,19 @@ def _cmd_doctor(args: argparse.Namespace, settings: Any) -> int:
         ok, msg = _native.build()
         print(f"native build: {'OK' if ok else 'FAILED'} — {msg}")
         print()
-    report = feature_report()
+    # Wave 249: the environment report composes through the compat
+    # parity query (same composition as CLI/brain/endpoint); the
+    # legacy feature_report shape is preserved, and doctor always
+    # reports — any query failure falls back to the organ directly.
+    from ...compat.query import compat_query
+
+    _home = getattr(settings, "home_path", None) or getattr(
+        settings, "home", None)
+    _out = compat_query(
+        "report",
+        root=str(_home) if isinstance(_home, (str, Path))
+        and str(_home).strip() else None)
+    report = _out["report"] if _out.get("ok") else feature_report()
     # Native accelerator status: built/missing/stale-arch per kernel.  The
     # import lives here (cli may import L2 native) rather than in compat
     # (L0) — see test_layering.  Never let a broken native package break

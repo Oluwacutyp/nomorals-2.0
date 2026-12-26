@@ -179,6 +179,10 @@ def resolve_workers(workers: int | None = None, *,
     the same full registry; only width adapts (scheduling adapts,
     capability never shrinks).
     """
+    for label, value in (("workers", workers), ("items", items)):
+        if value is not None and (isinstance(value, bool)
+                                  or not isinstance(value, int)):
+            raise TypeError(f"{label} must be an integer")
     chosen: int | None = workers
     if chosen is None:
         raw = (os.environ.get("NM_COMPAT_WORKERS") or "").strip()
@@ -234,6 +238,16 @@ def parallel_map(fn: Callable[[Any], Any], items: Iterable[Any], *,
     narrow pool; a single cached owner probe never enters this
     queue at all.
     """
+    if not callable(fn):
+        raise TypeError("fn must be callable")
+    if isinstance(items, (str, bytes, dict)):
+        raise TypeError("items must be a sequence, not a bare "
+                        "string or mapping")
+    if not isinstance(capture_errors, bool):
+        raise TypeError("capture_errors must be a boolean")
+    if workers is not None and (isinstance(workers, bool)
+                                or not isinstance(workers, int)):
+        raise TypeError("workers must be an integer")
     seq = list(items)
     if not seq:
         return []
@@ -318,6 +332,15 @@ def probe_all(*, workers: int | None = None,
     teaching census). ``refresh=True`` drops probe caches first
     (recovery after a mid-session install).
     """
+    for label, value in (("refresh", refresh),
+                         ("versions", versions),
+                         ("binary_versions", binary_versions),
+                         ("record", record)):
+        if not isinstance(value, bool):
+            raise TypeError(f"{label} must be a boolean")
+    if workers is not None and (isinstance(workers, bool)
+                                or not isinstance(workers, int)):
+        raise TypeError("workers must be an integer")
     from . import (
         available,
         binaries,
@@ -557,6 +580,9 @@ def self_proof(*, rounds: int = 10) -> dict[str, Any]:
         which,
     )
 
+    if isinstance(rounds, bool) or not isinstance(rounds, int) \
+            or rounds < 1:
+        raise ValueError("rounds must be a positive integer")
     started = time.perf_counter()
     resolve_workers(items=len(features()) + len(binaries()))
 
@@ -663,6 +689,9 @@ def self_proof(*, rounds: int = 10) -> dict[str, Any]:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI: ``python -m nomorals.compat [demo|doctor|health|json|report]``."""
+    if isinstance(argv, (str, bytes)):
+        print("compat: argv must be a list of arguments")
+        return 2
     parser = argparse.ArgumentParser(
         prog="python -m nomorals.compat",
         description="Compat department standalone proof / doctor.")

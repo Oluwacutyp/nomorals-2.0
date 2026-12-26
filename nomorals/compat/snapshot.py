@@ -37,7 +37,8 @@ from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 __all__ = [
     "DEPARTMENT", "SCHEMA", "SNAPSHOT_SCHEMA", "capture_snapshot",
     "diff_snapshots", "diff_many", "snapshot_history", "prune_history",
-    "load_store", "save_store", "health", "metrics", "learning_stats",
+    "load_store", "save_store", "inspect_store", "store_path",
+    "health", "metrics", "learning_stats",
     "qa_self_check", "self_proof", "main",
 ]
 
@@ -85,9 +86,18 @@ def learning_stats() -> dict[str, Any]:
 
 
 def store_path(path: str | Path | None = None) -> Path:
-    """Snapshot store path: explicit > owner env > NM_HOME default."""
+    """Snapshot store path: explicit > owner env > NM_HOME default.
+
+    A blank explicit path is refused by name and a blank env seam
+    (``NM_COMPAT_SNAPSHOT``/``NM_HOME``) is unset — neither ever
+    resolves to the cwd.
+    """
     if path is not None:
-        return Path(path)
+        if not isinstance(path, (str, os.PathLike)):
+            raise TypeError("snapshot path must be a path string")
+        if not str(path).strip():
+            raise ValueError("snapshot path must not be blank")
+        return Path(str(path).strip()).expanduser()
     override = os.environ.get("NM_COMPAT_SNAPSHOT", "").strip()
     if override:
         return Path(override)
@@ -104,12 +114,61 @@ def _empty_store() -> dict[str, Any]:
 def _migrate(raw: Any) -> tuple[dict[str, Any], bool]:
     """Migrate a v0 store (bare snapshot list) to v1; report if done."""
     if isinstance(raw, list):  # v0: snapshots with no envelope
+        if not all(isinstance(s, dict) for s in raw):
+            raise ValueError("snapshot store rows must be objects")
         return {"schema": SNAPSHOT_SCHEMA, "snapshots": raw}, True
     if isinstance(raw, dict) and isinstance(raw.get("snapshots"), list):
+        if not all(isinstance(s, dict) for s in raw["snapshots"]):
+            raise ValueError("snapshot store rows must be objects")
         migrated = raw.get("schema") != SNAPSHOT_SCHEMA
         return {"schema": SNAPSHOT_SCHEMA,
                 "snapshots": raw["snapshots"]}, migrated
     raise ValueError("snapshot store has no snapshots list")
+
+
+def _symlinked(target: Path) -> bool:
+    """Store, its directory or its home is a symlink (refused)."""
+    return any(part.is_symlink() for part in
+               (target, target.parent, target.parent.parent))
+
+
+def inspect_store(path: str | Path | None = None) -> dict[str, Any]:
+    """Read-only store verdict; creates, moves and empties nothing.
+
+    ``state``: ``absent`` | ``ok`` | ``corrupt`` | ``unreadable`` |
+    ``symlink``.  Reads and write preflights name a damaged store
+    unavailable instead of quarantining it away or silently
+    emptying the owner's census history.
+    """
+    target = store_path(path)
+    if _symlinked(target):
+        return {"state": "symlink", "count": 0,
+                "store": _empty_store()}
+    if not target.is_file():
+        return {"state": "absent", "count": 0,
+                "store": _empty_store()}
+    try:
+        raw = json.loads(target.read_text(encoding="utf-8"))
+        store, _migrated = _migrate(raw)
+    except OSError:
+        return {"state": "unreadable", "count": 0,
+                "store": _empty_store()}
+    except ValueError:
+        return {"state": "corrupt", "count": 0,
+                "store": _empty_store()}
+    return {"state": "ok", "count": len(store["snapshots"]),
+            "store": store}
+
+
+def _require_usable_store(path: str | Path | None) -> dict[str, Any]:
+    """Inspected store, or a named refusal before any file touch."""
+    verdict = inspect_store(path)
+    if verdict["state"] == "symlink":
+        raise ValueError("snapshot store must not be a symlink")
+    if verdict["state"] in ("corrupt", "unreadable"):
+        raise ValueError("snapshot store is damaged; quarantined "
+                         "by name, refusing to empty it")
+    return verdict["store"]
 
 
 def load_store(path: str | Path | None = None) -> dict[str, Any]:
@@ -120,6 +179,8 @@ def load_store(path: str | Path | None = None) -> dict[str, Any]:
     and never a crash on the owner's census history.
     """
     target = store_path(path)
+    if _symlinked(target):
+        raise ValueError("snapshot store must not be a symlink")
     if not target.is_file():
         return _empty_store()
     try:
@@ -146,7 +207,13 @@ def load_store(path: str | Path | None = None) -> dict[str, Any]:
 def save_store(store: dict[str, Any],
                path: str | Path | None = None) -> Path:
     """Persist the store atomically (tmp + replace, same directory)."""
+    if not isinstance(store, dict) or not isinstance(
+            store.get("snapshots"), list) or not all(
+            isinstance(s, dict) for s in store["snapshots"]):
+        raise TypeError("store must hold a snapshots list of objects")
     target = store_path(path)
+    if _symlinked(target):
+        raise ValueError("snapshot store must not be a symlink")
     target.parent.mkdir(parents=True, exist_ok=True)
     payload = {"schema": SNAPSHOT_SCHEMA,
                "snapshots": list(store.get("snapshots") or [])}
@@ -169,17 +236,41 @@ def save_store(store: dict[str, Any],
 
 def _census_rows(census: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Normalise a probe_all census into name -> row for diffing."""
+    if not isinstance(census, dict):
+        raise TypeError("census must be a dict")
+    if census.get("summary") is not None and not isinstance(
+            census["summary"], dict):
+        raise TypeError("census summary must be a dict")
     rows: dict[str, dict[str, Any]] = {}
     for kind in ("features", "binaries"):
-        for row in census.get(kind) or []:
-            if isinstance(row, dict) and row.get("name"):
-                rows[f"{kind[:-1]}:{row['name']}"] = {
-                    "kind": kind[:-1], "name": row["name"],
-                    "present": bool(row.get("present",
-                                            row.get("available"))),
-                    "version": row.get("version"),
-                    "version_status": row.get("version_status"),
-                }
+        entries = census.get(kind)
+        if entries is None:
+            entries = []
+        if isinstance(entries, (str, bytes, dict)) or not isinstance(
+                entries, (list, tuple)):
+            raise TypeError(f"census {kind} must be a list of rows")
+        for row in entries:
+            if not isinstance(row, dict) or not isinstance(
+                    row.get("name"), str) or not row["name"].strip():
+                raise ValueError(f"census {kind} rows need a name")
+            present = row.get("present", row.get("available"))
+            if present is None and "path" in row:
+                if row["path"] is not None and not isinstance(
+                        row["path"], str):
+                    raise TypeError("census path must be a string")
+                present = row["path"] is not None
+            if not isinstance(present, bool):
+                raise TypeError("census present must be a boolean")
+            for field in ("version", "version_status"):
+                if row.get(field) is not None and not isinstance(
+                        row[field], str):
+                    raise TypeError(f"census {field} must be a string")
+            rows[f"{kind[:-1]}:{row['name']}"] = {
+                "kind": kind[:-1], "name": row["name"],
+                "present": present,
+                "version": row.get("version"),
+                "version_status": row.get("version_status"),
+            }
     return rows
 
 
@@ -194,6 +285,15 @@ def capture_snapshot(path: str | Path | None = None, *,
     against the previous snapshot, so a capture immediately answers
     "what changed".
     """
+    if not isinstance(label, str):
+        raise TypeError("label must be a string")
+    if isinstance(keep, bool) or not isinstance(keep, int):
+        raise TypeError("keep must be an integer")
+    if not isinstance(record, bool):
+        raise TypeError("record must be a boolean")
+    if census is not None:
+        _census_rows(census)  # validate before touching the store
+    _require_usable_store(path)
     started = time.perf_counter()
     try:
         if census is None:
@@ -237,8 +337,23 @@ def capture_snapshot(path: str | Path | None = None, *,
 def diff_snapshots(old: dict[str, Any] | None,
                    new: dict[str, Any] | None) -> dict[str, Any]:
     """Structural diff: gained / lost / version- / verdict-changed."""
-    old_rows = dict((old or {}).get("rows") or {})
-    new_rows = dict((new or {}).get("rows") or {})
+    def _rows(snap: Any) -> dict[str, Any]:
+        if snap is None:
+            return {}
+        if not isinstance(snap, dict) or not isinstance(
+                snap.get("rows"), dict):
+            raise TypeError("snapshot must hold a rows dict")
+        for row in snap["rows"].values():
+            if not isinstance(row, dict) or not isinstance(
+                    row.get("name"), str) or not isinstance(
+                    row.get("kind"), str) or not isinstance(
+                    row.get("present"), bool):
+                raise TypeError("snapshot rows need name/kind and a "
+                                "boolean present")
+        return dict(snap["rows"])
+
+    old_rows = _rows(old)
+    new_rows = _rows(new)
     gained, lost, changed = [], [], []
     for key in sorted(new_rows):
         row = new_rows[key]
@@ -276,6 +391,11 @@ def diff_many(pairs: Sequence[tuple[dict[str, Any] | None,
     sized to the work) else machine width capped by the batch; one
     bad pair is isolated as an error row, never sinks the batch.
     """
+    if isinstance(pairs, (str, bytes, dict)):
+        raise TypeError("pairs must be a sequence of snapshot pairs")
+    if workers is not None and (isinstance(workers, bool)
+                                or not isinstance(workers, int)):
+        raise TypeError("workers must be an integer")
     items = list(pairs)
     if not items:
         return []
@@ -297,8 +417,14 @@ def diff_many(pairs: Sequence[tuple[dict[str, Any] | None,
 
 def snapshot_history(path: str | Path | None = None, *,
                      limit: int = 0) -> dict[str, Any]:
-    """History census: count, labels, timestamps, latest summary."""
-    store = load_store(path)
+    """History census: count, labels, timestamps, latest summary.
+
+    Read-only: a corrupt store is named, never quarantined away or
+    silently emptied by a history read.
+    """
+    if isinstance(limit, bool) or not isinstance(limit, int):
+        raise TypeError("limit must be an integer")
+    store = _require_usable_store(path)
     snaps = store["snapshots"]
     shown = snaps[-limit:] if limit and limit > 0 else snaps
     return {"ok": True, "schema": SCHEMA, "count": len(snaps),
@@ -312,7 +438,9 @@ def snapshot_history(path: str | Path | None = None, *,
 def prune_history(path: str | Path | None = None, *,
                   keep: int = _DEFAULT_KEEP) -> dict[str, Any]:
     """Prune history to the newest ``keep`` snapshots (0 = all kept)."""
-    store = load_store(path)
+    if isinstance(keep, bool) or not isinstance(keep, int):
+        raise TypeError("keep must be an integer")
+    store = _require_usable_store(path)
     before = len(store["snapshots"])
     if keep and keep > 0:
         store["snapshots"] = store["snapshots"][-keep:]
@@ -323,10 +451,12 @@ def prune_history(path: str | Path | None = None, *,
 
 def health(path: str | Path | None = None) -> dict[str, Any]:
     """Snapshot department health: store, history, metrics, learning."""
-    store = load_store(path)
-    return {"department": DEPARTMENT, "schema": SCHEMA, "ok": True,
+    verdict = inspect_store(path)
+    return {"department": DEPARTMENT, "schema": SCHEMA,
+            "ok": verdict["state"] in ("absent", "ok"),
             "store": str(store_path(path)),
-            "history": len(store["snapshots"]),
+            "store_state": verdict["state"],
+            "history": verdict["count"],
             "metrics": metrics(),
             "learning": learning_stats().get("shared", {})}
 
@@ -396,6 +526,9 @@ def self_proof() -> dict[str, Any]:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI: ``python -m nomorals.compat.snapshot [action]``."""
+    if isinstance(argv, (str, bytes)):
+        print("compat snapshot: argv must be a list of arguments")
+        return 2
     parser = argparse.ArgumentParser(
         prog="python -m nomorals.compat.snapshot",
         description="Compat snapshot department standalone proof.")
@@ -416,7 +549,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(json.dumps(snapshot_history(args.path),
                              indent=2, default=str))
         elif args.action == "diff":
-            store = load_store(args.path)
+            store = _require_usable_store(args.path)
             snaps = store["snapshots"]
             result = diff_snapshots(snaps[-2] if len(snaps) > 1 else None,
                                     snaps[-1] if snaps else None)

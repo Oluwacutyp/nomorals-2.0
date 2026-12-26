@@ -97,6 +97,10 @@ __all__ = [
     "self_proof",
     "suppress_learning",
     # snapshot + environment specialists (lazy, see __getattr__)
+    "COMPAT_QUERY_ACTIONS",
+    "compat_is_write",
+    "compat_query",
+    "format_compat_query",
     "capture_snapshot",
     "diff_snapshots",
     "snapshot_history",
@@ -350,6 +354,23 @@ def _feature_named(name: str) -> Feature | None:
         return next((f for f in FEATURES if f.name == name), None)
 
 
+def _require_name(value: Any, label: str) -> str:
+    """A registry/probe name, refused by name when garbage.
+
+    Non-strings, blanks, whitespace/control characters and path
+    separators never launder into a probe or registry entry (a bare
+    ``123`` is not the feature ``"123"``, ``"../x"`` is not a name).
+    The caller value is never echoed.
+    """
+    if not isinstance(value, str):
+        raise TypeError(f"{label} must be a string")
+    name = value.strip()
+    if not name or len(name) > 256 or any(
+            ord(c) < 32 or c in " /\\" for c in name) or ".." in name:
+        raise ValueError(f"{label} is not a valid name")
+    return name
+
+
 def register_feature(feature: Feature) -> Feature:
     """Register (or replace) an optional feature — owner extension.
 
@@ -357,6 +378,14 @@ def register_feature(feature: Feature) -> Feature:
     dependency; probing caches for that name are refreshed so the
     new record takes effect immediately.
     """
+    if not isinstance(feature, Feature):
+        raise TypeError("feature must be a Feature record")
+    _require_name(feature.name, "feature name")
+    _require_name(feature.module, "feature module")
+    for field in ("purpose", "install", "fallback", "dist_name",
+                  "min_version"):
+        if not isinstance(getattr(feature, field), str):
+            raise TypeError(f"feature {field} must be a string")
     global FEATURES
     with _registry_lock:
         FEATURES = tuple(f for f in FEATURES
@@ -370,6 +399,7 @@ def register_feature(feature: Feature) -> Feature:
 
 def unregister_feature(name: str) -> bool:
     """Remove a registered feature (owner control; True if present)."""
+    name = _require_name(name, "feature name")
     global FEATURES
     with _registry_lock:
         before = len(FEATURES)
@@ -385,10 +415,11 @@ def unregister_feature(name: str) -> bool:
 
 def unregister_binary(name: str) -> bool:
     """Remove a registered binary (owner control; True if present)."""
+    name = _require_name(name, "binary name")
     with _registry_lock:
-        removed = _BINARIES.pop(str(name), None) is not None
+        removed = _BINARIES.pop(name, None) is not None
         which.cache_clear()
-        _binary_version_cache.pop(str(name), None)
+        _binary_version_cache.pop(name, None)
     record_outcome("unregister_binary", removed,
                    detail=f"binary={name} removed={removed}",
                    status=None if removed else "denied")
@@ -397,12 +428,15 @@ def unregister_binary(name: str) -> bool:
 
 def register_binary(name: str, purpose: str) -> str:
     """Register (or replace) an external binary — owner extension."""
+    name = _require_name(name, "binary name")
+    if not isinstance(purpose, str):
+        raise TypeError("binary purpose must be a string")
     with _registry_lock:
-        _BINARIES[str(name)] = str(purpose)
+        _BINARIES[name] = purpose
         which.cache_clear()
-        _binary_version_cache.pop(str(name), None)
+        _binary_version_cache.pop(name, None)
     record_outcome("register_binary", True, detail=f"binary={name}")
-    return str(name)
+    return name
 
 
 # ---------------------------------------------------------------------------
@@ -458,6 +492,18 @@ def record_outcome(action: str, success: bool, *, detail: str = "",
     install is ``status="errored"`` failure. Fail-open: learning
     never breaks probing, and probing never waits on the ledger.
     """
+    _require_name(action, "action")
+    if not isinstance(success, bool):
+        raise TypeError("success must be a boolean")
+    if not isinstance(detail, str):
+        raise TypeError("detail must be a string")
+    if status is not None and status not in ("denied", "errored",
+                                             "failure"):
+        raise ValueError("status is not a learning label")
+    if latency_ms is not None and (isinstance(latency_ms, bool)
+                                   or not isinstance(
+                                       latency_ms, (int, float))):
+        raise TypeError("latency_ms must be a number")
     _count_outcome(action, success, latency_ms, detail, status)
     if _suppressed.get():
         return {"department": DEPARTMENT, "action": action,
@@ -551,6 +597,9 @@ def feature_version(name: str, *, allow_import: bool = False) -> str | None:
     Cached (metadata path), refreshed by :func:`refresh_caches`.
     Never raises.
     """
+    name = _require_name(name, "feature name")
+    if not isinstance(allow_import, bool):
+        raise TypeError("allow_import must be a boolean")
     if not allow_import and name in _version_cache:
         return _version_cache[name]
     feature = _feature_named(name)
@@ -595,6 +644,7 @@ def version_status(name: str) -> dict[str, Any]:
     the floor — available() alone would have lied by omission),
     ``unknown`` (present, floor set, version unreadable).
     """
+    name = _require_name(name, "feature name")
     feature = _feature_named(name)
     present = available(name)
     version = feature_version(name) if present else None
@@ -712,7 +762,7 @@ def refresh_caches() -> dict[str, Any]:
 
 
 @lru_cache(maxsize=None)
-def available(name: str) -> bool:
+def _available_cached(name: str) -> bool:
     """Return True if the named optional feature is importable.
 
     Cached: the probe (and its learning record) runs once per name
@@ -734,14 +784,35 @@ def available(name: str) -> bool:
     return found
 
 
+def available(name: str) -> bool:
+    """Cached probe; garbage names refused by name, never probed."""
+    return _available_cached(_require_name(name, "feature name"))
+
+
+available.cache_clear = _available_cached.cache_clear  # type: ignore[attr-defined]
+available.cache_info = _available_cached.cache_info  # type: ignore[attr-defined]
+
+
 @lru_cache(maxsize=None)
-def which(binary: str) -> str | None:
-    """Absolute path to an external binary, or None (cached probe)."""
-    path = shutil.which(binary) if binary else None
+def _which_cached(binary: str) -> str | None:
+    path = shutil.which(binary)
     record_outcome("probe_binary", path is not None,
                    detail=f"binary={binary} found={path is not None}",
                    status=None if path else "denied")
     return path
+
+
+def which(binary: str) -> str | None:
+    """Absolute path to an external binary, or None (cached probe).
+
+    Garbage names (non-string, blank, path separators) are refused
+    by name instead of laundering into a PATH lookup.
+    """
+    return _which_cached(_require_name(binary, "binary name"))
+
+
+which.cache_clear = _which_cached.cache_clear  # type: ignore[attr-defined]
+which.cache_info = _which_cached.cache_info  # type: ignore[attr-defined]
 
 
 def binary_version(binary: str, *,
@@ -753,6 +824,14 @@ def binary_version(binary: str, *,
     labels: version read = success, binary absent = ``denied``
     access path, present-but-unreadable/hung = ``errored``.
     """
+    binary = _require_name(binary, "binary name")
+    if timeout is not None and (isinstance(timeout, bool)
+                                or not isinstance(timeout, (int, float))
+                                or timeout != timeout
+                                or timeout in (float("inf"),
+                                               float("-inf"))
+                                or timeout < 0):
+        raise ValueError("timeout must be a finite number >= 0")
     if binary in _binary_version_cache:
         return _binary_version_cache[binary]
     path = which(binary)
@@ -797,6 +876,7 @@ def load_optional_detailed(name: str) -> dict[str, Any]:
     genuinely this department's to learn from).  ``loaded_module``
     carries the module object or None.  Records exactly one outcome.
     """
+    name = _require_name(name, "feature name")
     started = time.perf_counter()
     feature = _feature_named(name)
     target = feature.module if feature else name
@@ -862,6 +942,10 @@ def require(name: str) -> Any:
 
 def report_as_text(report: dict[str, Any]) -> str:
     """Human-readable rendering of :func:`feature_report`."""
+    if not isinstance(report, dict) or not isinstance(
+            report.get("features"), list) or not isinstance(
+            report.get("binaries"), list):
+        raise TypeError("report must be a feature_report dict")
     lines = [
         f"python:   {report['python']}",
         f"platform: {report['platform']}",
@@ -930,11 +1014,23 @@ def native_section(info: dict[str, Any]) -> dict[str, Any]:
     Per-kernel status: ``native`` (built+loaded), ``stale-arch`` (.so exists
     but would not load — wrong arch or corrupt), ``missing`` (not built).
     """
+    if not isinstance(info, dict):
+        raise TypeError("native info must be a dict")
+    for block_name in ("mlp", "bpe", "mem"):
+        block = info.get(block_name)
+        if block is not None and not isinstance(block, dict):
+            raise TypeError("native info blocks must be dicts")
+    for flag in ("built", "loaded"):
+        if flag in info and not isinstance(info[flag], bool):
+            raise TypeError(f"native {flag} must be a boolean")
     kernels: dict[str, str] = {}
     vec = {"built": info.get("built", False), "loaded": info.get("loaded", False)}
     for name, block in (("vecsim", vec), ("mlptrain", info.get("mlp") or {}),
                         ("bpe", info.get("bpe") or {}),
                         ("memextract", info.get("mem") or {})):
+        for flag in ("built", "loaded"):
+            if flag in block and not isinstance(block[flag], bool):
+                raise TypeError(f"native {flag} must be a boolean")
         built = bool(block.get("built"))
         loaded = bool(block.get("loaded"))
         kernels[name] = ("native" if loaded
@@ -1035,6 +1131,7 @@ def detect_optional_dep(name: str) -> dict[str, Any]:
     treating it as a module path) with a generic ``pip install`` hint
     and no fallback claim.  Never raises.
     """
+    name = _require_name(name, "feature name")
     feature = _feature_named(name)
     module = feature.module if feature else name
     is_available = available(name)
@@ -1072,6 +1169,12 @@ from .department import (  # noqa: E402
     qa_self_check,
     resolve_workers,
     self_proof,
+)
+from .query import (  # noqa: E402
+    COMPAT_QUERY_ACTIONS,
+    compat_is_write,
+    compat_query,
+    format_compat_query,
 )
 
 

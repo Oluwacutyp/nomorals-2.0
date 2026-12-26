@@ -78,3 +78,22 @@ stdlib fallbacks, readiness verdict complete/degraded-complete/
 incomplete, parallel `report_many`). CLI: `python -m nomorals.compat
 snapshot|history|environment|plan`; standalone
 `python -m nomorals.compat.snapshot` / `.environment`.
+
+## Wave 249 parity query
+`query.py` is the one validated composition every surface delegates
+to: `compat_query` / `compat_is_write` / `format_compat_query` with
+paged catalog reads (status/home/actions/help/features/binaries/
+specialists), organ reads (feature/binary/report/environment/
+readiness/plan/history/diff/metrics/learning/health) that create
+nothing, and POST-only writes (capture/prune/refresh/register/
+unregister/load/qa/plain-words command). Served at
+`GET/POST /v1/devon/compat`, delegated from
+`python -m nomorals.compat <action> [flags]` (legacy no-flag
+actions keep their shapes), the brain `compat_department` tool
+(legacy health/metrics/learning/qa shapes preserved) and
+`nm doctor`'s report. Garbage types, bare-string lists and
+`"false"` truthiness are refused by name before any store touch;
+a corrupt snapshot store is unavailable quarantined-by-name, never
+silently emptied; symlinked stores are refused; blank `NM_HOME`
+never resolves to the cwd; paths/env values/caller values are
+never echoed at the endpoint.

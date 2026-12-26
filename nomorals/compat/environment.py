@@ -104,6 +104,12 @@ def _interpreter() -> dict[str, Any]:
 
 def _env_surface(extra: Iterable[str] = ()) -> dict[str, bool]:
     """Known env vars -> set/unset.  Values are never reported."""
+    if isinstance(extra, (str, bytes, dict)) or any(
+            not isinstance(n, str) or not n
+            or not all(c.isalnum() or c == "_" for c in n)
+            for n in extra):
+        raise TypeError("extra_env must be a list of environment "
+                        "names, not a bare string")
     names = list(_KNOWN_ENV) + [n for n in extra if n not in _KNOWN_ENV]
     return {name: bool(os.environ.get(name)) for name in names}
 
@@ -111,8 +117,33 @@ def _env_surface(extra: Iterable[str] = ()) -> dict[str, bool]:
 def _feature_rows(census: dict[str, Any] | None) -> list[dict[str, Any]]:
     """Feature rows from an injected census or the live registry."""
     if census is not None:
-        rows = census.get("features") or []
-        return [dict(r) for r in rows if isinstance(r, dict)]
+        if not isinstance(census, dict):
+            raise TypeError("census must be a dict")
+        rows = census.get("features")
+        if rows is None:
+            rows = []
+        if isinstance(rows, (str, bytes, dict)) \
+                or not isinstance(rows, (list, tuple)):
+            raise TypeError("census features must be a list of rows")
+        checked = []
+        for row in rows:
+            if not isinstance(row, dict):
+                raise TypeError("census feature rows must be dicts")
+            if not isinstance(row.get("name"), str) \
+                    or not row["name"].strip():
+                raise ValueError("census feature row needs a name")
+            for flag in ("present", "available"):
+                if flag in row and not isinstance(row[flag], bool):
+                    raise TypeError(
+                        f"census {flag} must be a boolean")
+            for field in ("version", "version_status", "min_version",
+                          "install", "fallback"):
+                if row.get(field) is not None and not isinstance(
+                        row[field], str):
+                    raise TypeError(
+                        f"census {field} must be a string")
+            checked.append(dict(row))
+        return checked
     from . import detect_optional_dep, features
 
     return [detect_optional_dep(f.name) for f in features()]
@@ -167,6 +198,8 @@ def environment_report(census: dict[str, Any] | None = None, *,
                        extra_env: Iterable[str] = (),
                        record: bool = True) -> dict[str, Any]:
     """The whole environment in one report, honestly labelled."""
+    if not isinstance(record, bool):
+        raise TypeError("record must be a boolean")
     started = time.perf_counter()
     try:
         plan = remediation_plan(census)
@@ -212,6 +245,11 @@ def report_many(censuses: Sequence[dict[str, Any] | None], *,
     census is isolated as an error row, never sinks the batch, and
     no report waits behind another's rendering.
     """
+    if isinstance(censuses, (str, bytes, dict)):
+        raise TypeError("censuses must be a sequence of censuses")
+    if workers is not None and (isinstance(workers, bool)
+                                or not isinstance(workers, int)):
+        raise TypeError("workers must be an integer")
     items = list(censuses)
     if not items:
         return []
@@ -299,6 +337,9 @@ def self_proof() -> dict[str, Any]:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI: ``python -m nomorals.compat.environment [action]``."""
+    if isinstance(argv, (str, bytes)):
+        print("compat environment: argv must be a list of arguments")
+        return 2
     parser = argparse.ArgumentParser(
         prog="python -m nomorals.compat.environment",
         description="Compat environment department standalone proof.")
