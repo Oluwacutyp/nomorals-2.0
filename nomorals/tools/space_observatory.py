@@ -222,7 +222,10 @@ on every row, rung-down named, never invented:
   "rtsw ephemerides", "tracked satellites",
   "coordinates lookup 6.45, 3.39",
   "satellite catalog entry 25544",
-  "solar edited events", "small body query".
+  "solar edited events", "small body query",
+  "satellite positions 25544",
+  "satellite catalog group stations",
+  "stellar hosts".
 
 Every row carries provenance {source, retrieved_at, rung,
 evidence}; evidence is "live" only when the default network
@@ -304,6 +307,8 @@ ACTIONS = ("status", "sources", "iss", "launches", "neo",
            "coordinates_lookup",
            "satellite_catalog_entry",
            "solar_edited_events", "small_body_query",
+           "satellite_positions",
+           "satellite_catalog_group", "stellar_hosts",
            "ask")
 MAX_CONJUNCTION_DAYS = 366
 MAX_COMET_DAYS = 366
@@ -837,6 +842,31 @@ _SOURCES = {
         "labelled derived, and the published total "
         "count is not the page size; a catalog query "
         "page is not a close-approach forecast",
+    "satellite_positions":
+        "wheretheiss.at satellite positions at two "
+        "timestamps an hour apart (keyless): name/id, "
+        "latitude/longitude, altitude, velocity, "
+        "visibility, footprint, timestamp and solar "
+        "latitude/longitude as published, nulls stay "
+        "null; altitude change derived here, labelled "
+        "derived; two published positions are not a "
+        "pass prediction",
+    "satellite_catalog_group":
+        "CelesTrak SATCAT catalog group (keyless, "
+        "closed group allowlist): object name/id, "
+        "NORAD id, type, ops status, owner, "
+        "launch/decay dates as published, empty "
+        "strings stay null; decayed and owner counts "
+        "derived here, labelled derived; a catalog "
+        "group page is not live positions",
+    "stellar_hosts":
+        "NASA Exoplanet Archive stellarhosts TAP "
+        "(keyless): nearest host stars with system "
+        "star/planet counts, effective temperature, "
+        "radius, mass and distance as published, "
+        "nulls stay null; distance in light years "
+        "derived here, labelled derived; a host "
+        "catalog page is not a planet census",
 }
 _RUNGS = {
     "iss": "celestrak.org/NORAD/elements/gp.php?CATNR=25544",
@@ -1039,6 +1069,15 @@ _RUNGS = {
     "small_body_query":
         "ssd-api.jpl.nasa.gov/sbdb_query.api"
         "?fields=full_name,pdes,class&limit=<n>",
+    "satellite_positions":
+        "api.wheretheiss.at/v1/satellites/<id>/"
+        "positions?timestamps=<t-3600>,<t>",
+    "satellite_catalog_group":
+        "celestrak.org/satcat/records.php"
+        "?GROUP=<group>&FORMAT=JSON",
+    "stellar_hosts":
+        "exoplanetarchive.ipac.caltech.edu/TAP/sync"
+        "?query=stellarhosts",
 }
 
 
@@ -9422,6 +9461,220 @@ def _small_body_query(limit, fetch, now, evidence):
             "small_body_query", now, evidence)}
 
 
+def _satellite_positions(norad_id, fetch, now, evidence):
+    stamps = f"{int(now) - 3600},{int(now)}"
+    data = fetch(
+        "https://api.wheretheiss.at/v1/satellites/"
+        f"{norad_id}/positions?timestamps={stamps}"
+        "&units=kilometers")
+    if not isinstance(data, list) or not data:
+        raise ValueError(
+            "satellite positions rung returned no rows "
+            f"for NORAD id {norad_id}")
+    rows = []
+    skipped_malformed = 0
+    for raw in data:
+        if not isinstance(raw, dict) or not isinstance(
+                raw.get("name"), str) or not raw.get("name"):
+            skipped_malformed += 1
+            continue
+        cat_id = raw.get("id")
+        stamp = raw.get("timestamp")
+        rows.append({
+            "name": raw["name"],
+            "norad_id": cat_id
+                if isinstance(cat_id, int)
+                and not isinstance(cat_id, bool)
+                else None,
+            "latitude": _to_float(raw.get("latitude")),
+            "longitude": _to_float(raw.get("longitude")),
+            "altitude_km": _to_float(raw.get("altitude")),
+            "velocity_kmh": _to_float(raw.get("velocity")),
+            "visibility": raw.get("visibility")
+                if isinstance(raw.get("visibility"), str)
+                and raw.get("visibility") else None,
+            "footprint_km": _to_float(raw.get("footprint")),
+            "timestamp": stamp
+                if isinstance(stamp, int)
+                and not isinstance(stamp, bool) else None,
+            "solar_lat": _to_float(raw.get("solar_lat")),
+            "solar_lon": _to_float(raw.get("solar_lon")),
+            "units": raw.get("units")
+                if isinstance(raw.get("units"), str)
+                and raw.get("units") else None,
+            "provenance": _prov(
+                "satellite_positions", now, evidence)})
+    if not rows:
+        raise ValueError(
+            "satellite positions rung returned no rows "
+            f"for NORAD id {norad_id}")
+    rows.sort(key=lambda r: r["timestamp"] or 0)
+    alt_change = None
+    if len(rows) >= 2 and rows[0]["altitude_km"] is not None \
+            and rows[-1]["altitude_km"] is not None:
+        alt_change = round(
+            rows[-1]["altitude_km"]
+            - rows[0]["altitude_km"], 3)
+    return {
+        "ok": True, "action": "satellite_positions",
+        "count": len(rows), "matched_rows": len(rows),
+        "page_cap": 2, "more_named": False,
+        "skipped_malformed_rows": skipped_malformed,
+        "latest": rows[-1],
+        "altitude_change_km_derived": alt_change,
+        "rows": rows,
+        "note": "wheretheiss.at positions an hour apart "
+                "as published; nulls stay null; the "
+                "altitude change is derived here and "
+                "labelled derived; two published "
+                "positions are not a pass prediction",
+        "provenance": _prov(
+            "satellite_positions", now, evidence)}
+
+
+def _satellite_catalog_group(query, limit, fetch, now,
+                             evidence):
+    group = (query or "stations").strip().lower() \
+        .replace("_", "-").replace(" ", "-")
+    if group not in _SATELLITE_GROUPS:
+        return _bad(
+            "satellite_catalog_group query must be one "
+            f"of {sorted(_SATELLITE_GROUPS)}, got "
+            f"{query!r}; broad groups are refused "
+            "named here because they can exceed the "
+            "1MB rung cap")
+    qs = urllib.parse.urlencode(
+        {"GROUP": group, "FORMAT": "JSON"})
+    data = fetch(
+        f"https://celestrak.org/satcat/records.php?{qs}")
+    if not isinstance(data, list) or not data:
+        raise ValueError(
+            "satellite catalog group rung returned "
+            f"no rows for group {group}")
+    rows = []
+    skipped_malformed = 0
+    for raw in data:
+        if not isinstance(raw, dict) or not isinstance(
+                raw.get("OBJECT_NAME"), str) \
+                or not raw.get("OBJECT_NAME"):
+            skipped_malformed += 1
+            continue
+        def _s(key):
+            value = raw.get(key)
+            return value if isinstance(value, str) \
+                and value else None
+        cat_id = raw.get("NORAD_CAT_ID")
+        decay = _s("DECAY_DATE")
+        rows.append({
+            "object_name": raw["OBJECT_NAME"],
+            "object_id": _s("OBJECT_ID"),
+            "norad_id": cat_id
+                if isinstance(cat_id, int)
+                and not isinstance(cat_id, bool)
+                else None,
+            "object_type": _s("OBJECT_TYPE"),
+            "ops_status_code": _s("OPS_STATUS_CODE"),
+            "owner": _s("OWNER"),
+            "launch_date": _s("LAUNCH_DATE"),
+            "decay_date": decay,
+            "decayed_derived": decay is not None,
+            "provenance": _prov(
+                "satellite_catalog_group", now,
+                evidence)})
+    if not rows:
+        raise ValueError(
+            "satellite catalog group rung returned "
+            f"no rows for group {group}")
+    owner_counts = {}
+    decayed = 0
+    for r in rows:
+        if r["owner"]:
+            owner_counts[r["owner"]] = \
+                owner_counts.get(r["owner"], 0) + 1
+        if r["decayed_derived"]:
+            decayed += 1
+    page = rows[:limit]
+    return {
+        "ok": True, "action": "satellite_catalog_group",
+        "group": group,
+        "count": len(page), "matched_rows": len(rows),
+        "page_cap": limit,
+        "more_named": len(rows) > len(page),
+        "skipped_malformed_rows": skipped_malformed,
+        "latest": page[-1] if page else None,
+        "decayed_count_derived": decayed,
+        "owner_counts_derived": owner_counts,
+        "rows": page,
+        "note": "CelesTrak SATCAT catalog group as "
+                "published; empty strings stay null; "
+                "decayed and owner counts are derived "
+                "here and labelled derived; a catalog "
+                "group page is not live positions",
+        "provenance": _prov(
+            "satellite_catalog_group", now, evidence)}
+
+
+def _stellar_hosts(limit, fetch, now, evidence):
+    columns = ("hostname,sy_snum,sy_pnum,st_teff,"
+               "st_rad,st_mass,sy_dist")
+    adql = (f"select top {limit} {columns} from "
+            "stellarhosts order by sy_dist")
+    qs = urllib.parse.urlencode(
+        {"query": adql, "format": "json"})
+    data = fetch(
+        "https://exoplanetarchive.ipac.caltech.edu/"
+        f"TAP/sync?{qs}")
+    if not isinstance(data, list) or not data:
+        raise ValueError(
+            "stellar hosts rung returned no rows")
+    rows = []
+    skipped_malformed = 0
+    for raw in data:
+        if not isinstance(raw, dict) or not isinstance(
+                raw.get("hostname"), str) \
+                or not raw.get("hostname"):
+            skipped_malformed += 1
+            continue
+        def _i(key):
+            value = raw.get(key)
+            return value if isinstance(value, int) \
+                and not isinstance(value, bool) else None
+        dist_pc = _to_float(raw.get("sy_dist"))
+        rows.append({
+            "hostname": raw["hostname"],
+            "system_star_count": _i("sy_snum"),
+            "system_planet_count": _i("sy_pnum"),
+            "effective_temperature_k":
+                _to_float(raw.get("st_teff")),
+            "radius_solar": _to_float(raw.get("st_rad")),
+            "mass_solar": _to_float(raw.get("st_mass")),
+            "distance_pc": dist_pc,
+            "distance_ly_derived": (
+                round(dist_pc * PC_LY, 2)
+                if dist_pc is not None else None),
+            "provenance": _prov(
+                "stellar_hosts", now, evidence)})
+    if not rows:
+        raise ValueError(
+            "stellar hosts rung returned no rows")
+    return {
+        "ok": True, "action": "stellar_hosts",
+        "count": len(rows), "matched_rows": len(rows),
+        "page_cap": limit, "more_named": False,
+        "skipped_malformed_rows": skipped_malformed,
+        "latest": rows[-1],
+        "nearest_derived": rows[0]["hostname"],
+        "rows": rows,
+        "note": "NASA Exoplanet Archive stellarhosts "
+                "nearest host stars as published; "
+                "nulls stay null; light-year distance "
+                "and nearest host are derived here "
+                "and labelled derived; a host catalog "
+                "page is not a planet census",
+        "provenance": _prov(
+            "stellar_hosts", now, evidence)}
+
+
 def parse_ask(text: str) -> dict[str, Any]:
     t = " ".join((text or "").strip().split())
     if not t:
@@ -9513,6 +9766,30 @@ def parse_ask(text: str) -> dict[str, Any]:
                  r"small bodies query)\b", low):
         out = {"action": "small_body_query",
                "limit": 10}
+        m = re.search(r"(\d+)\s+rows?", low)
+        if m:
+            out["limit"] = int(m.group(1))
+        return out
+    m = re.search(
+        r"\b(satellite positions|positions of satellite|"
+        r"satellite position history)\s+(\d+)\b", low)
+    if m:
+        return {"action": "satellite_positions",
+                "norad_id": int(m.group(2))}
+    m = re.search(
+        r"\b(satellite catalog group|satcat group)"
+        r"(?:\s+([a-z0-9_-]+))?\b", low)
+    if m:
+        out = {"action": "satellite_catalog_group",
+               "query": m.group(2) or "stations",
+               "limit": 10}
+        mm = re.search(r"(\d+)\s+rows?", low)
+        if mm:
+            out["limit"] = int(mm.group(1))
+        return out
+    if re.search(r"\b(stellar hosts|nearest host stars|"
+                 r"exoplanet host stars)\b", low):
+        out = {"action": "stellar_hosts", "limit": 10}
         m = re.search(r"(\d+)\s+rows?", low)
         if m:
             out["limit"] = int(m.group(1))
@@ -10407,6 +10684,11 @@ def space_observatory(
                              MAX_LIMIT,
                          "small_body_query_page_cap":
                              MAX_LIMIT,
+                         "satellite_positions_page_cap": 2,
+                         "satellite_catalog_group_page_cap":
+                             MAX_LIMIT,
+                         "stellar_hosts_page_cap":
+                             MAX_LIMIT,
                          "observing_plan_kinds":
                              list(_PLAN_KINDS),
                          "pass_hours": f"1..{MAX_PASS_HOURS}",
@@ -11020,6 +11302,23 @@ def space_observatory(
         if action == "small_body_query":
             return _small_body_query(
                 limit_v, fetch, now, evidence)
+        if action == "satellite_positions":
+            if norad_id is None:
+                return _bad(
+                    "satellite_positions needs "
+                    "norad_id")
+            norad_v = _int("norad_id", norad_id, 1,
+                           MAX_NORAD_ID)
+            if isinstance(norad_v, dict):
+                return norad_v
+            return _satellite_positions(
+                norad_v, fetch, now, evidence)
+        if action == "satellite_catalog_group":
+            return _satellite_catalog_group(
+                query, limit_v, fetch, now, evidence)
+        if action == "stellar_hosts":
+            return _stellar_hosts(
+                limit_v, fetch, now, evidence)
         if action == "launches":
             return _launches(limit_v, fetch, now, evidence)
         if action == "neo":
@@ -11242,6 +11541,13 @@ def space_observatory(
                 ("small_body_query",
                  lambda: _small_body_query(
                      5, fetch, now, evidence)),
+                ("satellite_catalog_group",
+                 lambda: _satellite_catalog_group(
+                     "stations", 5, fetch, now,
+                     evidence)),
+                ("stellar_hosts",
+                 lambda: _stellar_hosts(
+                     5, fetch, now, evidence)),
             )
             for name, lane in lanes:
                 try:
@@ -11270,6 +11576,14 @@ def space_observatory(
             except Exception as exc:  # noqa: BLE001
                 brief["rungs_failed"][
                     "satellite_catalog_entry"] = \
+                    str(exc)[:300]
+            try:
+                brief["satellite_positions"] = \
+                    _satellite_positions(
+                        25544, fetch, now, evidence)
+            except Exception as exc:  # noqa: BLE001
+                brief["rungs_failed"][
+                    "satellite_positions"] = \
                     str(exc)[:300]
             # Local lanes: computed, never a rung; labelled
             # local_computed inside their own provenance.
@@ -11436,8 +11750,10 @@ def register(registry: Any) -> None:
             "NOAA SWPC RTSW ephemerides, wheretheiss "
             "tracked satellites, CelesTrak SATCAT "
             "catalog entry, NOAA SWPC edited solar "
-            "events, NASA/JPL SBDB small-body query "
-            "and "
+            "events, NASA/JPL SBDB small-body query, "
+            "wheretheiss satellite positions, "
+            "CelesTrak SATCAT catalog group, NASA "
+            "Exoplanet Archive stellar hosts and "
             "coordinates timezone/country lookup "
             "(keyless), "
             "all with observer alt-az where a point is given, "
@@ -11518,6 +11834,9 @@ def register(registry: Any) -> None:
             "'satellite catalog entry 25544', "
             "'solar edited events', "
             "'small body query', "
+            "'satellite positions 25544', "
+            "'satellite catalog group stations', "
+            "'stellar hosts', "
             "'asteroids near earth', 'space weather', "
             "'exoplanets for TRAPPIST-1'. Actions: status|"
             "sources|iss|launches|neo|solar|exoplanet|sky_brief|"
@@ -11571,6 +11890,8 @@ def register(registry: Any) -> None:
             "coordinates_lookup|"
             "satellite_catalog_entry|"
             "solar_edited_events|small_body_query|"
+            "satellite_positions|"
+            "satellite_catalog_group|stellar_hosts|"
             "ask."),
         capability=Capability.NET_OUT,
         action_capabilities={
@@ -11665,6 +11986,10 @@ def register(registry: Any) -> None:
                 Capability.NET_OUT,
             "solar_edited_events": Capability.NET_OUT,
             "small_body_query": Capability.NET_OUT,
+            "satellite_positions": Capability.NET_OUT,
+            "satellite_catalog_group":
+                Capability.NET_OUT,
+            "stellar_hosts": Capability.NET_OUT,
             "ask": Capability.NET_OUT,
         },
         needs_brain=False,
@@ -11749,7 +12074,10 @@ def register(registry: Any) -> None:
                         "space.coordinates_lookup",
                         "space.satellite_catalog_entry",
                         "space.solar_edited_events",
-                        "space.small_body_query"],
+                        "space.small_body_query",
+                        "space.satellite_positions",
+                        "space.satellite_catalog_group",
+                        "space.stellar_hosts"],
             "cost": ["network", "local"],
             "latency": ["network", "local"],
             "idempotency": "true",
@@ -11814,7 +12142,10 @@ def register(registry: Any) -> None:
                       "coordinates_lookup|"
                       "satellite_catalog_entry|"
                       "solar_edited_events|"
-                      "small_body_query|ask",
+                      "small_body_query|"
+                      "satellite_positions|"
+                      "satellite_catalog_group|"
+                      "stellar_hosts|ask",
             "query": "str — exoplanet host/planet search, "
                      "satellite alias, planet name, eclipse "
                      "kind solar|lunar, star/constellation/"
