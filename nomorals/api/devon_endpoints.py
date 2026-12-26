@@ -581,6 +581,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/publicface", "devon_publicface"),
     ("GET", "/v1/devon/webgame", "devon_webgame"),
     ("POST", "/v1/devon/webgame", "devon_webgame"),
+    ("GET", "/v1/devon/focus", "devon_focus"),
+    ("POST", "/v1/devon/focus", "devon_focus"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -834,6 +836,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/publicface": "Publicface draft/approve/publish/unpublish/remove/scan + reads (JSON {action, query, target, pack, title, text, slug, page_status, approve, limit, offset}; writes POST-only so page content never rides a query string, limit 0 refused and never widened, \"false\"/0/1 is not the owner's approval and approve without approve=true is 403, private-data markers or a slug already public 403, corrupt store bytes quarantined by name on save and a symlinked store 403, no page 404, unwritable store 503, organ failure 502)",
     "GET /v1/devon/webgame": "Webgame status/home/actions/counters/target/amount/slots/maxslots/cap reads paged (?action=actions&limit=2&offset=2 | ?action=counters | ?action=target; a setter with no value reads, reads create nothing, damaged state named in status, provenance the owner's own runner config/counters, minted accounts never listed, no filesystem path echoed outside home)",
     "POST /v1/devon/webgame": "Webgame target/amount/slots/maxslots/cap/start/stop/provision + reads (JSON {action, query, value, limit, offset}; writes POST-only so a target handle or a start never rides a query string, value is one handle or whole number and never char-split, amount/slots 0 and negative cap/maxslots refused and never laundered to 1/unlimited, maxslots/cap 0 is real unlimited, corrupt state bytes quarantined by name on save and a symlinked state path 403, unwritable state/browser provision 503, organ failure 502)",
+    "GET /v1/devon/focus": "Focus status/home/actions/sessions/session/today/week/month reads paged (?action=sessions&limit=2&offset=2 | ?action=session&session_id=<id-or-unique-prefix> | ?action=today; reads create nothing, damaged store and dropped rows named in status, no such session 404, ambiguous prefix 403, provenance the owner's own session ledger, no filesystem path echoed outside home)",
+    "POST /v1/devon/focus": "Focus start/pause/resume/stop/interrupt/attach + reads (JSON {action, query, label, note, mix_id, mix_title, session_id, limit, offset}; writes POST-only so a session label or note never rides a query string, limit 0 refused and never widened, garbage types and fields that do not belong to the action named, already/nothing running or a symlinked store 403, corrupt store bytes quarantined by name on save, unwritable store 503, organ failure 502)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -10225,6 +10229,90 @@ class DevonEndpoints:
                                 or "webgame_failed"),
                             str(out.get("error")
                                 or "webgame failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_focus(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 222: composed focus query; GET reads only
+        # (status/home/actions/sessions/session/today/week/
+        # month), start/pause/resume/stop/interrupt/attach
+        # POST-only so a session label or note never rides a
+        # query string. Home = NM_HOME (legacy NOMORALS_HOME
+        # honoured) or ~/.nomorals; state is
+        # <home>/data/focus.json. Validation runs before the
+        # store is touched; reads create nothing.
+        from types import SimpleNamespace
+        from nomorals.tools.focus_standalone import (
+            focus_is_write, focus_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = {"action", "query", "label", "note", "mix_id",
+                   "mix_title", "session_id", "limit", "offset"}
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(
+                400, "bad_input",
+                f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None \
+                and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input",
+                            "action must be a string")
+        action = str(raw_action or "status").strip().lower() \
+            .replace("-", "_")
+        if not is_post:
+            for name_ in ("label", "note", "mix_id", "mix_title"):
+                if name_ in src:
+                    raise HttpError(
+                        400, "bad_input",
+                        f"{name_} is POST-only and never rides "
+                        "a query string")
+            if focus_is_write(action):
+                raise HttpError(
+                    400, "bad_input",
+                    f"focus {action} is POST-only")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0)):
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                fields[name_] = default
+                continue
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                fields[name_] = int(raw)
+            except (TypeError, ValueError):
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name_} must be an integer") from None
+            if isinstance(raw, str) and str(
+                    fields[name_]) != raw.strip().lstrip("+"):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+        for name_ in ("query", "label", "note", "mix_id",
+                      "mix_title", "session_id"):
+            if name_ in src:
+                fields[name_] = src.get(name_)
+        home = os.path.expanduser(
+            (os.environ.get("NM_HOME") or "").strip()
+            or (os.environ.get("NOMORALS_HOME") or "").strip()
+            or "~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(
+            home_path=home))
+        out = focus_query(action=action, context=context,
+                          **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "unavailable": 503,
+                      "upstream": 502}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "focus_failed"),
+                            str(out.get("error")
+                                or "focus failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_hashcrack(self, request: Request) -> tuple[int, str, bytes]:

@@ -42,10 +42,13 @@ Only the standard library is imported (see the layering note in
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import logging
+import math
 import os
+import tempfile
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -192,57 +195,221 @@ class FocusSession:
 
     @classmethod
     def from_dict(cls, row: dict[str, Any]) -> FocusSession:
+        """Strict row parse (wave 222): missing fields keep their
+        legacy defaults, but a present garbage field refuses the
+        row by name instead of coercing it — a bare-string notes
+        field used to char-split, a string ended_at crashed
+        elapsed(), and a paused row with no open pause crashed
+        resume() with IndexError.  Callers loading a store drop
+        and count refused rows; they never invent defaults."""
+        if not isinstance(row, dict):
+            raise ValueError("focus session row must be an object")
+
+        def _text(name: str, default: str = "") -> str:
+            value = row.get(name, default)
+            if value is None and name not in row:
+                return default
+            if not isinstance(value, str):
+                raise ValueError(f"focus session {name} must be text")
+            return value
+
+        def _stamp(name: str, default: Any) -> Any:
+            value = row.get(name, default)
+            if value is None:
+                return None
+            if isinstance(value, bool) or not isinstance(
+                    value, (int, float)) or not math.isfinite(value):
+                raise ValueError(
+                    f"focus session {name} must be a finite number")
+            return float(value)
+
+        sid = _text("id")
+        if not sid.strip():
+            raise ValueError("focus session id must be non-blank")
+        started = _stamp("started_at", 0.0)
+        if started is None:
+            started = 0.0
+        ended = _stamp("ended_at", None)
+        if ended is not None and ended < started:
+            raise ValueError("focus session ended before it started")
+        status = _text("status", "active")
+        if status not in ("active", "paused", "done"):
+            raise ValueError("focus session status is unknown")
+        raw_pauses = row.get("pauses", [])
+        if not isinstance(raw_pauses, list):
+            raise ValueError("focus session pauses must be a list")
+        pauses: list[list[float]] = []
+        for pair in raw_pauses:
+            if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+                raise ValueError(
+                    "focus session pause must be a [start, end] pair")
+            pause_at, resume_at = pair
+            for value in (pause_at, resume_at):
+                if value is not None and (
+                        isinstance(value, bool) or not isinstance(
+                            value, (int, float))
+                        or not math.isfinite(value)):
+                    raise ValueError(
+                        "focus session pause times must be finite")
+            if pause_at is None:
+                raise ValueError("focus session pause needs a start")
+            if resume_at is not None and resume_at < pause_at:
+                raise ValueError(
+                    "focus session pause ends before it starts")
+            pauses.append([float(pause_at),
+                           None if resume_at is None
+                           else float(resume_at)])
+        open_pause = bool(pauses) and pauses[-1][1] is None
+        if any(p[1] is None for p in pauses[:-1]):
+            raise ValueError("focus session has an unclosed "
+                             "non-final pause")
+        if (status == "paused") != open_pause:
+            raise ValueError("focus session status and pauses "
+                             "disagree")
+        if status == "done" and ended is None and "ended_at" in row:
+            raise ValueError("done focus session needs an end time")
+        interruptions = row.get("interruptions", 0)
+        if isinstance(interruptions, bool) or not isinstance(
+                interruptions, int) or interruptions < 0:
+            raise ValueError(
+                "focus session interruptions must be a count >= 0")
+        notes = row.get("notes", [])
+        if not isinstance(notes, list) or not all(
+                isinstance(n, str) for n in notes):
+            raise ValueError("focus session notes must be text rows")
         return cls(
-            id=str(row.get("id", "")),
-            label=str(row.get("label", "")),
-            started_at=float(row.get("started_at") or 0.0),
-            ended_at=row.get("ended_at"),
-            pauses=[list(p) for p in (row.get("pauses") or [])],
-            status=str(row.get("status", "active")),
-            interruptions=int(row.get("interruptions") or 0),
-            notes=list(row.get("notes") or []),
-            mix_id=str(row.get("mix_id") or ""),
-            mix_title=str(row.get("mix_title") or ""))
+            id=sid, label=_text("label"), started_at=started,
+            ended_at=ended, pauses=pauses, status=status,
+            interruptions=interruptions, notes=list(notes),
+            mix_id=_text("mix_id"), mix_title=_text("mix_title"))
 
 
 class FocusTimer:
-    """Start / pause / resume / stop a focus session. JSON-backed."""
+    """Start / pause / resume / stop a focus session. JSON-backed.
+
+    Wave 222 store honesty: a corrupt store is named
+    (``store_corrupt``), its bytes quarantined by name on the next
+    save and never silently emptied or overwritten; garbage rows
+    are dropped and counted (``dropped_rows``), never coerced; a
+    symlinked store is refused; saves are atomic + fsynced and
+    raise on failure (the old shape swallowed OSError, so a start
+    could claim a durable session that never landed), and a
+    failed save rolls the in-memory mutation back.
+    """
 
     def __init__(self, path: str | None = None) -> None:
         self.path = path
         self.sessions: dict[str, FocusSession] = {}
+        self.store_corrupt = False
+        self.dropped_rows = 0
+        self.quarantined_name: str | None = None
+        self._corrupt_bytes: bytes | None = None
         if path:
             self._load()
 
     # ── persistence ──────────────────────────────────────────────
+    def _check_no_symlink(self) -> None:
+        if self.path and os.path.islink(self.path):
+            raise ValueError(
+                "focus store is a symlink; refusing to follow it")
+
     def _load(self) -> None:
+        self._check_no_symlink()
         try:
-            with open(self.path, encoding="utf-8") as fh:
-                raw = json.load(fh)
-        except (OSError, ValueError):
+            with open(self.path, "rb") as fh:
+                raw_bytes = fh.read()
+        except FileNotFoundError:
             return
-        for row in raw.get("sessions") or []:
+        except OSError:
+            self.store_corrupt = True
+            return
+        try:
+            raw = json.loads(raw_bytes.decode("utf-8"))
+            if not isinstance(raw, dict) \
+                    or not isinstance(raw.get("sessions"), list):
+                raise ValueError("focus store shape")
+        except (ValueError, UnicodeDecodeError):
+            self.store_corrupt = True
+            self._corrupt_bytes = raw_bytes
+            _log.warning("focus store corrupt; named and kept for "
+                         "quarantine on the next save")
+            return
+        for row in raw["sessions"]:
             try:
                 session = FocusSession.from_dict(row)
-                self.sessions[session.id] = session
             except (TypeError, ValueError):
+                self.dropped_rows += 1
                 continue
+            if session.id in self.sessions:
+                # Duplicate id: first row wins, the clash is
+                # counted — never a silent overwrite.
+                self.dropped_rows += 1
+                continue
+            self.sessions[session.id] = session
+
+    def _quarantine_corrupt(self) -> None:
+        if self._corrupt_bytes is None or not self.path:
+            return
+        for suffix in ("", "-1", "-2", "-3", "-4", "-5"):
+            target = f"{self.path}.corrupt{suffix}"
+            if os.path.islink(target) or os.path.exists(target):
+                continue
+            fd = os.open(target, os.O_WRONLY | os.O_CREAT
+                         | os.O_EXCL, 0o600)
+            try:
+                os.write(fd, self._corrupt_bytes)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            self.quarantined_name = os.path.basename(target)
+            self._corrupt_bytes = None
+            self.store_corrupt = False
+            return
+        raise OSError("focus corrupt store could not be "
+                      "quarantined by name")
 
     def _save(self) -> None:
         if not self.path:
             return
+        self._check_no_symlink()
+        parent = os.path.dirname(os.path.abspath(self.path))
+        os.makedirs(parent, exist_ok=True)
+        self._check_no_symlink()
+        self._quarantine_corrupt()
+        payload = json.dumps(
+            {"sessions": [s.to_dict()
+                          for s in self.sessions.values()]},
+            ensure_ascii=False)
+        fd, tmp_name = tempfile.mkstemp(
+            dir=parent, prefix=".focus.", suffix=".tmp")
         try:
-            parent = os.path.dirname(self.path)
-            if parent:
-                os.makedirs(parent, exist_ok=True)
-            tmp = self.path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump({"sessions": [s.to_dict()
-                                       for s in self.sessions.values()]},
-                          fh, ensure_ascii=False)
-            os.replace(tmp, self.path)
-        except OSError as exc:
-            _log.debug("sessions._save failed", exc_info=True)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(payload)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_name, self.path)
+        except OSError:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+
+    def _mutate(self, fn):
+        """Run a lifecycle mutation; a failed save rolls the
+        in-memory ledger back so memory and disk never disagree."""
+        snapshot = copy.deepcopy(self.sessions)
+        corrupt = (self.store_corrupt, self._corrupt_bytes,
+                   self.quarantined_name)
+        try:
+            result = fn()
+            self._save()
+        except BaseException:
+            self.sessions = snapshot
+            (self.store_corrupt, self._corrupt_bytes,
+             self.quarantined_name) = corrupt
+            raise
+        return result
 
     # ── lifecycle ────────────────────────────────────────────────
     def active(self) -> FocusSession | None:
@@ -250,6 +417,21 @@ class FocusTimer:
             if session.status in ("active", "paused"):
                 return session
         return None
+
+    @staticmethod
+    def _text(name: str, value: Any) -> str:
+        if not isinstance(value, str):
+            raise ValueError(f"focus {name} must be text")
+        return value
+
+    @staticmethod
+    def _ts(ts: float | None) -> float:
+        if ts is None:
+            return time.time()
+        if isinstance(ts, bool) or not isinstance(
+                ts, (int, float)) or not math.isfinite(ts):
+            raise ValueError("focus timestamp must be a finite number")
+        return float(ts)
 
     def start(self, label: str = "", ts: float | None = None,
               mix_id: str = "", mix_title: str = "") -> FocusSession:
@@ -260,79 +442,118 @@ class FocusTimer:
         (MusicForProgramming #31): the ledger entry links
         session ↔ mix. Empty when the session runs silent.
         """
-        if self.active() is not None:
-            raise ValueError("a focus session is already running — "
-                             "stop or pause it first")
-        now = float(ts if ts is not None else time.time())
-        sid = "fc-" + hashlib.sha1(
-            f"{label}|{now}".encode()).hexdigest()[:12]
-        session = FocusSession(id=sid, label=label, started_at=now,
-                               mix_id=mix_id, mix_title=mix_title)
-        self.sessions[sid] = session
-        self._save()
-        return session
+        label = self._text("label", label)
+        mix_id = self._text("mix_id", mix_id)
+        mix_title = self._text("mix_title", mix_title)
+        now = self._ts(ts)
+
+        def _do() -> FocusSession:
+            if self.active() is not None:
+                raise ValueError(
+                    "a focus session is already running — "
+                    "stop or pause it first")
+            sid = "fc-" + hashlib.sha1(
+                f"{label}|{now}".encode()).hexdigest()[:12]
+            # Same label + same instant used to mint the same id
+            # and silently overwrite the earlier session.
+            base, n = sid, 1
+            while sid in self.sessions:
+                n += 1
+                sid = f"{base}-{n}"
+            session = FocusSession(
+                id=sid, label=label, started_at=now,
+                mix_id=mix_id, mix_title=mix_title)
+            self.sessions[sid] = session
+            return session
+
+        return self._mutate(_do)
 
     def attach_mix(self, session_id: str | None, mix_id: str,
                    mix_title: str = "") -> FocusSession:
         """Attach a focus mix to a running session (or the active one)."""
-        session = self._resolve(session_id)
-        if session.status == "done":
-            raise ValueError(f"session {session.id} is done")
-        session.mix_id = mix_id
-        session.mix_title = mix_title
-        self._save()
-        return session
+        mix_id = self._text("mix_id", mix_id)
+        mix_title = self._text("mix_title", mix_title)
+        if not mix_id.strip():
+            raise ValueError("attach needs a mix_id")
+
+        def _do() -> FocusSession:
+            session = self._resolve(session_id)
+            if session.status == "done":
+                raise ValueError(f"session {session.id} is done")
+            session.mix_id = mix_id
+            session.mix_title = mix_title
+            return session
+
+        return self._mutate(_do)
 
     def pause(self, session_id: str | None = None,
               ts: float | None = None) -> FocusSession:
-        session = self._resolve(session_id)
-        if session.status != "active":
-            raise ValueError(f"session {session.id} is {session.status}, "
-                             "cannot pause")
-        now = float(ts if ts is not None else time.time())
-        session.pauses.append([now, None])
-        session.status = "paused"
-        self._save()
-        return session
+        now = self._ts(ts)
+
+        def _do() -> FocusSession:
+            session = self._resolve(session_id)
+            if session.status != "active":
+                raise ValueError(
+                    f"session {session.id} is {session.status}, "
+                    "cannot pause")
+            session.pauses.append([now, None])
+            session.status = "paused"
+            return session
+
+        return self._mutate(_do)
 
     def resume(self, session_id: str | None = None,
                ts: float | None = None) -> FocusSession:
-        session = self._resolve(session_id)
-        if session.status != "paused":
-            raise ValueError(f"session {session.id} is {session.status}, "
-                             "cannot resume")
-        now = float(ts if ts is not None else time.time())
-        session.pauses[-1][1] = now
-        session.status = "active"
-        self._save()
-        return session
+        now = self._ts(ts)
+
+        def _do() -> FocusSession:
+            session = self._resolve(session_id)
+            if session.status != "paused" or not session.pauses \
+                    or session.pauses[-1][1] is not None:
+                raise ValueError(
+                    f"session {session.id} is {session.status}, "
+                    "cannot resume")
+            session.pauses[-1][1] = now
+            session.status = "active"
+            return session
+
+        return self._mutate(_do)
 
     def interrupt(self, session_id: str | None = None,
                   note: str = "") -> FocusSession:
         """Log an interruption without stopping the session."""
-        session = self._resolve(session_id)
-        if session.status == "done":
-            raise ValueError(f"session {session.id} is done")
-        session.interruptions += 1
-        if note:
-            session.notes.append(f"interruption: {note}")
-        self._save()
-        return session
+        note = self._text("note", note)
+
+        def _do() -> FocusSession:
+            session = self._resolve(session_id)
+            if session.status == "done":
+                raise ValueError(f"session {session.id} is done")
+            session.interruptions += 1
+            if note:
+                session.notes.append(f"interruption: {note}")
+            return session
+
+        return self._mutate(_do)
 
     def stop(self, session_id: str | None = None, note: str = "",
              ts: float | None = None) -> FocusSession:
-        session = self._resolve(session_id)
-        if session.status == "done":
-            raise ValueError(f"session {session.id} already stopped")
-        now = float(ts if ts is not None else time.time())
-        if session.status == "paused" and session.pauses:
-            session.pauses[-1][1] = now
-        session.ended_at = now
-        session.status = "done"
-        if note:
-            session.notes.append(note)
-        self._save()
-        return session
+        note = self._text("note", note)
+        now = self._ts(ts)
+
+        def _do() -> FocusSession:
+            session = self._resolve(session_id)
+            if session.status == "done":
+                raise ValueError(
+                    f"session {session.id} already stopped")
+            if session.status == "paused" and session.pauses:
+                session.pauses[-1][1] = now
+            session.ended_at = now
+            session.status = "done"
+            if note:
+                session.notes.append(note)
+            return session
+
+        return self._mutate(_do)
 
     def _resolve(self, session_id: str | None) -> FocusSession:
         if session_id is None:
@@ -340,6 +561,8 @@ class FocusTimer:
             if current is None:
                 raise ValueError("no focus session is running")
             return current
+        if not isinstance(session_id, str) or not session_id.strip():
+            raise ValueError("focus session id must be non-blank text")
         session = self.sessions.get(session_id)
         if session is None:
             raise KeyError(f"unknown focus session {session_id!r}")

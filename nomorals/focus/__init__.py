@@ -15,6 +15,12 @@ from .sessions import (
     format_duration,
     week_bounds,
 )
+from .query import (
+    FOCUS_QUERY_ACTIONS,
+    focus_is_write,
+    focus_query,
+    format_focus_query,
+)
 from .service import (
     FOCUS_VERBS,
     FocusService,
@@ -25,6 +31,7 @@ from .service import (
 )
 
 __all__ = [
+    "FOCUS_QUERY_ACTIONS",
     "FocusSession",
     "FocusTimer",
     "FOCUS_VERBS",
@@ -33,7 +40,10 @@ __all__ = [
     "build_weekly_review",
     "buttons_for_focus",
     "copyable",
+    "focus_is_write",
+    "focus_query",
     "format_duration",
+    "format_focus_query",
     "handle_focus_command",
     "render_frame",
     "week_bounds",

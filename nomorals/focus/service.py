@@ -145,21 +145,27 @@ class FocusService:
         return self._timer.start(label=label, mix_id=mix_id,
                                  mix_title=mix_title)
 
-    def pause(self) -> Any:
-        return self._timer.pause()
+    def pause(self, session_id: str | None = None) -> Any:
+        return self._timer.pause(session_id)
 
-    def resume(self) -> Any:
-        return self._timer.resume()
+    def resume(self, session_id: str | None = None) -> Any:
+        return self._timer.resume(session_id)
 
-    def stop(self, note: str = "") -> Any:
-        return self._timer.stop(note=note)
+    def stop(self, note: str = "",
+             session_id: str | None = None) -> Any:
+        return self._timer.stop(session_id, note=note)
 
-    def interrupt(self, note: str = "") -> Any:
+    def interrupt(self, note: str = "",
+                  session_id: str | None = None) -> Any:
         """Log an interruption without stopping the session.
 
         Census #20: this existed on the timer with no verb anywhere.
         """
-        return self._timer.interrupt(note=note)
+        return self._timer.interrupt(session_id, note=note)
+
+    def attach_mix(self, mix_id: str, mix_title: str = "",
+                   session_id: str | None = None) -> Any:
+        return self._timer.attach_mix(session_id, mix_id, mix_title)
 
     def status(self) -> dict[str, Any]:
         """Live session + today's totals, one dict."""
@@ -173,6 +179,9 @@ class FocusService:
             "elapsed_seconds": (active.elapsed(now) if active is not None
                                 else 0.0),
             "today": today,
+            "store_corrupt": bool(self._timer.store_corrupt),
+            "dropped_rows": int(self._timer.dropped_rows),
+            "quarantined": self._timer.quarantined_name,
         }
 
     def today(self) -> dict[str, Any]:
@@ -217,22 +226,6 @@ class FocusService:
         return build_monthly_review(weeks=weeks, now=now)
 
 
-def _today_lines(svc: FocusService) -> list[str]:
-    summary = svc.today()
-    cap = _env_cap("NM_FOCUS_MAX_LIST")
-    rows, truncated = _capped(summary["by_label"], cap)
-    lines = [f"today: {format_duration(summary['total_seconds'])} "
-             f"across {summary['sessions']} session(s)"]
-    for row in rows:
-        lines.append(f"  {row['label']}: {format_duration(row['seconds'])} "
-                     f"({row['sessions']}×, {row['interruptions']} "
-                     "interruptions)")
-    if truncated:
-        lines.append(f"… {len(summary['by_label']) - len(rows)} more labels — "
-                     "NM_FOCUS_MAX_LIST is set; unset it (0) for all.")
-    return lines
-
-
 def handle_focus_command(tail: str, svc: FocusService) -> str:
     """Designed ``/focus`` session handler (mix verbs live in chat).
 
@@ -240,94 +233,93 @@ def handle_focus_command(tail: str, svc: FocusService) -> str:
     today / week / month. ``/focus mix …`` is handled by the runtime
     (it needs the chat player) and never reaches this function.
     Never raises (usage on error).
+
+    Wave 222: every verb delegates to ``focus_query`` (the one
+    composed query brain/CLI/endpoint share); this handler only
+    parses plain words and keeps the legacy designed frames.  Extra
+    words after a verb that takes none refuse with usage instead of
+    being silently ignored.
     """
+    from .query import focus_query
+
     parts = (tail or "").strip().split(None, 1)
     verb = parts[0].lower() if parts else "status"
-    rest = parts[1] if len(parts) > 1 else ""
+    rest = parts[1].strip() if len(parts) > 1 else ""
     usage = [
         "/focus start [label] [--mix <id>] · pause · resume · stop [note]",
         "/focus interrupt [note] · status · today · week · month",
         "/focus mix [list|show|play|assemble|refresh]",
     ]
+    if verb in ("help", "actions", "sessions", "session", "home"):
+        # Catalogue reads ride the same query, framed as help.
+        action = "actions" if verb == "help" else verb
+        out = focus_query(action, service=svc,
+                          session_id=rest or None,
+                          limit=100000)
+        if verb == "help":
+            return render_frame("Help", usage, commands=usage)
+        return str(out.get("reply") or "")
+    if verb not in ("start", "pause", "resume", "stop",
+                    "interrupt", "status", "today", "week",
+                    "month", ""):
+        return render_frame("Usage", usage, commands=usage)
+    if verb == "":
+        verb = "status"
+    if rest and verb in ("pause", "resume", "status", "today",
+                         "week", "month"):
+        return render_frame(
+            "Usage",
+            [f"/focus {verb} takes no extra words."] + usage,
+            commands=usage)
+    fields: dict[str, Any] = {}
     if verb == "start":
-        label = rest.strip()
-        try:
-            s = svc.start(label=label)
-        except ValueError as exc:
-            return str(exc)
-        label_txt = f" ({s.label})" if s.label else ""
+        fields["label"] = rest
+    elif verb in ("stop", "interrupt"):
+        fields["note"] = rest
+    cap = _env_cap("NM_FOCUS_MAX_LIST")
+    out = focus_query(verb, service=svc,
+                      limit=cap if cap else 100000, **fields)
+    reply = str(out.get("reply") or "")
+    if not out.get("ok"):
+        return reply
+    if verb == "start":
         return render_frame(
             "Started",
-            [f"focus started{label_txt}.",
+            [reply,
              "pauses are subtracted; interruptions are logged, "
              "never punished."],
             commands=["/focus pause", "/focus stop",
                       "/focus interrupt <note>"])
     if verb == "pause":
-        try:
-            s = svc.pause()
-        except (KeyError, ValueError) as exc:
-            return str(exc)
-        return render_frame(
-            "Paused",
-            [f"paused ({s.label or 'untitled'}).",
-             f"{format_duration(s.elapsed())} focused so far."],
-            commands=["/focus resume", "/focus stop"])
+        return render_frame("Paused", reply.splitlines(),
+                            commands=["/focus resume", "/focus stop"])
     if verb == "resume":
-        try:
-            s = svc.resume()
-        except (KeyError, ValueError) as exc:
-            return str(exc)
-        return render_frame(
-            "Resumed",
-            [f"resumed ({s.label or 'untitled'})."],
-            commands=["/focus pause", "/focus stop"])
+        return render_frame("Resumed", [reply],
+                            commands=["/focus pause", "/focus stop"])
     if verb == "stop":
-        try:
-            s = svc.stop(note=rest.strip())
-        except (KeyError, ValueError) as exc:
-            return str(exc)
-        total = format_duration(s.elapsed())
-        lines = [f"stopped ({s.label or 'untitled'}) — {total} focused."]
-        if s.interruptions:
-            lines.append(f"{s.interruptions} interruption(s) logged.")
-        return render_frame("Stopped", lines,
+        return render_frame("Stopped", reply.splitlines(),
                             commands=["/focus today", "/focus start"])
     if verb == "interrupt":
-        try:
-            s = svc.interrupt(note=rest.strip())
-        except (KeyError, ValueError) as exc:
-            return str(exc)
         return render_frame(
             "Interruption logged",
-            [f"({s.label or 'untitled'}): {s.interruptions} "
-             "interruption(s) this session.",
-             "the session keeps running — the interruption is just "
-             "counted."],
+            reply.splitlines() + [
+                "the session keeps running — the interruption is "
+                "just counted."],
             commands=["/focus pause", "/focus stop", "/focus today"])
     if verb == "today":
-        return render_frame("Today", _today_lines(svc),
+        lines = reply.splitlines()
+        if out.get("has_more"):
+            lines.append(
+                f"… {out['total'] - out['count']} more labels — "
+                "NM_FOCUS_MAX_LIST is set; unset it (0) for all.")
+        return render_frame("Today", lines,
                             commands=["/focus week", "/focus status"])
-    if verb == "week":
-        return svc.week().render_markdown()
-    if verb == "month":
-        return svc.month().render_markdown()
-    if verb in ("status", ""):
-        st = svc.status()
-        lines = _today_lines(svc)
-        active = st["active"]
-        if active is None:
-            lines = ["no focus session running."] + lines
-            return render_frame("Status", lines,
-                                commands=["/focus start [label]",
-                                          "/focus today"])
-        state = "paused" if st["state"] == "paused" else "running"
-        label = f" ({active['label']})" if active.get("label") else ""
-        lines = [f"focus {state}{label} — "
-                 f"{format_duration(st['elapsed_seconds'])} so far."] + lines
-        return render_frame("Status", lines,
-                            commands=["/focus pause", "/focus stop",
-                                      "/focus interrupt <note>"])
-    if verb == "help":
-        return render_frame("Help", usage, commands=usage)
-    return render_frame("Usage", usage, commands=usage)
+    if verb in ("week", "month"):
+        return reply
+    active = out.get("active")
+    commands = (["/focus start [label]", "/focus today"]
+                if active is None else
+                ["/focus pause", "/focus stop",
+                 "/focus interrupt <note>"])
+    return render_frame("Status", reply.splitlines(),
+                        commands=commands)
