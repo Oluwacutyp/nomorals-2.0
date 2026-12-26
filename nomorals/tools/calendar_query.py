@@ -65,7 +65,8 @@ STACKS = (
     {"id": "gcalendar", "canonical": True,
      "what": "owner's Google Calendar via OAuth connector; "
              "confirm-gated writes",
-     "doors": ("chat /gcal", "service bridge service_call")},
+     "doors": ("chat /gcal", "service bridge service_call",
+                   "HTTP GET /v1/devon/calendar")},
     {"id": "integrations.calendar_integration",
      "canonical": False,
      "what": "second async Google stack, own token/sync store; "
@@ -169,10 +170,10 @@ def _status(action: str) -> dict[str, Any]:
         "actions": list(ACTIONS),
         "writes": "write_gate — create/update/delete need the "
                   "connector confirm/checkpoint claim",
-        "doors": "none wired yet: brain tool, CLI, HTTP and "
-                 "chat delegation are follow-on claims; today "
-                 "only chat /gcal and the generic service "
-                 "bridge reach the personal calendar",
+        "doors": "HTTP GET /v1/devon/calendar wired; brain "
+                 "tool, CLI and chat delegation are follow-on "
+                 "claims; chat /gcal and the generic service "
+                 "bridge also reach the personal calendar",
     }
 
 

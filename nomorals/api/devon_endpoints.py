@@ -375,6 +375,7 @@ ROUTES: list[tuple[str, str, str]] = [
     ("GET", "/v1/devon/finance", "devon_finance"),
     ("GET", "/v1/devon/travel", "devon_travel"),
     ("POST", "/v1/devon/travel", "devon_travel"),
+    ("GET", "/v1/devon/calendar", "devon_calendar"),
     ("GET", "/v1/devon/flight", "devon_flight"),
     ("POST", "/v1/devon/flight", "devon_flight"),
     ("GET", "/v1/devon/artist", "devon_artist"),
@@ -634,6 +635,7 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/finance": "Finance price/sources/health/analyze/signal/backtest/macro/status paged sources (?symbol=BTC | ?action=sources&limit=5&offset=5 | ?action=signal&symbol=XAUUSD&market=forex | ?action=status; freshness + source named)",
     "GET /v1/devon/travel": "Travel visa/airport/airports/watches/trips/clients/templates/status paged lines (?action=visa&origin=NG&destination=GH&passport=NG | ?action=airport&code=LOS | ?action=watches&limit=5&offset=5 | ?action=status; prices advisory, visa curated-only unknown stays unknown)",
     "POST /v1/devon/travel": "Travel watch/grid/check/trip/client mutations (JSON {action, sub, origin, destination, date, id, text, name, kind, limit, offset})",
+    "GET /v1/devon/calendar": "Personal calendar status/home/agenda/search/calendars/get reads (?action=agenda&days=7&limit=20&offset=0 | ?q=Dentist | ?action=get&event_id=<id> | ?action=calendars | ?action=status; canonical Google Calendar gcalendar only, household/content calendars named separate in status, attendee addresses never echoed, writes write-gated 403, not-connected 503)",
     "GET /v1/devon/flight": "Flight track/area/watches/feed/status live ADS-B paged (?flight=BA249 | ?action=area&near=LOS&limit=5&offset=5 | ?action=status; never schedule-filled)",
     "POST /v1/devon/flight": "Flight watch/unwatch mutations (JSON {action, flight, destination, expect_at, limit, offset})",
     "GET /v1/devon/artist": "Artist IDE status/list/show/capabilities paged scenes+collections (?action=list&limit=5&offset=5 | ?id=<scene_id> | ?action=status; ArtCraft port, own rungs)",
@@ -2754,6 +2756,66 @@ class DevonEndpoints:
             code = str(out.get("error_kind") or "travel_failed")
             raise HttpError(status, code,
                             str(out.get("error") or "travel failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_calendar(self, request: Request) -> tuple[int, str, bytes]:
+        # 6b calendar slice 2: HTTP door over calendar_query
+        # (slice 1, PR #434). Read-only personal-calendar reads;
+        # write actions refuse write_gate in the composition and
+        # map to 403 here. No POST route rides along.
+        from nomorals.tools.calendar_query import calendar_query
+
+        q = dict(request.query)
+        allowed = {"action", "query", "q", "days", "limit",
+                   "offset", "calendar_id", "event_id"}
+        unknown = sorted(set(q) - allowed)
+        if unknown:
+            raise HttpError(400, "bad_input",
+                            "unknown parameter(s): "
+                            + ", ".join(unknown))
+        query = q.get("query") or ""
+        alias = q.get("q") or ""
+        if query and alias and query != alias:
+            raise HttpError(400, "bad_input",
+                            "query and q disagree — send one")
+        query = query or alias
+        kwargs: dict[str, Any] = {}
+        for name in ("days", "limit", "offset"):
+            raw = q.get(name)
+            if raw in (None, ""):
+                continue
+            if isinstance(raw, str) \
+                    and re.fullmatch(r"-?\d+", raw):
+                kwargs[name] = int(raw)
+            else:
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer")
+        if query:
+            kwargs["query"] = query
+        for name in ("calendar_id", "event_id"):
+            if q.get(name):
+                kwargs[name] = q[name]
+        action = (q.get("action") or "").strip()
+        if not action:
+            if query:
+                action = "search"
+            elif kwargs.get("event_id"):
+                action = "get"
+            elif kwargs:
+                action = "agenda"
+            else:
+                action = "status"
+        out = calendar_query(action=action, **kwargs)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "write_gate": 403,
+                      "not_configured": 503,
+                      "provider_unavailable": 502}.get(
+                          str(out.get("error_kind")), 502)
+            code = str(out.get("error_kind")
+                       or "calendar_failed")
+            raise HttpError(status, code,
+                            str(out.get("error")
+                                or "calendar failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_flight(self, request: Request) -> tuple[int, str, bytes]:
