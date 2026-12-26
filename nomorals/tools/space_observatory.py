@@ -179,7 +179,9 @@ on every row, rung-down named, never invented:
   "asteroids near earth next 14 days", "space weather",
   "exoplanets for TRAPPIST-1", "sky brief at 6.45, 3.39",
   "close approaches for 99942 next 366 days",
-  "solar flares last 24 hours", "satellite search goes".
+  "solar flares last 24 hours", "satellite search goes",
+  "proton flux last 24 hours", "solar regions",
+  "satellite group stations".
 
 Every row carries provenance {source, retrieved_at, rung,
 evidence}; evidence is "live" only when the default network
@@ -218,7 +220,8 @@ ACTIONS = ("status", "sources", "iss", "launches", "neo",
            "launch_windows", "asteroid_detail",
            "solar_wind_detail", "station_passes",
            "close_approach_detail", "flare_activity",
-           "satellite_search", "ask")
+           "satellite_search", "proton_flux",
+           "solar_regions", "satellite_group", "ask")
 MAX_CONJUNCTION_DAYS = 366
 MAX_COMET_DAYS = 366
 MAX_AURORA_HOURS = 72
@@ -227,6 +230,7 @@ MAX_SOLAR_WIND_HOURS = 1
 MAX_STATION_PASS_HOURS = 72
 MAX_CLOSE_APPROACH_DAYS = 366
 MAX_FLARE_HOURS = 24
+MAX_PROTON_HOURS = 24
 MAX_LIMIT = 25
 MAX_QUERY = 200
 MAX_NEO_DAYS = 60
@@ -354,6 +358,20 @@ _SOURCES = {
     "satellite_search": "CelesTrak GP mean elements by "
                         "name search (keyless) + local "
                         "orbital-regime classification",
+    "proton_flux": "NOAA SWPC GOES primary integral proton "
+                   "flux 1-day product (keyless); NOAA "
+                   "S-scale derived from >=10 MeV flux "
+                   "thresholds, labelled derived",
+    "solar_regions": "NOAA SWPC solar regions product "
+                     "(keyless): active-region area, spot "
+                     "and magnetic class, flare-event "
+                     "counts and probabilities as "
+                     "published for the latest observed "
+                     "date in the product",
+    "satellite_group": "CelesTrak GP mean elements by "
+                       "closed group allowlist (keyless) "
+                       "+ local orbital-regime "
+                       "classification",
 }
 _RUNGS = {
     "iss": "celestrak.org/NORAD/elements/gp.php?CATNR=25544",
@@ -404,6 +422,12 @@ _RUNGS = {
                       "primary/xrays-1-day.json",
     "satellite_search": "celestrak.org/NORAD/elements/"
                         "gp.php?NAME=<name>",
+    "proton_flux": "services.swpc.noaa.gov/json/goes/"
+                   "primary/integral-protons-1-day.json",
+    "solar_regions": "services.swpc.noaa.gov/json/"
+                     "solar_regions.json",
+    "satellite_group": "celestrak.org/NORAD/elements/"
+                       "gp.php?GROUP=<group>",
 }
 
 
@@ -4908,6 +4932,327 @@ def _satellite_search(query: str, limit: int,
                             evidence)}
 
 
+_PROTON_ENERGIES = (">=1 MeV", ">=5 MeV", ">=10 MeV",
+                    ">=30 MeV", ">=50 MeV", ">=60 MeV",
+                    ">=100 MeV", ">=500 MeV")
+_S_SCALE = (("S5", 100000.0), ("S4", 10000.0),
+            ("S3", 1000.0), ("S2", 100.0), ("S1", 10.0))
+
+
+def _s_scale_derived(flux_10mev: float | None) -> str | None:
+    """NOAA S-scale from >=10 MeV flux; labelled derived.
+
+    Thresholds are the published NOAA space-weather scale
+    definition (S1 >= 10 pfu ... S5 >= 100,000 pfu); below
+    S1 is named ``below_S1``, never an official scale value
+    claimed from SWPC itself.
+    """
+    if flux_10mev is None:
+        return None
+    for label, threshold in _S_SCALE:
+        if flux_10mev >= threshold:
+            return label
+    return "below_S1"
+
+
+def _proton_flux(query: str, hours: int, limit: int,
+                 fetch: Callable, now: float,
+                 evidence: str) -> dict:
+    energy = query.strip() or ">=10 MeV"
+    if energy not in _PROTON_ENERGIES:
+        return _bad(
+            "proton_flux query must be one of "
+            f"{list(_PROTON_ENERGIES)}, got {query!r}")
+    data = fetch(
+        "https://services.swpc.noaa.gov/json/goes/primary/"
+        "integral-protons-1-day.json")
+    if not isinstance(data, list) or not data:
+        raise ValueError(
+            "GOES proton rung returned no series")
+    cutoff = now - hours * 3600
+    rows = []
+    skipped_malformed = 0
+    other_band = 0
+    latest_10mev = None
+    for raw in data:
+        if not isinstance(raw, dict):
+            skipped_malformed += 1
+            continue
+        when = _parse_utc(raw.get("time_tag"))
+        flux = _to_float(raw.get("flux"))
+        if when is None or flux is None:
+            if raw.get("energy") == energy:
+                skipped_malformed += 1
+            else:
+                other_band += 1
+            continue
+        if when.timestamp() < cutoff:
+            continue
+        if raw.get("energy") == ">=10 MeV":
+            if latest_10mev is None or \
+                    when > latest_10mev[0]:
+                latest_10mev = (when, flux)
+        if raw.get("energy") != energy:
+            other_band += 1
+            continue
+        rows.append({
+            "time_utc": when.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "satellite": raw.get("satellite"),
+            "energy_band": raw.get("energy"),
+            "flux_pfu": flux,
+            "provenance": _prov("proton_flux", now,
+                                evidence)})
+    rows.sort(key=lambda r: r["time_utc"])
+    matched = len(rows)
+    latest = rows[-1] if rows else None
+    peak = max(rows, key=lambda r: r["flux_pfu"],
+               default=None)
+    page = rows
+    if matched > limit:
+        stride = matched / float(limit)
+        page = [rows[int(i * stride)] for i in range(limit)]
+        if page[-1] is not latest:
+            page[-1] = latest
+    return {
+        "ok": True, "action": "proton_flux",
+        "energy_band": energy, "window_hours": hours,
+        "count": len(page), "matched_in_window": matched,
+        "page_cap": limit,
+        "more_named": matched > len(page),
+        "zero_results_named": matched == 0,
+        "skipped_malformed_rows": skipped_malformed,
+        "other_energy_band_rows": other_band,
+        "latest": latest, "peak": peak,
+        "latest_10mev_flux_pfu": (
+            latest_10mev[1] if latest_10mev else None),
+        "s_scale_derived": _s_scale_derived(
+            latest_10mev[1] if latest_10mev else None),
+        "samples_at_or_above_s1_threshold": sum(
+            1 for r in rows if energy == ">=10 MeV"
+            and r["flux_pfu"] >= 10.0),
+        "samples": page,
+        "note": "GOES integral proton flux as published "
+                "for the selected energy band; the NOAA "
+                "S-scale is derived here from the latest "
+                ">=10 MeV flux at the published thresholds "
+                "(S1>=10, S2>=100, S3>=1000, S4>=10000, "
+                "S5>=100000 pfu) and labelled derived, "
+                "below_S1 is not an official scale value; "
+                "measured flux only, no radiation-storm "
+                "forecast is derived",
+        "provenance": _prov("proton_flux", now, evidence)}
+
+
+def _solar_regions(query: str, limit: int, sort: str,
+                   fetch: Callable, now: float,
+                   evidence: str) -> dict:
+    data = fetch(
+        "https://services.swpc.noaa.gov/json/"
+        "solar_regions.json")
+    if not isinstance(data, list):
+        raise ValueError(
+            "solar regions rung returned non-array JSON")
+    dated = [r for r in data if isinstance(r, dict)
+             and isinstance(r.get("observed_date"), str)
+             and r["observed_date"]]
+    skipped_malformed = len(data) - len(dated)
+    latest_date = max(
+        (r["observed_date"] for r in dated), default=None)
+    rows = []
+    for raw in dated:
+        if raw["observed_date"] != latest_date:
+            continue
+        region = raw.get("region")
+        if isinstance(region, bool) or \
+                not isinstance(region, int):
+            skipped_malformed += 1
+            continue
+        rows.append({
+            "region": region,
+            "observed_date": raw["observed_date"],
+            "location": raw.get("location"),
+            "latitude_deg": _to_float(raw.get("latitude")),
+            "longitude_deg": _to_float(raw.get("longitude")),
+            "carrington_longitude_deg": _to_float(
+                raw.get("carrington_longitude")),
+            "area_millionths": _to_float(raw.get("area")),
+            "spot_class": raw.get("spot_class"),
+            "extent_deg": _to_float(raw.get("extent")),
+            "number_spots": _to_float(
+                raw.get("number_spots")),
+            "mag_class": raw.get("mag_class"),
+            "c_xray_events": _to_float(
+                raw.get("c_xray_events")),
+            "m_xray_events": _to_float(
+                raw.get("m_xray_events")),
+            "x_xray_events": _to_float(
+                raw.get("x_xray_events")),
+            "c_flare_probability_pct": _to_float(
+                raw.get("c_flare_probability")),
+            "m_flare_probability_pct": _to_float(
+                raw.get("m_flare_probability")),
+            "x_flare_probability_pct": _to_float(
+                raw.get("x_flare_probability")),
+            "proton_probability_pct": _to_float(
+                raw.get("proton_probability")),
+            "first_date": raw.get("first_date"),
+            "provenance": _prov("solar_regions", now,
+                                evidence)})
+    matched_all = len(rows)
+    if query.strip():
+        needle = query.strip().lower()
+        rows = [r for r in rows if needle in " ".join(
+            str(r[k]).lower() for k in
+            ("region", "location", "spot_class",
+             "mag_class") if r.get(k) is not None)]
+    if sort == "area":
+        rows.sort(key=lambda r: (
+            -(r["area_millionths"] or 0), r["region"]))
+    elif sort == "spots":
+        rows.sort(key=lambda r: (
+            -(r["number_spots"] or 0), r["region"]))
+    else:
+        rows.sort(key=lambda r: r["region"])
+    matched = len(rows)
+    page = rows[:limit]
+    largest = max(
+        (r for r in rows
+         if r["area_millionths"] is not None),
+        key=lambda r: r["area_millionths"], default=None)
+    return {
+        "ok": True, "action": "solar_regions",
+        "query": query.strip() or None, "sort": sort,
+        "observed_date": latest_date,
+        "count": len(page), "matched": matched,
+        "regions_on_latest_date": matched_all,
+        "page_cap": limit,
+        "more_named": matched > len(page),
+        "zero_results_named": matched == 0,
+        "skipped_malformed_rows": skipped_malformed,
+        "total_area_millionths": sum(
+            r["area_millionths"] or 0 for r in rows),
+        "total_spots": sum(
+            r["number_spots"] or 0 for r in rows),
+        "regions_with_m_or_x_events": sum(
+            1 for r in rows
+            if (r["m_xray_events"] or 0) > 0
+            or (r["x_xray_events"] or 0) > 0),
+        "largest_by_area": largest,
+        "regions": page,
+        "note": "active regions for the latest observed "
+                "date present in the SWPC product, values "
+                "as published (null classes stay null, "
+                "never invented); area is millionths of "
+                "the solar hemisphere as published; "
+                "flare probabilities are SWPC's published "
+                "percentages, not a forecast derived here",
+        "provenance": _prov("solar_regions", now,
+                            evidence)}
+
+
+_SATELLITE_GROUPS = frozenset({
+    "stations", "weather", "noaa", "goes", "resource",
+    "sarsat", "dmc", "tdrss", "argos", "planet", "spire",
+    "geo", "intelsat", "ses", "iridium", "oneweb", "gnss",
+    "gps-ops", "galileo", "beidou", "sbas", "science",
+    "geodetic", "engineering", "education", "military",
+    "radar", "cubesat", "other"})
+
+
+def _satellite_group(query: str, limit: int,
+                     fetch: Callable, now: float,
+                     evidence: str) -> dict:
+    group = query.strip().lower().replace("_", "-") \
+        .replace(" ", "-")
+    if group not in _SATELLITE_GROUPS:
+        return _bad(
+            "satellite_group query must be one of "
+            f"{sorted(_SATELLITE_GROUPS)}, got {query!r}; "
+            "broad groups such as active/starlink are "
+            "refused named here because they exceed the "
+            "1MB rung cap (use satellite_search)")
+    qs = urllib.parse.urlencode(
+        {"GROUP": group, "FORMAT": "json"})
+    data = fetch(
+        f"https://celestrak.org/NORAD/elements/gp.php?{qs}")
+    if not isinstance(data, list):
+        raise ValueError(
+            "elements group rung returned non-array JSON")
+    when = datetime.fromtimestamp(now, timezone.utc)
+    rows = []
+    skipped_invalid = 0
+    for raw in data:
+        try:
+            elements = _validate_elements(raw)
+            state = _elements_state(elements, when)
+        except Exception:  # noqa: BLE001 - counted, named
+            skipped_invalid += 1
+            continue
+        ecc = float(elements["ECCENTRICITY"])
+        semi_major = state["semi_major_km"]
+        rows.append({
+            "satellite": elements.get("OBJECT_NAME"),
+            "object_id": elements.get("OBJECT_ID"),
+            "norad_id": elements.get("NORAD_CAT_ID"),
+            "elements_epoch_utc": state["epoch"].strftime(
+                "%Y-%m-%dT%H:%M:%SZ"),
+            "elements_age_hours": round(
+                (when - state["epoch"]).total_seconds()
+                / 3600.0, 2),
+            "period_minutes": round(
+                state["period_minutes"], 2),
+            "inclination_deg": _to_float(
+                elements["INCLINATION"]),
+            "eccentricity": ecc,
+            "perigee_altitude_km": round(
+                semi_major * (1 - ecc) - EARTH_RADIUS_KM, 2),
+            "apogee_altitude_km": round(
+                semi_major * (1 + ecc) - EARTH_RADIUS_KM, 2),
+            "orbital_regime": _orbital_regime(
+                state["period_minutes"], ecc,
+                semi_major - EARTH_RADIUS_KM),
+            "classification_type": elements.get(
+                "CLASSIFICATION_TYPE"),
+            "provenance": _prov("satellite_group", now,
+                                evidence)})
+    rows.sort(key=lambda r: (
+        r["elements_age_hours"], str(r["satellite"])))
+    matched = len(rows)
+    page = rows[:limit]
+    regimes: dict[str, int] = {}
+    for row in rows:
+        regimes[row["orbital_regime"]] = \
+            regimes.get(row["orbital_regime"], 0) + 1
+    inclinations = [r["inclination_deg"] for r in rows
+                    if r["inclination_deg"] is not None]
+    return {
+        "ok": True, "action": "satellite_group",
+        "group": group, "count": len(page),
+        "matched": matched, "page_cap": limit,
+        "more_named": matched > len(page),
+        "zero_results_named": matched == 0,
+        "skipped_invalid_rows": skipped_invalid,
+        "by_orbital_regime": dict(sorted(regimes.items())),
+        "inclination_deg_range": (
+            [min(inclinations), max(inclinations)]
+            if inclinations else None),
+        "freshest_elements_age_hours": (
+            rows[0]["elements_age_hours"] if rows else None),
+        "stalest_elements_age_hours": (
+            rows[-1]["elements_age_hours"] if rows else None),
+        "satellites": page,
+        "note": "CelesTrak GP mean elements for the "
+                "closed-allowlist group as published, "
+                "freshest elements first; period, "
+                "perigee/apogee and regime are derived "
+                "locally from mean motion/eccentricity "
+                "(labelled derivation, not SGP4); use "
+                "satellite with a NORAD id for position "
+                "and passes",
+        "provenance": _prov("satellite_group", now,
+                            evidence)}
+
+
 
 def parse_ask(text: str) -> dict[str, Any]:
     t = " ".join((text or "").strip().split())
@@ -4995,6 +5340,30 @@ def parse_ask(text: str) -> dict[str, Any]:
         r"search satellites?(?: for)?)\s+(.+)$", low)
     if m:
         return {"action": "satellite_search",
+                "query": m.group(1).strip()}
+    if re.search(r"\b(proton flux|solar protons?|"
+                 r"radiation storm|s-scale)\b", low):
+        out = {"action": "proton_flux", "hours": 24}
+        h = re.search(r"(?:last|past)\s+(\d+)\s+hours?",
+                      low)
+        if h:
+            out["hours"] = int(h.group(1))
+        e = re.search(r">=\s*(\d+)\s*mev", low)
+        if e:
+            out["query"] = f">={e.group(1)} MeV"
+        return out
+    if re.search(r"\b(solar regions?|active regions?|"
+                 r"sunspots?)\b", low):
+        out = {"action": "solar_regions", "sort": "area"}
+        m2 = re.search(r"\bregion\s+(\d{3,5})\b", low)
+        if m2:
+            out["query"] = m2.group(1)
+        return out
+    m = re.search(
+        r"\b(?:satellite group|satellites in group|"
+        r"group of satellites)\s+([a-z0-9 _-]+)$", low)
+    if m:
+        return {"action": "satellite_group",
                 "query": m.group(1).strip()}
     m = re.search(r"\b(?:asteroid detail|asteroid|"
                   r"small body)\s+(.+)$", low)
@@ -5221,7 +5590,10 @@ def parse_ask(text: str) -> dict[str, Any]:
                 "TRAPPIST-1', 'sky brief at 6.45, 3.39', "
                 "'close approaches for 99942 next 366 "
                 "days', 'solar flares last 24 hours', "
-                "'satellite search goes'")
+                "'satellite search goes', "
+                "'proton flux last 24 hours', "
+                "'solar regions', "
+                "'satellite group stations'")
 
 
 # ----------------------------------------------------------------- main
@@ -5294,6 +5666,12 @@ def space_observatory(
                              f"1..{MAX_CLOSE_APPROACH_DAYS}",
                          "flare_hours":
                              f"1..{MAX_FLARE_HOURS}",
+                         "proton_hours":
+                             f"1..{MAX_PROTON_HOURS}",
+                         "proton_energies":
+                             list(_PROTON_ENERGIES),
+                         "satellite_groups":
+                             sorted(_SATELLITE_GROUPS),
                          "observing_plan_kinds":
                              list(_PLAN_KINDS),
                          "pass_hours": f"1..{MAX_PASS_HOURS}",
@@ -5641,6 +6019,44 @@ def space_observatory(
                     f"1..{MAX_QUERY} chars")
             return _satellite_search(query.strip(), limit_v,
                                      fetch, now, evidence)
+        if action == "proton_flux":
+            if not isinstance(query, str) \
+                    or len(query.strip()) > MAX_QUERY:
+                return _bad(
+                    "proton_flux query must be an energy "
+                    f"band string <= {MAX_QUERY} chars")
+            hours_v = _int("hours", hours, 1,
+                           MAX_PROTON_HOURS)
+            if isinstance(hours_v, dict):
+                return hours_v
+            return _proton_flux(query, hours_v, limit_v,
+                                fetch, now, evidence)
+        if action == "solar_regions":
+            if not isinstance(query, str) \
+                    or len(query.strip()) > MAX_QUERY:
+                return _bad(
+                    "solar_regions query must be a filter "
+                    f"string <= {MAX_QUERY} chars")
+            if sort not in ("date", "dist", "area",
+                            "spots", "region"):
+                return _bad(
+                    "sort must be 'area', 'spots' or "
+                    f"'region', got {sort!r}")
+            region_sort = sort if sort in (
+                "area", "spots", "region") else "area"
+            return _solar_regions(query, limit_v,
+                                  region_sort, fetch, now,
+                                  evidence)
+        if action == "satellite_group":
+            if not isinstance(query, str) \
+                    or not query.strip() \
+                    or len(query.strip()) > MAX_QUERY:
+                return _bad(
+                    "satellite_group query must be a "
+                    "group name string "
+                    f"1..{MAX_QUERY} chars")
+            return _satellite_group(query, limit_v, fetch,
+                                    now, evidence)
         if action == "launches":
             return _launches(limit_v, fetch, now, evidence)
         if action == "neo":
@@ -5697,6 +6113,12 @@ def space_observatory(
                 ("flare_activity",
                  lambda: _flare_activity(
                      24, 5, fetch, now, evidence)),
+                ("proton_flux",
+                 lambda: _proton_flux(
+                     "", 24, 5, fetch, now, evidence)),
+                ("solar_regions",
+                 lambda: _solar_regions(
+                     "", 5, "area", fetch, now, evidence)),
             )
             for name, lane in lanes:
                 try:
@@ -5796,7 +6218,11 @@ def register(registry: Any) -> None:
             "(NASA/JPL SBDB cad.api), GOES X-ray flare "
             "activity with derived flare class (NOAA "
             "SWPC), satellite name search over CelesTrak "
-            "GP elements, "
+            "GP elements, GOES integral proton flux with "
+            "derived NOAA S-scale (NOAA SWPC), solar "
+            "active regions as published (NOAA SWPC), "
+            "satellite group catalog over a closed "
+            "CelesTrak group allowlist, "
             "all with observer alt-az where a point is given, "
             "composed sky briefs, "
             "provenance on every row, rung-down named, keyless "
@@ -5820,6 +6246,8 @@ def register(registry: Any) -> None:
             "'close approaches for 99942 next 366 days', "
             "'solar flares last 24 hours', "
             "'satellite search goes', "
+            "'proton flux last 24 hours', 'solar regions', "
+            "'satellite group stations', "
             "'asteroids near earth', 'space weather', "
             "'exoplanets for TRAPPIST-1'. Actions: status|"
             "sources|iss|launches|neo|solar|exoplanet|sky_brief|"
@@ -5830,7 +6258,8 @@ def register(registry: Any) -> None:
             "space_weather_alerts|launch_windows|"
             "asteroid_detail|solar_wind_detail|"
             "station_passes|close_approach_detail|"
-            "flare_activity|satellite_search|ask."),
+            "flare_activity|satellite_search|proton_flux|"
+            "solar_regions|satellite_group|ask."),
         capability=Capability.NET_OUT,
         action_capabilities={
             "status": Capability.MEM_READ,
@@ -5866,6 +6295,9 @@ def register(registry: Any) -> None:
             "close_approach_detail": Capability.NET_OUT,
             "flare_activity": Capability.NET_OUT,
             "satellite_search": Capability.NET_OUT,
+            "proton_flux": Capability.NET_OUT,
+            "solar_regions": Capability.NET_OUT,
+            "satellite_group": Capability.NET_OUT,
             "ask": Capability.NET_OUT,
         },
         needs_brain=False,
@@ -5893,7 +6325,10 @@ def register(registry: Any) -> None:
                         "space.station_passes",
                         "space.close_approach_detail",
                         "space.flare_activity",
-                        "space.satellite_search"],
+                        "space.satellite_search",
+                        "space.proton_flux",
+                        "space.solar_regions",
+                        "space.satellite_group"],
             "cost": ["network", "local"],
             "latency": ["network", "local"],
             "idempotency": "true",
@@ -5910,7 +6345,8 @@ def register(registry: Any) -> None:
                       "launch_windows|asteroid_detail|"
                       "solar_wind_detail|station_passes|"
                       "close_approach_detail|flare_activity|"
-                      "satellite_search|ask",
+                      "satellite_search|proton_flux|"
+                      "solar_regions|satellite_group|ask",
             "query": "str — exoplanet host/planet search, "
                      "satellite alias, planet name, eclipse "
                      "kind solar|lunar, star/constellation/"
@@ -5926,7 +6362,11 @@ def register(registry: Any) -> None:
                      "page filter, or asteroid "
                      "designation/name for asteroid_detail "
                      "or close_approach_detail, or name "
-                     "search for satellite_search "
+                     "search for satellite_search, "
+                     "energy band for proton_flux "
+                     "(>=10 MeV default), region filter "
+                     "for solar_regions, or closed-"
+                     "allowlist group for satellite_group "
                      "(<=200 chars)",
             "text": "str — plain words for ask",
             "latitude": "float — observer -90..90",
@@ -5937,13 +6377,15 @@ def register(registry: Any) -> None:
                     "1..30, eclipses/seasons 1..1095",
             "limit": "int — page size 1..25",
             "hours": "int — pass/aurora horizon 1..72, "
-                     "flare_activity window 1..24, "
+                     "flare_activity/proton_flux window "
+                    "1..24, "
                      "solar_wind_detail window 1 (1-hour product; longer series exceeds rung cap, refused named)",
             "min_elevation": "float — pass elevation floor 0..80",
             "max_dist_au": "float — NEO/comet distance cap "
                            "0.001..0.5",
             "sort": "str — neo/comets/conjunctions sort "
-                    "date|dist (dist = closest)",
+                    "date|dist (dist = closest); "
+                    "solar_regions sort area|spots|region",
             "norad_id": "int — satellite NORAD id 1..999999",
             "launch_id": "str — Launch Library launch UUID",
         },
@@ -5978,7 +6420,10 @@ def register(registry: Any) -> None:
                   "sky brief at 6.45, 3.39",
                   "close approaches for 99942 next 366 days",
                   "solar flares last 24 hours",
-                  "satellite search goes"],
+                  "satellite search goes",
+                  "proton flux last 24 hours",
+                  "solar regions",
+                  "satellite group stations"],
     )
     def space_observatory_tool(
             action: str = "status", query: str = "",

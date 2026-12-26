@@ -12,12 +12,12 @@ shard records its executed-vs-collected counts.
 
 - **Date:** 2026-12-24, wave-76 working tree
 - **Test files:** 3,102 (`tests/test_*.py`)
-- **Test functions:** 61,311 test functions (`def test_` in
+- **Test functions:** 61,320 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo :** 2,900,786 non-blank, non-comment lines across 7,208 files (1,946,896 lines in `nomorals/` across 4,063 files)
+- **Python in repo :** 2,901,478 non-blank, non-comment lines across 7,208 files (1,947,328 lines in `nomorals/` across 4,063 files)
 - **Tool census:** 1188 tools (measured live 2026-12-23 wave-29
   integrator, isolated venv): 1188 names, 0 failed
   modules, 83 needs-brain; 254 `nm` CLI

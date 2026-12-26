@@ -413,7 +413,74 @@ SAT_SEARCH = [
 ]
 
 
+PROTONS = [
+    {"time_tag": "2026-12-25T05:00:00Z", "satellite": 18,
+     "flux": 50.0, "energy": ">=10 MeV"},
+    {"time_tag": "2026-12-26T04:00:00Z", "satellite": 18,
+     "flux": 12.0, "energy": ">=10 MeV"},
+    {"time_tag": "2026-12-26T05:00:00Z", "satellite": 18,
+     "flux": 150.0, "energy": ">=10 MeV"},
+    {"time_tag": "2026-12-26T05:30:00Z", "satellite": 18,
+     "flux": 0.4, "energy": ">=100 MeV"},
+    {"time_tag": "bad", "satellite": 18, "flux": None,
+     "energy": ">=10 MeV"},
+    "malformed",
+]
+SOLAR_REGIONS = [
+    {"observed_date": "2026-12-25", "region": 4590,
+     "latitude": 5, "longitude": -20, "location": "N05W20",
+     "carrington_longitude": 200, "area": 500,
+     "spot_class": "Dki", "extent": 10, "number_spots": 9,
+     "mag_class": "Beta", "c_xray_events": 2,
+     "m_xray_events": 1, "x_xray_events": 0,
+     "c_flare_probability": 50, "m_flare_probability": 10,
+     "x_flare_probability": 1, "proton_probability": 5,
+     "first_date": "2026-12-20T00:00:00"},
+    {"observed_date": "2026-12-26", "region": 4597,
+     "latitude": -9, "longitude": 37, "location": "S09E37",
+     "carrington_longitude": 190, "area": 30,
+     "spot_class": None, "extent": 5, "number_spots": 3,
+     "mag_class": None, "c_xray_events": 0,
+     "m_xray_events": 0, "x_xray_events": 0,
+     "c_flare_probability": 0, "m_flare_probability": 0,
+     "x_flare_probability": 0, "proton_probability": 0,
+     "first_date": "2026-12-24T05:06:27"},
+    {"observed_date": "2026-12-26", "region": 4598,
+     "latitude": 12, "longitude": -5, "location": "N12W05",
+     "carrington_longitude": 230, "area": 240,
+     "spot_class": "Eki", "extent": 12, "number_spots": 14,
+     "mag_class": "Beta-Gamma", "c_xray_events": 3,
+     "m_xray_events": 1, "x_xray_events": 0,
+     "c_flare_probability": 60, "m_flare_probability": 20,
+     "x_flare_probability": 5, "proton_probability": 10,
+     "first_date": "2026-12-22T00:00:00"},
+    {"observed_date": "2026-12-26", "region": "broken"},
+    "malformed",
+]
+SAT_GROUP = [
+    {"OBJECT_NAME": "ISS (ZARYA)", "OBJECT_ID": "1998-067A",
+     "EPOCH": "2026-12-26T00:00:00", "MEAN_MOTION": 15.5,
+     "ECCENTRICITY": 0.0007, "INCLINATION": 51.63,
+     "RA_OF_ASC_NODE": 10.0, "ARG_OF_PERICENTER": 90.0,
+     "MEAN_ANOMALY": 0.0, "NORAD_CAT_ID": 25544,
+     "CLASSIFICATION_TYPE": "U"},
+    {"OBJECT_NAME": "TIANGONG", "OBJECT_ID": "2021-035A",
+     "EPOCH": "2026-12-25T00:00:00", "MEAN_MOTION": 15.6,
+     "ECCENTRICITY": 0.0005, "INCLINATION": 41.47,
+     "RA_OF_ASC_NODE": 20.0, "ARG_OF_PERICENTER": 90.0,
+     "MEAN_ANOMALY": 10.0, "NORAD_CAT_ID": 48274,
+     "CLASSIFICATION_TYPE": "U"},
+    {"OBJECT_NAME": "BROKEN"},
+]
+
+
 def fetch(url):
+    if "celestrak.org" in url and "GROUP=" in url:
+        return SAT_GROUP
+    if "integral-protons-1-day" in url:
+        return PROTONS
+    if "solar_regions.json" in url:
+        return SOLAR_REGIONS
     if "celestrak.org" in url and "NAME=" in url:
         return SAT_SEARCH
     if "xrays-1-day" in url:
@@ -2608,6 +2675,218 @@ class SpaceObservatorySuccessor8Tests(unittest.TestCase):
         for action in ("close_approach_detail",
                        "flare_activity",
                        "satellite_search"):
+            self.assertEqual(
+                captured["action_capabilities"][action],
+                "net_out")
+
+
+class SpaceObservatorySuccessor9Tests(unittest.TestCase):
+    """proton_flux / solar_regions / satellite_group."""
+
+    def test_proton_flux_s_scale_peak_counts(self):
+        out = call("proton_flux", hours=24, limit=10)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["energy_band"], ">=10 MeV")
+        self.assertEqual(out["matched_in_window"], 2)
+        self.assertEqual(out["other_energy_band_rows"], 1)
+        self.assertEqual(out["skipped_malformed_rows"], 2)
+        self.assertEqual(out["latest"]["flux_pfu"], 150.0)
+        self.assertEqual(out["peak"]["flux_pfu"], 150.0)
+        self.assertEqual(out["s_scale_derived"], "S2")
+        self.assertEqual(
+            out["samples_at_or_above_s1_threshold"], 2)
+        self.assertIn("labelled derived", out["note"])
+        self.assertEqual(
+            out["samples"][0]["provenance"]["evidence"],
+            "injected_fixture")
+        band = call("proton_flux", query=">=100 MeV",
+                    hours=24, limit=10)
+        self.assertEqual(band["matched_in_window"], 1)
+        self.assertEqual(band["s_scale_derived"], "S2")
+
+    def test_proton_flux_caps_and_band_guard(self):
+        self.assertFalse(call("proton_flux", hours=25)["ok"])
+        self.assertFalse(call("proton_flux", hours=0)["ok"])
+        self.assertFalse(call(
+            "proton_flux", query=">=7 MeV")["ok"])
+        self.assertFalse(call(
+            "proton_flux", query="x" * 201)["ok"])
+
+    def test_solar_regions_latest_date_summary(self):
+        out = call("solar_regions", limit=10, sort="area")
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["observed_date"], "2026-12-26")
+        self.assertEqual(out["matched"], 2)
+        self.assertEqual(out["regions_on_latest_date"], 2)
+        self.assertEqual(out["skipped_malformed_rows"], 2)
+        self.assertEqual(out["regions"][0]["region"], 4598)
+        self.assertEqual(out["largest_by_area"]["region"],
+                         4598)
+        self.assertEqual(out["total_area_millionths"], 270)
+        self.assertEqual(out["total_spots"], 17)
+        self.assertEqual(out["regions_with_m_or_x_events"], 1)
+        self.assertIsNone(out["regions"][1]["mag_class"])
+        self.assertIn("never invented", out["note"])
+        self.assertEqual(
+            out["regions"][0]["provenance"]["evidence"],
+            "injected_fixture")
+        filtered = call("solar_regions", query="4597")
+        self.assertEqual(filtered["matched"], 1)
+        limited = call("solar_regions", limit=1, sort="area")
+        self.assertTrue(limited["more_named"])
+
+    def test_solar_regions_caps_and_sort_guard(self):
+        self.assertFalse(call(
+            "solar_regions", query="x" * 201)["ok"])
+        self.assertFalse(call(
+            "solar_regions", sort="loud")["ok"])
+        by_region = call("solar_regions", sort="region")
+        self.assertEqual(
+            [r["region"] for r in by_region["regions"]],
+            [4597, 4598])
+
+    def test_satellite_group_rows_regimes_freshness(self):
+        out = call("satellite_group", query="stations",
+                   limit=10)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["group"], "stations")
+        self.assertEqual(out["matched"], 2)
+        self.assertEqual(out["skipped_invalid_rows"], 1)
+        self.assertEqual(out["satellites"][0]["satellite"],
+                         "ISS (ZARYA)")
+        self.assertEqual(out["by_orbital_regime"], {"LEO": 2})
+        self.assertEqual(out["inclination_deg_range"],
+                         [41.47, 51.63])
+        self.assertLess(out["freshest_elements_age_hours"],
+                        out["stalest_elements_age_hours"])
+        self.assertEqual(
+            out["satellites"][0]["provenance"]["evidence"],
+            "injected_fixture")
+        limited = call("satellite_group", query="stations",
+                       limit=1)
+        self.assertTrue(limited["more_named"])
+
+    def test_satellite_group_closed_allowlist(self):
+        for query in ("active", "starlink", "stations;DROP",
+                      ""):
+            out = call("satellite_group", query=query)
+            self.assertFalse(out["ok"], query)
+        self.assertFalse(call(
+            "satellite_group", query="x" * 201)["ok"])
+        out = call("satellite_group", query="GPS_OPS")
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["group"], "gps-ops")
+
+    def test_ask_parity_successor9(self):
+        self.assertEqual(
+            parse_ask("proton flux last 24 hours"),
+            {"action": "proton_flux", "hours": 24})
+        self.assertEqual(
+            parse_ask("proton flux >=100 MeV last 6 hours"),
+            {"action": "proton_flux", "hours": 6,
+             "query": ">=100 MeV"})
+        self.assertEqual(parse_ask("solar regions"),
+                         {"action": "solar_regions",
+                          "sort": "area"})
+        self.assertEqual(parse_ask("active region 4598"),
+                         {"action": "solar_regions",
+                          "sort": "area", "query": "4598"})
+        self.assertEqual(
+            parse_ask("satellite group stations"),
+            {"action": "satellite_group",
+             "query": "stations"})
+        # Predecessor routes unshadowed.
+        self.assertEqual(
+            parse_ask("solar flares last 24 hours")["action"],
+            "flare_activity")
+        self.assertEqual(
+            parse_ask("satellite search starlink")["action"],
+            "satellite_search")
+        self.assertEqual(parse_ask("space weather")["action"],
+                         "solar")
+        self.assertEqual(
+            parse_ask("where is hubble")["action"],
+            "satellite")
+        out = call("ask", text="solar regions")
+        self.assertTrue(out["ok"], out)
+
+    def test_sky_brief_includes_proton_and_regions_lanes(self):
+        out = call("sky_brief", latitude=6.45,
+                   longitude=3.39)
+        self.assertTrue(out["ok"], out)
+        self.assertTrue(out["proton_flux"]["ok"])
+        self.assertTrue(out["solar_regions"]["ok"])
+        self.assertTrue(out["flare_activity"]["ok"])
+        for lane in ("proton_flux", "solar_regions"):
+            self.assertNotIn(lane, out["rungs_failed"])
+
+    def test_status_sources_register_graph_surface(self):
+        out = call("status")
+        for action in ("proton_flux", "solar_regions",
+                       "satellite_group"):
+            self.assertIn(action, out["actions"])
+            self.assertIn(action, ACTIONS)
+        self.assertEqual(out["caps"]["proton_hours"], "1..24")
+        self.assertIn("stations",
+                      out["caps"]["satellite_groups"])
+        self.assertNotIn("active",
+                         out["caps"]["satellite_groups"])
+        out = call("sources")
+        for action in ("proton_flux", "solar_regions",
+                       "satellite_group"):
+            self.assertIn(action, out["sources"])
+            self.assertNotIn(
+                action, out["local_actions_no_network"])
+        self.assertEqual(
+            sorted(out["allowed_hosts"]),
+            ["api.wheretheiss.at", "celestrak.org",
+             "exoplanetarchive.ipac.caltech.edu",
+             "ll.thespacedevs.com", "services.swpc.noaa.gov",
+             "ssd-api.jpl.nasa.gov"])
+        from nomorals.tools.space_observatory import register
+        captured = {}
+
+        class FakeRegistry:
+            def register(self, name, **kwargs):
+                captured["name"] = name
+                captured.update(kwargs)
+
+                def deco(fn):
+                    return fn
+                return deco
+
+        core = types.ModuleType("nomorals.core")
+        policy = types.ModuleType("nomorals.core.policy")
+
+        class Capability:
+            NET_OUT = "net_out"
+            MEM_READ = "mem_read"
+
+        policy.Capability = Capability
+        saved = {k: sys.modules.get(k) for k in
+                 ("nomorals.core", "nomorals.core.policy")}
+        sys.modules["nomorals.core"] = core
+        sys.modules["nomorals.core.policy"] = policy
+        try:
+            register(FakeRegistry())
+        finally:
+            for key, value in saved.items():
+                if value is None:
+                    sys.modules.pop(key, None)
+                else:
+                    sys.modules[key] = value
+        graph = captured["metadata"]["graph"]
+        self.assertEqual(
+            set(graph),
+            {"inputs", "outputs", "cost", "latency",
+             "idempotency", "surfaces"})
+        for output in ("space.proton_flux",
+                       "space.solar_regions",
+                       "space.satellite_group"):
+            self.assertIn(output, graph["outputs"])
+        self.assertFalse(captured["needs_brain"])
+        for action in ("proton_flux", "solar_regions",
+                       "satellite_group"):
             self.assertEqual(
                 captured["action_capabilities"][action],
                 "net_out")
