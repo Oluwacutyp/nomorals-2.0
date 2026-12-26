@@ -100,8 +100,14 @@ EXPECTED_ALIAS_LIKE_METADATA = {}
 # Federated search surface adds exactly search_everything: hash
 # recomputed from the measured 1187-name list (base re-hashes to
 # d5a0fe20...) plus that one name, 1188 names.
+# Verification fabric adds exactly verify_fabric: hash recomputed from
+# the measured 1186-name list (re-hashes to fa26ce54...)
+# + card_arena (1187, d5a0fe20...) + search_everything
+# (1188, 58385a4e...) + places + septorch (1190, re-hashes
+# to the main pin 94cad078...) plus verify_fabric, 1191 names.
+# Needs-brain hash unchanged (declared False).
 EXPECTED_TOOL_NAMES_SHA256 = (
-    "94cad078a8898b46be4a33600846efdd6c739bda259104d377018e0ea4148dba")
+    "328a443fe3a2eb17f2c0b7f8eed608f3e8069b7f2431671cf6739cb2db6f24c6")
 EXPECTED_NEEDS_BRAIN_NAMES_SHA256 = (
     "0137970ade59cb2c64d1e56c3f39aa03b8318802522a8df1d7a95f3af4a92498")
 
