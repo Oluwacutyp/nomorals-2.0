@@ -182,7 +182,9 @@ on every row, rung-down named, never invented:
   "solar flares last 24 hours", "satellite search goes",
   "proton flux last 24 hours", "solar regions",
   "satellite group stations", "electron flux last 24 hours",
-  "dst index last 7 days", "fireballs last 365 days".
+  "dst index last 7 days", "fireballs last 365 days",
+  "goes magnetometer last 24 hours",
+  "solar radio flux last 30 days", "noaa scales".
 
 Every row carries provenance {source, retrieved_at, rung,
 evidence}; evidence is "live" only when the default network
@@ -224,7 +226,8 @@ ACTIONS = ("status", "sources", "iss", "launches", "neo",
            "satellite_search", "proton_flux",
            "solar_regions", "satellite_group",
            "electron_flux", "geomagnetic_dst", "fireballs",
-           "ask")
+           "goes_magnetometer", "solar_radio_flux",
+           "noaa_scales", "ask")
 MAX_CONJUNCTION_DAYS = 366
 MAX_COMET_DAYS = 366
 MAX_AURORA_HOURS = 72
@@ -237,6 +240,8 @@ MAX_PROTON_HOURS = 24
 MAX_ELECTRON_HOURS = 24
 MAX_DST_DAYS = 7
 MAX_FIREBALL_DAYS = 3660
+MAX_MAGNETOMETER_HOURS = 24
+MAX_RADIO_FLUX_DAYS = 60
 MAX_LIMIT = 25
 MAX_QUERY = 200
 MAX_NEO_DAYS = 60
@@ -394,6 +399,23 @@ _SOURCES = {
                  "altitude and velocity as published; "
                  "null velocity stays null, never "
                  "invented",
+    "goes_magnetometer": "NOAA SWPC GOES primary "
+                         "magnetometers 1-day product "
+                         "(keyless): He/Hp/Hn/total field "
+                         "in nT and arcjet flag as "
+                         "published; means/range derived "
+                         "here, labelled derived",
+    "solar_radio_flux": "NOAA SWPC F10.7 cm solar radio "
+                        "flux product (keyless, 2800 MHz): "
+                        "flux, reporting schedule and "
+                        "90-day mean as published, null "
+                        "mean stays null; mean/max derived "
+                        "here, labelled derived",
+    "noaa_scales": "NOAA SWPC NOAA scales product "
+                   "(keyless): current and forecast R/S/G "
+                   "scale, text and probabilities as "
+                   "published, nulls stay null; maxima "
+                   "derived here, labelled derived",
 }
 _RUNGS = {
     "iss": "celestrak.org/NORAD/elements/gp.php?CATNR=25544",
@@ -455,6 +477,12 @@ _RUNGS = {
     "geomagnetic_dst": "services.swpc.noaa.gov/products/"
                        "kyoto-dst.json",
     "fireballs": "ssd-api.jpl.nasa.gov/fireball.api",
+    "goes_magnetometer": "services.swpc.noaa.gov/json/goes/"
+                         "primary/magnetometers-1-day.json",
+    "solar_radio_flux": "services.swpc.noaa.gov/json/"
+                        "f107_cm_flux.json",
+    "noaa_scales": "services.swpc.noaa.gov/products/"
+                   "noaa-scales.json",
 }
 
 
@@ -5560,6 +5588,256 @@ def _fireballs(days: int, limit: int, sort: str,
         "provenance": _prov("fireballs", now, evidence)}
 
 
+_RADIO_SCHEDULES = ("all", "morning", "noon", "afternoon")
+_SCALE_VIEWS = ("all", "current", "yesterday", "forecast")
+
+
+def _goes_magnetometer(hours: int, limit: int,
+                       fetch: Callable, now: float,
+                       evidence: str) -> dict:
+    data = fetch(
+        "https://services.swpc.noaa.gov/json/goes/primary/"
+        "magnetometers-1-day.json")
+    if not isinstance(data, list) or not data:
+        raise ValueError(
+            "GOES magnetometer rung returned no series")
+    cutoff = now - hours * 3600
+    rows = []
+    skipped_malformed = 0
+    for raw in data:
+        if not isinstance(raw, dict):
+            skipped_malformed += 1
+            continue
+        when = _parse_utc(raw.get("time_tag"))
+        total = _to_float(raw.get("total"))
+        if when is None or total is None:
+            skipped_malformed += 1
+            continue
+        if when.timestamp() < cutoff:
+            continue
+        rows.append({
+            "time_utc": when.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "satellite": raw.get("satellite"),
+            "he_nt": _to_float(raw.get("He")),
+            "hp_nt": _to_float(raw.get("Hp")),
+            "hn_nt": _to_float(raw.get("Hn")),
+            "total_nt": total,
+            "arcjet_flag": raw.get("arcjet_flag")
+                if isinstance(raw.get("arcjet_flag"), bool)
+                else None,
+            "provenance": _prov("goes_magnetometer", now,
+                                evidence)})
+    rows.sort(key=lambda r: r["time_utc"])
+    matched = len(rows)
+    latest = rows[-1] if rows else None
+    page = rows
+    if matched > limit:
+        stride = matched / float(limit)
+        page = [rows[int(i * stride)] for i in range(limit)]
+        if page[-1] is not latest:
+            page[-1] = latest
+    totals = [r["total_nt"] for r in rows]
+    return {
+        "ok": True, "action": "goes_magnetometer",
+        "window_hours": hours,
+        "count": len(page), "matched_in_window": matched,
+        "page_cap": limit,
+        "more_named": matched > len(page),
+        "zero_results_named": matched == 0,
+        "skipped_malformed_rows": skipped_malformed,
+        "latest": latest,
+        "min_total_nt": min(totals) if totals else None,
+        "max_total_nt": max(totals) if totals else None,
+        "mean_total_nt_derived": (
+            sum(totals) / matched if matched else None),
+        "total_range_nt_derived": (
+            max(totals) - min(totals) if totals else None),
+        "arcjet_flagged_samples": sum(
+            1 for r in rows if r["arcjet_flag"] is True),
+        "samples": page,
+        "note": "GOES primary magnetometer He/Hp/Hn/total "
+                "field in nT as published; a non-bool "
+                "arcjet flag stays null, never coerced; "
+                "mean and range of total field are "
+                "derived here and labelled derived; "
+                "geostationary field only, no storm "
+                "verdict is derived from it",
+        "provenance": _prov("goes_magnetometer", now,
+                            evidence)}
+
+
+def _solar_radio_flux(query: str, days: int, limit: int,
+                      fetch: Callable, now: float,
+                      evidence: str) -> dict:
+    schedule = query.strip().lower() or "all"
+    if schedule not in _RADIO_SCHEDULES:
+        return _bad(
+            "solar_radio_flux query must be one of "
+            f"{list(_RADIO_SCHEDULES)} (reporting "
+            f"schedule), got {query!r}")
+    data = fetch(
+        "https://services.swpc.noaa.gov/json/"
+        "f107_cm_flux.json")
+    if not isinstance(data, list) or not data:
+        raise ValueError(
+            "F10.7 radio flux rung returned no series")
+    cutoff = now - days * 86400
+    rows = []
+    skipped_malformed = 0
+    other_schedule = 0
+    for raw in data:
+        if not isinstance(raw, dict):
+            skipped_malformed += 1
+            continue
+        when = _parse_utc(raw.get("time_tag"))
+        flux = _to_float(raw.get("flux"))
+        if when is None or flux is None or \
+                _to_float(raw.get("frequency")) != 2800.0:
+            skipped_malformed += 1
+            continue
+        if when.timestamp() < cutoff:
+            continue
+        published = str(
+            raw.get("reporting_schedule") or "").lower()
+        if schedule != "all" and published != schedule:
+            other_schedule += 1
+            continue
+        rows.append({
+            "time_utc": when.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "frequency_mhz": 2800,
+            "flux_sfu": flux,
+            "reporting_schedule":
+                raw.get("reporting_schedule"),
+            "ninety_day_mean_sfu":
+                _to_float(raw.get("ninety_day_mean")),
+            "provenance": _prov("solar_radio_flux", now,
+                                evidence)})
+    rows.sort(key=lambda r: r["time_utc"])
+    matched = len(rows)
+    latest = rows[-1] if rows else None
+    page = rows
+    if matched > limit:
+        stride = matched / float(limit)
+        page = [rows[int(i * stride)] for i in range(limit)]
+        if page[-1] is not latest:
+            page[-1] = latest
+    fluxes = [r["flux_sfu"] for r in rows]
+    return {
+        "ok": True, "action": "solar_radio_flux",
+        "schedule": schedule, "window_days": days,
+        "count": len(page), "matched_in_window": matched,
+        "page_cap": limit,
+        "more_named": matched > len(page),
+        "zero_results_named": matched == 0,
+        "skipped_malformed_rows": skipped_malformed,
+        "other_schedule_rows": other_schedule,
+        "latest": latest,
+        "max_flux_sfu": max(fluxes) if fluxes else None,
+        "mean_flux_sfu_derived": (
+            sum(fluxes) / matched if matched else None),
+        "samples": page,
+        "note": "F10.7 cm (2800 MHz) solar radio flux in "
+                "solar flux units as published by SWPC; "
+                "the 90-day mean is SWPC's published "
+                "value and stays null where the product "
+                "publishes null, never recomputed; the "
+                "window mean is derived here and "
+                "labelled derived",
+        "provenance": _prov("solar_radio_flux", now,
+                            evidence)}
+
+
+def _noaa_scales(query: str, limit: int, fetch: Callable,
+                 now: float, evidence: str) -> dict:
+    view = query.strip().lower() or "all"
+    if view not in _SCALE_VIEWS:
+        return _bad(
+            "noaa_scales query must be one of "
+            f"{list(_SCALE_VIEWS)}, got {query!r}")
+    data = fetch(
+        "https://services.swpc.noaa.gov/products/"
+        "noaa-scales.json")
+    if not isinstance(data, dict) or not data:
+        raise ValueError(
+            "NOAA scales rung returned no product")
+    wanted = {"all": None, "current": {0},
+              "yesterday": {-1},
+              "forecast": {1, 2, 3}}[view]
+    rows = []
+    skipped_malformed = 0
+    for key, raw in data.items():
+        try:
+            offset = int(key)
+        except (TypeError, ValueError):
+            skipped_malformed += 1
+            continue
+        if not isinstance(raw, dict):
+            skipped_malformed += 1
+            continue
+        if wanted is not None and offset not in wanted:
+            continue
+        families = {}
+        for family in ("R", "S", "G"):
+            block = raw.get(family)
+            if not isinstance(block, dict):
+                block = {}
+            families[family.lower()] = {
+                "scale": block.get("Scale"),
+                "text": block.get("Text"),
+                "minor_probability_percent":
+                    _to_float(block.get("MinorProb")),
+                "major_probability_percent":
+                    _to_float(block.get("MajorProb")),
+                "probability_percent":
+                    _to_float(block.get("Prob"))}
+        rows.append({
+            "day_offset": offset,
+            "date": raw.get("DateStamp"),
+            "time_utc": raw.get("TimeStamp"),
+            **families,
+            "provenance": _prov("noaa_scales", now,
+                                evidence)})
+    rows.sort(key=lambda r: r["day_offset"])
+    matched = len(rows)
+    page = rows[:limit]
+
+    def max_scale(family, offsets):
+        values = []
+        for row in rows:
+            if offsets is not None and \
+                    row["day_offset"] not in offsets:
+                continue
+            value = _to_float(row[family]["scale"])
+            if value is not None:
+                values.append(value)
+        return max(values) if values else None
+
+    return {
+        "ok": True, "action": "noaa_scales", "view": view,
+        "count": len(page), "matched": matched,
+        "page_cap": limit,
+        "more_named": matched > len(page),
+        "zero_results_named": matched == 0,
+        "skipped_malformed_rows": skipped_malformed,
+        "current": next(
+            (r for r in rows if r["day_offset"] == 0),
+            None),
+        "max_forecast_g_scale_derived":
+            max_scale("g", {1, 2, 3}),
+        "max_g_scale_derived": max_scale("g", None),
+        "max_r_scale_derived": max_scale("r", None),
+        "max_s_scale_derived": max_scale("s", None),
+        "days": page,
+        "note": "NOAA R/S/G scales and probabilities as "
+                "published by SWPC (day_offset -1 "
+                "yesterday, 0 current, 1-3 forecast); "
+                "null scale/text/probability stay null, "
+                "never filled from another day; maxima "
+                "across published scales are derived "
+                "here and labelled derived",
+        "provenance": _prov("noaa_scales", now, evidence)}
+
+
 def parse_ask(text: str) -> dict[str, Any]:
     t = " ".join((text or "").strip().split())
     if not t:
@@ -5696,6 +5974,36 @@ def parse_ask(text: str) -> dict[str, Any]:
             out["days"] = int(d.group(1))
         if "biggest" in low or "largest" in low:
             out["sort"] = "energy"
+        return out
+    if re.search(r"\b(goes magnetometer|magnetometer|"
+                 r"geostationary magnetic field)\b", low):
+        out = {"action": "goes_magnetometer", "hours": 24}
+        h = re.search(r"(?:last|past)\s+(\d+)\s+hours?",
+                      low)
+        if h:
+            out["hours"] = int(h.group(1))
+        return out
+    if re.search(r"\b(solar radio flux|f10\.7|"
+                 r"10\.7 ?cm flux|radio flux)\b", low):
+        out = {"action": "solar_radio_flux", "days": 30,
+               "query": "all"}
+        d = re.search(r"(?:last|past)\s+(\d+)\s+days?",
+                      low)
+        if d:
+            out["days"] = int(d.group(1))
+        for schedule in ("morning", "noon", "afternoon"):
+            if schedule in low:
+                out["query"] = schedule
+        return out
+    if re.search(r"\b(noaa scales?|space weather scales?|"
+                 r"r/s/g scales?)\b", low):
+        out = {"action": "noaa_scales", "query": "all"}
+        if "forecast" in low:
+            out["query"] = "forecast"
+        elif "yesterday" in low:
+            out["query"] = "yesterday"
+        elif "current" in low or "today" in low:
+            out["query"] = "current"
         return out
     m = re.search(r"\b(?:asteroid detail|asteroid|"
                   r"small body)\s+(.+)$", low)
@@ -6013,6 +6321,14 @@ def space_observatory(
                              f"1..{MAX_FIREBALL_DAYS}",
                          "fireball_sorts": ["date",
                                             "energy"],
+                         "magnetometer_hours":
+                             f"1..{MAX_MAGNETOMETER_HOURS}",
+                         "radio_flux_days":
+                             f"1..{MAX_RADIO_FLUX_DAYS}",
+                         "radio_flux_schedules":
+                             list(_RADIO_SCHEDULES),
+                         "noaa_scale_views":
+                             list(_SCALE_VIEWS),
                          "observing_plan_kinds":
                              list(_PLAN_KINDS),
                          "pass_hours": f"1..{MAX_PASS_HOURS}",
@@ -6427,6 +6743,35 @@ def space_observatory(
                     f"got {sort!r}")
             return _fireballs(days_v, limit_v, sort, fetch,
                               now, evidence)
+        if action == "goes_magnetometer":
+            hours_v = _int("hours", hours, 1,
+                           MAX_MAGNETOMETER_HOURS)
+            if isinstance(hours_v, dict):
+                return hours_v
+            return _goes_magnetometer(
+                hours_v, limit_v, fetch, now, evidence)
+        if action == "solar_radio_flux":
+            if not isinstance(query, str) \
+                    or len(query.strip()) > MAX_QUERY:
+                return _bad(
+                    "solar_radio_flux query must be a "
+                    "reporting-schedule string "
+                    f"<= {MAX_QUERY} chars")
+            days_v = _int("days", days, 1,
+                          MAX_RADIO_FLUX_DAYS)
+            if isinstance(days_v, dict):
+                return days_v
+            return _solar_radio_flux(
+                query, days_v, limit_v, fetch, now,
+                evidence)
+        if action == "noaa_scales":
+            if not isinstance(query, str) \
+                    or len(query.strip()) > MAX_QUERY:
+                return _bad(
+                    "noaa_scales query must be a view "
+                    f"string <= {MAX_QUERY} chars")
+            return _noaa_scales(query, limit_v, fetch,
+                                now, evidence)
         if action == "launches":
             return _launches(limit_v, fetch, now, evidence)
         if action == "neo":
@@ -6498,6 +6843,15 @@ def space_observatory(
                 ("fireballs",
                  lambda: _fireballs(
                      365, 5, "date", fetch, now, evidence)),
+                ("goes_magnetometer",
+                 lambda: _goes_magnetometer(
+                     24, 5, fetch, now, evidence)),
+                ("solar_radio_flux",
+                 lambda: _solar_radio_flux(
+                     "all", 30, 5, fetch, now, evidence)),
+                ("noaa_scales",
+                 lambda: _noaa_scales(
+                     "all", 5, fetch, now, evidence)),
             )
             for name, lane in lanes:
                 try:
@@ -6606,7 +6960,12 @@ def register(registry: Any) -> None:
             "threshold count (NOAA SWPC), Kyoto Dst "
             "geomagnetic index with derived storm "
             "class (NOAA SWPC), fireball/bolide events "
-            "as published (NASA/JPL SSD), "
+            "as published (NASA/JPL SSD), GOES "
+            "magnetometer field as published with "
+            "derived mean/range (NOAA SWPC), F10.7 "
+            "solar radio flux as published (NOAA "
+            "SWPC), NOAA R/S/G scales current/forecast "
+            "as published (NOAA SWPC), "
             "all with observer alt-az where a point is given, "
             "composed sky briefs, "
             "provenance on every row, rung-down named, keyless "
@@ -6635,6 +6994,9 @@ def register(registry: Any) -> None:
             "'electron flux last 24 hours', "
             "'dst index last 7 days', "
             "'fireballs last 365 days', "
+            "'goes magnetometer last 24 hours', "
+            "'solar radio flux last 30 days', "
+            "'noaa scales', "
             "'asteroids near earth', 'space weather', "
             "'exoplanets for TRAPPIST-1'. Actions: status|"
             "sources|iss|launches|neo|solar|exoplanet|sky_brief|"
@@ -6647,7 +7009,9 @@ def register(registry: Any) -> None:
             "station_passes|close_approach_detail|"
             "flare_activity|satellite_search|proton_flux|"
             "solar_regions|satellite_group|electron_flux|"
-            "geomagnetic_dst|fireballs|ask."),
+            "geomagnetic_dst|fireballs|"
+            "goes_magnetometer|solar_radio_flux|"
+            "noaa_scales|ask."),
         capability=Capability.NET_OUT,
         action_capabilities={
             "status": Capability.MEM_READ,
@@ -6689,6 +7053,9 @@ def register(registry: Any) -> None:
             "electron_flux": Capability.NET_OUT,
             "geomagnetic_dst": Capability.NET_OUT,
             "fireballs": Capability.NET_OUT,
+            "goes_magnetometer": Capability.NET_OUT,
+            "solar_radio_flux": Capability.NET_OUT,
+            "noaa_scales": Capability.NET_OUT,
             "ask": Capability.NET_OUT,
         },
         needs_brain=False,
@@ -6722,7 +7089,10 @@ def register(registry: Any) -> None:
                         "space.satellite_group",
                         "space.electron_flux",
                         "space.geomagnetic_dst",
-                        "space.fireballs"],
+                        "space.fireballs",
+                        "space.goes_magnetometer",
+                        "space.solar_radio_flux",
+                        "space.noaa_scales"],
             "cost": ["network", "local"],
             "latency": ["network", "local"],
             "idempotency": "true",
@@ -6740,7 +7110,10 @@ def register(registry: Any) -> None:
                       "solar_wind_detail|station_passes|"
                       "close_approach_detail|flare_activity|"
                       "satellite_search|proton_flux|"
-                      "solar_regions|satellite_group|ask",
+                      "solar_regions|satellite_group|"
+                      "electron_flux|geomagnetic_dst|"
+                      "fireballs|goes_magnetometer|"
+                      "solar_radio_flux|noaa_scales|ask",
             "query": "str — exoplanet host/planet search, "
                      "satellite alias, planet name, eclipse "
                      "kind solar|lunar, star/constellation/"
@@ -6762,7 +7135,12 @@ def register(registry: Any) -> None:
                      "for solar_regions, or closed-"
                      "allowlist group for satellite_group, "
                      "energy band for electron_flux "
-                     "(>=2 MeV only) (<=200 chars)",
+                     "(>=2 MeV only), reporting schedule "
+                     "for solar_radio_flux "
+                     "all|morning|noon|afternoon, view "
+                     "for noaa_scales "
+                     "all|current|yesterday|forecast "
+                     "(<=200 chars)",
             "text": "str — plain words for ask",
             "latitude": "float — observer -90..90",
             "longitude": "float — observer -180..180",
@@ -6822,7 +7200,10 @@ def register(registry: Any) -> None:
                   "satellite group stations",
                   "electron flux last 24 hours",
                   "dst index last 7 days",
-                  "fireballs last 365 days"],
+                  "fireballs last 365 days",
+                  "goes magnetometer last 24 hours",
+                  "solar radio flux last 30 days",
+                  "noaa scales"],
     )
     def space_observatory_tool(
             action: str = "status", query: str = "",

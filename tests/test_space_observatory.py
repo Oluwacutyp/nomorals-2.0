@@ -513,9 +513,73 @@ FIREBALLS = {
     ],
 }
 
+MAGNETOMETER = [
+    {"time_tag": "2026-12-26T04:00:00Z", "satellite": 19,
+     "He": 30.0, "Hp": 70.0, "Hn": -5.0, "total": 80.0,
+     "arcjet_flag": False},
+    {"time_tag": "2026-12-26T05:00:00Z", "satellite": 19,
+     "He": 32.0, "Hp": 72.0, "Hn": -4.0, "total": 90.0,
+     "arcjet_flag": True},
+    {"time_tag": "2026-12-26T05:30:00Z", "satellite": 19,
+     "He": 31.0, "Hp": 71.0, "Hn": -6.0, "total": 100.0,
+     "arcjet_flag": "yes"},
+    {"time_tag": "2026-12-20T05:30:00Z", "satellite": 19,
+     "He": 1.0, "Hp": 1.0, "Hn": 1.0, "total": 999.0,
+     "arcjet_flag": False},
+    {"time_tag": "broken", "satellite": 19, "total": 10.0},
+    "malformed",
+]
+RADIO_FLUX = [
+    {"time_tag": "2026-12-25T17:00:00", "frequency": 2800,
+     "flux": 90.0, "reporting_schedule": "Morning",
+     "ninety_day_mean": None},
+    {"time_tag": "2026-12-25T20:00:00", "frequency": 2800,
+     "flux": 100.0, "reporting_schedule": "Noon",
+     "ninety_day_mean": 110.0},
+    {"time_tag": "2026-12-25T22:00:00", "frequency": 2800,
+     "flux": 110.0, "reporting_schedule": "Afternoon",
+     "ninety_day_mean": None},
+    {"time_tag": "2026-11-01T20:00:00", "frequency": 2800,
+     "flux": 200.0, "reporting_schedule": "Noon",
+     "ninety_day_mean": 120.0},
+    {"time_tag": "2026-12-25T21:00:00", "frequency": 1415,
+     "flux": 50.0, "reporting_schedule": "Noon",
+     "ninety_day_mean": None},
+    "malformed",
+]
+NOAA_SCALES = {
+    "-1": {"DateStamp": "2026-12-25", "TimeStamp": "06:00:00",
+           "R": {"Scale": "1", "Text": "minor",
+                 "MinorProb": None, "MajorProb": None},
+           "S": {"Scale": "0", "Text": "none", "Prob": None},
+           "G": {"Scale": "2", "Text": "moderate"}},
+    "0": {"DateStamp": "2026-12-26", "TimeStamp": "06:00:00",
+          "R": {"Scale": "0", "Text": "none",
+                "MinorProb": None, "MajorProb": None},
+          "S": {"Scale": "0", "Text": "none", "Prob": None},
+          "G": {"Scale": "1", "Text": "minor"}},
+    "1": {"DateStamp": "2026-12-26", "TimeStamp": "06:00:00",
+          "R": {"Scale": None, "Text": None,
+                "MinorProb": "10", "MajorProb": "1"},
+          "S": {"Scale": None, "Text": None, "Prob": "5"},
+          "G": {"Scale": "3", "Text": "strong"}},
+    "2": {"DateStamp": "2026-12-27", "TimeStamp": "00:00:00",
+          "R": {"Scale": None, "Text": None,
+                "MinorProb": "20", "MajorProb": "5"},
+          "S": {"Scale": None, "Text": None, "Prob": "10"},
+          "G": {"Scale": "2", "Text": "moderate"}},
+    "bogus": {"DateStamp": "x"},
+}
+
 def fetch(url):
     if "celestrak.org" in url and "GROUP=" in url:
         return SAT_GROUP
+    if "magnetometers-1-day" in url:
+        return MAGNETOMETER
+    if "f107_cm_flux" in url:
+        return RADIO_FLUX
+    if "noaa-scales" in url:
+        return NOAA_SCALES
     if "integral-electrons-1-day" in url:
         return ELECTRONS
     if "kyoto-dst" in url:
@@ -2054,6 +2118,227 @@ class SpaceObservatorySuccessor10Tests(unittest.TestCase):
         self.assertIn("electron flux",
                       captured["description"])
         self.assertIn("fireball", captured["description"])
+
+
+class SpaceObservatorySuccessor11Tests(unittest.TestCase):
+    """goes_magnetometer / solar_radio_flux / noaa_scales.
+
+    Fixture shapes mirror the live payloads probed
+    2026-12-26 from SWPC magnetometers-1-day,
+    f107_cm_flux and noaa-scales; injected evidence
+    must read injected_fixture, never live.
+    """
+
+    def test_magnetometer_mean_range_arcjet(self):
+        out = call("goes_magnetometer", hours=24, limit=10)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_in_window"], 3)
+        self.assertEqual(out["skipped_malformed_rows"], 2)
+        self.assertEqual(out["latest"]["total_nt"], 100.0)
+        self.assertIsNone(out["latest"]["arcjet_flag"])
+        self.assertEqual(out["min_total_nt"], 80.0)
+        self.assertEqual(out["max_total_nt"], 100.0)
+        self.assertEqual(out["mean_total_nt_derived"], 90.0)
+        self.assertEqual(out["total_range_nt_derived"], 20.0)
+        self.assertEqual(out["arcjet_flagged_samples"], 1)
+        self.assertIn("labelled derived", out["note"])
+        self.assertEqual(
+            out["samples"][0]["provenance"]["evidence"],
+            "injected_fixture")
+        limited = call("goes_magnetometer", hours=24,
+                       limit=1)
+        self.assertTrue(limited["more_named"])
+        self.assertEqual(
+            limited["samples"][-1]["total_nt"], 100.0)
+
+    def test_magnetometer_caps_refused(self):
+        self.assertFalse(
+            call("goes_magnetometer", hours=25)["ok"])
+        self.assertFalse(
+            call("goes_magnetometer", hours=0)["ok"])
+        self.assertFalse(
+            call("goes_magnetometer", hours=True)["ok"])
+
+    def test_radio_flux_schedule_null_mean(self):
+        out = call("solar_radio_flux", days=30, limit=10)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_in_window"], 3)
+        self.assertEqual(out["skipped_malformed_rows"], 2)
+        self.assertEqual(out["latest"]["flux_sfu"], 110.0)
+        self.assertIsNone(
+            out["latest"]["ninety_day_mean_sfu"])
+        self.assertEqual(out["max_flux_sfu"], 110.0)
+        self.assertEqual(out["mean_flux_sfu_derived"], 100.0)
+        self.assertIn("labelled derived", out["note"])
+        self.assertEqual(
+            out["samples"][0]["provenance"]["evidence"],
+            "injected_fixture")
+        noon = call("solar_radio_flux", query="noon",
+                    days=30, limit=10)
+        self.assertEqual(noon["matched_in_window"], 1)
+        self.assertEqual(noon["other_schedule_rows"], 2)
+        self.assertEqual(
+            noon["latest"]["ninety_day_mean_sfu"], 110.0)
+
+    def test_radio_flux_caps_and_schedule_guard(self):
+        self.assertFalse(
+            call("solar_radio_flux", days=61)["ok"])
+        self.assertFalse(
+            call("solar_radio_flux", days=0)["ok"])
+        self.assertFalse(call(
+            "solar_radio_flux", query="midnight")["ok"])
+        self.assertFalse(call(
+            "solar_radio_flux", query="x" * 201)["ok"])
+
+    def test_noaa_scales_views_nulls_maxima(self):
+        out = call("noaa_scales", limit=10)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched"], 4)
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertEqual(
+            [r["day_offset"] for r in out["days"]],
+            [-1, 0, 1, 2])
+        self.assertEqual(out["current"]["g"]["scale"], "1")
+        forecast = call("noaa_scales", query="forecast",
+                        limit=10)
+        self.assertEqual(forecast["matched"], 2)
+        self.assertIsNone(forecast["current"])
+        self.assertIsNone(
+            forecast["days"][0]["r"]["scale"])
+        self.assertEqual(
+            forecast["days"][0]["r"]
+            ["minor_probability_percent"], 10.0)
+        self.assertEqual(
+            out["max_forecast_g_scale_derived"], 3.0)
+        self.assertEqual(out["max_g_scale_derived"], 3.0)
+        self.assertEqual(out["max_r_scale_derived"], 1.0)
+        self.assertIn("labelled derived", out["note"])
+        self.assertEqual(
+            out["days"][0]["provenance"]["evidence"],
+            "injected_fixture")
+        limited = call("noaa_scales", limit=2)
+        self.assertTrue(limited["more_named"])
+        self.assertEqual(limited["count"], 2)
+
+    def test_noaa_scales_view_guard(self):
+        self.assertFalse(
+            call("noaa_scales", query="loud")["ok"])
+        self.assertFalse(
+            call("noaa_scales", query="x" * 201)["ok"])
+        current = call("noaa_scales", query="current")
+        self.assertEqual(current["matched"], 1)
+
+    def test_ask_parity_successor11(self):
+        self.assertEqual(
+            parse_ask("goes magnetometer last 24 hours"),
+            {"action": "goes_magnetometer", "hours": 24})
+        self.assertEqual(
+            parse_ask("solar radio flux last 30 days"),
+            {"action": "solar_radio_flux", "days": 30,
+             "query": "all"})
+        self.assertEqual(
+            parse_ask("f10.7 flux noon last 7 days"),
+            {"action": "solar_radio_flux", "days": 7,
+             "query": "noon"})
+        self.assertEqual(
+            parse_ask("noaa scales"),
+            {"action": "noaa_scales", "query": "all"})
+        self.assertEqual(
+            parse_ask("noaa scales forecast"),
+            {"action": "noaa_scales", "query": "forecast"})
+        # Predecessor routes unshadowed.
+        self.assertEqual(
+            parse_ask("electron flux last 24 hours")["action"],
+            "electron_flux")
+        self.assertEqual(
+            parse_ask("space weather alerts")["action"],
+            "space_weather_alerts")
+        self.assertEqual(parse_ask("space weather")["action"],
+                         "solar")
+        out = call("ask", text="noaa scales")
+        self.assertTrue(out["ok"], out)
+
+    def test_sky_brief_includes_successor11_lanes(self):
+        out = call("sky_brief", latitude=6.45,
+                   longitude=3.39)
+        self.assertTrue(out["ok"], out)
+        for lane in ("goes_magnetometer",
+                     "solar_radio_flux", "noaa_scales",
+                     "electron_flux"):
+            self.assertTrue(out[lane]["ok"], lane)
+            self.assertNotIn(lane, out["rungs_failed"])
+
+    def test_status_sources_register_graph_surface(self):
+        out = call("status")
+        for action in ("goes_magnetometer",
+                       "solar_radio_flux", "noaa_scales"):
+            self.assertIn(action, out["actions"])
+            self.assertIn(action, ACTIONS)
+        self.assertEqual(
+            out["caps"]["magnetometer_hours"], "1..24")
+        self.assertEqual(
+            out["caps"]["radio_flux_days"], "1..60")
+        self.assertEqual(
+            out["caps"]["noaa_scale_views"],
+            ["all", "current", "yesterday", "forecast"])
+        out = call("sources")
+        for action in ("goes_magnetometer",
+                       "solar_radio_flux", "noaa_scales"):
+            self.assertIn(action, out["sources"])
+            self.assertNotIn(
+                action, out["local_actions_no_network"])
+        # No new hosts, no keys.
+        self.assertEqual(
+            sorted(out["allowed_hosts"]),
+            ["api.wheretheiss.at", "celestrak.org",
+             "exoplanetarchive.ipac.caltech.edu",
+             "ll.thespacedevs.com", "services.swpc.noaa.gov",
+             "ssd-api.jpl.nasa.gov"])
+        from nomorals.tools.space_observatory import register
+        captured = {}
+
+        class FakeRegistry:
+            def register(self, name, **kwargs):
+                captured["name"] = name
+                captured.update(kwargs)
+
+                def deco(fn):
+                    return fn
+                return deco
+
+        core = types.ModuleType("nomorals.core")
+        policy = types.ModuleType("nomorals.core.policy")
+
+        class Capability:
+            NET_OUT = "net_out"
+            MEM_READ = "mem_read"
+
+        policy.Capability = Capability
+        saved = {k: sys.modules.get(k) for k in
+                 ("nomorals.core", "nomorals.core.policy")}
+        sys.modules["nomorals.core"] = core
+        sys.modules["nomorals.core.policy"] = policy
+        try:
+            register(FakeRegistry())
+        finally:
+            for key, value in saved.items():
+                if value is None:
+                    sys.modules.pop(key, None)
+                else:
+                    sys.modules[key] = value
+        graph = captured["metadata"]["graph"]
+        for output in ("space.goes_magnetometer",
+                       "space.solar_radio_flux",
+                       "space.noaa_scales"):
+            self.assertIn(output, graph["outputs"])
+        self.assertFalse(captured["needs_brain"])
+        for action in ("goes_magnetometer",
+                       "solar_radio_flux", "noaa_scales"):
+            self.assertEqual(
+                captured["action_capabilities"][action],
+                "net_out")
+        self.assertIn("magnetometer", captured["description"])
+        self.assertIn("radio flux", captured["description"])
 
 
 if __name__ == "__main__":
