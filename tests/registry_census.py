@@ -457,6 +457,24 @@ GRAPH_UNKNOWN_CEILING = {
 #: unkeyed sha256 is consistency, not authenticity, named
 #: in every receipt. Recount delta-derived, CI-unproven
 #: named; baseline 16/171 unchanged.
+#: Ceiling-pin audit watch delivery audit watch delivery
+#: audit watch (stacked on PR #187): the pin is still owed,
+#: so the ceiling stays None and census stays 1187. What
+#: lands instead is nomorals/tools/
+#: ceiling_pin_audit_watch_delivery_audit_watch_delivery_
+#: audit_watch.py, the watch over the PR #187 audit:
+#: sealed thresholds, caller-owned previous receipt
+#: hash-verified strict, nine closed events
+#: (baseline/no_change/new_finding/finding_resolved/
+#: dead_letter_growth/ack_rate_drop/fixture_as_live/
+#: recovered/rung_down), recipient breach and underlying
+#: fixture-as-live named never laundered, secret refusal
+#: un-echoed, verify re-derives field by field, CLI
+#: watch/verify, receipt-only/no external send. The census
+#: is never written and no ceiling is ever raised; unkeyed
+#: sha256 is consistency, not authenticity, named in every
+#: receipt. Recount delta-derived, CI-unproven named;
+#: baseline 16/171 unchanged.
 SCHEMA_DELEGATED_BASELINE_TOOLS = 16
 SCHEMA_DELEGATED_BASELINE_PARAMS = 171
 SCHEMA_HANDLER_CEILING = {
