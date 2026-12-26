@@ -1,8 +1,8 @@
-"""Ceiling-pin audit-watch delivery: sender seam over
-PR #325 watch receipts.
+"""Ceiling-pin delivery audit-watch delivery: sender seam
+over PR #377 audit-watch receipts.
 
-Stacked on PR #325, the receipt-only audit watch over the
-PR #318 delivery audit. PR #325 notices the poll where a new
+Stacked on PR #377, the receipt-only audit watch over the
+PR #352 delivery audit. PR #377 notices the poll where a new
 finding appears, dead letters grow, the ack rate falls, a
 fixture claims live, findings resolve, the audit recovers, or
 the audit stops being derivable -- and then deliberately sends
@@ -17,7 +17,7 @@ built so the organ still owns no transport of its own:
   by name), and a missing or non-callable sender refuses
   instead of falling back to anything;
 * **sealed delivery spec**: ``make_delivery_spec`` binds a
-  watch id, an optional PR #325 watch-spec digest, a channel
+  watch id, an optional PR #377 watch-spec digest, a channel
   allowlist drawn from a closed channel vocabulary, an
   optional recipient-hash allowlist, the deliverable watch
   outcomes, a dedupe cooldown, and a bounded retry plan
@@ -34,7 +34,7 @@ built so the organ still owns no transport of its own:
   receipt, prior chain, recipient ref, ack ref, sender
   result) refuses by path/name with the value never echoed;
 * **payload is only the closed-vocab watch digest**: derived
-  from the hash-verified PR #325 watch receipt (its own
+  from the hash-verified PR #377 watch receipt (its own
   strict import seam verifies closed shape, honesty, delivery
   block, snapshot consistency, and ``receipt_sha256`` before
   any field is read) and carrying only closed fields -- watch
@@ -42,13 +42,7 @@ built so the organ still owns no transport of its own:
   outcome, rung-down naming, event names/severities/alert
   flags, finding codes, verdict, dead letters, ack rate, and
   the fixture-as-live / ack-claimed-fixed flags, never
-  laundered, plus the PR #325 partial/proof/movement
-  counts (`partial`, `partial_retry_pending`,
-  `proof_acked`, `below_threshold_movement_named`) and
-  the recipient-breach flag, null named unknown when the
-  watch carried no snapshot -- a partial ack is never
-  rounded up to acked. No event detail, no blocker text,
-  no free-form
+  laundered. No event detail, no blocker text, no free-form
   message ever leaves through this seam;
 * **dedupe and cooldown vs caller-owned prior delivery**:
   the dedupe key binds payload, channel, recipient hash, and
@@ -66,7 +60,7 @@ built so the organ still owns no transport of its own:
   claims, never conflated -- and never move backward for a
   delivery; ``received`` and ``acked`` each require a hashed
   ack ref and a live mode, and ``acked`` proof only ever sits
-  on an acked receipt. The payload also carries PR #325's
+  on an acked receipt. The payload also carries PR #377's
   below-threshold movement naming (verdict transition,
   chain-head change, receipt-count delta) so a quiet poll's
   movement is delivered, not hidden. The CLI is plan/verify
@@ -91,6 +85,18 @@ built so the organ still owns no transport of its own:
   times, and cooldown consistency, and re-derives the payload
   itself when the watch receipt is supplied -- a rehashed
   forgery refuses by field.
+
+* **recipient-breach and payload counts carried**: the
+  PR #377 snapshot's ``recipient_breach_named`` flag and the
+  closed PR #352 count set (partial, partial-retry-pending,
+  proof levels, below-threshold movement) ride in the
+  payload, re-derived for consistency -- dead letters and
+  the ack rate must recompute from the counts (fixture
+  receipts make the rate unknown, never manufactured), a
+  partial count is never rounded up to acked, and a
+  rehashed payload contradicting its own counts refuses
+  in plan and in verify alike. A rung-down poll with no
+  comparable snapshot names counts null, never zero-filled.
 
 Honesty bounds, named in every spec and receipt: digests are
 *unkeyed* sha256 (consistency, not authenticity), the clock
@@ -130,7 +136,7 @@ import sys
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from nomorals.tools.ceiling_pin_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit import AUDIT_FINDINGS
+from nomorals.tools.ceiling_pin_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit import AUDIT_FINDINGS, COUNT_FIELDS
 from nomorals.tools.ceiling_pin_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch import (
     EVENTS,
     import_watch_receipt,
@@ -176,7 +182,7 @@ SPEC_VERSION = 1
 SPEC_KIND = ("ceiling_pin_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_spec")
 RECEIPT_VERSION = 1
 RECEIPT_KIND = ("ceiling_pin_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt")
-PAYLOAD_KIND = ("ceiling_pin_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_digest")
+PAYLOAD_KIND = ("ceiling_pin_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_digest")
 
 #: Closed channel vocabulary. Naming a channel here builds no
 #: transport for it; the injected sender is the transport.
@@ -227,11 +233,9 @@ PAYLOAD_FIELDS = frozenset({
     "outcome", "rung_down", "events", "finding_codes",
     "verdict", "dead_letters", "ack_rate",
     "fixture_as_live_named", "ack_claimed_fixed_named",
+    "recipient_breach_named", "counts",
     "blocker_count", "verdict_transition_named",
     "chain_head_changed_named", "receipt_count_delta_named",
-    "partial", "partial_retry_pending", "proof_acked",
-    "below_threshold_movement_named",
-    "recipient_breach_named",
 })
 PAYLOAD_EVENT_FIELDS = frozenset({"event", "severity", "alert"})
 RECEIPT_FIELDS = frozenset({
@@ -256,9 +260,6 @@ HONESTY = {
     "payload": "closed_vocab_watch_digest_only",
     "ack_means_fixed": False,
     "fixture_never_live": True,
-    "partial_never_acked": True,
-    "proof_levels_distinct":
-        "encoded!=handed_off!=received!=acked",
     "sender_claims": "recorded_as_claims_not_proven",
     "clock": "caller_supplied_now_not_proven",
     "state": "caller_owned_delivery_chain",
@@ -592,7 +593,7 @@ def watch_digest_payload(watch_receipt: Any
                                     tuple[str, ...]]:
     """Derive the closed-vocab payload from a watch receipt.
 
-    The PR #325 receipt is hash-verified through its own
+    The PR #377 receipt is hash-verified through its own
     strict import seam before any field is read. Only closed
     fields survive: no event detail, no blocker text, nothing
     free-form. A rung-down poll carries its last comparable
@@ -634,6 +635,11 @@ def watch_digest_payload(watch_receipt: Any
             snapshot.get("fixture_as_live_named")),
         "ack_claimed_fixed_named": bool(
             snapshot.get("ack_claimed_fixed_named")),
+        "recipient_breach_named": bool(
+            snapshot.get("recipient_breach_named")),
+        "counts": (dict(snapshot["counts"])
+                   if isinstance(snapshot.get("counts"), dict)
+                   else None),
         "blocker_count": len(receipt["blockers"]),
         "verdict_transition_named":
             (receipt.get("below_threshold") or {}).get(
@@ -644,24 +650,41 @@ def watch_digest_payload(watch_receipt: Any
         "receipt_count_delta_named":
             (receipt.get("below_threshold") or {}).get(
                 "receipt_count_delta_named"),
-        "partial": (snapshot.get("counts") or {}).get(
-            "partial") if snapshot else None,
-        "partial_retry_pending":
-            (snapshot.get("counts") or {}).get(
-                "partial_retry_pending") if snapshot else None,
-        "proof_acked": (snapshot.get("counts") or {}).get(
-            "proof_acked") if snapshot else None,
-        "below_threshold_movement_named":
-            (snapshot.get("counts") or {}).get(
-                "below_threshold_movement_named")
-            if snapshot else None,
-        "recipient_breach_named":
-            snapshot.get("recipient_breach_named")
-            if snapshot else None,
     }
     if not _payload_valid(payload):
         return None, ("watch_receipt_invalid",)
     return payload, ()
+
+
+def _counts_consistent(payload: dict[str, Any]) -> bool:
+    """PR #352 count set carried closed, or null unknown.
+
+    Counts are consistency, not authority: the closed field
+    set, dead-letter total and ack rate are re-derived from
+    the counts themselves (fixture receipts make the rate
+    unknown, never manufactured), so a rehashed payload
+    whose counts contradict its headline fields refuses.
+    Partial counts ride as counts; partial is never acked.
+    """
+    counts = payload.get("counts")
+    if counts is None:
+        return (payload.get("dead_letters") is None
+                and payload.get("ack_rate") is None)
+    if not isinstance(counts, dict) \
+            or set(counts) != set(COUNT_FIELDS) \
+            or not all(_is_count(counts[k]) for k in COUNT_FIELDS):
+        return False
+    if payload.get("dead_letters") != counts["dead_letter"]:
+        return False
+    if counts["acked"] > counts["deliveries"]:
+        return False
+    if counts["partial_retry_pending"] > counts["partial"]:
+        return False
+    if counts["deliveries"] and not counts["fixture_receipts"]:
+        expected = round(
+            counts["acked"] / counts["deliveries"], 6)
+        return payload.get("ack_rate") == expected
+    return payload.get("ack_rate") is None
 
 
 def _payload_valid(payload: Any) -> bool:
@@ -696,6 +719,10 @@ def _payload_valid(payload: Any) -> bool:
             "fixture_as_live" in codes)
         and payload.get("ack_claimed_fixed_named") is (
             "ack_as_fixed" in codes)
+        and payload.get("recipient_breach_named") is bool(
+            {"recipient_not_allowlisted",
+             "recipient_mask_mismatch"} & set(codes))
+        and _counts_consistent(payload)
         and _is_count(payload.get("blocker_count"))
         and (payload.get("verdict_transition_named") is None
              or (isinstance(
@@ -712,13 +739,6 @@ def _payload_valid(payload: Any) -> bool:
                  and not isinstance(
                      payload["receipt_count_delta_named"],
                      bool)))
-        and all(payload.get(k) is None
-                or _is_count(payload[k])
-                for k in ("partial", "partial_retry_pending",
-                          "proof_acked",
-                          "below_threshold_movement_named"))
-        and payload.get("recipient_breach_named")
-            in (True, False, None)
         and isinstance(events, list)
         and all(isinstance(e, dict)
                 and set(e) == PAYLOAD_EVENT_FIELDS
@@ -1379,6 +1399,10 @@ def render_delivery_result(result: DeliveryResult) -> str:
         "proof_levels=encoded<handed_off<received<acked",
         "recipient_ref=sha256_masked_only_raw_never_echoed",
         "payload=closed_vocab_watch_digest_only",
+        "recipient_breach_named=" + str(bool(
+            (latest.get("payload") or {}).get(
+                "recipient_breach_named"))).lower(),
+        "partial_never_acked=true",
         "hash_honesty=unkeyed_sha256_consistency_not_authenticity",
         "persisted_by_organ=false",
         "real_census_written=false",
@@ -1391,7 +1415,7 @@ def render_delivery_result(result: DeliveryResult) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Plan or verify ceiling-pin audit-watch "
-                    "delivery (PR #325 watch). No --send flag: "
+                    "delivery (PR #377 watch). No --send flag: "
                     "attempting needs a caller-injected sender "
                     "and strict authorization in caller code.")
     parser.add_argument("--make-spec", action="store_true")
@@ -1472,8 +1496,6 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print("sender_not_injected_named=true")
             print("cli_plan_verify_only=true")
-            print("cli_plan_only_named=true")
-            print("surface_plan_only_named=true")
             print("ceiling_pin_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify_ok="
                   f"{str(verdict.ok).lower()}")
             for blocker in verdict.blockers:
@@ -1505,8 +1527,6 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print("sender_not_injected_named=true")
         print("cli_plan_verify_only=true")
-        print("cli_plan_only_named=true")
-        print("surface_plan_only_named=true")
         print("rung_down_named=" + str(bool(
             result.receipts and result.receipts[-1].get(
                 "payload", {}).get("rung_down"))).lower())
