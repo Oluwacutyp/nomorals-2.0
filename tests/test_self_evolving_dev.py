@@ -3961,5 +3961,189 @@ class BoardDeliveryRemediationExecuteWatchDeliveryTests(
             "watch_delivery_verify", status["actions"])
 
 
+
+
+class BoardWatchDeliveryAuditWatchTests(
+        unittest.TestCase):
+    def _setup(self):
+        encoded = _encode()
+        partial = self_evolving_dev(
+            "board_delivery_deliver",
+            transport=_delivery_spec(encoded),
+            sender=_live_sender(fail_chunks=(2,)))["record"]
+        delivery = _delivery_spec(encoded)
+        spec = {
+            "records": [partial],
+            "envelopes": [encoded["envelope"]],
+            "now": "2026-12-25T20:12:00Z",
+            "authorized": True,
+            "grants": [delivery["grant"]],
+            "allowed_senders": delivery["allowed_senders"],
+            "allowed_recipients":
+                delivery["allowed_recipients"],
+            "allowed_channels": delivery["allowed_channels"],
+            "policy": delivery["policy"],
+            "chunk_size": delivery["chunk_size"]}
+        out = self_evolving_dev(
+            "board_delivery_remediation_execute",
+            transport=spec, sender=_live_sender())
+        self.assertTrue(out["ok"], out)
+        evidence = {
+            "authorized": True,
+            "grants": [delivery["grant"]],
+            "allowed_senders": delivery["allowed_senders"],
+            "allowed_recipients":
+                delivery["allowed_recipients"],
+            "allowed_channels": delivery["allowed_channels"]}
+        first = self_evolving_dev(
+            "board_delivery_remediation_execute_audit",
+            transport={"execution": out,
+                       "records_after":
+                           out["records_after"],
+                       "envelopes": [encoded["envelope"]],
+                       "now": "2026-12-25T20:13:00Z"})
+        self.assertTrue(first["ok"], first)
+        return encoded, out, evidence, first
+
+    def _deliver(self, encoded, out, evidence, first,
+                 sender=None, **over):
+        spec = {"previous": first, "execution": out,
+                "records_after": out["records_after"],
+                "envelopes": [encoded["envelope"]],
+                "grant_evidence": evidence,
+                "authorized": True, "actor": "Merlin",
+                "recipients": [{"recipient": "Striker",
+                                "channel": "file"}],
+                "allowed_recipients": ["Striker"],
+                "allowed_channels": ["file"],
+                "cooldown_seconds": 3600,
+                "now": "2026-12-25T20:16:00Z"}
+        spec.update(over)
+        return self_evolving_dev(
+            "board_delivery_remediation_execute_"
+            "watch_delivery",
+            transport=spec, sender=sender)
+
+
+    def _audit(self, delivered, **over):
+        spec = {"watch_delivery": delivered,
+                "now": "2026-12-25T20:20:00Z"}
+        spec.update(over)
+        return self_evolving_dev(
+            "board_delivery_remediation_execute_"
+            "watch_delivery_audit", transport=spec)
+
+    def _delivered_fixture(self):
+        encoded, out, evidence, first = self._setup()
+
+        def fixture_sender(channel, recipient, text,
+                           index, count, payload_id):
+            return {"ok": True, "external_ref": "fx-1"}
+        delivered = self._deliver(
+            encoded, out, evidence, first,
+            sender={"file": fixture_sender})
+        self.assertTrue(delivered["ok"], delivered)
+        return encoded, out, evidence, first, delivered
+
+    def test_watch_delivery_audit_fixture_named(self):
+        _e, _o, _ev, _f, delivered = \
+            self._delivered_fixture()
+        audit = self._audit(delivered)
+        self.assertTrue(audit["ok"], audit)
+        kinds = [f["kind"] for f in audit["findings"]]
+        self.assertIn("fixture_handed_off_not_live", kinds)
+        self.assertNotIn("watch_delivery_hash_mismatch",
+                         kinds)
+        self.assertNotIn("fixture_as_live", kinds)
+        self.assertEqual(audit["verdict"],
+                         "watch_delivery_audit_ok")
+        self.assertFalse(audit["fixed_claimed"])
+        self.assertFalse(audit["merge_authorized"])
+        self.assertFalse(audit["external_send_performed"])
+        self.assertIn("ack != fixed", audit["proof_note"])
+        self.assertIn("cleared != fixed",
+                      audit["proof_note"])
+        for finding in audit["findings"]:
+            self.assertIn(
+                finding["kind"],
+                audit["finding_kinds_vocabulary"])
+
+    def test_watch_delivery_audit_critical_claims(self):
+        _e, _o, _ev, _f, delivered = \
+            self._delivered_fixture()
+        forged = json.loads(json.dumps(delivered))
+        forged["fixed_claimed"] = True
+        forged["merge_authorized"] = True
+        forged["verdict"] = "watch_delivery_none_sent"
+        forged["outcomes"][0]["outcome"] = "handed_off_live"
+        forged["payload"]["records_after"] = [{"raw": 1}]
+        audit = self._audit(forged)
+        self.assertTrue(audit["ok"], audit)
+        critical = {f["kind"] for f in audit["findings"]
+                    if f["severity"] == "critical"}
+        self.assertIn("fixed_claimed_mismatch", critical)
+        self.assertIn("merge_authorized_mismatch", critical)
+        self.assertIn("payload_raw_leak", critical)
+        self.assertIn("fixture_as_live", critical)
+        self.assertEqual(audit["verdict"],
+                         "watch_delivery_audit_alert")
+        self.assertFalse(audit["merge_authorized"])
+
+    def test_watch_delivery_audit_watch_diff(self):
+        encoded, out, evidence, first = self._setup()
+        none_sent = self._deliver(encoded, out, evidence,
+                                  first)
+        self.assertTrue(none_sent["ok"], none_sent)
+        first_audit = self._audit(none_sent)
+        self.assertIn(
+            "sender_not_injected_named",
+            [f["kind"] for f in first_audit["findings"]])
+        _e, _o, _ev, _f, delivered = \
+            self._delivered_fixture()
+        watch = self_evolving_dev(
+            "board_delivery_remediation_execute_"
+            "watch_delivery_audit_watch",
+            transport={"audit": first_audit,
+                       "watch_delivery": delivered,
+                       "now": "2026-12-25T20:21:00Z"})
+        self.assertTrue(watch["ok"], watch)
+        events = [e["event"] for e in watch["events"]]
+        self.assertIn("finding_cleared_named", events)
+        self.assertIn("handed_off_increased", events)
+        self.assertFalse(watch["fixed_claimed"])
+        self.assertFalse(watch["merge_authorized"])
+        forged = {**first_audit,
+                  "verdict": "watch_delivery_audit_alert"}
+        bad = self_evolving_dev(
+            "board_delivery_remediation_execute_"
+            "watch_delivery_audit_watch",
+            transport={"audit": forged,
+                       "watch_delivery": delivered})
+        self.assertFalse(bad["ok"], bad)
+        plain = self_evolving_dev(
+            "ask",
+            text="audit board delivery remediation "
+                 "execution watch delivery",
+            transport={"watch_delivery": delivered,
+                       "now": "2026-12-25T20:22:00Z"})
+        self.assertTrue(plain["ok"], plain)
+        self.assertEqual(plain["verdict"],
+                         "watch_delivery_audit_ok")
+
+    def test_watch_delivery_audit_secret_and_cap(self):
+        _e, _o, _ev, _f, delivered = \
+            self._delivered_fixture()
+        secret = json.loads(json.dumps(delivered))
+        secret["payload"]["note"] = \
+            "api_key=sk-live-1234567890abcdef"
+        result = self._audit(secret)
+        self.assertFalse(result["ok"], result)
+        self.assertNotIn("sk-live", json.dumps(result))
+        capped = json.loads(json.dumps(delivered))
+        capped["outcomes"] = capped["outcomes"] * 600
+        result = self._audit(capped)
+        self.assertFalse(result["ok"], result)
+        self.assertIn("512", json.dumps(result))
+
 if __name__ == "__main__":
     unittest.main()
