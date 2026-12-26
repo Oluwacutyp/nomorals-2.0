@@ -98,7 +98,33 @@ def register(registry: Any) -> None:
             render: bool = False,
             engine: str = "auto",
             t: float = 0.0,
-            question: str = "") -> dict[str, Any]:
+            question: str = "", **kw: Any) -> dict[str, Any]:
+        # Wave 299 parity verbs delegate to visuals.query.
+        _parity = ("home", "actions", "help", "specialists",
+                   "catalog", "modules", "caps", "department",
+                   "metrics", "doctor", "sizing", "store",
+                   "spec", "flight", "outcome_record", "proof",
+                   "command", "dispatch")
+        if isinstance(action, str) and (
+                action.strip().lower().replace("-", "_") in _parity
+                or (action.strip().lower() == "profile"
+                    and spec is None and kw.get("kind"))):
+            from ..visuals.query import visuals_query
+            fields = {k: v for k, v in kw.items()
+                      if v not in (None, "")}
+            if limit is not None:
+                fields.setdefault("limit", limit)
+            if surface:
+                fields.setdefault("surface", surface)
+            if profile_kind:
+                fields.setdefault("kind", profile_kind)
+            fields.setdefault("tenant_id", "local-tool")
+            fields.setdefault("owner_id", "owner")
+            fields.setdefault("home", _home_of(context))
+            return visuals_query(action, **fields)
+        if action is not None and not isinstance(action, str):
+            return {"ok": False, "error_kind": "bad_input",
+                    "error": "action must be a string"}
         home = _home_of(context)
         if not out_dir and home and action in ("render", "codegraph",
                                                "probe", "understand"):

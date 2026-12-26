@@ -78,7 +78,9 @@ def _fail(field: str, problem: str) -> None:
 def _colour_of(raw: Any, idx: int, field: str) -> str:
     if raw is None or raw == "":
         return PALETTE[idx % len(PALETTE)]
-    text = str(raw).strip()
+    if not isinstance(raw, str):
+        _fail(field, "colour must be a string")
+    text = raw.strip()
     if _HEX_RE.match(text):
         return text.upper() if len(text) == 7 else text
     lowered = text.lower()
@@ -89,6 +91,9 @@ def _colour_of(raw: Any, idx: int, field: str) -> str:
 
 
 def _coord(value: Any, field: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        _fail(field, "needs a numeric coordinate "
+                     "(bool/'false' is never a number)")
     try:
         number = float(value)
     except (TypeError, ValueError):

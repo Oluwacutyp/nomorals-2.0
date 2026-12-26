@@ -729,6 +729,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/planning", "devon_planning"),
     ("GET", "/v1/devon/workspace", "devon_workspace"),
     ("POST", "/v1/devon/workspace", "devon_workspace"),
+    ("GET", "/v1/devon/visuals", "devon_visuals"),
+    ("POST", "/v1/devon/visuals", "devon_visuals"),
     ("GET", "/v1/devon/storage", "devon_storage"),
     ("POST", "/v1/devon/storage", "devon_storage"),
     ("GET", "/v1/devon/builders", "devon_builders"),
@@ -1086,6 +1088,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/planning": 'Planning outcome_record/proof/command/dispatch + department/health/metrics/learning/qa/doctor/store/sizing/pert/montecarlo/verdict/logistics scoped reads (JSON {action, text, args, contains, query, name, detail, goal, task, origin, destination, carrier, steps, optimistic, most_likely, pessimistic, weight_kg, distance_km, iterations, seed, success, latency_ms, workers, home, tenant_id, owner_id, actor_id, limit, offset}; caller steps/filters/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, latency_ms 0 and a 0 estimate and seed 0 and distance_km 0 honoured and workers 0 sized to the work and iterations 0 labelled organ-default and weight_kg 0 named never defaulted, missing store reads empty labelled missing and catalog reads create nothing, symlinked/corrupt store refused/unavailable never emptied or overwritten, computes only over caller-supplied steps/numbers, logistics labelled fallback never a carrier quote - never opens the graph, executes a verdict, books shipping, stores caller steps or echoes paths/ids/goal/places)',
     "GET /v1/devon/workspace": 'Workspace status/home/actions/help/specialists/capabilities/catalog/modules/caps reads paged (?action=specialists&limit=2; catalog reads create nothing, reply/items stripped on GET, counts only, provenance workspace organ, no path/content/record echoed)',
     "POST /v1/devon/workspace": 'Workspace outcome_record/proof/command/dispatch + department/health/metrics/learning/qa/doctor/store/sizing/profile/aging/farm scoped reads (JSON {action, text, args, contains, query, name, detail, kind, values, priority, waited_s, success, latency_ms, workers, home, tenant_id, owner_id, actor_id, limit, offset}; caller values/filters/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, latency_ms 0 and a 0 value and priority 0 and waited_s 0 honoured and workers 0 sized to the work and unknown profile kind named never fallen back, missing store reads empty labelled missing and catalog reads create nothing, symlinked/corrupt store refused/unavailable never emptied or overwritten, computes only over caller-supplied values on a hermetic throwaway farm - never submits to the live farm, opens rooms/inbox, stores caller values or echoes paths/ids)',
+    "GET /v1/devon/visuals": 'Visuals status/home/actions/help/specialists/capabilities/catalog/modules/caps reads paged (?action=specialists&limit=2; catalog reads create nothing, reply/items stripped on GET, counts only, provenance visuals organ, no path/content/record echoed)',
+    "POST /v1/devon/visuals": 'Visuals outcome_record/proof/command/dispatch + department/health/metrics/learning/qa/doctor/store/sizing/profile/spec/flight scoped reads (JSON {action, text, args, contains, query, name, detail, kind, surface, nodes, edges, x1, y1, x2, y2, success, latency_ms, workers, home, tenant_id, owner_id, actor_id, limit, offset}; caller nodes/coords/filters/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, latency_ms 0 and a 0 coordinate honoured and workers 0 sized to the work and unknown kind/surface named never fallen back, missing store reads empty labelled missing and catalog reads create nothing, symlinked/corrupt store refused/unavailable never emptied or overwritten, computes only over caller-supplied nodes/coords - never renders, starts a bridge, stores caller specs or echoes paths/ids/node ids)',
     "GET /v1/devon/storage": 'Storage status/home/actions/help/specialists/capabilities/catalog/modules/caps reads paged (?action=specialists&limit=2; catalog reads create nothing, reply/items stripped on GET, counts only, provenance storage organ, no path/content/record echoed)',
     "POST /v1/devon/storage": 'Storage outcome_record/proof/command/dispatch + department/health/metrics/learning/qa/doctor/store/sizing/digest/canonical scoped reads (JSON {action, text, args, contains, query, name, detail, prev, value, success, latency_ms, workers, home, tenant_id, owner_id, actor_id, limit, offset}; caller content/filters/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, latency_ms 0 and value 0 honoured and workers 0 sized to the work, missing store reads empty labelled missing and catalog reads create nothing, symlinked/corrupt store refused/unavailable never emptied or overwritten, computes only over caller-supplied values - never stores caller content or echoes paths/ids)',
     "GET /v1/devon/builders": 'Builders status/home/actions/help/specialists/capabilities/catalog/modules/templates reads paged (?action=specialists&limit=2; catalog reads create nothing, reply/items stripped on GET, counts only, provenance builders organ, no path/content/record echoed)',
@@ -7377,6 +7381,62 @@ class DevonEndpoints:
             status = {"bad_input": 400, "not_found": 404, "refused": 403, "unavailable": 503, "upstream": 502}.get(str(out.get("error_kind")), 502)
             raise HttpError(status, str(out.get("error_kind") or "workspace_failed"), str(out.get("error") or "workspace failed")[:400])
         return 200, "application/json", _json_bytes(_workspace_public(out, include_content=is_post))
+
+    def h_devon_visuals(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 299: composed visuals query; GET catalog reads
+        # only, content/writes POST-only, tenant+owner
+        # fail-closed.
+        from types import SimpleNamespace
+        from nomorals.visuals.query import (
+            GET_READS, visuals_is_write, visuals_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = set(['text', 'args', 'contains', 'query', 'name', 'detail', 'kind', 'surface', 'nodes', 'edges', 'x1', 'y1', 'x2', 'y2', 'success', 'latency_ms', 'workers', 'home', 'tenant_id', 'owner_id', 'actor_id', 'limit', 'offset', 'action'])
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(400, "bad_input", f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input", "action must be a string")
+        action = str(raw_action or "status").strip().lower().replace("-", "_")
+        if not is_post:
+            for name_ in allowed - {"action", "limit", "offset"}:
+                if name_ in src:
+                    raise HttpError(400, "bad_input", f"{name_} is POST-only and never rides a query string")
+            if visuals_is_write(action) or action not in GET_READS:
+                raise HttpError(400, "bad_input", f"visuals {action} is POST-only")
+        fields: dict[str, Any] = {}
+        for name_, default in [['limit', 20], ['offset', 0], ['workers', None]]:
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                if default is not None: fields[name_] = default
+                continue
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer")
+            try: fields[name_] = int(raw)
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer") from None
+            if isinstance(raw, str) and str(fields[name_]) != raw.strip().lstrip("+"):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer")
+        for name_ in ['latency_ms', 'x1', 'y1', 'x2', 'y2']:
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                continue
+            if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+                raise HttpError(400, "bad_input", f"{name_} must be a number")
+            fields[name_] = raw
+        for name_ in allowed - {"action"} - {n for n, _ in [['limit', 20], ['offset', 0], ['workers', None]]} - set(['latency_ms', 'x1', 'y1', 'x2', 'y2']):
+            if name_ in src: fields[name_] = src.get(name_)
+        home = os.path.expanduser((os.environ.get("NM_HOME") or "").strip() or (os.environ.get("NOMORALS_HOME") or "").strip() or "~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(home_path=home),
+                                  actor="owner")
+        out = visuals_query(action=action, context=context, **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404, "refused": 403, "unavailable": 503, "upstream": 502}.get(str(out.get("error_kind")), 502)
+            raise HttpError(status, str(out.get("error_kind") or "visuals_failed"), str(out.get("error") or "visuals failed")[:400])
+        return 200, "application/json", _json_bytes(_visuals_public(out, include_content=is_post))
 
     def h_devon_storage(self, request: Request) -> tuple[int, str, bytes]:
         # Wave 295: composed storage query; GET catalog reads
@@ -17129,6 +17189,19 @@ def _workspace_public(value: Any, *, include_content: bool) -> Any:
         return out
     if isinstance(value, list):
         return [_workspace_public(item, include_content=include_content) for item in value]
+    return value
+def _visuals_public(value: Any, *, include_content: bool) -> Any:
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            if key in ('home', 'root', 'path', 'tenant_id', 'owner_id', 'api_key', 'secret', 'token', 'password', 'authorization', 'store', 'last_error', 'state_dir'):
+                continue
+            if not include_content and key in ['reply', 'items', 'catalog', 'health', 'doctor', 'metrics', 'learning', 'qa', 'store', 'proof', 'outcome', 'commands', 'sizing'] + ['profile', 'spec', 'flight']:
+                continue
+            out[key] = _visuals_public(item, include_content=include_content)
+        return out
+    if isinstance(value, list):
+        return [_visuals_public(item, include_content=include_content) for item in value]
     return value
 def _storage_public(value: Any, *, include_content: bool) -> Any:
     if isinstance(value, dict):
