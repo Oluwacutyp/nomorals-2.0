@@ -49,7 +49,12 @@ from datetime import datetime, timezone
 from collections import Counter
 from typing import Any
 
-__all__ = ["apply_and_persist_learned_lifecycle",
+__all__ = ["diagnose_learned_store",
+           "snapshot_learned_store",
+           "recover_learned_store",
+           "verify_learned_snapshot_receipt",
+           "verify_learned_recovery_receipt",
+           "apply_and_persist_learned_lifecycle",
            "apply_learned_lifecycle",
            "load_learned_store",
            "persist_learned_store",
@@ -2748,6 +2753,1022 @@ def verify_learned_persist_receipt(
     return {"ok": not findings, "findings": findings,
             "honesty": "consistency/binding only; unkeyed hash, "
                        "approval authenticity not proven"}
+
+
+
+_DIAGNOSE_SCHEMA = "plain-word-learned-store-diagnose/1"
+_SNAPSHOT_SCHEMA = "plain-word-learned-store-snapshot/1"
+_RECOVERY_SCHEMA = "plain-word-learned-store-recovery/1"
+
+
+def _raw_store_fd(dir_fd: int, base: str) -> dict[str, Any]:
+    """Classify one store file without writing or locking.
+
+    Returns state missing|ok|corrupt|tampered|symlink_refused|
+    not_regular|unreadable plus raw bytes (internal only, never
+    put in a receipt), content hash, size, mode, fingerprint and
+    entry count where they can be honestly derived.
+    """
+    info: dict[str, Any] = {"state": "missing", "raw": None,
+                            "content_hash": None, "size_bytes": None,
+                            "mode": None, "fingerprint": None,
+                            "entry_count": None, "finding": None}
+    try:
+        st = os.stat(base, dir_fd=dir_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        info["finding"] = "store_file_absent"
+        return info
+    except OSError:
+        info.update(state="unreadable",
+                    finding="store_file_unreadable")
+        return info
+    info["size_bytes"] = st.st_size
+    info["mode"] = format(stat.S_IMODE(st.st_mode), "04o")
+    if stat.S_ISLNK(st.st_mode):
+        info.update(state="symlink_refused",
+                    finding="store_symlink_refused")
+        return info
+    if not stat.S_ISREG(st.st_mode):
+        info.update(state="not_regular",
+                    finding="store_not_regular_file")
+        return info
+    if st.st_size > _MAX_STORE_BYTES:
+        info.update(state="corrupt",
+                    finding="store_file_too_large")
+        return info
+    try:
+        fd = os.open(base, os.O_RDONLY | os.O_NOFOLLOW,
+                     dir_fd=dir_fd)
+    except OSError:
+        info.update(state="unreadable",
+                    finding="store_file_unreadable")
+        return info
+    try:
+        fst = os.fstat(fd)
+        if not stat.S_ISREG(fst.st_mode):
+            info.update(state="not_regular",
+                        finding="store_not_regular_file")
+            return info
+        chunks = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > _MAX_STORE_BYTES:
+                info.update(state="corrupt",
+                            finding="store_file_too_large")
+                return info
+            chunks.append(chunk)
+    except OSError:
+        info.update(state="unreadable",
+                    finding="store_file_unreadable")
+        return info
+    finally:
+        os.close(fd)
+    raw = b"".join(chunks)
+    info["raw"] = raw
+    info["size_bytes"] = len(raw)
+    info["content_hash"] = hashlib.sha256(raw).hexdigest()
+    try:
+        envelope = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        info.update(state="corrupt",
+                    finding="store_file_corrupt")
+        return info
+    if not isinstance(envelope, dict) or set(envelope) != {
+            "schema", "fingerprint", "entries"} \
+            or envelope.get("schema") != _STORE_FILE_SCHEMA \
+            or not isinstance(envelope.get("entries"), list):
+        info.update(state="corrupt",
+                    finding="store_file_corrupt")
+        return info
+    info["entry_count"] = len(envelope["entries"])
+    fingerprint = learned_store_fingerprint(envelope["entries"])
+    if fingerprint is None or fingerprint != envelope["fingerprint"]:
+        info.update(state="tampered",
+                    finding="store_file_fingerprint_mismatch")
+        return info
+    info.update(state="ok", fingerprint=fingerprint)
+    return info
+
+
+def _sibling_state(dir_fd: int, base: str) -> dict[str, Any]:
+    """Name orphan tmp / lockfile / quarantine siblings, hashed."""
+    try:
+        names = os.listdir(dir_fd)
+    except OSError:
+        return {"orphan_tmp_count": None,
+                "orphan_tmp_name_hashes": [],
+                "lockfile_state": "unknown",
+                "quarantine_count": None,
+                "quarantine_name_hashes": []}
+    tmp_prefix = f".{base}.tmp-"
+    quarantine_prefix = f"{base}.quarantine-"
+    orphans = sorted(n for n in names
+                     if n.startswith(tmp_prefix))
+    quarantines = sorted(n for n in names
+                         if n.startswith(quarantine_prefix))
+    lock_name = base + ".lock"
+    if lock_name not in names:
+        lock_state = "absent"
+    else:
+        try:
+            st = os.stat(lock_name, dir_fd=dir_fd,
+                         follow_symlinks=False)
+            lock_state = ("present_symlink"
+                          if stat.S_ISLNK(st.st_mode) else
+                          "present_regular"
+                          if stat.S_ISREG(st.st_mode) else
+                          "present_not_regular")
+        except OSError:
+            lock_state = "unknown"
+    return {
+        "orphan_tmp_count": len(orphans),
+        "orphan_tmp_name_hashes": [
+            hashlib.sha256(n.encode()).hexdigest()
+            for n in orphans],
+        "lockfile_state": lock_state,
+        "quarantine_count": len(quarantines),
+        "quarantine_name_hashes": [
+            hashlib.sha256(n.encode()).hexdigest()
+            for n in quarantines]}
+
+
+def diagnose_learned_store(path: Any) -> dict[str, Any]:
+    """Read-only diagnosis of a persisted learned store.
+
+    Never writes, creates, locks, renames or promotes anything:
+    parent components are walked O_NOFOLLOW and the file is
+    opened O_RDONLY|O_NOFOLLOW. State is one of missing, ok,
+    corrupt, tampered, symlink_refused, not_regular,
+    unreadable (path_invalid for a malformed caller path).
+    Orphan tmp siblings, quarantine siblings and lockfile
+    presence are named by count + name hash. The receipt
+    carries a path hash, never the path or store values.
+    """
+    absolute, base, error = _store_path(path)
+    if error:
+        return {"ok": False, "action": "learned_diagnose",
+                "schema": _DIAGNOSE_SCHEMA,
+                "state": "path_invalid", "path_hash": None,
+                "fingerprint": None, "entry_count": None,
+                "size_bytes": None, "mode": None,
+                "content_hash": None,
+                "orphan_tmp_count": None,
+                "orphan_tmp_name_hashes": [],
+                "lockfile_state": "unknown",
+                "quarantine_count": None,
+                "quarantine_name_hashes": [],
+                "findings": [error], "executed": False,
+                "writes_performed": False,
+                "honesty": "read-only diagnosis; nothing "
+                           "created, locked or promoted"}
+    dir_fd, parent_error = _open_parent_dir(absolute, False)
+    if parent_error:
+        state = {"parent_missing": "missing",
+                 "parent_symlink_refused": "symlink_refused",
+                 "parent_not_directory": "not_regular"}.get(
+                     parent_error, "unreadable")
+        return {"ok": False, "action": "learned_diagnose",
+                "schema": _DIAGNOSE_SCHEMA, "state": state,
+                "path_hash": _path_hash(absolute),
+                "fingerprint": None, "entry_count": None,
+                "size_bytes": None, "mode": None,
+                "content_hash": None,
+                "orphan_tmp_count": None,
+                "orphan_tmp_name_hashes": [],
+                "lockfile_state": "unknown",
+                "quarantine_count": None,
+                "quarantine_name_hashes": [],
+                "findings": [parent_error], "executed": False,
+                "writes_performed": False,
+                "honesty": "read-only diagnosis; parent "
+                           "symlinks are never followed"}
+    try:
+        raw = _raw_store_fd(dir_fd, base)
+        siblings = _sibling_state(dir_fd, base)
+    finally:
+        os.close(dir_fd)
+    findings = []
+    if raw["finding"]:
+        findings.append(raw["finding"])
+    if siblings["orphan_tmp_count"]:
+        findings.append("orphan_tmp_present_never_promoted")
+    if siblings["lockfile_state"] not in ("absent", "unknown"):
+        findings.append("lockfile_" + siblings["lockfile_state"])
+    if siblings["quarantine_count"]:
+        findings.append("quarantine_siblings_present")
+    return {"ok": raw["state"] == "ok",
+            "action": "learned_diagnose",
+            "schema": _DIAGNOSE_SCHEMA, "state": raw["state"],
+            "path_hash": _path_hash(absolute),
+            "fingerprint": raw["fingerprint"],
+            "entry_count": raw["entry_count"],
+            "size_bytes": raw["size_bytes"],
+            "mode": raw["mode"],
+            "content_hash": raw["content_hash"],
+            **siblings, "findings": findings,
+            "executed": False, "writes_performed": False,
+            "honesty": "read-only: no write, create, lock, "
+                       "rename or tmp promotion; envelope "
+                       "fingerprint re-derived, unkeyed hash, "
+                       "writer authenticity not proven"}
+
+
+def _acquire_store_lock(dir_fd: int, base: str):
+    """(lock_fd, error kind): advisory flock, lockfile retained."""
+    try:
+        import fcntl
+    except ImportError:
+        return None, "lock_unavailable"
+    try:
+        fd = os.open(base + ".lock",
+                     os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW,
+                     0o600, dir_fd=dir_fd)
+    except OSError:
+        return None, "lock_unopenable"
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        return None, "concurrent_writer"
+    except OSError:
+        os.close(fd)
+        return None, "lock_unopenable"
+    return fd, None
+
+
+def _atomic_write_store(dir_fd: int, base: str,
+                        payload: bytes) -> str | None:
+    """tmp O_EXCL 0600 + fsync + os.replace + dir fsync."""
+    tmp_name = (f".{base}.tmp-{os.getpid()}-"
+                f"{os.urandom(6).hex()}")
+    tmp_fd = None
+    try:
+        tmp_fd = os.open(tmp_name,
+                         os.O_CREAT | os.O_EXCL | os.O_WRONLY
+                         | os.O_NOFOLLOW, 0o600, dir_fd=dir_fd)
+        view = memoryview(payload)
+        while view:
+            view = view[os.write(tmp_fd, view):]
+        os.fchmod(tmp_fd, 0o600)
+        os.fsync(tmp_fd)
+        os.close(tmp_fd)
+        tmp_fd = None
+        os.replace(tmp_name, base, src_dir_fd=dir_fd,
+                   dst_dir_fd=dir_fd)
+        os.fsync(dir_fd)
+        return None
+    except OSError:
+        if tmp_fd is not None:
+            os.close(tmp_fd)
+        try:
+            os.unlink(tmp_name, dir_fd=dir_fd)
+        except OSError:
+            pass
+        return "write_failed"
+
+
+def _store_payload(store: Any):
+    """(payload, fingerprint, error kind) for a caller store."""
+    entries, store_error = _learned_entries(store)
+    if entries is None or store_error:
+        return None, None, "store_absent_or_malformed"
+    if len(entries) > _MAX_LEARNED_ENTRIES:
+        return None, None, "store_too_many_entries"
+    fingerprint = learned_store_fingerprint(entries)
+    if fingerprint is None:
+        return None, None, "store_unfingerprintable"
+    try:
+        payload = json.dumps(
+            {"schema": _STORE_FILE_SCHEMA,
+             "fingerprint": fingerprint, "entries": entries},
+            sort_keys=True, separators=(",", ":"),
+            allow_nan=False).encode()
+    except (TypeError, ValueError):
+        return None, None, "store_not_json_serializable"
+    if len(payload) > _MAX_STORE_BYTES:
+        return None, None, "store_too_large"
+    if learned_store_fingerprint(
+            json.loads(payload)["entries"]) != fingerprint:
+        return None, None, "store_not_json_round_trippable"
+    return payload, fingerprint, None
+
+
+def _snapshot_receipt(status, source_abs, backup_abs,
+                      fingerprint, size, dry_run, blockers):
+    receipt: dict[str, Any] = {
+        "ok": True, "action": "learned_snapshot",
+        "schema": _SNAPSHOT_SCHEMA, "status": status,
+        "executed": False, "reuse_authorized": False,
+        "dry_run": dry_run,
+        "snapshot_written": status in ("snapshot_created",
+                                       "already_snapshot"),
+        "fingerprint": fingerprint
+        if status in ("snapshot_created", "already_snapshot",
+                       "dry_run_ready") else None,
+        "size_bytes": size
+        if status in ("snapshot_created", "already_snapshot",
+                       "dry_run_ready") else None,
+        "source_path_hash": _path_hash(source_abs)
+        if source_abs else None,
+        "backup_path_hash": _path_hash(backup_abs)
+        if backup_abs else None,
+        "file_mode": "0600",
+        "atomic_method": "tmp_write_fsync_os_replace_dir_fsync",
+        "lock": "advisory_flock_backup_lockfile_retained_"
+                "cooperating_writers_only",
+        "blockers": blockers,
+        "honesty": "host library call only; no tool/HTTP path "
+                   "reaches this. Verified byte copy of an ok "
+                   "store; a differing existing backup is "
+                   "refused, never overwritten. Receipt binds "
+                   "fingerprint + path hashes, never store "
+                   "values or paths. Unkeyed hash; writer "
+                   "authenticity not proven."}
+    receipt["snapshot_id"] = _sha({
+        "schema": receipt["schema"], "status": status,
+        "fingerprint": receipt["fingerprint"],
+        "size_bytes": receipt["size_bytes"],
+        "source_path_hash": receipt["source_path_hash"],
+        "backup_path_hash": receipt["backup_path_hash"],
+        "dry_run": dry_run, "blockers": blockers})
+    return receipt
+
+
+def snapshot_learned_store(path: Any, backup_path: Any = None,
+                           authorize: Any = False,
+                           dry_run: Any = True,
+                           create_parent: Any = False
+                           ) -> dict[str, Any]:
+    """Verified snapshot of an ok store to a caller backup path.
+
+    Host/brain library only. Nothing writes unless strict
+    ``authorize=True``, an explicit distinct backup path, and
+    ``dry_run=False`` (default preview writes/creates/locks
+    nothing). Source must diagnose ok; its exact verified
+    bytes are copied atomically (parent walked O_NOFOLLOW,
+    tmp O_EXCL 0600 + fsync + replace + dir fsync, backup
+    lockfile flock). An existing backup with the same
+    fingerprint is idempotent already_snapshot; any differing
+    or corrupt/symlink backup is refused, never overwritten.
+    Source drift between read and write aborts the snapshot.
+    """
+    if not isinstance(dry_run, bool) \
+            or not isinstance(create_parent, bool):
+        return _err("bad_input",
+                    "dry_run/create_parent must be strict "
+                    "booleans")
+    source_abs, source_base, source_error = _store_path(path)
+    backup_abs, backup_base, backup_error = _store_path(
+        backup_path)
+    blockers: list[dict[str, str]] = []
+    if source_error:
+        blockers.append(_persist_blocker(
+            "source_" + source_error,
+            "explicit caller-owned source path required"))
+    if backup_error:
+        blockers.append(_persist_blocker(
+            "backup_" + backup_error,
+            "explicit caller-owned backup path required"))
+    if authorize is not True:
+        blockers.append(_persist_blocker(
+            "not_authorized",
+            "strict authorize=True required; preview "
+            "snapshots nothing"))
+    if source_abs and backup_abs and source_abs == backup_abs:
+        blockers.append(_persist_blocker(
+            "snapshot_same_path",
+            "backup path must differ from the source store"))
+    if blockers:
+        return _snapshot_receipt("blocked", source_abs,
+                                 backup_abs, None, None,
+                                 dry_run, blockers)
+    source_dir, error = _open_parent_dir(source_abs, False)
+    if error:
+        return _snapshot_receipt(
+            "blocked", source_abs, backup_abs, None, None,
+            dry_run, [_persist_blocker(
+                "source_" + error,
+                "source parent refused named, never followed")])
+    try:
+        source = _raw_store_fd(source_dir, source_base)
+    finally:
+        os.close(source_dir)
+    if source["state"] != "ok":
+        return _snapshot_receipt(
+            "blocked", source_abs, backup_abs, None, None,
+            dry_run, [_persist_blocker(
+                "source_not_ok_" + source["state"],
+                "only an ok store snapshots; diagnose first")])
+    if source["entry_count"] > _MAX_LEARNED_ENTRIES:
+        return _snapshot_receipt(
+            "blocked", source_abs, backup_abs, None, None,
+            dry_run, [_persist_blocker(
+                "source_too_many_entries",
+                "entry cap refused, never clamped")])
+    backup_dir, error = _open_parent_dir(
+        backup_abs, create_parent and not dry_run)
+    if error:
+        return _snapshot_receipt(
+            "blocked", source_abs, backup_abs, None, None,
+            dry_run, [_persist_blocker(
+                "backup_" + error,
+                "backup parent refused named, never silently "
+                "created or followed")])
+    lock_fd = None
+    try:
+        if not dry_run:
+            lock_fd, lock_error = _acquire_store_lock(
+                backup_dir, backup_base)
+            if lock_error:
+                return _snapshot_receipt(
+                    "blocked", source_abs, backup_abs, None,
+                    None, dry_run, [_persist_blocker(
+                        lock_error,
+                        "backup lock refused named")])
+        existing = _raw_store_fd(backup_dir, backup_base)
+        if existing["state"] == "ok" and \
+                existing["fingerprint"] == \
+                source["fingerprint"]:
+            return _snapshot_receipt(
+                "dry_run_ready" if dry_run
+                else "already_snapshot",
+                source_abs, backup_abs, source["fingerprint"],
+                source["size_bytes"], dry_run, [])
+        if existing["state"] != "missing":
+            return _snapshot_receipt(
+                "blocked", source_abs, backup_abs, None, None,
+                dry_run, [_persist_blocker(
+                    "backup_exists_" + existing["state"]
+                    if existing["state"] != "ok" else
+                    "backup_exists_differing",
+                    "existing backup refused and never "
+                    "overwritten")])
+        if dry_run:
+            return _snapshot_receipt(
+                "dry_run_ready", source_abs, backup_abs,
+                source["fingerprint"], source["size_bytes"],
+                dry_run, [])
+        # Source must not have drifted since the verified read.
+        source_dir, error = _open_parent_dir(source_abs, False)
+        if error:
+            return _snapshot_receipt(
+                "blocked", source_abs, backup_abs, None, None,
+                dry_run, [_persist_blocker(
+                    "source_" + error,
+                    "source parent changed; snapshot aborted")])
+        try:
+            reread = _raw_store_fd(source_dir, source_base)
+        finally:
+            os.close(source_dir)
+        if reread["state"] != "ok" or \
+                reread["fingerprint"] != source["fingerprint"]:
+            return _snapshot_receipt(
+                "blocked", source_abs, backup_abs, None, None,
+                dry_run, [_persist_blocker(
+                    "source_drifted_during_snapshot",
+                    "source changed since verified read; "
+                    "nothing written")])
+        write_error = _atomic_write_store(
+            backup_dir, backup_base, source["raw"])
+        if write_error:
+            return _snapshot_receipt(
+                "blocked", source_abs, backup_abs, None, None,
+                dry_run, [_persist_blocker(
+                    "snapshot_" + write_error,
+                    "backup not written; tmp removed")])
+        written = _raw_store_fd(backup_dir, backup_base)
+        if written["state"] != "ok" or \
+                written["fingerprint"] != source["fingerprint"]:
+            return _snapshot_receipt(
+                "blocked", source_abs, backup_abs, None, None,
+                dry_run, [_persist_blocker(
+                    "snapshot_reload_unverified",
+                    "backup landed but reload did not verify; "
+                    "not claimed")])
+        return _snapshot_receipt(
+            "snapshot_created", source_abs, backup_abs,
+            source["fingerprint"], source["size_bytes"],
+            dry_run, [])
+    finally:
+        if lock_fd is not None:
+            os.close(lock_fd)
+        os.close(backup_dir)
+
+
+def verify_learned_snapshot_receipt(
+        receipt: Any, path: Any = None,
+        backup_path: Any = None) -> dict[str, Any]:
+    """Re-derive a snapshot receipt; tamper fails named."""
+    findings: list[str] = []
+    if not isinstance(receipt, dict):
+        return {"ok": False, "findings": ["receipt_not_object"]}
+    if receipt.get("schema") != _SNAPSHOT_SCHEMA:
+        findings.append("schema_mismatch")
+    status = receipt.get("status")
+    if status not in ("snapshot_created", "already_snapshot",
+                      "dry_run_ready", "blocked"):
+        findings.append("status_unknown")
+    if receipt.get("executed") is not False \
+            or receipt.get("reuse_authorized") is not False:
+        findings.append("forged_authority_claim")
+    if (status in ("snapshot_created", "already_snapshot")) != \
+            (receipt.get("snapshot_written") is True):
+        findings.append("snapshot_flag_inconsistent")
+    if status in ("snapshot_created", "already_snapshot") and (
+            receipt.get("dry_run") is not False
+            or not receipt.get("fingerprint")):
+        findings.append("snapshot_without_gates")
+    if "store" in receipt or "entries" in receipt:
+        findings.append("store_values_echoed")
+    expected = _sha({
+        "schema": receipt.get("schema"), "status": status,
+        "fingerprint": receipt.get("fingerprint"),
+        "size_bytes": receipt.get("size_bytes"),
+        "source_path_hash": receipt.get("source_path_hash"),
+        "backup_path_hash": receipt.get("backup_path_hash"),
+        "dry_run": receipt.get("dry_run"),
+        "blockers": receipt.get("blockers")})
+    if expected != receipt.get("snapshot_id"):
+        findings.append("snapshot_id_mismatch")
+    for given, hash_key, label in (
+            (path, "source_path_hash", "source"),
+            (backup_path, "backup_path_hash", "backup")):
+        if given is None:
+            continue
+        absolute, _, error = _store_path(given)
+        if error or _path_hash(absolute) != receipt.get(hash_key):
+            findings.append(label + "_path_hash_mismatch")
+        elif status in ("snapshot_created", "already_snapshot"):
+            loaded = load_learned_store(absolute)
+            if not loaded["ok"]:
+                findings.extend(loaded["findings"])
+            elif loaded["fingerprint"] != \
+                    receipt.get("fingerprint"):
+                findings.append(label + "_store_mismatch")
+    return {"ok": not findings, "findings": findings,
+            "honesty": "consistency/binding only; unkeyed "
+                       "hash, writer authenticity not proven"}
+
+
+def _recovery_id(receipt):
+    return _sha({
+        "schema": receipt.get("schema"),
+        "status": receipt.get("status"),
+        "path_hash": receipt.get("path_hash"),
+        "source_kind": receipt.get("source_kind"),
+        "source_path_hash": receipt.get("source_path_hash"),
+        "source_fingerprint":
+            receipt.get("source_fingerprint"),
+        "before_state": receipt.get("before_state"),
+        "before_fingerprint":
+            receipt.get("before_fingerprint"),
+        "before_content_hash":
+            receipt.get("before_content_hash"),
+        "quarantine_name_hash":
+            receipt.get("quarantine_name_hash"),
+        "quarantine_content_hash":
+            receipt.get("quarantine_content_hash"),
+        "quarantine_state": receipt.get("quarantine_state"),
+        "orphan_tmp_count": receipt.get("orphan_tmp_count"),
+        "lockfile_state": receipt.get("lockfile_state"),
+        "approver": receipt.get("approver"),
+        "dry_run": receipt.get("dry_run"),
+        "blockers": receipt.get("blockers")})
+
+
+def _recovery_receipt(status, target_abs, source_kind,
+                      source_abs, source_fp, before, quarantine,
+                      approver, dry_run, blockers):
+    receipt: dict[str, Any] = {
+        "ok": True, "action": "learned_recovery",
+        "schema": _RECOVERY_SCHEMA, "status": status,
+        "executed": False, "reuse_authorized": False,
+        "dry_run": dry_run,
+        "store_recovered": status in ("recovered",
+                                      "already_recovered"),
+        "path_hash": _path_hash(target_abs)
+        if target_abs else None,
+        "source_kind": source_kind,
+        "source_path_hash": _path_hash(source_abs)
+        if source_abs else None,
+        "source_fingerprint": source_fp
+        if status in ("recovered", "already_recovered",
+                       "dry_run_ready") else None,
+        "before_state": before.get("state") if before else None,
+        "before_fingerprint": before.get("fingerprint")
+        if before else None,
+        "before_content_hash": before.get("content_hash")
+        if before else None,
+        "quarantine_name_hash": quarantine.get("name_hash")
+        if quarantine else None,
+        "quarantine_content_hash":
+            quarantine.get("content_hash") if quarantine
+            else None,
+        "quarantine_state": quarantine.get("state")
+        if quarantine else None,
+        "approver": approver.strip()
+        if isinstance(approver, str) and approver.strip()
+        and len(approver) <= 200 else None,
+        "atomic_method": "quarantine_rename_then_tmp_write_"
+                         "fsync_os_replace_dir_fsync",
+        "file_mode": "0600",
+        "lock": "advisory_flock_lockfile_retained_cooperating_"
+                "writers_only",
+        "orphan_tmp_count": None,
+        "lockfile_state": "unknown",
+        "blockers": blockers,
+        "honesty": "host library call only; no tool/HTTP path "
+                   "reaches this. Corrupt/tampered or "
+                   "approved-drifted existing store is "
+                   "quarantined by content-hash name, never "
+                   "overwritten or deleted. Receipt binds "
+                   "before-state, quarantine hash, source "
+                   "fingerprint and approver, never store "
+                   "values or paths. Unkeyed hash; approval "
+                   "authenticity not proven."}
+    receipt["recovery_id"] = _recovery_id(receipt)
+    return receipt
+
+
+def recover_learned_store(path: Any, backup_path: Any = None,
+                          store: Any = None,
+                          authorize: Any = False,
+                          approval: Any = None,
+                          dry_run: Any = True,
+                          create_parent: Any = False
+                          ) -> dict[str, Any]:
+    """Restore a learned store from a backup or caller store.
+
+    Host/brain library only. Nothing writes unless strict
+    ``authorize=True``, a strict approval {approved, approver,
+    source_fingerprint[, current_fingerprint]} binding the
+    exact source being restored, exactly one source
+    (``backup_path`` XOR ``store``), and ``dry_run=False``
+    (default preview writes/creates/locks nothing, orphan
+    tmp named and never promoted).
+
+    A corrupt/tampered existing store is quarantined first:
+    renamed to ``<name>.quarantine-<content-hash>`` under the
+    store lock, never overwritten or deleted; a differing
+    quarantine target refuses with the original untouched,
+    an identical one is reused. An ok existing store with a
+    different fingerprint refuses as drift unless the
+    approval also binds its exact current fingerprint, in
+    which case it is quarantined the same way. Symlink or
+    non-regular targets/sources are refused. Restore is
+    atomic tmp+fsync+replace+dir-fsync with reload verify;
+    a write failure after quarantine leaves the quarantine
+    intact and the target missing for an honest re-run.
+    """
+    if not isinstance(dry_run, bool) \
+            or not isinstance(create_parent, bool):
+        return _err("bad_input",
+                    "dry_run/create_parent must be strict "
+                    "booleans")
+    target_abs, target_base, target_error = _store_path(path)
+    approver = approval.get("approver") \
+        if isinstance(approval, dict) else None
+    blockers: list[dict[str, str]] = []
+    if target_error:
+        blockers.append(_persist_blocker(
+            target_error,
+            "explicit caller-owned target path required"))
+    if authorize is not True:
+        blockers.append(_persist_blocker(
+            "not_authorized",
+            "strict authorize=True required; preview "
+            "recovers nothing"))
+    source_kind = None
+    source_abs = None
+    source_fp = None
+    payload = None
+    if (backup_path is None) == (store is None):
+        blockers.append(_persist_blocker(
+            "source_ambiguous_or_absent",
+            "exactly one of backup_path or store required"))
+    elif backup_path is not None:
+        source_kind = "backup"
+        source_abs, source_base, source_error = _store_path(
+            backup_path)
+        if source_error:
+            blockers.append(_persist_blocker(
+                "backup_" + source_error,
+                "explicit caller-owned backup path required"))
+        elif target_abs and source_abs == target_abs:
+            blockers.append(_persist_blocker(
+                "recovery_same_path",
+                "backup path must differ from the target"))
+        else:
+            source_dir, error = _open_parent_dir(
+                source_abs, False)
+            if error:
+                blockers.append(_persist_blocker(
+                    "backup_" + error,
+                    "backup parent refused named"))
+            else:
+                try:
+                    source = _raw_store_fd(source_dir,
+                                           source_base)
+                finally:
+                    os.close(source_dir)
+                if source["state"] != "ok":
+                    blockers.append(_persist_blocker(
+                        "backup_not_ok_" + source["state"],
+                        "only an ok backup restores; "
+                        "diagnose first"))
+                elif source["entry_count"] > \
+                        _MAX_LEARNED_ENTRIES:
+                    blockers.append(_persist_blocker(
+                        "backup_too_many_entries",
+                        "entry cap refused, never clamped"))
+                else:
+                    payload = source["raw"]
+                    source_fp = source["fingerprint"]
+    else:
+        source_kind = "store"
+        payload, source_fp, payload_error = _store_payload(store)
+        if payload_error:
+            blockers.append(_persist_blocker(
+                payload_error,
+                "only a well-formed fingerprintable store "
+                "restores"))
+    current_binding = None
+    if not isinstance(approval, dict) or not {
+            "approved", "approver", "source_fingerprint"} <= \
+            set(approval) or set(approval) - {
+            "approved", "approver", "source_fingerprint",
+            "current_fingerprint"}:
+        blockers.append(_persist_blocker(
+            "approval_malformed",
+            "approval must bind approved, approver and the "
+            "exact source_fingerprint, optionally the exact "
+            "current_fingerprint"))
+    else:
+        if approval["approved"] is not True:
+            blockers.append(_persist_blocker(
+                "approval_not_granted", "approved must be true"))
+        if not isinstance(approver, str) \
+                or not approver.strip() \
+                or len(approver) > 200:
+            blockers.append(_persist_blocker(
+                "approver_invalid", "named approver required"))
+        if source_fp is None or \
+                approval["source_fingerprint"] != source_fp:
+            blockers.append(_persist_blocker(
+                "approval_source_mismatch",
+                "approval does not bind this exact source"))
+        current_binding = approval.get("current_fingerprint")
+        if current_binding is not None and not (
+                isinstance(current_binding, str)
+                and len(current_binding) == 64):
+            blockers.append(_persist_blocker(
+                "approval_current_invalid",
+                "current_fingerprint must be a fingerprint"))
+            current_binding = None
+    if blockers:
+        return _recovery_receipt(
+            "blocked", target_abs, source_kind, source_abs,
+            None, None, None, approver, dry_run, blockers)
+    target_dir, error = _open_parent_dir(
+        target_abs, create_parent and not dry_run)
+    if error:
+        return _recovery_receipt(
+            "blocked", target_abs, source_kind, source_abs,
+            None, None, None, approver, dry_run,
+            [_persist_blocker(
+                error, "target parent refused named, never "
+                       "silently created or followed")])
+    lock_fd = None
+    quarantine = None
+    try:
+        if not dry_run:
+            lock_fd, lock_error = _acquire_store_lock(
+                target_dir, target_base)
+            if lock_error:
+                return _recovery_receipt(
+                    "blocked", target_abs, source_kind,
+                    source_abs, None, None, None, approver,
+                    dry_run, [_persist_blocker(
+                        lock_error, "target lock refused named")])
+        before = _raw_store_fd(target_dir, target_base)
+        siblings = _sibling_state(target_dir, target_base)
+        if before["state"] in ("symlink_refused",
+                               "not_regular", "unreadable"):
+            return _recovery_receipt(
+                "blocked", target_abs, source_kind, source_abs,
+                None, before, None, approver, dry_run,
+                [_persist_blocker(
+                    "target_" + before["state"],
+                    "symlink/non-regular/unreadable target "
+                    "refused and untouched")])
+        if before["state"] == "ok" and \
+                before["fingerprint"] == source_fp:
+            return _recovery_receipt(
+                "dry_run_ready" if dry_run
+                else "already_recovered",
+                target_abs, source_kind, source_abs, source_fp,
+                before, None, approver, dry_run, [])
+        if before["state"] == "ok" and \
+                current_binding != before["fingerprint"]:
+            return _recovery_receipt(
+                "blocked", target_abs, source_kind, source_abs,
+                None, before, None, approver, dry_run,
+                [_persist_blocker(
+                    "target_drifted_approval_stale",
+                    "ok target differs from source; approval "
+                    "must also bind its exact "
+                    "current_fingerprint")])
+        if before["state"] != "ok" and \
+                current_binding is not None:
+            return _recovery_receipt(
+                "blocked", target_abs, source_kind, source_abs,
+                None, before, None, approver, dry_run,
+                [_persist_blocker(
+                    "approval_current_mismatch",
+                    "approval binds a current fingerprint but "
+                    "the target is not an ok store; stale "
+                    "approval refused")])
+        quarantine_name = None
+        if before["state"] in ("corrupt", "tampered", "ok"):
+            quarantine_name = (
+                f"{target_base}.quarantine-"
+                f"{before['content_hash']}")
+            quarantine = {
+                "name_hash": hashlib.sha256(
+                    quarantine_name.encode()).hexdigest(),
+                "content_hash": before["content_hash"],
+                "state": "would_quarantine" if dry_run
+                else "quarantined"}
+            existing_q = _raw_store_fd(target_dir,
+                                       quarantine_name)
+            if existing_q["state"] != "missing" and \
+                    existing_q["content_hash"] != \
+                    before["content_hash"]:
+                return _recovery_receipt(
+                    "blocked", target_abs, source_kind,
+                    source_abs, None, before, quarantine,
+                    approver, dry_run, [_persist_blocker(
+                        "quarantine_target_exists_differing",
+                        "quarantine target exists with "
+                        "different content; original untouched, "
+                        "nothing overwritten")])
+            if existing_q["state"] != "missing":
+                quarantine["state"] = \
+                    "already_quarantined_identical"
+        if dry_run:
+            preview_blockers = []
+            if siblings["orphan_tmp_count"]:
+                preview_blockers.append(_persist_blocker(
+                    "orphan_tmp_present_never_promoted",
+                    "orphan tmp sibling named; recovery "
+                    "ignores it and never promotes it"))
+            receipt = _recovery_receipt(
+                "dry_run_ready", target_abs, source_kind,
+                source_abs, source_fp, before, quarantine,
+                approver, dry_run, preview_blockers)
+            receipt["orphan_tmp_count"] = \
+                siblings["orphan_tmp_count"]
+            receipt["lockfile_state"] = \
+                siblings["lockfile_state"]
+            receipt["recovery_id"] = _recovery_id(receipt)
+            return receipt
+        if quarantine_name is not None:
+            if quarantine["state"] == \
+                    "already_quarantined_identical":
+                # Identical bytes already preserved under the
+                # quarantine name; removing the duplicate
+                # target name loses no content.
+                try:
+                    os.unlink(target_base, dir_fd=target_dir)
+                    os.fsync(target_dir)
+                except OSError:
+                    return _recovery_receipt(
+                        "blocked", target_abs, source_kind,
+                        source_abs, None, before, quarantine,
+                        approver, dry_run, [_persist_blocker(
+                            "quarantine_unlink_failed",
+                            "identical quarantine exists but "
+                            "target removal failed; untouched "
+                            "claim not made")])
+            else:
+                try:
+                    os.rename(target_base, quarantine_name,
+                              src_dir_fd=target_dir,
+                              dst_dir_fd=target_dir)
+                    os.fsync(target_dir)
+                except OSError:
+                    return _recovery_receipt(
+                        "blocked", target_abs, source_kind,
+                        source_abs, None, before, quarantine,
+                        approver, dry_run, [_persist_blocker(
+                            "quarantine_rename_failed",
+                            "existing store could not be "
+                            "quarantined; restore not attempted")])
+                preserved = _raw_store_fd(target_dir,
+                                          quarantine_name)
+                if preserved["content_hash"] != \
+                        before["content_hash"]:
+                    return _recovery_receipt(
+                        "blocked", target_abs, source_kind,
+                        source_abs, None, before, quarantine,
+                        approver, dry_run, [_persist_blocker(
+                            "quarantine_unverified",
+                            "quarantine content hash did not "
+                            "verify; restore not attempted, "
+                            "quarantine left in place")])
+        write_error = _atomic_write_store(
+            target_dir, target_base, payload)
+        if write_error:
+            return _recovery_receipt(
+                "blocked", target_abs, source_kind, source_abs,
+                None, before, quarantine, approver, dry_run,
+                [_persist_blocker(
+                    "recovery_" + write_error,
+                    "restore write failed; quarantine (if "
+                    "any) preserved, target missing, re-run "
+                    "to recover")])
+        reloaded = _raw_store_fd(target_dir, target_base)
+        if reloaded["state"] != "ok" or \
+                reloaded["fingerprint"] != source_fp:
+            return _recovery_receipt(
+                "blocked", target_abs, source_kind, source_abs,
+                None, before, quarantine, approver, dry_run,
+                [_persist_blocker(
+                    "recovery_reload_unverified",
+                    "restore landed but reload fingerprint "
+                    "did not verify; not claimed, quarantine "
+                    "preserved")])
+        receipt = _recovery_receipt(
+            "recovered", target_abs, source_kind, source_abs,
+            source_fp, before, quarantine, approver, dry_run, [])
+        receipt["orphan_tmp_count"] = \
+            siblings["orphan_tmp_count"]
+        receipt["lockfile_state"] = siblings["lockfile_state"]
+        receipt["recovery_id"] = _recovery_id(receipt)
+        return receipt
+    finally:
+        if lock_fd is not None:
+            os.close(lock_fd)
+        os.close(target_dir)
+
+
+def verify_learned_recovery_receipt(
+        receipt: Any, path: Any = None) -> dict[str, Any]:
+    """Re-derive a recovery receipt; tamper fails named.
+
+    With ``path``, also reloads the target and compares its
+    fingerprint and the path hash. Consistency/binding only:
+    unkeyed hash, approval authenticity not proven.
+    """
+    findings: list[str] = []
+    if not isinstance(receipt, dict):
+        return {"ok": False, "findings": ["receipt_not_object"]}
+    if receipt.get("schema") != _RECOVERY_SCHEMA:
+        findings.append("schema_mismatch")
+    status = receipt.get("status")
+    if status not in ("recovered", "already_recovered",
+                      "dry_run_ready", "blocked"):
+        findings.append("status_unknown")
+    if receipt.get("executed") is not False \
+            or receipt.get("reuse_authorized") is not False:
+        findings.append("forged_authority_claim")
+    if (status in ("recovered", "already_recovered")) != \
+            (receipt.get("store_recovered") is True):
+        findings.append("recovered_flag_inconsistent")
+    if status in ("recovered", "already_recovered") and (
+            receipt.get("dry_run") is not False
+            or not receipt.get("source_fingerprint")
+            or not receipt.get("approver")):
+        findings.append("recovered_without_gates")
+    if status == "recovered" and receipt.get(
+            "before_state") in ("corrupt", "tampered") and \
+            not receipt.get("quarantine_content_hash"):
+        findings.append("quarantine_not_bound")
+    if "store" in receipt or "entries" in receipt \
+            or "updated_store" in receipt:
+        findings.append("store_values_echoed")
+    expected = _recovery_id(receipt)
+    if expected != receipt.get("recovery_id"):
+        findings.append("recovery_id_mismatch")
+    if path is not None:
+        absolute, _, error = _store_path(path)
+        if error or _path_hash(absolute) != receipt.get(
+                "path_hash"):
+            findings.append("path_hash_mismatch")
+        elif status in ("recovered", "already_recovered"):
+            loaded = load_learned_store(absolute)
+            if not loaded["ok"]:
+                findings.extend(loaded["findings"])
+            elif loaded["fingerprint"] != receipt.get(
+                    "source_fingerprint"):
+                findings.append("recovered_store_mismatch")
+    return {"ok": not findings, "findings": findings,
+            "honesty": "consistency/binding only; unkeyed "
+                       "hash, approval authenticity not proven"}
 
 
 _DEFAULT_SPECS: list[Any] | None = None
