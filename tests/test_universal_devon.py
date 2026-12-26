@@ -253,6 +253,57 @@ class UniversalDevonTests(unittest.TestCase):
         self.assertEqual(out["action"], "deliver")
         self.assertTrue(out["plan_only"])
 
+    def _delivery(self):
+        cov = universal_devon(action="coverage", scenarios=[
+            {"id": "a", "covered_by": "alpha"}])
+        return universal_devon(action="deliver", receipts=[cov])
+
+    def test_delivery_audit_recount_clean(self):
+        out = universal_devon(action="delivery_audit",
+                              receipts=[self._delivery()])
+        self.assertEqual(out["sent_recounted"], 0)
+        self.assertEqual(out["plan_only_recounted"], 1)
+        self.assertEqual(out["critical_count"], 0)
+        self.assertFalse(out["external_send_claimed"])
+        self.assertFalse(out["fixed_claimed"])
+        self.assertFalse(out["gating_authorized"])
+
+    def test_delivery_audit_forgery_and_key_mismatch(self):
+        forged = dict(self._delivery(), fixed_claimed=True,
+                      gating_authorized=True)
+        out = universal_devon(action="delivery_audit",
+                              receipts=[forged])
+        self.assertIn("delivery_0_fixed_claimed_forged",
+                      out["critical"])
+        self.assertIn("delivery_0_gating_authorized_forged",
+                      out["critical"])
+
+    def test_delivery_audit_duplicates_and_null_totals(self):
+        d = self._delivery()
+        out = universal_devon(action="delivery_audit",
+                              receipts=[d, d])
+        self.assertEqual(out["duplicate_delivery_keys"], 1)
+        empty = universal_devon(action="delivery_audit", receipts=[])
+        self.assertIsNone(empty["events_total"])
+        self.assertIsNone(empty["critical_total"])
+
+    def test_delivery_watch_sealed_zero(self):
+        out = universal_devon(action="delivery_watch",
+                              receipts=[self._delivery()])
+        self.assertEqual(out["events"], ["no_change"])
+        self.assertFalse(out["thresholds_caller_tunable"])
+        self.assertFalse(out["fixed_claimed"])
+
+    def test_delivery_audit_plain_words(self):
+        out = universal_devon(
+            query="audit the universal devon delivery",
+            receipts=[self._delivery()])
+        self.assertEqual(out["action"], "delivery_audit")
+        out2 = universal_devon(
+            query="watch the universal devon delivery",
+            receipts=[self._delivery()])
+        self.assertEqual(out2["action"], "delivery_watch")
+
 
 if __name__ == "__main__":
     unittest.main()

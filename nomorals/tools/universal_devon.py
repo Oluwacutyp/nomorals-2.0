@@ -32,7 +32,8 @@ __all__ = ["register", "universal_devon", "tool_birth",
            "scenario_coverage", "ultralight_measure",
            "critical_think", "verify_receipt", "heldout_corpus",
            "audit_receipts", "watch_receipts",
-           "deliver_watch", "deliver_verify"]
+           "deliver_watch", "deliver_verify",
+           "delivery_audit", "delivery_watch"]
 
 MAX_SCENARIOS = 500
 MAX_ALTERNATIVES = 50
@@ -555,9 +556,125 @@ def deliver_verify(receipt: Any = None) -> dict[str, Any]:
             "live": False, "fixture": False}
 
 
+def delivery_audit(receipts: Any = None) -> dict[str, Any]:
+    """Audit recount over delivery outputs/receipts.
+
+    Sent vs plan-only recounted, totals present-or-null (never
+    zero-filled), envelope delivery keys re-derived (mismatch
+    critical), duplicate delivery keys counted, forged
+    fixed/gating/external-send/fixture-live claims critical.
+    fixed_claimed/gating_authorized/external_send_claimed False.
+    """
+    try:
+        rows = _parse(receipts, [])
+    except (ValueError, TypeError):
+        return _err("bad_input", "receipts must be JSON list")
+    if not isinstance(rows, list):
+        return _err("bad_input", "receipts must be a list")
+    if len(rows) > MAX_RECEIPTS:
+        return _err("refused", f"receipts cap {MAX_RECEIPTS} exceeded")
+    if _secret_scan(rows):
+        return _err("refused", "secret-bearing input refused, not echoed")
+    critical, keys = [], []
+    sent = plan_only = unknown = 0
+    events_total = critical_total = None
+    for i, row in enumerate(rows):
+        if not isinstance(row, dict):
+            critical.append(f"delivery_{i}_not_object"); unknown += 1
+            continue
+        if row.get("sent_to_injected_sender") is True:
+            sent += 1
+            if not row.get("sender_result_hash"):
+                critical.append(f"delivery_{i}_sent_without_sender_hash")
+        elif row.get("plan_only") is True:
+            plan_only += 1
+            if row.get("sender_result_hash"):
+                critical.append(f"delivery_{i}_plan_only_with_sender_hash")
+        else:
+            unknown += 1
+            critical.append(f"delivery_{i}_sent_state_unknown")
+        env = row.get("envelope")
+        if isinstance(env, dict):
+            env_body = {k: v for k, v in env.items()
+                        if k != "delivery_key"}
+            if _hash(env_body) != env.get("delivery_key"):
+                critical.append(f"delivery_{i}_delivery_key_mismatch")
+            if row.get("delivery_key") != env.get("delivery_key"):
+                critical.append(
+                    f"delivery_{i}_delivery_key_receipt_mismatch")
+            if env.get("inline_receipts"):
+                critical.append(f"delivery_{i}_inline_receipts_present")
+            if isinstance(env.get("events"), list):
+                events_total = (events_total or 0) + len(env["events"])
+            cc = env.get("critical_count")
+            if isinstance(cc, int) and not isinstance(cc, bool):
+                critical_total = (critical_total or 0) + cc
+            if env.get("delivery_key"):
+                keys.append(env["delivery_key"])
+        else:
+            critical.append(f"delivery_{i}_envelope_missing")
+        for field in ("external_send_claimed", "fixed_claimed",
+                      "gating_authorized", "fixture_counts_as_live"):
+            if row.get(field):
+                critical.append(f"delivery_{i}_{field}_forged")
+        if row.get("fixture") and row.get("live"):
+            critical.append(f"delivery_{i}_fixture_claimed_live")
+        if "receipt_hash" in row:
+            body = {k: v for k, v in row.items()
+                    if k not in ("ok", "action", "receipt_hash")}
+            if _hash(body) != row["receipt_hash"]:
+                critical.append(f"delivery_{i}_hash_mismatch")
+    duplicates = len(keys) - len(set(keys))
+    if duplicates:
+        critical.append("duplicate_delivery_keys_present")
+    receipt = {
+        "kind": "universal_devon_delivery_audit",
+        "deliveries": len(rows), "sent_recounted": sent,
+        "plan_only_recounted": plan_only, "unknown_recounted": unknown,
+        "events_total": events_total, "critical_total": critical_total,
+        "duplicate_delivery_keys": duplicates,
+        "critical": critical, "critical_count": len(critical),
+        "external_send_claimed": False, "fixed_claimed": False,
+        "gating_authorized": False, "fixture_counts_as_live": False,
+        "silent_skips": 0, "live": False, "fixture": False,
+    }
+    receipt["receipt_hash"] = _hash(receipt)
+    return {"ok": True, "action": "delivery_audit", **receipt}
+
+
+def delivery_watch(receipts: Any = None) -> dict[str, Any]:
+    audit = delivery_audit(receipts)
+    if not audit.get("ok"):
+        return audit
+    events = []
+    if audit["critical_count"]:
+        events.append("critical_deliveries_present")
+    if audit["duplicate_delivery_keys"]:
+        events.append("duplicate_delivery_keys_present")
+    if audit["unknown_recounted"]:
+        events.append("delivery_sent_state_unknown")
+    if not events:
+        events.append("no_change")
+    receipt = {
+        "kind": "universal_devon_delivery_watch",
+        "thresholds": {"critical": 0, "duplicate_delivery_keys": 0},
+        "thresholds_caller_tunable": False,
+        "events": events, "audit_hash": audit["receipt_hash"],
+        "critical_count": audit["critical_count"],
+        "sent_recounted": audit["sent_recounted"],
+        "plan_only_recounted": audit["plan_only_recounted"],
+        "external_send_claimed": False, "fixed_claimed": False,
+        "gating_authorized": False, "fixture_counts_as_live": False,
+        "silent_skips": 0, "live": False, "fixture": False,
+    }
+    receipt["receipt_hash"] = _hash(receipt)
+    return {"ok": True, "action": "delivery_watch", **receipt}
+
+
 _ACTIONS = ("status", "birth", "coverage", "ultralight", "think",
             "plan", "verify", "corpus", "audit", "watch",
-            "deliver", "deliver_verify")
+            "deliver", "deliver_verify",
+            "delivery_audit", "delivery_watch")
 
 
 def universal_devon(action: str = "status", query: str = "",
@@ -585,6 +702,10 @@ def universal_devon(action: str = "status", query: str = "",
             act = "think"
         elif "corpus" in q or "held" in q:
             act = "corpus"
+        elif "delivery" in q and "watch" in q:
+            act = "delivery_watch"
+        elif "delivery" in q and "audit" in q:
+            act = "delivery_audit"
         elif "deliver" in q:
             act = "deliver"
         elif "audit" in q:
@@ -602,7 +723,9 @@ def universal_devon(action: str = "status", query: str = "",
                              "ultralight_measure", "critical_think",
                              "heldout_corpus", "universal_devon_audit",
                              "universal_devon_watch",
-                             "universal_devon_delivery"],
+                             "universal_devon_delivery",
+                             "universal_devon_delivery_audit",
+                             "universal_devon_delivery_watch"],
                 "silent_skips": 0, "live": False, "fixture": False}
     if act == "birth":
         return tool_birth(goal, gap, proposed_tool, proof, registry_names)
@@ -626,6 +749,10 @@ def universal_devon(action: str = "status", query: str = "",
                              authorize=authorize)
     if act == "deliver_verify":
         return deliver_verify(receipt)
+    if act == "delivery_audit":
+        return delivery_audit(receipts)
+    if act == "delivery_watch":
+        return delivery_watch(receipts)
     if act == "plan":
         cov = scenario_coverage(scenarios)
         if not cov.get("ok"):
@@ -683,7 +810,8 @@ def register(registry: Any) -> None:
             "idempotency": "true", "surfaces": ["brain", "http"]}},
         parameters={
             "action": "str — status|birth|coverage|ultralight|think|"
-                      "plan|verify|corpus|audit|watch|deliver|deliver_verify",
+                      "plan|verify|corpus|audit|watch|deliver|deliver_verify|"
+                      "delivery_audit|delivery_watch",
             "query": "str — plain words",
             "goal": "str", "gap": "str — named capability gap",
             "proposed_tool": "JSON {name}",
@@ -701,7 +829,9 @@ def register(registry: Any) -> None:
         examples=["birth a new tool for this gap",
                   "scenario coverage for all cases",
                   "ultra light measure this reasoning",
-                  "deliver the universal devon watch summary"],
+                  "deliver the universal devon watch summary",
+                  "audit the universal devon delivery",
+                  "watch the universal devon delivery"],
     )
     def universal_devon_tool(action: str = "status", query: str = "",
                              goal: str = "", gap: str = "",
