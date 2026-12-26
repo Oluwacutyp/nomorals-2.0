@@ -493,6 +493,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/wiki", "devon_wiki"),
     ("GET", "/v1/devon/pagewise", "devon_pagewise"),
     ("POST", "/v1/devon/pagewise", "devon_pagewise"),
+    ("GET", "/v1/devon/commerce", "devon_commerce"),
+    ("POST", "/v1/devon/commerce", "devon_commerce"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -658,6 +660,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/wiki": "Wiki create/edit/retitle/revert/template/import/from_memory/board/remove/reparent/move/metadata/canonical_new/backup/repair/restore + reads (JSON {action, slug, title, body, query, text, type, category, parent, summary, note, subcategory, cover, prev, next, path, new_slug, tag, tags, order, rev, days, threshold, payload, replace, prefix, limit, offset}; writes POST-only, backup confined to the workspace)",
     "GET /v1/devon/pagewise": "Pagewise status/home/actions/positions/levels/info/inspect/pages/fonts/images/annotations/parity/attribution paged (?action=actions&limit=5&offset=5 | ?action=info&source=doc.pdf | ?action=status; local PDF organ, workspace-confined, provenance named)",
     "POST /v1/devon/pagewise": "Pagewise merge/select/delete/reorder/rotate/crop/stamp/compress/repair/protect/unlock/archive/scan/sign/annotate/metadata + reads (JSON {action, sources, source, output, ranges, pages, order, degrees, box, text, position, password, owner_password, level, images, rect, title, page, author, limit, offset}; writes POST-only, passwords never in a query string, paths confined to the workspace, original never clobbered)",
+    "GET /v1/devon/commerce": "Commerce status/home/actions/providers/carriers/marketplaces/stores/store/recovery/cart/products/page/pay/invoice/subscribe/ship/reconcile/ticket/report/tax/sale/loyalty/stock/sell/digest/order_status/besttimes reads paged (?action=providers&limit=2&offset=2 | ?action=products | ?action=status; same durable store as /store, money integer minor units, provenance named)",
+    "POST /v1/devon/commerce": "Commerce provision/cart_webhook/run_due_steps/cart_expire/dunning_tick + write subs (products add, pay charge/refund, invoice create, stock set, sale record...) + reads (JSON {action, sub, product_id, name, price_minor, amount_minor, provider, reference, customer, carrier, weight_kg, distance_km, qty, days, event, limit, offset}; writes POST-only, secrets never in a query string, live charges never faked)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -6511,6 +6515,96 @@ class DevonEndpoints:
                                 or "pagewise_failed"),
                             str(out.get("error")
                                 or "pagewise failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_commerce(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 178: composed commerce query; GET reads only, writes
+        # (money moves, provision, cart/dunning) POST-only so secrets
+        # never ride a query string; store under NM_HOME.
+        from nomorals.tools.commerce import (commerce_is_write,
+                                             commerce_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        action = str(src.get("action") or "status").strip().lower() \
+            .replace("-", "_")
+        sub = str(src.get("sub") or "").strip().lower()
+        if not is_post and commerce_is_write(action, sub):
+            raise HttpError(400, "bad_input",
+                            f"{action} {sub} is POST-only".strip())
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0)):
+            raw = src.get(name_)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                fields[name_] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer") from None
+        for name_ in ("price_minor", "amount_minor", "stock", "qty",
+                      "days", "grace_days"):
+            raw = src.get(name_)
+            if raw in (None, ""):
+                continue
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                fields[name_] = int(raw)
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer") from None
+        for name_ in ("weight_kg", "distance_km"):
+            raw = src.get(name_)
+            if raw in (None, ""):
+                continue
+            if isinstance(raw, bool):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a number")
+            try:
+                fields[name_] = float(raw)
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a number") from None
+        for name_ in ("sub", "store_id", "engine", "business",
+                      "base_url", "site_url", "admin_email",
+                      "admin_password", "product_id", "name",
+                      "currency", "category", "description", "tags",
+                      "fmt", "provider", "reference", "customer",
+                      "channel", "dispute_id", "outcome", "resolution",
+                      "reason", "invoice_id", "payment_reference",
+                      "interval", "subscription_id", "carrier",
+                      "waybill", "order_ref", "recipient", "message",
+                      "priority", "phone", "ticket_id", "assignee",
+                      "template", "filter", "month", "jurisdiction",
+                      "post_id", "kind", "product", "marketplace",
+                      "listing_id", "url", "query"):
+            raw = src.get(name_)
+            if raw is None:
+                continue
+            if not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            fields[name_] = raw
+        if src.get("event") is not None:
+            fields["event"] = src["event"]
+        home = os.environ.get("NM_HOME") or os.path.expanduser(
+            "~/.nomorals")
+        out = commerce_query(action=action, home=home, **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403,
+                      "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "commerce_failed"),
+                            str(out.get("error")
+                                or "commerce failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_figcraft(self, request: Request) -> tuple[int, str, bytes]:

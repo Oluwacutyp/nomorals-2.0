@@ -174,8 +174,11 @@ def rate_quote(carrier_name: str, *, origin: Address, destination: Address,
     live quote into a different number.
     """
     carrier = _carrier(carrier_name)
-    if weight_kg <= 0:
+    if not math.isfinite(weight_kg) or weight_kg <= 0:
         raise ValueError("weight_kg must be positive")
+    if distance_km is not None and (
+            not math.isfinite(distance_km) or distance_km < 0):
+        raise ValueError("distance_km must be a non-negative number")
     if live_quote is not None:
         result = live_quote(carrier=carrier, origin=origin,
                             destination=destination, weight_kg=weight_kg,
@@ -206,6 +209,9 @@ def eta(carrier_name: str, *, distance_km: float | None = None,
         same_city: bool = False) -> dict[str, Any]:
     """Estimated delivery window from distance bands (planning figure)."""
     carrier = _carrier(carrier_name)
+    if distance_km is not None and (
+            not math.isfinite(distance_km) or distance_km < 0):
+        raise ValueError("distance_km must be a non-negative number")
     if carrier_name.lower() == "kwik" or same_city:
         window = "2–6 hours (same-day)"
     elif distance_km is None:

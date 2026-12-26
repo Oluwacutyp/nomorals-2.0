@@ -29,6 +29,7 @@ Honesty rules, inherited from the organs:
 from __future__ import annotations
 
 import json
+import math
 import time
 import uuid
 from datetime import datetime, timezone
@@ -301,6 +302,9 @@ def _products(store: CommerceStore, rest: str) -> str:
                 product["stock"] = int(fields[2])
             except ValueError:
                 return f"stock must be an integer, got {fields[2]!r}"
+            if product["stock"] < 0:
+                return ("stock must be a non-negative integer, "
+                        f"got {fields[2]!r}")
         if len(fields) > 3 and fields[3]:
             product["description"] = fields[3]
         if len(fields) > 4 and fields[4]:
@@ -657,12 +661,16 @@ def _ship(store: CommerceStore, rest: str) -> str:
             weight = float(tokens[1])
         except ValueError:
             return f"weight_kg must be a number, got {tokens[1]!r}"
+        if not math.isfinite(weight) or weight <= 0:
+            return "weight_kg must be positive"
         distance = None
         if fields and fields[0]:
             try:
                 distance = float(fields[0])
             except ValueError:
                 return f"distance_km must be a number, got {fields[0]!r}"
+            if not math.isfinite(distance) or distance < 0:
+                return "distance_km must be a non-negative number"
         quote = rate_quote(tokens[0], origin=_empty_address(),
                            destination=_empty_address(), weight_kg=weight,
                            distance_km=distance)
@@ -683,6 +691,8 @@ def _ship(store: CommerceStore, rest: str) -> str:
                 distance = float(fields[0])
             except ValueError:
                 return f"distance_km must be a number, got {fields[0]!r}"
+            if not math.isfinite(distance) or distance < 0:
+                return "distance_km must be a non-negative number"
         if len(fields) > 1 and fields[1].strip().lower() in ("same-city", "same", "yes"):
             same_city = True
         result = _eta(tokens[0], distance_km=distance, same_city=same_city)
@@ -1065,12 +1075,16 @@ def _tax(rest: str) -> str:
 # CommerceStore; nothing here invents data.
 
 
-def _days_window(rest: str, default: float = 7.0) -> float:
-    try:
-        return float((rest or "").strip().split()[0]) \
-            if (rest or "").strip() else default
-    except ValueError:
+def _days_window(rest: str, default: float = 7.0) -> float | None:
+    """Positive finite day window, or None for garbage (never a
+    silently-defaulted or negative window)."""
+    if not (rest or "").strip():
         return default
+    try:
+        days = float((rest or "").strip().split()[0])
+    except ValueError:
+        return None
+    return days if math.isfinite(days) and days > 0 else None
 
 
 def _sale(store: CommerceStore, rest: str) -> str:
@@ -1133,6 +1147,8 @@ def _sale(store: CommerceStore, rest: str) -> str:
         return "\n".join(lines)
     if sub == "list":
         days = _days_window(arg)
+        if days is None:
+            return "usage: /store sale list [days] — days must be positive"
         since = time.time() - days * 86400
         sales = [s for s in store.list_sales()
                  if float(s.get("ts") or 0) >= since]
@@ -1151,6 +1167,8 @@ def _sale(store: CommerceStore, rest: str) -> str:
         return "\n".join(lines)
     if sub == "whatsold":
         days = _days_window(arg)
+        if days is None:
+            return "usage: /store sale whatsold [days] — days must be positive"
         since = time.time() - days * 86400
         gw = store.gateway()
         return what_sold_report(
@@ -1453,6 +1471,8 @@ def _digest(store: CommerceStore, rest: str, *,
     from .ops import business_digest
 
     days = _days_window(rest, default=1.0)
+    if days is None:
+        return "usage: /store digest [days] — days must be positive"
     db = None
     try:
         db_path = getattr(settings, "db_path", None) if settings else None
