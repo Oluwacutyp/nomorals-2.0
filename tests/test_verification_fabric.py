@@ -7,13 +7,18 @@ import inspect
 import time
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from nomorals.tools import verification_fabric as fabric
 from nomorals.tools.verification_fabric import (
-    chain_receipts, contract_check, fuzz_tool, generate_cases,
-    method_gate, minimize_case, mutate_contracts, normalize_spec,
-    parse_plain, resolve_action, run_cases, safety_class,
+    EXECUTE_ACTIONS, ProofLedger, chain_receipts, contract_check,
+    contract_hash, fuzz_tool, generate_cases, method_gate,
+    minimize_case, mutate_contracts, normalize_spec, parse_plain,
+    resolve_action, run_cases, safety_class, sweep_registry,
     verification_fabric, verify_chain,
+)
+from nomorals.tools.verification_fabric import (
+    register as register_fabric,
 )
 
 
@@ -616,6 +621,515 @@ class F8GenerationHonesty(unittest.TestCase):
         out = resolve_action("contract", "fuzz echo_tool")
         self.assertFalse(out["ok"])
         self.assertIn("conflicts", out["error"])
+
+
+
+def _registry():
+    return {
+        "echo_tool": _spec(fn=_echo),
+        "writer_tool": _spec(name="writer_tool",
+                             capability="fs.write", fn=_echo),
+        "brain_tool": _spec(name="brain_tool", needs_brain=True,
+                            fn=_echo),
+        "broken_tool": _spec(
+            name="broken_tool", capability="", fn=_echo),
+    }
+
+
+class SweepTests(unittest.TestCase):
+    def test_contract_sweep_deterministic_and_unknown(self):
+        out = sweep_registry(_registry(), seed=7)
+        self.assertEqual([r["tool"] for r in out["rows"]],
+                         sorted(_registry()))
+        self.assertEqual(out["mode"], "fixture")
+        self.assertEqual(out["by_proof_level"]["unknown"], 4)
+        self.assertEqual(out["executed"], 0)
+        self.assertEqual(out["by_outcome"]["contract_only"], 3)
+        self.assertEqual(out["by_outcome"]["contract_findings"], 1)
+        again = sweep_registry(_registry(), seed=7)
+        self.assertEqual(
+            [r["receipt_sha256"] for r in out["rows"]],
+            [r["receipt_sha256"] for r in again["rows"]])
+
+    def test_executing_sweep_only_eligible(self):
+        book = ProofLedger()
+        out = sweep_registry(_registry(), seed=3, count=3,
+                             execute=True, ledger=book)
+        rows = {r["tool"]: r for r in out["rows"]}
+        self.assertEqual(rows["echo_tool"]["outcome"], "passed",
+                         rows["echo_tool"])
+        self.assertEqual(rows["echo_tool"]["proof_level"],
+                         "fixture")
+        for name in ("writer_tool", "brain_tool"):
+            self.assertEqual(rows[name]["outcome"],
+                             "contract_only")
+            self.assertEqual(rows[name]["proof_level"], "unknown")
+            self.assertTrue(rows[name]["execution_refused"])
+        self.assertEqual(rows["broken_tool"]["outcome"],
+                         "contract_findings")
+        self.assertEqual(out["executed"], 1)
+        self.assertEqual(book.summary()["entries"], 4)
+        self.assertTrue(book.verify()["chain_valid"])
+        self.assertFalse(book.summary()["authenticated"])
+
+    def test_cap_truncation_named_and_caps_refuse(self):
+        out = sweep_registry(_registry(), cap=2, offset=1)
+        self.assertEqual(out["selected"], 2)
+        self.assertEqual(out["truncated"], 1)
+        self.assertEqual(out["next_offset"], 3)
+        for kwargs in ({"cap": 0}, {"cap": 10_000},
+                       {"offset": -1}, {"count": 10_000},
+                       {"sweep_deadline_s": 0},
+                       {"names": ["ghost_tool"]},
+                       {"names": ["echo_tool", "echo_tool"]}):
+            with self.assertRaises(ValueError, msg=str(kwargs)):
+                sweep_registry(_registry(), **kwargs)
+
+    def test_names_selection_and_deadline_skipped(self):
+        out = sweep_registry(_registry(),
+                             names=["echo_tool", "writer_tool"])
+        self.assertEqual([r["tool"] for r in out["rows"]],
+                         ["echo_tool", "writer_tool"])
+        ticks = iter([0.0, 100.0, 100.0, 100.0, 100.0, 100.0])
+        out = sweep_registry(
+            {"echo_tool": _spec(fn=_echo)}, execute=True,
+            sweep_deadline_s=10,
+            _monotonic=lambda: next(ticks))
+        self.assertEqual(out["rows"][0]["outcome"],
+                         "deadline_skipped")
+        self.assertEqual(out["rows"][0]["proof_level"], "unknown")
+
+    def test_contract_hash_moves_with_rungs_and_schema(self):
+        base = contract_hash(_spec(fn=_echo))
+        self.assertEqual(base, contract_hash(_spec()))
+        runged = _spec(action_capabilities={"wipe": "fs.write"})
+        self.assertNotEqual(base, contract_hash(runged))
+        changed = _spec()
+        changed["parameters"]["properties"]["word"] = {
+            "type": "string", "maxLength": 64}
+        self.assertNotEqual(base, contract_hash(changed))
+        self.assertEqual(
+            normalize_spec(runged)["action_capabilities"],
+            {"wipe": "fs.write"})
+
+
+class LedgerTests(unittest.TestCase):
+    def _book(self):
+        book = ProofLedger()
+        sweep_registry(_registry(), seed=3, count=2,
+                       execute=True, ledger=book)
+        return book
+
+    def test_export_import_roundtrip(self):
+        book = self._book()
+        exported = book.export()
+        restored = ProofLedger.from_export(book.export_json())
+        self.assertEqual(restored.summary()["entries"], 4)
+        self.assertEqual(restored.summary()["head_hash"],
+                         exported["head_hash"])
+        self.assertEqual(
+            restored.latest_per_tool()["echo_tool"]["outcome"],
+            "passed")
+        self.assertFalse(exported["authenticated"])
+
+    def test_tamper_detected_by_index(self):
+        book = self._book()
+        for mutate in (
+                lambda e: e["entries"][1].update(
+                    outcome="passed"),
+                lambda e: e["entries"][0].update(
+                    proof_level="live"),
+                lambda e: e.update(head_hash="0" * 64),
+                lambda e: e.update(count=99),
+                lambda e: e["entries"].pop()):
+            exported = book.export()
+            mutate(exported)
+            with self.assertRaises(ValueError):
+                ProofLedger.from_export(exported)
+
+    def test_latest_and_summary(self):
+        book = self._book()
+        sweep_registry({"echo_tool": _spec(fn=_echo)}, seed=9,
+                       count=2, execute=True, ledger=book)
+        latest = book.latest_per_tool()["echo_tool"]
+        self.assertEqual(latest["seed"], 9)
+        summary = book.summary()
+        self.assertEqual(summary["entries"], 5)
+        self.assertEqual(summary["tools_covered"], 4)
+        self.assertEqual(summary["by_proof_level"]["fixture"], 2)
+        self.assertEqual(summary["by_proof_level"]["unknown"], 3)
+        self.assertTrue(summary["chain_valid"])
+        self.assertFalse(summary["authenticated"])
+        self.assertIn("does not authenticate origin",
+                      summary["integrity"])
+
+    def test_stale_hash_age_missing_and_no_proof(self):
+        book = ProofLedger()
+        book.append(
+            tool="echo_tool",
+            contract_hash=contract_hash(_spec()), seed=1,
+            proof_level="fixture", outcome="passed",
+            receipt_hash="a" * 64,
+            recorded_at="2026-01-01T00:00:00+00:00")
+        book.append(
+            tool="gone_tool", contract_hash="b" * 64, seed=1,
+            proof_level="live", outcome="passed",
+            receipt_hash="c" * 64,
+            recorded_at="2026-01-01T00:00:00+00:00")
+        changed = _spec()
+        changed["description"] = "Echo differently now."
+        out = book.stale(
+            {"echo_tool": changed, "new_tool": _spec(
+                name="new_tool")},
+            max_age_s=3600, now="2026-01-03T00:00:00+00:00")
+        self.assertEqual(out["summary"]["stale"], 1)
+        self.assertEqual(
+            set(out["stale"][0]["reasons"]),
+            {"contract_hash_changed", "age_exceeded"})
+        self.assertEqual(out["no_proof"], ["new_tool"])
+        self.assertEqual(out["tool_missing"], ["gone_tool"])
+        fresh = book.stale({"echo_tool": _spec()},
+                           max_age_s=10**7,
+                           now="2026-01-01T01:00:00+00:00")
+        self.assertEqual(fresh["summary"]["fresh"], 1)
+        with self.assertRaises(ValueError):
+            book.stale({}, max_age_s=-1)
+
+    def test_append_refuses_bad_labels(self):
+        book = ProofLedger()
+        with self.assertRaises(ValueError):
+            book.append(tool="x", contract_hash="a" * 64, seed=1,
+                        proof_level="proven", outcome="passed",
+                        receipt_hash="b" * 64)
+        with self.assertRaises(ValueError):
+            book.append(tool="x", contract_hash="short", seed=1,
+                        proof_level="live", outcome="passed",
+                        receipt_hash="b" * 64)
+        self.assertEqual(book.summary()["entries"], 0)
+
+
+class SweepSurfaceTests(unittest.TestCase):
+    def test_plain_words_sweep_ledger_stale(self):
+        self.assertEqual(parse_plain("sweep registry proofs"),
+                         {"action": "sweep", "seed": 1})
+        self.assertEqual(
+            parse_plain("run sweep registry proofs seed 7 cap 9"),
+            {"action": "sweep_run", "seed": 7, "cap": 9})
+        self.assertEqual(parse_plain("proof ledger summary"),
+                         {"action": "ledger_summary"})
+        self.assertEqual(parse_plain("stale proofs 7 days"),
+                         {"action": "ledger_stale",
+                          "max_age_s": 604800})
+        self.assertEqual(parse_plain("latest proofs"),
+                         {"action": "ledger_latest"})
+
+    def test_surface_sweep_records_only_on_execute(self):
+        book = ProofLedger()
+        out = verification_fabric("sweep", specs=_registry(),
+                                  ledger=book, count=2)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(book.summary()["entries"], 0)
+        out = verification_fabric(
+            "ask", text="run sweep registry proofs seed 3",
+            specs=_registry(), ledger=book, count=2)
+        self.assertEqual(out["executed"], 1, out)
+        self.assertEqual(book.summary()["entries"], 4)
+        summary = verification_fabric("ledger_summary",
+                                      ledger=book)
+        self.assertEqual(summary["tools_covered"], 4)
+        stale = verification_fabric(
+            "ledger_stale", specs=_registry(), ledger=book,
+            max_age_s=10**7)
+        self.assertEqual(stale["summary"]["fresh"], 4)
+
+    def test_surface_import_tamper_refused_unchanged(self):
+        book = ProofLedger()
+        sweep_registry(_registry(), count=2, execute=True,
+                       ledger=book)
+        exported = book.export()
+        target = ProofLedger()
+        out = verification_fabric("ledger_import", ledger=target,
+                                  ledger_data=exported)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(target.summary()["entries"], 4)
+        exported["entries"][0]["outcome"] = "passed"
+        out = verification_fabric("ledger_import", ledger=target,
+                                  ledger_data=exported)
+        self.assertFalse(out["ok"])
+        self.assertEqual(target.summary()["entries"], 4)
+
+
+class Striker58Finding1GetCase(unittest.TestCase):
+    """GET executes via case bypass (sweep_run/run/fuzz/import)."""
+
+    def test_every_execute_action_mixed_case_is_405_on_get(self):
+        for action in EXECUTE_ACTIONS:
+            for spelling in (action.upper(), action.title(),
+                             " " + action.upper() + " ",
+                             action.replace("_", "-").upper()):
+                gate = method_gate("GET", spelling)
+                self.assertFalse(gate["ok"], (action, spelling))
+                self.assertEqual(gate["http_status"], 405,
+                                 (action, spelling))
+
+    def test_endpoint_get_mixed_case_is_405(self):
+        from nomorals.api.devon_endpoints import (
+            DevonEndpoints, HttpError)
+        service = object.__new__(DevonEndpoints)
+        for action in EXECUTE_ACTIONS:
+            request = SimpleNamespace(
+                handler=SimpleNamespace(command="GET"),
+                query={"action": action.upper(), "cap": "1"})
+            with self.assertRaises(HttpError) as caught:
+                service.h_devon_verify_fabric(request)
+            self.assertEqual(caught.exception.status, 405, action)
+        request = SimpleNamespace(
+            handler=SimpleNamespace(command="GET"),
+            query={"text": "run sweep registry proofs"})
+        with self.assertRaises(HttpError) as caught:
+            service.h_devon_verify_fabric(request)
+        self.assertEqual(caught.exception.status, 405)
+
+
+class Striker58Finding2ActionCapabilities(unittest.TestCase):
+    """Write sub-actions must not ride a read grant."""
+
+    def test_write_subaction_never_executes_in_sweep(self):
+        calls = []
+
+        def wipe(action="wipe"):
+            calls.append(action)
+            return {"ok": True}
+
+        spec = _spec(
+            name="wiper",
+            action_capabilities={"wipe": "fs.write"},
+            parameters={"type": "object", "properties": {
+                "action": {"type": "string",
+                           "enum": ["wipe"]}},
+                "required": ["action"]},
+            fn=wipe)
+        out = sweep_registry({"wiper": spec}, execute=True,
+                             count=1)
+        row = out["rows"][0]
+        self.assertEqual(calls, [])
+        self.assertEqual(row["outcome"], "contract_only")
+        self.assertEqual(row["proof_level"], "unknown")
+        self.assertTrue(any("fs.write" in blocker
+                            for blocker in row["blockers"]))
+
+    def test_fabric_declaration_is_honest(self):
+        captured = {}
+
+        class FakeRegistry:
+            def register(self, name, **kwargs):
+                captured.update(name=name, **kwargs)
+
+                def decorate(fn):
+                    captured["fn"] = fn
+                    return fn
+                return decorate
+
+        register_fabric(FakeRegistry())
+        self.assertEqual(captured["capability"], "verify.run")
+        self.assertFalse(captured["annotations"]["read_only"])
+        self.assertFalse(captured["annotations"]["idempotent"])
+        self.assertEqual(
+            captured["metadata"]["graph"]["idempotency"],
+            "false")
+        declared = _spec(
+            name="verify_fabric",
+            capability=captured["capability"],
+            annotations=captured["annotations"],
+            metadata=captured["metadata"])
+        self.assertFalse(safety_class(
+            normalize_spec(declared))["safe_to_execute"])
+
+
+class Striker58Finding3LedgerHonesty(unittest.TestCase):
+    """Forgeable/rollback-able ledger must not overclaim."""
+
+    def _entry(self, book, tool="echo_tool", **over):
+        kwargs = {"tool": tool, "contract_hash": "a" * 64,
+                  "seed": 1, "proof_level": "fixture",
+                  "outcome": "passed", "receipt_hash": "b" * 64}
+        kwargs.update(over)
+        return book.append(**kwargs)
+
+    def test_import_never_rolls_back_or_diverges(self):
+        book = ProofLedger()
+        self._entry(book)
+        self._entry(book, seed=2)
+        with self.assertRaises(ValueError):
+            book.load_export(ProofLedger().export())
+        shorter = ProofLedger()
+        shorter.load_export(book.export())
+        self._entry(book, seed=3)
+        with self.assertRaises(ValueError):
+            book.load_export(shorter.export())
+        divergent = ProofLedger()
+        for seed in (1, 2, 3):
+            self._entry(divergent, tool="other_tool", seed=seed)
+        with self.assertRaises(ValueError):
+            book.load_export(divergent.export())
+        self.assertEqual(book.summary()["entries"], 3)
+        self.assertEqual(
+            book.latest_per_tool()["echo_tool"]["seed"], 3)
+
+    def test_import_extends_and_identical_is_noop(self):
+        book = ProofLedger()
+        self._entry(book)
+        target = ProofLedger()
+        self.assertEqual(
+            target.load_export(book.export())["imported_added"],
+            1)
+        self.assertEqual(
+            target.load_export(book.export())["imported_added"],
+            0)
+        self._entry(book, seed=2)
+        extended = target.load_export(book.export())
+        self.assertEqual(extended["imported_added"], 1)
+        self.assertEqual(extended["entries"], 2)
+
+    def test_forgery_is_labelled_unauthenticated(self):
+        forged = ProofLedger()
+        self._entry(forged, tool="never_ran",
+                    proof_level="live")
+        target = ProofLedger()
+        summary = target.load_export(forged.export())
+        self.assertFalse(summary["authenticated"])
+        self.assertIn("does not authenticate origin",
+                      summary["integrity"])
+        claiming = forged.export()
+        claiming["authenticated"] = True
+        with self.assertRaises(ValueError):
+            ProofLedger.from_export(claiming)
+
+    def test_future_and_inconsistent_entries_refused(self):
+        book = ProofLedger()
+        with self.assertRaises(ValueError):
+            self._entry(
+                book,
+                recorded_at="2999-01-01T00:00:00+00:00")
+        with self.assertRaises(ValueError):
+            self._entry(book, outcome="contract_only",
+                        proof_level="live")
+        with self.assertRaises(ValueError):
+            self._entry(book, outcome="passed",
+                        proof_level="unknown")
+        with self.assertRaises(ValueError):
+            self._entry(book, action="sweep")
+        entry = {
+            "seq": 0, "tool": "never_ran",
+            "contract_hash": "c" * 64, "seed": 1,
+            "proof_level": "live", "outcome": "passed",
+            "action": "sweep_run",
+            "recorded_at": "2999-01-01T00:00:00+00:00",
+            "retrieved_at": "2999-01-01T00:00:00+00:00",
+            "receipt_hash": "d" * 64,
+            "previous_hash": "genesis"}
+        entry["entry_hash"] = ProofLedger._entry_hash(entry)
+        export = {"format": fabric.LEDGER_FORMAT, "count": 1,
+                  "head_hash": entry["entry_hash"],
+                  "entries": [entry]}
+        with self.assertRaises(ValueError):
+            ProofLedger.from_export(export)
+        self.assertEqual(book.summary()["entries"], 0)
+
+
+class Striker58Finding4SweepDeadline(unittest.TestCase):
+    """Sweep deadline must bound execution, not just its start."""
+
+    def test_slow_tool_is_bounded_by_sweep_deadline(self):
+        def slow(word, times=1, loud=False):
+            time.sleep(2)
+            return {"ok": True}
+
+        book = ProofLedger()
+        started = time.monotonic()
+        out = sweep_registry(
+            {"slow_tool": _spec(name="slow_tool", fn=slow)},
+            execute=True, count=1, deadline_s=5,
+            sweep_deadline_s=1, ledger=book)
+        self.assertLess(time.monotonic() - started, 1.6)
+        row = out["rows"][0]
+        self.assertEqual(row["outcome"], "deadline_exceeded", row)
+        self.assertTrue(row["executed"])
+        self.assertEqual(
+            out["by_outcome"]["deadline_exceeded"], 1)
+        self.assertEqual(
+            book.latest_per_tool()["slow_tool"]["outcome"],
+            "deadline_exceeded")
+
+    def test_tool_after_budget_is_skipped_unexecuted(self):
+        calls = []
+
+        def slow(word, times=1, loud=False):
+            calls.append("slow")
+            time.sleep(2)
+            return {"ok": True}
+
+        def fast(word, times=1, loud=False):
+            calls.append("fast")
+            return {"ok": True}
+
+        out = sweep_registry(
+            {"a_slow": _spec(name="a_slow", fn=slow),
+             "b_fast": _spec(name="b_fast", fn=fast)},
+            execute=True, count=1, deadline_s=5,
+            sweep_deadline_s=1)
+        rows = {r["tool"]: r for r in out["rows"]}
+        self.assertEqual(rows["a_slow"]["outcome"],
+                         "deadline_exceeded")
+        self.assertEqual(rows["b_fast"]["outcome"],
+                         "deadline_skipped")
+        self.assertEqual(rows["b_fast"]["proof_level"],
+                         "unknown")
+        self.assertNotIn("fast", calls)
+
+
+class Striker58Finding5LedgerCap(unittest.TestCase):
+    """Cap failure must not leave partial execution/appends."""
+
+    def test_cap_refusal_happens_before_any_execution(self):
+        calls = []
+
+        def echo(word, times=1, loud=False):
+            calls.append(word)
+            return {"ok": True}
+
+        registry = {"a_tool": _spec(name="a_tool", fn=echo),
+                    "b_tool": _spec(name="b_tool", fn=echo)}
+        book = ProofLedger()
+        with patch.object(fabric, "MAX_LEDGER_ENTRIES", 1):
+            with self.assertRaises(ValueError):
+                sweep_registry(registry, execute=True, count=1,
+                               ledger=book)
+        self.assertEqual(calls, [])
+        self.assertEqual(book.summary()["entries"], 0)
+
+    def test_reservation_cannot_be_stolen_by_direct_append(self):
+        book = ProofLedger()
+        book.append(tool="a_tool", contract_hash="a" * 64,
+                    seed=1, proof_level="fixture",
+                    outcome="passed", receipt_hash="b" * 64)
+        with patch.object(fabric, "MAX_LEDGER_ENTRIES", 2):
+            with book.reservation(1) as token:
+                with self.assertRaises(ValueError):
+                    book.append(
+                        tool="b_tool",
+                        contract_hash="a" * 64, seed=1,
+                        proof_level="fixture",
+                        outcome="passed",
+                        receipt_hash="b" * 64)
+                book.append(tool="b_tool",
+                            contract_hash="a" * 64, seed=1,
+                            proof_level="fixture",
+                            outcome="passed",
+                            receipt_hash="b" * 64,
+                            _reservation=token)
+        self.assertEqual(book.summary()["entries"], 2)
+        self.assertEqual(book.summary()["reserved_entries"], 0)
 
 
 if __name__ == "__main__":

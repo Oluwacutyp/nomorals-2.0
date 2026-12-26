@@ -28,11 +28,26 @@ author opt-in (``metadata["verification"]["execute"] is True``).
 Bounds are total, not per-case: one wall-clock budget per action,
 execution stops after the first timeout (at most one abandoned
 worker thread), and result size is bounded during encoding.
+
+The sweep walks the registry in deterministic name order under an
+explicit cap (refused, never clamped): every selected tool gets a
+contract check, only safety-eligible tools execute (live: only
+allowlisted/opted-in, through registry dispatch), and the rest
+stay contract-only with proof unknown. The sweep deadline is a
+hard budget shared by every case call, and ledger capacity for
+the whole selection is reserved before anything executes, so a
+cap refusal never leaves partial execution behind. The proof
+ledger is append-only within a process — import is extend-only
+and cannot roll history back or swap in a divergent chain — and
+hash-chained with an UNKEYED sha256: that detects edits that do
+not rehash, it does not authenticate origin, so entries are
+recorded claims, never signed proof, and every surface says so.
 """
 
 from __future__ import annotations
 
 import base64
+import contextlib
 import copy
 import hashlib
 import inspect
@@ -54,6 +69,25 @@ MAX_TOTAL_BUDGET_S = 60
 DEFAULT_TOTAL_BUDGET_S = 30
 MAX_RESULT_BYTES = 262_144
 MAX_STRING = 512
+MAX_SWEEP_TOOLS = 2048
+MAX_SWEEP_DEADLINE_S = 300
+MAX_LEDGER_ENTRIES = 100_000
+MAX_PROOF_AGE_S = 315_360_000
+LEDGER_FORMAT = "verification-fabric-proof-ledger/1"
+SWEEP_OUTCOMES = ("passed", "findings", "contract_findings",
+                  "contract_only", "deadline_skipped",
+                  "deadline_exceeded")
+# Outcomes that mean the tool actually ran; every other outcome
+# must carry proof_level unknown, in rows and ledger alike.
+EXECUTED_OUTCOMES = frozenset({"passed", "findings",
+                               "deadline_exceeded"})
+LEDGER_INTEGRITY = ("unkeyed sha256 hash chain: detects edits "
+                    "that do not rehash, does not authenticate "
+                    "origin; entries are recorded claims, not "
+                    "signed proof")
+# How far ahead of this process's clock a ledger timestamp may
+# sit before it reads as forged rather than skewed.
+MAX_CLOCK_SKEW_S = 300
 RECEIPT_VERSION = 2
 
 #: Local read rungs only. Network egress (net.out, social.read,
@@ -2265,6 +2299,716 @@ def _live_runner(registry: Any, s: dict[str, Any],
     return runner
 
 
+# ------------------------------------------------------------------
+# Registry sweep: deterministic, bounded, reservation-first
+# ------------------------------------------------------------------
+
+def sweep_registry(specs: Any, *, seed: int = 1, count: int = 4,
+                   deadline_s: int = 5, sweep_deadline_s: int = 60,
+                   cap: int = MAX_SWEEP_TOOLS, offset: int = 0,
+                   names: Any = None, execute: bool = False,
+                   ledger: Any = None, live_registry: Any = None,
+                   known_capabilities: Any = None,
+                   _monotonic: Callable[[], float] = time.monotonic,
+                   ) -> dict[str, Any]:
+    """Deterministic bounded sweep over registry tools.
+
+    Selection is name-sorted; ``offset``/``cap`` slice it and any
+    truncation is named with the next offset, never silent. Caps
+    out of bounds refuse, never clamp. Every selected tool gets a
+    contract check. Execution happens only when ``execute`` is
+    set AND the tool is eligible with a clean contract: fixture
+    specs must be safety-eligible with a callable (proof
+    ``fixture``); a live registry sweep must be allowlisted or
+    author-opted-in and dispatches through ``ToolRegistry.call``
+    (proof ``live``). Proof provenance is derived from the mode,
+    never caller-supplied. Everything else is contract-only,
+    proof unknown.
+
+    ``sweep_deadline_s`` is a hard budget shared by every case
+    call, not a starting gate: a tool that starts inside it gets
+    only the time left, and exhausting it mid-tool is the named
+    outcome ``deadline_exceeded``, never a pass. When a ledger
+    is supplied, capacity for the whole selection is reserved
+    before anything executes and one entry per selected tool is
+    appended; a cap refusal leaves no partial execution or
+    partial appends.
+    """
+    cap = _bounded_int(cap, "cap", 1, MAX_SWEEP_TOOLS)
+    offset = _bounded_int(offset, "offset", 0, MAX_SWEEP_TOOLS)
+    count = _bounded_int(count, "count", 1, MAX_CASES)
+    deadline_s = _bounded_int(deadline_s, "deadline_s", 1,
+                              MAX_DEADLINE_S)
+    sweep_deadline_s = _bounded_int(
+        sweep_deadline_s, "sweep_deadline_s", 1,
+        MAX_SWEEP_DEADLINE_S)
+    if isinstance(seed, bool) or not isinstance(seed, int):
+        raise ValueError(f"seed must be an integer, got {seed!r}")
+    live = live_registry is not None
+    proof_level = "live" if live else "fixture"
+    if isinstance(specs, dict):
+        spec_list = list(specs.values())
+    else:
+        spec_list = list(specs or [])
+    normalized = [normalize_spec(spec) for spec in spec_list]
+    by_name: dict[str, dict[str, Any]] = {}
+    for spec in normalized:
+        if spec["name"] in by_name:
+            raise ValueError(
+                f"duplicate tool name {spec['name']!r} in sweep "
+                "input; refused, selection must be unambiguous")
+        by_name[spec["name"]] = spec
+    ordered = [by_name[name] for name in sorted(by_name)]
+    total = len(ordered)
+    if names is not None:
+        if not isinstance(names, (list, tuple)) or not all(
+                isinstance(n, str) for n in names):
+            raise ValueError("names must be a list of tool names")
+        if len(set(names)) != len(names):
+            raise ValueError(
+                "names contains duplicates; refused, selection "
+                "must be unambiguous")
+        unknown = sorted(set(names) - set(by_name))
+        if unknown:
+            raise ValueError(
+                "names not in registry, refused: "
+                + ", ".join(unknown))
+        wanted = set(names)
+        ordered = [spec for spec in ordered
+                   if spec["name"] in wanted]
+    selected = ordered[offset:offset + cap]
+    truncated = len(ordered) - offset - len(selected)
+    # Reserve ledger capacity for the WHOLE selection before any
+    # tool executes (see ProofLedger.reservation).
+    with contextlib.ExitStack() as stack:
+        reservation = None
+        if ledger is not None:
+            if hasattr(ledger, "reservation"):
+                reservation = stack.enter_context(
+                    ledger.reservation(len(selected)))
+            else:
+                remaining_slots = MAX_LEDGER_ENTRIES - len(
+                    ledger.entries())
+                if len(selected) > remaining_slots:
+                    raise ValueError(
+                        f"sweep selected {len(selected)} tools "
+                        f"but the proof ledger has "
+                        f"{remaining_slots} of "
+                        f"{MAX_LEDGER_ENTRIES} entries left; "
+                        "refused before executing anything, "
+                        "never partially recorded")
+        started = _monotonic()
+        rows: list[dict[str, Any]] = []
+        for spec in selected:
+            name = spec["name"]
+            chash = contract_hash(spec)
+            contract = contract_check(
+                spec, known_capabilities=known_capabilities)
+            safety = contract["safety"]
+            if live:
+                eligible = bool(
+                    safety["live_execution_allowed"])
+                blockers = list(safety["live_blockers"])
+            else:
+                eligible = bool(safety["safe_to_execute"]
+                                and callable(spec["fn"]))
+                blockers = list(safety["blockers"])
+                if safety["safe_to_execute"] \
+                        and not callable(spec["fn"]):
+                    blockers.append(
+                        "no callable handler to execute")
+            row: dict[str, Any] = {
+                "tool": name, "contract_hash": chash,
+                "contract_clean": contract["contract_clean"],
+                "findings": [f["code"]
+                             for f in contract["findings"]],
+                "eligible_to_execute": eligible,
+                "blockers": blockers,
+                "executed": False, "proof_level": "unknown",
+            }
+            remaining = sweep_deadline_s - (_monotonic() - started)
+            if not contract["contract_clean"]:
+                row["outcome"] = "contract_findings"
+            elif not execute or not eligible:
+                row["outcome"] = "contract_only"
+                if execute and not eligible:
+                    row["execution_refused"] = blockers
+            elif remaining <= 0:
+                row["outcome"] = "deadline_skipped"
+                row["note"] = (
+                    f"sweep deadline {sweep_deadline_s}s "
+                    "exceeded before this tool; named, not "
+                    "executed, proof stays unknown")
+            else:
+                if live:
+                    runner = _live_runner(live_registry, spec)
+                    implementation = _implementation_identity(
+                        spec["fn"], spec)
+                    implementation["dispatch"] = \
+                        "ToolRegistry.call"
+                else:
+                    runner = spec["fn"]
+                    implementation = _implementation_identity(
+                        runner, spec)
+                # The sweep deadline bounds the run itself:
+                # the tool's total budget is only the time
+                # left in the sweep, shared across its cases.
+                run = _execute_run(
+                    spec, runner, proof_level, seed=seed,
+                    count=count, deadline_s=deadline_s,
+                    total_budget_s=remaining,
+                    implementation=implementation)
+                row["cases_run"] = run.get("cases_run", 0)
+                row["run_findings"] = [
+                    f["code"] for f in run.get("findings", [])]
+                if not run.get("receipt"):
+                    # Generation refused (unsupported schema
+                    # etc.): nothing executed, proof unknown.
+                    row["outcome"] = "contract_findings"
+                    row["findings"] = sorted(
+                        set(row["findings"])
+                        | set(row["run_findings"]))
+                else:
+                    row["executed"] = True
+                    row["proof_level"] = proof_level
+                    row["receipt"] = run["receipt"]
+                    elapsed = _monotonic() - started
+                    if "total_budget_exhausted" in \
+                            row["run_findings"] or (
+                            run.get("stopped") == "timeout_stop"
+                            and elapsed >= sweep_deadline_s - 0.05):
+                        row["outcome"] = "deadline_exceeded"
+                        row["note"] = (
+                            f"sweep deadline "
+                            f"{sweep_deadline_s}s exhausted "
+                            "during this tool; partial run is "
+                            "a finding, never a pass")
+                    else:
+                        row["outcome"] = (
+                            "passed" if run.get("passed")
+                            else "findings")
+            receipt = row.get("receipt") or {}
+            row["receipt_sha256"] = \
+                receipt.get("receipt_sha256") or _sha({
+                    "tool": name, "contract_hash": chash,
+                    "seed": seed, "outcome": row["outcome"],
+                    "finding_codes": row["findings"],
+                    "proof_level": row["proof_level"],
+                    "organ": "verification_fabric"})
+            if ledger is not None:
+                append_kwargs: dict[str, Any] = {}
+                if reservation is not None:
+                    append_kwargs["_reservation"] = reservation
+                entry = ledger.append(
+                    tool=name, contract_hash=chash, seed=seed,
+                    proof_level=row["proof_level"],
+                    outcome=row["outcome"],
+                    receipt_hash=row["receipt_sha256"],
+                    action="sweep_run" if execute else "sweep",
+                    **append_kwargs)
+                row["ledger_seq"] = entry["seq"]
+                row["ledger_entry_hash"] = entry["entry_hash"]
+            rows.append(row)
+        by_outcome = {outcome: 0 for outcome in SWEEP_OUTCOMES}
+        by_proof = {level: 0 for level in PROOF_LEVELS}
+        for row in rows:
+            by_outcome[row["outcome"]] += 1
+            by_proof[row["proof_level"]] += 1
+        return {
+            "ok": True, "organ": "verification_fabric",
+            "action": "sweep_run" if execute else "sweep",
+            "mode": "live" if live else "fixture",
+            "seed": seed, "execute": bool(execute),
+            "registry_tools": total,
+            "considered": len(ordered),
+            "offset": offset, "cap": cap,
+            "selected": len(rows),
+            "truncated": max(0, truncated),
+            "next_offset": (offset + len(rows)
+                            if truncated > 0 else None),
+            "eligible_to_execute": sum(
+                1 for r in rows if r["eligible_to_execute"]),
+            "executed": sum(1 for r in rows if r["executed"]),
+            "contract_clean": sum(
+                1 for r in rows if r["contract_clean"]),
+            "by_outcome": by_outcome, "by_proof_level": by_proof,
+            "bounds": {"cap": cap, "count": count,
+                       "deadline_s": deadline_s,
+                       "sweep_deadline_s": sweep_deadline_s},
+            "elapsed_ms": int((_monotonic() - started) * 1000),
+            "rows": rows,
+            "honesty": "contract-only tools keep proof_level "
+                       "unknown; executed proof is labelled "
+                       f"{proof_level} by derived provenance, "
+                       "never upgraded; receipts and ledger "
+                       "entries are unauthenticated recorded "
+                       "claims (unkeyed hash chain)",
+        }
+
+
+# ------------------------------------------------------------------
+# Contract identity + proof ledger: append-only in process,
+# extend-only import, unkeyed hash chain (recorded claims)
+# ------------------------------------------------------------------
+
+def contract_hash(spec: Any) -> str:
+    """Hash of the declared contract, handler excluded: any
+    schema, capability rung, annotation, or declaration change
+    moves it, which is exactly what makes a recorded proof
+    stale."""
+    return _spec_digest(normalize_spec(spec))
+
+
+def _parse_time(value: Any) -> datetime:
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"timestamp must be ISO text, got {value!r}")
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def _is_hash(value: Any) -> bool:
+    return isinstance(value, str) and re.fullmatch(
+        r"[0-9a-f]{64}", value) is not None
+
+
+def _entry_label_error(outcome: Any, proof_level: Any,
+                       action: Any) -> str | None:
+    """Outcome/proof/action must agree: a tool that did not run
+    cannot carry fixture/live proof, and a contract sweep cannot
+    claim an executed outcome. This stops inconsistent claims;
+    it cannot stop a consistent forgery (unkeyed chain)."""
+    if outcome not in SWEEP_OUTCOMES:
+        return (f"outcome {outcome!r} is not one of "
+                f"{SWEEP_OUTCOMES}")
+    if action not in ("sweep", "sweep_run"):
+        return f"action {action!r} is not sweep/sweep_run"
+    if outcome in EXECUTED_OUTCOMES:
+        if proof_level not in ("fixture", "live"):
+            return (f"executed outcome {outcome!r} must carry "
+                    "fixture/live proof, not "
+                    f"{proof_level!r}")
+        if action != "sweep_run":
+            return (f"executed outcome {outcome!r} cannot ride "
+                    f"action {action!r}")
+    elif proof_level != "unknown":
+        return (f"outcome {outcome!r} did not execute, so "
+                f"proof_level must be unknown, not "
+                f"{proof_level!r}")
+    return None
+
+
+class _LedgerReservation:
+    """Slots held for one sweep; consumed one per append."""
+
+    def __init__(self, count: int) -> None:
+        self.remaining = count
+
+
+class ProofLedger:
+    """Append-only proof entries chained by an unkeyed hash.
+
+    Each entry binds tool, contract hash, seed, proof level,
+    outcome, recorded/retrieved timestamps, and receipt hash to
+    the previous entry's hash. There is no update or delete;
+    correction is a newer entry, and latest-per-tool reads the
+    newest. Import is extend-only: the imported chain must
+    contain the current chain as an exact prefix, so history
+    cannot be rolled back, truncated, or swapped for a divergent
+    chain. What this does NOT do is authenticate origin: the
+    hash is unkeyed, so a wholly fabricated self-consistent
+    chain imports into an empty ledger. Entries are recorded
+    claims, never signed proof, and summaries say so.
+    """
+
+    def __init__(self, entries: Any = None) -> None:
+        self._lock = threading.Lock()
+        self._entries: list[dict[str, Any]] = []
+        self._reserved = 0
+        if entries:
+            verified = self._verify_entries(list(entries))
+            if not verified["chain_valid"]:
+                raise ValueError(
+                    "ledger entries fail chain verification at "
+                    f"index {verified['broken_at']}: "
+                    f"{verified['reason']}")
+            self._entries = [dict(e) for e in entries]
+
+    @staticmethod
+    def _entry_hash(body: dict[str, Any]) -> str:
+        return _sha({k: v for k, v in body.items()
+                     if k != "entry_hash"})
+
+    @classmethod
+    def _verify_entries(cls, entries: list) -> dict[str, Any]:
+        if len(entries) > MAX_LEDGER_ENTRIES:
+            return {"chain_valid": False, "broken_at": None,
+                    "reason": f"{len(entries)} entries exceeds cap "
+                              f"{MAX_LEDGER_ENTRIES}; refused, "
+                              "never truncated"}
+        previous = "genesis"
+        for index, entry in enumerate(entries):
+            def broken(reason: str) -> dict[str, Any]:
+                return {"chain_valid": False, "broken_at": index,
+                        "reason": reason}
+            if not isinstance(entry, dict):
+                return broken("entry is not an object")
+            if entry.get("seq") != index:
+                return broken(f"seq {entry.get('seq')!r} != {index}")
+            if entry.get("previous_hash") != previous:
+                return broken("previous_hash does not link to the "
+                              "prior entry")
+            if not str(entry.get("tool") or ""):
+                return broken("tool is empty")
+            if entry.get("proof_level") not in PROOF_LEVELS:
+                return broken("proof_level "
+                              f"{entry.get('proof_level')!r} unknown")
+            label_error = _entry_label_error(
+                entry.get("outcome"), entry.get("proof_level"),
+                entry.get("action"))
+            if label_error:
+                return broken(label_error)
+            if isinstance(entry.get("seed"), bool) or not isinstance(
+                    entry.get("seed"), int):
+                return broken("seed is not an integer")
+            for field in ("contract_hash", "receipt_hash"):
+                if not _is_hash(entry.get(field)):
+                    return broken(f"{field} is not a sha256 hash")
+            stamps = {}
+            for field in ("recorded_at", "retrieved_at"):
+                try:
+                    stamps[field] = _parse_time(entry.get(field))
+                except ValueError:
+                    return broken(f"{field} is not an ISO timestamp")
+            if stamps["retrieved_at"] < stamps["recorded_at"]:
+                return broken("retrieved_at precedes recorded_at")
+            horizon = datetime.now(timezone.utc).timestamp() \
+                + MAX_CLOCK_SKEW_S
+            if stamps["recorded_at"].timestamp() > horizon:
+                return broken(
+                    "recorded_at is in the future beyond clock "
+                    f"skew ({MAX_CLOCK_SKEW_S}s); refused")
+            if entry.get("entry_hash") != cls._entry_hash(entry):
+                return broken("entry_hash mismatch; entry was "
+                              "edited after recording")
+            previous = entry["entry_hash"]
+        return {"chain_valid": True, "broken_at": None,
+                "reason": "", "head_hash": previous,
+                "count": len(entries)}
+
+    def capacity_remaining(self) -> int:
+        with self._lock:
+            return (MAX_LEDGER_ENTRIES - len(self._entries)
+                    - self._reserved)
+
+    @contextlib.contextmanager
+    def reservation(self, count: int):
+        """Hold ``count`` entry slots for one sweep.
+
+        Refuses up front when the selection cannot fit, so the
+        sweep never executes tools it cannot record; slots are
+        consumed by appends carrying the token and released on
+        exit, and direct appends cannot steal them meanwhile.
+        """
+        if isinstance(count, bool) or not isinstance(count, int) \
+                or count < 0:
+            raise ValueError(
+                f"reservation count must be a non-negative "
+                f"integer, got {count!r}")
+        with self._lock:
+            available = (MAX_LEDGER_ENTRIES - len(self._entries)
+                         - self._reserved)
+            if count > available:
+                raise ValueError(
+                    f"sweep selected {count} tools but the proof "
+                    f"ledger has {available} of "
+                    f"{MAX_LEDGER_ENTRIES} entries left; refused "
+                    "before executing anything, never partially "
+                    "recorded")
+            self._reserved += count
+        token = _LedgerReservation(count)
+        try:
+            yield token
+        finally:
+            with self._lock:
+                self._reserved -= token.remaining
+                token.remaining = 0
+
+    def append(self, *, tool: str, contract_hash: str, seed: int,
+               proof_level: str, outcome: str, receipt_hash: str,
+               action: str = "sweep_run",
+               recorded_at: str | None = None,
+               retrieved_at: str | None = None,
+               _reservation: Any = None) -> dict[str, Any]:
+        if not str(tool or ""):
+            raise ValueError("ledger tool must be named")
+        if proof_level not in PROOF_LEVELS:
+            raise ValueError(
+                f"proof_level must be one of {PROOF_LEVELS}, "
+                f"got {proof_level!r}; never relabeled on entry")
+        label_error = _entry_label_error(outcome, proof_level,
+                                         action)
+        if label_error:
+            raise ValueError(label_error)
+        if isinstance(seed, bool) or not isinstance(seed, int):
+            raise ValueError(f"seed must be an integer, got {seed!r}")
+        for field, value in (("contract_hash", contract_hash),
+                             ("receipt_hash", receipt_hash)):
+            if not _is_hash(value):
+                raise ValueError(f"{field} must be a sha256 hash")
+        stamp = recorded_at or _now()
+        recorded = _parse_time(stamp)
+        retrieved = retrieved_at or stamp
+        if _parse_time(retrieved) < recorded:
+            raise ValueError("retrieved_at precedes recorded_at")
+        if recorded.timestamp() > datetime.now(
+                timezone.utc).timestamp() + MAX_CLOCK_SKEW_S:
+            raise ValueError(
+                "recorded_at is in the future beyond clock skew "
+                f"({MAX_CLOCK_SKEW_S}s); refused")
+        with self._lock:
+            if _reservation is not None:
+                if _reservation.remaining <= 0:
+                    raise ValueError(
+                        "ledger reservation exhausted; append "
+                        "refused, never truncated")
+                if len(self._entries) >= MAX_LEDGER_ENTRIES:
+                    raise ValueError(
+                        f"ledger at cap {MAX_LEDGER_ENTRIES} "
+                        "entries; append refused, never truncated")
+                _reservation.remaining -= 1
+                self._reserved -= 1
+            elif len(self._entries) + self._reserved \
+                    >= MAX_LEDGER_ENTRIES:
+                raise ValueError(
+                    f"ledger at cap {MAX_LEDGER_ENTRIES} entries "
+                    f"({self._reserved} reserved); append "
+                    "refused, never truncated")
+            entry = {
+                "seq": len(self._entries), "tool": str(tool),
+                "contract_hash": contract_hash, "seed": seed,
+                "proof_level": proof_level,
+                "outcome": str(outcome), "action": str(action),
+                "recorded_at": stamp, "retrieved_at": retrieved,
+                "receipt_hash": receipt_hash,
+                "previous_hash": (self._entries[-1]["entry_hash"]
+                                  if self._entries else "genesis"),
+            }
+            entry["entry_hash"] = self._entry_hash(entry)
+            self._entries.append(entry)
+            return dict(entry)
+
+    def entries(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [dict(e) for e in self._entries]
+
+    def verify(self) -> dict[str, Any]:
+        result = self._verify_entries(self.entries())
+        return {"ok": True, **result, "authenticated": False,
+                "integrity": LEDGER_INTEGRITY}
+
+    def export(self) -> dict[str, Any]:
+        entries = self.entries()
+        return {"format": LEDGER_FORMAT, "count": len(entries),
+                "head_hash": (entries[-1]["entry_hash"]
+                              if entries else "genesis"),
+                "authenticated": False,
+                "integrity": LEDGER_INTEGRITY,
+                "entries": entries}
+
+    def export_json(self) -> str:
+        return json.dumps(self.export(), sort_keys=True)
+
+    @classmethod
+    def from_export(cls, data: Any) -> "ProofLedger":
+        if isinstance(data, str):
+            try:
+                data = json.loads(data)
+            except ValueError as exc:
+                raise ValueError(
+                    f"ledger import is not valid JSON: {exc}"
+                ) from None
+        if not isinstance(data, dict):
+            raise ValueError("ledger import must be an export object")
+        if data.get("authenticated") is True:
+            raise ValueError(
+                "ledger export claims authentication, but format "
+                f"{LEDGER_FORMAT!r} is an unkeyed hash chain; "
+                "mislabelled import refused")
+        if data.get("format") != LEDGER_FORMAT:
+            raise ValueError(
+                f"ledger format {data.get('format')!r} != "
+                f"{LEDGER_FORMAT!r}; refused")
+        entries = data.get("entries")
+        if not isinstance(entries, list):
+            raise ValueError("ledger export has no entries list")
+        if data.get("count") != len(entries):
+            raise ValueError(
+                f"ledger count {data.get('count')!r} != "
+                f"{len(entries)} entries; tamper or truncation, "
+                "refused")
+        verified = cls._verify_entries(entries)
+        if not verified["chain_valid"]:
+            raise ValueError(
+                "ledger chain broken at index "
+                f"{verified['broken_at']}: {verified['reason']}; "
+                "import refused")
+        if data.get("head_hash") != verified["head_hash"]:
+            raise ValueError(
+                "ledger head_hash does not match the verified "
+                "chain head; tamper or truncation, refused")
+        return cls(entries)
+
+    def load_export(self, data: Any) -> dict[str, Any]:
+        """Extend this ledger with a verified export.
+
+        Extend-only, never replace: the imported chain must
+        contain the current chain as an exact prefix. A shorter
+        import (rollback/truncation), a divergent chain, or an
+        empty export over recorded history is refused with the
+        ledger unchanged. Importing the identical chain is a
+        no-op. Into an empty ledger any self-consistent chain
+        is accepted as recorded claims — unauthenticated, as
+        the summary states.
+        """
+        imported = ProofLedger.from_export(data).entries()
+        with self._lock:
+            if self._reserved:
+                raise ValueError(
+                    "ledger import refused while a sweep holds "
+                    f"{self._reserved} reserved entries; retry "
+                    "after it finishes")
+            current = self._entries
+            if len(imported) < len(current):
+                raise ValueError(
+                    f"ledger import of {len(imported)} entries "
+                    f"would roll back {len(current)} recorded "
+                    "entries; import is extend-only, refused, "
+                    "ledger unchanged")
+            for index, entry in enumerate(current):
+                if imported[index] != entry:
+                    raise ValueError(
+                        "ledger import diverges from recorded "
+                        f"history at index {index}; import is "
+                        "extend-only, refused, ledger unchanged")
+            added = len(imported) - len(current)
+            self._entries = [dict(e) for e in imported]
+        return {**self.summary(), "imported_added": added,
+                "already_present": len(imported) - added}
+
+    def latest_per_tool(self) -> dict[str, dict[str, Any]]:
+        latest: dict[str, dict[str, Any]] = {}
+        for entry in self.entries():
+            latest[entry["tool"]] = entry
+        return latest
+
+    def summary(self) -> dict[str, Any]:
+        entries = self.entries()
+        by_proof = {level: 0 for level in PROOF_LEVELS}
+        by_outcome: dict[str, int] = {}
+        for entry in entries:
+            by_proof[entry["proof_level"]] += 1
+            by_outcome[entry["outcome"]] = (
+                by_outcome.get(entry["outcome"], 0) + 1)
+        verified = self._verify_entries(entries)
+        return {
+            "ok": True, "organ": "verification_fabric",
+            "format": LEDGER_FORMAT,
+            "entries": len(entries),
+            "tools_covered": len({e["tool"] for e in entries}),
+            "by_proof_level": by_proof,
+            "by_outcome": dict(sorted(by_outcome.items())),
+            "head_hash": (entries[-1]["entry_hash"]
+                          if entries else "genesis"),
+            "chain_valid": verified["chain_valid"],
+            "first_recorded_at": (entries[0]["recorded_at"]
+                                  if entries else None),
+            "last_recorded_at": (entries[-1]["recorded_at"]
+                                 if entries else None),
+            "append_only": True,
+            "authenticated": False,
+            "integrity": LEDGER_INTEGRITY,
+            "import_rule": "extend-only: an import must contain "
+                           "the current chain as an exact "
+                           "prefix; rollback and divergent "
+                           "chains are refused",
+            "reserved_entries": self._reserved,
+            "capacity_remaining": (
+                MAX_LEDGER_ENTRIES - len(entries)
+                - self._reserved),
+        }
+
+    def stale(self, specs: Any, *, max_age_s: int = 604_800,
+              now: str | None = None) -> dict[str, Any]:
+        """Latest proof per tool vs the current registry: stale
+        when the contract hash moved or the entry is older than
+        the caller's bound. Tools with no proof and ledger tools
+        gone from the registry are named separately, never folded
+        into stale."""
+        max_age_s = _bounded_int(max_age_s, "max_age_s", 0,
+                                 MAX_PROOF_AGE_S)
+        moment = _parse_time(now) if now else datetime.now(
+            timezone.utc)
+        if isinstance(specs, dict):
+            spec_list = list(specs.values())
+        else:
+            spec_list = list(specs or [])
+        current = {}
+        for spec in spec_list:
+            normalized = normalize_spec(spec)
+            current[normalized["name"]] = contract_hash(normalized)
+        latest = self.latest_per_tool()
+        stale_rows, fresh_rows = [], []
+        for tool in sorted(latest):
+            entry = latest[tool]
+            if tool not in current:
+                continue
+            reasons = []
+            if entry["contract_hash"] != current[tool]:
+                reasons.append("contract_hash_changed")
+            age_s = int((moment
+                         - _parse_time(entry["recorded_at"])
+                         ).total_seconds())
+            if age_s > max_age_s:
+                reasons.append("age_exceeded")
+            row = {"tool": tool, "seq": entry["seq"],
+                   "proof_level": entry["proof_level"],
+                   "outcome": entry["outcome"],
+                   "recorded_at": entry["recorded_at"],
+                   "age_s": age_s, "reasons": reasons,
+                   "ledger_contract_hash": entry["contract_hash"],
+                   "current_contract_hash": current[tool]}
+            (stale_rows if reasons else fresh_rows).append(row)
+        return {
+            "ok": True, "organ": "verification_fabric",
+            "max_age_s": max_age_s,
+            "checked_at": moment.isoformat(),
+            "stale": stale_rows, "fresh": fresh_rows,
+            "no_proof": sorted(set(current) - set(latest)),
+            "tool_missing": sorted(set(latest) - set(current)),
+            "summary": {
+                "stale": len(stale_rows), "fresh": len(fresh_rows),
+                "no_proof": len(set(current) - set(latest)),
+                "tool_missing": len(set(latest) - set(current)),
+                "contract_hash_changed": sum(
+                    1 for r in stale_rows
+                    if "contract_hash_changed" in r["reasons"]),
+                "age_exceeded": sum(
+                    1 for r in stale_rows
+                    if "age_exceeded" in r["reasons"]),
+            },
+        }
+
+
+
+_LEDGER = ProofLedger()
+
+
+def default_ledger() -> ProofLedger:
+    """Process-wide ledger the endpoint/tool surface records to."""
+    return _LEDGER
+
 def parse_plain(text: str) -> dict[str, Any] | None:
     cleaned = " ".join(str(text or "").strip().lower().split())
     if not cleaned:
@@ -2272,6 +3016,38 @@ def parse_plain(text: str) -> dict[str, Any] | None:
     if cleaned in ("verification fabric status", "proof status",
                    "verify status"):
         return {"action": "status"}
+    seed_match = re.search(r"seed\s+(\d+)", cleaned)
+    seed = int(seed_match.group(1)) if seed_match else 1
+    if "sweep" in cleaned:
+        execute = bool(re.search(
+            r"\b(run|execute|executing|live)\b", cleaned))
+        cap_match = re.search(r"cap\s+(\d+)", cleaned)
+        parsed: dict[str, Any] = {
+            "action": "sweep_run" if execute else "sweep",
+            "seed": seed}
+        if cap_match:
+            parsed["cap"] = int(cap_match.group(1))
+        return parsed
+    if "proof ledger" in cleaned or "ledger" in cleaned:
+        if "export" in cleaned:
+            return {"action": "ledger_export"}
+        if "latest" in cleaned:
+            return {"action": "ledger_latest"}
+        return {"action": "ledger_summary"}
+    if "stale" in cleaned:
+        age = re.search(
+            r"(\d+)\s*(seconds?|secs?|s|minutes?|mins?|m|"
+            r"hours?|hrs?|h|days?|d)\b", cleaned)
+        parsed = {"action": "ledger_stale"}
+        if age:
+            unit = age.group(2)
+            factor = (1 if unit.startswith("s") else
+                      60 if unit.startswith("m") else
+                      3600 if unit.startswith("h") else 86400)
+            parsed["max_age_s"] = int(age.group(1)) * factor
+        return parsed
+    if cleaned in ("latest proofs", "latest proof per tool"):
+        return {"action": "ledger_latest"}
     match = re.search(
         r"\b(verify|fuzz|contract(?: check)?|mutate|test)\s+"
         r"(?:tool\s+)?([a-z0-9_]+)", cleaned)
@@ -2286,9 +3062,12 @@ def parse_plain(text: str) -> dict[str, Any] | None:
     return None
 
 
-ACTIONS = ("status", "contract", "generate", "run", "fuzz",
-           "mutate", "ask")
-EXECUTING_ACTIONS = frozenset({"run", "fuzz"})
+READ_ACTIONS = ("status", "contract", "generate", "mutate",
+                "sweep", "ledger_summary", "ledger_latest",
+                "ledger_stale", "ledger_export")
+EXECUTE_ACTIONS = ("run", "fuzz", "sweep_run", "ledger_import")
+ACTIONS = READ_ACTIONS + EXECUTE_ACTIONS + ("ask",)
+EXECUTING_ACTIONS = frozenset(EXECUTE_ACTIONS)
 
 
 def resolve_action(action: str = "status", text: str = "",
@@ -2309,16 +3088,22 @@ def resolve_action(action: str = "status", text: str = "",
             return _err(
                 "could not parse plain words; try 'verify tool "
                 "<name> seed 7', 'fuzz <name>', 'contract check "
-                "<name>', or 'proof status'")
+                "<name>', 'sweep registry proofs', 'proof "
+                "ledger summary', 'stale proofs', or 'proof "
+                "status'")
         if normalized not in ("ask", "status") \
                 and parsed["action"] != normalized:
             return _err(
                 f"action {normalized!r} conflicts with plain "
                 f"words resolving to {parsed['action']!r}; "
                 "send one or the other")
-        return {"ok": True, "action": parsed["action"],
-                "tool": parsed.get("tool", tool),
-                "seed": parsed.get("seed", seed)}
+        resolved = {"ok": True, "action": parsed["action"],
+                    "tool": parsed.get("tool", tool),
+                    "seed": parsed.get("seed", seed)}
+        for key in ("cap", "max_age_s"):
+            if key in parsed:
+                resolved[key] = parsed[key]
+        return resolved
     if normalized == "ask":
         return _err(
             "action 'ask' requires plain words in text, e.g. "
@@ -2359,6 +3144,13 @@ def verification_fabric(action: str = "status", *, tool: str = "",
                         total_budget_s: int = DEFAULT_TOTAL_BUDGET_S,
                         spec: Any = None,
                         fn: Callable[..., Any] | None = None,
+                        cap: int = MAX_SWEEP_TOOLS, offset: int = 0,
+                        sweep_deadline_s: int = 60,
+                        max_age_s: int = 604_800,
+                        specs: Any = None, names: Any = None,
+                        ledger: Any = None,
+                        ledger_data: Any = None,
+                        now: str | None = None,
                         ) -> dict[str, Any]:
     """Verification fabric surface.
 
@@ -2374,10 +3166,16 @@ def verification_fabric(action: str = "status", *, tool: str = "",
         action = resolved["action"]
         tool = resolved.get("tool", tool)
         seed = resolved.get("seed", seed)
+        cap = resolved.get("cap", cap)
+        max_age_s = resolved.get("max_age_s", max_age_s)
         if action == "status":
             return {
                 "ok": True, "organ": "verification_fabric",
                 "actions": list(ACTIONS),
+                "read_actions": list(READ_ACTIONS),
+                "execute_actions_post_only":
+                    list(EXECUTE_ACTIONS),
+                "ledger": (ledger or _LEDGER).summary(),
                 "proof_levels": list(PROOF_LEVELS),
                 "proof_provenance": (
                     "derived internally: fixture for injected "
@@ -2397,15 +3195,74 @@ def verification_fabric(action: str = "status", *, tool: str = "",
                     "max_total_budget_s": MAX_TOTAL_BUDGET_S,
                     "default_total_budget_s":
                         DEFAULT_TOTAL_BUDGET_S,
-                    "max_result_bytes": MAX_RESULT_BYTES},
+                    "max_result_bytes": MAX_RESULT_BYTES,
+                    "max_sweep_tools": MAX_SWEEP_TOOLS,
+                    "max_sweep_deadline_s":
+                        MAX_SWEEP_DEADLINE_S,
+                    "max_ledger_entries": MAX_LEDGER_ENTRIES},
                 "registry_cached": "registry" in _REGISTRY_CACHE,
                 "honesty": (
                     "unsafe/unallowlisted tools contract-only, "
                     "proof unknown; fixture proof never "
                     "relabeled live; receipts internally "
                     "consistent, tamper-detecting only against "
-                    "an anchored chain head"),
+                    "an anchored chain head; ledger entries are "
+                    "unauthenticated recorded claims (unkeyed "
+                    "hash chain), import extend-only"),
             }
+        if action in ("sweep", "sweep_run", "ledger_summary",
+                      "ledger_latest", "ledger_stale",
+                      "ledger_export", "ledger_import"):
+            book = ledger if ledger is not None else _LEDGER
+            if action == "ledger_summary":
+                return book.summary()
+            if action == "ledger_latest":
+                latest = book.latest_per_tool()
+                return {"ok": True, "organ": "verification_fabric",
+                        "tools": sorted(latest),
+                        "latest": {name: latest[name]
+                                   for name in sorted(latest)},
+                        "count": len(latest),
+                        "authenticated": False,
+                        "integrity": LEDGER_INTEGRITY}
+            if action == "ledger_export":
+                return {"ok": True, "organ": "verification_fabric",
+                        "ledger": book.export()}
+            if action == "ledger_import":
+                if ledger_data is None:
+                    return _err(
+                        "ledger_import needs the exported ledger "
+                        "object; nothing imported")
+                return {"ok": True, "organ": "verification_fabric",
+                        "imported": book.load_export(ledger_data)}
+            execute = action == "sweep_run"
+            if specs is not None:
+                if action == "ledger_stale":
+                    return book.stale(specs, max_age_s=max_age_s,
+                                      now=now)
+                return sweep_registry(
+                    specs, seed=seed, count=count,
+                    deadline_s=deadline_s,
+                    sweep_deadline_s=sweep_deadline_s, cap=cap,
+                    offset=offset, names=names, execute=execute,
+                    # A contract sweep is a read: it records
+                    # nothing. An executing sweep appends one
+                    # ledger entry per selected tool.
+                    ledger=book if execute else None)
+            registry = _live_registry()
+            live_specs = list(registry._tools.values())
+            if action == "ledger_stale":
+                return book.stale(live_specs,
+                                  max_age_s=max_age_s, now=now)
+            return sweep_registry(
+                live_specs, seed=seed, count=count,
+                deadline_s=deadline_s,
+                sweep_deadline_s=sweep_deadline_s, cap=cap,
+                offset=offset, names=names, execute=execute,
+                ledger=book if execute else None,
+                live_registry=registry,
+                known_capabilities=getattr(
+                    registry, "_capability_extensions", set()))
         count, deadline_s, total_budget_s = _validate_bounds(
             count, deadline_s, total_budget_s)
         if spec is not None or fn is not None:
@@ -2504,10 +3361,24 @@ def register(registry: Any) -> None:
             "ToolRegistry.call with an explicit read grant under "
             "one total wall-clock budget; every other tool is "
             "contract-checked only with execution refused by name "
-            "and proof unknown. action=<status|contract|generate|"
-            "run|fuzz|mutate|ask>; plain words via text='verify "
-            "tool <name> seed 7' or 'fuzz <name>'. Caps refuse, "
-            "never clamp."),
+            "and proof unknown. A deterministic registry sweep "
+            "contract-checks every selected tool under an "
+            "explicit cap (executing sweep only for eligible "
+            "tools, under a hard sweep deadline, ledger capacity "
+            "reserved before executing) and records outcomes in "
+            "an append-only unkeyed-hash-chained proof ledger "
+            "(recorded claims, not signed proof; import is "
+            "extend-only and cannot roll history back) with "
+            "latest-proof-per-tool and stale detection. This "
+            "tool is not read-only: run/fuzz/sweep_run execute "
+            "other tools and append ledger entries, "
+            "ledger_import extends the ledger. "
+            "action=<status|contract|generate|run|fuzz|mutate|"
+            "ask|sweep|sweep_run|ledger_summary|ledger_latest|"
+            "ledger_stale|ledger_export|ledger_import>; plain "
+            "words via text='verify tool <name> seed 7', 'fuzz "
+            "<name>', 'sweep registry proofs', or 'proof ledger "
+            "summary'. Caps refuse, never clamp."),
         capability=Capability.VERIFY_RUN,
         annotations={"read_only": False, "destructive": False,
                      "idempotent": False, "open_world": True},
@@ -2527,7 +3398,14 @@ def register(registry: Any) -> None:
                       text: str = "", seed: int = 1,
                       count: int = 8, deadline_s: int = 5,
                       total_budget_s: int = DEFAULT_TOTAL_BUDGET_S,
+                      cap: int = MAX_SWEEP_TOOLS, offset: int = 0,
+                      sweep_deadline_s: int = 60,
+                      max_age_s: int = 604_800,
+                      ledger_data: dict[str, Any] | None = None,
                       ) -> dict[str, Any]:
         return verification_fabric(
             action, tool=tool, text=text, seed=seed, count=count,
-            deadline_s=deadline_s, total_budget_s=total_budget_s)
+            deadline_s=deadline_s, total_budget_s=total_budget_s,
+            cap=cap, offset=offset,
+            sweep_deadline_s=sweep_deadline_s,
+            max_age_s=max_age_s, ledger_data=ledger_data)

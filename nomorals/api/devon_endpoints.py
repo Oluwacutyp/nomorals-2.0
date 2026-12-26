@@ -588,8 +588,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/news": "News headlines/search/trending/sources composed from live RSS + topic rung (?category=tech | ?action=search&q=Dangote | ?action=trending | ?action=sources)",
     "GET /v1/devon/radio": "Live radio stations by place/genre/name (?place=Lagos | ?action=search&q=afrobeats | ?action=genres | ?action=places | ?action=near&lat=6.5&lon=3.4 | ?action=station&q=<name>)",
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
-    "GET /v1/devon/verify-fabric": "Verification fabric status/contract/generate/mutate reads only (?action=contract&tool=card_arena | ?action=generate&tool=card_arena&seed=7; text/plain words and run/fuzz execution are POST-only in every casing, proof labelled fixture/live/unknown by derived provenance)",
-    "POST /v1/devon/verify-fabric": "Verification fabric run/fuzz/ask POST-only (JSON {action, tool, text, seed, count, deadline_s, total_budget_s}; only allowlisted or author-opted-in safe tools execute through registry dispatch under one total budget, unsafe refused by name)",
+    "GET /v1/devon/verify-fabric": "Verification fabric reads only: status/contract/generate/mutate, contract sweep (?action=sweep&cap=256), proof-ledger summary/latest/stale/export (?action=ledger_stale&max_age_s=604800); text/plain words and run/fuzz/sweep_run/ledger_import execution are POST-only in every casing, proof labelled fixture/live/unknown by derived provenance, ledger entries unauthenticated recorded claims",
+    "POST /v1/devon/verify-fabric": "Verification fabric run/fuzz/ask/sweep_run/ledger_import POST-only (JSON {action, tool, text, seed, count, deadline_s, total_budget_s, cap, offset, sweep_deadline_s, max_age_s, names, ledger}; only allowlisted or author-opted-in safe tools execute through registry dispatch under one total budget, executing sweep appends proof-ledger entries under a hard sweep deadline with ledger capacity reserved first, ledger import extend-only so rollback/divergent imports refused, unsafe refused by name)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
@@ -2444,17 +2444,20 @@ class DevonEndpoints:
     def h_devon_verify_fabric(self, request: Request) -> tuple[int, str, bytes]:
         from nomorals.tools import verification_fabric as fabric
 
-        # GET reads only (status/contract/generate/mutate). The
-        # effective action is resolved before the method gate:
-        # casing, whitespace and plain words (text=) can never
-        # smuggle run/fuzz execution onto a GET.
+        # GET reads only (status/contract/generate/mutate, the
+        # contract sweep, proof-ledger reads). The effective
+        # action is resolved before the method gate: casing,
+        # whitespace and plain words (text=) can never smuggle
+        # run/fuzz/sweep_run/ledger_import onto a GET.
         method = str(request.handler.command or "").strip().upper()
         is_post = method == "POST"
         src = request.json() if is_post else dict(request.query)
         if not isinstance(src, dict):
             raise HttpError(400, "bad_input", "body must be an object")
         allowed = {"action", "tool", "text", "seed", "count",
-                   "deadline_s", "total_budget_s"}
+                   "deadline_s", "total_budget_s", "cap",
+                   "offset", "sweep_deadline_s", "max_age_s",
+                   "names", "ledger"}
         unknown = sorted(set(src) - allowed)
         if unknown:
             raise HttpError(
@@ -2473,10 +2476,26 @@ class DevonEndpoints:
                 int(gate.get("http_status") or 400),
                 str(gate.get("error_kind") or "bad_input"),
                 str(gate.get("error") or "bad request")[:400])
+        names = src.get("names")
+        if names is not None and not (
+                isinstance(names, list)
+                and all(isinstance(n, str) for n in names)):
+            raise HttpError(400, "bad_input",
+                            "names must be a list of tool names")
+        ledger_data = src.get("ledger")
+        if ledger_data is not None and not isinstance(
+                ledger_data, dict):
+            raise HttpError(
+                400, "bad_input",
+                "ledger must be an exported ledger object")
         numbers: dict[str, int] = {}
         for name, default in (("seed", 1), ("count", 8),
                               ("deadline_s", 5),
-                              ("total_budget_s", 30)):
+                              ("total_budget_s", 30),
+                              ("cap", fabric.MAX_SWEEP_TOOLS),
+                              ("offset", 0),
+                              ("sweep_deadline_s", 60),
+                              ("max_age_s", 604800)):
             raw = src.get(name)
             if raw in (None, ""):
                 numbers[name] = default
@@ -2504,7 +2523,11 @@ class DevonEndpoints:
             text=str(src.get("text") or "").strip() if is_post else "",
             seed=numbers["seed"], count=numbers["count"],
             deadline_s=numbers["deadline_s"],
-            total_budget_s=numbers["total_budget_s"])
+            total_budget_s=numbers["total_budget_s"],
+            cap=numbers["cap"], offset=numbers["offset"],
+            sweep_deadline_s=numbers["sweep_deadline_s"],
+            max_age_s=numbers["max_age_s"], names=names,
+            ledger_data=ledger_data)
         if not out.get("ok"):
             status = {"bad_input": 400, "unknown_tool": 404,
                       "unsafe_to_execute": 403,
