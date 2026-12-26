@@ -627,6 +627,9 @@ Tracked honestly in `ROADMAP.md`. Legend: ✅ implemented & tested · 🟡 imple
 | L6    | missions/*          | 🟡     |
 | L7    | cli, api            | ✅ (`POST /chat`, `POST /tools/call`, `POST /agents/run`, `GET /stream` SSE) |
 
+
+Hardening audit-watch delivery audit-watch delivery audit-watch delivery audit-watch delivery (stacked on #333): hash-verified watch re-derived, allowlisted envelopes severity routing, no_change quiet, injected sender only plan-only rung-down named, strict-bool authorize, dedupe/cooldown without sender call, bounded retry/dead-letter, hash-chained receipts, fixture!=live ack!=fixed secret no echo, POST plan/deliver GET verify pure-read, plain-word plan-only, verify re-derives refusing forged authority, unkeyed sha256 consistency not authenticity; census unchanged 1188/83/13 delta-derived CI-unproven.
+
 ---
 
 ## 13. Non-goals
