@@ -258,3 +258,42 @@ def test_jobs_limit_bounds_named_400():
         with pytest.raises(HttpError) as caught:
             service.h_jobs_list(_request(query={"limit": limit}))
         assert caught.value.status == 400
+
+
+def _world_request(method="GET", query=None, body=None):
+    return SimpleNamespace(
+        handler=SimpleNamespace(command=method),
+        query=query or {}, json=lambda: body or {})
+
+
+def test_world_render_get_scene_refused_post_only():
+    with pytest.raises(HttpError) as caught:
+        _service().h_devon_world_render(_world_request(
+            query={"action": "render", "scene": "{}"}))
+    assert caught.value.status == 400
+    assert "POST-only" in caught.value.message
+
+
+def test_world_render_float_and_bool_integers_refuse():
+    for body in ({"action": "render", "preset": "rain",
+                  "steps": 1.9},
+                 {"action": "render", "preset": "rain",
+                  "seed": True},
+                 {"action": "render", "preset": "rain",
+                  "bogus": 1}):
+        with pytest.raises(HttpError) as caught:
+            _service().h_devon_world_render(
+                _world_request(method="POST", body=body))
+        assert caught.value.status == 400
+
+
+def test_world_render_get_preset_renders():
+    status, _ctype, raw = _service().h_devon_world_render(
+        _world_request(query={"action": "render",
+                              "preset": "skyline", "seed": "3",
+                              "steps": "0", "format": "ascii"}))
+    assert status == 200
+    payload = json.loads(raw)
+    assert payload["ok"] is True
+    assert payload["receipt"]["proof"] == \
+        "local-deterministic-simulation"

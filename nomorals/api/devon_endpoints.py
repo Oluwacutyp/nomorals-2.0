@@ -541,6 +541,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/voicestudio", "devon_voicestudio"),
     ("GET", "/v1/devon/consensus", "devon_consensus"),
     ("POST", "/v1/devon/consensus", "devon_consensus"),
+    ("GET", "/v1/devon/world-render", "devon_world_render"),
+    ("POST", "/v1/devon/world-render", "devon_world_render"),
     ("GET", "/v1/devon/video-brief", "devon_video_brief"),
     ("POST", "/v1/devon/video-brief", "devon_video_brief"),
     ("GET", "/v1/devon/shorts", "devon_shorts"),
@@ -758,6 +760,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/voicestudio": "VoiceStudio speak/transcribe/clone/design/dub/narrate + reads (JSON {action, query, text, voice, model, response_format, audio, video, language, name, description, sample_text, out, job_id, timeout, limit, offset}; content actions POST-only so text, a description, a sample or a file path never rides a query string, base URL environment-only, missing file 404, auth/unexposed operation 403, down backend/unwritable store 503, backend failure 502)",
     "GET /v1/devon/consensus": "Consensus status/home/actions/stances/depths/list/latest/show/meter/verdicts/papers/dissent reads paged (?action=list&limit=2&offset=2 | ?action=verdicts&review_id=<id>&stance=no | ?action=stances; stored reviews only, reads create nothing and check no scholarly source, every verdict quotes its paper, unknown review 404, non-yes/no review meter 403, provenance named)",
     "POST /v1/devon/consensus": "Consensus ask + reads (JSON {action, query, question, review_id, depth, stance, limit, offset}; ask POST-only so a research question never rides a query string, ask retrieves from OpenAlex/Semantic Scholar/arXiv keyless, classifies and weighs each paper and stores the review, depth quick|deep, no papers/review 404, unwritable store 503, dead scholarly source 502)",
+    "GET /v1/devon/world-render": "World-rendering kernel presets/plain words only (?action=render&preset=skyline&seed=3&format=ascii | ?action=ask&text=make+a+solar+system+seed+7; deterministic physics, hash receipts, replay; a full scene is POST-only and never rides a query string)",
+    "POST /v1/devon/world-render": "World-rendering kernel scene JSON ({action, scene:{entities,lights,camera,bounds,gravity,time,orbit_well,pendulum_anchor}, preset, seed, steps, format, expected_frame_hash, cols, rows}; unknown fields, float/bool integers and over-budget work refuse named 400)",
     "GET /v1/devon/video-brief": "Video-brief status/home/actions/sources/ref_kinds/list/latest/show/sections/key_points/limits reads paged (?action=list&limit=2&offset=2 | ?action=sections&brief_id=<id> | ?action=sources; stored briefs only, reads create nothing and fetch no transcript, every brief names its transcript source, unknown brief 404, stored non-brief 403, provenance named)",
     "POST /v1/devon/video-brief": "Video-brief parse/brief + reads (JSON {action, query, ref, brief_id, source, window_s, abstractive, limit, offset}; parse/brief POST-only so a YouTube link or local path never rides a query string, brief takes captions first with ASR fallback, sections aligned to transcript timestamps and stores the brief, source captions|asr, no file/brief/transcript 404, non-file path 403, unwritable store 503, dead acquisition rung 502)",
     "GET /v1/devon/shorts": "Shorts status/home/actions/niches/styles/footage/voices/platforms/jobs/latest/show/rungs reads paged (?action=jobs&limit=2&offset=2 | ?action=rungs&job_id=<id> | ?action=niches; stored jobs only, reads create nothing and render nothing, every rung named honestly, unknown job 404, job with no run yet 403, provenance named)",
@@ -8043,6 +8047,80 @@ class DevonEndpoints:
                                 or "paper_record_failed"),
                             str(out.get("error")
                                 or "paper record failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_world_render(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import world_render as kernel
+
+        # GET renders presets/plain words; POST carries a full
+        # scene JSON. A scene never rides a query string (logs,
+        # history). Caps/refusals live in the kernel, never
+        # clamped or coerced here: float/bool integers refuse.
+        is_post = request.handler.command == "POST"
+        body = request.json() if is_post else {}
+        params = dict(request.query)
+        if not is_post and "scene" in params:
+            raise HttpError(
+                400, "bad_input",
+                "scene is POST-only and never rides a query string")
+        allowed = {"action", "scene", "preset", "seed", "steps",
+                   "format", "text", "expected_frame_hash",
+                   "cols", "rows"}
+        unknown = sorted((set(params) | set(body)) - allowed)
+        if unknown:
+            raise HttpError(
+                400, "bad_input",
+                f"unknown field(s): {', '.join(unknown)}")
+        params.update(body)
+        numbers: dict[str, int] = {}
+        for name, default in (("seed", 0), ("steps", 120),
+                              ("cols", 72), ("rows", 24)):
+            raw = params.get(name)
+            if raw in (None, ""):
+                numbers[name] = default
+            elif isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name} must be an integer, got {raw!r}")
+            elif isinstance(raw, int):
+                numbers[name] = raw
+            elif isinstance(raw, str) and re.fullmatch(
+                    r"-?\d{1,10}", raw.strip()):
+                numbers[name] = int(raw)
+            else:
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name} must be an integer, got {raw!r}")
+        strings: dict[str, str] = {}
+        for name, default in (("action", "describe"),
+                              ("preset", ""), ("format", "svg"),
+                              ("text", ""),
+                              ("expected_frame_hash", "")):
+            raw = params.get(name)
+            if raw in (None, ""):
+                strings[name] = default
+            elif isinstance(raw, str):
+                strings[name] = raw.strip()
+            else:
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name} must be a string, got {raw!r}")
+        out = kernel.world_render(
+            action=strings["action"],
+            scene=body.get("scene") if is_post else None,
+            preset=strings["preset"],
+            seed=numbers["seed"], steps=numbers["steps"],
+            format=strings["format"], text=strings["text"],
+            expected_frame_hash=strings["expected_frame_hash"],
+            cols=numbers["cols"], rows=numbers["rows"])
+        if not out.get("ok"):
+            status = {"bad_input": 400}.get(
+                str(out.get("error_kind")), 502)
+            code = "bad_input" if status == 400 \
+                else "world_render_failed"
+            raise HttpError(status, code,
+                            str(out.get("error")
+                                or "render failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_voicestudio(self, request: Request) -> tuple[int, str, bytes]:
