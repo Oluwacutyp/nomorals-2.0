@@ -45,76 +45,61 @@ def register(registry: Any) -> None:
                           name: str = "", limit: int = 20,
                           full: bool = False,
                           refresh: bool = False) -> dict[str, Any]:
-        """Run one scorecard action and return a dict result."""
-        from ..godtier import scorecard as sc
+        """Run one scorecard action and return a dict result.
 
+        Wave 270: delegates to the godtier parity query (the
+        owner-sovereign brain surface supplies the local scope);
+        legacy result shapes are preserved, garbage types are
+        named instead of laundered ("false" is never truthy,
+        bool is never a limit)."""
+        from ..godtier.query import godtier_query
+
+        if not isinstance(action, str) or action not in (
+                "summary", "weakest", "package", "module",
+                "json", "departments", "health"):
+            return {"ok": False,
+                    "error": "unknown godtier_scorecard action"}
+        if not isinstance(root, str) or not isinstance(name, str):
+            return {"ok": False,
+                    "error": "root and name must be strings"}
+        out = godtier_query(
+            "department" if action == "departments" and name
+            else action,
+            root=root or None, name=name or None, limit=limit,
+            full=full, refresh=refresh,
+            tenant_id="local-tool", owner_id="owner")
+        if not out.get("ok"):
+            return {"ok": False,
+                    "error": out.get("error", "godtier failed"),
+                    "error_kind": out.get("error_kind")}
         if action == "health":
-            from ..godtier import departments as dept
-
             return {"ok": True, "action": action,
-                    "health": sc.health(),
-                    "departments_health": dept.health()}
-        try:
-            card = sc.build_scorecard(root or None,
-                                      use_cache=not refresh)
-        except (FileNotFoundError, OSError) as exc:
-            return {"ok": False, "error": str(exc)}
-        limit = max(1, min(int(limit or 20), 500))
-        try:
-            if action == "summary":
+                    "health": out["health"],
+                    "departments_health":
+                        out["departments_health"]}
+        if action == "summary":
+            return {"ok": True, "action": action,
+                    "text": out["text"],
+                    "scorecard": out["scorecard"]}
+        if action == "weakest":
+            return {"ok": True, "action": action,
+                    "text": out["text"],
+                    "weakest": out["weakest"]}
+        if action == "package":
+            return {"ok": True, "action": action,
+                    "text": out["text"],
+                    "package": out["package_detail"]}
+        if action == "module":
+            return {"ok": True, "action": action,
+                    "text": out["text"],
+                    "module": out["module_detail"]}
+        if action == "departments":
+            if name:
                 return {"ok": True, "action": action,
-                        "text": sc.render_summary(card, limit),
-                        "scorecard": card.summary_dict(limit)}
-            if action == "weakest":
-                return {"ok": True, "action": action,
-                        "text": sc.render_weakest(card, limit),
-                        "weakest": [m.to_dict() for m in
-                                    card.weakest_modules(limit)]}
-            if action == "package":
-                if not name:
-                    return {"ok": False,
-                            "error": "package action needs name=..."}
-                pkg = card.find_package(name)
-                if pkg is None:
-                    return {"ok": False,
-                            "error": f"no package matches {name!r}"}
-                return {"ok": True, "action": action,
-                        "text": sc.render_package(card, name, limit),
-                        "package": pkg.to_dict()}
-            if action == "module":
-                if not name:
-                    return {"ok": False,
-                            "error": "module action needs name=..."}
-                mod = card.find_module(name)
-                if mod is None:
-                    return {"ok": False,
-                            "error": f"no module matches {name!r}"}
-                return {"ok": True, "action": action,
-                        "text": sc.render_module(card, name),
-                        "module": mod.to_dict()}
-            if action == "departments":
-                # Department-contract studio over the same inventory:
-                # every package graded on covering its whole domain
-                # (surface/state/pipeline/QA/metrics/recovery/
-                # learning/docs/standalone/speed), profile-runtime
-                # checklist included. Same tool, no census change.
-                from ..godtier import departments as dept
-
-                report = dept.build_departments(root or None, card=card)
-                if name:
-                    return {"ok": True, "action": action,
-                            "text": dept.render_department(report, name),
-                            "department": report.find(name).to_dict()
-                            if report.find(name) else None}
-                return {"ok": True, "action": action,
-                        "text": dept.render_departments(report, limit),
-                        "departments": report.to_dict(limit)}
-            if action == "json":
-                payload = card.to_dict(limit) if full \
-                    else card.summary_dict(limit)
-                return {"ok": True, "action": action,
-                        "scorecard": payload}
-        except LookupError as exc:
-            return {"ok": False, "error": str(exc)}
-        return {"ok": False,
-                "error": f"unknown godtier_scorecard action {action!r}"}
+                        "text": out["text"],
+                        "department": out["department_detail"]}
+            return {"ok": True, "action": action,
+                    "text": out["text"],
+                    "departments": out["departments_report"]}
+        return {"ok": True, "action": action,
+                "scorecard": out["scorecard"]}

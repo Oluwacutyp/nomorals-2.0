@@ -39,7 +39,7 @@ def _words(args: Any) -> list[str]:
 
 def _cmd_godtier(args: Any, context: Any) -> int:
     """God-tier scorecard studio: completeness census + work queue."""
-    from ...godtier.scorecard import main
+    from ...godtier.__main__ import main
 
     return main(_words(args))
 

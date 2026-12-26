@@ -256,6 +256,14 @@ class DepartmentReport:
     def weakest(self, limit: int = 15,
                 min_modules: int = 5) -> list[DepartmentGrade]:
         """Weakest departments (tiny packages excluded when possible)."""
+        if isinstance(limit, bool) or not isinstance(limit, int):
+            raise TypeError("limit must be an integer")
+        if isinstance(min_modules, bool) or not isinstance(
+                min_modules, int):
+            raise TypeError("min_modules must be an integer "
+                            "(0 judges every department)")
+        if limit < 0 or min_modules < 0:
+            raise ValueError("limit/min_modules must be >= 0")
         pool = [d for d in self.departments
                 if d.kind == "contract-special" or d.modules >= min_modules]
         if not pool:
@@ -265,6 +273,10 @@ class DepartmentReport:
 
     def work_queue(self, limit: int = 50) -> list[dict[str, Any]]:
         """Global ranked gap queue for evolution/failure organs."""
+        if isinstance(limit, bool) or not isinstance(limit, int):
+            raise TypeError("limit must be an integer")
+        if limit < 0:
+            raise ValueError("limit must be at least 0")
         items: list[dict[str, Any]] = []
         for dept in self.departments:
             items.extend(dept.gap_items())
@@ -275,6 +287,8 @@ class DepartmentReport:
 
     def find(self, name: str) -> DepartmentGrade | None:
         """Find a department by name or unique suffix."""
+        if not isinstance(name, str) or not name.strip():
+            raise TypeError("name must be a non-empty string")
         for dept in self.departments:
             if dept.department == name:
                 return dept

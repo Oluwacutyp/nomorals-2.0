@@ -10,6 +10,12 @@ learning, and a versioned JSON work queue.  See
 the scorecard advises and never gates the owner.
 """
 
+from .query import (
+    GODTIER_QUERY_ACTIONS,
+    format_godtier_query,
+    godtier_is_write,
+    godtier_query,
+)
 from .departments import (
     CONTRACT,
     DEPARTMENTS_DISCLAIMER,
@@ -92,4 +98,9 @@ __all__ = [
     "render_weakest",
     "resolve_workers",
     "self_proof",
+    # wave 270 parity query
+    "GODTIER_QUERY_ACTIONS",
+    "format_godtier_query",
+    "godtier_is_write",
+    "godtier_query",
 ]

@@ -136,6 +136,13 @@ def _resolve_workers(workers: int | None, files: int) -> int:
     """Lane width: explicit > NM_GODTIER_WORKERS > machine."""
     import os
 
+    if workers is not None and (isinstance(workers, bool)
+                                or not isinstance(workers, int)):
+        raise TypeError("workers must be an integer "
+                        "(0 = every machine lane)")
+    if workers is not None and workers < 0:
+        raise ValueError("workers must be at least 0 "
+                         "(0 = every machine lane)")
     if workers is None:
         raw = os.environ.get("NM_GODTIER_WORKERS", "")
         try:
@@ -144,6 +151,8 @@ def _resolve_workers(workers: int | None, files: int) -> int:
             workers = None
     if workers is None:
         workers = min(8, os.cpu_count() or 1)
+    elif workers == 0:
+        workers = os.cpu_count() or 1
     workers = max(1, int(workers))
     return 1 if files < 128 else workers
 
@@ -286,6 +295,15 @@ def build_departments(root: Path | str | None = None,
     """
     import time
 
+    if root is not None and not isinstance(
+            root, (str, Path)):
+        raise TypeError("root must be a path string")
+    if isinstance(root, str) and not root.strip():
+        raise ValueError("root must not be blank")
+    if learning_stats is not None and not isinstance(
+            learning_stats, dict):
+        raise TypeError("learning_stats must be a mapping")
+    _resolve_workers(workers, 0)
     started = time.perf_counter()
     try:
         report = _build_departments(root, card, learning_stats,
@@ -436,6 +454,10 @@ def self_proof(modules: int = 160) -> dict[str, Any]:
     import tempfile
     import time
 
+    if isinstance(modules, bool) or not isinstance(modules, int):
+        raise TypeError("modules must be an integer")
+    if modules < 2:
+        raise ValueError("modules must be at least 2")
     checks: dict[str, bool] = {}
     timings: dict[str, float] = {}
     with tempfile.TemporaryDirectory(prefix="godtier-dept-proof-") as tmp:

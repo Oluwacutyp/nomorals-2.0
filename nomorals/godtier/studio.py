@@ -89,6 +89,13 @@ def resolve_workers(workers: int | None = None,
     """Parallel lane width: explicit > env > machine, never capped
     down to a weakest profile; small scans stay serial (pool
     startup would cost more than the parse)."""
+    if workers is not None and (isinstance(workers, bool)
+                                or not isinstance(workers, int)):
+        raise TypeError("workers must be an integer "
+                        "(0 = every machine lane)")
+    if workers is not None and workers < 0:
+        raise ValueError("workers must be at least 0 "
+                         "(0 = every machine lane)")
     if workers is None:
         raw = os.environ.get("NM_GODTIER_WORKERS", "")
         try:
@@ -97,6 +104,8 @@ def resolve_workers(workers: int | None = None,
             workers = None
     if workers is None:
         workers = min(8, os.cpu_count() or 1)
+    elif workers == 0:
+        workers = os.cpu_count() or 1
     workers = max(1, int(workers))
     if files and files < _PARALLEL_MIN_FILES:
         return 1
@@ -532,6 +541,15 @@ def build_scorecard(root: Path | str | None = None,
     """
     from .records import default_root
 
+    if root is not None and not isinstance(
+            root, (str, os.PathLike)):
+        raise TypeError("root must be a path string")
+    if isinstance(root, str) and not root.strip():
+        raise ValueError("root must not be blank")
+    if not isinstance(use_cache, bool):
+        raise TypeError("use_cache must be a boolean "
+                        "('false' is never truthy)")
+    resolve_workers(workers)
     started = time.perf_counter()
     root_path = Path(root) if root is not None else default_root()
     if not root_path.is_dir():
@@ -575,6 +593,10 @@ def self_proof(modules: int = 160) -> dict[str, Any]:
     alone, not merely in theory."""
     import tempfile
 
+    if isinstance(modules, bool) or not isinstance(modules, int):
+        raise TypeError("modules must be an integer")
+    if modules < 1:
+        raise ValueError("modules must be at least 1")
     checks: dict[str, bool] = {}
     timings: dict[str, float] = {}
     with tempfile.TemporaryDirectory(prefix="godtier-proof-") as tmp:

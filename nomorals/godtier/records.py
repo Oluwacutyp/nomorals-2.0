@@ -69,6 +69,13 @@ _MONOLITH_LINES = 1500
 
 def grade_for(score: float) -> str:
     """Return the band name for a 0-100 score."""
+    if isinstance(score, bool) or not isinstance(
+            score, (int, float)):
+        raise TypeError("score must be a number (0 honoured)")
+    if not 0.0 <= float(score) <= 100.0:
+        raise ValueError("score must be within 0-100; an "
+                         "out-of-range proxy is unknown, not a "
+                         "grade")
     if score >= 90.0:
         return "god-tier"
     if score >= 80.0:
@@ -82,6 +89,8 @@ def grade_for(score: float) -> str:
 
 def layer_for(module: str) -> str:
     """Classify a dotted module name into an architectural layer."""
+    if not isinstance(module, str) or not module.strip():
+        raise TypeError("module must be a non-empty string")
     parts = module.split(".")
     if len(parts) < 2:
         return "root"
@@ -313,6 +322,14 @@ class PackageScore:
         }
 
 
+def _check_limit(limit: int) -> int:
+    if isinstance(limit, bool) or not isinstance(limit, int):
+        raise TypeError("limit must be an integer")
+    if limit < 0:
+        raise ValueError("limit must be at least 0")
+    return limit
+
+
 @dataclass
 class Scorecard:
     """The studio's signed output: inventory, grades, rankings, QA."""
@@ -331,13 +348,13 @@ class Scorecard:
         pool = [m for m in self.modules
                 if include_trivial or m.kind != "trivial"]
         pool.sort(key=lambda m: (m.score, m.module))
-        return pool[:max(0, limit)]
+        return pool[:_check_limit(limit)]
 
     def strongest_modules(self, limit: int = 20) -> list[ModuleScore]:
         """Return highest-scoring non-trivial modules."""
         pool = [m for m in self.modules if m.kind != "trivial"]
         pool.sort(key=lambda m: (-m.score, m.module))
-        return pool[:max(0, limit)]
+        return pool[:_check_limit(limit)]
 
     def top_packages(self) -> list[PackageScore]:
         """Return first-level packages (``nomorals.core`` and peers)."""
@@ -352,10 +369,12 @@ class Scorecard:
         if not pool:  # small tree: judge whatever exists
             pool = self.top_packages()
         pool.sort(key=lambda p: (p.score, p.package))
-        return pool[:max(0, limit)]
+        return pool[:_check_limit(limit)]
 
     def find_module(self, name: str) -> ModuleScore | None:
         """Find a module by dotted name, path, or unique suffix."""
+        if not isinstance(name, str) or not name.strip():
+            raise TypeError("name must be a non-empty string")
         for mod in self.modules:
             if name in (mod.module, mod.path):
                 return mod
@@ -365,6 +384,8 @@ class Scorecard:
 
     def find_package(self, name: str) -> PackageScore | None:
         """Find a package by dotted name or unique suffix."""
+        if not isinstance(name, str) or not name.strip():
+            raise TypeError("name must be a non-empty string")
         for pkg in self.packages:
             if pkg.package == name:
                 return pkg
@@ -374,6 +395,7 @@ class Scorecard:
 
     def summary_dict(self, limit: int = 20) -> dict[str, Any]:
         """Totals, distributions, layers, rankings, studio, work queue."""
+        _check_limit(limit)
         mods = self.modules
         nontrivial = [m for m in mods if m.kind != "trivial"]
         grades: dict[str, int] = {}
@@ -445,6 +467,7 @@ class Scorecard:
 
     def to_dict(self, limit: int = 20) -> dict[str, Any]:
         """Full scorecard: summary plus every module/package/class."""
+        _check_limit(limit)
         out = self.summary_dict(limit)
         out["modules"] = [m.to_dict() for m in self.modules]
         out["packages"] = [p.to_dict() for p in self.packages]

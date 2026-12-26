@@ -60,3 +60,23 @@ the scorecard advises and never gates the owner.
 Unreadable/vanished files degrade to flagged parse-error facts;
 pool failure falls back serially; `clear_caches()` forces a full
 re-parse; QA failure is printed on the card, never hidden.
+
+## Parity surface (wave 270)
+
+`GET/POST /v1/devon/godtier`, `python -m nomorals.godtier
+<action>`, `nm godtier` and the existing `godtier_scorecard`
+brain tool delegate to `nomorals.godtier.query` — catalog reads
+paged, create-nothing and scan-free (counts only),
+scorecard/department content, filters and writes (qa/proof/
+clear_cache) POST-only behind tenant+owner, garbage/`"false"`/
+bare-string/falsy-zero types named (workers 0 = every machine
+lane, min_modules/min_score 0 honoured), absolute path/tenant/
+filter identity stripped, symlinked/corrupt learning ledger
+refused/unavailable for builds and never emptied or overwritten
+(scoped `store` names the damage). Scores are static proxies,
+never capability proof, with unknown labelled unknown. Legacy
+CLI verbs summary/weakest/package/module/json/departments/
+health/selftest and legacy brain-tool shapes are preserved.
+
+Tests: `tests/test_godtier_query.py` (wave 270) plus the
+godtier scorecard/departments suites.
