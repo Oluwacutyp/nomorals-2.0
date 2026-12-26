@@ -38,6 +38,7 @@ import contextlib
 import json
 import logging
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -50,6 +51,7 @@ from typing import Any
 from ..documents.parsers import parse_bytes, parse_path
 
 __all__ = [
+    "CITATION_STYLES",
     "Explanation",
     "Finding",
     "PaperExplanation",
@@ -76,6 +78,9 @@ TIMEOUT = 30
 MAX_PDF_BYTES = 20 * 1024 * 1024
 
 READING_FILENAME = "paper_readings.json"
+
+#: citation styles format_citation speaks, canonical order.
+CITATION_STYLES = ("apa", "mla", "chicago", "bibtex")
 
 _DOI_RE = re.compile(r"10\.\d{4,9}/\S+")
 
@@ -172,6 +177,9 @@ _ENTITY_RE = re.compile(r"\b[A-Z][a-z]{2,}\b|\b[A-Z]{2,}\b")
 
 def _default_home(home: str | Path | None) -> Path:
     if home:
+        if not isinstance(home, (str, Path)):
+            raise ValueError(
+                f"home must be a string, got {type(home).__name__}")
         return Path(home)
     from ..core.paths import nm_home
     return nm_home()
@@ -191,6 +199,35 @@ def _looks_like_doi(query: str) -> bool:
 def _slug(text: str) -> str:
     words = re.findall(r"[a-z0-9]+", (text or "").lower())
     return "-".join(words[:5]) or "paper"
+
+
+def _clean_str(value: Any) -> str:
+    """A stored field as text: strings pass, anything else is ''.
+
+    Garbage-typed rows (a number where a title belongs) read as
+    absent, never str()-invented into a plausible-looking value.
+    """
+    return value if isinstance(value, str) else ""
+
+
+def _clean_str_list(value: Any) -> list[str]:
+    """A stored list of strings. A bare string is ONE entry (one
+    author, one quote) — never char-split into letters."""
+    if isinstance(value, str):
+        return [value] if value.strip() else []
+    if not isinstance(value, (list, tuple)):
+        return []
+    return [v for v in value if isinstance(v, str) and v.strip()]
+
+
+def _clean_year(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value.strip())
+    return None
 
 
 # ── paper text + structure ─────────────────────────────────────────────────
@@ -236,15 +273,17 @@ class PaperText:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> PaperText:
+        if not isinstance(data, dict):
+            data = {}
         return cls(
-            paper_id=str(data.get("paper_id") or ""),
-            title=str(data.get("title") or ""),
-            authors=[str(a) for a in (data.get("authors") or [])],
-            year=data.get("year"),
-            doi=str(data.get("doi") or ""),
-            venue=str(data.get("venue") or ""),
-            source=str(data.get("source") or ""),
-            text=str(data.get("text") or ""),
+            paper_id=_clean_str(data.get("paper_id")),
+            title=_clean_str(data.get("title")),
+            authors=_clean_str_list(data.get("authors")),
+            year=_clean_year(data.get("year")),
+            doi=_clean_str(data.get("doi")),
+            venue=_clean_str(data.get("venue")),
+            source=_clean_str(data.get("source")),
+            text=_clean_str(data.get("text")),
         )
 
 
@@ -267,6 +306,8 @@ def structure_text(text: str) -> list[PaperSection]:
     "front matter"; a text with no headings at all is one "full
     text" section. Never raises — empty text yields [].
     """
+    if not isinstance(text, str):
+        return []
     sections: list[PaperSection] = []
     heading = "front matter"
     buf: list[str] = []
@@ -385,12 +426,14 @@ class Explanation:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Explanation:
+        if not isinstance(data, dict):
+            data = {}
         return cls(
-            span_ref=str(data.get("span_ref") or ""),
-            kind=str(data.get("kind") or "text"),
-            plain_text=str(data.get("plain_text") or ""),
-            grounded_quotes=[str(q) for q in
-                             (data.get("grounded_quotes") or [])],
+            span_ref=_clean_str(data.get("span_ref")),
+            kind=_clean_str(data.get("kind")) or "text",
+            plain_text=_clean_str(data.get("plain_text")),
+            grounded_quotes=_clean_str_list(
+                data.get("grounded_quotes")),
         )
 
 
@@ -610,8 +653,14 @@ def acquire_paper(
     neither exists (and the note says so). Never raises: a dead
     source or an unknown paper returns (None, reason).
     """
+    if fetch_record is not None and not callable(fetch_record):
+        return None, "fetch_record must be callable"
+    if fetch_text is not None and not callable(fetch_text):
+        return None, "fetch_text must be callable"
     fetch_text = fetch_text or _default_fetch_text
-    query = (query or "").strip()
+    if not isinstance(query, str):
+        return None, "paper query must be a string"
+    query = query.strip()
     if not query:
         return None, "no paper given — hand me a DOI, a title, pasted text, or a file"
     path = Path(query)
@@ -663,16 +712,22 @@ def acquire_paper(
         source = "open-access PDF" if pdf_url else "arXiv PDF"
         return PaperText(
             paper_id=record.paper_id or f"doi-{_slug(record.doi)}",
-            title=record.title, authors=list(record.authors),
-            year=record.year, doi=record.doi, venue=record.venue,
+            title=_clean_str(record.title),
+            authors=_clean_str_list(record.authors),
+            year=_clean_year(record.year),
+            doi=_clean_str(record.doi),
+            venue=_clean_str(record.venue),
             source=source, text=text), \
             f"read from the {source} ({record_note})"
     abstract = (getattr(record, "abstract", "") or "").strip()
     if abstract:
         return PaperText(
             paper_id=record.paper_id or f"doi-{_slug(record.doi)}",
-            title=record.title, authors=list(record.authors),
-            year=record.year, doi=record.doi, venue=record.venue,
+            title=_clean_str(record.title),
+            authors=_clean_str_list(record.authors),
+            year=_clean_year(record.year),
+            doi=_clean_str(record.doi),
+            venue=_clean_str(record.venue),
             source="abstract only", text=abstract), \
             ("read from the abstract only — the full text is not "
              "openly available")
@@ -697,10 +752,12 @@ class Finding:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Finding:
+        if not isinstance(data, dict):
+            data = {}
         return cls(
-            statement=str(data.get("statement") or ""),
-            quote=str(data.get("quote") or ""),
-            section=str(data.get("section") or ""))
+            statement=_clean_str(data.get("statement")),
+            quote=_clean_str(data.get("quote")),
+            section=_clean_str(data.get("section")))
 
 
 @dataclass
@@ -734,20 +791,26 @@ class PaperExplanation:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> PaperExplanation:
+        if not isinstance(data, dict):
+            data = {}
+        findings = data.get("findings")
+        hard_parts = data.get("hard_parts")
         return cls(
-            paper_id=str(data.get("paper_id") or ""),
-            title=str(data.get("title") or ""),
-            overview=str(data.get("overview") or ""),
-            overview_source=str(data.get("overview_source") or "extractive"),
-            question=str(data.get("question") or ""),
-            method=str(data.get("method") or ""),
-            findings=[Finding.from_dict(f)
-                      for f in (data.get("findings") or [])
-                      if isinstance(f, dict)],
-            hard_parts=[Explanation.from_dict(h)
-                        for h in (data.get("hard_parts") or [])
-                        if isinstance(h, dict)],
-            why_it_matters=str(data.get("why_it_matters") or ""),
+            paper_id=_clean_str(data.get("paper_id")),
+            title=_clean_str(data.get("title")),
+            overview=_clean_str(data.get("overview")),
+            overview_source=(
+                _clean_str(data.get("overview_source"))
+                or "extractive"),
+            question=_clean_str(data.get("question")),
+            method=_clean_str(data.get("method")),
+            findings=[Finding.from_dict(f) for f in findings
+                      if isinstance(f, dict)]
+            if isinstance(findings, list) else [],
+            hard_parts=[Explanation.from_dict(h) for h in hard_parts
+                        if isinstance(h, dict)]
+            if isinstance(hard_parts, list) else [],
+            why_it_matters=_clean_str(data.get("why_it_matters")),
         )
 
 
@@ -789,7 +852,7 @@ def _llm_rewrite(text: str, must_keep: str,
     in ``must_keep`` survives it; anything else returns None and
     the caller keeps the extractive text. Never raises.
     """
-    if llm_fn is None:
+    if llm_fn is None or not callable(llm_fn):
         return None
     prompt = (
         "Rewrite the following summary of a research paper in plain, "
@@ -798,7 +861,8 @@ def _llm_rewrite(text: str, must_keep: str,
         "does not say.\n\nSummary:\n" + text
     )
     try:
-        candidate = (llm_fn(prompt) or "").strip()
+        raw = llm_fn(prompt)
+        candidate = raw.strip() if isinstance(raw, str) else ""
     except Exception:  # noqa: BLE001 — a dead model is not a failed read
         return None
     if not candidate:
@@ -822,6 +886,8 @@ def explain_paper(paper: PaperText, *,
     the number/name invariance check; otherwise the extractive
     overview stands, labelled as such.
     """
+    if not isinstance(paper, PaperText):
+        raise ValueError("explain_paper needs a PaperText")
     sections = paper.sections()
     question_sents = _pick(sections, ("abstract", "introduction"),
                            _QUESTION_CUES, 2)
@@ -878,7 +944,13 @@ def explain_span(paper: PaperText, span_ref: str, *,
     when it keeps every symbol and number the deterministic
     unpacking names.
     """
-    ref = (span_ref or "").strip().lower()
+    if not isinstance(paper, PaperText):
+        return {"ok": False, "error": "explain_span needs a paper"}
+    if not isinstance(span_ref, str) or not span_ref.strip():
+        return {"ok": False,
+                "error": "explain_span needs a span ref like "
+                         "'equation 1' or 'table 1'"}
+    ref = span_ref.strip().lower()
     for part in detect_hard_parts(paper.text):
         base = part.span_ref.split(" (")[0].lower()
         if ref == base:
@@ -894,8 +966,7 @@ def explain_span(paper: PaperText, span_ref: str, *,
                         plain_text=rewritten,
                         grounded_quotes=part.grounded_quotes)
             return {"ok": True, "explanation": part}
-    return {"ok": False,
-            "error": f"no {ref or 'such span'} in this paper"}
+    return {"ok": False, "error": f"no {ref} in this paper"}
 
 
 # ── asking against the paper ───────────────────────────────────────────────
@@ -951,10 +1022,14 @@ def ask_paper(paper: PaperText, question: str, *,
     one, the paper's most relevant sentences are quoted directly.
     Either way the answer never comes from outside the paper.
     """
-    question = (question or "").strip()
-    if not question:
-        return {"ok": False, "error": "ask needs a question", "quotes": []}
-    if llm_fn is not None:
+    if not isinstance(paper, PaperText):
+        return {"ok": False, "error": "ask needs a paper",
+                "quotes": []}
+    if not isinstance(question, str) or not question.strip():
+        return {"ok": False, "error": "ask needs a question",
+                "quotes": []}
+    question = question.strip()
+    if llm_fn is not None and callable(llm_fn):
         try:
             from .grounded import GroundedSession
 
@@ -1008,13 +1083,13 @@ def _mla_authors(authors: list[str]) -> str:
 
 
 def _bibtex_key(record: Any) -> str:
-    last = ""
-    if getattr(record, "authors", None):
-        last = record.authors[0].split()[-1].lower()
-    first_words = re.findall(r"[a-z0-9]+",
-                             (getattr(record, "title", "") or "").lower())
+    authors = _clean_str_list(getattr(record, "authors", None))
+    last = authors[0].split()[-1].lower() if authors else ""
+    first_words = re.findall(
+        r"[a-z0-9]+",
+        _clean_str(getattr(record, "title", "")).lower())
     first_word = first_words[0] if first_words else "paper"
-    year = str(getattr(record, "year", "") or "")
+    year = str(_clean_year(getattr(record, "year", None)) or "")
     return f"{last}{year}{first_word}"
 
 
@@ -1034,17 +1109,20 @@ def format_citation(record: Any, style: str) -> str:
     is "n.d." in APA and omitted elsewhere; a missing DOI falls
     back to the record URL. Raises ValueError for an unknown style.
     """
-    style = (style or "").strip().lower()
-    if style not in ("apa", "mla", "chicago", "bibtex"):
+    style = style.strip().lower() if isinstance(style, str) else ""
+    if style not in CITATION_STYLES:
         raise ValueError(
             "unknown citation style — apa | mla | chicago | bibtex")
-    title = (getattr(record, "title", "") or "").strip()
-    venue = (getattr(record, "venue", "") or "").strip()
-    year = getattr(record, "year", None)
-    doi = (getattr(record, "doi", "") or "").strip()
-    url = (getattr(record, "url", "") or "").strip()
+    title = _clean_str(getattr(record, "title", "")).strip()
+    venue = _clean_str(getattr(record, "venue", "")).strip()
+    year = _clean_year(getattr(record, "year", None))
+    doi = _clean_str(getattr(record, "doi", "")).strip()
+    url = _clean_str(getattr(record, "url", "")).strip()
     doi_url = f"https://doi.org/{doi}" if doi else url
-    authors = list(getattr(record, "authors", None) or [])
+    authors = _clean_str_list(getattr(record, "authors", None))
+    if not title and not authors:
+        raise ValueError(
+            "a citation needs a paper record with a title or authors")
     if style == "bibtex":
         lines = [f"@article{{{_bibtex_key(record)},"]
         lines.append(
@@ -1137,10 +1215,13 @@ def paraphrase_span(span: str, *,
     span is quoted (method "quoted") rather than serving a paraphrase
     that lost a fact.
     """
-    span = (span or "").strip()
+    if not isinstance(span, str):
+        return {"ok": False,
+                "error": "paraphrase text must be a string"}
+    span = span.strip()
     if not span:
         return {"ok": False, "error": "nothing to paraphrase"}
-    if llm_fn is not None:
+    if llm_fn is not None and callable(llm_fn):
         prompt = (
             "Paraphrase the following sentence more simply, in plain "
             "language, keeping every number, name, and factual detail "
@@ -1148,7 +1229,8 @@ def paraphrase_span(span: str, *,
             f"Sentence:\n{span}"
         )
         try:
-            candidate = (llm_fn(prompt) or "").strip()
+            raw = llm_fn(prompt)
+            candidate = raw.strip() if isinstance(raw, str) else ""
         except Exception:  # noqa: BLE001 — fall through to the rung below
             candidate = ""
         if candidate and _invariance_holds(span, candidate):
@@ -1176,36 +1258,76 @@ class PaperReadingStore:
 
     <home>/data/paper_readings.json, atomic writes (temp file +
     replace). A reading is stored once — explain it once, ask
-    against it as often as the owner likes.
+    against it as often as the owner likes. A corrupt store is
+    quarantined aside (``<path>.corrupt-<epoch>``) and re-seeded,
+    never silently emptied; ``quarantined`` names the aside path
+    when it happened. Garbage rows inside a valid shape are
+    skipped on read, never a crash and never invented into a
+    reading.
     """
 
     def __init__(self, path: str | Path = "") -> None:
+        if path and not isinstance(path, (str, Path)):
+            raise ValueError(
+                f"store path must be a string, "
+                f"got {type(path).__name__}")
         self.path = str(path) if path else str(
             _default_home(None) / "data" / READING_FILENAME)
         self._data: dict[str, Any] = {"readings": {}, "questions": []}
+        self.quarantined = ""
         self._load()
 
     def _load(self) -> None:
+        if not Path(self.path).exists():
+            return
         try:
             raw = Path(self.path).read_text(encoding="utf-8")
             data = json.loads(raw)
-            if isinstance(data, dict):
-                if isinstance(data.get("readings"), dict):
-                    self._data["readings"] = data["readings"]
-                if isinstance(data.get("questions"), list):
-                    self._data["questions"] = data["questions"]
-        except (OSError, ValueError):
+            if not isinstance(data, dict) or not isinstance(
+                    data.get("readings", {}), dict) or not isinstance(
+                    data.get("questions", []), list):
+                raise ValueError(
+                    "paper-reading store shape is corrupt")
+            self._data = {
+                "readings": {
+                    str(k): v
+                    for k, v in data.get("readings", {}).items()
+                    if isinstance(v, dict)},
+                "questions": [
+                    q for q in data.get("questions", [])
+                    if isinstance(q, dict)],
+            }
+        except (OSError, ValueError, TypeError) as exc:
+            _log.warning("paper-reading store corrupt at %s: %s — "
+                         "quarantining and re-seeding",
+                         self.path, exc)
+            try:
+                stamp = int(time.time())
+                aside = Path(self.path).with_name(
+                    f"{Path(self.path).name}.corrupt-{stamp}")
+                Path(self.path).replace(aside)
+                self.quarantined = str(aside)
+            except OSError:
+                _log.debug("could not quarantine corrupt store",
+                           exc_info=True)
             self._data = {"readings": {}, "questions": []}
 
     def _save(self) -> None:
         path = Path(self.path)
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self._data, indent=2), encoding="utf-8")
+        tmp.write_text(json.dumps(self._data, indent=2),
+                       encoding="utf-8")
         tmp.replace(path)
 
     def save(self, paper: PaperText,
              explanation: PaperExplanation) -> None:
+        if not isinstance(paper, PaperText) \
+                or not paper.paper_id.strip():
+            raise ValueError("a paper reading needs a paper_id")
+        if not isinstance(explanation, PaperExplanation):
+            raise ValueError(
+                "a paper reading needs a PaperExplanation")
         self._data["readings"][paper.paper_id] = {
             "paper": paper.to_dict(),
             "explanation": explanation.to_dict(),
@@ -1214,23 +1336,56 @@ class PaperReadingStore:
         self._save()
 
     def get(self, reading_id: str) -> dict[str, Any] | None:
-        row = self._data["readings"].get(reading_id or "")
-        return dict(row) if isinstance(row, dict) else None
+        if not isinstance(reading_id, str):
+            return None
+        row = self._data["readings"].get(reading_id.strip())
+        if not isinstance(row, dict) \
+                or not isinstance(row.get("paper"), dict) \
+                or not isinstance(row.get("explanation"), dict):
+            return None
+        return dict(row)
 
     def list(self) -> list[dict[str, Any]]:
         rows = []
         for row in self._data["readings"].values():
-            if isinstance(row, dict):
-                paper = row.get("paper") or {}
-                rows.append({
-                    "reading_id": str(paper.get("paper_id") or ""),
-                    "title": str(paper.get("title") or ""),
-                    "year": paper.get("year"),
-                })
+            if not isinstance(row, dict):
+                continue
+            paper = row.get("paper")
+            if not isinstance(paper, dict):
+                continue
+            rows.append({
+                "reading_id": _clean_str(paper.get("paper_id")),
+                "title": _clean_str(paper.get("title")),
+                "year": _clean_year(paper.get("year")),
+            })
+        return rows
+
+    def questions(self, reading_id: str = "") -> list[dict[str, Any]]:
+        """Logged questions, oldest first, garbage rows skipped."""
+        wanted = reading_id.strip() \
+            if isinstance(reading_id, str) else ""
+        rows = []
+        for row in self._data["questions"]:
+            if not isinstance(row, dict):
+                continue
+            rid = _clean_str(row.get("reading_id"))
+            if wanted and rid != wanted:
+                continue
+            rows.append({
+                "reading_id": rid,
+                "question": _clean_str(row.get("question")),
+                "answer": _clean_str(row.get("answer")),
+                "at": _clean_str(row.get("at")),
+            })
         return rows
 
     def log_question(self, reading_id: str, question: str,
                      answer: str) -> None:
+        if not all(isinstance(v, str)
+                   for v in (reading_id, question, answer)):
+            raise ValueError(
+                "a logged question needs string reading_id, "
+                "question and answer")
         self._data["questions"].append({
             "reading_id": reading_id,
             "question": question,
@@ -1242,8 +1397,14 @@ class PaperReadingStore:
 
 def open_reading_store(home: str | Path | None = None
                        ) -> PaperReadingStore:
-    """Open (creating if needed) the durable reading store."""
-    return PaperReadingStore(_default_home(home) / "data" / READING_FILENAME)
+    """Open the durable reading store.
+
+    Opening creates nothing: the file (and its directory) appear
+    on the first save. A corrupt store is quarantined aside on
+    open and named on ``store.quarantined``.
+    """
+    return PaperReadingStore(
+        _default_home(home) / "data" / READING_FILENAME)
 
 
 # ── one-call pipeline + reply ────────────────────────────────────────────
@@ -1259,6 +1420,10 @@ def read_paper(query: str, *, home: str | Path | None = None,
     Returns {"ok", "reading_id", "paper", "explanation", "reply"}
     or {"ok": False, "error"}. Never raises on the fetch paths.
     """
+    if home is not None and not isinstance(home, (str, Path)):
+        return {"ok": False, "error": "home must be a string"}
+    if llm_fn is not None and not callable(llm_fn):
+        return {"ok": False, "error": "llm_fn must be callable"}
     paper, note = acquire_paper(query, fetch_record=fetch_record,
                                 fetch_text=fetch_text)
     if paper is None:
@@ -1276,49 +1441,64 @@ def read_paper(query: str, *, home: str | Path | None = None,
 def format_reading_reply(result: dict[str, Any]) -> str:
     """One chat/CLI rendering for any paper-reader result."""
     if not isinstance(result, dict) or not result.get("ok"):
-        error = str((result or {}).get("error") or "paper read failed")
-        return f"paper read failed: {error}"
+        error = _clean_str(
+            result.get("error")) if isinstance(result, dict) else ""
+        return f"paper read failed: {error or 'paper read failed'}"
     paper = result.get("paper") or {}
     explanation = result.get("explanation") or {}
     if isinstance(paper, PaperText):
         paper = paper.to_dict()
     if isinstance(explanation, PaperExplanation):
         explanation = explanation.to_dict()
-    lines = [f"📄 {paper.get('title') or 'paper'}"]
+    if not isinstance(paper, dict):
+        paper = {}
+    if not isinstance(explanation, dict):
+        explanation = {}
+    lines = [f"📄 {_clean_str(paper.get('title')) or 'paper'}"]
     meta = " · ".join(p for p in [
-        ", ".join((paper.get("authors") or [])[:4]),
-        str(paper.get("venue") or ""),
-        str(paper.get("year")) if paper.get("year") else "",
+        ", ".join(_clean_str_list(paper.get("authors"))[:4]),
+        _clean_str(paper.get("venue")),
+        str(_clean_year(paper.get("year")))
+        if _clean_year(paper.get("year")) else "",
     ] if p)
     if meta:
         lines.append(meta)
-    overview = (explanation.get("overview") or "").strip()
+    overview = _clean_str(explanation.get("overview")).strip()
     if overview:
-        source = explanation.get("overview_source") or "extractive"
+        source = (_clean_str(explanation.get("overview_source"))
+                  or "extractive")
         lines.append(f"In plain words ({source}): {overview}")
-    findings = explanation.get("findings") or []
+    findings = explanation.get("findings")
+    findings = [f for f in findings if isinstance(f, dict)] \
+        if isinstance(findings, list) else []
     if findings:
         lines.append("Key findings:")
         for finding in findings[:4]:
-            quote = finding.get("quote") or finding.get("statement") or ""
-            section = finding.get("section") or ""
+            quote = (_clean_str(finding.get("quote"))
+                     or _clean_str(finding.get("statement")))
+            section = _clean_str(finding.get("section"))
             lines.append(f"  • “{quote}” ({section})")
-    hard_parts = explanation.get("hard_parts") or []
+    hard_parts = explanation.get("hard_parts")
+    hard_parts = [h for h in hard_parts if isinstance(h, dict)] \
+        if isinstance(hard_parts, list) else []
     if hard_parts:
         lines.append("Hard parts, unpacked:")
         for part in hard_parts[:6]:
-            lines.append(f"  • {part.get('span_ref')} "
-                         f"({part.get('kind')}): {part.get('plain_text')}")
-    why = (explanation.get("why_it_matters") or "").strip()
+            lines.append(
+                f"  • {_clean_str(part.get('span_ref'))} "
+                f"({_clean_str(part.get('kind'))}): "
+                f"{_clean_str(part.get('plain_text'))}")
+    why = _clean_str(explanation.get("why_it_matters")).strip()
     if why:
         lines.append(f"Why it matters: {why}")
-    source = str(paper.get("source") or "")
+    source = _clean_str(paper.get("source"))
     if source == "abstract only":
         lines.append("read from the abstract only — the full text is "
                      "not openly available.")
     elif source:
         lines.append(f"read from the {source}.")
-    reading_id = result.get("reading_id") or paper.get("paper_id") or ""
+    reading_id = (_clean_str(result.get("reading_id"))
+                  or _clean_str(paper.get("paper_id")))
     if reading_id:
         lines.append(f"ask more: /readpaper ask {reading_id} <question>")
     return "\n".join(lines)

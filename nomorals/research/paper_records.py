@@ -276,33 +276,68 @@ class PaperRecord:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> PaperRecord:
+        if not isinstance(data, dict):
+            data = {}
+        authors = data.get("authors")
+        if isinstance(authors, str):
+            # one author, never char-split into letters
+            authors = [authors] if authors.strip() else []
+        elif isinstance(authors, (list, tuple)):
+            authors = [a for a in authors
+                       if isinstance(a, str) and a.strip()]
+        else:
+            authors = []
+        year = data.get("year")
+        if isinstance(year, bool) or not isinstance(year, int):
+            year = int(year.strip()) if isinstance(year, str) \
+                and year.strip().isdigit() else None
         record = cls(
-            paper_id=str(data.get("paper_id") or ""),
-            title=str(data.get("title") or ""),
-            authors=[str(a) for a in (data.get("authors") or [])],
-            venue=str(data.get("venue") or ""),
-            year=data.get("year"),
-            doi=str(data.get("doi") or ""),
-            arxiv_id=str(data.get("arxiv_id") or ""),
-            url=str(data.get("url") or ""),
-            abstract=str(data.get("abstract") or ""),
+            paper_id=data.get("paper_id")
+            if isinstance(data.get("paper_id"), str) else "",
+            title=data.get("title")
+            if isinstance(data.get("title"), str) else "",
+            authors=authors,
+            venue=data.get("venue")
+            if isinstance(data.get("venue"), str) else "",
+            year=year,
+            doi=data.get("doi")
+            if isinstance(data.get("doi"), str) else "",
+            arxiv_id=data.get("arxiv_id")
+            if isinstance(data.get("arxiv_id"), str) else "",
+            url=data.get("url")
+            if isinstance(data.get("url"), str) else "",
+            abstract=data.get("abstract")
+            if isinstance(data.get("abstract"), str) else "",
             citation_count=data.get("citation_count"),
             reference_count=data.get("reference_count"),
             influential_citation_count=data.get(
                 "influential_citation_count"),
-            fields_of_study=[str(f) for f in
-                             (data.get("fields_of_study") or [])],
-            tldr=str(data.get("tldr") or ""),
-            tldr_model=str(data.get("tldr_model") or ""),
-            tldr_source=str(data.get("tldr_source") or "none"),
-            open_access_pdf=data.get("open_access_pdf"),
-            external_ids={str(k): str(v) for k, v in
-                          (data.get("external_ids") or {}).items()},
-            fetched_at=str(data.get("fetched_at") or ""),
+            fields_of_study=[f for f in
+                             data.get("fields_of_study") or []
+                             if isinstance(f, str)]
+            if isinstance(data.get("fields_of_study"),
+                          (list, tuple)) else [],
+            tldr=data.get("tldr")
+            if isinstance(data.get("tldr"), str) else "",
+            tldr_model=data.get("tldr_model")
+            if isinstance(data.get("tldr_model"), str) else "",
+            tldr_source=data.get("tldr_source")
+            if isinstance(data.get("tldr_source"), str)
+            and data.get("tldr_source") else "none",
+            open_access_pdf=data.get("open_access_pdf")
+            if isinstance(data.get("open_access_pdf"), str) else None,
+            external_ids={str(k): v for k, v in
+                          data.get("external_ids", {}).items()
+                          if isinstance(v, str)}
+            if isinstance(data.get("external_ids"), dict) else {},
+            fetched_at=data.get("fetched_at")
+            if isinstance(data.get("fetched_at"), str) else "",
         )
+        influential = data.get("influential")
         record.influential = [
-            CitationEdge.from_dict(e)
-            for e in (data.get("influential") or []) if isinstance(e, dict)]
+            CitationEdge.from_dict(e) for e in influential
+            if isinstance(e, dict)] \
+            if isinstance(influential, list) else []
         return record
 
 

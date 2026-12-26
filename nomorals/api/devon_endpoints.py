@@ -533,6 +533,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/union-catalog", "devon_union_catalog"),
     ("GET", "/v1/devon/paper-graph", "devon_paper_graph"),
     ("POST", "/v1/devon/paper-graph", "devon_paper_graph"),
+    ("GET", "/v1/devon/paper-reader", "devon_paper_reader"),
+    ("POST", "/v1/devon/paper-reader", "devon_paper_reader"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -738,6 +740,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/union-catalog": "Union-catalogue find/refresh/export/unmerge/add_source + reads (JSON {action, query, work_id, merged_id, source_id, label, licence, legal_basis, health_url, path, live, limit, offset}; writes/content POST-only so a title, export path or source row never rides a query string, find ingests live answers and pages with a probe row, export confined to the home, duplicate/no-legal-basis source or home escape 403, unknown work/merge 404, unwritable store 503, organ failure 502)",
     "GET /v1/devon/paper-graph": "Paper-graph status/home/actions/depths/reviews/review/latest/nodes/edges/clusters/reading/prior/derivative/diagram reads paged (?action=reviews&limit=2&offset=2 | ?action=nodes&review_id=<id> | ?action=depths; stored citation graphs only, reads create nothing and check no scholarly source, a graph over N papers is a neighbourhood not the whole field, unknown review 404, provenance named)",
     "POST /v1/devon/paper-graph": "Paper-graph map + reads (JSON {action, query, review_id, depth, limit, offset}; map POST-only so a seed title or DOI never rides a query string, map resolves the seed from OpenAlex (Semantic Scholar only to resolve) and records the graph or the miss, depth quick|deep, no paper 404, seed with no OpenAlex record 403, unwritable store 503, organ failure 502)",
+    "GET /v1/devon/paper-reader": "Paper-reader status/home/actions/styles/list/show/findings/questions/cite reads paged (?action=list&limit=2&offset=2 | ?action=findings&reading_id=<id> | ?action=cite&reading_id=<id>&style=bibtex; stored readings only, reads create nothing and check no scholarly source, every finding quoted verbatim from the paper, unknown reading 404, provenance named)",
+    "POST /v1/devon/paper-reader": "Paper-reader read/explain/ask/paraphrase/explain_span + reads (JSON {action, query, reading_id, question, text, style, limit, offset}; content actions POST-only so pasted text, a question or a span never rides a query string, read/explain ingest from the open-access or arXiv PDF, the abstract, pasted text or a local file and store the reading, ask logs the question, style apa|mla|chicago|bibtex, no paper/reading/span 404, question the paper does not cover 403, unwritable store 503, dead paper source 502)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -7859,6 +7863,90 @@ class DevonEndpoints:
                                 or "paper_graph_failed"),
                             str(out.get("error")
                                 or "paper graph failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_paper_reader(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 198: composed paper-reader query; GET reads only
+        # (status/home/actions/styles/list/show/findings/
+        # questions/cite — the stored readings; cite needs only
+        # a reading_id and a style), read/explain/ask/paraphrase/
+        # explain_span POST-only so pasted text, a question or a
+        # span never rides a query string. The home is NM_HOME,
+        # the same store the brain paper_reader tool and the
+        # plain-words hook drive; reads create nothing and
+        # validation runs before the store, a file or any paper
+        # source is touched.
+        from nomorals.tools.paper_reader import (
+            paper_reader_is_write, paper_reader_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = {"action", "query", "reading_id", "question",
+                   "text", "style", "limit", "offset"}
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(
+                400, "bad_input",
+                f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None \
+                and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input",
+                            "action must be a string")
+        action = str(raw_action or "status").strip().lower() \
+            .replace("-", "_")
+        if not is_post and paper_reader_is_write(action):
+            raise HttpError(
+                400, "bad_input",
+                f"paper-reader {action} is POST-only")
+        if not is_post:
+            for name_ in ("question", "text"):
+                if name_ in src:
+                    raise HttpError(
+                        400, "bad_input",
+                        f"{name_} is POST-only and never rides "
+                        "a query string")
+            # query on a GET is only a catalogue/list/findings
+            # filter; the paper itself rides POST read/explain,
+            # refused above.
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0)):
+            raw = src.get(name_)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                fields[name_] = int(raw) \
+                    if raw not in (None, "") else default
+            except (TypeError, ValueError):
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name_} must be an integer") from None
+        for name_ in ("query", "reading_id", "question", "text",
+                      "style"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            if name_ == "style":
+                if raw is not None:
+                    fields[name_] = raw
+            else:
+                fields[name_] = raw or ""
+        home = os.environ.get("NM_HOME") or os.path.expanduser(
+            "~/.nomorals")
+        out = paper_reader_query(action=action, home=home, **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "unavailable": 503,
+                      "upstream": 502}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "paper_reader_failed"),
+                            str(out.get("error")
+                                or "paper reader failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_hashcrack(self, request: Request) -> tuple[int, str, bytes]:
