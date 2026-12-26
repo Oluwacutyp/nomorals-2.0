@@ -369,6 +369,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/card-arena", "devon_card_arena"),
     ("GET", "/v1/devon/search-everything", "devon_search_everything"),
     ("POST", "/v1/devon/search-everything", "devon_search_everything"),
+    ("GET", "/v1/devon/agent-society", "devon_agent_society"),
+    ("POST", "/v1/devon/agent-society", "devon_agent_society"),
     ("POST", "/v1/devon/translate", "devon_translate"),
     ("GET", "/v1/devon/anime", "devon_anime"),
     ("GET", "/v1/devon/shows", "devon_shows"),
@@ -720,6 +722,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
     "GET /v1/devon/search-everything": "Federated search status/sources/search/retrieve/ask paged (?action=search&q=tide&sources=memory,books&fusion=rrf&limit=5&offset=5 | ?action=ask&text=search+everything+for+tide; provenance per hit, searched/skipped named, caps refused not clamped; private sources only with the bearer token, loopback/no-token is public-only audience_restricted)",
     "POST /v1/devon/search-everything": "Federated search (JSON {action, q, text, sources, types, fusion, mode, limit, offset, since, before, parallel, diversify, deadline_s}; private sources only with the bearer token, loopback/no-token public-only)",
+    "GET /v1/devon/agent-society": "Agent-society team OS status/roster/claim/heartbeat/handover/debate/roles/vote/decision_log/escalate/verify (?action=status | ?q=team+roster; ack is never a fix, fixture never live, dissent preserved, breaker rotates)",
+    "POST /v1/devon/agent-society": "Agent-society receipts (JSON {action, members, lane, claimant, files, existing_claims, positions, votes, quorum, decisions, entry, issue, severity, owner, proof, receipt}; caps refused named, secrets refused without echo)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
@@ -2767,6 +2771,56 @@ class DevonEndpoints:
                 else "search_everything_failed"
             raise HttpError(status, code,
                             str(out.get("error") or "search failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_agent_society(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import agent_society as society_tool
+
+        # GET plain-word/status/roster reads; POST JSON carries
+        # members/claims/positions/votes/decisions. Caps and
+        # secret refusal live in the organ, never clamped here.
+        params = dict(request.query)
+        body: dict = {}
+        if request.handler.command == "POST":
+            body = request.json()
+            params.update({k: str(v) for k, v in body.items()
+                           if not isinstance(v, (list, dict))})
+        out = society_tool.agent_society(
+            action=(params.get("action") or "status").strip(),
+            query=(params.get("q") or params.get("query") or "").strip(),
+            members=body.get("members") or "",
+            lane=(params.get("lane") or "").strip(),
+            claimant=(params.get("claimant") or "").strip(),
+            files=body.get("files") or "",
+            existing_claims=body.get("existing_claims") or "",
+            member=(params.get("member") or "").strip(),
+            heartbeat_age_s=params.get("heartbeat_age_s") or "",
+            from_member=(params.get("from_member") or "").strip(),
+            to_member=(params.get("to_member") or "").strip(),
+            state=(params.get("state") or "").strip(),
+            open_items=body.get("open_items") or "",
+            acknowledged=params.get("acknowledged") or "",
+            topic=(params.get("topic") or "").strip(),
+            positions=body.get("positions") or "",
+            current_breaker=(params.get("current_breaker") or "").strip(),
+            proposal=(params.get("proposal") or "").strip(),
+            votes=body.get("votes") or "",
+            quorum=params.get("quorum") or "",
+            decisions=body.get("decisions") or "",
+            entry=body.get("entry") or "",
+            issue=(params.get("issue") or "").strip(),
+            severity=(params.get("severity") or "").strip(),
+            owner=(params.get("owner") or "").strip(),
+            proof=body.get("proof") or "",
+            receipt=body.get("receipt") or "")
+        if not out.get("ok"):
+            status = {"bad_input": 400, "refused": 403}.get(
+                str(out.get("error_kind")), 502)
+            code = ("bad_input" if status == 400
+                    else "agent_society_failed")
+            raise HttpError(status, code,
+                            str(out.get("error")
+                                or "agent society failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_card_arena(self, request: Request) -> tuple[int, str, bytes]:

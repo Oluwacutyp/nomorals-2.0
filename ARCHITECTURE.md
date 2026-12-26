@@ -270,7 +270,7 @@ No-morals-ai/
 │   │   ├── runtime.py     the 554-branch slash-command dispatch chain
 │   │   ├── brain.py       PartnerBrain (generate_with_tools — the tool loop)
 │   │   ├── brain_dispatch.py  brain-in-front-of-dispatch: classifies every
-│   │   │                  command from the live code; 83 of 1188 tools need
+│   │   │                  command from the live code; 83 of 1189 tools need
 │   │   │                  the brain; no pasted table, derivation only
 │   │   ├── tool_loop.py   the tool loop (bounded listing; media turns carry
 │   │   │                  media_notes as the goal when there is no text)
@@ -622,7 +622,7 @@ Tracked honestly in `ROADMAP.md`. Legend: ✅ implemented & tested · 🟡 imple
 | L4    | media/* + music     | ✅ six-source lyrics, sources registry, label + BeatProducer |
 | L4    | voice/*             | ✅ DiffSinger singing (bank provisioned per machine) |
 | L5    | agents/*            | ✅     |
-| L5    | agents/partner/*    | ✅ brain dispatch, DevonAgent, 554-branch chain, 83 of 1188 tools needs-brain |
+| L5    | agents/partner/*    | ✅ brain dispatch, DevonAgent, 554-branch chain, 83 of 1189 tools needs-brain |
 | L5    | codews/*            | ✅     |
 | L6    | missions/*          | 🟡     |
 | L7    | cli, api            | ✅ (`POST /chat`, `POST /tools/call`, `POST /agents/run`, `GET /stream` SSE) |
@@ -635,3 +635,6 @@ Tracked honestly in `ROADMAP.md`. Legend: ✅ implemented & tested · 🟡 imple
 * **Not a distributed cluster.** Multiprocessing on one host, not Ray. The queue is designed
   so distribution is a later swap, not a rewrite.
 * **Not a GUI.** Terminal + HTTP API first.
+
+
+Agent-society team OS (`agent_society`, GET/POST `/v1/devon/agent-society`): roster/claim/heartbeat/handover/debate/roles-rotate-breaker/vote/decision_log/escalate/verify receipts, distinct from `team_os` (PR #52). Ack is never a fix, fixture never counts as live, dissent is preserved, breaker rotates so nobody is caged in one function. Census 1189, declared needs_brain=False, graph dimensions author-declared.

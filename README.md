@@ -10,7 +10,7 @@ browser-takeover frame server, Go for the WhatsApp bridge. No forced Python.
 
 ```
 python3 -m nomorals doctor     # what can this machine actually do?
-python3 -m nomorals tools      # 1188 tools, each capability-gated (census 2026-12-22 wave-14M final reconciler on god-tier/wave-1-proof-and-learning; pinned in tests/registry_census.py, proven live by tests/test_audit_fix_policy.py, doc numbers derived by tests/test_stale_numbers.py — requires the optional deps numpy/Pillow, see docs/SUITE_RUNTIME.md)
+python3 -m nomorals tools      # 1189 tools, each capability-gated (census 2026-12-22 wave-14M final reconciler on god-tier/wave-1-proof-and-learning; pinned in tests/registry_census.py, proven live by tests/test_audit_fix_policy.py, doc numbers derived by tests/test_stale_numbers.py — requires the optional deps numpy/Pillow, see docs/SUITE_RUNTIME.md)
 python3 -m nomorals ask "hi"   # chat with the active model
 python3 -m nomorals run "research X and write a report"
 python3 -m nomorals missions --start "long goal" --budget-wall 3600
@@ -47,7 +47,7 @@ Legend (ARCHITECTURE.md §12, verbatim): ✅ implemented & tested · 🟡 implem
 status, not a claim that the full suite has been run green — a full sharded
 pytest run is still owed (see [`docs/SUITE_RUNTIME.md`](docs/SUITE_RUNTIME.md)).
 
-**61,700 test functions across 3,163 test files** (measured 2026-12-24 wave-76 working tree); `grep -rhE '^\\s*(async )?def test_' tests | wc -l`;
+**61,720 test functions across 3,164 test files** (measured 2026-12-24 wave-76 working tree); `grep -rhE '^\\s*(async )?def test_' tests | wc -l`;
 `tests/test_stale_numbers.py` re-derives this and every other count
 quoted here, so a stale number fails the suite). `python3 -m pytest tests`
 — the suite runs offline by default (network calls are mocked); see `tests/taxonomy.py` for the unit/integration/live tier map and the `NM_RUN_INTEGRATION=1` gate for live tests. Suite shape is recorded in [`docs/SUITE_RUNTIME.md`](docs/SUITE_RUNTIME.md).
@@ -117,7 +117,7 @@ through one gate (`agents/partner/brain_dispatch.py`, in front of the
 554-branch dispatch chain in `agents/partner/runtime.py`) that classifies the
 command from the live code — a handler needs the brain when it makes a direct
 model call, uses a model-backed organ, or invokes a needs-brain tool
-(83 of 1188 tools). The gate never consults a pasted table; the classification
+(83 of 1189 tools). The gate never consults a pasted table; the classification
 is derived from the dispatch chain's own source and the live implementation.
 
 Agents are the `Agent` shape (`agents/base.py`): plan → run tools → persist
@@ -229,7 +229,7 @@ backups.
 ## Honest status
 
 This is a working system — past the 100,000-line target it was designed
-around. 2,963,291 non-blank, non-comment lines of Python across 7,328 files (1,994,984 lines in `nomorals/` across 4,122 files), with 61,700 test functions in 3,163 test files. Measured 2026-12-24 wave-76 working tree with
+around. 2,964,097 non-blank, non-comment lines of Python across 7,330 files (1,995,606 lines in `nomorals/` across 4,123 files), with 61,720 test functions in 3,164 test files. Measured 2026-12-24 wave-76 working tree with
 `scripts/count_lines.py` (non-blank, non-comment lines — the method
 `scripts/count_claims.py` uses; the older 2,381,223 figure counted blank
 lines and comments too, so the two numbers are not comparable).
@@ -256,10 +256,13 @@ See [`ROADMAP.md`](ROADMAP.md).
 ## Development
 
 ```bash
-python3 -m pytest tests            # 61,700 test functions (measured 2026-12-24 wave-73); full run still owed, see docs/SUITE_RUNTIME.md)
+python3 -m pytest tests            # 61,720 test functions (measured 2026-12-24 wave-73); full run still owed, see docs/SUITE_RUNTIME.md)
 python3 -m nomorals doctor                   # environment report
 ```
 
 ## License
 
 Your machine, your models, your data.
+
+
+Agent-society team OS (`agent_society`, GET/POST `/v1/devon/agent-society`): roster/claim/heartbeat/handover/debate/roles-rotate-breaker/vote/decision_log/escalate/verify receipts, distinct from `team_os` (PR #52). Ack is never a fix, fixture never counts as live, dissent is preserved, breaker rotates so nobody is caged in one function. Census 1189, declared needs_brain=False, graph dimensions author-declared.

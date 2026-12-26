@@ -97,8 +97,11 @@ EXPECTED_ALIAS_LIKE_METADATA = {}
 # Federated search surface adds exactly search_everything: hash
 # recomputed from the measured 1187-name list (base re-hashes to
 # d5a0fe20...) plus that one name, 1188 names.
+# Agent-society adds exactly agent_society: hash recomputed from
+# that measured list plus search_everything (1188 names, base
+# re-hashes to 58385a4e...) plus that one name, 1189 names.
 EXPECTED_TOOL_NAMES_SHA256 = (
-    "58385a4e4689456b9a640ecd8a0dc0b6eb109e54a1b543e78ef49ff14d4ee2ff")
+    "be96ec7f2017bbc5343e5902d865cf3d3e0acb4482371339ef08b25524f1bd75")
 EXPECTED_NEEDS_BRAIN_NAMES_SHA256 = (
     "0137970ade59cb2c64d1e56c3f39aa03b8318802522a8df1d7a95f3af4a92498")
 
