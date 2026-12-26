@@ -70,7 +70,8 @@ def _store(context) -> tuple[DailyBatchStore, Questionnaire, str]:
     batch_store = getattr(context, "matching_batch_store", None)
     if not isinstance(batch_store, DailyBatchStore):
         batch_store = DailyBatchStore()
-    owner = getattr(context, "matching_owner", None) or "owner"
+    owner = getattr(context, "matching_owner", None)
+    owner = owner.strip() if isinstance(owner, str) and owner.strip() else "owner"
     q = getattr(context, "matching_questionnaire", None)
     if not isinstance(q, Questionnaire):
         q = Questionnaire(owner=owner)
@@ -98,8 +99,10 @@ _SURFACE_ALIASES = {
 
 
 def _canon_surface(name: str) -> str:
-    return _SURFACE_ALIASES.get((name or "").strip().lower(),
-                                (name or "").strip().lower() or "gig")
+    if not isinstance(name, str):
+        return "gig"
+    return _SURFACE_ALIASES.get(name.strip().lower(),
+                                name.strip().lower() or "gig")
 
 
 # The /match verbs, in one place — the chat control, the `matching`

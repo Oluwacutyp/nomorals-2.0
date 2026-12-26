@@ -49,6 +49,11 @@ def _cmd_matching(args: Any, context: Any) -> int:
         print(_USAGE, file=sys.stderr)
         return 2
     first = (words[0] or "").strip().lower()
+    if first in ("status", "actions", "surfaces"):
+        from ...matching.query import format_matching_query, matching_query
+        out = matching_query(first)
+        print(format_matching_query(out))
+        return 0 if out.get("ok") else 1
     surface = None
     tail = ""
     if first in _SURFACES:

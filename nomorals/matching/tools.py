@@ -62,12 +62,13 @@ def register(registry: Any) -> None:
     )
     def matching(action: str, *, surface: str = "gig",
                  args: str = "") -> dict[str, Any]:
-        act = (action or "").strip().lower()
+        if not isinstance(action, str) or not isinstance(surface, str) or not isinstance(args, str):
+            raise ValueError("matching action, surface and args must be strings")
+        act = action.strip().lower()
         if act not in _VERBS:
-            raise ValueError(
-                f"unknown matching action {action!r} — " + " | ".join(_VERBS))
+            raise ValueError("unknown matching action — " + " | ".join(_VERBS))
         surf = _canon_surface(surface)
-        rest = (args or "").strip()
+        rest = args.strip()
         if act == "help":
             tail = ""
         elif act == "daily":

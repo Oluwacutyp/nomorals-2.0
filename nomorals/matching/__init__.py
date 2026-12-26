@@ -73,6 +73,7 @@ from .questionnaire import (
     Question,
     Questionnaire,
 )
+from .query import MATCHING_QUERY_ACTIONS, format_matching_query, matching_is_write, matching_query
 from .stable import (
     CapacityMatchResult,
     MatchResult,
@@ -134,4 +135,5 @@ __all__ = [
     "top_trading_cycles",
     "verify_roommate_stable",
     "verify_stable",
+    "MATCHING_QUERY_ACTIONS", "matching_query", "matching_is_write", "format_matching_query",
 ]
