@@ -3261,6 +3261,139 @@ class TeamOSTests(unittest.TestCase):
         self.assertIn("cooldown_seconds", endpoint)
 
 
+    def _retention_watch_delivery_audit(self, path,
+                                        delivered, **kw):
+        kw.setdefault("now", self.now + 700300)
+        return team_os(
+            action="delivery_retention_watch_delivery_audit",
+            watch_delivery=delivered, path=path, **kw)
+
+    def _retention_delivered(self, path):
+        before = self._retention_audit(path)
+        execution = self._retention_execute(path)
+        self.assertTrue(execution["ok"], execution)
+        delivered = self._retention_watch_delivery(
+            path, before,
+            delivery_sender={"file": lambda p: {
+                "accepted": True, "receipt_id": "fx-1"}})
+        self.assertTrue(delivered["ok"], delivered)
+        return before, delivered
+
+    def test_retention_watch_delivery_audit_hash_only(self):
+        path, _envelope = self._live_delivered_board()
+        _before, delivered = self._retention_delivered(path)
+        audit = self._retention_watch_delivery_audit(
+            path, delivered)
+        self.assertTrue(audit["ok"], audit)
+        kinds = [f["kind"] for f in audit["findings"]]
+        self.assertIn("fixture_handed_off_not_live", kinds)
+        self.assertNotIn("payload_raw_leak", kinds)
+        self.assertNotIn("purge_claimed", kinds)
+        self.assertNotIn("watch_delivery_hash_mismatch",
+                         kinds)
+        self.assertEqual(audit["verdict"],
+                         "watch_delivery_audit_ok")
+        self.assertFalse(audit["fixed_claimed"])
+        self.assertFalse(audit["purge_performed"])
+        self.assertFalse(audit["external_send_performed"])
+        self.assertIn("fixture tombstones stay fixture",
+                      audit["proof_note"])
+        self.assertIn("cleared != fixed",
+                      audit["proof_note"])
+        # Audit purged nothing: tombstone still audited.
+        retention = self._retention_audit(path)
+        self.assertEqual(
+            retention["summary"]["tombstones"], 1)
+        self.assertFalse(team_module.team_os_is_write(
+            "delivery_retention_watch_delivery_audit"))
+        self.assertFalse(team_module.team_os_is_write(
+            "delivery_retention_watch_delivery_audit_watch"))
+
+    def test_retention_watch_delivery_audit_critical(self):
+        path, _envelope = self._live_delivered_board()
+        _before, delivered = self._retention_delivered(path)
+        forged = json.loads(json.dumps(delivered))
+        forged["fixed_claimed"] = True
+        forged["payload"]["purge_performed"] = True
+        forged["payload"]["tombstones"] = [{"raw": 1}]
+        forged["outcomes"][0]["outcome"] = \
+            "handed_off_live"
+        audit = self._retention_watch_delivery_audit(
+            path, forged)
+        self.assertTrue(audit["ok"], audit)
+        critical = {f["kind"] for f in audit["findings"]
+                    if f["severity"] == "critical"}
+        self.assertIn("fixed_claimed_mismatch", critical)
+        self.assertIn("purge_claimed", critical)
+        self.assertIn("payload_raw_leak", critical)
+        self.assertIn("fixture_as_live", critical)
+        self.assertEqual(audit["verdict"],
+                         "watch_delivery_audit_alert")
+        self.assertFalse(audit["purge_performed"])
+
+    def test_retention_watch_delivery_audit_watch(self):
+        path, _envelope = self._live_delivered_board()
+        before = self._retention_audit(path)
+        none_sent = self._retention_watch_delivery(
+            path, before)
+        first = self._retention_watch_delivery_audit(
+            path, none_sent)
+        self.assertIn(
+            "sender_not_injected_named",
+            [f["kind"] for f in first["findings"]])
+        execution = self._retention_execute(path)
+        self.assertTrue(execution["ok"], execution)
+        delivered = self._retention_watch_delivery(
+            path, before, now=self.now + 700400,
+            delivery_sender={"file": lambda p: {
+                "accepted": True, "receipt_id": "fx-2"}})
+        self.assertTrue(delivered["ok"], delivered)
+        watch = team_os(
+            action="delivery_retention_watch_delivery_"
+                   "audit_watch",
+            audit=first, watch_delivery=delivered,
+            path=path, now=self.now + 700500)
+        self.assertTrue(watch["ok"], watch)
+        events = [e["event"] for e in watch["events"]]
+        self.assertIn("finding_cleared_named", events)
+        self.assertIn("handed_off_increased", events)
+        self.assertFalse(watch["fixed_claimed"])
+        self.assertFalse(watch["purge_performed"])
+        forged = {**first,
+                  "verdict": "watch_delivery_audit_alert"}
+        bad = team_os(
+            action="delivery_retention_watch_delivery_"
+                   "audit_watch",
+            audit=forged, watch_delivery=delivered,
+            path=path, now=self.now + 700600)
+        self.assertFalse(bad["ok"], bad)
+        plain = team_os(
+            action="plain",
+            query="sync delivery retention watch delivery "
+                  "audit",
+            watch_delivery=delivered, path=path,
+            now=self.now + 700700)
+        self.assertTrue(plain["ok"], plain)
+        self.assertEqual(plain["verdict"],
+                         "watch_delivery_audit_ok")
+
+    def test_retention_watch_delivery_audit_secret(self):
+        path, _envelope = self._live_delivered_board()
+        _before, delivered = self._retention_delivered(path)
+        secret = "sk-" + "x" * 40
+        leaky = {**delivered, "note": secret}
+        audit = self._retention_watch_delivery_audit(
+            path, leaky)
+        self.assertFalse(audit["ok"])
+        self.assertNotIn(secret, json.dumps(audit))
+        import pathlib
+        endpoint = pathlib.Path(
+            "nomorals/api/devon_endpoints.py").read_text()
+        self.assertIn(
+            "delivery_retention_watch_delivery_audit",
+            endpoint)
+
+
 class TeamOSBreakerRegressionTests(unittest.TestCase):
     """Striker BROKEN findings 1-10 on a2bb4cc, each test-pinned."""
 
