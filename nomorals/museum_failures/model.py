@@ -56,9 +56,16 @@ class Failure:
         try:
             if not isinstance(row, dict):
                 return None
-            ts = float(row["ts"])
-            site = str(row["site"]).strip()
-            exc_type = str(row["exc_type"]).strip()
+            raw_ts = row["ts"]
+            if isinstance(raw_ts, bool) or not isinstance(
+                    raw_ts, (int, float)):
+                return None
+            ts = float(raw_ts)
+            if not isinstance(row["site"], str) or not isinstance(
+                    row["exc_type"], str):
+                return None
+            site = row["site"].strip()
+            exc_type = row["exc_type"].strip()
             message = row["message"]
             if not math.isfinite(ts) or not site or not exc_type \
                     or not isinstance(message, str):

@@ -120,6 +120,10 @@ def flush(timeout: float | None = 10.0) -> bool:
     (the entries stay in memory and the writer keeps retrying on
     the next mutation — nothing is silently dropped).
     """
+    if timeout is not None and (isinstance(timeout, bool)
+                                or not isinstance(timeout,
+                                                  (int, float))):
+        raise TypeError("flush timeout must be a number or None")
     if timeout is not None and timeout < 0:
         raise ValueError("flush timeout must be >= 0 or None")
     if _s._sync_mode():

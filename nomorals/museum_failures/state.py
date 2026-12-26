@@ -84,6 +84,10 @@ _store = _failure_store.Store("museum")
 
 _loaded = False
 
+# Home this process's ledger is bound to (set on load/clear);
+# a scoped surface for another home must refuse, not leak.
+_bound_home: str | None = None
+
 
 _generation = 0
 
@@ -149,10 +153,14 @@ def _ensure_loaded() -> None:
     Never raises: a broken store yields an empty ledger plus the
     store's own diagnostic, not a crashed Museum caller.
     """
-    global _loaded, _total
+    global _loaded, _total, _bound_home
     if _loaded:
         return
     _loaded = True
+    try:
+        _bound_home = str(_failure_store.home_dir())
+    except Exception:  # noqa: BLE001 - binding is best-effort here
+        _bound_home = None
     try:
         entries, total = _store.load()
     except Exception:  # noqa: BLE001 - load is best-effort by contract
@@ -168,6 +176,18 @@ def record_outcome(action: str, success: bool, *, detail: str = "",
                    latency_ms: float | None = None,
                    status: str | None = None) -> dict[str, Any]:
     """Record one department outcome: local counters + shared learning."""
+    if not isinstance(action, str) or not action.strip():
+        raise TypeError("action must be a non-empty string")
+    if not isinstance(success, bool):
+        raise TypeError("success must be a boolean")
+    if not isinstance(detail, str):
+        raise TypeError("detail must be a string")
+    if status is not None and not isinstance(status, str):
+        raise TypeError("status must be a string or None")
+    if latency_ms is not None and (
+            isinstance(latency_ms, bool)
+            or not isinstance(latency_ms, (int, float))):
+        raise TypeError("latency_ms must be a number or None")
     with _lock:
         row = _counters.setdefault(action, {
             "calls": 0, "success": 0, "failure": 0,

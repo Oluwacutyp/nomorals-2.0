@@ -172,6 +172,8 @@ def self_proof(*, burst: int = 300) -> dict[str, Any]:
     """
     import uuid as _uuid
 
+    if isinstance(burst, bool) or not isinstance(burst, int):
+        raise TypeError("burst must be an int")
     if burst <= 0:
         raise ValueError("burst must be > 0")
     started = time.perf_counter()
@@ -249,6 +251,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         choices=["demo", "doctor", "health", "json", "recent",
                  "groups", "metrics", "trend", "alerts",
                  "learning", "specialists"])
+    if isinstance(argv, str):
+        raise TypeError("argv must be a sequence of strings, "
+                        "not a bare string")
     args = parser.parse_args(list(argv) if argv is not None else None)
     if args.action == "health":
         print(json.dumps(health(), indent=2, default=str))

@@ -29,6 +29,9 @@ def resolve_workers(workers: int | None = None, *,
                                 or not isinstance(workers, int)):
         raise TypeError("workers must be an int or None "
                         "(0 = owner unlimited)")
+    if items is not None and (isinstance(items, bool)
+                              or not isinstance(items, int)):
+        raise TypeError("items must be an int or None")
     chosen = workers
     if chosen is None:
         raw = os.environ.get("NM_MUSEUM_FAILURES_WORKERS", "").strip()
@@ -57,6 +60,12 @@ def parallel_map(fn: Callable[[Any], Any], items: Iterable[Any], *,
     of sinking the batch.  Recording itself never queues here —
     it is O(1) on the caller's lane plus the writer lane.
     """
+    if not callable(fn):
+        raise TypeError("fn must be callable")
+    for _name, _val in (("capture_errors", capture_errors),
+                        ("owner", owner)):
+        if not isinstance(_val, bool):
+            raise TypeError(f"{_name} must be a boolean")
     seq = list(items)
     if not seq:
         return []

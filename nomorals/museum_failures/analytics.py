@@ -24,6 +24,17 @@ __all__ = [
 ]
 
 
+def _check_number(value: Any, name: str) -> None:
+    if value is not None and (isinstance(value, bool)
+                              or not isinstance(value, (int, float))):
+        raise TypeError(f"{name} must be a number")
+
+
+def _check_int(value: Any, name: str) -> None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"{name} must be an int")
+
+
 def _rows() -> list[Any]:
     """Ledger snapshot under the store lock."""
     with _s._lock:
@@ -40,6 +51,9 @@ def trend(*, bucket_s: float = 3600.0, buckets: int = 24,
     ``buckets * bucket_s`` seconds; failures outside the window
     are counted separately, never silently folded in.
     """
+    _check_number(bucket_s, "bucket_s")
+    _check_int(buckets, "buckets")
+    _check_number(now, "now")
     if bucket_s <= 0:
         raise ValueError("bucket_s must be > 0")
     if buckets <= 0:
@@ -75,6 +89,9 @@ def alert_status(*, window_s: float = 3600.0,
     window, threshold, top sites) — the owner sets the threshold,
     the department never silently suppresses a spike.
     """
+    _check_number(window_s, "window_s")
+    _check_int(threshold, "threshold")
+    _check_number(now, "now")
     if window_s <= 0:
         raise ValueError("window_s must be > 0")
     if threshold < 0:
@@ -94,6 +111,8 @@ def alert_status(*, window_s: float = 3600.0,
 
 def site_report(site: str) -> dict[str, Any]:
     """Everything known about one failure site."""
+    if not isinstance(site, str):
+        raise TypeError("site must be a string")
     rows = [f for f in _rows() if f.site == site]
     aggregated = _aggregate_all(rows)
     groups = sorted(aggregated["groups"].values(),
@@ -111,6 +130,8 @@ def site_report(site: str) -> dict[str, Any]:
 
 def fingerprint_report(fingerprint: str) -> dict[str, Any]:
     """Everything known about one failure fingerprint."""
+    if not isinstance(fingerprint, str):
+        raise TypeError("fingerprint must be a string")
     rows = [f for f in _rows() if f.fingerprint == fingerprint]
     return {"department": DEPARTMENT,
             "fingerprint": fingerprint,
@@ -133,6 +154,9 @@ def retention_plan(*, keep_last: int | None = None,
     then keep-last) so the plan the owner approves is the prune
     that runs.
     """
+    if keep_last is not None:
+        _check_int(keep_last, "keep_last")
+    _check_number(older_than, "older_than")
     if keep_last is not None and keep_last < 0:
         raise ValueError("keep_last must be >= 0 or None")
     rows = _rows()

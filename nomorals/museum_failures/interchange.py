@@ -32,7 +32,9 @@ BUNDLE_SCHEMA = 1
 
 def acknowledge(fingerprint: str) -> dict[str, Any]:
     """Mark a fingerprint seen by the owner (never deletes it)."""
-    fp = str(fingerprint or "").strip()
+    if not isinstance(fingerprint, str):
+        raise TypeError("fingerprint must be a string")
+    fp = fingerprint.strip()
     if not fp:
         raise ValueError("acknowledge needs a fingerprint")
     with _s._lock:
@@ -47,8 +49,10 @@ def acknowledge(fingerprint: str) -> dict[str, Any]:
 
 def unacknowledge(fingerprint: str) -> bool:
     """Clear an acknowledgement; returns whether one existed."""
+    if not isinstance(fingerprint, str):
+        raise TypeError("fingerprint must be a string")
     with _s._lock:
-        existed = _s._acknowledged.pop(str(fingerprint), None)
+        existed = _s._acknowledged.pop(fingerprint, None)
     return existed is not None
 
 
@@ -66,6 +70,13 @@ def export_bundle(path: str | None = None, *,
     carries the ever-count and acknowledgements alongside the
     failures, so an import elsewhere restores the whole truth.
     """
+    if path is not None and not isinstance(path, (str, os.PathLike)):
+        raise TypeError("path must be a path string or None")
+    if isinstance(path, str) and not path.strip():
+        raise ValueError("path must not be blank")
+    if limit is not None and (isinstance(limit, bool)
+                              or not isinstance(limit, int)):
+        raise TypeError("limit must be an int or None")
     with _s._lock:
         _ensure_loaded()
         total = _s._total
@@ -113,6 +124,15 @@ def import_failures(rows: Iterable[dict[str, Any]], *,
     re-teach department learning as new failures; the import
     itself records one true outcome.
     """
+    if isinstance(rows, (str, dict)):
+        raise TypeError("rows must be an iterable of failure "
+                        "objects, not a bare string or object")
+    if not isinstance(dedup, bool):
+        raise TypeError("dedup must be a boolean")
+    if total_ever is not None and (isinstance(total_ever, bool)
+                                   or not isinstance(total_ever, int)
+                                   or total_ever < 0):
+        raise TypeError("total_ever must be an int >= 0 or None")
     imported = skipped_malformed = skipped_duplicate = 0
     with _s._lock:
         _ensure_loaded()
@@ -144,7 +164,7 @@ def import_failures(rows: Iterable[dict[str, Any]], *,
         imported = len(fresh)
         _s._total += imported
         if total_ever is not None:
-            _s._total = max(_s._total, int(total_ever))
+            _s._total = max(_s._total, total_ever)
         total = _s._total
     if imported:
         _mark_dirty()

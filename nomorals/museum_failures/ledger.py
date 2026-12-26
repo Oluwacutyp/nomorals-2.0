@@ -28,6 +28,18 @@ __all__ = [
     "recent_failures", "record_failure",
 ]
 
+def _check_limit(limit: Any, name: str = "limit") -> None:
+    if limit is not None and (isinstance(limit, bool)
+                              or not isinstance(limit, int)):
+        raise TypeError(f"{name} must be an int or None")
+
+
+def _check_number(value: Any, name: str) -> None:
+    if value is not None and (isinstance(value, bool)
+                              or not isinstance(value, (int, float))):
+        raise TypeError(f"{name} must be a number or None")
+
+
 def record_failure(site: str, exc: BaseException, *,
                    detail: str = "") -> Failure:
     """Append ``exc`` to the ledger under ``site``.  Never raises.
@@ -86,11 +98,12 @@ def record_failure(site: str, exc: BaseException, *,
 
 def recent_failures(limit: int | None = 20) -> list[Failure]:
     """Newest-first slice; O(limit), ``limit=None`` means all kept."""
+    _check_limit(limit)
     with _s._lock:
         _ensure_loaded()
         if limit is None:
             return list(reversed(_s._ledger))
-        return list(islice(reversed(_s._ledger), max(0, int(limit))))
+        return list(islice(reversed(_s._ledger), max(0, limit)))
 
 
 def failure_count() -> int:
@@ -113,6 +126,16 @@ def query(*, site: str | None = None,
     ``limit=0`` returns nothing (a stated bound is honoured);
     ``offset`` pages past the newest matches.
     """
+    _check_limit(limit)
+    _check_limit(offset, "offset")
+    for _name, _val in (("site", site), ("exc_type", exc_type),
+                        ("contains", contains),
+                        ("site_prefix", site_prefix),
+                        ("fingerprint", fingerprint)):
+        if _val is not None and not isinstance(_val, str):
+            raise TypeError(f"{_name} must be a string or None")
+    _check_number(since, "since")
+    _check_number(until, "until")
     if limit is not None and limit <= 0:
         return []
     if offset < 0:
@@ -145,7 +168,7 @@ def query(*, site: str | None = None,
             skipped += 1
             continue
         out.append(failure)
-        if limit is not None and len(out) >= int(limit):
+        if limit is not None and len(out) >= limit:
             break
     return out
 
@@ -211,6 +234,7 @@ def groups(limit: int | None = 20) -> list[dict[str, Any]]:
     ``limit=None`` returns every group; each group carries its
     acknowledgement state.
     """
+    _check_limit(limit)
     with _s._lock:
         _ensure_loaded()
         rows = list(_s._ledger)
@@ -220,7 +244,7 @@ def groups(limit: int | None = 20) -> list[dict[str, Any]]:
     for group in ordered:
         group["acknowledged"] = \
             group["fingerprint"] in _s._acknowledged
-    return ordered if limit is None else ordered[:max(0, int(limit))]
+    return ordered if limit is None else ordered[:max(0, limit)]
 
 
 def prune(*, keep_last: int | None = None,
@@ -232,6 +256,8 @@ def prune(*, keep_last: int | None = None,
     clear+save so neither a pending writer snapshot nor the store's
     cross-process merge resurrects what was pruned.
     """
+    _check_limit(keep_last, "keep_last")
+    _check_number(older_than, "older_than")
     if keep_last is not None and keep_last < 0:
         raise ValueError("keep_last must be >= 0 or None")
     started = time.perf_counter()
@@ -242,7 +268,7 @@ def prune(*, keep_last: int | None = None,
         if older_than is not None:
             kept = [f for f in kept if f.ts >= older_than]
         if keep_last is not None:
-            kept = kept[-int(keep_last):] if keep_last else []
+            kept = kept[-keep_last:] if keep_last else []
         _s._ledger.clear()
         _s._ledger.extend(kept)
         _s._epoch += 1
@@ -273,6 +299,10 @@ def prune(*, keep_last: int | None = None,
 def clear_failures() -> None:
     """Empty the ledger and reset the counter.  Tests only."""
     with _s._lock:
+        try:
+            _s._bound_home = str(_s._failure_store.home_dir())
+        except Exception:  # noqa: BLE001
+            _s._bound_home = None
         _s._ledger.clear()
         _s._total = 0
         _s._loaded = True
@@ -295,6 +325,7 @@ def format_failures(limit: int = 20) -> str:
     Messages are single-lined and truncated so one pathological
     exception cannot forge extra ledger lines or flood the reader.
     """
+    _check_limit(limit)
     items = recent_failures(limit)
     if not items:
         return "no museum failures recorded."

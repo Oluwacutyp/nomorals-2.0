@@ -111,9 +111,10 @@ def home_dir(home: str | Path | None = None) -> Path:
     keeps its ledger in that home instead of the process-global
     one — two contexts must not condemn each other's links.
     """
-    if home:
-        return Path(home).expanduser()
-    raw = os.environ.get("NM_HOME") or "~/.nomorals"
+    if home is not None and str(home).strip():
+        return Path(str(home).strip()).expanduser()
+    # A blank NM_HOME is no home, never the working directory.
+    raw = (os.environ.get("NM_HOME") or "").strip() or "~/.nomorals"
     return Path(raw).expanduser()
 
 
