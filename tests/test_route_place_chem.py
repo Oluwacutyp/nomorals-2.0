@@ -1441,7 +1441,7 @@ class TestTransitRerouteWatch(unittest.TestCase):
         status = call(action="status")
         self.assertIn("transit_reroute_watch",
                       status["actions"])
-        self.assertEqual(len(status["actions"]), 27)
+        self.assertEqual(len(status["actions"]), 28)
         self.assertIn("watched_cancelled",
                       status["watch_events"])
         self.assertEqual(
@@ -1835,7 +1835,7 @@ class TestTransitWatchDelivery(unittest.TestCase):
         status = call(action="status")
         self.assertIn("transit_reroute_watch_delivery",
                       status["actions"])
-        self.assertEqual(len(status["actions"]), 27)
+        self.assertEqual(len(status["actions"]), 28)
         self.assertEqual(status["delivery_channels"],
                          ["telegram", "whatsapp", "http",
                           "file"])
@@ -1877,6 +1877,409 @@ class TestTransitWatchDelivery(unittest.TestCase):
             "nomorals/tools/route_place_chem.py").read_text()
         self.assertIn("geo.transit_reroute_watch_delivery",
                       organ)
+
+
+class TestTransitWatchDeliveryAudit(unittest.TestCase):
+    """Read-only audit over delivery receipts. Fixture
+    senders produce the receipts; no test claims external
+    delivery, and the audit itself calls no sender."""
+
+    def changed(self):
+        import json as _json
+        def watch(state="base", **kw):
+            kw.setdefault("action", "transit_reroute_watch")
+            kw.setdefault(
+                "points", "52.5251,13.3694;52.5200,13.4050")
+            kw.setdefault("depart_at", "2026-12-28T10:00:00Z")
+            kw.setdefault("fetch", _watch_fetch(state))
+            return call(**kw)
+        first = watch(watched_routes="U2",
+                      alert_severities="SEVERE")
+        second = watch(
+            "u2_cancelled", watched_routes="U2",
+            alert_severities="SEVERE",
+            previous=_json.dumps(first["receipt"]))
+        self.assertTrue(second["ok"], second)
+        return second
+
+    def deliver(self, watch_result, **kw):
+        kw.setdefault(
+            "action", "transit_reroute_watch_delivery")
+        kw.setdefault("watch_result", watch_result)
+        kw.setdefault("delivery_channels", "telegram")
+        kw.setdefault("delivery_targets",
+                      {"telegram": "@transit_watch"})
+        kw.setdefault("clock", lambda: 1_800_000_000.0)
+        return call(**kw)
+
+    def audit(self, receipts, **kw):
+        kw.setdefault(
+            "action",
+            "transit_reroute_watch_delivery_audit")
+        if receipts is not None:
+            kw.setdefault("delivery_receipts", receipts)
+        kw.setdefault("audit_as_of_epoch", 1_800_000_100.0)
+        return call(**kw)
+
+    def acked(self, changed=None, **kw):
+        changed = changed or self.changed()
+        out = self.deliver(changed, authorize=True,
+                           sender=_FixtureSender(), **kw)
+        self.assertTrue(out["ok"], out)
+        return changed, out
+
+    def test_clean_chain_valid_and_receipt_verify(self):
+        import json as _json
+        changed, first = self.acked()
+        # second poll delivery chained on the first, quiet
+        # suppressed: chain link + dedupe state consistent
+        second = self.deliver(
+            changed, authorize=True, sender=_FixtureSender(),
+            prior_delivery=_json.dumps(first),
+            clock=lambda: 1_800_000_060.0)
+        self.assertEqual(second["channels"][0]["status"],
+                         "duplicate_suppressed_named")
+        out = self.audit([first, second],
+                         watch_result=changed)
+        self.assertTrue(out["ok"], out)
+        self.assertTrue(out["valid"], out["findings"])
+        self.assertEqual(out["verdict"], "clean")
+        self.assertEqual(out["findings"], [])
+        self.assertEqual(out["completeness"]["acked"], 1)
+        self.assertEqual(
+            out["completeness"]["duplicate_suppressed"], 1)
+        self.assertEqual(out["delivery"],
+                         "receipt_only_no_external_send")
+        self.assertFalse(out["external_send_claimed"])
+        self.assertFalse(out["live_delivery_claimed"])
+        self.assertIn("Delivery audit: clean", out["digest"])
+        # hash receipt verifies when passed back with the
+        # same receipts; tampering it is critical
+        again = self.audit(
+            [first, second], watch_result=changed,
+            delivery_audit_receipt=out["receipt"])
+        self.assertTrue(again["audit_receipt_verified"],
+                        again["findings"])
+        self.assertTrue(again["valid"], again["findings"])
+        forged = _json.loads(_json.dumps(out["receipt"]))
+        forged["valid"] = False
+        bad = self.audit(
+            [first, second], watch_result=changed,
+            delivery_audit_receipt=forged)
+        self.assertFalse(bad["valid"])
+        self.assertIn("audit_receipt_hash_mismatch",
+                      bad["finding_codes"])
+        # verify-only mode: receipt alone, hash recomputes
+        only = self.audit(
+            None, delivery_audit_receipt=out["receipt"])
+        self.assertTrue(only["ok"], only)
+        self.assertTrue(only["audit_receipt_verified"])
+
+    def test_chain_and_hash_tamper_findings(self):
+        import copy
+        changed, first = self.acked()
+        second = self.deliver(
+            changed, authorize=True, sender=_FixtureSender(),
+            delivery_channels="whatsapp",
+            delivery_targets={"whatsapp": "+491701234567"},
+            clock=lambda: 1_800_000_060.0)
+        # second does not link to first: chain break named
+        out = self.audit([first, second])
+        self.assertFalse(out["valid"])
+        self.assertEqual(out["verdict"], "invalid")
+        self.assertIn("chain_link_mismatch",
+                      out["finding_codes"])
+        # tampered receipt events: hash mismatch critical,
+        # audit still reports whole instead of refusing
+        forged = copy.deepcopy(first)
+        forged["receipt"]["event_names"] = ["no_change"]
+        out = self.audit([forged])
+        self.assertIn("delivery_receipt_hash_mismatch",
+                      out["finding_codes"])
+        # tampered channel row proof: channel hash +
+        # sender-status mismatch named
+        forged = copy.deepcopy(first)
+        forged["channels"][0]["proof_level"] = "received"
+        forged["channels"][0]["proof_rank"] = 2
+        out = self.audit([forged])
+        self.assertIn("channel_receipt_hash_mismatch",
+                      out["finding_codes"])
+        self.assertIn("sender_status_proof_mismatch",
+                      out["finding_codes"])
+        # bare receipt: info named, completeness partial,
+        # hash still recomputes clean
+        out = self.audit([first["receipt"]])
+        self.assertTrue(out["valid"], out["findings"])
+        self.assertIn("channel_rows_absent_named",
+                      out["finding_codes"])
+        self.assertEqual(out["completeness"]
+                         ["bare_receipts"], 1)
+        # mid-chain head without anchor is info, not invalid
+        chained = self.deliver(
+            changed, authorize=True, sender=_FixtureSender(),
+            prior_delivery=first,
+            clock=lambda: 1_800_000_060.0)
+        out = self.audit([chained])
+        self.assertIn("chain_head_unanchored",
+                      out["finding_codes"])
+        # its duplicate-suppressed row also has no prior
+        # handoff in evidence alone: major, correctly
+        self.assertIn("duplicate_suppressed_without_prior",
+                      out["finding_codes"])
+        self.assertFalse(out["valid"])
+        out = self.audit([chained], prior_delivery=first)
+        self.assertTrue(out["valid"], out["findings"])
+        self.assertTrue(out["chain"]["anchored_to_prior"])
+
+    def test_ack_nack_partial_retry_dead_letter(self):
+        changed = self.changed()
+        sender = _FixtureSender({
+            "telegram": {"status": "ack"},
+            "file": {"status": "nack", "error": "disk full",
+                     "retryable": True}})
+        partial = self.deliver(
+            changed, authorize=True, sender=sender,
+            delivery_channels="telegram,file",
+            delivery_targets={
+                "telegram": "@transit_watch",
+                "file": "outbox/watch.txt"},
+            retry_base_s=60, max_attempts=3,
+            delivery_attempt=1)
+        self.assertEqual(partial["delivery_state"],
+                         "partial_delivery_named")
+        out = self.audit([partial],
+                         audit_as_of_epoch=1_800_000_030.0)
+        self.assertTrue(out["valid"], out["findings"])
+        self.assertEqual(out["completeness"]
+                         ["partial_receipts"], 1)
+        self.assertEqual(out["completeness"]["nack"], 1)
+        self.assertEqual(len(out["retry_pending"]), 1)
+        # as_of past not_before with no later attempt:
+        # retry overdue named major
+        out = self.audit([partial],
+                         audit_as_of_epoch=1_800_001_000.0)
+        self.assertIn("retry_overdue_unattempted",
+                      out["finding_codes"])
+        self.assertFalse(out["valid"])
+        # exhausted nack is a dead letter surfaced
+        # unresolved, never rounded up to delivered
+        dead_sender = _FixtureSender({
+            "telegram": {"status": "nack", "error": "down",
+                         "retryable": True}})
+        dead = self.deliver(
+            changed, authorize=True, sender=dead_sender,
+            delivery_attempt=3, max_attempts=3)
+        out = self.audit([dead])
+        self.assertIn("dead_letter_named_unresolved",
+                      out["finding_codes"])
+        self.assertEqual(len(out["dead_letters"]), 1)
+        self.assertEqual(out["completeness"]["acked"], 0)
+        # nack stripped of its disposition: completeness
+        # finding; ack stripped of sender status likewise
+        import copy
+        stripped = copy.deepcopy(partial)
+        for row in stripped["channels"]:
+            if row["status"] == "sender_nack_named":
+                row["retry_plan"] = None
+        out = self.audit([stripped],
+                         audit_as_of_epoch=1_800_000_030.0)
+        self.assertIn("retry_disposition_missing",
+                      out["finding_codes"])
+        stripped = copy.deepcopy(partial)
+        stripped["channels"][0]["sender_status_named"] = None
+        out = self.audit([stripped],
+                         audit_as_of_epoch=1_800_000_030.0)
+        self.assertIn("ack_without_sender_status",
+                      out["finding_codes"])
+        # partial flag lying about a partial receipt
+        stripped = copy.deepcopy(partial)
+        stripped["partial_delivery_named"] = False
+        out = self.audit([stripped],
+                         audit_as_of_epoch=1_800_000_030.0)
+        self.assertIn("partial_flag_mismatch",
+                      out["finding_codes"])
+
+    def test_dedupe_cooldown_and_attempt_sequence(self):
+        import json as _json
+        changed, first = self.acked()
+        # same dedupe handed again in a second receipt that
+        # does link the chain (forged by re-delivering
+        # without prior state, then relinking is impossible
+        # without breaking hashes — audit names both)
+        again = self.deliver(
+            changed, authorize=True, sender=_FixtureSender(),
+            clock=lambda: 1_800_000_030.0)
+        out = self.audit([first, again])
+        self.assertIn("duplicate_handoff_dedupe_key",
+                      out["finding_codes"])
+        self.assertIn("attempt_replay", out["finding_codes"])
+        # prior_delivery delivered key handed again
+        out = self.audit([again], prior_delivery=first)
+        self.assertIn("dedupe_violation_prior_delivery",
+                      out["finding_codes"])
+        # duplicate-suppressed with no prior handoff anywhere
+        suppressed = self.deliver(
+            changed, authorize=True, sender=_FixtureSender(),
+            prior_delivery=_json.dumps(first),
+            clock=lambda: 1_800_000_060.0)
+        out = self.audit([suppressed])
+        self.assertIn("duplicate_suppressed_without_prior",
+                      out["finding_codes"])
+        # cooldown: two distinct events to same target
+        # inside the window violate; outside it is clean
+        other = self.deliver(
+            changed, authorize=True, sender=_FixtureSender(),
+            delivery_channels="telegram",
+            delivery_targets={"telegram": "@transit_watch"},
+            deliver_events="watched_cancelled",
+            clock=lambda: 1_800_000_030.0)
+        out = self.audit([first, other],
+                         audit_cooldown_s=3600)
+        self.assertIn("cooldown_violation",
+                      out["finding_codes"])
+        out = self.audit([first, other],
+                         audit_cooldown_s=10)
+        self.assertNotIn("cooldown_violation",
+                         out["finding_codes"])
+
+    def test_fixture_as_live_and_claim_flags_critical(self):
+        import copy
+        _changed, first = self.acked()
+        self.assertEqual(first["sender_kind_named"],
+                         "fixture_sender_labelled")
+        # honestly labelled fixture ack audits clean
+        out = self.audit([first])
+        self.assertTrue(out["valid"], out["findings"])
+        # fixture behind a live claim is critical forgery
+        forged = copy.deepcopy(first)
+        forged["live_delivery_claimed"] = True
+        forged["external_send_claimed"] = True
+        out = self.audit([forged])
+        self.assertEqual(out["verdict"], "invalid")
+        self.assertIn("fixture_sender_claimed_live",
+                      out["finding_codes"])
+        self.assertIn("external_claim_flag_true",
+                      out["finding_codes"])
+        crit = [f for f in out["findings"]
+                if f["code"] == "fixture_sender_claimed_live"]
+        self.assertEqual(crit[0]["severity"], "critical")
+        # handoff without authorization critical
+        forged = copy.deepcopy(first)
+        forged["receipt"]["authorized"] = False
+        out = self.audit([forged])
+        self.assertIn("handoff_without_authorization",
+                      out["finding_codes"])
+
+    def test_secret_echo_refusal_and_digest_escaped(self):
+        import copy
+        _changed, first = self.acked()
+        poisoned = copy.deepcopy(first)
+        poisoned["channels"][0]["note"] = (
+            "token=<redacted>")
+        refused = self.audit([poisoned])
+        self.assertFalse(refused["ok"])
+        self.assertIn("secret-shaped", refused["error"])
+        self.assertNotIn("supersecretvalue123",
+                         refused["error"])
+        # hostile sender error / provider text never breaks
+        # the digest: digest carries counts+codes only, and
+        # finding details are entity-escaped
+        changed = self.changed()
+        sender = _FixtureSender({
+            "telegram": {
+                "status": "nack",
+                "error": "<script>alert(1)</script>",
+                "retryable": False}})
+        nacked = self.deliver(changed, authorize=True,
+                              sender=sender)
+        out = self.audit([nacked])
+        self.assertNotIn("<script>", out["digest"])
+        for finding in out["findings"]:
+            self.assertNotIn("<script>",
+                             finding["detail_named"])
+        # raw target smuggled into a row is critical and
+        # the value is not echoed in findings/digest
+        forged = copy.deepcopy(first)
+        forged["channels"][0]["target"] = "@transit_watch"
+        out = self.audit([forged])
+        self.assertIn("raw_target_present",
+                      out["finding_codes"])
+        self.assertNotIn("@transit_watch", out["digest"])
+
+    def test_caps_and_malformed_refuse_named(self):
+        _changed, first = self.acked()
+        for kw in (dict(delivery_receipts=[]),
+                   dict(delivery_receipts=[first] * 51),
+                   dict(delivery_receipts="not json"),
+                   dict(delivery_receipts=[first],
+                        audit_cooldown_s=86_401),
+                   dict(delivery_receipts=[first],
+                        audit_cooldown_s="3600"),
+                   dict(delivery_receipts=[first],
+                        audit_as_of_epoch="soon")):
+            out = call(
+                action="transit_reroute_watch_delivery_audit",
+                **kw)
+            self.assertFalse(out["ok"], kw)
+        # non-object entry is a finding, not a crash
+        out = self.audit([first, "junk"])
+        self.assertTrue(out["ok"], out)
+        self.assertIn("receipt_entry_not_object",
+                      out["finding_codes"])
+        # closed vocabulary: every emitted code is declared
+        declared = set(out["finding_vocabulary"])
+        self.assertTrue(
+            set(out["finding_codes"]) <= declared)
+        self.assertGreaterEqual(len(declared), 40)
+
+    def test_plain_words_status_and_docs(self):
+        for text in ("audit watch delivery receipts",
+                     "verify delivery chain",
+                     "audit transit watch delivery receipts"):
+            parsed = parse_ask(text)
+            self.assertEqual(
+                parsed["action"],
+                "transit_reroute_watch_delivery_audit", text)
+        status = call(action="status")
+        self.assertIn(
+            "transit_reroute_watch_delivery_audit",
+            status["actions"])
+        self.assertEqual(len(status["actions"]), 28)
+        self.assertIn("fixture_sender_claimed_live",
+                      status["delivery_audit_findings"])
+        self.assertIn(
+            "transit_reroute_watch_delivery_audit",
+            call(action="sources")["sources"])
+        # plain words compose: ask + receipts alongside
+        _changed, first = self.acked()
+        out = call(
+            action="ask",
+            text="audit watch delivery receipts",
+            delivery_receipts=[first],
+            audit_as_of_epoch=1_800_000_100.0)
+        self.assertTrue(out["ok"], out)
+        self.assertTrue(out["valid"], out["findings"])
+        import pathlib
+        docs = pathlib.Path(
+            "docs/TRANSIT_DELIVERY_AUDIT.md").read_bytes()
+        self.assertGreater(len(docs), 10_000)
+        endpoint = pathlib.Path(
+            "nomorals/api/devon_endpoints.py").read_text()
+        self.assertIn(
+            "transit_reroute_watch_delivery_audit", endpoint)
+        for param in ("delivery_receipts",
+                      "delivery_audit_receipt",
+                      "audit_cooldown_s",
+                      "audit_as_of_epoch"):
+            self.assertIn(param, endpoint)
+        organ = pathlib.Path(
+            "nomorals/tools/route_place_chem.py").read_text()
+        self.assertIn(
+            "geo.transit_reroute_watch_delivery_audit",
+            organ)
+        self.assertIn(
+            '"transit_reroute_watch_delivery_audit":\n'
+            '                Capability.MEM_READ', organ)
 
 
 if __name__ == "__main__":
