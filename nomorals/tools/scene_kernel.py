@@ -26,7 +26,7 @@ from typing import Any
 __all__ = ["register", "scene_kernel", "normalise_scene",
            "entity_report", "lighting_report", "camera_report",
            "physics_simulate", "render_plan", "validate_scene",
-           "verify_receipt"]
+           "verify_receipt", "audit_scene", "audit_verify"]
 
 MAX_ENTITIES = 500
 MAX_LIGHTS = 64
@@ -136,7 +136,8 @@ def _load(scene: Any) -> tuple[dict[str, Any] | None, dict | None]:
         entities.append({
             "id": str(row.get("id") or f"entity-{i}")[:200],
             "kind": kind if kind in _KINDS else "mesh",
-            "kind_declared": kind,
+            "kind_declared": str(row.get("kind_declared")
+                                 or kind).strip().lower(),
             "position": pos, "scale": scale, "velocity": vel,
             "mass": mass, "opacity": opacity,
             "material": str(row.get("material") or "")[:200],
@@ -525,18 +526,404 @@ def verify_receipt(receipt: Any = None) -> dict[str, Any]:
             "observation": False, "simulation": True}
 
 
+# --- Scene audit successor (stacked on the scene kernel) ---
+# Audit re-derives validate/lighting/camera/render_plan over the
+# same declared spec and seals the findings under one receipt.
+# Receipt-only: sends, schedules and persists nothing. The hash
+# is unkeyed SHA-256: consistency, not authenticity; audit_verify
+# therefore re-derives findings from the embedded normalised
+# scene + sealed policy instead of trusting the hash alone.
+
+_AUDIT_FINDING_CODES = (
+    "validation_error", "validation_warning",
+    "duplicate_entity_ids", "no_lights", "overexposed",
+    "negative_light", "culled_entities", "culled_over_limit",
+    "over_triangle_budget", "fixture_scene_not_live",
+    "empty_scene", "camera_degenerate", "transparent_entities")
+_AUDIT_EVENTS = ("baseline", "no_change", "scene_changed",
+                 "new_finding", "finding_resolved",
+                 "verdict_changed")
+_POLICY_KEYS = ("triangle_budget", "max_culled", "require_lights",
+                "max_total_light", "fail_on_warning")
+
+
+def _secret_bearing(value: Any) -> bool:
+    try:
+        return bool(_SECRET.search(
+            json.dumps(value, ensure_ascii=False)))
+    except (TypeError, ValueError):
+        return True
+
+
+def _seal_policy(policy: Any,
+                 triangle_budget: Any = None) -> tuple:
+    """Strict policy seal; (policy, error) exactly one set."""
+    try:
+        raw = _parse(policy, {})
+    except (ValueError, TypeError):
+        return None, _err("bad_input", "policy must be JSON object")
+    if not isinstance(raw, dict):
+        return None, _err("bad_input", "policy must be an object")
+    if _secret_bearing(raw):
+        return None, _err("refused",
+                          "secret-bearing policy refused, not echoed")
+    unknown = sorted(set(raw) - set(_POLICY_KEYS))
+    if unknown:
+        return None, _err("bad_input",
+                          f"unknown policy keys: {unknown}")
+    sealed: dict[str, Any] = {
+        "triangle_budget": None, "max_culled": None,
+        "require_lights": True, "max_total_light": 10.0,
+        "fail_on_warning": False}
+    for key in ("require_lights", "fail_on_warning"):
+        if key in raw:
+            if not isinstance(raw[key], bool):
+                return None, _err(
+                    "bad_input", f"policy {key} must be strict bool")
+            sealed[key] = raw[key]
+    for key in ("triangle_budget", "max_culled"):
+        if raw.get(key) is not None:
+            value = raw[key]
+            if isinstance(value, bool) \
+                    or not isinstance(value, int) or value < 0:
+                return None, _err(
+                    "bad_input",
+                    f"policy {key} must be int >= 0 or null")
+            sealed[key] = value
+    if raw.get("max_total_light") is not None:
+        value = raw["max_total_light"]
+        if isinstance(value, bool) \
+                or not isinstance(value, (int, float)) \
+                or not math.isfinite(value) or value < 0:
+            return None, _err(
+                "bad_input",
+                "policy max_total_light must be finite >= 0")
+        sealed["max_total_light"] = float(value)
+    if triangle_budget not in (None, ""):
+        try:
+            budget = int(triangle_budget) \
+                if not isinstance(triangle_budget, bool) else -1
+        except (TypeError, ValueError):
+            return None, _err("bad_input",
+                              "triangle_budget must be integer")
+        if budget < 0 or (isinstance(triangle_budget, float)
+                          and not triangle_budget.is_integer()):
+            return None, _err("bad_input",
+                              "triangle_budget must be int >= 0")
+        sealed["triangle_budget"] = budget
+    return sealed, None
+
+
+def _strict_scene_bools(scene: Any) -> dict | None:
+    try:
+        raw = _parse(scene, {})
+    except (ValueError, TypeError):
+        return None  # _load names the parse failure
+    if not isinstance(raw, dict):
+        return None
+    checks = [("fixture", raw.get("fixture"))]
+    for row in raw.get("entities") or []:
+        if isinstance(row, dict):
+            checks.append(("entity.static", row.get("static")))
+    for row in raw.get("lights") or []:
+        if isinstance(row, dict):
+            checks.append(("light.casts_shadow",
+                           row.get("casts_shadow")))
+    for name, value in checks:
+        if value is not None and not isinstance(value, bool):
+            return _err("bad_input",
+                        f"{name} must be strict bool, "
+                        "not a truthy stand-in")
+    return None
+
+
+def _previous_snapshot(previous: Any) -> tuple:
+    """Hash-verified previous audit snapshot; (snap, error)."""
+    if previous in (None, ""):
+        return None, None
+    try:
+        rec = _parse(previous, {})
+    except (ValueError, TypeError):
+        return None, _err("bad_input",
+                          "previous must be JSON object")
+    if not isinstance(rec, dict) or rec.get("kind") != "audit" \
+            or "receipt_hash" not in rec:
+        return None, _err(
+            "bad_input",
+            "previous must be an audit receipt with receipt_hash")
+    if _secret_bearing(rec):
+        return None, _err(
+            "refused",
+            "secret-bearing previous refused, not echoed")
+    for field in ("live", "observation", "rendered", "fixture",
+                  "fixture_counts_as_live", "simulation"):
+        if field in rec and not isinstance(rec[field], bool):
+            return None, _err(
+                "refused",
+                f"previous {field} must be strict bool")
+    if rec.get("live") or rec.get("observation") \
+            or rec.get("rendered") \
+            or rec.get("fixture_counts_as_live"):
+        return None, _err(
+            "refused",
+            "previous audit claimed live/rendered/observation; "
+            "an audit is simulation, never a frame or a fix")
+    body = {k: v for k, v in rec.items()
+            if k not in ("ok", "action", "receipt_hash")}
+    if _hash(body) != rec["receipt_hash"]:
+        return None, _err(
+            "refused",
+            "previous audit receipt_hash mismatch; "
+            "unkeyed hash is consistency, not authenticity")
+    findings = rec.get("findings")
+    if not isinstance(findings, list) or any(
+            not isinstance(f, dict)
+            or f.get("code") not in _AUDIT_FINDING_CODES
+            or f.get("severity") not in ("error", "warning", "info")
+            or not isinstance(f.get("detail"), str)
+            for f in findings):
+        return None, _err("bad_input",
+                          "previous findings malformed")
+    return {"receipt_hash": rec["receipt_hash"],
+            "scene_hash": rec.get("scene_hash"),
+            "verdict": rec.get("verdict"),
+            "findings": findings}, None
+
+
+def _audit_core(loaded: dict, policy: dict,
+                previous: dict | None) -> dict[str, Any]:
+    findings: list[dict[str, str]] = []
+
+    def add(code: str, severity: str, detail: str) -> None:
+        entry = {"code": code, "severity": severity,
+                 "detail": detail[:400]}
+        if entry not in findings:  # dedupe, deterministic
+            findings.append(entry)
+
+    validation = validate_scene(loaded)
+    lighting = lighting_report(loaded)
+    camera = camera_report(loaded)
+    plan = render_plan(loaded, policy["triangle_budget"]) \
+        if camera.get("ok") else camera
+    entities = entity_report(loaded)
+    for detail in validation.get("errors", []):
+        add("validation_error", "error", detail)
+    for detail in validation.get("warnings", []):
+        if not detail.startswith("no lights"):
+            add("validation_warning", "warning", detail)
+    if entities.get("duplicate_ids"):
+        add("duplicate_entity_ids", "error",
+            "duplicate ids: "
+            + ",".join(entities["duplicate_ids"][:20]))
+    if not loaded["lights"]:
+        add("no_lights",
+            "error" if policy["require_lights"] else "warning",
+            "no lights declared: scene renders unlit")
+    if lighting.get("total_at_centroid", 0) \
+            > policy["max_total_light"]:
+        add("overexposed", "warning",
+            f"centroid illumination "
+            f"{lighting['total_at_centroid']:.6g} > "
+            f"{policy['max_total_light']:.6g}")
+    for light in loaded["lights"]:
+        if light["intensity"] < 0:
+            add("negative_light", "error",
+                f"light {light['id']}: negative intensity")
+    if not loaded["entities"]:
+        add("empty_scene", "warning", "no entities declared")
+    if loaded["fixture"]:
+        add("fixture_scene_not_live", "info",
+            "fixture scene: audit evidence, never live")
+    if entities.get("transparent_count"):
+        add("transparent_entities", "info",
+            f"{entities['transparent_count']} transparent "
+            "entities draw back-to-front")
+    if not camera.get("ok"):
+        add("camera_degenerate", "error",
+            str(camera.get("error") or "camera unusable"))
+    else:
+        culled = camera["culled_count"]
+        if culled:
+            reasons: dict[str, int] = {}
+            for row in camera["culled"]:
+                reasons[row["reason"]] = \
+                    reasons.get(row["reason"], 0) + 1
+            detail = f"{culled} culled " + ",".join(
+                f"{k}={v}" for k, v in sorted(reasons.items()))
+            if policy["max_culled"] is not None \
+                    and culled > policy["max_culled"]:
+                add("culled_over_limit", "error", detail)
+            else:
+                add("culled_entities", "info", detail)
+        if plan.get("within_budget") is False:
+            add("over_triangle_budget", "error",
+                f"triangles estimate "
+                f"{plan['triangles_estimate']} > budget "
+                f"{policy['triangle_budget']}")
+    findings.sort(key=lambda f: (f["code"], f["severity"],
+                                 f["detail"]))
+    counts = {sev: sum(1 for f in findings
+                        if f["severity"] == sev)
+              for sev in ("error", "warning", "info")}
+    verdict = "fail" if counts["error"] or (
+        policy["fail_on_warning"] and counts["warning"]) \
+        else "warn" if counts["warning"] else "pass"
+    events: list[dict[str, str]] = []
+    if previous is None:
+        events.append({"event": "baseline"})
+    else:
+        if previous.get("scene_hash") != loaded["scene_hash"]:
+            events.append({"event": "scene_changed"})
+        before = {(f["code"], f["detail"])
+                  for f in previous["findings"]}
+        after = {(f["code"], f["detail"]) for f in findings}
+        for code, detail in sorted(after - before):
+            events.append({"event": "new_finding", "code": code,
+                           "detail": detail})
+        for code, detail in sorted(before - after):
+            events.append({"event": "finding_resolved",
+                           "code": code, "detail": detail})
+        if previous.get("verdict") != verdict:
+            events.append({"event": "verdict_changed",
+                           "detail": f"{previous.get('verdict')}"
+                                     f"->{verdict}"})
+        if not events:
+            events.append({"event": "no_change"})
+    sub = {}
+    for name, report in (("validate", validation),
+                         ("lighting", lighting),
+                         ("camera", camera),
+                         ("render_plan", plan),
+                         ("entities", entities)):
+        sub[name] = report.get("receipt_hash")
+    return {
+        "verdict": verdict, "findings": findings,
+        "finding_counts": counts,
+        "finding_codes": list(_AUDIT_FINDING_CODES),
+        "events": events, "event_vocabulary": list(_AUDIT_EVENTS),
+        "policy": policy, "policy_hash": _hash(policy),
+        "audited_scene": loaded,
+        "previous": previous,
+        "previous_receipt_hash": (previous or {}).get(
+            "receipt_hash"),
+        "sub_receipt_hashes": sub,
+        "rendered": False, "external_send": False,
+        "persisted": False, "ack_is_fix": False,
+        "hash_kind": "unkeyed_sha256_consistency_"
+                     "not_authenticity",
+        "note": "receipt-only audit over a declared spec; "
+                "no frame rendered, nothing sent or stored, "
+                "a pass is not a live observation",
+    }
+
+
+def audit_scene(scene: Any = None, policy: Any = None,
+                previous: Any = None,
+                triangle_budget: Any = None) -> dict[str, Any]:
+    """Audit action: sealed-policy findings + delta vs previous."""
+    strict_error = _strict_scene_bools(scene)
+    if strict_error:
+        return strict_error
+    loaded, error = _load(scene)
+    if error:
+        return error
+    assert loaded is not None
+    sealed, error = _seal_policy(policy, triangle_budget)
+    if error:
+        return error
+    snapshot, error = _previous_snapshot(previous)
+    if error:
+        return error
+    return _receipt("audit", loaded,
+                    _audit_core(loaded, sealed, snapshot))
+
+
+def audit_verify(receipt: Any = None) -> dict[str, Any]:
+    """Audit-verify: re-derive findings; rehashed forgery fails."""
+    try:
+        rec = _parse(receipt, {})
+    except (ValueError, TypeError):
+        return _err("bad_input", "receipt must be JSON object")
+    if not isinstance(rec, dict) or "receipt_hash" not in rec:
+        return _err("bad_input",
+                    "audit receipt with receipt_hash required")
+    if _secret_bearing(rec):
+        return _err("refused",
+                    "secret-bearing receipt refused, not echoed")
+    critical: list[str] = []
+    for field in ("live", "observation", "rendered", "fixture",
+                  "fixture_counts_as_live", "simulation",
+                  "external_send", "persisted", "ack_is_fix"):
+        if field in rec and not isinstance(rec[field], bool):
+            critical.append(f"non_bool_{field}")
+    if rec.get("live"):
+        critical.append("simulation_claimed_live")
+    if rec.get("observation"):
+        critical.append("simulation_claimed_observation")
+    if rec.get("rendered"):
+        critical.append("audit_claimed_rendered")
+    if rec.get("fixture") and rec.get("live"):
+        critical.append("fixture_claimed_live")
+    if rec.get("fixture_counts_as_live"):
+        critical.append("fixture_counts_as_live_claim")
+    if rec.get("external_send"):
+        critical.append("audit_claimed_external_send")
+    if rec.get("kind") != "audit":
+        critical.append("not_an_audit_receipt")
+    body = {k: v for k, v in rec.items()
+            if k not in ("ok", "action", "receipt_hash")}
+    if _hash(body) != rec["receipt_hash"]:
+        critical.append("receipt_hash_mismatch")
+    # Re-derive from embedded scene + sealed policy + previous
+    # snapshot: dropping a finding and rehashing still fails.
+    sealed, policy_error = _seal_policy(rec.get("policy"))
+    loaded, load_error = _load(rec.get("audited_scene"))
+    if policy_error or load_error or loaded is None:
+        critical.append("underivable_embedded_scene_or_policy")
+    else:
+        if loaded["scene_hash"] != rec.get("scene_hash"):
+            critical.append("scene_hash_mismatch")
+        previous = rec.get("previous")
+        if previous is not None and (
+                not isinstance(previous, dict)
+                or not isinstance(previous.get("findings"), list)):
+            critical.append("previous_snapshot_malformed")
+            previous = None
+        derived = _audit_core(loaded, sealed, previous)
+        for field in ("verdict", "findings", "finding_counts",
+                      "events", "policy_hash",
+                      "sub_receipt_hashes",
+                      "previous_receipt_hash"):
+            if derived[field] != rec.get(field):
+                critical.append(f"{field}_mismatch")
+    return {"ok": True, "action": "audit_verify",
+            "valid": not critical,
+            "critical": sorted(set(critical)),
+            "live": False, "fixture": False,
+            "observation": False, "simulation": True,
+            "rendered": False,
+            "hash_kind": "unkeyed_sha256_consistency_"
+                         "not_authenticity"}
+
+
 _ACTIONS = ("status", "scene", "entities", "lighting", "camera",
-            "physics", "render_plan", "validate", "verify")
+            "physics", "render_plan", "validate", "verify",
+            "audit", "audit_verify")
 
 
 def scene_kernel(action: str = "status", query: str = "",
                  scene: Any = None, steps: Any = None,
                  triangle_budget: Any = None,
-                 receipt: Any = None) -> dict[str, Any]:
+                 receipt: Any = None, policy: Any = None,
+                 previous: Any = None) -> dict[str, Any]:
     act = (action or "status").strip().lower().replace("-", "_")
     q = (query or "").strip().lower()
     if act == "status" and q:
-        if "light" in q:
+        if "audit" in q and ("verify" in q or "recompute" in q):
+            act = "audit_verify"
+        elif "audit" in q:
+            act = "audit"
+        elif "light" in q:
             act = "lighting"
         elif "camera" in q or "visible" in q or "frustum" in q:
             act = "camera"
@@ -553,6 +940,8 @@ def scene_kernel(action: str = "status", query: str = "",
     if act == "status":
         return {"ok": True, "action": "status", "organ": "scene_kernel",
                 "actions": list(_ACTIONS),
+                "audit_finding_codes": list(_AUDIT_FINDING_CODES),
+                "audit_events": list(_AUDIT_EVENTS),
                 "caps": {"entities": MAX_ENTITIES,
                          "lights": MAX_LIGHTS,
                          "physics_entities": MAX_PHYSICS_ENTITIES,
@@ -575,6 +964,12 @@ def scene_kernel(action: str = "status", query: str = "",
         return validate_scene(scene)
     if act == "verify":
         return verify_receipt(receipt)
+    if act == "audit":
+        return audit_scene(scene, policy=policy,
+                           previous=previous,
+                           triangle_budget=triangle_budget)
+    if act == "audit_verify":
+        return audit_verify(receipt)
     return _err("bad_input", f"unknown action {act!r}; "
                              f"use {'|'.join(_ACTIONS)}")
 
@@ -592,15 +987,26 @@ def register(registry: Any) -> None:
             "physics-simulated deterministically, render-planned "
             "(passes, back-to-front transparent draw order, triangle "
             "budget; a plan, never a rendered frame), validated "
-            "with every defect named, receipts hash-verified. "
+            "with every defect named, receipts hash-verified, "
+            "plus a receipt-only scene audit (sealed strict-bool "
+            "policy, closed finding codes deduped, delta events "
+            "baseline/no_change/scene_changed/new_finding/"
+            "finding_resolved/verdict_changed vs a hash-verified "
+            "previous audit, audit_verify re-derives findings "
+            "from the embedded scene+policy so rehashed forgery "
+            "fails; unkeyed SHA-256 is consistency, not "
+            "authenticity; audit sends/persists nothing and a "
+            "pass is never a live observation or a fix). "
             "Deterministic local simulation labelled simulation, "
             "never observation; fixture scenes stay fixture, live "
             "always False. Caps refuse by name, secret-bearing "
             "input refused without echo. Plain words: 'render plan "
             "for this scene', 'camera visibility', 'simulate "
-            "physics', 'scene lighting', 'validate the scene'. "
+            "physics', 'scene lighting', 'validate the scene', "
+            "'audit the scene', 'verify audit'. "
             "Actions: status, scene, entities, lighting, camera, "
-            "physics, render_plan, validate, verify."),
+            "physics, render_plan, validate, verify, audit, "
+            "audit_verify."),
         capability=Capability.VERIFY_RUN,
         action_capabilities={name: Capability.VERIFY_RUN
                              for name in _ACTIONS},
@@ -614,7 +1020,7 @@ def register(registry: Any) -> None:
             "idempotency": "true", "surfaces": ["brain", "http"]}},
         parameters={
             "action": "str — status|scene|entities|lighting|camera|"
-                      "physics|render_plan|validate|verify",
+                      "physics|render_plan|validate|verify|audit|audit_verify",
             "query": "str — plain words",
             "scene": "JSON {name, source: declared|fixture, "
                      "entities:[{id,kind,position,scale,velocity,"
@@ -625,17 +1031,26 @@ def register(registry: Any) -> None:
                      "physics:{gravity,dt}}",
             "steps": "int — physics steps (cap 1000)",
             "triangle_budget": "int — render-plan budget",
-            "receipt": "JSON receipt for verify",
+            "receipt": "JSON receipt for verify/audit_verify",
+            "policy": "JSON audit policy {triangle_budget, "
+                      "max_culled, require_lights (strict bool), "
+                      "max_total_light, fail_on_warning "
+                      "(strict bool)}; unknown keys refused",
+            "previous": "JSON previous audit receipt for delta "
+                        "events (hash-verified strict)",
         },
         examples=["render plan for this scene",
                   "simulate physics for the world",
-                  "validate the scene"],
+                  "validate the scene", "audit the scene"],
     )
     def scene_kernel_tool(action: str = "status", query: str = "",
                           scene: str = "", steps: str = "",
                           triangle_budget: str = "",
-                          receipt: str = "") -> dict[str, Any]:
+                          receipt: str = "", policy: str = "",
+                          previous: str = "") -> dict[str, Any]:
         return scene_kernel(action=action, query=query, scene=scene,
                             steps=steps or None,
                             triangle_budget=triangle_budget or None,
-                            receipt=receipt)
+                            receipt=receipt,
+                            policy=policy or None,
+                            previous=previous or None)
