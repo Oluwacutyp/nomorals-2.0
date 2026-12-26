@@ -188,13 +188,22 @@ def remote_generate(
             detail = str(data.get("error") or "")[:200]
         raise ImgGenError(
             f"remote render failed: {detail or 'endpoint answered ok:false'}")
+    encoded = str(data.get("image_b64") or "")
+    _img_cap = max_remote_image_bytes()
+    # Refuse before decoding: base64 expands ~4/3, so an encoded
+    # payload past the cap cannot decode under it. Decoding first
+    # would let a bad endpoint force the allocation the cap exists
+    # to prevent.
+    if _img_cap and len(encoded) > (_img_cap * 4 // 3) + 4:
+        raise ImgGenError(
+            f"remote render returned {len(encoded)} encoded bytes, "
+            f"over the {_img_cap} cap before decoding "
+            "(NM_MEDIA_REMOTE_MAX_IMAGE_BYTES; 0 = unlimited)")
     try:
-        raw = base64.b64decode(str(data.get("image_b64") or ""),
-                               validate=True)
+        raw = base64.b64decode(encoded, validate=True)
     except Exception as exc:  # noqa: BLE001 - invalid base64 is a failure
         raise ImgGenError(
             "remote render returned invalid image bytes") from exc
-    _img_cap = max_remote_image_bytes()
     if _img_cap and len(raw) > _img_cap:
         raise ImgGenError(
             f"remote render returned {len(raw)} bytes, over the "
@@ -297,11 +306,19 @@ def serve_render(prompt: str, **params: Any) -> dict[str, Any]:
         raise ImgGenError("remote render produced no image")
     with open(paths[0], "rb") as handle:
         raw = handle.read()
+    # Provenance: name the model that actually rendered (registry
+    # resolution), not merely the checkpoint string requested —
+    # "" means the default loadable model, and echoing "" (or an
+    # alias) would mislabel the render.
+    try:
+        model = str(studio._resolve_entry()["name"])
+    except Exception:  # noqa: BLE001 - provenance must not fail render
+        model = checkpoint
     return {
         "ok": True,
         "image_b64": base64.b64encode(raw).decode("ascii"),
         "format": "png",
         "bytes": len(raw),
-        "model": checkpoint,
+        "model": model,
         "engine": "imggen",
     }
