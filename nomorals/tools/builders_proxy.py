@@ -1,4 +1,4 @@
-"""builders_proxy department tool surface (wave 5).
+"""builders_proxy department tool surface (wave 5; parity wave 286).
 
 Thin registration wrapper: the corporation is
 :mod:`nomorals.builders_proxy.department`; this module only puts its
@@ -24,9 +24,25 @@ def register(registry: Any) -> Any:
         capability="net.out",
         parameters={"action": "str — health|metrics|learning|qa"},
     )
-    def _tool(action: str = "health") -> dict[str, Any]:
+    def _tool(action: str = "health", **kw: Any) -> dict[str, Any]:
         from ..builders_proxy import department as _d
 
+        if not isinstance(action, str):
+            return {"ok": False, "error_kind": "bad_input",
+                    "error": "action must be a string"}
+        if kw:
+            from ..builders_proxy.query import (
+                BUILDERS_PROXY_QUERY_ACTIONS, builders_proxy_query)
+            act = action.strip().lower().replace("-", "_")
+            if act in BUILDERS_PROXY_QUERY_ACTIONS:
+                kw.setdefault("tenant_id", "local-tool")
+                kw.setdefault("owner_id", "owner")
+                return builders_proxy_query(act, **kw)
+            return {"ok": False,
+                    "error": f"unknown action {action!r}",
+                    "actions": ["health", "metrics", "learning",
+                                "qa"]
+                    + list(BUILDERS_PROXY_QUERY_ACTIONS)}
         if action == "health":
             return {"ok": True, "health": _d.builders_proxy_health()}
         if action == "metrics":
@@ -36,8 +52,15 @@ def register(registry: Any) -> Any:
         if action == "qa":
             qa = _d.qa_self_check()
             return {"ok": bool(qa.get("ok", True)), "qa": qa}
+        from ..builders_proxy.query import (
+            BUILDERS_PROXY_QUERY_ACTIONS, builders_proxy_query)
+        act = action.strip().lower().replace("-", "_")
+        if act in BUILDERS_PROXY_QUERY_ACTIONS:
+            return builders_proxy_query(
+                act, tenant_id="local-tool", owner_id="owner")
         return {"ok": False, "error": f"unknown action {action!r}",
-                "actions": ["health", "metrics", "learning", "qa"]}
+                "actions": ["health", "metrics", "learning", "qa"]
+                + list(BUILDERS_PROXY_QUERY_ACTIONS)}
 
     # Wave-14 traffic tool: delegate to the department register
     # through a filtering proxy so exactly one new tool lands.

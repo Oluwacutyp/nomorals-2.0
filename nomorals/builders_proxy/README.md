@@ -52,3 +52,15 @@ CLI turn exits, plus the complete corporation around it.
 Standalone proof: `python -m nomorals.builders_proxy demo`
 (routed multi-backend dispatch, 404 honesty, TLS, supervisor
 restart, parallel-vs-serial probe timing, QA).
+
+Parity surface (wave 286): `nomorals.builders_proxy.query` one
+validated composition — catalog reads create nothing and launch/probe
+nothing, route/deployment content and writes tenant+owner scoped
+POST-only at `GET|POST /v1/devon/builders-proxy`,
+`python -m nomorals.builders_proxy` CLI (proxy launch form and legacy
+department verbs preserved), plain `builders_proxy <verb>`, brain
+`builders_proxy_department` parity delegation. Tap walk:
+`python -m nomorals.builders_proxy status` →
+`python -m nomorals.builders_proxy specialists --limit 2` →
+`python -m nomorals.builders_proxy breaker-check --failures 3 --threshold 2`.
+Tested+pushed, not live-proven.

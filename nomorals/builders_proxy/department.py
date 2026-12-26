@@ -110,6 +110,13 @@ __all__ = [
 ]
 
 DEPARTMENT = "builders_proxy"
+
+CAPABILITIES = (
+    "reverse_proxy", "routing", "tls", "deploy", "supervision",
+    "circuit_breaker", "deployment_registry", "balancing",
+    "traffic_policy", "access_journal", "parity_query",
+    "parallel_pipeline", "learning", "metrics", "doctor",
+)
 _log = logging.getLogger(__name__)
 
 #: The corporation: sub-department -> (module, responsibility).
@@ -164,6 +171,16 @@ SPECIALISTS: dict[str, dict[str, str]] = {
                                   "aggregate latency/error truth"},
     "tool": {"module": "nomorals.builders_proxy.department",
              "responsibility": "brain tool surface (register hook)"},
+    "parity_query": {"module": "nomorals.builders_proxy.query",
+                     "responsibility": "one validated parity "
+                                       "surface: catalog counts "
+                                       "create nothing, route/"
+                                       "deployment content "
+                                       "tenant+owner scoped, "
+                                       "corrupt/symlinked ledger "
+                                       "refused never emptied; "
+                                       "launch/probe stay on "
+                                       "deploy surfaces"},
     "corporation": {"module": "nomorals.builders_proxy.department",
                     "responsibility": "lanes, metrics, health, learning, "
                                       "QA, standalone proof"},
@@ -226,6 +243,10 @@ def record_outcome(action: str, success: bool, *, detail: str = "",
     ledger (``force_shared`` bypasses, e.g. QA/proof outcomes).
     """
     global _shared_suppressed
+    if not isinstance(action, str) or not action.strip():
+        raise ValueError("action must be a non-empty string")
+    if not isinstance(success, bool):
+        raise ValueError("success must be a boolean")
     _count(action, success, latency_ms, detail)
     if _suppressed.get():
         return {"department": DEPARTMENT, "action": action,
@@ -399,6 +420,40 @@ class Route:
     backend_timeout: float = 120.0
     retries: int = 0
     retry_backoff_s: float = 0.25
+
+    def __post_init__(self) -> None:
+        # Garbage named, never coerced: "false"/bool is never a
+        # port or a retry count, port 0 never defaults.
+        if not isinstance(self.prefix, str) \
+                or not isinstance(self.backend_host, str) \
+                or not self.backend_host.strip() \
+                or not isinstance(self.domain, str):
+            raise ValueError(
+                "route prefix/backend_host/domain must be "
+                "strings, host non-empty")
+        if isinstance(self.backend_port, bool) \
+                or not isinstance(self.backend_port, int) \
+                or not 1 <= self.backend_port <= 65535:
+            raise ValueError(
+                "route backend_port must be a whole number "
+                "1-65535")
+        if isinstance(self.backend_timeout, bool) \
+                or not isinstance(self.backend_timeout,
+                                  (int, float)) \
+                or self.backend_timeout < 0:
+            raise ValueError(
+                "route backend_timeout must be a number >= 0")
+        if isinstance(self.retries, bool) \
+                or not isinstance(self.retries, int) \
+                or self.retries < 0:
+            raise ValueError(
+                "route retries must be a whole number >= 0")
+        if isinstance(self.retry_backoff_s, bool) \
+                or not isinstance(self.retry_backoff_s,
+                                  (int, float)) \
+                or self.retry_backoff_s < 0:
+            raise ValueError(
+                "route retry_backoff_s must be a number >= 0")
 
     def normalized_prefix(self) -> str:
         return "/" + self.prefix.strip("/") if self.prefix.strip("/") else ""
@@ -628,6 +683,16 @@ class CircuitBreaker:
 
     def __init__(self, *, failure_threshold: int = 5,
                  cooldown_s: float = 30.0) -> None:
+        if isinstance(failure_threshold, bool) \
+                or not isinstance(failure_threshold, int) \
+                or failure_threshold < 0:
+            raise ValueError(
+                "failure_threshold must be a whole number >= 0 "
+                "(0 = owner-disabled)")
+        if isinstance(cooldown_s, bool) \
+                or not isinstance(cooldown_s, (int, float)) \
+                or cooldown_s < 0:
+            raise ValueError("cooldown_s must be a number >= 0")
         self.failure_threshold = failure_threshold
         self.cooldown_s = cooldown_s
         self._lock = threading.Lock()
@@ -706,8 +771,37 @@ class Deployment:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "Deployment":
+        if not isinstance(data, dict):
+            raise ValueError("deployment row must be an object")
         known = {f for f in cls.__dataclass_fields__}
-        return cls(**{k: v for k, v in data.items() if k in known})
+        row = {k: v for k, v in data.items() if k in known}
+        for key in ("name", "listen", "backend"):
+            if not isinstance(row.get(key), str) \
+                    or not row[key].strip():
+                raise ValueError(
+                    f"deployment {key} must be a non-empty string")
+        for key in ("prefix", "domain", "cert", "key",
+                    "last_status"):
+            if key in row and not isinstance(row[key], str):
+                raise ValueError(
+                    f"deployment {key} must be a string")
+        if "tls" in row and not isinstance(row["tls"], bool):
+            raise ValueError("deployment tls must be a boolean")
+        for key in ("retries", "restarts"):
+            if key in row and (isinstance(row[key], bool)
+                               or not isinstance(row[key], int)
+                               or row[key] < 0):
+                raise ValueError(
+                    f"deployment {key} must be a whole "
+                    "number >= 0")
+        for key in ("timeout", "created_at", "updated_at"):
+            if key in row and (isinstance(row[key], bool)
+                               or not isinstance(row[key],
+                                                 (int, float))
+                               or row[key] < 0):
+                raise ValueError(
+                    f"deployment {key} must be a number >= 0")
+        return cls(**row)
 
 
 class DeploymentStore:
@@ -761,7 +855,28 @@ class DeploymentStore:
             self.recovery.append("unknown registry shape; rebuilt empty")
         for item in items:
             if isinstance(item, dict) and item.get("name"):
-                dep = Deployment.from_dict(item)
+                try:
+                    dep = Deployment.from_dict(item)
+                except ValueError as exc:
+                    # A garbage row is corruption, not an empty
+                    # registry: quarantine the bytes, name it.
+                    quarantine = self.path.with_name(
+                        f"{self.path.name}.corrupt-"
+                        f"{int(time.time())}")
+                    try:
+                        self.path.replace(quarantine)
+                    except OSError:
+                        quarantine = self.path
+                    self._deployments = {}
+                    self.recovery.append(
+                        "corrupt registry quarantined to "
+                        f"{quarantine} ({exc}); registry "
+                        "rebuilt empty")
+                    record_outcome(
+                        "deployment_store_recovery", False,
+                        detail=self.recovery[-1],
+                        force_shared=True)
+                    return
                 self._deployments[dep.name] = dep
         if self.recovery:
             self._save_locked()
