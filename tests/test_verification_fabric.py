@@ -7334,6 +7334,434 @@ class AlertDeliveryAuditWatchDeliveryHardeningAuditWatchDeliveryAuditWatchDelive
                              query)
 
 
+class AlertDeliveryAuditWatchDeliveryHardeningAuditWatchDeliveryAuditWatchDeliveryAuditWatchDeliveryAuditWatchTests(
+        unittest.TestCase):
+    """Hardening-watch delivery audit-watch delivery
+    audit-watch delivery audit-watch stacked on #316."""
+
+    NOW = AlertDeliveryAuditTests.NOW
+    WATCH = ("alert_delivery_audit_watch_delivery_"
+             "hardening_audit_watch_delivery_"
+             "audit_watch_delivery_audit_watch_"
+             "delivery_audit_watch")
+    VERIFY = ("alert_delivery_audit_watch_delivery_"
+              "hardening_audit_watch_delivery_"
+              "audit_watch_delivery_audit_watch_"
+              "delivery_audit_watch_verify")
+    PREV = ("previous_hardening_watch_delivery_"
+            "audit_watch_delivery_audit_watch_"
+            "delivery_audit_watch")
+
+    def _base(self):
+        return AlertDeliveryAuditWatchDeliveryHardeningAuditWatchDeliveryAuditWatchDeliveryAuditWatchDeliveryAuditTests()
+
+    def _audit(self, sender_status="acked", **policy_over):
+        base = self._base()
+        _b, _policy, _watch, report = base._report(
+            sender_status, **policy_over)
+        audit = base._audit(report)
+        return base, report, audit
+
+    def _watch(self, audit=None, report=None, **kw):
+        return verification_fabric(
+            self.WATCH,
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt=audit,
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_report=report, **kw)
+
+    @staticmethod
+    def _copy(value):
+        import copy as _copy_module
+        return _copy_module.deepcopy(value)
+
+    def test_baseline_no_change_and_verify(self):
+        _base, _report, audit = self._audit()
+        self.assertTrue(audit["clean"], audit["findings"])
+        first = self._watch(audit)
+        self.assertTrue(first["ok"], first)
+        self.assertEqual(first["event_names"], ["baseline"])
+        self.assertEqual(
+            first["delivery"],
+            "receipt_only_no_external_send")
+        self.assertTrue(first["ack_is_not_fixed"])
+        self.assertFalse(first["fixed_claimed"])
+        self.assertFalse(first["external_send_claimed"])
+        second = self._watch(audit, **{self.PREV: first})
+        self.assertEqual(second["event_names"], ["no_change"])
+        verified = verification_fabric(
+            self.VERIFY,
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt=
+            second)
+        self.assertTrue(verified["valid"], verified)
+        # Previous may also be the audit receipt itself.
+        third = self._watch(audit, **{self.PREV: audit})
+        self.assertEqual(third["event_names"], ["no_change"])
+
+    def test_report_poll_and_rung_down_recovered(self):
+        _base, report, _audit = self._audit()
+        from_report = self._watch(report=report)
+        self.assertEqual(from_report["event_names"],
+                         ["baseline"])
+        rung = self._watch()
+        self.assertEqual(rung["event_names"], ["rung_down"])
+        self.assertTrue(rung["rung_down"])
+        _b, _r, audit = self._audit()
+        recovered = self._watch(audit, **{self.PREV: rung})
+        self.assertIn("recovered", recovered["event_names"])
+
+    def test_new_finding_resolved_and_growth(self):
+        _base, _report, clean = self._audit()
+        first = self._watch(clean)
+        _b, _r, dirty = self._audit(
+            sender_status="failed", max_attempts=2)
+        self.assertFalse(dirty["clean"])
+        severities = (
+            "hardening_watch_delivery_audit_watch_"
+            "delivery_audit_watch_delivery_"
+            "audit_watch_finding_severities")
+        second = self._watch(
+            dirty, **{self.PREV: first,
+                      severities: "critical,high,medium"})
+        self.assertIn("new_finding", second["event_names"])
+        self.assertIn("finding_growth",
+                      second["event_names"])
+        third = self._watch(
+            clean, **{self.PREV: second,
+                      severities: "critical,high,medium"})
+        self.assertIn("finding_resolved",
+                      third["event_names"])
+        growth = (
+            "hardening_watch_delivery_audit_watch_"
+            "delivery_audit_watch_delivery_"
+            "audit_watch_finding_growth")
+        fourth = self._watch(
+            dirty, **{self.PREV: first, growth: 100})
+        self.assertNotIn("finding_growth",
+                         fourth["event_names"])
+
+    def test_fixture_and_ack_alarms_every_poll(self):
+        base, report, _audit = self._audit()
+        forged = self._copy(report)
+        forged["ack_is_not_fixed"] = False
+        forged["outcomes"][0]["fixture"] = True
+        audit = base._audit(forged)
+        codes = base._codes(audit)
+        self.assertIn("fixture_as_live", codes)
+        self.assertIn("ack_counted_as_fixed", codes)
+        first = self._watch(audit)
+        self.assertIn("fixture_as_live",
+                      first["event_names"])
+        self.assertIn("ack_counted_as_fixed",
+                      first["event_names"])
+        self.assertFalse(first["valid"])
+        second = self._watch(audit, **{self.PREV: first})
+        self.assertIn("fixture_as_live",
+                      second["event_names"])
+        self.assertIn("ack_counted_as_fixed",
+                      second["event_names"])
+
+    def test_previous_hash_verified_strict(self):
+        _base, _report, audit = self._audit()
+        first = self._watch(audit)
+        tampered = self._copy(
+            first["hardening_watch_delivery_audit_"
+                  "watch_delivery_audit_watch_"
+                  "delivery_audit_watch_receipt"])
+        tampered["snapshot"]["outcomes_total"] = 99
+        refused = self._watch(audit, **{self.PREV: tampered})
+        self.assertFalse(refused["ok"])
+        self.assertIn("hash mismatch", refused["error"])
+        forged = self._copy(
+            audit["hardening_watch_delivery_audit_watch_"
+                  "delivery_audit_watch_delivery_"
+                  "audit_receipt"])
+        forged["fixed_claimed"] = True
+        refused = self._watch(audit, **{self.PREV: forged})
+        self.assertFalse(refused["ok"])
+        bad_current = self._copy(
+            audit["hardening_watch_delivery_audit_watch_"
+                  "delivery_audit_watch_delivery_"
+                  "audit_receipt"])
+        bad_current["clean"] = False
+        rung = self._watch(bad_current)
+        self.assertEqual(rung["event_names"], ["rung_down"])
+
+    def test_sealed_spec_thresholds_strict(self):
+        _base, _report, audit = self._audit()
+        prefix = ("hardening_watch_delivery_audit_watch_"
+                  "delivery_audit_watch_delivery_"
+                  "audit_watch_")
+        for kw in (
+                {prefix + "finding_growth": 0},
+                {prefix + "finding_growth": True},
+                {prefix + "finding_growth": 100001},
+                {prefix + "finding_severities":
+                 "critical,critical"},
+                {prefix + "finding_severities": "bogus"},
+                {prefix + "label": "x" * 81},
+                {prefix + "label": "token=" + "g" * 24}):
+            refused = self._watch(audit, **kw)
+            self.assertFalse(refused["ok"], kw)
+            self.assertNotIn("g" * 24, str(refused))
+        labelled = self._watch(
+            audit, **{prefix + "label": "nightly"})
+        self.assertEqual(
+            labelled["spec"]["label"], "nightly")
+        self.assertIn("spec_hash", labelled["spec"])
+
+    def test_verify_refuses_forgery(self):
+        _base, _report, audit = self._audit()
+        first = self._watch(audit)
+        receipt = first[
+            "hardening_watch_delivery_audit_watch_"
+            "delivery_audit_watch_delivery_"
+            "audit_watch_receipt"]
+        for mutate in (
+                lambda r: r.update(
+                    delivery="sent_externally"),
+                lambda r: r.update(ack_is_not_fixed=False),
+                lambda r: r.update(fixed_claimed=True),
+                lambda r: r.update(
+                    external_send_claimed=True),
+                lambda r: r["spec"].update(
+                    finding_growth=99),
+                lambda r: r.update(
+                    event_names=["no_change"])):
+            forged = self._copy(receipt)
+            mutate(forged)
+            core = {k: v for k, v in forged.items()
+                    if k != "watch_receipt_sha256"}
+            forged["watch_receipt_sha256"] = \
+                fabric._sha(core)
+            verified = verification_fabric(
+                self.VERIFY,
+                hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt=
+                forged)
+            self.assertFalse(verified["valid"], forged)
+
+    def test_plain_status_and_endpoint_get_parity(self):
+        self.assertEqual(
+            parse_plain(
+                "watch proof alert delivery hardening "
+                "audit watch delivery audit watch "
+                "delivery audit watch delivery audit")["action"],
+            self.WATCH)
+        self.assertEqual(
+            parse_plain(
+                "verify watch proof alert delivery "
+                "hardening audit watch delivery "
+                "audit watch delivery audit watch "
+                "delivery audit")["action"], self.VERIFY)
+        # Neighbours keep their actions.
+        self.assertEqual(
+            parse_plain(
+                "audit proof alert delivery hardening "
+                "audit watch delivery audit watch "
+                "delivery audit watch delivery")["action"],
+            "alert_delivery_audit_watch_delivery_"
+            "hardening_audit_watch_delivery_"
+            "audit_watch_delivery_audit_watch_"
+            "delivery_audit")
+        self.assertEqual(
+            parse_plain(
+                "proof alert delivery hardening audit "
+                "watch delivery audit watch delivery "
+                "audit watch delivery plan")["action"],
+            "alert_delivery_audit_watch_delivery_"
+            "hardening_audit_watch_delivery_"
+            "audit_watch_delivery_audit_watch_"
+            "delivery_plan")
+        self.assertEqual(
+            parse_plain(
+                "verify proof alert delivery hardening "
+                "audit watch delivery audit watch "
+                "delivery audit watch delivery")["action"],
+            "alert_delivery_audit_watch_delivery_"
+            "hardening_audit_watch_delivery_"
+            "audit_watch_delivery_audit_watch_"
+            "delivery_verify")
+        status = verification_fabric("status")
+        self.assertIn(self.WATCH, status["actions"])
+        self.assertIn(self.VERIFY, status["actions"])
+        self.assertIn(
+            "fixture_as_live",
+            status["bounds"][
+                "hardening_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_"
+                "delivery_audit_watch_events"])
+        import json as _json
+        from nomorals.api.devon_endpoints import (
+            DevonEndpoints, HttpError)
+        service = object.__new__(DevonEndpoints)
+        _base, _report, audit = self._audit()
+
+        def request(method, query=None, body=None):
+            return SimpleNamespace(
+                handler=SimpleNamespace(command=method),
+                query=query or {},
+                json=lambda: body or {})
+
+        code, _ctype, payload = \
+            service.h_devon_verify_fabric(request(
+                "GET", {
+                    "action": self.WATCH,
+                    "hardening_watch_delivery_"
+                    "audit_watch_delivery_audit_"
+                    "watch_delivery_audit_receipt": _json.dumps(audit[
+                        "hardening_watch_delivery_"
+                        "audit_watch_delivery_audit_"
+                        "watch_delivery_audit_receipt"])}))
+        self.assertEqual(code, 200)
+        first = _json.loads(payload)
+        self.assertEqual(first["event_names"], ["baseline"])
+        code, _ctype, payload = \
+            service.h_devon_verify_fabric(request(
+                "GET", {
+                    "action": self.WATCH,
+                    "hardening_watch_delivery_"
+                    "audit_watch_delivery_audit_"
+                    "watch_delivery_audit_receipt": _json.dumps(audit[
+                        "hardening_watch_delivery_"
+                        "audit_watch_delivery_audit_"
+                        "watch_delivery_audit_receipt"]),
+                    self.PREV: _json.dumps(first[
+                        "hardening_watch_delivery_"
+                        "audit_watch_delivery_audit_"
+                        "watch_delivery_audit_watch_"
+                        "receipt"]),
+                    "hardening_watch_delivery_audit_"
+                    "watch_delivery_audit_watch_"
+                    "delivery_audit_watch_label": "nightly"}))
+        self.assertEqual(code, 200)
+        self.assertEqual(
+            _json.loads(payload)["event_names"],
+            ["no_change"])
+        code, _ctype, payload = \
+            service.h_devon_verify_fabric(request(
+                "GET", {
+                    "action": self.VERIFY,
+                    "hardening_watch_delivery_audit_"
+                    "watch_delivery_audit_watch_"
+                    "delivery_audit_watch_receipt": _json.dumps(first[
+                        "hardening_watch_delivery_"
+                        "audit_watch_delivery_audit_"
+                        "watch_delivery_audit_watch_"
+                        "receipt"])}))
+        self.assertEqual(code, 200)
+        self.assertTrue(_json.loads(payload)["valid"])
+        # Plan/deliver GET and prior/now GET stay 405.
+        for query in (
+                {"action":
+                 "alert_delivery_audit_watch_delivery_"
+                 "hardening_audit_watch_delivery_"
+                 "audit_watch_delivery_audit_watch_"
+                 "delivery_plan"},
+                {"action":
+                 "alert_delivery_audit_watch_delivery_"
+                 "hardening_audit_watch_delivery_"
+                 "audit_watch_delivery_audit_watch_"
+                 "deliver"},
+                {"action": self.WATCH,
+                 "hardening_watch_delivery_audit_"
+                 "watch_delivery_audit_watch_"
+                 "delivery_prior": "{}"},
+                {"action": self.WATCH,
+                 "hardening_watch_delivery_audit_"
+                 "watch_delivery_audit_watch_"
+                 "delivery_now": self.NOW}):
+            with self.assertRaises(HttpError) as caught:
+                service.h_devon_verify_fabric(
+                    request("GET", query))
+            self.assertEqual(caught.exception.status, 405,
+                             query)
+
+    def test_spec_changed_named_and_rung_carries_snapshot(self):
+        _base, _report, audit = self._audit()
+        prefix = ("hardening_watch_delivery_audit_watch_"
+                  "delivery_audit_watch_delivery_"
+                  "audit_watch_")
+        first = self._watch(
+            audit, **{prefix + "label": "nightly"})
+        self.assertFalse(first["spec_changed"])
+        second = self._watch(
+            audit, **{self.PREV: first,
+                      prefix + "label": "weekly"})
+        self.assertTrue(second["spec_changed"])
+        self.assertEqual(second["event_names"], ["no_change"])
+        rung = self._watch(**{self.PREV: second})
+        self.assertEqual(rung["event_names"], ["rung_down"])
+        self.assertTrue(rung["rung_down"])
+        self.assertIsNotNone(rung["snapshot"])
+        verified = verification_fabric(
+            self.VERIFY,
+            hardening_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt=
+            rung)
+        self.assertTrue(verified["valid"], verified)
+
+    def test_endpoint_post_secret_label_and_tamper(self):
+        import json as _json
+        from nomorals.api.devon_endpoints import (
+            DevonEndpoints, HttpError)
+        service = object.__new__(DevonEndpoints)
+        _base, _report, audit = self._audit()
+        first = self._watch(audit)
+
+        def request(method, query=None, body=None):
+            return SimpleNamespace(
+                handler=SimpleNamespace(command=method),
+                query=query or {},
+                json=lambda: body or {})
+
+        code, _ctype, payload = \
+            service.h_devon_verify_fabric(request(
+                "POST", body={
+                    "action": self.WATCH,
+                    "hardening_watch_delivery_audit_"
+                    "watch_delivery_audit_watch_"
+                    "delivery_audit_receipt":
+                    audit["hardening_watch_delivery_"
+                          "audit_watch_delivery_audit_"
+                          "watch_delivery_audit_receipt"],
+                    self.PREV: first[
+                        "hardening_watch_delivery_"
+                        "audit_watch_delivery_audit_"
+                        "watch_delivery_audit_watch_"
+                        "receipt"]}))
+        self.assertEqual(code, 200)
+        self.assertEqual(
+            _json.loads(payload)["event_names"],
+            ["no_change"])
+        secret = "token=" + "g" * 24
+        with self.assertRaises(HttpError) as caught:
+            service.h_devon_verify_fabric(request(
+                "POST", body={
+                    "action": self.WATCH,
+                    "hardening_watch_delivery_audit_"
+                    "watch_delivery_audit_watch_"
+                    "delivery_audit_receipt":
+                    audit["hardening_watch_delivery_"
+                          "audit_watch_delivery_audit_"
+                          "watch_delivery_audit_receipt"],
+                    "hardening_watch_delivery_audit_"
+                    "watch_delivery_audit_watch_"
+                    "delivery_audit_watch_label":
+                    secret}))
+        self.assertNotIn("g" * 24, str(caught.exception))
+        tampered = self._copy(first[
+            "hardening_watch_delivery_audit_watch_"
+            "delivery_audit_watch_delivery_"
+            "audit_watch_receipt"])
+        tampered["event_names"] = ["no_change"]
+        code, _ctype, payload = \
+            service.h_devon_verify_fabric(request(
+                "GET", {
+                    "action": self.VERIFY,
+                    "hardening_watch_delivery_audit_"
+                    "watch_delivery_audit_watch_"
+                    "delivery_audit_watch_receipt": _json.dumps(tampered)}))
+        self.assertEqual(code, 200)
+        self.assertFalse(_json.loads(payload)["valid"])
+
+
 if __name__ == "__main__":
     unittest.main()
 
