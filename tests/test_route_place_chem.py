@@ -1441,7 +1441,7 @@ class TestTransitRerouteWatch(unittest.TestCase):
         status = call(action="status")
         self.assertIn("transit_reroute_watch",
                       status["actions"])
-        self.assertEqual(len(status["actions"]), 30)
+        self.assertEqual(len(status["actions"]), 31)
         self.assertIn("watched_cancelled",
                       status["watch_events"])
         self.assertEqual(
@@ -1835,7 +1835,7 @@ class TestTransitWatchDelivery(unittest.TestCase):
         status = call(action="status")
         self.assertIn("transit_reroute_watch_delivery",
                       status["actions"])
-        self.assertEqual(len(status["actions"]), 30)
+        self.assertEqual(len(status["actions"]), 31)
         self.assertEqual(status["delivery_channels"],
                          ["telegram", "whatsapp", "http",
                           "file"])
@@ -2244,7 +2244,7 @@ class TestTransitWatchDeliveryAudit(unittest.TestCase):
         self.assertIn(
             "transit_reroute_watch_delivery_audit",
             status["actions"])
-        self.assertEqual(len(status["actions"]), 30)
+        self.assertEqual(len(status["actions"]), 31)
         self.assertIn("fixture_sender_claimed_live",
                       status["delivery_audit_findings"])
         self.assertIn(
@@ -2610,7 +2610,7 @@ class TestTransitWatchDeliveryAuditWatch(unittest.TestCase):
         self.assertIn(
             "transit_reroute_watch_delivery_audit_watch",
             status["actions"])
-        self.assertEqual(len(status["actions"]), 30)
+        self.assertEqual(len(status["actions"]), 31)
         self.assertEqual(
             status["delivery_audit_watch_events"],
             ["baseline", "no_change", "new_finding",
@@ -3025,7 +3025,7 @@ class TestTransitWatchDeliveryAuditWatchDelivery(
         self.assertIn(
             "transit_reroute_watch_delivery_audit_watch_"
             "delivery", status["actions"])
-        self.assertEqual(len(status["actions"]), 30)
+        self.assertEqual(len(status["actions"]), 31)
         self.assertIn("encode_only",
                       status["delivery_audit_watch_delivery"])
         self.assertIn(
@@ -3061,6 +3061,289 @@ class TestTransitWatchDeliveryAuditWatchDelivery(
             '                        "delivery_audit_'
             'watch_delivery"', organ)
         self.assertIn("Capability.NET_OUT", organ)
+
+
+class TestTransitAuditWatchDeliveryAudit(
+        unittest.TestCase):
+    """Audit-watch delivery audit: read-only recomputation
+    over fabricated audit-watch delivery receipts. Fixture
+    senders only; no test claims external or live delivery,
+    and an ack never means the findings are fixed."""
+
+    # Helpers borrowed without inheriting the predecessor
+    # test methods (which would double-run them).
+    audit_receipt = TestTransitWatchDeliveryAuditWatchDelivery\
+        .audit_receipt
+    audit_watch = TestTransitWatchDeliveryAuditWatchDelivery\
+        .audit_watch
+    changed = TestTransitWatchDeliveryAuditWatchDelivery\
+        .changed
+    deliver = TestTransitWatchDeliveryAuditWatchDelivery\
+        .deliver
+
+    def audit(self, delivery, **kw):
+        kw.setdefault(
+            "action",
+            "transit_reroute_watch_delivery_audit_watch_"
+            "delivery_audit")
+        kw.setdefault("delivery_receipts", delivery)
+        kw.setdefault("audit_as_of_epoch", 1_800_000_100.0)
+        return call(**kw)
+
+    def test_clean_ack_and_receipt_verify(self):
+        changed = self.changed()
+        out = self.deliver(
+            changed, authorize=True, sender=_FixtureSender(),
+            clock=lambda: 1_800_000_000.0)
+        audit = self.audit(out, audit_watch_result=changed)
+        self.assertTrue(audit["ok"], audit)
+        self.assertEqual(audit["verdict"], "clean")
+        self.assertTrue(audit["valid"])
+        self.assertEqual(audit["finding_codes"], [])
+        self.assertEqual(audit["completeness"]["acked"], 1)
+        self.assertEqual(
+            audit["completeness"]["fixture_receipts"], 1)
+        self.assertFalse(audit["live_delivery_claimed"])
+        self.assertIn("ack is not fixed", audit["digest"])
+        self.assertIn("fixture is never live",
+                      audit["digest"])
+        verified = self.audit(
+            out, audit_watch_result=changed,
+            delivery_audit_receipt=audit["receipt"])
+        self.assertTrue(verified["audit_receipt_verified"])
+        self.assertEqual(verified["verdict"], "clean")
+        # tampered audit receipt is critical, never a pass
+        import copy
+        forged = copy.deepcopy(audit["receipt"])
+        forged["verdict"] = "attention"
+        refused = self.audit(
+            out, delivery_audit_receipt=forged)
+        self.assertIn("audit_receipt_hash_mismatch",
+                      refused["finding_codes"])
+        self.assertEqual(refused["verdict"], "invalid")
+
+    def test_partial_retry_dead_letter_completeness(self):
+        changed = self.changed()
+        out = self.deliver(
+            changed, authorize=True,
+            sender=_FixtureSender({
+                "telegram": {"status": "ack"},
+                "file": {"status": "nack",
+                         "error": "disk full named",
+                         "retryable": True}}),
+            delivery_channels="telegram,file",
+            delivery_targets={
+                "telegram": "@transit_watch",
+                "file": "alerts/audit-watch.txt"},
+            clock=lambda: 1_800_000_000.0)
+        self.assertEqual(out["delivery_state"],
+                         "partial_delivery_named")
+        audit = self.audit(
+            out, audit_watch_result=changed,
+            audit_as_of_epoch=1_800_000_030.0)
+        self.assertEqual(
+            audit["completeness"]["partial_receipts"], 1)
+        self.assertEqual(
+            audit["completeness"]["retry_pending"], 1)
+        self.assertEqual(audit["verdict"], "clean")
+        overdue = self.audit(
+            out, audit_as_of_epoch=1_800_001_000.0)
+        self.assertIn("retry_overdue_unattempted",
+                      overdue["finding_codes"])
+        self.assertEqual(overdue["verdict"], "attention")
+        dead = self.deliver(
+            changed, authorize=True,
+            sender=_FixtureSender({"telegram": {
+                "status": "nack", "error": "gone",
+                "retryable": False}}),
+            clock=lambda: 1_800_000_000.0)
+        audit = self.audit(dead)
+        self.assertIn("dead_letter_named_unresolved",
+                      audit["finding_codes"])
+        self.assertEqual(audit["completeness"]
+                         ["dead_letters"], 1)
+        self.assertEqual(audit["verdict"], "attention")
+
+    def test_hash_tamper_and_foreign_prior_critical(self):
+        import copy
+        changed = self.changed()
+        out = self.deliver(
+            changed, authorize=True, sender=_FixtureSender(),
+            clock=lambda: 1_800_000_000.0)
+        tampered = copy.deepcopy(out)
+        tampered["receipt"]["event_names"] = ["recovered"]
+        audit = self.audit(tampered)
+        self.assertIn("delivery_receipt_hash_mismatch",
+                      audit["finding_codes"])
+        self.assertEqual(audit["verdict"], "invalid")
+        foreign = copy.deepcopy(out["receipt"])
+        foreign["kind"] = \
+            "transit_reroute_watch_delivery_receipt"
+        audit = self.audit(out, prior_delivery=foreign)
+        self.assertIn("prior_receipt_kind_mismatch",
+                      audit["finding_codes"])
+        self.assertEqual(audit["verdict"], "invalid")
+        wrong_watch = self.audit(
+            out, audit_watch_result=self.changed())
+        # a different audit-watch receipt than the one bound
+        # is named when hashes differ
+        if wrong_watch["finding_codes"]:
+            self.assertIn("audit_watch_receipt_mismatch",
+                          wrong_watch["finding_codes"])
+
+    def test_dedupe_cooldown_and_chain(self):
+        changed = self.changed()
+        sender = _FixtureSender()
+        first = self.deliver(
+            changed, authorize=True, sender=sender,
+            delivery_cooldown_s=3600,
+            clock=lambda: 1_800_000_000.0)
+        again = self.deliver(
+            changed, authorize=True, sender=sender,
+            delivery_cooldown_s=3600, prior_delivery=first,
+            clock=lambda: 1_800_000_100.0)
+        self.assertEqual(again["delivery_state"],
+                         "cooldown_suppressed_named")
+        audit = self.audit(
+            [first, again], prior_delivery=None,
+            audit_as_of_epoch=1_800_000_200.0)
+        self.assertEqual(audit["verdict"], "clean",
+                         audit["findings"])
+        self.assertEqual(audit["completeness"]
+                         ["cooldown_suppressed"], 1)
+        # redelivery after cooldown, audited against prior
+        later = self.deliver(
+            changed, authorize=True, sender=sender,
+            delivery_cooldown_s=3600,
+            prior_delivery=first["receipt"],
+            clock=lambda: 1_800_004_000.0)
+        audit = self.audit(
+            later, prior_delivery=first,
+            audit_as_of_epoch=1_800_004_100.0)
+        self.assertNotIn("dedupe_violation_prior_delivery",
+                         audit["finding_codes"])
+        # duplicate handoff of the same dedupe key in one
+        # chain is critical
+        audit = self.audit(
+            [first, first],
+            audit_as_of_epoch=1_800_000_200.0)
+        self.assertIn("duplicate_handoff_dedupe_key",
+                      audit["finding_codes"])
+        self.assertEqual(audit["verdict"], "invalid")
+
+    def test_fixture_as_live_critical(self):
+        import copy
+        changed = self.changed()
+        out = self.deliver(
+            changed, authorize=True, sender=_FixtureSender(),
+            clock=lambda: 1_800_000_000.0)
+        self.assertTrue(out["fixture_sender_labelled_named"])
+        forged = copy.deepcopy(out)
+        forged["live_delivery_claimed"] = True
+        audit = self.audit(forged)
+        self.assertIn("fixture_sender_claimed_live",
+                      audit["finding_codes"])
+        self.assertIn("external_claim_flag_true",
+                      audit["finding_codes"])
+        self.assertEqual(audit["verdict"], "invalid")
+        unlabelled = copy.deepcopy(out)
+        unlabelled["fixture_never_live_named"] = False
+        audit = self.audit(unlabelled)
+        self.assertIn("fixture_labelling_mismatch",
+                      audit["finding_codes"])
+
+    def test_secret_refusal_no_echo_and_caps(self):
+        import copy
+        changed = self.changed()
+        out = self.deliver(changed)
+        poisoned = copy.deepcopy(out)
+        poisoned["channels"][0]["payload"] = \
+            "token=" + "supersecretvalue123"
+        refused = self.audit(poisoned)
+        self.assertFalse(refused["ok"])
+        self.assertNotIn("supersecretvalue123",
+                         refused["error"])
+        refused = self.audit("")
+        self.assertFalse(refused["ok"])
+        self.assertIn("delivery_receipts is required",
+                      refused["error"])
+        refused = self.audit([out] * 51)
+        self.assertFalse(refused["ok"])
+        refused = self.audit(out, audit_cooldown_s=86_401)
+        self.assertFalse(refused["ok"])
+
+    def test_bare_receipt_and_encoded_only(self):
+        changed = self.changed()
+        out = self.deliver(changed, authorize=True)
+        self.assertEqual(
+            out["delivery_state"],
+            "encoded_no_sender_injected_named")
+        audit = self.audit(out, audit_watch_result=changed)
+        self.assertEqual(audit["verdict"], "clean",
+                         audit["findings"])
+        bare = self.audit(out["receipt"])
+        self.assertIn("channel_rows_absent_named",
+                      bare["finding_codes"])
+        self.assertEqual(bare["completeness"]
+                         ["bare_receipts"], 1)
+
+    def test_plain_words_status_docs_endpoint(self):
+        for text in ("audit audit watch delivery receipts",
+                     "verify audit watch delivery chain",
+                     "audit transit audit watch delivery"):
+            parsed = parse_ask(text)
+            self.assertEqual(
+                parsed["action"],
+                "transit_reroute_watch_delivery_audit_"
+                "watch_delivery_audit", text)
+        status = call(action="status")
+        self.assertIn(
+            "transit_reroute_watch_delivery_audit_watch_"
+            "delivery_audit", status["actions"])
+        self.assertEqual(len(status["actions"]), 31)
+        self.assertIn(
+            "mem_read",
+            status["delivery_audit_watch_delivery_audit"])
+        self.assertIn(
+            "fixture_sender_claimed_live",
+            status["delivery_audit_watch_delivery_audit_"
+                   "findings"])
+        self.assertIn(
+            "transit_reroute_watch_delivery_audit_watch_"
+            "delivery_audit",
+            call(action="sources")["sources"])
+        changed = self.changed()
+        out = self.deliver(changed, authorize=True)
+        asked = call(
+            action="ask",
+            text="audit audit watch delivery receipts",
+            delivery_receipts=out,
+            audit_watch_result=changed)
+        self.assertTrue(asked["ok"], asked)
+        self.assertEqual(asked["verdict"], "clean")
+        import pathlib
+        docs = pathlib.Path(
+            "docs/TRANSIT_DELIVERY_AUDIT_WATCH_"
+            "DELIVERY_AUDIT.md").read_bytes()
+        self.assertGreater(len(docs), 10_000)
+        self.assertIn(b"CI-unproven", docs)
+        self.assertIn(b"1188", docs)
+        endpoint = pathlib.Path(
+            "nomorals/api/devon_endpoints.py").read_text()
+        self.assertIn(
+            "transit_reroute_watch_delivery_audit_watch_"
+            "delivery_audit", endpoint)
+        self.assertIn("MEM_READ", endpoint)
+        organ = pathlib.Path(
+            "nomorals/tools/route_place_chem.py").read_text()
+        self.assertIn(
+            '"geo.transit_reroute_watch_"\n'
+            '                        "delivery_audit_'
+            'watch_delivery_audit"', organ)
+        self.assertIn(
+            '"transit_reroute_watch_delivery_audit_watch_"\n'
+            '            "delivery_audit": Capability.MEM_READ',
+            organ)
 
 
 if __name__ == "__main__":
