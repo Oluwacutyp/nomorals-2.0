@@ -51,7 +51,7 @@ plain JSON, atomically (tmp file + ``os.replace``).
 from __future__ import annotations
 
 import hashlib
-import json
+import math
 import logging
 import os
 import re
@@ -60,6 +60,8 @@ import unicodedata
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable
+
+from ._store import StoreState, load_store, save_store
 
 _log = logging.getLogger(__name__)
 
@@ -555,11 +557,18 @@ def extract_commitments(message: dict[str, Any]) -> list[Commitment]:
     folded = _fold(text)
     if _is_hedged(folded) or _is_question(text, folded):
         return []
+    if not isinstance(message, dict):
+        return []
     ts_raw = _message_get(message, MESSAGE_TIME_FIELDS)
-    try:
-        ref_ts = float(ts_raw) if ts_raw is not None else time.time()
-    except (TypeError, ValueError):
+    if isinstance(ts_raw, bool):
         ref_ts = time.time()
+    else:
+        try:
+            ref_ts = float(ts_raw) if ts_raw is not None else time.time()
+            if not math.isfinite(ref_ts):
+                ref_ts = time.time()
+        except (TypeError, ValueError):
+            ref_ts = time.time()
     sender = _message_get(message, ("sender", "from", "author", "promisor"))
     promisee = (
         _message_get(message, PROMISEE_FIELDS)
@@ -567,6 +576,8 @@ def extract_commitments(message: dict[str, Any]) -> list[Commitment]:
     )
     if isinstance(promisee, str):
         promisee = promisee.strip() or None
+    elif promisee is not None:
+        promisee = None  # garbage type: never str()-laundered
     source_id = _message_get(message, MESSAGE_ID_FIELDS)
     source_id = str(source_id) if source_id is not None else None
 
@@ -606,7 +617,7 @@ def extract_commitments(message: dict[str, Any]) -> list[Commitment]:
                         cid = "cm-" + hashlib.sha1(
                             digest_src.encode("utf-8")).hexdigest()[:12]
                         found.append(Commitment(
-                            id=cid, promisor=str(sender or "owner"),
+                            id=cid, promisor=(sender.strip() if isinstance(sender, str) and sender.strip() else "owner"),
                             promisee=promisee, what=raw_what,
                             deadline=deadline, source_text=text.strip(),
                             source_message_id=source_id,
@@ -647,7 +658,7 @@ def extract_commitments(message: dict[str, Any]) -> list[Commitment]:
                     digest_src.encode("utf-8")).hexdigest()[:12]
                 found.append(Commitment(
                     id=cid,
-                    promisor=str(sender or "owner"),
+                    promisor=(sender.strip() if isinstance(sender, str) and sender.strip() else "owner"),
                     promisee=promisee,
                     what=raw_what,
                     deadline=deadline,
@@ -672,6 +683,37 @@ def extract_commitments(message: dict[str, Any]) -> list[Commitment]:
 
 
 # ── records ──────────────────────────────────────────────────────────
+
+_STATUSES = ("open", "kept", "broken", "cancelled", "superseded")
+_ENTRY_KINDS = ("created", "kept", "broken", "cancelled",
+                "superseded", "reminded", "note", "correction")
+
+
+def _req_str(row: dict, key: str, default: str = "") -> str:
+    value = row.get(key, default)
+    if not isinstance(value, str):
+        raise ValueError(f"{key} must be a string")
+    return value
+
+
+def _opt_str(row: dict, key: str) -> str | None:
+    value = row.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"{key} must be a string")
+    return value.strip() or None
+
+
+def _opt_num(row: dict, key: str) -> float | None:
+    value = row.get(key)
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) \
+            or not math.isfinite(float(value)):
+        raise ValueError(f"{key} must be a finite number")
+    return float(value)
+
 
 @dataclass
 class Commitment:
@@ -703,19 +745,34 @@ class Commitment:
 
     @classmethod
     def from_dict(cls, row: dict[str, Any]) -> Commitment:
+        """Strict: garbage types/status raise, never launder.
+
+        ``deadline``/``closed_at`` 0 is a real instant and is
+        honoured; ``"false"``/bool/NaN deadlines refuse."""
+        if not isinstance(row, dict):
+            raise ValueError("commitment row must be an object")
+        cid = _req_str(row, "id").strip()
+        what = _req_str(row, "what").strip()
+        if not cid or not what:
+            raise ValueError("commitment row needs id and what")
+        status = _req_str(row, "status", "open").strip().lower()
+        if status not in _STATUSES:
+            raise ValueError("commitment status is not known")
+        created = _opt_num(row, "created_at")
         return cls(
-            id=str(row.get("id", "")),
-            promisor=str(row.get("promisor", "owner")),
-            promisee=row.get("promisee"),
-            what=str(row.get("what", "")),
-            deadline=row.get("deadline"),
-            source_text=str(row.get("source_text", "")),
-            source_message_id=row.get("source_message_id"),
-            language=str(row.get("language", "en")),
-            status=str(row.get("status", "open")),
-            created_at=float(row.get("created_at") or 0.0),
-            closed_at=row.get("closed_at"),
-            evidence=str(row.get("evidence", "")),
+            id=cid,
+            promisor=_req_str(row, "promisor", "owner").strip()
+            or "owner",
+            promisee=_opt_str(row, "promisee"),
+            what=what,
+            deadline=_opt_num(row, "deadline"),
+            source_text=_req_str(row, "source_text"),
+            source_message_id=_opt_str(row, "source_message_id"),
+            language=_req_str(row, "language", "en").strip() or "en",
+            status=status,
+            created_at=created if created is not None else 0.0,
+            closed_at=_opt_num(row, "closed_at"),
+            evidence=_req_str(row, "evidence"),
         )
 
     def is_overdue(self, now: float | None = None) -> bool:
@@ -743,12 +800,24 @@ class LedgerEntry:
 
     @classmethod
     def from_dict(cls, row: dict[str, Any]) -> LedgerEntry:
-        return cls(seq=int(row.get("seq", 0)),
-                   ts=float(row.get("ts") or 0.0),
-                   kind=str(row.get("kind", "")),
-                   commitment_id=str(row.get("commitment_id", "")),
-                   detail=str(row.get("detail", "")),
-                   payload=dict(row.get("payload") or {}))
+        if not isinstance(row, dict):
+            raise ValueError("ledger entry must be an object")
+        seq = row.get("seq")
+        if isinstance(seq, bool) or not isinstance(seq, int) or seq < 1:
+            raise ValueError("ledger seq must be a positive integer")
+        kind = _req_str(row, "kind").strip().lower()
+        if kind not in _ENTRY_KINDS:
+            raise ValueError("ledger entry kind is not known")
+        cid = _req_str(row, "commitment_id").strip()
+        if not cid:
+            raise ValueError("ledger entry needs a commitment_id")
+        payload = row.get("payload") or {}
+        if not isinstance(payload, dict):
+            raise ValueError("ledger payload must be an object")
+        ts = _opt_num(row, "ts")
+        return cls(seq=seq, ts=ts if ts is not None else 0.0,
+                   kind=kind, commitment_id=cid,
+                   detail=_req_str(row, "detail"), payload=dict(payload))
 
 
 _WEEKDAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday",
@@ -791,63 +860,138 @@ class CommitmentLedger:
     """
 
     def __init__(self, path: str | None = None) -> None:
-        self.path = path
+        if path is not None and (not isinstance(path, (str, os.PathLike))
+                                 or not str(path).strip()):
+            raise ValueError("ledger path must be a non-blank path")
+        self.path = str(path) if path is not None else None
         self.entries: list[LedgerEntry] = []
         self.commitments: dict[str, Commitment] = {}
-        if path:
+        self._store = StoreState()
+        if self.path:
             self._load()
+
+    # Named store state (wave 225): corrupt bytes are named and
+    # quarantined by name on the next write, never silently
+    # emptied; garbage/duplicate rows dropped and counted.
+    @property
+    def store_exists(self) -> bool:
+        return self._store.exists
+
+    @property
+    def store_corrupt(self) -> bool:
+        return self._store.corrupt
+
+    @property
+    def store_symlink(self) -> bool:
+        return self._store.symlink
+
+    @property
+    def dropped_rows(self) -> int:
+        return self._store.dropped_rows + getattr(
+            self, "_replay_dropped", 0)
+
+    @property
+    def quarantined_name(self) -> str | None:
+        return self._store.quarantined_name
 
     # ── persistence ──────────────────────────────────────────────
     def _load(self) -> None:
-        try:
-            with open(self.path, encoding="utf-8") as fh:
-                raw = json.load(fh)
-        except (OSError, ValueError):
+        raw = load_store(self.path, self._store)
+        if raw is None:
             return
-        for row in raw.get("entries") or []:
+        rows = raw.get("entries")
+        if not isinstance(rows, list):
+            self._store.corrupt = True
+            return
+        seen_seq: set[int] = set()
+        for row in rows:
             try:
-                self.entries.append(LedgerEntry.from_dict(row))
+                entry = LedgerEntry.from_dict(row)
             except (TypeError, ValueError):
+                self._store.dropped_rows += 1
                 continue
+            if entry.seq in seen_seq:
+                self._store.dropped_rows += 1
+                continue
+            seen_seq.add(entry.seq)
+            self.entries.append(entry)
+        self.entries.sort(key=lambda e: e.seq)
         self._replay()
 
     def _save(self) -> None:
+        """Persist atomically; failures RAISE (never false success)."""
         if not self.path:
             return
-        try:
-            parent = os.path.dirname(self.path)
-            if parent:
-                os.makedirs(parent, exist_ok=True)
-            tmp = self.path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump({"entries": [e.to_dict() for e in self.entries]},
-                          fh, ensure_ascii=False)
-            os.replace(tmp, self.path)
-        except OSError as exc:
-            _log.debug("ledger._save failed", exc_info=True)
+        save_store(self.path,
+                   {"entries": [e.to_dict() for e in self.entries]},
+                   self._store)
 
     # ── append-only core ─────────────────────────────────────────
     def _append(self, kind: str, commitment_id: str, detail: str = "",
                 payload: dict[str, Any] | None = None,
                 ts: float | None = None) -> LedgerEntry:
+        if ts is not None and (isinstance(ts, bool)
+                               or not isinstance(ts, (int, float))
+                               or not math.isfinite(float(ts))):
+            raise ValueError("ts must be a finite number")
         entry = LedgerEntry(
-            seq=len(self.entries) + 1,
+            seq=(self.entries[-1].seq + 1) if self.entries else 1,
             ts=float(ts if ts is not None else time.time()),
             kind=kind, commitment_id=commitment_id, detail=detail,
             payload=dict(payload or {}))
         self.entries.append(entry)
-        self._replay()
-        self._save()
+        try:
+            self._replay()
+            self._save()
+        except BaseException:
+            # Roll back: a failed save never leaves a phantom entry
+            # the caller was told failed (partial-save rollback).
+            self.entries.pop()
+            self._replay()
+            raise
         return entry
+
+    def _append_many(self, specs: list[tuple]) -> list[LedgerEntry]:
+        """Append several entries with ONE save; all or none."""
+        made: list[LedgerEntry] = []
+        seq = self.entries[-1].seq if self.entries else 0
+        for kind, cid, detail, payload, ts in specs:
+            if ts is not None and (isinstance(ts, bool)
+                                   or not isinstance(ts, (int, float))
+                                   or not math.isfinite(float(ts))):
+                raise ValueError("ts must be a finite number")
+            seq += 1
+            made.append(LedgerEntry(
+                seq=seq,
+                ts=float(ts if ts is not None else time.time()),
+                kind=kind, commitment_id=cid, detail=detail,
+                payload=dict(payload or {})))
+        self.entries.extend(made)
+        try:
+            self._replay()
+            self._save()
+        except BaseException:
+            del self.entries[len(self.entries) - len(made):]
+            self._replay()
+            raise
+        return made
 
     def _replay(self) -> None:
         """Rebuild current state from the entry log. The log is truth."""
         state: dict[str, Commitment] = {}
+        bad: set[int] = set()
         for entry in sorted(self.entries, key=lambda e: e.seq):
             cid = entry.commitment_id
             if entry.kind == "created":
-                state[cid] = Commitment.from_dict(
-                    {"id": cid, **entry.payload})
+                if cid in state:
+                    bad.add(entry.seq)  # duplicate id: first wins
+                    continue
+                try:
+                    state[cid] = Commitment.from_dict(
+                        {"id": cid, **entry.payload})
+                except (TypeError, ValueError):
+                    bad.add(entry.seq)
+                    continue
             elif cid in state:
                 current = state[cid]
                 if entry.kind in ("kept", "broken", "cancelled",
@@ -859,9 +1003,23 @@ class CommitmentLedger:
                     # A correction never rewrites history: it annotates
                     # the live record with the corrected fields while
                     # the original entries stay intact.
-                    for key, value in (entry.payload.get("fields") or {}).items():
-                        if hasattr(current, key):
-                            setattr(current, key, value)
+                    fields = entry.payload.get("fields")
+                    if isinstance(fields, dict):
+                        for key, value in fields.items():
+                            if key in ("promisee", "what", "evidence") \
+                                    and isinstance(value, str):
+                                setattr(current, key, value)
+                            elif key == "deadline" and (
+                                    value is None or (
+                                        not isinstance(value, bool)
+                                        and isinstance(
+                                            value, (int, float))
+                                        and math.isfinite(
+                                            float(value)))):
+                                current.deadline = (
+                                    None if value is None
+                                    else float(value))
+        self._replay_dropped = len(bad)
         self.commitments = state
 
     def verify(self) -> dict[str, Any]:
@@ -885,8 +1043,13 @@ class CommitmentLedger:
         Idempotent: re-feeding the same message (same deterministic id)
         does not duplicate the commitment.
         """
+        if isinstance(messages, (str, bytes)) or not isinstance(
+                messages, (list, tuple)):
+            raise ValueError("messages must be a list of message dicts")
         added: list[Commitment] = []
-        for msg in messages or []:
+        for msg in messages:
+            if not isinstance(msg, dict):
+                raise ValueError("each message must be a dict")
             for commitment in extract_commitments(msg):
                 if commitment.id in self.commitments:
                     continue
@@ -903,6 +1066,25 @@ class CommitmentLedger:
             language: str = "en",
             ts: float | None = None) -> Commitment:
         """Record an explicitly stated commitment (manual intake)."""
+        if not isinstance(what, str) or not what.strip():
+            raise ValueError("what must be a non-blank string")
+        what = what.strip()
+        for name, value in (("promisor", promisor),
+                            ("source_text", source_text),
+                            ("language", language)):
+            if not isinstance(value, str):
+                raise ValueError(f"{name} must be a string")
+        for name, value in (("promisee", promisee),
+                            ("source_message_id", source_message_id)):
+            if value is not None and not isinstance(value, str):
+                raise ValueError(f"{name} must be a string")
+        if deadline is not None and (
+                isinstance(deadline, bool)
+                or not isinstance(deadline, (int, float))
+                or not math.isfinite(float(deadline))):
+            raise ValueError("deadline must be a finite number")
+        deadline = float(deadline) if deadline is not None else None
+        promisee = (promisee or "").strip() or None
         now = float(ts if ts is not None else time.time())
         cid = "cm-" + uuid.uuid4().hex[:12]
         commitment = Commitment(id=cid, promisor=promisor, promisee=promisee,
@@ -919,10 +1101,10 @@ class CommitmentLedger:
                ts: float | None) -> Commitment:
         current = self.commitments.get(commitment_id)
         if current is None:
-            raise KeyError(f"unknown commitment {commitment_id!r}")
+            raise KeyError("unknown commitment")
         if current.status != "open":
             raise ValueError(
-                f"commitment {commitment_id!r} already {current.status}")
+                f"commitment already {current.status}")
         self._append(kind, commitment_id, detail, ts=ts)
         return self.commitments[commitment_id]
 
@@ -953,19 +1135,38 @@ class CommitmentLedger:
         """
         old = self.commitments.get(old_id)
         if old is None:
-            raise KeyError(f"unknown commitment {old_id!r}")
+            raise KeyError("unknown commitment")
         if old.status != "open":
-            raise ValueError(f"commitment {old_id!r} already {old.status}")
-        new = self.add(promisor=old.promisor,
-                       promisee=promisee if promisee is not None else old.promisee,
-                       what=what, deadline=deadline,
-                       source_text=old.source_text,
-                       source_message_id=old.source_message_id,
-                       language=old.language, ts=ts)
-        self._append("superseded", old_id,
-                     reason or f"superseded by {new.id}",
-                     payload={"superseded_by": new.id}, ts=ts)
-        return new
+            raise ValueError(f"commitment already {old.status}")
+        if not isinstance(what, str) or not what.strip():
+            raise ValueError("what must be a non-blank string")
+        if promisee is not None and not isinstance(promisee, str):
+            raise ValueError("promisee must be a string")
+        if deadline is not None and (
+                isinstance(deadline, bool)
+                or not isinstance(deadline, (int, float))
+                or not math.isfinite(float(deadline))):
+            raise ValueError("deadline must be a finite number")
+        now = float(ts if ts is not None else time.time())
+        new = Commitment(
+            id="cm-" + uuid.uuid4().hex[:12], promisor=old.promisor,
+            promisee=(promisee.strip() or None)
+            if promisee is not None else old.promisee,
+            what=what.strip(),
+            deadline=float(deadline) if deadline is not None else None,
+            source_text=old.source_text,
+            source_message_id=old.source_message_id,
+            language=old.language, created_at=now)
+        # One save for both entries: never a new promise landed
+        # with the old one still open (partial supersede).
+        self._append_many([
+            ("created", new.id, f"promise recorded: {new.what}",
+             {**new.to_dict(), "supersedes": old_id}, now),
+            ("superseded", old_id,
+             reason or f"superseded by {new.id}",
+             {"superseded_by": new.id}, now),
+        ])
+        return self.commitments[new.id]
 
     def correct(self, commitment_id: str, *, fields: dict[str, Any],
                 reason: str = "") -> Commitment:
@@ -975,9 +1176,34 @@ class CommitmentLedger:
         is never edited, so the audit trail shows both versions.
         """
         if commitment_id not in self.commitments:
-            raise KeyError(f"unknown commitment {commitment_id!r}")
+            raise KeyError("unknown commitment")
+        if not isinstance(fields, dict):
+            raise ValueError("fields must be an object")
         allowed = {"promisee", "what", "deadline", "evidence"}
-        clean = {k: v for k, v in fields.items() if k in allowed}
+        unknown = sorted(set(fields) - allowed)
+        if unknown:
+            raise ValueError(
+                "not correctable: " + ", ".join(unknown))
+        clean: dict[str, Any] = {}
+        for key, value in fields.items():
+            if key == "deadline":
+                if value is not None and (
+                        isinstance(value, bool)
+                        or not isinstance(value, (int, float))
+                        or not math.isfinite(float(value))):
+                    raise ValueError(
+                        "deadline must be a finite number or null")
+                clean[key] = (None if value is None
+                              else float(value))
+            elif key == "promisee":
+                if value is not None and not isinstance(value, str):
+                    raise ValueError("promisee must be a string")
+                clean[key] = (value or "").strip() or None
+            else:
+                if not isinstance(value, str) or (
+                        key == "what" and not value.strip()):
+                    raise ValueError(f"{key} must be a string")
+                clean[key] = value.strip() if key == "what" else value
         if not clean:
             raise ValueError("nothing correctable in fields")
         self._append("correction", commitment_id,
@@ -985,8 +1211,10 @@ class CommitmentLedger:
         return self.commitments[commitment_id]
 
     def note(self, commitment_id: str, text: str) -> LedgerEntry:
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("note text must be a non-blank string")
         if commitment_id not in self.commitments:
-            raise KeyError(f"unknown commitment {commitment_id!r}")
+            raise KeyError("unknown commitment")
         return self._append("note", commitment_id, text)
 
     # ── queries ──────────────────────────────────────────────────
@@ -1004,6 +1232,10 @@ class CommitmentLedger:
     def due_soon(self, within_seconds: float = 86400,
                  now: float | None = None) -> list[Commitment]:
         """Open commitments due within the window (overdue included)."""
+        if isinstance(within_seconds, bool) or not isinstance(
+                within_seconds, (int, float)) or not math.isfinite(
+                float(within_seconds)) or within_seconds < 0:
+            raise ValueError("within_seconds must be a number >= 0")
         now = time.time() if now is None else now
         return [c for c in self.open_commitments()
                 if c.deadline is not None and c.deadline <= now + within_seconds]

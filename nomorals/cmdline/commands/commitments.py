@@ -21,10 +21,16 @@ __all__ = ["_cmd_commitments", "run_commitments_cli"]
 
 def _home_path(context: Any) -> Path | None:
     settings = getattr(context, "settings", None)
-    if settings is None:
-        return None
-    home = getattr(settings, "home_path", None) or getattr(settings, "home", None)
-    return Path(home) if home else None
+    candidates = []
+    if settings is not None:
+        candidates += [getattr(settings, "home_path", None),
+                       getattr(settings, "home", None)]
+    if context is not None:
+        candidates.append(getattr(context, "home", None))
+    for home in candidates:
+        if isinstance(home, (str, Path)) and str(home).strip():
+            return Path(str(home).strip()).expanduser()
+    return None
 
 
 def run_commitments_cli(argv: list[str], home: Any = None) -> tuple[int, str]:
@@ -60,19 +66,33 @@ def _cmd_commitments(args: argparse.Namespace, context: Any) -> int:
             params["evidence"] = " ".join(argv[2:])
         elif verb == "extract":
             params["text"] = " ".join(argv[1:])
+        elif verb == "search":
+            params["query"] = " ".join(argv[1:])
+        elif verb == "show":
+            params["id"] = argv[1] if len(argv) > 1 else ""
+        elif verb == "supersede":
+            params["id"] = argv[1] if len(argv) > 1 else ""
+            params["what"] = " ".join(argv[2:])
+        elif verb == "note":
+            params["id"] = argv[1] if len(argv) > 1 else ""
+            params["text"] = " ".join(argv[2:])
         elif verb == "reliability" and len(argv) > 1:
             params["promisee"] = " ".join(argv[1:])
         elif verb == "audit" and len(argv) > 1:
-            try:
-                params["limit"] = int(argv[1])
-            except ValueError:
-                pass
+            if not argv[1].lstrip("+").isdigit() or int(argv[1]) < 1:
+                print("commitments: audit count must be a whole "
+                      "number >= 1", file=sys.stderr)
+                return 1
+            params["limit"] = int(argv[1])
         elif verb == "remind":
-            if len(argv) > 1:
+            rest = [a for a in argv[1:] if a != "--arm"]
+            if rest:
                 try:
-                    params["hours"] = float(argv[1])
+                    params["hours"] = float(rest[0])
                 except ValueError:
-                    pass
+                    print("commitments: remind hours must be a "
+                          "number >= 0", file=sys.stderr)
+                    return 1
             if "--arm" in argv:
                 params["arm"] = True
                 from .schedule import _scheduler as _cli_scheduler
@@ -87,7 +107,7 @@ def _cmd_commitments(args: argparse.Namespace, context: Any) -> int:
             print(f"commitments: {exc}", file=sys.stderr)
             return 1
         print(json.dumps(obj, indent=2, default=str))
-        return 0
+        return 0 if obj.get("ok") else 1
     code, text = run_commitments_cli(argv, home)
     print(text)
     return code

@@ -4741,9 +4741,14 @@ class RuntimeReachMixin:
         )
         from ...social.chat.tgbot_buttons import actionable
 
-        svc = CommitmentService(home=self.context.settings.home_path)
+        try:
+            svc = CommitmentService(
+                home=self.context.settings.home_path)
+        except Exception:  # noqa: BLE001 - named, never echoed
+            return "commitments unavailable"
         text = handle_commitments_command(tail or "", svc)
-        verb = (tail or "").strip().split(None, 1)
+        verb = (tail or "").strip().split(None, 1) \
+            if isinstance(tail, str) else []
         verb = verb[0].lower() if verb else "list"
         rows = None
         view = "list"
@@ -4767,6 +4772,11 @@ class RuntimeReachMixin:
             elif verb == "household":
                 rows = svc.household_commitments()
                 view = "household"
+            elif verb in ("search", "show"):
+                rows = [{"id": c.id, "what": c.what,
+                         "status": c.status, "source": "personal"}
+                        for c in svc.ledger.open_commitments()]
+                view = "list"
             return actionable(text, buttons_for_commitments(view, rows))
         except Exception:  # noqa: BLE001 — buttons never fail a command
             return text

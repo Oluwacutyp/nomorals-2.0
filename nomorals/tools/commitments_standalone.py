@@ -17,17 +17,24 @@ import os
 from pathlib import Path
 from typing import Any
 
-from ..commitments.service import (
-    CommitmentService,
-    handle_commitments_command,
+from ..commitments.query import (
+    COMMITMENTS_QUERY_ACTIONS,
+    commitments_is_write,
+    commitments_query,
+    format_commitments_query,
 )
+from ..commitments.service import CommitmentService
 from ..core.policy import Capability
 
-__all__ = ["register", "commitments_tool", "ACTIONS"]
+__all__ = ["register", "commitments_tool", "ACTIONS",
+           "COMMITMENTS_QUERY_ACTIONS", "commitments_is_write",
+           "commitments_query", "format_commitments_query"]
 
-ACTIONS = ("status", "list", "add", "kept", "broken", "cancel",
-           "overdue", "due", "reliability", "verify", "household",
-           "extract", "audit", "remind", "help")
+ACTIONS = COMMITMENTS_QUERY_ACTIONS + ("help",)
+_FIELDS = {"home", "root", "what", "text", "deadline", "due",
+           "promisee", "id", "commitment_id", "evidence", "query",
+           "q", "state", "sender", "limit", "offset", "hours",
+           "arm", "scheduler"}
 
 
 def _scheduler_for(params: dict, context: Any,
@@ -102,23 +109,31 @@ def _arm_reminders(svc: CommitmentService, rows: list[dict],
 
 
 def _home_of(context: Any, params: dict) -> Path | None:
-    if params.get("home"):
-        return Path(str(params["home"]))
-    if params.get("root"):
-        return Path(str(params["root"]))
+    for key in ("home", "root"):
+        raw = params.get(key)
+        if raw is not None:
+            if not isinstance(raw, (str, os.PathLike)) \
+                    or not str(raw).strip():
+                raise ValueError("home must be a non-blank path")
+            return Path(os.path.expanduser(str(raw).strip()))
     settings = getattr(context, "settings", None) if context else None
-    home = None
     if settings is not None:
-        home = getattr(settings, "home_path", None) or \
-            getattr(settings, "home", None)
-    if home:
-        return Path(str(home))
-    # Slice 196: was ``NOMORALS_HOME`` only — NM_HOME was never
-    # consulted, so the tool raised "needs a home" with NM_HOME set.
-    # Legacy name still wins when set (matching health/form.py); NM_HOME
-    # is the fallback. Neither set still returns None (the tool raises).
-    env = os.environ.get("NOMORALS_HOME") or os.environ.get("NM_HOME")
-    return Path(env) if env else None
+        for attr in ("home_path", "home", "workspace_dir"):
+            home = getattr(settings, attr, None)
+            if isinstance(home, (str, os.PathLike)) \
+                    and str(home).strip():
+                return Path(os.path.expanduser(str(home).strip()))
+    if context is not None:
+        home = getattr(context, "home", None)
+        if isinstance(home, (str, os.PathLike)) and str(home).strip():
+            return Path(os.path.expanduser(str(home).strip()))
+    # Wave 225: NM_HOME first, legacy NOMORALS_HOME honoured,
+    # blank is no home — never the cwd.
+    for name in ("NM_HOME", "NOMORALS_HOME"):
+        env = (os.environ.get(name) or "").strip()
+        if env:
+            return Path(os.path.expanduser(env))
+    return None
 
 
 def _service(params: dict, context: Any = None) -> CommitmentService:
@@ -137,33 +152,77 @@ def commitments_tool(action: str = "status",
                      **kw: Any) -> dict[str, Any]:
     """Direct-callable handler (the registered tool wraps this).
 
-    params: home/root (state location), what, deadline (ISO date,
-    epoch, or free text like "by Friday"), promisee, id, text
-    (extract), limit, hours (remind window, 0 = every open item),
-    arm (remind: arm one-shot reminder jobs — needs a scheduler,
-    from the registry or the context).
+    Wave 225: delegates to the one composed
+    ``commitments_query``; legacy shapes kept.  params: home/root,
+    what, deadline/due (epoch or free text), promisee,
+    id/commitment_id, text (extract/note), evidence, query,
+    state, sender, limit, offset, hours (remind window, 0 =
+    every open item), arm (remind: arm one-shot reminder jobs).
+    Garbage types and fields that do not belong to the action
+    refuse by name instead of being coerced or ignored.
     """
+    if params is not None and not isinstance(params, dict):
+        raise ValueError("params must be an object")
     p = dict(params or {})
-    p.update({k: v for k, v in kw.items() if v not in (None, "")})
-    action = (action or "status").strip().lower()
-    if action not in ACTIONS:
-        raise ValueError(f"unknown commitments action {action!r}; "
+    p.update(kw)
+    if action is not None and not isinstance(action, str):
+        raise ValueError("action must be a string")
+    action = str(action or "status").strip().lower().replace("-", "_")
+    if action == "help":
+        action = "actions"
+    if action not in COMMITMENTS_QUERY_ACTIONS:
+        raise ValueError(f"unknown commitments action; "
                          f"use one of {', '.join(ACTIONS)}")
+    unknown = sorted(set(p) - _FIELDS)
+    if unknown:
+        raise ValueError(
+            f"unknown field(s): {', '.join(unknown)}")
+    if p.get("arm") is not None and not isinstance(p.get("arm"), bool):
+        raise ValueError("arm must be a boolean")
+    if p.get("arm") and action != "remind":
+        raise ValueError(f"arm does not belong to commitments {action}")
     svc = _service(p, context)
-    ledger = svc.ledger
+    fields: dict[str, Any] = {}
+    if p.get("query") is not None or p.get("q") is not None:
+        fields["query"] = p.get("query", p.get("q"))
+    for name in ("promisee", "state", "evidence", "sender",
+                 "hours", "limit", "offset"):
+        if p.get(name) is not None:
+            fields[name] = p[name]
+    cid = p.get("commitment_id", p.get("id"))
+    if cid is not None:
+        fields["commitment_id"] = cid
+    if action == "add":
+        fields["what"] = p.get("what", p.get("text"))
+    elif action in ("supersede", "correct"):
+        if p.get("what") is not None:
+            fields["what"] = p["what"]
+    elif p.get("what") is not None:
+        fields["what"] = p["what"]
+    if action in ("extract", "note"):
+        fields["text"] = p.get("text", p.get("what"))
+    elif p.get("text") is not None and action != "add":
+        fields["text"] = p["text"]
+    deadline = p.get("deadline", p.get("due"))
+    if deadline is not None:
+        fields["deadline"] = deadline
+    if action == "audit" and "limit" not in fields:
+        fields["limit"] = 20
+    if action in ("list", "search", "reliability") \
+            and "limit" not in fields:
+        fields["limit"] = 1_000_000
+    out = commitments_query(action, service=svc, **fields)
+    if not out.get("ok"):
+        raise ValueError(str(out.get("error")
+                             or "commitments failed"))
     if action == "status":
-        return {"ok": True, **svc.status()}
+        return {"ok": True, **out["status"], "reply": out["reply"],
+                "source": out["source"]}
     if action == "remind":
-        try:
-            hours = float(p.get("hours", 24))
-        except (TypeError, ValueError):
-            hours = 24.0
-        window = 0.0 if hours == 0 else max(0.0, hours) * 3600.0
-        rows = svc.reminders(window)
-        out: dict[str, Any] = {"ok": True, "reminders": rows,
-                               "count": len(rows),
-                               "reply": handle_commitments_command(
-                                   f"remind {hours:g}", svc)}
+        result: dict[str, Any] = {
+            "ok": True, "reminders": out["reminders"],
+            "count": out["total"], "reply": out["reply"],
+            "source": out["source"]}
         if p.get("arm"):
             scheduler = _scheduler_for(p, context, registry)
             if scheduler is None:
@@ -172,60 +231,15 @@ def commitments_tool(action: str = "status",
                                  "reachable from this call — arm from "
                                  "the brain tool (registry) or pass a "
                                  "scheduler"}
-            armed, already = _arm_reminders(svc, rows, scheduler)
-            out["armed"] = armed
-            out["already_armed"] = already
-            out["unarmed_no_deadline"] = [
-                r["id"] for r in rows if r.get("deadline") is None]
-        return out
-    if action in ("list", "overdue", "due", "reliability", "verify",
-                  "household", "audit"):
-        tail = action
-        if action == "list" and p.get("promisee"):
-            tail = f"list {p['promisee']}"
-        if action == "reliability" and p.get("promisee"):
-            tail = f"reliability {p['promisee']}"
-        if action == "audit" and p.get("limit"):
-            tail = f"audit {p['limit']}"
-        return {"ok": True,
-                "reply": handle_commitments_command(tail, svc)}
-    if action == "add":
-        what = str(p.get("what") or p.get("text") or "").strip()
-        if not what:
-            raise ValueError("add needs params.what (the promise)")
-        deadline = None
-        raw_due = p.get("deadline") or p.get("due")
-        if raw_due is not None:
-            from ..commitments.ledger import parse_deadline
-
-            try:
-                deadline = float(raw_due)
-            except (TypeError, ValueError):
-                deadline = parse_deadline(str(raw_due))
-        c = svc.add(what=what, deadline=deadline,
-                    promisee=p.get("promisee"),
-                    source_text="brain tool: commitments add")
-        return {"ok": True, "commitment": c.to_dict(),
-                "reply": f"recorded: {c.id}: {c.what}"}
-    if action in ("kept", "broken", "cancel"):
-        ref = str(p.get("id") or p.get("commitment_id") or "")
-        if not ref:
-            raise ValueError(f"{action} needs params.id")
-        c = svc.mark(action, ref, str(p.get("evidence") or ""))
-        return {"ok": True, "commitment": c.to_dict(),
-                "reply": f"marked {action}: {c.what} [{c.id}]",
-                "reliability": ledger.reliability_sentence()}
-    if action == "extract":
-        text = str(p.get("text") or p.get("what") or "").strip()
-        if not text:
-            raise ValueError("extract needs params.text")
-        added = svc.extract(text, promisee=p.get("promisee"))
-        return {"ok": True,
-                "added": [c.to_dict() for c in added],
-                "reply": (f"recorded {len(added)} promise(s)"
-                          if added else "no explicit promise found")}
-    return {"ok": True,
-            "reply": handle_commitments_command("help", svc)}
+            armed, already = _arm_reminders(
+                svc, out["reminders"], scheduler)
+            result["armed"] = armed
+            result["already_armed"] = already
+            result["unarmed_no_deadline"] = [
+                r["id"] for r in out["reminders"]
+                if r.get("deadline") is None]
+        return result
+    return out
 
 
 def register(registry: Any) -> None:
