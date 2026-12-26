@@ -2502,6 +2502,272 @@ class TeamOSTests(unittest.TestCase):
             del os.environ["NOMORALS_TEAM_OS_PATH"]
 
 
+    def _remediation(self, path, **kw):
+        kw.setdefault("now", self.now)
+        out = team_os(action="delivery_ack_remediation_plan",
+                      path=path, **kw)
+        assert out["ok"], out
+        return out
+
+    def test_ack_remediation_clean_verify_pure_plain(self):
+        path = self._delivery_board()
+        envelope = self._pack_broadcast(path)
+        ack = self._ack_envelope("merlin", envelope)
+        self._deliver(
+            path, envelope,
+            [{"recipient": "merlin", "channel": "file"}],
+            sender=lambda p: {"accepted": True,
+                              "receipt_id": "r1"},
+            ack_waiter=lambda req: ack, ack_timeout_seconds=10)
+        with open(path, "rb") as fh:
+            before = fh.read()
+        plan = self._remediation(path)
+        self.assertEqual(plan["verdict"], "remediation_none",
+                         plan)
+        self.assertEqual(plan["steps"], [])
+        self.assertEqual(plan["audit_verdict"], "audit_clean")
+        self.assertEqual(len(plan["plan_hash"]), 64)
+        self.assertIn(plan["plan_hash"],
+                      plan["digest_markdown"])
+        # Every audit finding kind has a remediation mapping.
+        self.assertEqual(
+            set(team_module._REMEDIATION_MAP),
+            set(team_module.AUDIT_FINDING_KINDS))
+        verify = team_os(
+            action="delivery_ack_remediation_verify",
+            remediation=plan, path=path, now=self.now + 9999)
+        self.assertTrue(verify["verified"], verify)
+        plain = team_os(action="plain",
+                        query="sync ack remediation plan",
+                        path=path, now=self.now)
+        self.assertEqual(
+            plain["action"], "delivery_ack_remediation_plan")
+        self.assertFalse(team_module.team_os_is_write(
+            "delivery_ack_remediation_plan"))
+        with open(path, "rb") as fh:
+            self.assertEqual(fh.read(), before)
+
+    def test_ack_remediation_forged_blocking_steps(self):
+        path = self._delivery_board()
+        envelope = self._pack_broadcast(path)
+        self._deliver(
+            path, envelope,
+            [{"recipient": "merlin", "channel": "file"}],
+            sender=lambda p: {"accepted": True,
+                              "receipt_id": "r1"})
+
+        def forge(delivery):
+            record = next(iter(delivery["records"].values()))
+            record["status"] = "delivered"
+            record["proof_level"] = "applied_by_peer"
+            record["evidence_class"] = "fixture"
+            record["ack_envelope_hash"] = None
+            record["ack_status"] = None
+            record["chunk_receipts"][0][
+                "sender_receipt_id"] = "forged"
+        self._tamper_delivery(path, forge)
+        with open(path, "rb") as fh:
+            before = fh.read()
+        plan = self._remediation(path)
+        self.assertEqual(plan["verdict"],
+                         "remediation_blocking")
+        actions = {s["action_kind"] for s in plan["steps"]}
+        self.assertIn("downgrade_proof_claim", actions)
+        self.assertIn("quarantine_record", actions)
+        self.assertTrue(all(s["executes"] is False
+                            for s in plan["steps"]))
+        self.assertGreater(plan["summary"]["blocking_steps"],
+                           0)
+        # Critical steps come first, ids are sequential.
+        self.assertEqual(plan["steps"][0]["severity"],
+                         "critical")
+        self.assertEqual(
+            [s["step_id"] for s in plan["steps"]],
+            [f"R{i + 1}" for i in range(len(plan["steps"]))])
+        for step in plan["steps"]:
+            self.assertIn(step["action_kind"],
+                          plan["action_kinds_vocabulary"])
+        with open(path, "rb") as fh:
+            self.assertEqual(fh.read(), before)
+
+    def test_ack_remediation_partial_timeout_expected(self):
+        path = self._delivery_board()
+        envelope = self._pack_broadcast(path)
+        ack = self._ack_envelope("merlin", envelope)
+        self._deliver(
+            path, envelope,
+            [{"recipient": "merlin", "channel": "file"},
+             {"recipient": "striker", "channel": "file"}],
+            sender=lambda p: {"accepted": True,
+                              "receipt_id": "r"},
+            ack_waiter=lambda req: ack
+            if req["recipient"] == "merlin" else None,
+            ack_timeout_seconds=10, max_attempts=1)
+        plan = self._remediation(
+            path, now=self.now + 7200,
+            stale_after_seconds=3600,
+            recipients=[{"recipient": "vrede",
+                         "channel": "telegram"}])
+        kinds = {s["finding_kind"] for s in plan["steps"]}
+        self.assertTrue(
+            {"partial_delivery", "ack_timeout_breach",
+             "expected_target_missing"} <= kinds, kinds)
+        auth_steps = [s for s in plan["steps"]
+                      if s["requires_authorization"]]
+        self.assertTrue(auth_steps)
+        self.assertTrue(all(
+            s["requires_injected_seam"] for s in auth_steps))
+        self.assertTrue(all(s["executes"] is False
+                            for s in plan["steps"]))
+
+    def test_ack_remediation_verify_tamper_and_drift(self):
+        path = self._delivery_board()
+        envelope = self._pack_broadcast(path)
+        self._deliver(
+            path, envelope,
+            [{"recipient": "merlin", "channel": "file"}],
+            sender=lambda p: {"accepted": True,
+                              "receipt_id": "r1"})
+        plan = self._remediation(path)
+        forged = {**plan, "verdict": "remediation_blocking",
+                  "steps": []}
+        verify = team_os(
+            action="delivery_ack_remediation_verify",
+            remediation=forged, path=path, now=self.now)
+        self.assertFalse(verify["verified"])
+        self.assertIn("plan_hash_mismatch",
+                      verify["mismatches"])
+        bad = team_os(
+            action="delivery_ack_remediation_verify",
+            remediation={"schema": "nope"}, path=path,
+            now=self.now)
+        self.assertFalse(bad["ok"])
+        envelope2 = self._pack_broadcast(path)
+        self._deliver(
+            path, envelope2,
+            [{"recipient": "striker", "channel": "file"}],
+            sender=lambda p: {"accepted": True,
+                              "receipt_id": "r"})
+        verify = team_os(
+            action="delivery_ack_remediation_verify",
+            remediation=plan, path=path, now=self.now)
+        self.assertFalse(verify["verified"])
+        self.assertIn("audit_changed_since_plan",
+                      verify["mismatches"])
+
+    def test_ack_remediation_bounds_and_truncation(self):
+        path = self._delivery_board()
+        envelope = self._pack_broadcast(path)
+        self._deliver(
+            path, envelope,
+            [{"recipient": "merlin", "channel": "file"},
+             {"recipient": "striker", "channel": "file"}],
+            sender=lambda p: {"accepted": True,
+                              "receipt_id": "r"},
+            ack_timeout_seconds=10, max_attempts=1)
+        for bad in (True, -1, 513, "5"):
+            out = team_os(
+                action="delivery_ack_remediation_plan",
+                max_steps=bad, path=path, now=self.now)
+            self.assertFalse(out["ok"], bad)
+        plan = self._remediation(
+            path, now=self.now + 7200, max_steps=1)
+        self.assertEqual(len(plan["steps"]), 1)
+        self.assertGreater(
+            plan["summary"]["truncated_steps"], 0)
+        self.assertIn("truncated_steps",
+                      plan["digest_markdown"])
+        verify = team_os(
+            action="delivery_ack_remediation_verify",
+            remediation=plan, path=path, now=self.now)
+        self.assertTrue(verify["verified"], verify)
+
+    def test_ack_remediation_endpoint_wrapper_parity(self):
+        path = self._delivery_board()
+        envelope = self._pack_broadcast(path)
+        self._deliver(
+            path, envelope,
+            [{"recipient": "merlin", "channel": "file"}],
+            sender=lambda p: {"accepted": True,
+                              "receipt_id": "r1"})
+        from nomorals.api.devon_endpoints import DevonEndpoints
+        endpoint = DevonEndpoints.__new__(DevonEndpoints)
+        os.environ["NOMORALS_TEAM_OS_PATH"] = path
+        try:
+            def request(command, query=None, body=None):
+                return SimpleNamespace(
+                    handler=SimpleNamespace(command=command),
+                    query=query or {}, json=lambda: body or {})
+            for query in (
+                    {"action":
+                     "delivery_ack_remediation_plan"},
+                    {"action": "plain",
+                     "q": "sync ack remediation plan"}):
+                status, _, payload = endpoint.h_devon_team_os(
+                    request("GET", query))
+                self.assertEqual(status, 200, query)
+                self.assertEqual(
+                    json.loads(payload)["action"],
+                    "delivery_ack_remediation_plan")
+            with self.assertRaises(Exception) as caught:
+                endpoint.h_devon_team_os(request(
+                    "GET", {"action": "plain",
+                            "q": "verify ack remediation "
+                                 "plan"}))
+            self.assertIn("read-only", str(caught.exception))
+            status, _, payload = endpoint.h_devon_team_os(
+                request("POST", body={
+                    "action":
+                    "delivery_ack_remediation_plan",
+                    "max_steps": 4}))
+            self.assertEqual(status, 200)
+            plan = json.loads(payload)
+            status, _, payload = endpoint.h_devon_team_os(
+                request("POST", body={
+                    "action":
+                    "delivery_ack_remediation_verify",
+                    "remediation": plan}))
+            self.assertEqual(status, 200)
+            self.assertTrue(json.loads(payload)["verified"])
+        finally:
+            del os.environ["NOMORALS_TEAM_OS_PATH"]
+        from nomorals.tools.team_os import register
+        captured = {}
+
+        class FakeRegistry:
+            def register(self, name, **kw):
+                captured["meta"] = kw
+
+                def deco(fn):
+                    captured["fn"] = fn
+                    return fn
+                return deco
+        register(FakeRegistry())
+        caps = captured["meta"]["action_capabilities"]
+        from nomorals.core.policy import Capability
+        self.assertEqual(
+            caps["delivery_ack_remediation_plan"],
+            Capability.DB_READ)
+        self.assertEqual(
+            caps["delivery_ack_remediation_verify"],
+            Capability.DB_READ)
+        self.assertIn(
+            "team.ack-remediation-plan",
+            captured["meta"]["metadata"]["graph"]["outputs"])
+        os.environ["NOMORALS_TEAM_OS_PATH"] = path
+        try:
+            out = captured["fn"](
+                action="delivery_ack_remediation_plan",
+                max_steps=4)
+            self.assertTrue(out["ok"], out)
+            out = captured["fn"](
+                action="delivery_ack_remediation_verify",
+                remediation=out)
+            self.assertTrue(out["verified"], out)
+        finally:
+            del os.environ["NOMORALS_TEAM_OS_PATH"]
+
+
 class TeamOSBreakerRegressionTests(unittest.TestCase):
     """Striker BROKEN findings 1-10 on a2bb4cc, each test-pinned."""
 

@@ -75,6 +75,15 @@ default ``~/.nomorals/team_os.json``):
   digest and sends nothing; ``delivery_ack_audit_verify``
   re-derives the audit from current caller-owned state and names
   any drift. Neither mutates or saves the store.
+- ack remediation: ``delivery_ack_remediation_plan`` turns audit
+  findings into an ordered, owned, hash-receipted plan of named
+  next actions (quarantine, downgrade proof claim, correct
+  identity, resend missing chunks, await/replay ack, dead-letter
+  triage, sequence repair, rotate secret). The plan executes
+  nothing: resend/replay steps name the strict authorization and
+  injected seam they still require, and planning upgrades no
+  proof. ``delivery_ack_remediation_verify`` re-derives the plan
+  and names drift. Pure reads; neither mutates or saves.
 
 Reads vs writes, truthfully declared: ``snapshot`` / ``train`` /
 ``verify`` / ``members`` / ``lanes`` / ``decisions`` never mutate and
@@ -5290,6 +5299,422 @@ def _delivery_ack_audit_verify(state, params, now):
                           "nothing and mutates nothing"}
 
 
+# ------------------------------------------------- ack remediation
+# Remediation-plan successor to the ack audit: findings become an
+# ordered, owned, hash-receipted plan of named next actions.
+# The plan executes nothing -- every step is advisory, steps
+# that would resend/replay name the strict authorization and
+# injected seam they still require, and proof is never upgraded
+# by planning. ``delivery_ack_remediation_verify`` re-derives
+# the plan from current caller-owned state at the recorded
+# time/params and names any drift. Neither action mutates or
+# saves the store, and neither sends anything.
+
+REMEDIATION_SCHEMA = "team-os-delivery-ack-remediation/1"
+MAX_REMEDIATION_STEPS = 512
+# kind -> (action_kind, owner_role, blocking,
+#          requires_authorization, instruction)
+_REMEDIATION_MAP = {
+    "malformed_record": (
+        "quarantine_record", "operator", True, False,
+        "quarantine the malformed record; do not trust or "
+        "replay it, re-pack from the board instead"),
+    "receipt_chain_broken": (
+        "quarantine_record", "breaker", True, False,
+        "treat chunk-receipt evidence as tampered/corrupt; "
+        "quarantine and re-deliver from a fresh pack"),
+    "fixture_as_live": (
+        "downgrade_proof_claim", "operator", True, False,
+        "downgrade the claim to fixture/encoded everywhere "
+        "it was repeated; fixture is never live"),
+    "delivered_without_ack": (
+        "downgrade_proof_claim", "sender", True, False,
+        "withdraw the delivered claim until a peer ack "
+        "envelope naming the envelope hash exists"),
+    "delivery_key_mismatch": (
+        "quarantine_record", "breaker", True, False,
+        "delivery key does not re-derive; quarantine the "
+        "record as forged/corrupt"),
+    "delivery_id_mismatch": (
+        "quarantine_record", "breaker", True, False,
+        "delivery id does not re-derive; quarantine the "
+        "record as forged/corrupt"),
+    "unknown_sender": (
+        "correct_identity", "operator", True, False,
+        "sender is not a board member; register the member "
+        "or quarantine the record, never trust it as-is"),
+    "unknown_recipient": (
+        "correct_identity", "operator", True, False,
+        "recipient is not a board member; register the "
+        "member or quarantine the record"),
+    "self_delivery": (
+        "correct_identity", "sender", False, False,
+        "sender delivered to itself; confirm intent or "
+        "retire the record"),
+    "unknown_channel": (
+        "correct_identity", "operator", True, False,
+        "channel outside the closed vocabulary; correct "
+        "the record source, do not route on it"),
+    "unknown_status": (
+        "correct_identity", "operator", True, False,
+        "status outside the closed vocabulary; correct "
+        "the record source before trusting state"),
+    "unknown_proof_level": (
+        "downgrade_proof_claim", "operator", True, False,
+        "proof level outside the closed vocabulary; treat "
+        "proof as encoded until re-derived"),
+    "unknown_evidence_class": (
+        "downgrade_proof_claim", "operator", False, False,
+        "evidence class unrecognised; treat as fixture "
+        "until the seam declares live in code"),
+    "unknown_ack_status": (
+        "await_or_replay_ack", "recipient", False, False,
+        "ack status unrecognised; ask the peer to re-ack "
+        "with a closed-vocabulary status"),
+    "unknown_stream": (
+        "correct_identity", "operator", False, False,
+        "stream unrecognised; correct the packing source"),
+    "envelope_hash_malformed": (
+        "quarantine_record", "breaker", True, False,
+        "envelope hash malformed; quarantine and re-pack"),
+    "ack_hash_malformed": (
+        "await_or_replay_ack", "recipient", True, False,
+        "ack hash malformed; the ack earns no proof, ask "
+        "the peer to re-ack"),
+    "proof_status_mismatch": (
+        "downgrade_proof_claim", "operator", True, False,
+        "status and proof disagree; trust the lower proof "
+        "until re-derived from receipts/ack"),
+    "chunk_receipts_missing": (
+        "resend_missing_chunks", "sender", True, True,
+        "resend the unreceipted chunks through the "
+        "injected seam under strict authorization"),
+    "chunk_incomplete": (
+        "resend_missing_chunks", "sender", True, True,
+        "resend only the missing chunks with the same "
+        "idempotency keys under strict authorization"),
+    "chunk_count_mismatch": (
+        "resend_missing_chunks", "sender", False, True,
+        "chunk count disagrees; re-encode and resend "
+        "under strict authorization"),
+    "receipted_chunks_mismatch": (
+        "resend_missing_chunks", "sender", False, True,
+        "receipted set disagrees with receipts; resend "
+        "the gap under strict authorization"),
+    "duplicate_chunk_receipt": (
+        "sequence_repair", "operator", True, False,
+        "duplicate chunk receipt; deduplicate by "
+        "idempotency key before trusting coverage"),
+    "duplicate_chunk_attempt": (
+        "sequence_repair", "operator", False, False,
+        "duplicate chunk attempt recorded; confirm the "
+        "peer deduplicated by idempotency key"),
+    "receipt_out_of_order": (
+        "sequence_repair", "operator", False, False,
+        "receipts out of order; re-derive coverage from "
+        "the hash chain, not arrival order"),
+    "receipt_evidence_mismatch": (
+        "downgrade_proof_claim", "operator", True, False,
+        "receipt evidence class disagrees with the record; "
+        "trust the lower (fixture) class"),
+    "attempts_undercounted": (
+        "sequence_repair", "operator", False, False,
+        "attempts undercounted vs receipts; recount from "
+        "the chain before any retry budget decision"),
+    "ack_timeout_breach": (
+        "await_or_replay_ack", "sender", True, True,
+        "ack timed out; replay the dead letter or re-ask "
+        "the peer under strict authorization"),
+    "ack_latency_breach": (
+        "await_or_replay_ack", "recipient", False, False,
+        "ack latency breached the gate; record the breach "
+        "and watch the channel, proof stands"),
+    "ack_mismatch_unresolved": (
+        "await_or_replay_ack", "recipient", False, False,
+        "ack does not match the envelope; ask the peer "
+        "to ack the correct envelope hash"),
+    "nack_not_dead_lettered": (
+        "dead_letter_triage", "operator", True, False,
+        "peer nacked but no dead letter exists; "
+        "dead-letter it with the nack reason preserved"),
+    "nack_proof_mismatch": (
+        "downgrade_proof_claim", "operator", False, False,
+        "nack proof disagrees; trust received-not-applied "
+        "at most"),
+    "partial_delivery": (
+        "await_or_replay_ack", "sender", False, True,
+        "partial delivery: replay only the failed "
+        "recipients/chunks under strict authorization; "
+        "never round partial up to delivered"),
+    "expected_target_missing": (
+        "await_or_replay_ack", "sender", True, True,
+        "expected target has no delivery record; deliver "
+        "to it under strict authorization or withdraw "
+        "the expectation"),
+    "unexpected_target": (
+        "sequence_repair", "operator", False, False,
+        "record outside the expected set; confirm it was "
+        "intended or retire it"),
+    "sequence_gap": (
+        "sequence_repair", "sender", False, True,
+        "sequence gap in the stream; re-pack/re-deliver "
+        "the missing sequence under strict authorization"),
+    "duplicate_sequence_conflict": (
+        "sequence_repair", "breaker", True, False,
+        "same sequence names two envelopes; quarantine "
+        "both until the sender stream is repaired"),
+    "sequence_out_of_order": (
+        "sequence_repair", "recipient", False, False,
+        "envelopes arrived out of order; apply in "
+        "sequence order from the chain"),
+    "duplicate_delivery": (
+        "sequence_repair", "operator", False, False,
+        "duplicate delivery recorded; confirm idempotent "
+        "deduplication held at the peer"),
+    "replayed_chunks": (
+        "sequence_repair", "operator", False, False,
+        "chunks were replayed; confirm the peer applied "
+        "each idempotency key once"),
+    "stale_unacked": (
+        "await_or_replay_ack", "sender", False, True,
+        "unacked past the stale threshold; re-ask the "
+        "peer or replay under strict authorization"),
+    "stale_dead_letter": (
+        "dead_letter_triage", "operator", False, True,
+        "dead letter is stale; triage it: replay under "
+        "strict authorization or retire it named"),
+    "orphan_dead_letter": (
+        "dead_letter_triage", "operator", True, False,
+        "dead letter has no delivery record; quarantine "
+        "it, do not replay an orphan"),
+    "dead_letter_missing": (
+        "dead_letter_triage", "operator", True, False,
+        "dead-lettered record has no queue entry; "
+        "restore the entry with its replay plan"),
+    "dead_letter_stale_entry": (
+        "dead_letter_triage", "operator", False, False,
+        "dead-letter entry outlived the record status; "
+        "retire the stale entry named"),
+    "dead_letter_field_mismatch": (
+        "dead_letter_triage", "breaker", True, False,
+        "dead-letter fields disagree with the record; "
+        "quarantine until re-derived"),
+    "dead_letter_reason_missing": (
+        "dead_letter_triage", "operator", False, False,
+        "dead letter carries no reason; record the "
+        "failure reason before any replay"),
+    "replay_cap_exceeded": (
+        "dead_letter_triage", "operator", True, False,
+        "replay cap exceeded; stop replaying, escalate "
+        "to a human/team decision"),
+    "replay_attempted": (
+        "dead_letter_triage", "operator", False, True,
+        "replay attempted and still dead-lettered; "
+        "triage the channel before another replay"),
+    "secret_in_delivery_error": (
+        "rotate_secret_and_quarantine", "operator", True,
+        False,
+        "secret-shaped text in a delivery error; rotate "
+        "the secret, quarantine the record, never echo it"),
+    "secret_in_dead_letter_reason": (
+        "rotate_secret_and_quarantine", "operator", True,
+        False,
+        "secret-shaped dead-letter reason; rotate the "
+        "secret and quarantine the entry"),
+    "timestamp_in_future": (
+        "sequence_repair", "operator", False, False,
+        "timestamp in the future; check the writer clock "
+        "before trusting ordering"),
+    "timestamp_out_of_order": (
+        "sequence_repair", "operator", False, False,
+        "timestamps out of order; re-derive order from "
+        "the hash chain"),
+}
+REMEDIATION_ACTION_KINDS = tuple(sorted(
+    {step[0] for step in _REMEDIATION_MAP.values()}))
+
+
+def _remediation_params(params):
+    raw = params.get("max_steps")
+    if raw is None or raw == 0:
+        max_steps = 128
+    elif _is_int(raw) and 1 <= raw <= MAX_REMEDIATION_STEPS:
+        max_steps = raw
+    else:
+        raise TeamOSError(
+            f"max_steps must be an int "
+            f"1..{MAX_REMEDIATION_STEPS}, refused not "
+            "clamped")
+    return max_steps
+
+
+def _delivery_ack_remediation_plan(state, params, now):
+    max_steps = _remediation_params(params)
+    audit = _delivery_ack_audit(state, params, now)
+    steps, seen = [], set()
+    for finding in audit["findings"]:
+        key = (finding["kind"], finding["delivery_key"],
+               finding["recipient"], finding["channel"])
+        if key in seen:
+            continue
+        seen.add(key)
+        action_kind, owner, blocking, needs_auth, text = \
+            _REMEDIATION_MAP[finding["kind"]]
+        steps.append({
+            "step_id": f"R{len(steps) + 1}",
+            "finding_kind": finding["kind"],
+            "severity": finding["severity"],
+            "action_kind": action_kind,
+            "owner_role": owner,
+            "blocking": blocking,
+            "requires_authorization": needs_auth,
+            "requires_injected_seam": needs_auth,
+            "executes": False,
+            "delivery_key": finding["delivery_key"],
+            "recipient": finding["recipient"],
+            "channel": finding["channel"],
+            "detail": finding["detail"],
+            "instruction": text})
+    truncated = max(0, len(steps) - max_steps)
+    steps = steps[:max_steps]
+    blocking = sum(1 for step in steps if step["blocking"])
+    if not audit["findings"]:
+        verdict = "remediation_none"
+    elif blocking or audit["verdict"] == "audit_broken":
+        verdict = "remediation_blocking"
+    else:
+        verdict = "remediation_advisory"
+    by_action: dict[str, int] = {}
+    by_owner: dict[str, int] = {}
+    for step in steps:
+        by_action[step["action_kind"]] = \
+            by_action.get(step["action_kind"], 0) + 1
+        by_owner[step["owner_role"]] = \
+            by_owner.get(step["owner_role"], 0) + 1
+    core = {
+        "schema": REMEDIATION_SCHEMA, "planned_at": now,
+        "audit_hash": audit["audit_hash"],
+        "audit_verdict": audit["verdict"],
+        "params": {"audit_params": audit["params"],
+                   "max_steps": max_steps},
+        "summary": {
+            "findings": len(audit["findings"]),
+            "steps": len(steps),
+            "truncated_steps": truncated,
+            "blocking_steps": blocking,
+            "authorization_steps": sum(
+                1 for step in steps
+                if step["requires_authorization"]),
+            "by_action_kind": by_action,
+            "by_owner_role": by_owner,
+            "severity_counts":
+                audit["summary"]["severity_counts"]},
+        "steps": steps, "verdict": verdict}
+    plan_hash = _hash(core)
+    lines = ["# Team sync ack remediation plan", "",
+             f"- verdict: `{verdict}`",
+             f"- audit_verdict: `{audit['verdict']}`",
+             f"- steps: {len(steps)}  blocking: {blocking}",
+             f"- plan_hash: `{plan_hash}`", ""]
+    for step in steps[:50]:
+        lines.append(
+            "- [{sev}] {sid} {action} ({owner}): {text}"
+            .format(
+                sev=step["severity"], sid=step["step_id"],
+                action=step["action_kind"],
+                owner=step["owner_role"],
+                text=html.escape(step["instruction"])
+                .replace("|", "\\|").replace("\n", " ")))
+    if len(steps) > 50:
+        lines.append(f"- ... {len(steps) - 50} more steps "
+                     "in JSON")
+    if truncated:
+        lines.append(f"- truncated_steps: {truncated} "
+                     f"(cap {max_steps})")
+    lines.append("")
+    lines.append("Plan only: nothing was executed, sent, "
+                 "mutated or saved; resend/replay steps "
+                 "still require strict authorization and "
+                 "the injected sender seam.")
+    return {**core, "plan_hash": plan_hash,
+            "digest_markdown": "\n".join(lines),
+            "action_kinds_vocabulary": list(
+                REMEDIATION_ACTION_KINDS),
+            "proof_note": "remediation planning upgrades no "
+                          "proof and executes nothing; "
+                          "fixture != live, handed_off != "
+                          "delivered, delivered requires a "
+                          "peer ack"}
+
+
+def _delivery_ack_remediation_verify(state, params, now):
+    supplied = _object_param(params.get("remediation"),
+                             "remediation")
+    if not isinstance(supplied, dict) \
+            or supplied.get("schema") != REMEDIATION_SCHEMA:
+        raise TeamOSError(
+            f"remediation must be a {REMEDIATION_SCHEMA} "
+            "object from delivery_ack_remediation_plan")
+    core_fields = ("schema", "planned_at", "audit_hash",
+                   "audit_verdict", "params", "summary",
+                   "steps", "verdict")
+    supplied_core = {field: supplied.get(field)
+                     for field in core_fields}
+    mismatches = []
+    try:
+        self_hash_ok = supplied.get("plan_hash") == _hash(
+            supplied_core)
+    except (TypeError, ValueError):
+        self_hash_ok = False
+    if not self_hash_ok:
+        mismatches.append("plan_hash_mismatch")
+    recorded = supplied.get("params") or {}
+    audit_params = recorded.get("audit_params") or {}
+    if not isinstance(recorded, dict) \
+            or not isinstance(audit_params, dict) \
+            or not isinstance(supplied.get("planned_at"),
+                              (int, float)):
+        raise TeamOSError(
+            "remediation params/planned_at malformed")
+    replay_params = {
+        "recipient": audit_params.get("recipient") or "",
+        "channel": audit_params.get("channel") or "",
+        "envelope_hash": audit_params.get(
+            "envelope_hash") or "",
+        "sequence": audit_params.get("sequence") or 0,
+        "ack_timeout_seconds": audit_params.get(
+            "ack_timeout_seconds") or 0,
+        "stale_after_seconds": audit_params.get(
+            "stale_after_seconds") or 0,
+        "recipients": audit_params.get(
+            "expected_targets") or [],
+        "max_steps": recorded.get("max_steps") or 0}
+    rederived = _delivery_ack_remediation_plan(
+        state, replay_params, float(supplied["planned_at"]))
+    if rederived["audit_hash"] != supplied.get("audit_hash"):
+        mismatches.append("audit_changed_since_plan")
+    if rederived["steps"] != supplied.get("steps"):
+        mismatches.append("steps_mismatch")
+    if rederived["verdict"] != supplied.get("verdict"):
+        mismatches.append("verdict_mismatch")
+    if rederived["plan_hash"] != supplied.get("plan_hash") \
+            and "plan_hash_mismatch" not in mismatches:
+        mismatches.append("plan_hash_mismatch")
+    return {"verified": not mismatches,
+            "mismatches": mismatches,
+            "plan_hash": supplied.get("plan_hash"),
+            "rederived_plan_hash": rederived["plan_hash"],
+            "verdict": supplied.get("verdict"),
+            "rederived_verdict": rederived["verdict"],
+            "audit_hash": supplied.get("audit_hash"),
+            "rederived_audit_hash": rederived["audit_hash"],
+            "proof_note": "verify re-derives the plan from "
+                          "current caller-owned state at the "
+                          "recorded time and params; it "
+                          "executes, sends and mutates "
+                          "nothing"}
+
+
 _LEGACY_STATES = {
     "open": "active", "in_progress": "active", "active": "active",
     "claimed": "active", "waiting": "blocked", "blocked": "blocked",
@@ -5558,6 +5983,15 @@ _PLAIN = (
     (re.compile(r"^(?:verify sync ack audit|"
                 r"verify ack audit)$"),
      "delivery_ack_audit_verify", {}),
+    (re.compile(r"^(?:sync ack remediation plan|"
+                r"ack remediation plan|"
+                r"delivery ack remediation plan|"
+                r"remediation plan for sync delivery)$"),
+     "delivery_ack_remediation_plan", {}),
+    # Plain words can never execute a remediation step either.
+    (re.compile(r"^(?:verify sync ack remediation plan|"
+                r"verify ack remediation plan)$"),
+     "delivery_ack_remediation_verify", {}),
     # Plain words can never authorize a send: this routes to the
     # delivery action, which refuses without strict-boolean
     # authorization and an injected sender seam.
@@ -5610,6 +6044,7 @@ def _plain(query: str) -> tuple[str, dict[str, Any]]:
         "'pack sync diff', 'sync transport status', "
         "'sync retry plan', 'sync delivery status', "
         "'sync dead letters', 'plan sync delivery', 'sync ack audit', "
+        "'sync ack remediation plan', "
         "'claim <title> for <member>', "
         "'heartbeat <lane> by <member>', "
         "'block <lane> on ci by <member>: <detail>', "
@@ -5645,7 +6080,9 @@ TRANSPORT_READ_ACTIONS = ("transport_status",
                           "delivery_plan",
                           "delivery_dead_letters",
                           "delivery_ack_audit",
-                          "delivery_ack_audit_verify")
+                          "delivery_ack_audit_verify",
+                          "delivery_ack_remediation_plan",
+                          "delivery_ack_remediation_verify")
 _TRANSPORT_READS = {
     "transport_status": _transport_status,
     "transport_retry_plan": _transport_retry_plan,
@@ -5656,6 +6093,10 @@ _TRANSPORT_READS = {
     "delivery_dead_letters": _delivery_dead_letters,
     "delivery_ack_audit": _delivery_ack_audit,
     "delivery_ack_audit_verify": _delivery_ack_audit_verify,
+    "delivery_ack_remediation_plan":
+        _delivery_ack_remediation_plan,
+    "delivery_ack_remediation_verify":
+        _delivery_ack_remediation_verify,
 }
 READ_ACTIONS = ("snapshot", "train", "verify", "members", "lanes",
                 "decisions") + TRANSPORT_READ_ACTIONS
@@ -5707,6 +6148,7 @@ def team_os(action: str = "snapshot", query: str = "",
             max_total_sleep_seconds: int = 0,
             delivery_key: str = "", envelope_hash: str = "",
             stale_after_seconds: int = 0, audit: Any = None,
+            remediation: Any = None, max_steps: int = 0,
             delivery_sender: Any = None,
             delivery_ack_waiter: Any = None,
             delivery_clock: Any = None,
@@ -5758,6 +6200,12 @@ def team_os(action: str = "snapshot", query: str = "",
                   "sync_ack_audit": "delivery_ack_audit",
                   "verify_ack_audit":
                       "delivery_ack_audit_verify",
+                  "ack_remediation_plan":
+                      "delivery_ack_remediation_plan",
+                  "sync_ack_remediation_plan":
+                      "delivery_ack_remediation_plan",
+                  "verify_ack_remediation_plan":
+                      "delivery_ack_remediation_verify",
                   "claim_migration": "migrate_claims"}.get(
                       action, action)
         moment = _now(now)
@@ -5798,6 +6246,8 @@ def team_os(action: str = "snapshot", query: str = "",
                   "envelope_hash": envelope_hash,
                   "stale_after_seconds": stale_after_seconds,
                   "audit": audit,
+                  "remediation": remediation,
+                  "max_steps": max_steps,
                   # Injected seams are Python-caller only; they
                   # never ride JSON, receipts, or the endpoint.
                   "_delivery_sender": delivery_sender,
@@ -5907,7 +6357,15 @@ def register(registry: Any) -> None:
             "timeout breaches, duplicate/replay/out-of-order, "
             "partial/stale, forged-authority and fixture-as-"
             "live findings, hash receipt + verify re-derivation, "
-            "escaped digest, no external send), and "
+            "escaped digest, no external send), an ack "
+            "remediation plan turning audit findings into "
+            "ordered owned next actions (quarantine, "
+            "downgrade proof claim, resend missing chunks, "
+            "await/replay ack, dead-letter triage, sequence "
+            "repair, rotate secret; executes nothing, "
+            "resend/replay steps still require strict "
+            "authorization + injected seam, hash receipt + "
+            "verify re-derivation), and "
             "legacy claim "
             "migration (import/sync/migration require a named member "
             "known to the board unless dry_run). "
@@ -5919,7 +6377,8 @@ def register(registry: Any) -> None:
             "'handover <lane> to <member> by <member>', 'pack sync "
             "snapshot', 'sync transport status', 'sync "
             "delivery status', 'sync dead letters', "
-            "'sync ack audit'. It "
+            "'sync ack audit', 'sync ack remediation plan'. "
+            "It "
             "coordinates claims and emits work; it does not execute "
             "lanes or merge PRs."
         ),
@@ -5944,6 +6403,10 @@ def register(registry: Any) -> None:
             "delivery_dead_letters": Capability.DB_READ,
             "delivery_ack_audit": Capability.DB_READ,
             "delivery_ack_audit_verify": Capability.DB_READ,
+            "delivery_ack_remediation_plan":
+                Capability.DB_READ,
+            "delivery_ack_remediation_verify":
+                Capability.DB_READ,
         },        needs_brain=False,
         annotations={"idempotent": False, "open_world": False},
         metadata={"graph": {
@@ -5961,7 +6424,9 @@ def register(registry: Any) -> None:
                         "team.sync-envelope",
                         "team.sync-ack",
                         "team.sync-delivery",
-                        "team.dead-letter"],
+                        "team.dead-letter",
+                        "team.ack-audit",
+                        "team.ack-remediation-plan"],
             "cost": ["local"],
             "latency": ["local"],
             "idempotency": "false",
@@ -5982,7 +6447,9 @@ def register(registry: Any) -> None:
                       "transport_decode|delivery_status|"
                       "delivery_plan|delivery_dead_letters|"
                       "delivery_ack_audit|"
-                      "delivery_ack_audit_verify "
+                      "delivery_ack_audit_verify|"
+                      "delivery_ack_remediation_plan|"
+                      "delivery_ack_remediation_verify "
                       "(pure reads) | plain",
             "query": "str — plain words for action=plain",
             "member": "str — acting member name (required for "
@@ -6079,6 +6546,13 @@ def register(registry: Any) -> None:
                                    "threshold (0 = 3600)",
             "audit": "object|JSON — supplied ack audit "
                      "(delivery_ack_audit_verify re-derives it)",
+            "remediation": "object|JSON — supplied ack "
+                           "remediation plan "
+                           "(delivery_ack_remediation_verify "
+                           "re-derives it)",
+            "max_steps": "int — remediation step cap "
+                         "1..512 (0 = 128), truncation "
+                         "named, refused not clamped",
         },
         examples=["status board", "who is idle", "export board",
                   "diff board", "sync board dry run",
@@ -6086,6 +6560,7 @@ def register(registry: Any) -> None:
                   "sync retry plan", "sync delivery status",
                   "sync dead letters", "plan sync delivery",
                   "sync ack audit",
+                  "sync ack remediation plan",
                   "render board as markdown",
                   "render board as html",
                   "claim ci queue audit for Striker",
@@ -6129,7 +6604,9 @@ def register(registry: Any) -> None:
                      delivery_key: str = "",
                      envelope_hash: str = "",
                      stale_after_seconds: int = 0,
-                     audit: Any = None) -> dict[str, Any]:
+                     audit: Any = None,
+                     remediation: Any = None,
+                     max_steps: int = 0) -> dict[str, Any]:
         return team_os(            action=action, query=query, member=member, lane=lane,
             title=title, department=department,
             departments=departments, files=files,
@@ -6159,4 +6636,5 @@ def register(registry: Any) -> None:
             delivery_key=delivery_key,
             envelope_hash=envelope_hash,
             stale_after_seconds=stale_after_seconds,
-            audit=audit)
+            audit=audit, remediation=remediation,
+            max_steps=max_steps)
