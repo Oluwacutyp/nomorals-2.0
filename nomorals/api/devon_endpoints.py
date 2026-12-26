@@ -2797,7 +2797,8 @@ class DevonEndpoints:
             include_superseded=inc is True or str(inc).lower() in ("1", "true", "yes"),
             receipt=body.get("receipt", params.get("receipt", "")),
             watch=body.get("watch", params.get("watch", "")),
-            delivery=body.get("delivery", params.get("delivery", "")))
+            delivery=body.get("delivery", params.get("delivery", "")),
+            ledger=body.get("ledger", params.get("ledger", "")))
         if not out.get("ok"):
             status = {"bad_input": 400, "cap_exceeded": 400,
                       "secret_refused": 400, "not_found": 404}.get(

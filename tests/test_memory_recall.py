@@ -302,3 +302,57 @@ class MemoryRecallDeliveryTests(unittest.TestCase):
                    watch=json.dumps(self._fail_watch()),
                    delivery=json.dumps({"target": "ops"}))
         self.assertTrue(out["ok"], out); self.assertIn("delivery", out)
+
+
+class MemoryRecallLedgerTests(unittest.TestCase):
+    def _receipt(self, attempt=1, **over):
+        kw = dict(action="deliver", query="memory store",
+                  audience=json.dumps({"kind": "public"}),
+                  receipt=MemoryRecallDeliveryTests()._tampered(),
+                  watch=json.dumps({"threshold": 1,
+                                    "consecutive_failures": 0}),
+                  delivery=json.dumps({"target": "ops",
+                                       "attempt": attempt}))
+        d = dict(call(**kw)["delivery"]); d.update(over)
+        return d
+    def _ledger(self, receipts):
+        return call(action="deliver_ledger",
+                    ledger=json.dumps(receipts))
+    def test_ledger_retry_named_sends_nothing(self):
+        out = self._ledger([self._receipt(1)])
+        self.assertEqual(out["verdict"], "pass", out)
+        self.assertEqual(out["next_action"], "retry_attempt_2")
+        self.assertFalse(out["external_send"])
+        self.assertFalse(out["live_proven"])
+        self.assertTrue(out["fixture_is_not_live"])
+        self.assertNotIn('"ops"', json.dumps(out))
+    def test_ledger_exhausted_escalates_host(self):
+        out = self._ledger([self._receipt(a) for a in (1, 2, 3)])
+        self.assertEqual(out["verdict"], "pass", out)
+        self.assertEqual(out["next_action"], "exhausted_escalate_host")
+    def test_ledger_duplicate_and_sequence_broken(self):
+        r = self._receipt(1)
+        out = self._ledger([r, r, self._receipt(3)])
+        self.assertEqual(out["verdict"], "fail")
+        self.assertTrue(any("duplicate_receipt" in f
+                            for f in out["findings"]))
+        self.assertTrue(any("attempt_sequence_broken" in f
+                            for f in out["findings"]))
+        self.assertEqual(out["next_action"], "ledger_invalid_fix_records")
+    def test_ledger_forged_sent_and_cap_and_secret(self):
+        forged = self._receipt(1, sent=True, external_send=True,
+                               sender_injected=False)
+        out = self._ledger([forged])
+        self.assertEqual(out["verdict"], "fail")
+        big = self._ledger([self._receipt(1)] * 101)
+        self.assertFalse(big["ok"])
+        self.assertEqual(big["error_kind"], "cap_exceeded")
+        secret = call(action="deliver_ledger",
+                      ledger='[{"api_key": "supersecretvalue123"}]')
+        self.assertFalse(secret["ok"])
+        self.assertNotIn("supersecretvalue123", json.dumps(secret))
+    def test_plain_word_ledger_and_status(self):
+        out = call(query="delivery ledger",
+                   ledger=json.dumps([self._receipt(1)]))
+        self.assertEqual(out["verdict"], "pass", out)
+        self.assertIn("deliver_ledger", memory_recall()["actions"])

@@ -35,7 +35,8 @@ from typing import Any
 
 __all__ = ["register", "memory_recall", "build_graph", "recall_entries",
            "run_canary", "measure_precision_recall", "audit_recall",
-           "watch_recall", "deliver_audit", "verify_delivery"]
+           "watch_recall", "deliver_audit", "verify_delivery",
+           "audit_delivery_ledger"]
 
 MAX_ENTRIES = 500
 MAX_ENTRY_CHARS = 20_000
@@ -45,6 +46,7 @@ MAX_LIMIT = 50
 MAX_RECEIPT_CHARS = 50_000
 MAX_WATCH_THRESHOLD = 10
 MAX_DELIVERY_ATTEMPTS = 3
+MAX_LEDGER_ENTRIES = 100
 SCOPES = ("dm", "group", "public")
 _SECRET = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----|"
@@ -548,15 +550,111 @@ def verify_delivery(receipt):
             "hash_is_consistency_not_authenticity": True}
 
 
+def audit_delivery_ledger(receipts):
+    """Audit a host-persisted delivery ledger; sends nothing.
+
+    Every receipt is re-verified (unkeyed hash = consistency, not
+    authenticity). Cross-receipt invariants a single verify cannot
+    see: duplicate receipts, the same audit+target sent twice, any
+    attempt after a sent receipt, attempt gaps/regressions/over-cap
+    per audit+target, and sent while not needed or deduped. The
+    next_action is a decision for the host, never a send: retry is
+    named only while attempts remain, exhaustion escalates to the
+    host, ack is not fixed, fixture is not live, gating stays False.
+    Targets appear only as the hashes receipts already carry.
+    """
+    if isinstance(receipts, dict):
+        receipts = receipts.get("receipts")
+    if not isinstance(receipts, list):
+        return _err("bad_input", "ledger must be a list of receipts")
+    if len(receipts) > MAX_LEDGER_ENTRIES:
+        return _err("cap_exceeded",
+                    f"ledger entries cap {MAX_LEDGER_ENTRIES}, "
+                    "refused not truncated")
+    if _SECRET_CLAIMED.search(json.dumps(receipts, default=str)):
+        return _err("secret_refused", "ledger secret-shaped; refused")
+    findings = []
+    seen_hashes = set()
+    sent_keys = set()
+    last_attempt = {}
+    sent_count = needed_count = 0
+    audits, targets = set(), set()
+    exhausted = retry_attempt = None
+    for i, r in enumerate(receipts):
+        if not isinstance(r, dict) or not r:
+            findings.append(f"entry_{i}_not_receipt")
+            continue
+        for f in verify_delivery(r)["findings"]:
+            findings.append(f"entry_{i}_{f}")
+        h = r.get("delivery_sha256")
+        if h in seen_hashes:
+            findings.append(f"entry_{i}_duplicate_receipt")
+        seen_hashes.add(h)
+        key = (r.get("audit_sha256"), r.get("target_sha256"))
+        audits.add(r.get("audit_sha256")); targets.add(r.get("target_sha256"))
+        attempt = r.get("attempt")
+        if isinstance(attempt, bool) or not isinstance(attempt, int) \
+                or not 1 <= attempt <= MAX_DELIVERY_ATTEMPTS:
+            findings.append(f"entry_{i}_attempt_out_of_range")
+            attempt = None
+        if key in sent_keys:
+            findings.append(f"entry_{i}_attempt_after_sent")
+        if attempt is not None and key in last_attempt \
+                and attempt != last_attempt[key] + 1:
+            findings.append(f"entry_{i}_attempt_sequence_broken")
+        if attempt is not None:
+            last_attempt[key] = attempt
+        if r.get("needed"):
+            needed_count += 1
+        if r.get("sent"):
+            sent_count += 1
+            if key in sent_keys:
+                findings.append(f"entry_{i}_duplicate_sent")
+            sent_keys.add(key)
+            if not r.get("needed"):
+                findings.append(f"entry_{i}_sent_not_needed")
+            if r.get("deduped"):
+                findings.append(f"entry_{i}_sent_deduped")
+        elif r.get("needed") and attempt is not None:
+            if attempt >= MAX_DELIVERY_ATTEMPTS:
+                exhausted = key
+            else:
+                retry_attempt = attempt + 1
+    if findings:
+        next_action = "ledger_invalid_fix_records"
+    elif sent_count:
+        next_action = "none_already_sent"
+    elif exhausted is not None:
+        next_action = "exhausted_escalate_host"
+    elif retry_attempt is not None:
+        next_action = f"retry_attempt_{retry_attempt}"
+    else:
+        next_action = "no_delivery_needed"
+    return {"ok": True, "verdict": "pass" if not findings else "fail",
+            "findings": findings, "entries": len(receipts),
+            "sent_count": sent_count, "needed_count": needed_count,
+            "distinct_audits": len(audits - {None}),
+            "distinct_targets": len(targets - {None}),
+            "next_action": next_action, "external_send": False,
+            "ack_is_not_fixed": True, "fixed": False,
+            "live_proven": False, "fixture_is_not_live": True,
+            "gating_authorized": False,
+            "hash_is_consistency_not_authenticity": True,
+            "ledger_sha256": _sha(sorted(str(h) for h in seen_hashes))}
+
+
 def memory_recall(action: str = "status", query: str = "",
                   entries: Any = "", audience: Any = "",
                   entry_id: str = "", limit: int = 10,
                   include_superseded: bool = False, receipt: Any = "",
-                  watch: Any = "", delivery: Any = "") -> dict[str, Any]:
+                  watch: Any = "", delivery: Any = "",
+                  ledger: Any = "") -> dict[str, Any]:
     action = (action or "status").strip().lower()
     if query and action == "status":
         q = query.lower()
-        if "deliver" in q:
+        if "ledger" in q:
+            action = "deliver_ledger"
+        elif "deliver" in q:
             action = "deliver"
         elif "audit" in q:
             action = "audit"
@@ -574,19 +672,26 @@ def memory_recall(action: str = "status", query: str = "",
         return {"ok": True, "tool": "memory_recall",
                 "actions": ["status", "ingest", "graph", "recall", "get",
                             "stale", "canary", "measure", "audit",
-                            "watch", "deliver", "deliver_verify"],
+                            "watch", "deliver", "deliver_verify",
+                            "deliver_ledger"],
                 "caps": {"entries": MAX_ENTRIES,
                          "entry_chars": MAX_ENTRY_CHARS,
                          "total_chars": MAX_TOTAL_CHARS,
                          "query_chars": MAX_QUERY_CHARS,
                          "limit": MAX_LIMIT,
-                         "receipt_chars": MAX_RECEIPT_CHARS},
+                         "receipt_chars": MAX_RECEIPT_CHARS,
+                         "ledger_entries": MAX_LEDGER_ENTRIES},
                 "upstream": "huggingface/funes Apache-2.0 clean-room; "
                             "supersession graph + scope are Devon "
                             "deviations past upstream recency",
                 "gating_authorized": False}
     if action == "canary":
         return run_canary()
+    if action == "deliver_ledger":
+        parsed = _parse(ledger, "ledger")
+        if parsed is None:
+            return _err("bad_input", "ledger is not valid JSON")
+        return audit_delivery_ledger(parsed)
     if isinstance(limit, bool) or not isinstance(limit, int) \
             or limit < 1 or limit > MAX_LIMIT:
         return _err("cap_exceeded",
@@ -699,13 +804,14 @@ def register(registry: Any) -> None:
             "gating_authorized=False. Plain words: 'recall memory', "
             "'what superseded that decision', 'run memory canary'. "
             "Actions: status, ingest, graph, recall, get, stale, "
-            "canary, measure, audit, watch, deliver, deliver_verify."),
+            "canary, measure, audit, watch, deliver, deliver_verify, "
+            "deliver_ledger."),
         capability=Capability.MEM_READ,
         action_capabilities={
             name: Capability.MEM_READ for name in
             ("status", "ingest", "graph", "recall", "get", "stale",
              "canary", "measure", "audit", "watch",
-             "deliver", "deliver_verify")},
+             "deliver", "deliver_verify", "deliver_ledger")},
         needs_brain=False,
         annotations={"idempotent": True, "open_world": False},
         metadata={"graph": {
@@ -718,7 +824,8 @@ def register(registry: Any) -> None:
         }},
         parameters={
             "action": "str — status|ingest|graph|recall|get|stale|"
-                      "canary|measure|audit|watch|deliver|deliver_verify",
+                      "canary|measure|audit|watch|deliver|"
+                      "deliver_verify|deliver_ledger",
             "query": "str — plain words / recall query",
             "entries": "JSON list — [{id,text,scope,owner?,group_id?,"
                        "session_id,turn,kind,supersedes[]}]",
@@ -734,6 +841,8 @@ def register(registry: Any) -> None:
             "delivery": "JSON object — {target, attempt, acknowledged, "
                         "previous_audit_sha256}; receipt-only, no "
                         "external send without injected sender",
+            "ledger": "JSON list — host-persisted delivery receipts "
+                      "for deliver_ledger; audit only, sends nothing",
         },
         examples=["recall memory about the store decision",
                   "what superseded that decision",
@@ -743,9 +852,12 @@ def register(registry: Any) -> None:
                            entries: str = "", audience: str = "",
                            entry_id: str = "", limit: int = 10,
                            include_superseded: bool = False,
+                           receipt: str = "", watch: str = "",
+                           delivery: str = "", ledger: str = "",
                            ) -> dict[str, Any]:
         return memory_recall(action=action, query=query, entries=entries,
                              audience=audience, entry_id=entry_id,
                              limit=limit,
                              include_superseded=include_superseded,
-                             receipt=receipt, watch=watch, delivery=delivery)
+                             receipt=receipt, watch=watch, delivery=delivery,
+                             ledger=ledger)
