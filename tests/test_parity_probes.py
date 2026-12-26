@@ -156,3 +156,36 @@ class SpeedTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LiveProofRegressionTests(unittest.TestCase):
+    """Shapes captured live 2026-12-26 (see live-proof report)."""
+
+    def test_country_deprecated_shape_named_not_crash(self):
+        out = parity_probes("country", "Nigeria", fetcher=fetcher_for(
+            {"success": False, "data": None, "errors": [
+                {"message": "This API version has been deprecated."}]}))
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["error_kind"], "rung_down")
+        self.assertIn("deprecated", out["error"])
+
+    def test_dictionary_404_is_not_found(self):
+        out = parity_probes("dictionary", "zzqxnonexist",
+                            fetcher=fetcher_for({}, status=404))
+        self.assertEqual(out["error_kind"], "not_found")
+
+    def test_null_mx_not_deliverable(self):
+        out = parity_probes("email", "a@example.com",
+                            fetcher=fetcher_for(
+                                {"Answer": [{"data": "0 ."}]}))
+        self.assertTrue(out["data"]["null_mx"])
+        self.assertFalse(out["data"]["deliverable_domain"])
+        self.assertIn("no mail", out["claim"])
+
+    def test_manga_and_subdomains_shape_guards(self):
+        out = parity_probes("manga", "Berserk",
+                            fetcher=fetcher_for({"data": "nope"}))
+        self.assertEqual(out["error_kind"], "rung_down")
+        out = parity_probes("subdomains", "example.com",
+                            fetcher=fetcher_for({"error": "x"}))
+        self.assertEqual(out["error_kind"], "rung_down")
