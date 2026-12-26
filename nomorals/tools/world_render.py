@@ -601,7 +601,9 @@ ACTIONS = ("describe", "validate", "simulate", "render",
            "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit",
            "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_verify",
            "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch",
-           "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify")
+           "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify",
+           "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery",
+           "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify")
 ANIMATION_FORMATS = ("animated_svg", "ascii_filmstrip",
                      "json_manifest", "gif", "png_sequence",
                      "avi", "wav", "webm", "mp4")
@@ -25623,6 +25625,745 @@ def _gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audi
             "publish_status": "not_published",
             "proof": "delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch receipt re-derived; ack is not a fix, fixture is not live, deployment requires a host receipt this organ cannot issue"}  # noqa: E501
 
+
+# ------------------------------------------------------------------
+# Gallery audit-watch delivery successor (stacked on #645):
+# hash-verified PR645 audit-watch events encoded for
+# allowlisted channels (masked/hashed targets, sealed
+# policy spec), attempted only through an injected sender
+# seam: the tool/endpoint surface is plan-only named with
+# no sender, strict-bool authorize exactly True, tampered
+# watch receipt refused before any sender call (rung-down
+# named, sender not called), dedupe/cooldown over
+# caller-owned prior delivery (forged prior chain refused,
+# never exempted into a resend), bounded retry/dead-letter,
+# partial named, hash-chained ack/nack/partial/dead-letter
+# receipts, proof encoded != handed_off != received !=
+# acked.  Delivery is POST-only, verify is a GET pure read
+# with the report POST-only, fixture is never live, ack is
+# never fixed, deployed/published are always False, and
+# the receipt hash is unkeyed sha256 consistency, not
+# authenticity.  Secret refusal by code only, never echoed;
+# caps refuse named.  Canonical PR162 chain and PR159
+# untouched; PR645 duplicate-chain successor only, do not
+# close/reconcile.
+# ------------------------------------------------------------------
+
+GALLERY_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_FORMAT = (  # noqa: E501
+    "world-gallery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery/1")  # noqa: E501
+GALLERY_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_RECEIPT_FORMAT = (  # noqa: E501
+    "world-gallery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery-receipt/1")  # noqa: E501
+_DAWDAWDAWDAWDAWDAWDAWDAWDAWDAW_DELIVERY_FORMAT = (
+    GALLERY_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_FORMAT)  # noqa: E501
+_DAWDAWDAWDAWDAWDAWDAWDAWDAWDAW_DELIVERY_RECEIPT_FORMAT = (
+    GALLERY_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_RECEIPT_FORMAT)  # noqa: E501
+_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_EVENT_SEVERITY = {  # noqa: E501
+    "baseline": "low", "no_change": "low",
+    "finding_resolved": "low", "recovered": "low",
+    "dead_letter_growth": "high",
+    "ack_rate_drop": "high", "rung_down": "medium",
+    "fixture_as_live": "critical",
+}
+
+
+def _delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt_for_delivery(value):  # noqa: E501
+    value, problem = _audit_unwrap(
+        value, "gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt")  # noqa: E501
+    if problem:
+        raise ValueError(problem)
+    if isinstance(value, dict) and isinstance(
+            value.get("watch_receipt"), dict):
+        value = value["watch_receipt"]
+    if not isinstance(value, dict):
+        raise ValueError(
+            "gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt must be "  # noqa: E501
+            f"a {GALLERY_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_FORMAT} object or its JSON (POST-only)")  # noqa: E501
+    verified = _gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify(  # noqa: E501
+        value)
+    if not verified.get("ok") or not verified.get("valid"):
+        findings = verified.get("findings") or [
+            verified.get("error", "invalid")]
+        raise ValueError(
+            "gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt does not "  # noqa: E501
+            f"re-derive ({', '.join(str(f) for f in findings)}); delivery refused, never encoded from unverified delivery-audit-watch-delivery-audit-watch-delivery-audit-watch state")  # noqa: E501
+    return value
+
+
+def _delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_event_severity(event):  # noqa: E501
+    name = event.get("event")
+    if name == "new_finding":
+        severities = [row.get("severity") for row in
+                      event.get("findings") or []
+                      if isinstance(row, dict)]
+        for severity in AUDIT_SEVERITIES:
+            if severity in severities:
+                return severity
+        return "high"
+    return _DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_EVENT_SEVERITY[name]  # noqa: E501
+
+
+def _render_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery(channel, event,  # noqa: E501
+                                          severity, watch):
+    snap = watch.get("snapshot") or {}
+    text = (f"Gallery delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch {event['event']} "  # noqa: E501
+            f"({severity}): clean={snap.get('clean')} "
+            f"ack_rate={snap.get('ack_rate')} "
+            f"dead_letter={snap.get('dead_letter')}; deployed=false published=false; ack is not "  # noqa: E501
+            f"a fix; watch {str(watch.get('watch_hash'))[:12]}")
+    if channel == "webhook":
+        return {"event": event["event"],
+                "severity": severity, "text": text,
+                "watch_hash": watch.get("watch_hash"),
+                "deployed": False, "published": False,
+                "ack_is_not_fixed": True}
+    if channel == "email":
+        return {"subject": "[gallery delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery] "  # noqa: E501
+                           f"{event['event']} ({severity})",
+                "body": text}
+    if channel == "log":
+        return (f"gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch "  # noqa: E501
+                f"event={event['event']} "
+                f"severity={severity} "
+                f"clean={snap.get('clean')} deployed=false published=false ack_is_not_fixed=true")  # noqa: E501
+    if channel == "pager":
+        return text[:160]
+    return text
+
+
+def _delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_envelopes(watch, policy):  # noqa: E501
+    envelopes, decisions = [], []
+    min_index = AUDIT_SEVERITIES.index(policy["min_severity"])
+    for index, event in enumerate(watch.get("events") or []):
+        name = event.get("event")
+        if name == "no_change":
+            decisions.append({
+                "event_index": index, "event": name,
+                "severity": "low",
+                "decision": "quiet_no_change_no_delivery"})
+            continue
+        severity = _delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_event_severity(event)  # noqa: E501
+        if AUDIT_SEVERITIES.index(severity) > min_index:
+            decisions.append({
+                "event_index": index, "event": name,
+                "severity": severity,
+                "decision": "below_min_severity"})
+            continue
+        routed = []
+        for channel in policy["channels"]:
+            if not channel["enabled"]:
+                decisions.append({
+                    "event_index": index, "event": name,
+                    "severity": severity,
+                    "channel": channel["channel"],
+                    "decision": "channel_disabled"})
+                continue
+            if AUDIT_SEVERITIES.index(severity) > \
+                    AUDIT_SEVERITIES.index(
+                        channel["min_severity"]):
+                decisions.append({
+                    "event_index": index, "event": name,
+                    "severity": severity,
+                    "channel": channel["channel"],
+                    "decision":
+                        "below_channel_min_severity"})
+                continue
+            rendered = _render_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery(  # noqa: E501
+                channel["channel"], event, severity, watch)
+            core = {
+                "format":
+                    _DAWDAWDAWDAWDAWDAWDAWDAWDAWDAW_DELIVERY_FORMAT,
+                "watch_hash": watch["watch_hash"],
+                "event_index": index, "event": name,
+                "event_hash": _hash(event),
+                "severity": severity,
+                "channel": channel["channel"],
+                "renderer": channel["renderer"],
+                "target_masked": channel["target_masked"],
+                "target_hash": channel["target_hash"],
+                "rendered_hash": _hash(rendered),
+                "dedupe_key": _hash({
+                    "watch": watch["watch_hash"],
+                    "event": name,
+                    "channel": channel["channel"],
+                    "target": channel["target_hash"]}),
+                "cooldown_key": _hash({
+                    "event": name,
+                    "channel": channel["channel"],
+                    "target": channel["target_hash"]}),
+                "fixture": policy["fixture"],
+                "ack_is_not_fixed": True,
+                "deployed": False, "published": False}
+            envelopes.append({
+                **core, "envelope_hash": _hash(core),
+                "rendered": rendered,
+                "_target": channel["target"]})
+            routed.append(channel["channel"])
+        decisions.append({
+            "event_index": index, "event": name,
+            "severity": severity, "decision": "deliver",
+            "channels": routed})
+    if len(envelopes) > MAX_GALLERY_DELIVERY_ENVELOPES:
+        raise ValueError(
+            f"{len(envelopes)} delivery envelopes exceeds "
+            f"cap {MAX_GALLERY_DELIVERY_ENVELOPES}; refused, never truncated into a quieter delivery")  # noqa: E501
+    return envelopes, decisions
+
+
+def _verify_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_chain(receipts):  # noqa: E501
+    if receipts is None:
+        return []
+    if not isinstance(receipts, list) or len(receipts) > \
+            MAX_GALLERY_DELIVERY_RECEIPTS:
+        raise ValueError(
+            "gallery delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery receipts must be a list of at most "  # noqa: E501
+            f"{MAX_GALLERY_DELIVERY_RECEIPTS}; refused, never truncated")
+    field = _audit_secret_field(
+        receipts, "gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipts")  # noqa: E501
+    if field:
+        raise ValueError(
+            f"{field} carries a secret or filesystem path; refused, never echoed")  # noqa: E501
+    prev = "genesis"
+    for index, receipt in enumerate(receipts):
+        if not isinstance(receipt, dict) or receipt.get(
+                "kind") != \
+                _DAWDAWDAWDAWDAWDAWDAWDAWDAWDAW_DELIVERY_RECEIPT_FORMAT \
+                or receipt.get("seq") != index + 1 \
+                or receipt.get("prev_receipt_hash") != prev \
+                or receipt.get("status") not in \
+                GALLERY_WATCH_DELIVERY_STATUSES \
+                or not re.fullmatch(
+                    r"[0-9a-f]{64}",
+                    str(receipt.get("envelope_hash") or "")):
+            raise ValueError(
+                "gallery delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery "  # noqa: E501
+                f"chain broken at receipt {index}")
+        core = {k: v for k, v in receipt.items()
+                if k != "receipt_hash"}
+        if receipt.get("receipt_hash") != _hash(core):
+            raise ValueError(
+                "gallery delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery "  # noqa: E501
+                f"receipt {index} hash mismatch; tampered delivery history refused")  # noqa: E501
+        proof = receipt.get("proof") or {}
+        status = receipt["status"]
+        level = ("acked" if proof.get("acked") else
+                 "received" if proof.get("received") else
+                 "handed_off" if proof.get("handed_off")
+                 else "encoded")
+        if proof.get("encoded") is not True \
+                or proof.get("level") != level \
+                or receipt.get("deployed") is not False \
+                or receipt.get("published") is not False \
+                or receipt.get("ack_is_not_fixed") is not True:
+            raise ValueError(
+                "gallery delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery receipt proof/claim inconsistent at "  # noqa: E501
+                f"receipt {index}")
+        if status == "acked" and not (
+                proof.get("handed_off") is True
+                and proof.get("received") is True
+                and proof.get("acked") is True):
+            raise ValueError(
+                "acked receipt without handed_off+received "
+                f"proof at receipt {index}")
+        if status in ("planned", "attempted", "failed",
+                      "dead_letter", "suppressed") \
+                and proof.get("acked") is not False:
+            raise ValueError(
+                "non-acked receipt claiming ack proof at "
+                f"receipt {index}")
+        live = status == "acked" and \
+            receipt.get("evidence_label") == "live" and \
+            receipt.get("fixture") is False
+        if receipt.get("live") is not live:
+            raise ValueError(
+                "gallery delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery live flag inconsistent; fixture is never "  # noqa: E501
+                f"live at receipt {index}")
+        prev = receipt["receipt_hash"]
+    return list(receipts)
+
+
+def _parse_prior_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery(prior):  # noqa: E501
+    if prior in (None, ""):
+        return []
+    prior, problem = _audit_unwrap(
+        prior, "gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_prior")  # noqa: E501
+    if problem:
+        raise ValueError(problem)
+    if isinstance(prior, dict):
+        receipts = prior.get("receipts")
+        if receipts is None and isinstance(
+                prior.get("delivery_report"), dict):
+            receipts = prior["delivery_report"].get("receipts")
+    else:
+        receipts = prior
+    return _verify_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_chain(receipts)  # noqa: E501
+
+
+def _gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery(  # noqa: E501
+        watch_receipt, policy, authorize=None,
+        prior_delivery=None, now=None, sender=None,
+        clock=None):
+    try:
+        if authorize is not None and not isinstance(
+                authorize, bool):
+            raise ValueError(
+                "gallery_watch_delivery_authorize must be exactly True (bool) to attempt delivery; truthy values refused, sender not called")  # noqa: E501
+        if sender is not None and not callable(sender):
+            raise ValueError(
+                "delivery sender must be a callable or None (injected seam only; no built-in sender)")  # noqa: E501
+        watch = _delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt_for_delivery(watch_receipt)  # noqa: E501
+        parsed = _parse_delivery_policy(policy)
+        prior = _parse_prior_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery(  # noqa: E501
+            prior_delivery)
+        started = _delivery_now(clock, now)
+        envelopes, decisions = \
+            _delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_envelopes(  # noqa: E501
+                watch, parsed)
+    except ValueError as exc:
+        # Tampered watch/prior/policy: rung down named,
+        # sender never called, nothing encoded as sent.
+        return {**_bad(str(exc)), "rung_down": True,
+                "sender_called": False,
+                "deployed": False, "published": False,
+                "ack_is_not_fixed": True}
+    receipts = list(prior)
+    outcomes, retry_plan = [], []
+
+    def record(envelope, status, detail, attempt, *,
+               handed_off=False, received=False, acked=False,
+               evidence_label=None, provider_ref=None,
+               retry_at=None):
+        if len(receipts) >= MAX_GALLERY_DELIVERY_RECEIPTS:
+            raise ValueError(
+                "gallery delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery chain would exceed cap "  # noqa: E501
+                f"{MAX_GALLERY_DELIVERY_RECEIPTS}; refused")
+        proof_level = ("acked" if acked else
+                       "received" if received else
+                       "handed_off" if handed_off
+                       else "encoded")
+        core = {
+            "kind":
+                _DAWDAWDAWDAWDAWDAWDAWDAWDAWDAW_DELIVERY_RECEIPT_FORMAT,
+            "seq": len(receipts) + 1,
+            "envelope_hash": envelope["envelope_hash"],
+            "dedupe_key": envelope["dedupe_key"],
+            "cooldown_key": envelope["cooldown_key"],
+            "watch_hash": envelope["watch_hash"],
+            "event_index": envelope["event_index"],
+            "event": envelope["event"],
+            "severity": envelope["severity"],
+            "channel": envelope["channel"],
+            "renderer": envelope["renderer"],
+            "target_masked": envelope["target_masked"],
+            "target_hash": envelope["target_hash"],
+            "status": status, "detail": detail[:300],
+            "attempt": attempt,
+            "at_epoch": _delivery_now(clock, now)
+            if clock is not None else started,
+            "retry_at_epoch": retry_at,
+            "evidence_label": evidence_label,
+            "provider_ref": provider_ref,
+            "fixture": envelope["fixture"] or
+            evidence_label == "fixture",
+            "live": status == "acked"
+            and evidence_label == "live"
+            and not envelope["fixture"],
+            "proof": {"encoded": True,
+                      "handed_off": handed_off,
+                      "received": received, "acked": acked,
+                      "level": proof_level},
+            "ack_is_not_fixed": True,
+            "deployed": False, "published": False,
+            "prev_receipt_hash": (
+                receipts[-1]["receipt_hash"] if receipts
+                else "genesis")}
+        receipt = {**core, "receipt_hash": _hash(core)}
+        receipts.append(receipt)
+        return receipt
+
+    try:
+        for envelope in envelopes:
+            record(envelope, "planned",
+                   "envelope encoded for allowlisted channel; encoded is not handed_off, received or acked", 0)  # noqa: E501
+            duplicate = any(
+                r["envelope_hash"] ==
+                envelope["envelope_hash"]
+                and r["status"] == "acked" for r in prior)
+            cooled = parsed["cooldown_s"] > 0 and any(
+                r.get("cooldown_key") ==
+                envelope["cooldown_key"]
+                and r["status"] in (
+                    "attempted", "handed_off", "received",
+                    "acked", "nacked", "failed",
+                    "dead_letter")
+                and isinstance(r.get("at_epoch"),
+                               (int, float))
+                and started - float(r["at_epoch"])
+                < parsed["cooldown_s"] for r in prior)
+            if duplicate:
+                final = record(
+                    envelope, "suppressed",
+                    "duplicate_already_acked: envelope already acked in caller-owned prior delivery; sender not called", 0)  # noqa: E501
+            elif cooled:
+                final = record(
+                    envelope, "suppressed",
+                    "cooldown: prior delivery inside "
+                    f"{parsed['cooldown_s']}s cooldown; sender not called", 0)
+            elif authorize is not True:
+                final = record(
+                    envelope, "suppressed",
+                    "unauthorized_encode_only: authorize is not exactly True; sender not called, envelope only encoded", 0)  # noqa: E501
+            elif sender is None:
+                final = record(
+                    envelope, "suppressed",
+                    "rung_down_no_sender_encode_only: no sender injected on this surface; nothing sent, nothing claimed sent", 0)  # noqa: E501
+            else:
+                for attempt in range(
+                        1, parsed["max_attempts"] + 1):
+                    record(envelope, "attempted",
+                           "handing envelope to injected sender; attempted is not received or acked", attempt)  # noqa: E501
+                    sender_envelope = {
+                        k: v for k, v in envelope.items()
+                        if k != "_target"}
+                    sender_envelope["target"] = \
+                        envelope["_target"]
+                    sender_envelope["attempt"] = attempt
+                    try:
+                        result = sender(sender_envelope)
+                    except Exception as exc:
+                        result = {
+                            "status": "failed",
+                            "evidence_label": "fixture"
+                            if parsed["fixture"] else "live",
+                            "detail": "sender_exception:"
+                                      f"{type(exc).__name__}"}
+                    valid_result = isinstance(result, dict) \
+                        and result.get("status") in (
+                            "acked", "nacked", "failed",
+                            "received", "handed_off") \
+                        and result.get("evidence_label") in (
+                            "live", "fixture")
+                    provider_ref = None
+                    if valid_result and result.get(
+                            "provider_ref") is not None:
+                        provider_ref = result["provider_ref"]
+                        if not isinstance(provider_ref, str) \
+                                or len(provider_ref) > 128 \
+                                or _audit_secret_field(
+                                    provider_ref,
+                                    "provider_ref"):
+                            valid_result = False
+                            provider_ref = None
+                    if not valid_result:
+                        status, detail = (
+                            "failed",
+                            "sender_result_invalid: status/evidence_label/provider_ref outside contract; nothing claimed sent")  # noqa: E501
+                        evidence = "fixture" if \
+                            parsed["fixture"] else "live"
+                    elif parsed["fixture"] and result[
+                            "evidence_label"] == "live":
+                        status, detail = (
+                            "failed",
+                            "fixture_as_live_refused: fixture delivery is never live")  # noqa: E501
+                        evidence = "fixture"
+                    else:
+                        status = result["status"]
+                        detail = str(result.get("detail")
+                                     or f"sender reported "
+                                        f"{status}")[:300]
+                        if _audit_secret_field(detail,
+                                               "detail") or re.search(
+                                r"(?i)\b(?:token|password|"
+                                r"passwd|secret|api[_-]?key)"
+                                r"\s*[:=]\s*\S{8,}", detail):
+                            detail = (f"sender reported "
+                                      f"{status} (detail withheld: secret/path shaped)")  # noqa: E501
+                        evidence = result["evidence_label"]
+                    handed = status in (
+                        "handed_off", "received", "acked",
+                        "nacked")
+                    received = status in (
+                        "received", "acked", "nacked")
+                    acked = status == "acked"
+                    retry_at = None
+                    if status in ("nacked", "failed") and \
+                            attempt < parsed["max_attempts"]:
+                        backoff = parsed["retry_backoff_s"] \
+                            * (2 ** (attempt - 1))
+                        retry_at = _delivery_now(
+                            clock, now) + backoff \
+                            if clock is not None \
+                            else started + backoff
+                        retry_plan.append({
+                            "envelope_hash":
+                                envelope["envelope_hash"],
+                            "channel": envelope["channel"],
+                            "attempt": attempt,
+                            "next_attempt": attempt + 1,
+                            "backoff_s": backoff,
+                            "retry_at_epoch": retry_at})
+                    final = record(
+                        envelope, status, detail, attempt,
+                        handed_off=handed, received=received,
+                        acked=acked, evidence_label=evidence,
+                        provider_ref=provider_ref,
+                        retry_at=retry_at)
+                    if status in ("acked", "received",
+                                  "handed_off"):
+                        break
+                    if attempt == parsed["max_attempts"]:
+                        final = record(
+                            envelope, "dead_letter",
+                            "bounded attempts exhausted "
+                            f"({parsed['max_attempts']}); dead-lettered, ack is not fixed and nothing is claimed delivered", attempt,  # noqa: E501
+                            evidence_label=evidence)
+            outcomes.append({
+                "envelope_hash": envelope["envelope_hash"],
+                "event": envelope["event"],
+                "severity": envelope["severity"],
+                "channel": envelope["channel"],
+                "target_masked": envelope["target_masked"],
+                "final_status": final["status"],
+                "proof_level": final["proof"]["level"],
+                "live": final["live"],
+                "fixture": final["fixture"],
+                "receipt_hash": final["receipt_hash"]})
+    except ValueError as exc:
+        return _bad(str(exc))
+    counts = {}
+    for outcome in outcomes:
+        counts[outcome["final_status"]] = counts.get(
+            outcome["final_status"], 0) + 1
+    delivered = sum(counts.get(s, 0) for s in
+                    ("acked", "received", "handed_off"))
+    partial = bool(delivered and delivered < len(outcomes))
+    encode_only = sender is None or authorize is not True
+    public_envelopes = [{
+        k: v for k, v in envelope.items() if k != "_target"}
+        for envelope in envelopes]
+    core = {
+        "kind":
+            _DAWDAWDAWDAWDAWDAWDAWDAWDAWDAW_DELIVERY_FORMAT,
+        "action":
+            "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery",  # noqa: E501
+        "watch_hash": watch["watch_hash"],
+        "event_names": list(watch.get("event_names") or []),
+        "decisions": decisions,
+        "envelopes": public_envelopes,
+        "envelopes_total": len(envelopes),
+        "outcomes": outcomes, "outcome_counts": counts,
+        "receipts": receipts,
+        "prior_receipts": len(prior),
+        "new_receipts": len(receipts) - len(prior),
+        "chain_head_hash": (
+            receipts[-1]["receipt_hash"] if receipts
+            else "genesis"),
+        "retry_plan": retry_plan,
+        "policy": {
+            "channels": [{
+                "channel": c["channel"],
+                "renderer": c["renderer"],
+                "target_masked": c["target_masked"],
+                "target_hash": c["target_hash"],
+                "min_severity": c["min_severity"],
+                "enabled": c["enabled"]}
+                for c in parsed["channels"]],
+            "min_severity": parsed["min_severity"],
+            "cooldown_s": parsed["cooldown_s"],
+            "max_attempts": parsed["max_attempts"],
+            "retry_backoff_s": parsed["retry_backoff_s"],
+            "fixture": parsed["fixture"]},
+        "policy_spec_hash": _hash({
+            "channels": [{
+                "channel": c["channel"],
+                "renderer": c["renderer"],
+                "target_masked": c["target_masked"],
+                "target_hash": c["target_hash"],
+                "min_severity": c["min_severity"],
+                "enabled": c["enabled"]}
+                for c in parsed["channels"]],
+            "min_severity": parsed["min_severity"],
+            "cooldown_s": parsed["cooldown_s"],
+            "max_attempts": parsed["max_attempts"],
+            "retry_backoff_s": parsed["retry_backoff_s"],
+            "fixture": parsed["fixture"]}),
+        "authorize": authorize is True,
+        "sender_called": any(
+            r.get("status") == "attempted"
+            for r in receipts[len(prior):]),
+        "sender_injected": sender is not None,
+        "encode_only": encode_only,
+        "delivery": ("encode_only_no_sender"
+                     if sender is None else
+                     "suppressed_unauthorized"
+                     if authorize is not True else
+                     "attempted_via_injected_sender"),
+        "partial_delivery": partial,
+        "live_acks": sum(1 for o in outcomes
+                         if o["final_status"] == "acked"
+                         and o["live"]),
+        "fixture_acks": sum(1 for o in outcomes
+                            if o["final_status"] == "acked"
+                            and o["fixture"]),
+        "fixture": parsed["fixture"],
+        "ack_is_not_fixed": True,
+        "deployed": False, "published": False,
+        "publish_status": "not_published",
+        "external_send_claimed": False,
+        "live_delivery_claimed": False,
+        "scheduler_claimed": False,
+        "persistence_claimed": False,
+        "proof_levels": ["encoded", "handed_off",
+                         "received", "acked"],
+        "proof": "encoded envelopes plus hash-chained receipts over injected-sender-reported outcomes; encoded!=handed_off!=received!=acked, ack!=fixed, fixture!=live, unkeyed hash consistency only"}  # noqa: E501
+    report = {**core, "report_hash": _hash(core)}
+    return {"ok": True, **report,
+            "delivery_report": report,
+            "digest": ("gallery delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery: "  # noqa: E501
+                       f"{counts or 'no envelopes'}"
+                       f"{' partial' if partial else ''}"
+                       f"{' encode-only' if encode_only else ''}; deployed=false published=false, ack is not a fix")}  # noqa: E501
+
+
+def _gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify(  # noqa: E501
+        report, watch_receipt=None, policy=None):
+    report, problem = _audit_unwrap(
+        report, "gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_report")  # noqa: E501
+    if problem:
+        return _bad(problem)
+    if isinstance(report, dict) and isinstance(
+            report.get("delivery_report"), dict):
+        report = report["delivery_report"]
+    if not isinstance(report, dict) or report.get("kind") != \
+            _DAWDAWDAWDAWDAWDAWDAWDAWDAWDAW_DELIVERY_FORMAT:
+        return _bad(
+            "gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_report must be a "  # noqa: E501
+            f"{_DAWDAWDAWDAWDAWDAWDAWDAWDAWDAW_DELIVERY_FORMAT} from action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery (POST-only)")  # noqa: E501
+    field = _audit_secret_field(
+        report, "gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_report")  # noqa: E501
+    if field:
+        return _bad(
+            f"{field} carries a secret or filesystem path; verify refuses and never echoes it")  # noqa: E501
+    findings = []
+    core = {k: v for k, v in report.items()
+            if k not in ("report_hash", "ok", "digest",
+                         "delivery_report")}
+    if _hash(core) != report.get("report_hash"):
+        findings.append("report_hash_mismatch")
+    for claim, finding in (
+            ("deployed", "deployed_claim_forged"),
+            ("published", "published_claim_forged"),
+            ("external_send_claimed",
+             "external_send_claim_forged"),
+            ("live_delivery_claimed",
+             "live_delivery_claim_forged"),
+            ("scheduler_claimed", "scheduler_claim_forged"),
+            ("persistence_claimed",
+             "persistence_claim_forged")):
+        if report.get(claim) is not False:
+            findings.append(finding)
+    if report.get("publish_status") != "not_published":
+        findings.append("publish_status_claim_forged")
+    if report.get("ack_is_not_fixed") is not True:
+        findings.append("ack_fixed_claim_forged")
+    if report.get("policy_spec_hash") != _hash(
+            report.get("policy")):
+        findings.append("policy_spec_seal_mismatch")
+    try:
+        chain = _verify_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_chain(  # noqa: E501
+            report.get("receipts"))
+    except ValueError:
+        chain = []
+        findings.append("receipt_chain_broken")
+    if chain and report.get("chain_head_hash") != \
+            chain[-1]["receipt_hash"]:
+        findings.append("chain_head_mismatch")
+    envelopes = report.get("envelopes")
+    if not isinstance(envelopes, list):
+        findings.append("envelopes_not_a_list")
+        envelopes = []
+    for envelope in envelopes:
+        if not isinstance(envelope, dict):
+            findings.append("envelope_not_an_object")
+            continue
+        body = {k: v for k, v in envelope.items()
+                if k not in ("envelope_hash", "rendered")}
+        if envelope.get("envelope_hash") != _hash(body) \
+                or envelope.get("rendered_hash") != _hash(
+                    envelope.get("rendered")):
+            findings.append("envelope_hash_mismatch")
+        if envelope.get("channel") not in \
+                GALLERY_WATCH_DELIVERY_CHANNELS:
+            findings.append("channel_outside_allowlist")
+        if "_target" in envelope or "target" in envelope:
+            findings.append("raw_target_in_report")
+        masked = envelope.get("target_masked")
+        if not isinstance(masked, str) or "***" not in masked:
+            findings.append("masked_target_missing")
+    outcomes = report.get("outcomes")
+    if not isinstance(outcomes, list):
+        findings.append("outcomes_not_a_list")
+        outcomes = []
+    counts = {}
+    for outcome in outcomes:
+        if not isinstance(outcome, dict) or outcome.get(
+                "final_status") not in \
+                GALLERY_WATCH_DELIVERY_STATUSES:
+            findings.append("outcome_status_outside_vocabulary")
+            continue
+        counts[outcome["final_status"]] = counts.get(
+            outcome["final_status"], 0) + 1
+        if outcome["final_status"] == "acked" and \
+                outcome.get("fixture") and \
+                outcome.get("live"):
+            findings.append("fixture_as_live")
+    if report.get("outcome_counts") != counts:
+        findings.append("outcome_counts_mismatch")
+    delivered = sum(counts.get(s, 0) for s in
+                    ("acked", "received", "handed_off"))
+    if report.get("partial_delivery") is not bool(
+            delivered and delivered < len(outcomes)):
+        findings.append("partial_delivery_mismatch")
+    if report.get("live_acks") != sum(
+            1 for o in outcomes if isinstance(o, dict)
+            and o.get("final_status") == "acked"
+            and o.get("live")):
+        findings.append("live_acks_mismatch")
+    if report.get("fixture_acks") != sum(
+            1 for o in outcomes if isinstance(o, dict)
+            and o.get("final_status") == "acked"
+            and o.get("fixture")):
+        findings.append("fixture_acks_mismatch")
+    if watch_receipt not in (None, "") \
+            or policy not in (None, ""):
+        try:
+            watch = _delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt_for_delivery(  # noqa: E501
+                watch_receipt)
+            parsed = _parse_delivery_policy(policy)
+            derived, _decisions = \
+                _delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_envelopes(  # noqa: E501
+                    watch, parsed)
+            if [e["envelope_hash"] for e in derived] != [
+                    e.get("envelope_hash")
+                    for e in envelopes
+                    if isinstance(e, dict)]:
+                findings.append("envelopes_do_not_rederive")
+            if report.get("watch_hash") != watch["watch_hash"]:
+                findings.append("watch_hash_mismatch")
+        except ValueError:
+            findings.append("rederive_inputs_refused")
+    valid = not findings
+    return {"ok": True,
+            "action": "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify",  # noqa: E501
+            "valid": valid, "findings": findings,
+            "outcome_counts": counts,
+            "partial_delivery": report.get("partial_delivery"),
+            "chain_head_hash": report.get("chain_head_hash"),
+            "report_hash": report.get("report_hash"),
+            "deployed": False, "published": False,
+            "publish_status": "not_published",
+            "ack_is_not_fixed": True,
+            "proof": "delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery report re-derived; ack is not a fix, fixture is not live, deployment requires a host receipt this organ cannot issue"}  # noqa: E501
+
 def parse_ask(text: str) -> dict[str, Any]:
     if not isinstance(text, str):
         return _bad("ask text must be a string")
@@ -25635,6 +26376,15 @@ def parse_ask(text: str) -> dict[str, Any]:
     if low in ("describe world kernel", "world kernel contracts",
                "what can world render do"):
         return {"action": "describe"}
+    if "gallery delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch" in low and (re.search(
+            r"\b(deliver|send|notify|verify|recompute)\b",
+            low)):
+        # PR645 audit-watch delivery plain words encode
+        # only; authorize/sender never ride plain words, a
+        # delivery attempt needs POST + injected sender.
+        if re.search(r"\b(verify|recompute)\b", low):
+            return {"action": "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify"}
+        return {"action": "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery"}
     if re.search(r"^(?:verify |recompute )?watch\b", low) and "gallery delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit" in low:
         # PR626 audit-watch plain words: receipt-only, no
         # sender called, deployed/published stay False.
@@ -26548,6 +27298,8 @@ def world_render(action: str = "describe", scene: Any = None,
                      Any = None,
                  gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth:
                      Any = None,
+                 gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_report:
+                     Any = None,
                  delivery_sender: Any = None,
                  delivery_clock: Any = None
                  ) -> dict[str, Any]:
@@ -27050,7 +27802,9 @@ def world_render(action: str = "describe", scene: Any = None,
             ("gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth", gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth),
             ("gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt", gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt),
             ("gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_report", gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_report),
-            ("gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt", gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt))
+            ("gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt", gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt),
+            ("gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt", gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt),
+            ("gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_report", gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_report))
             # authorize/sender/clock never ride plain words:
             # ask delivery is encode-only by construction.
             if value is not None and value != ""}
@@ -27086,10 +27840,16 @@ def world_render(action: str = "describe", scene: Any = None,
         return _gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit(gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_report, gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt, gallery_watch_delivery_policy)
     if action == "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_verify":
         return _gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_verify(gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt, gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_report, gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt, gallery_watch_delivery_policy)
+    if action == "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch" and gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_report not in (None, ""):
+        return _bad("gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_report only applies to action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify, not action=gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch (refused, never silently ignored)")
     if action == "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch":
         return _gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch(gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_receipt, gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_report, gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt, gallery_watch_delivery_policy, previous_gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch, gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_label, gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_finding_severities, gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor, gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop, gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth)
     if action == "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify":
         return _gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify(gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt)
+    if action == "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery":
+        return _gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery(gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt, gallery_watch_delivery_policy, gallery_watch_delivery_authorize, gallery_watch_delivery_prior, gallery_watch_delivery_now, sender=delivery_sender, clock=delivery_clock)
+    if action == "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify":
+        return _gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify(gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_report, gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_receipt, gallery_watch_delivery_policy)
     if action == "describe":
         return {"ok": True, "engine": ENGINE_VERSION,
                 "actions": list(ACTIONS), "presets": list(PRESETS),
@@ -27384,6 +28144,7 @@ def world_render(action: str = "describe", scene: Any = None,
                          "gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_event_severity": dict(_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_EVENT_SEVERITY),
                          "gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_findings": dict(GALLERY_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_FINDINGS),
                          "gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_events": list(GALLERY_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_EVENTS),
+                         "gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_event_severity": dict(_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_EVENT_SEVERITY),
                          "verify_timeout_s": VERIFY_TIMEOUT_S},
                 "animation_formats": list(ANIMATION_FORMATS),
                 "mp4": _provision_contract("mp4"),
@@ -30449,6 +31210,8 @@ def register(registry: Any) -> None:
             "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_verify": Capability.MEM_READ,
             "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch": Capability.MEM_READ,
             "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify": Capability.MEM_READ,
+            "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery": Capability.MEDIA,
+            "gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify": Capability.MEM_READ,
         },
         needs_brain=False,
         annotations={"idempotent": True, "open_world": False},
@@ -31056,6 +31819,7 @@ def register(registry: Any) -> None:
             "gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_floor": "str",
             "gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop": "str",
             "gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth": "str",
+            "gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_report": "str — POST-only payload, hash-verified, never rides a query string",
         },
         examples=["render a bouncing ball scene",
                   "make a solar system seed 7",
@@ -31301,6 +32065,8 @@ def register(registry: Any) -> None:
             gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop:
                 str = "",
             gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth:
+                str = "",
+            gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_report:
                 str = ""
             ) -> dict[str, Any]:
         return world_render(
@@ -31566,4 +32332,6 @@ def register(registry: Any) -> None:
             gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop=
             gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_ack_rate_drop or None,
             gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth=
-            gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth or None)
+            gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_dead_letter_growth or None,
+            gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_report=
+            gallery_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_report or None)

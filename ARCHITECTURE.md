@@ -662,6 +662,8 @@ Gallery delivery audit (stacked on #620): read-only audit+verify over PR620 deli
 
 Gallery audit-watch (stacked on #626): receipt-only audit-watch+verify over PR626 delivery-audit receipts on world_render closing delivery -> delivery-audit -> audit-watch, previous receipt hash-verified strict, sealed thresholds, closed events baseline/no_change/new_finding/finding_resolved/dead_letter_growth/ack_rate_drop/fixture_as_live/recovered/rung_down incl fixture-as-live alarm every poll, verify re-derives refusing forged authority, plain-word + GET pure-read rung-down, previous/watch-receipt POST-only delivery POST-only, deployed/published always false, no sender called, fixture!=live ack/watch!=fixed, unkeyed sha256 consistency not authenticity; census unchanged 1188/83 delta-derived CI-unproven. Canonical PR162 chain and PR159 untouched.
 
+Gallery audit-watch delivery (stacked on #645): delivery+verify over PR645 audit-watch receipts on world_render, hash-verified watch tamper rung-down sender not called, injected sender only encode-only surface, strict-bool authorize, masked/hashed targets, sealed policy spec, dedupe/cooldown forged-prior refused, retry/dead-letter partial named, hash-chained ack/nack/partial, fixture!=live ack/watch!=fixed, delivery POST-only verify GET pure-read report POST-only, deployed/published always false, unkeyed sha256 consistency not authenticity; census unchanged 1188/83 delta-derived CI-unproven. Canonical PR162 chain and PR159 untouched.
+
 ---
 
 ## 13. Non-goals
