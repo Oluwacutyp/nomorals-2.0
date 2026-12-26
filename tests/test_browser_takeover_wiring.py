@@ -14,8 +14,6 @@ from __future__ import annotations
 import tempfile
 from typing import Any
 
-import pytest
-
 from nomorals.agents.context import build_context
 from nomorals.agents.partner_runtime import PartnerRuntime
 from nomorals.browser.challenge import ChallengeSolver
@@ -23,7 +21,6 @@ from nomorals.browser.takeover import TakeoverConfig, TakeoverManager
 from nomorals.core.config import load_settings
 from nomorals.social.chat.base import ChatAdapter, ChatKind, ChatMessage, ChatRef, SendResult
 from nomorals.social.chat.gateway import ChatGateway
-
 
 CF_HTML = (
     "<html><head><title>Just a moment...</title></head><body>"

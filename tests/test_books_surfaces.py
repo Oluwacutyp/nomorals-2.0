@@ -15,13 +15,10 @@ import sys
 import threading
 import types
 
-import pytest
-
 from nomorals.agents.partner import runtime_search
 from nomorals.agents.partner.runtime_search import RuntimeSearchMixin
 from nomorals.books.standalone import books_status, render_books_status
 from nomorals.core.policy import Capability
-
 
 # ── brain tools ─────────────────────────────────────────────────────
 
@@ -285,9 +282,7 @@ def test_explicit_chapters_not_clamped(monkeypatch):
 # ── public commands + output family ─────────────────────────────────
 
 def test_books_and_novel_are_public():
-    from nomorals.social.chat.control import (PUBLIC_COMMANDS,
-                                              caller_may_run,
-                                              public_menu_text)
+    from nomorals.social.chat.control import PUBLIC_COMMANDS, caller_may_run, public_menu_text
 
     assert "books" in PUBLIC_COMMANDS
     assert "novel" in PUBLIC_COMMANDS
@@ -300,9 +295,7 @@ def test_books_and_novel_are_public():
 
 
 def test_book_output_family():
-    from nomorals.social.chat.output_style import (emoji_for,
-                                                   family_for,
-                                                   is_system_kind)
+    from nomorals.social.chat.output_style import emoji_for, family_for, is_system_kind
 
     for kind in ("book", "books", "library"):
         assert is_system_kind(kind), kind

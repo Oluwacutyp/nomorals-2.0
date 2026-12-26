@@ -3,9 +3,9 @@
 import pytest
 
 from nomorals.tools.browser import (
+    _RENDERED_ACTIONS,
     RenderedBrowserSession,
     _playwright_available,
-    _RENDERED_ACTIONS,
     get_rendered_session,
 )
 

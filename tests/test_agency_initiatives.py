@@ -7,8 +7,8 @@ import time
 
 import pytest
 
-from nomorals.agency.initiatives import Initiative, InitiativeStore
 from nomorals.agency.deliberation import DeliberationLoop
+from nomorals.agency.initiatives import Initiative, InitiativeStore
 from nomorals.storage.db import Database
 
 

@@ -15,7 +15,7 @@ from unittest.mock import patch
 from nomorals.core.retry import CircuitBreaker
 from nomorals.llm.base import LLMResponse, Message
 from nomorals.llm.brain import Brain, explain_failure, get_brain, reset_brain
-from nomorals.llm.broker import BrokerConstraints, ModelBroker
+from nomorals.llm.broker import ModelBroker
 from nomorals.llm.capabilities import Capability, ModelCard
 from nomorals.llm.providers.mock import MockProvider
 from nomorals.llm.router import LLMRouter

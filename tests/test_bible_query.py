@@ -1,8 +1,9 @@
 """Wave-94 bible parity: bible_query paging/status/honest errors.
 Fixture service only — no network."""
 import unittest
-from nomorals.tools.bible import (BIBLE_QUERY_VERSIONS,
-                                  format_bible_query, bible_query)
+
+from nomorals.tools.bible import BIBLE_QUERY_VERSIONS, bible_query, format_bible_query
+
 
 def _service(tail):
     if tail.startswith("search "):

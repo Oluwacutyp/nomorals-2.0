@@ -16,8 +16,8 @@ class EmbedderAutoModeTests(unittest.TestCase):
 
     def test_auto_skips_mock_provider(self):
         """Auto mode should not use mock embeddings (not semantic)."""
-        from nomorals.llm.router import LLMRouter
         from nomorals.llm.providers.mock import MockProvider
+        from nomorals.llm.router import LLMRouter
 
         router = LLMRouter()
         router.add(MockProvider(), name="mock")
@@ -126,14 +126,16 @@ class AdaptiveFilterTests(unittest.TestCase):
 
 class AutonomyDefaultTests(unittest.TestCase):
     def test_default_mode_is_auto(self):
-        from nomorals.agents.autonomy import AutonomyAgent
         import inspect
+
+        from nomorals.agents.autonomy import AutonomyAgent
         sig = inspect.signature(AutonomyAgent.__init__)
         self.assertEqual(sig.parameters["mode"].default, "auto")
 
     def test_config_default_is_auto(self):
-        from nomorals.core.config import PartnerSettings
         import dataclasses
+
+        from nomorals.core.config import PartnerSettings
         for f in dataclasses.fields(PartnerSettings):
             if f.name == "autonomy_mode":
                 # Check default via default_factory or default
@@ -145,8 +147,8 @@ class AutonomyDefaultTests(unittest.TestCase):
 
 class RouterVerifyTests(unittest.TestCase):
     def test_verify_reports_mock_ok(self):
-        from nomorals.llm.router import LLMRouter
         from nomorals.llm.providers.mock import MockProvider
+        from nomorals.llm.router import LLMRouter
 
         router = LLMRouter()
         router.add(MockProvider(), name="mock")

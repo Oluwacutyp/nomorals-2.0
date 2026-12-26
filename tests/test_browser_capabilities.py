@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
-from nomorals.browser import BrowserError, BrowserService, RenderedTab
+from nomorals.browser import BrowserError, BrowserService
 from nomorals.browser.daemon import _handle_op
 from nomorals.browser.service import _mask_proxy, _mime_category
 from nomorals.core.errors import ToolError

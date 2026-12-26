@@ -29,7 +29,6 @@ from nomorals.agents.power import PowerMode
 from nomorals.core.errors import ToolError
 from nomorals.storage.db import Database
 
-
 # ── fixtures ──────────────────────────────────────────────────────────────
 
 CLEAN_MODULE = '"""A tiny shipped widget."""\n\n\ndef widget():\n    return 42\n'

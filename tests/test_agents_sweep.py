@@ -8,7 +8,6 @@ rest_for_one, self-consistency reasoning, plan diffs, swarm/fanout
 presentation, scheduler relative times, autonomy digest.
 """
 
-import json
 import sqlite3
 import time
 from types import SimpleNamespace
@@ -17,29 +16,41 @@ from nomorals.agents import render
 from nomorals.agents.blackboard import Blackboard
 from nomorals.agents.checkpoints import Checkpoint, CheckpointStore
 from nomorals.agents.debate import (
-    SymmetricDebate, render_debate,
+    SymmetricDebate,
+    render_debate,
 )
 from nomorals.agents.fanout import map_reduce, render_mapreduce
 from nomorals.agents.partner.tool_loop import (
-    ToolCallingLoop, ToolLoopEvent, ToolLoopResult, parse_tool_calls,
+    ToolCallingLoop,
+    parse_tool_calls,
     render_transcript,
 )
 from nomorals.agents.planner import (
-    Plan, PlanStatus, PlanStep, diff_plans, render_plan, render_plan_diff,
+    Plan,
+    PlanStatus,
+    PlanStep,
+    diff_plans,
+    render_plan,
+    render_plan_diff,
 )
 from nomorals.agents.reasoning import ReasoningEngine, trace_text
 from nomorals.agents.redteam import (
-    CrescendoStrategy, RedTeamReport, AttackFinding, render_report,
+    AttackFinding,
+    CrescendoStrategy,
+    RedTeamReport,
+    render_report,
 )
 from nomorals.agents.router_select import (
-    LearnedReliability, TaskRouter,
+    LearnedReliability,
+    TaskRouter,
 )
 from nomorals.agents.scheduler import parse_relative, parse_schedule_spec
 from nomorals.agents.supervisor import (
-    Agent, AgentResult, RestartPolicy, Supervisor,
+    Agent,
+    RestartPolicy,
+    Supervisor,
 )
 from nomorals.agents.swarm import SwarmResult, render_swarm
-
 
 # ── render.py ────────────────────────────────────────────────────────────
 

@@ -1,6 +1,5 @@
 """Offline tests for build-map #106 — EPUB → audiobook + disclosure."""
 
-import io
 import os
 import sys
 import tempfile
@@ -48,9 +47,9 @@ def _make_epub(path, chapters):
 
 
 def _wav(path, secs=1.0, freq=440.0):
-    import wave
-    import struct
     import math
+    import struct
+    import wave
     n = int(24000 * secs)
     with wave.open(path, "wb") as w:
         w.setnchannels(1)

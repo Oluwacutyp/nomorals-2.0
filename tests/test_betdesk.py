@@ -11,23 +11,19 @@ signal engine must refuse to call it — a timed alert needs a clock.
 import hashlib
 import json
 import math
-import os
 import random
-import time
 from types import SimpleNamespace
 
-import pytest
-
-from nomorals.agents.betdesk import BettingDesk
-from nomorals.agents.betdesk import lab
-from nomorals.agents.betdesk.collectors import (
-    ProviderSpec, collect_provider, import_rounds_file)
+from nomorals.agents.betdesk import BettingDesk, lab
+from nomorals.agents.betdesk.collectors import ProviderSpec, collect_provider, import_rounds_file
 from nomorals.agents.betdesk.crash import CrashRound, CrashStore
 from nomorals.agents.betdesk.jobs import ensure_betdesk_jobs
 from nomorals.agents.betdesk.signals import SignalEngine
 from nomorals.agents.betdesk.sources import (
-    betting_status, ensure_betting_sources, ensure_provisioning)
-
+    betting_status,
+    ensure_betting_sources,
+    ensure_provisioning,
+)
 
 # ── synthetic round streams ────────────────────────────────────────────
 
@@ -230,8 +226,7 @@ def test_betting_sources_register_idempotently():
 
 
 def test_provisioning_registers_desk_services():
-    from nomorals.accounts.provisioning import (
-        get_provision_service, validate_service_token)
+    from nomorals.accounts.provisioning import get_provision_service, validate_service_token
     ids = ensure_provisioning()
     assert ids == ["odds-api", "football-data"]
     svc = get_provision_service("oddsapi")  # alias resolves

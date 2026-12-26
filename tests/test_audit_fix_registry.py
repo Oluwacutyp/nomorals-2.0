@@ -9,9 +9,6 @@ from __future__ import annotations
 
 import gzip
 import http.server
-import json
-import os
-import socket
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,11 +16,10 @@ from types import SimpleNamespace
 import pytest
 
 from nomorals.core.config import APISettings, Settings, _validate
-from nomorals.core.errors import ConfigError, ToolError, ValidationError
-from nomorals.core.http import HttpClient, RequestError, http_urlopen
+from nomorals.core.errors import ConfigError, ValidationError
+from nomorals.core.http import HttpClient, RequestError
 from nomorals.core.policy import Capability, CapabilitySet, Policy
 from nomorals.tools.registry import OpResult, ToolRegistry
-
 
 # ── helpers ──────────────────────────────────────────────────────────────
 
@@ -326,8 +322,8 @@ def test_sandbox_env_cannot_override_scrubbed_keys(tmp_path: Path):
 
 
 def test_sandbox_refuses_rlimit_by_default(monkeypatch, tmp_path: Path):
-    from nomorals.tools import shell as _shell
     from nomorals.core.errors import SandboxError
+    from nomorals.tools import shell as _shell
 
     monkeypatch.setattr(_shell, "detect_backend", lambda backend="auto": "rlimit")
     with pytest.raises(SandboxError):

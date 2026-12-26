@@ -5,7 +5,6 @@ repo is faked via LATENTSYNC_REPO pointing at a temp dir containing
 scripts/inference.py.
 """
 
-import os
 import subprocess
 import types as _types
 import wave
@@ -13,18 +12,18 @@ from pathlib import Path
 
 import pytest
 
+from nomorals.agents.coremind import _avatar_intent, understand
 from nomorals.media_edit.avatar import (
     AvatarError,
     NotConfigured,
+    _audio_duration_s,
+    _resolve_audio,
+    _run_wav2lip,
     avatar_available,
     latentsync_repo,
     list_backends,
     talking_head,
-    _audio_duration_s,
-    _resolve_audio,
-    _run_wav2lip,
 )
-from nomorals.agents.coremind import _avatar_intent, understand
 
 
 @pytest.fixture()

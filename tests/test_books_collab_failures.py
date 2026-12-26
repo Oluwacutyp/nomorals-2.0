@@ -24,8 +24,6 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-import pytest
-
 import nomorals.books.collab as collab_mod
 import nomorals.books.voiceprint as vp_mod
 from nomorals.books.collab import CollaborativeSession, CriticAgent

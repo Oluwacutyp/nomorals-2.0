@@ -18,11 +18,10 @@ from nomorals.browser.agent import (
     CONSEQUENTIAL_KINDS,
     Action,
     AgentLoop,
-    Decision,
     Observation,
     Page,
 )
-from nomorals.browser.llm_decider import LLMDecider, build_llm_decider
+from nomorals.browser.llm_decider import build_llm_decider
 
 
 class FakeBrain:

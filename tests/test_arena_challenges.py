@@ -12,7 +12,10 @@ from __future__ import annotations
 
 import unittest
 
-from nomorals.agents.arena import challenge_packs  # noqa: F401  (side-effect import)
+from nomorals.agents.arena import (
+    challenge_packs,  # noqa: F401  (side-effect import)
+    sampling,
+)
 from nomorals.agents.arena.challenges import is_challenge, validate_pack
 from nomorals.agents.arena.topics import (
     TOPIC_BANK,
@@ -21,7 +24,6 @@ from nomorals.agents.arena.topics import (
     topic_text,
     topics_in,
 )
-from nomorals.agents.arena import sampling
 
 PACK_MODULES = {
     "chall_systems": ("nomorals.agents.arena.challenge_packs.systems",

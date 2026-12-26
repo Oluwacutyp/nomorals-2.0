@@ -88,9 +88,12 @@ class CatalogPinningTests(_ArenaCase):
     def test_dice_catalog_pinned_everywhere(self):
         from nomorals.arena import binding, departments
         from nomorals.arena.dice import (
-            DICE_COMMAND_INTENTS, catalog_entries,
-            control_entries, dice_integrator_bundle,
-            parity_cells)
+            DICE_COMMAND_INTENTS,
+            catalog_entries,
+            control_entries,
+            dice_integrator_bundle,
+            parity_cells,
+        )
         from nomorals.social.chat import control, parity, wa_routes
 
         self.assertEqual(
@@ -209,12 +212,13 @@ class CatalogPinningTests(_ArenaCase):
 
     def test_rich_list_dice_button_lands_on_dice_leaf(self):
         from nomorals.arena import departments
-        from nomorals.arena.card_delivery import (
-            rich_list_card_actions)
+        from nomorals.arena.card_delivery import rich_list_card_actions
         from nomorals.arena.rich_list import (
-            RICH_LIST_ACTIONS, audit_rich_list,
-            catalog_entries as rich_catalog,
-            handle_rich_list_button)
+            RICH_LIST_ACTIONS,
+            audit_rich_list,
+            handle_rich_list_button,
+        )
+        from nomorals.arena.rich_list import catalog_entries as rich_catalog
         actions = {a["id"]: a
                    for a in rich_list_card_actions()}
         self.assertEqual(actions["rich_list_dice"]["command"],
@@ -244,8 +248,7 @@ class CatalogPinningTests(_ArenaCase):
 
 class PriceTests(unittest.TestCase):
     def test_prices_exact_from_36_outcomes(self):
-        from nomorals.arena.dice import (
-            dice_price, dice_prices, pick_wins)
+        from nomorals.arena.dice import dice_price, dice_prices, pick_wins
         outcomes = list(itertools.product(range(1, 7), repeat=2))
         self.assertEqual(len(outcomes), 36)
         for row in dice_prices():

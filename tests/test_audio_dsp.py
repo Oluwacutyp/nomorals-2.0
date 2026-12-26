@@ -7,7 +7,6 @@ import os
 import random
 import tempfile
 import unittest
-import wave
 from array import array
 
 from nomorals.audio.dsp import (

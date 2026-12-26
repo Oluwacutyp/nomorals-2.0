@@ -8,7 +8,6 @@ Offline by design.
 from __future__ import annotations
 
 import asyncio
-import shutil
 import tempfile
 import unittest
 

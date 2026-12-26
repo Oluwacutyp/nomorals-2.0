@@ -21,7 +21,6 @@ scheduler firing the real tool and the real ``/proposals`` round-trip.
 from __future__ import annotations
 
 import asyncio
-import os
 import threading
 import time
 from types import SimpleNamespace
@@ -29,7 +28,6 @@ from types import SimpleNamespace
 import pytest
 
 from nomorals.agents import modes as M
-
 
 # ── 1. initiative → /proposals → approve executes / deny discards ────────
 

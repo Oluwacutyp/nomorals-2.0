@@ -24,7 +24,6 @@ import io
 import json
 import os
 import shutil
-import sys
 import tempfile
 import unittest
 import zipfile
@@ -227,7 +226,12 @@ class BisectContract(unittest.TestCase):
 
     def test_predicate_kinds_and_skip(self):
         from nomorals.agents.apkforge.bisect import (
-            ABSENT, FOUND, SKIP, evaluate_predicate, parse_predicate)
+            ABSENT,
+            FOUND,
+            SKIP,
+            evaluate_predicate,
+            parse_predicate,
+        )
 
         dossier = {
             "permissions": [{"name": "android.permission.CAMERA"}],

@@ -6,7 +6,6 @@ the registry follows it. A registry entry without a checkable URL is a
 bug, except for the documented adapter-gated kinds.
 """
 
-import pytest
 
 from nomorals.agency.sources_registry import collect, spec_by_key
 

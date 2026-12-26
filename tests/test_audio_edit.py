@@ -9,9 +9,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 from nomorals.audio.edit import (
+    FILLERS_BY_LANG,
     Edit,
     EditableTranscript,
-    FILLERS_BY_LANG,
     _complement,
     _merge_ranges,
     _pad,

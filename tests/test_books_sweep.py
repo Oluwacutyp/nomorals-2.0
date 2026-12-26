@@ -62,7 +62,7 @@ class TestModelSweep(unittest.TestCase):
         self.assertEqual(d.takes[0]["label"], "alt-1")
 
     def test_book_progress_and_meta(self):
-        from nomorals.books.model import Book, Chapter, STATUS_WRITTEN
+        from nomorals.books.model import STATUS_WRITTEN, Book, Chapter
         b = Book(topic="t", slug="s",
                  chapters=[Chapter(number=1, status=STATUS_WRITTEN,
                                    text="w " * 400),
@@ -105,8 +105,7 @@ class TestStyles(unittest.TestCase):
         self.assertIn("T", mini)
 
     def test_beat_tree_retention(self):
-        from nomorals.books.styles import (render_beat_sheet, render_tree,
-                                            render_retention)
+        from nomorals.books.styles import render_beat_sheet, render_retention, render_tree
         beats = [{"chapter": 1, "beat": "Opening Image", "position_pct": 0.5,
                   "note": "before-world"}]
         self.assertIn("Opening Image", render_beat_sheet(beats))
@@ -143,7 +142,7 @@ class TestLorebook(unittest.TestCase):
         self.assertFalse(rx.matches("qing arrived"))
 
     def test_inject_order_and_budget(self):
-        from nomorals.books.bible import StoryBible, LorebookEntry
+        from nomorals.books.bible import LorebookEntry, StoryBible
         entries = [
             LorebookEntry(name="world", text="magic costs blood",
                           always_on=True, order=1),
@@ -166,7 +165,7 @@ class TestLorebook(unittest.TestCase):
         self.assertNotIn("blade-dancer", inj2)
 
     def test_chain_activation(self):
-        from nomorals.books.bible import StoryBible, LorebookEntry
+        from nomorals.books.bible import LorebookEntry, StoryBible
         # 'elder' fires on the window; its text mentions 'sect', which
         # chain-activates the Iron Sect entry (NovelAI/1667 behavior)
         elder = LorebookEntry(name="Elder Sable", kind="character",
@@ -181,7 +180,7 @@ class TestLorebook(unittest.TestCase):
         self.assertIn("Iron Sect", inj)
 
     def test_mention_index_and_progressions(self):
-        from nomorals.books.bible import StoryBible, BibleCharacter
+        from nomorals.books.bible import BibleCharacter, StoryBible
         b = StoryBible(
             story_slug="s", title="T",
             characters=[BibleCharacter(name="Aiko", role="protagonist")])
@@ -194,7 +193,7 @@ class TestLorebook(unittest.TestCase):
         self.assertEqual(len(b.progressions_for("aiko")), 1)
 
     def test_consistency_check_and_export(self):
-        from nomorals.books.bible import StoryBible, LorebookEntry, PlotThread
+        from nomorals.books.bible import LorebookEntry, PlotThread, StoryBible
         entries = [LorebookEntry(name=f"e{i}", text="x", always_on=True)
                    for i in range(10)]
         entries.append(LorebookEntry(name="keyless", text="y"))
@@ -246,8 +245,7 @@ class TestFictionSweep(unittest.TestCase):
         self.assertIsNotNone(nxt["next_beat"])
 
     def test_scene_beats_and_voice(self):
-        from nomorals.books.fiction import (engine_for, ChapterBrief,
-                                             Arc, StoryState)
+        from nomorals.books.fiction import ChapterBrief, engine_for
         e = engine_for("thriller", seed=7)
         voice = e.voice()
         self.assertIn("pov", voice)
@@ -272,7 +270,7 @@ class TestFictionSweep(unittest.TestCase):
         self.assertNotEqual(c["want"], c["need"])
 
     def test_xianxia_engine(self):
-        from nomorals.books.fiction import engine_for, StoryState, ENGINES
+        from nomorals.books.fiction import ENGINES, StoryState, engine_for
         self.assertIn("xianxia", ENGINES)
         e = engine_for("xianxia", seed=11)
         st = StoryState(slug="s", title="T", premise="a boy cultivates",
@@ -307,8 +305,7 @@ class TestContinuationSweep(unittest.TestCase):
         return StoryContinuer(ctx), tmp
 
     def _bible(self):
-        from nomorals.books.bible import (StoryBible, BibleCharacter,
-                                          PlotThread, LorebookEntry)
+        from nomorals.books.bible import BibleCharacter, LorebookEntry, PlotThread, StoryBible
         return StoryBible(
             story_slug="s", title="T", pov="third", tense="past",
             tone=["dark"], voice_notes="lean and brutal",
@@ -350,7 +347,6 @@ class TestContinuationSweep(unittest.TestCase):
         self.assertGreater(s_good, s_bad)
 
     def test_takes_and_summary(self):
-        from nomorals.books.continuation import StoryContinuer
         sc, tmp = self._continuer()
         b = self._bible()
         # heuristic takes vary by seed salt
@@ -365,7 +361,6 @@ class TestContinuationSweep(unittest.TestCase):
         self.assertIn("[ch.1]", b.arc_summary)
 
     def test_write_one_takes(self):
-        from nomorals.books.continuation import StoryContinuer
         sc, tmp = self._continuer()
         b = self._bible()
         sc.reader.chapter_text = lambda slug, n: "Aiko drew the blade."
@@ -436,7 +431,7 @@ class TestOutlineSweep(unittest.TestCase):
 
 class TestForgeSweep(unittest.TestCase):
     def _book(self):
-        from nomorals.books.model import Book, Chapter, STATUS_WRITTEN
+        from nomorals.books.model import STATUS_WRITTEN, Book, Chapter
         b = Book(topic="t", slug="s", title="Test Book", author="Devon",
                  language="en", genre="essay", description="a test")
         b.chapters = [Chapter(number=1, title="First",
@@ -521,8 +516,7 @@ class TestSourcesSweep(unittest.TestCase):
         self.assertFalse(g.verified)
 
     def test_download_story(self):
-        from nomorals.books.sources import (SourceAdapter, StoryMeta,
-                                            Chapter, normalize_url)
+        from nomorals.books.sources import Chapter, SourceAdapter, StoryMeta
         meta = StoryMeta(title="T", url="https://x.com/n", source="fake")
 
         class FakeAdapter(SourceAdapter):
@@ -619,7 +613,7 @@ class TestLibrarySweep(unittest.TestCase):
 
 class TestReaderSweep(unittest.TestCase):
     def _reader(self):
-        from nomorals.books.reader import StoryReader, FollowedStory
+        from nomorals.books.reader import FollowedStory, StoryReader
         from nomorals.books.sources import Chapter
         ctx, tmp = _ctx()
         r = StoryReader(ctx)
@@ -870,8 +864,7 @@ class TestCollabSweep(unittest.TestCase):
         self.assertTrue(c2.issues)
 
     def test_session_with_sheet(self):
-        from nomorals.books.collab import (CollaborativeSession,
-                                           CharacterSheet)
+        from nomorals.books.collab import CharacterSheet, CollaborativeSession
         sess = CollaborativeSession("s1")
         sheet = CharacterSheet(name="Mara", speech_tics=["Listen."],
                                rhythm="short bursts")
@@ -895,7 +888,6 @@ class TestCollabSweep(unittest.TestCase):
 
 class TestToolsSweep(unittest.TestCase):
     def test_register_integrity(self):
-        import re
 
         class FakeRegistry:
             def __init__(self):

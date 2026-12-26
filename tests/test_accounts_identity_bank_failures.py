@@ -27,8 +27,8 @@ import json
 
 import pytest
 
-from nomorals.accounts import identity_bank as IB
 from nomorals.accounts import failures as acct_fail
+from nomorals.accounts import identity_bank as IB
 from nomorals.storage.db import Database
 
 

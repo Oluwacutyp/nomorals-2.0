@@ -10,9 +10,10 @@ import tempfile
 import unittest
 from types import SimpleNamespace
 
+from nomorals.books.bible import BibleBuilder
+
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from nomorals.books.bible import BibleBuilder
 from nomorals.books.continuation import StoryContinuer
 
 

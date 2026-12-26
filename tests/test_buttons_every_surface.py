@@ -213,8 +213,7 @@ class DegradeSurfacesTest(unittest.TestCase):
         # replying "1" resolves to the command exactly once.
         self.assertIn("1. ✅ Approve", web._parts[chat.key][0])
         self.assertNotIn("/drafts post 3", web._parts[chat.key][0])
-        from nomorals.social.chat.numbered_actions import (
-            resolve_numbered)
+        from nomorals.social.chat.numbered_actions import resolve_numbered
         self.assertEqual(resolve_numbered(chat.key, "1"),
                          "/drafts post 3")
 

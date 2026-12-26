@@ -31,7 +31,6 @@ Verdict notes (full grounds in SURVEY.md):
 """
 
 import json
-import os
 import tempfile
 import time
 from types import SimpleNamespace

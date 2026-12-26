@@ -7,22 +7,27 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-import pytest
-
 from nomorals.agency.adapters import (
-    AgencyAuthority, DealsAdapter, GigsAdapter, LeadsAdapter,
-    NewsAdapter, PlannerAdapter, WeatherAdapter,
+    AgencyAuthority,
+    DealsAdapter,
+    GigsAdapter,
+    LeadsAdapter,
+    NewsAdapter,
+    PlannerAdapter,
+    WeatherAdapter,
 )
 from nomorals.agency.initiatives import InitiativeStore
 from nomorals.agency.proactive import (
-    LEAD_QUIET_S, detect_triggers, fire_triggers,
-    load_proactive_state, save_proactive_state,
+    LEAD_QUIET_S,
+    detect_triggers,
+    fire_triggers,
+    load_proactive_state,
+    save_proactive_state,
 )
 from nomorals.agency.systems import ActiveSystems
 from nomorals.agency.wiring import ensure_agency_shift_job
 from nomorals.core.policy import CapabilitySet, PermissionGradient, Policy
 from nomorals.storage.db import Database
-
 
 # ── fakes (adapter surface) ──────────────────────────────────────
 
@@ -353,7 +358,9 @@ def test_deals_trigger_reverifies_and_completes_within_mandate(tmp_path):
     from functools import partial
 
     from nomorals.finance.mandate import (
-        MandateStore, check_mandate, issue_mandate,
+        MandateStore,
+        check_mandate,
+        issue_mandate,
     )
 
     store_m = MandateStore(path=str(tmp_path / "mandates.json"))

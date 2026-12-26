@@ -98,8 +98,7 @@ def test_concurrency_env_drives_default(monkeypatch):
 
 
 def test_concurrency_negative_rejected():
-    from nomorals.browser.concurrency import (
-        ConcurrencyError, DomainConcurrency)
+    from nomorals.browser.concurrency import ConcurrencyError, DomainConcurrency
     with pytest.raises(ConcurrencyError):
         DomainConcurrency(global_cap=-1)
 
@@ -265,8 +264,7 @@ def test_agent_steps_unlimited_default_and_env(monkeypatch):
 
 
 def test_dead_modules_revived_via_status():
-    from nomorals.browser.standalone import (
-        _downloads, _playbooks, _session_health, browser_status)
+    from nomorals.browser.standalone import _downloads, _playbooks, _session_health, browser_status
     assert _playbooks()["names"]
     assert _downloads()["ok"] is True
     assert _session_health()["ok"] is True

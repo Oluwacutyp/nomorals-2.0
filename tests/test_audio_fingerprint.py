@@ -11,14 +11,12 @@ from array import array
 from pathlib import Path
 
 from nomorals.audio.fingerprint import (
-    AudioAnalysis,
     AudioReadError,
     FingerprintDB,
     analyze,
     describe_audio,
     fingerprint,
     index_own,
-    match_local_db,
     read_mono,
 )
 

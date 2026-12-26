@@ -92,7 +92,6 @@ class TrialRunPersistenceTests(unittest.TestCase):
         self.assertEqual(TrialFlow.recover_interrupted_runs(ctx), [])
 
     def test_status_shows_persisted_runs(self):
-        from nomorals.agents.trial.flow import TrialFlow
         db = Database(":memory:")
         _seed_run(db, "r-old", "interrupted", platform="x")
         ctx = _ctx(db)
@@ -102,7 +101,6 @@ class TrialRunPersistenceTests(unittest.TestCase):
         self.assertIn("interrupted", status)
 
     def test_prune_drops_old_terminal_runs(self):
-        from nomorals.agents.trial.flow import TrialFlow
         db = Database(":memory:")
         _seed_run(db, "r-ancient", "done", age_s=8 * 24 * 3600)
         _seed_run(db, "r-fresh", "done")
@@ -126,7 +124,7 @@ class BookProseVarietyTests(unittest.TestCase):
 
     def test_beat_kind_leads_differ(self):
         from nomorals.books.model import Book, Chapter
-        from nomorals.books.write import template_chapter, _beat_kind
+        from nomorals.books.write import _beat_kind, template_chapter
         # the classifier routes each beat shape to its own lead pool
         self.assertEqual(_beat_kind("how to focus for hours"), "howto")
         self.assertEqual(

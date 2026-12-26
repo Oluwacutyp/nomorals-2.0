@@ -17,22 +17,31 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 from nomorals.books.ai_tells import AI_TELLS, scan_ai_tells
 from nomorals.books.bible import build_bible
 from nomorals.books.collab import (
-    DEFAULT_MODE, CollaborativeSession,
+    DEFAULT_MODE,
+    CollaborativeSession,
 )
 from nomorals.books.craft import CRAFT_PASSES, run_craft_passes
 from nomorals.books.fiction import FictionWriter, StoryState, engine_for
 from nomorals.books.humane import (
-    DedicatedTo, character_pushback, narrator_knows_less,
-    register_guidance, silence_analysis,
+    DedicatedTo,
+    character_pushback,
+    narrator_knows_less,
+    register_guidance,
+    silence_analysis,
 )
 from nomorals.books.mechanical import (
-    delete_first_paragraph_per_scene, delete_first_paragraph_test,
-    delete_last_paragraph_test, read_aloud_check,
+    delete_first_paragraph_per_scene,
+    delete_first_paragraph_test,
+    delete_last_paragraph_test,
+    read_aloud_check,
 )
 from nomorals.books.model import Book
 from nomorals.books.styles import prose_vs_presentation
 from nomorals.books.voiceprint import (
-    build_owner_voiceprint, compare, drift_score, fingerprint,
+    build_owner_voiceprint,
+    compare,
+    drift_score,
+    fingerprint,
     fingerprint_for_character,
 )
 

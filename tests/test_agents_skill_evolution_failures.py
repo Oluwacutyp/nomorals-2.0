@@ -33,8 +33,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
-from nomorals.agents import skill_evolution as se
 from nomorals.agents import failures as af
+from nomorals.agents import skill_evolution as se
 from nomorals.agents.skill_canary import CanaryRollout
 from nomorals.core import failure_store as fs
 

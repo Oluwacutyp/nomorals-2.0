@@ -9,7 +9,6 @@ Rendered-tab tests use fake page drivers — no real browser is launched.
 """
 
 import socket
-import time
 
 import pytest
 
@@ -27,7 +26,6 @@ from nomorals.browser.service import (
     BrowserService,
     RenderedTab,
 )
-
 
 # ── errors: expanded WAF detection ───────────────────────────────────────────
 

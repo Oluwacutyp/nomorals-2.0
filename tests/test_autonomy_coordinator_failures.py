@@ -23,8 +23,6 @@ from __future__ import annotations
 
 import time
 
-import pytest
-
 import nomorals.autonomy.idle as idle_mod
 import nomorals.autonomy.weakness as weakness_mod
 from nomorals.autonomy import coordinator as coord_mod

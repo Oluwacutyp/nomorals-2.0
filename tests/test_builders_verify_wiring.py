@@ -20,7 +20,6 @@ from __future__ import annotations
 import argparse
 import io
 import shutil
-import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout

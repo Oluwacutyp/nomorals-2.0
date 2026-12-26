@@ -8,8 +8,6 @@ equals the honest control value.
 """
 from pathlib import Path
 
-import pytest
-
 from nomorals.audio import overview as ov
 
 

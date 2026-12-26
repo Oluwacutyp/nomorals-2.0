@@ -6,25 +6,22 @@ audiobook store rules + compliance, pipeline diarization/minutes,
 overview interactivity, and character lorebook/state.
 """
 
+import importlib
 import math
-import os
 import sqlite3
 import wave
 from array import array
 from pathlib import Path
 
-import importlib
-
 import pytest
 
 fpmod = importlib.import_module("nomorals.audio.fingerprint")
+from nomorals.audio import audiobook as ab
+from nomorals.audio import characters as ch
 from nomorals.audio import dsp
 from nomorals.audio import edit as ae
-from nomorals.audio import audiobook as ab
-from nomorals.audio import pipeline as vp
 from nomorals.audio import overview as ov
-from nomorals.audio import characters as ch
-
+from nomorals.audio import pipeline as vp
 
 # ---------------------------------------------------------------------------
 # helpers

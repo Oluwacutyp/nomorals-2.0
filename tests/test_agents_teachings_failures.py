@@ -33,10 +33,8 @@ Verdict notes (full grounds in SURVEY.md):
   (defensive catch-all, tail-30/33 family).
 """
 import json
-import sys
 from types import SimpleNamespace
 from unittest.mock import patch
-
 
 from nomorals.agents import failures as ag_fail
 from nomorals.agents import teachings as T

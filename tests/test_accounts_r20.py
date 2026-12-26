@@ -7,18 +7,15 @@ Offline by design — all HTTP is mocked. No network, no real secrets.
 
 from __future__ import annotations
 
-import io
 import time
 import unittest
 from unittest import mock
 
 from nomorals.accounts import (
-    AccountHealth,
     AccountManager,
     CredentialVault,
     LoginFailed,
     PasswordChangeConfig,
-    Session,
     SessionInvalid,
     SessionManager,
     change_password_on_site,

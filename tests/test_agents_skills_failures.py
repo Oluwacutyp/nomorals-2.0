@@ -35,9 +35,7 @@ Verdict notes (full grounds in SURVEY.md):
   best-effort); the decisions of every caller are identical to the
   callers' own designed failure paths.
 """
-import sys
 from unittest.mock import patch
-
 
 from nomorals.agents import failures as ag_fail
 from nomorals.agents import skills as sk

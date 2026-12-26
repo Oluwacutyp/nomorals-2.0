@@ -6,10 +6,9 @@ import unittest
 from pathlib import Path
 
 from nomorals.storage.artifacts import (
-    Artifact,
+    ARTIFACT_URI_SCHEME,
     ArtifactStore,
     Provenance,
-    ARTIFACT_URI_SCHEME,
 )
 from nomorals.storage.blob import BlobStore
 from nomorals.storage.db import Database

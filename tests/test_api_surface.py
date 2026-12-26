@@ -371,8 +371,8 @@ class TriggersTests(unittest.TestCase):
 
 class TimelineTests(unittest.TestCase):
     def setUp(self) -> None:
-        import tempfile
         import os
+        import tempfile
 
         self.tmpdir = tempfile.mkdtemp(prefix="api-timeline-")
         self.db_path = os.path.join(self.tmpdir, "nomorals.db")
@@ -418,8 +418,8 @@ class TimelineTests(unittest.TestCase):
 
 class StreamTests(unittest.TestCase):
     def setUp(self) -> None:
-        import tempfile
         import os
+        import tempfile
 
         self.tmpdir = tempfile.mkdtemp(prefix="api-stream-")
         self.db_path = os.path.join(self.tmpdir, "nomorals.db")

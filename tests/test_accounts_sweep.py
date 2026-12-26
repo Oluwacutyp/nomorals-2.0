@@ -15,9 +15,6 @@ import urllib.error
 
 import pytest
 
-from nomorals.storage.db import Database
-
-from nomorals.accounts.vault import CredentialVault
 from nomorals.accounts.manager import (
     AccountManager,
     estimate_secret_strength,
@@ -31,10 +28,8 @@ from nomorals.accounts.sessions import (
 )
 from nomorals.accounts.temp_mail import (
     CASCADE_PROVIDERS,
-    MailMessage,
-    MailTmProvider,
     PROVIDERS,
-    TempAddress,
+    MailTmProvider,
     grab_address_cascade,
 )
 from nomorals.accounts.temp_sms import (
@@ -42,7 +37,8 @@ from nomorals.accounts.temp_sms import (
     TempNumber,
     TempSmsProvider,
 )
-
+from nomorals.accounts.vault import CredentialVault
+from nomorals.storage.db import Database
 
 # ---------------------------------------------------------------- fixtures
 
@@ -402,8 +398,7 @@ class TestTempSmsUpgrades:
 
 class TestIdentityBank:
     def test_mint_locales(self):
-        from nomorals.accounts.identity_bank import (
-            IdentityBank, LOCALE_FIRST_NAMES)
+        from nomorals.accounts.identity_bank import LOCALE_FIRST_NAMES, IdentityBank
         bank = IdentityBank()
         for locale, pool in LOCALE_FIRST_NAMES.items():
             p = bank.mint("svc-" + locale, rng=random.Random(42),
@@ -415,8 +410,7 @@ class TestIdentityBank:
             assert p.bio
             assert p.handle_variants
             # wave 58: realistic surnames by default, not disposable
-            from nomorals.accounts.identity_bank import (
-                DISPOSABLE_SURNAMES, LOCALE_LAST_NAMES)
+            from nomorals.accounts.identity_bank import DISPOSABLE_SURNAMES, LOCALE_LAST_NAMES
             assert p.last_name in LOCALE_LAST_NAMES[locale]
             assert p.last_name not in DISPOSABLE_SURNAMES
             assert p.name_shape == "realistic"
@@ -431,8 +425,7 @@ class TestIdentityBank:
         assert a.phone == b.phone
 
     def test_persona_card_rich(self):
-        from nomorals.accounts.identity_bank import (
-            IdentityBank, render_persona_card)
+        from nomorals.accounts.identity_bank import IdentityBank, render_persona_card
         bank = IdentityBank()
         p = bank.mint("github", rng=random.Random(1))
         card = render_persona_card(p, "github")
@@ -441,8 +434,7 @@ class TestIdentityBank:
         assert "DISPOSABLE" in card
 
     def test_persona_roundtrip_new_fields(self):
-        from nomorals.accounts.identity_bank import Persona
-        from nomorals.accounts.identity_bank import IdentityBank
+        from nomorals.accounts.identity_bank import IdentityBank, Persona
         p = IdentityBank().mint("s", rng=random.Random(3))
         d = p.to_dict()
         assert d["phone"] == p.phone and d["locale"] == p.locale
@@ -485,8 +477,7 @@ class TestHumanTyping:
         assert filled == {"pw": "secret"}
 
     def test_login_config_flag(self):
-        from nomorals.accounts.browser_login import (
-            LoginConfig, _config_from_metadata)
+        from nomorals.accounts.browser_login import LoginConfig, _config_from_metadata
         cfg = _config_from_metadata({}, LoginConfig(human_typing=True))
         assert cfg.human_typing is True
         cfg2 = _config_from_metadata({"human_typing": True}, None)
@@ -497,8 +488,7 @@ class TestHumanTyping:
 
 class TestHealthBoard:
     def test_render(self, manager, sessions):
-        from nomorals.accounts.health import (
-            check_all_health, render_health_board)
+        from nomorals.accounts.health import check_all_health, render_health_board
         manager.vault.store("github", "bot", "x" * 30)
         sweep = check_all_health(manager, sessions)
         board = render_health_board(
@@ -524,7 +514,10 @@ class TestHealthBoard:
 class TestSignupProgress:
     def test_progress_ladder(self):
         from nomorals.accounts.signup_driver import (
-            SignupAttempt, SignupStage, WallKind, render_attempt_progress)
+            SignupAttempt,
+            SignupStage,
+            render_attempt_progress,
+        )
         a = SignupAttempt(id="attempt-1", service="github",
                           persona_name="X Trial", persona_id="p1",
                           stage=SignupStage.VERIFIED)
@@ -534,7 +527,11 @@ class TestSignupProgress:
 
     def test_progress_stopped(self):
         from nomorals.accounts.signup_driver import (
-            SignupAttempt, SignupStage, WallKind, render_attempt_progress)
+            SignupAttempt,
+            SignupStage,
+            WallKind,
+            render_attempt_progress,
+        )
         a = SignupAttempt(id="attempt-2", service="x",
                           persona_name="X Trial", persona_id="p1",
                           stage=SignupStage.STOPPED_AT_WALL,

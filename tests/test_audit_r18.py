@@ -201,7 +201,6 @@ class CognitionRetentionTests(unittest.TestCase):
         return TrajectoryStore()
 
     def test_prune_deletes_only_stale_rows(self):
-        from nomorals.cognition.trajectories import TrajectoryStore
         store = self._store()
         day = 86_400.0
         now = time.time()

@@ -54,7 +54,6 @@ from nomorals.social.chat.telegram import (
 from nomorals.social.chat.webhook import WebhookAdapter, _HookHandler
 from nomorals.storage.db import Database
 
-
 # ── TelegramBotAdapter fakes ──────────────────────────────────────────────
 
 class _FakeResp:

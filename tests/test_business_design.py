@@ -17,13 +17,23 @@ from PIL import Image, ImageDraw
 from nomorals.commerce.store import CommerceStore, default_commerce_path
 from nomorals.media.design.model import DesignDocument
 from nomorals.media.promo import (
-    BrandKit, PromoCalendar, build_flyer_document, find_product_candidates,
-    format_price, make_flyer, resolve_product)
+    BrandKit,
+    PromoCalendar,
+    build_flyer_document,
+    find_product_candidates,
+    format_price,
+    make_flyer,
+    resolve_product,
+)
 from nomorals.media_edit.images import MediaEditError
 from nomorals.media_edit.productshot import (
-    PLATFORM_SIZES, PhotoLibrary, batch_product_shot, load_platform_sizes,
-    platform_sizes, product_shot)
-
+    PLATFORM_SIZES,
+    PhotoLibrary,
+    batch_product_shot,
+    load_platform_sizes,
+    platform_sizes,
+    product_shot,
+)
 
 # ---------------------------------------------------------------------------
 # fixtures

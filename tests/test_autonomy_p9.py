@@ -11,25 +11,24 @@ Real tests for breakable behavior:
 * partner autonomy learns from owner replies
 """
 
-import sqlite3
 import time
+from types import SimpleNamespace
+
+import pytest
+
+from nomorals import organs as _organs
+from nomorals.agents.autonomy_ledger import AutonomyLedger, record_ledger
+from nomorals.autonomy import idle as _idle
+from nomorals.autonomy import patterns as _patterns
+from nomorals.autonomy import presence as _presence
+from nomorals.autonomy import weakness as _weakness
+from nomorals.autonomy.coordinator import IdleCoordinator
+from nomorals.core.events import global_bus
 
 # T2.5: frozen clock — tests pass MIDDAY_TS explicitly; the two
 # remaining time.time() calls are live-clock tests (see comments there)
 # and are grandfathered in test_no_direct_clock's baseline.
 from tests.frozen_clock import MIDDAY_TS
-from types import SimpleNamespace
-
-import pytest
-
-from nomorals.autonomy import idle as _idle
-from nomorals.autonomy import weakness as _weakness
-from nomorals.autonomy import patterns as _patterns
-from nomorals.autonomy import presence as _presence
-from nomorals.autonomy.coordinator import IdleCoordinator
-from nomorals.agents.autonomy_ledger import AutonomyLedger, record_ledger
-from nomorals.core.events import Event, global_bus
-from nomorals import organs as _organs
 
 
 @pytest.fixture
@@ -529,8 +528,8 @@ class TestAutonomyOutcomes:
         """A plugged-in strategy unknown to strategy_stats must not
         KeyError the tick (regression: cross-test pollution caught this)."""
         from types import SimpleNamespace
-        from nomorals.agents.autonomy import (
-            AutonomyAgent, Proposal, Strategy)
+
+        from nomorals.agents.autonomy import Proposal, Strategy
         from nomorals.storage.db import Database
         db = Database(str(tmp_path / "t.db"))
         try:

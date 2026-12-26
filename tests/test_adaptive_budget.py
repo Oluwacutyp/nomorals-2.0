@@ -41,11 +41,10 @@ exactly those gaps.
 import pytest
 
 from nomorals.llm.adaptive_budget import (
-    Adaptation,
     AdaptiveBudget,
     AdaptiveBudgetConfig,
 )
-from nomorals.llm.base import Message, SamplingParams
+from nomorals.llm.base import Message
 from nomorals.llm.router import LLMRouter
 
 

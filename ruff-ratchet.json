@@ -59,13 +59,13 @@
     "UP041": 30,
     "UP042": 10,
     "W292": 3,
-    "W293": 1244
+    "W293": 1243
   },
-  "note": "Lint-debt ratchet (Echelon Wave 8): per-code ceilings may only decrease. Tightened downward-only 2026-12-25 (lint tranche 2: UP045 eliminated 1419->0 whole-tree, I001/F401 safe-fixed in the 302 UP045-touched files, UP045 ceiling dropped; overrun ceilings unchanged, never raised).",
+  "note": "Lint-debt ratchet (Echelon Wave 8): per-code ceilings may only decrease. Tightened downward-only 2026-12-25 (lint tranche 2: UP045 eliminated 1419->0 whole-tree, I001/F401 safe-fixed in the 302 UP045-touched files, UP045 ceiling dropped; overrun ceilings unchanged, never raised). Tightened downward-only 2026-12-25 (lint tranche 5: I001/F401 safe-fixed in tests/test_[ab]*.py, W293 ceiling 1244->1243 live-proven; overrun ceilings unchanged, never raised).",
   "paths": [
     "nomorals/",
     "tests/"
   ],
   "ruff_version": "0.17.3",
-  "total": 9896
+  "total": 9895
 }

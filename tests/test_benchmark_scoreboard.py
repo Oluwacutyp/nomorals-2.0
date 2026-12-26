@@ -28,7 +28,6 @@ import unittest
 from nomorals.agents import benchmark as bench
 from nomorals.storage.db import Database
 
-
 # ── fakes ──────────────────────────────────────────────────────────────────
 
 
@@ -464,7 +463,7 @@ class TestPersistence(unittest.TestCase):
 
 class TestCliSurface(unittest.TestCase):
     def test_parser_accepts_benchmark_commands(self):
-        from nomorals.cli import _parser, _canonical_command, CLI_ALIASES
+        from nomorals.cli import CLI_ALIASES, _canonical_command, _parser
 
         self.assertIn("bm", CLI_ALIASES["benchmark"])
         for argv in (["benchmark", "run"],

@@ -8,11 +8,8 @@ and ``nm why run`` refuses handler-less missions.
 
 from __future__ import annotations
 
-import json
 import time
 from types import SimpleNamespace
-
-import pytest
 
 from nomorals import organs
 from nomorals.storage.db import Database
@@ -150,8 +147,11 @@ def test_ensure_organ_bus_drain_job_idempotent():
 
 def test_presence_surface_delivers_and_feedback(tmp_path):
     from nomorals.autonomy.presence import (
-        deliver_pending_surfaces, feedback_from_reaction,
-        pending_surfaces, surface)
+        deliver_pending_surfaces,
+        feedback_from_reaction,
+        pending_surfaces,
+        surface,
+    )
 
     db = Database(":memory:")
     ctx = _ctx(tmp_path, db)
@@ -173,8 +173,10 @@ def test_presence_surface_delivers_and_feedback(tmp_path):
 
 def test_cognitive_tick_noops_when_dial_off(tmp_path):
     from nomorals.agents.cognition import (
-        CognitiveLoop, ensure_cognitive_loop_job,
-        set_autonomy_enabled)
+        CognitiveLoop,
+        ensure_cognitive_loop_job,
+        set_autonomy_enabled,
+    )
 
     ctx = _ctx(tmp_path)
     ctx.db.migrate()
@@ -317,8 +319,10 @@ def test_commitment_producer_uses_stack_schedule(tmp_path):
 
 def test_autonomy_agent_set_mode_suggest_restarts():
     from nomorals.agents.autonomy import (
-        DEFAULT_MAX_DM_PER_DAY, DEFAULT_MAX_GROUP_PER_DAY,
-        AutonomyAgent)
+        DEFAULT_MAX_DM_PER_DAY,
+        DEFAULT_MAX_GROUP_PER_DAY,
+        AutonomyAgent,
+    )
 
     assert (DEFAULT_MAX_DM_PER_DAY, DEFAULT_MAX_GROUP_PER_DAY) == (10, 5)
     agent = AutonomyAgent.__new__(AutonomyAgent)

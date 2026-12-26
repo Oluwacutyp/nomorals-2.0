@@ -31,8 +31,7 @@ from types import SimpleNamespace
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from nomorals.books import reader as reader_mod
-from nomorals.books.bible import (DIGESTION_VERSION, BibleBuilder,
-                                  bible_needs_redigest)
+from nomorals.books.bible import DIGESTION_VERSION, BibleBuilder, bible_needs_redigest
 from nomorals.books.continuation import StoryContinuer
 from nomorals.books.reader import ReaderError, StoryReader
 from nomorals.books.sources import Chapter, SourceError, StoryMeta

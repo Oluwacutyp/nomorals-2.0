@@ -30,11 +30,10 @@ from types import SimpleNamespace
 import pytest
 
 from nomorals.core.ids import new_id
-from nomorals.social.base import Account, PostResult
+from nomorals.social.base import Account
 from nomorals.social.content_pipeline import optimal_windows
 from nomorals.social.engagement import (
     STATE_NEEDS_OWNER,
-    STATE_NEW,
     STATE_REPLIED,
     EngagementStore,
     draft_reply,

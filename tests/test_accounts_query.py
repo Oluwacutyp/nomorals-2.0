@@ -5,8 +5,7 @@ from unittest import mock
 
 from nomorals.accounts import CredentialVault
 from nomorals.storage.db import Database
-from nomorals.tools.accounts import (
-    ACCOUNTS_QUERY_ACTIONS, accounts_query, format_accounts_query)
+from nomorals.tools.accounts import ACCOUNTS_QUERY_ACTIONS, accounts_query, format_accounts_query
 
 
 def _ctx(tmp_path):

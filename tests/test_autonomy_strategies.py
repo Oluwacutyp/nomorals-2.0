@@ -206,8 +206,8 @@ class AdaptiveThresholdTests(unittest.TestCase):
 
 class LedgerAndBusTests(unittest.TestCase):
     def test_emit_journals_ledger(self):
-        from nomorals.agents.autonomy_ledger import AutonomyLedger
         import nomorals.core.events as events_mod
+        from nomorals.agents.autonomy_ledger import AutonomyLedger
 
         agent = _agent()
         bus = EventBus()

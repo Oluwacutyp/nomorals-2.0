@@ -4,18 +4,17 @@ Feeds: changing news, forecast revision, duplicate gigs, lead reply,
 price drop, research contradiction, expired opportunity, failed source,
 process restart. Asserts the acceptance criteria from audit §9.
 """
-import time
 
-from nomorals.agency.initiatives import Initiative, InitiativeStore
-from nomorals.agency.deliberation import DeliberationLoop
-from nomorals.agency.domains import (
-    advance_lead, cluster_news, evaluate_deal, score_gig)
-from nomorals.agency.digestion import Claim, digest
+from types import SimpleNamespace
+
 from nomorals.agency.adequacy import assess_gap_adequacy
+from nomorals.agency.deliberation import DeliberationLoop
+from nomorals.agency.digestion import Claim, digest
+from nomorals.agency.domains import cluster_news, evaluate_deal
+from nomorals.agency.initiatives import Initiative, InitiativeStore
 from nomorals.agency.supervision import BootSupervisor
 from nomorals.agency.views import now_view, reconciled_agenda
 from nomorals.storage.db import Database
-from types import SimpleNamespace
 
 
 def _run_world():

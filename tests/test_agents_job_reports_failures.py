@@ -31,7 +31,6 @@ from nomorals.agency.expansion import EXPANSION_SYSTEMS
 from nomorals.agency.systems import SYSTEM_NAMES
 from nomorals.agents import job_reports as jr
 
-
 # ── 217 / 223: one universe's import fails, the other survives ───
 
 def _broken_module(name):

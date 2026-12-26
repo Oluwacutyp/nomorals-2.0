@@ -21,7 +21,6 @@
 
 from __future__ import annotations
 
-import array
 import json
 import random
 import socket
@@ -31,7 +30,6 @@ import unittest
 from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
-from unittest import mock
 
 from nomorals import native
 from nomorals.agents.context import _build_router, build_router
@@ -50,7 +48,7 @@ from nomorals.mesh.errors import TransportError as MeshTransportError
 from nomorals.os.timeline import Timeline
 from nomorals.storage.db import Database
 from nomorals.stream import StreamServer
-from nomorals.sync import HttpSyncPeer, LocalPeer, SyncEngine, SyncRecord, SyncStore
+from nomorals.sync import HttpSyncPeer, SyncEngine, SyncRecord, SyncStore
 from nomorals.sync.errors import SyncError
 
 

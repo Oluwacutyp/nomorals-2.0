@@ -2,12 +2,10 @@
 from __future__ import annotations
 
 import json
-import os
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
-
 
 # ── KV-cache quantization (local_server) ────────────────────────────────────
 
@@ -124,7 +122,7 @@ class _FakeServer:
 
 
 def test_benchmark_report_structure():
-    from nomorals.llm.benchmark import TASKS, run_benchmark
+    from nomorals.llm.benchmark import run_benchmark
 
     def factory(model):
         text = {"m-a": "return a + b", "m-b": "naira dollar blah"}.get(model, "hmm")

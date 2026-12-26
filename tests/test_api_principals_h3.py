@@ -12,11 +12,10 @@ from types import SimpleNamespace
 from typing import Any
 
 from nomorals.api.server import (
-    APIServer,
     DEFAULT_GRANT,
     DEFAULT_MAX_BODY_BYTES,
-    DEFAULT_PRINCIPAL,
     OWNER_PRINCIPAL,
+    APIServer,
     Principal,
     _json_limit_error,
     _make_handler,

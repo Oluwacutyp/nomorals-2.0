@@ -4,8 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from nomorals.api.devon_endpoints import DevonEndpoints, HttpError
-from nomorals.tools.burn_note import (burn_note_query,
-                                      format_burn_note_query)
+from nomorals.tools.burn_note import burn_note_query, format_burn_note_query
 
 
 def test_home_status_expiries_paging(tmp_path):

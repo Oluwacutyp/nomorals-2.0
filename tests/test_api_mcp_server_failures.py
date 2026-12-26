@@ -31,9 +31,7 @@ Verdict notes (full grounds in the tail-43 SURVEY.md):
   is the parsed entities, all literally true, no count asserted.
 """
 import json
-import sys
 from types import SimpleNamespace
-
 
 from nomorals.agents import failures as ag_fail
 from nomorals.api.mcp_server import MCPServer

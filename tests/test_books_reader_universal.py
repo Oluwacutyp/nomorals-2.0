@@ -5,7 +5,6 @@ All network is mocked (FakeFetcher / mocked urlopen) — no live fetches.
 """
 from __future__ import annotations
 
-import io
 import json
 import os
 import sys
@@ -19,8 +18,11 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 from nomorals.books import cache_sync
 from nomorals.books.bible import BibleBuilder
 from nomorals.books.descriptors import (
-    DescriptorAdapter, GutenbergAdapter, descriptor_by_id,
-    descriptor_for_url, list_sources,
+    DescriptorAdapter,
+    GutenbergAdapter,
+    descriptor_by_id,
+    descriptor_for_url,
+    list_sources,
 )
 from nomorals.books.reader import StoryReader
 from nomorals.books.serial import SerialManager

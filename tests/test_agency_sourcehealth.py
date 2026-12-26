@@ -6,21 +6,18 @@ removed, fixed, or stood down by the circuit breaker and re-checked.
 These tests pin the mechanism with an injected fake fetcher (no network).
 """
 
-import time
 
-import pytest
 
 from nomorals.agency.sourcehealth import (
+    HTML_LINKS,
+    JSON,
+    RSS,
     FetchResult,
     SourceHealth,
     SourceSpec,
     check_one,
-    RSS,
-    JSON,
-    HTML_LINKS,
 )
 from nomorals.storage.db import Database
-
 
 FEED_XML = (
     b'<?xml version="1.0"?><rss version="2.0"><channel>'

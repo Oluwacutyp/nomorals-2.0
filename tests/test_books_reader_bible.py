@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 
 from nomorals.books import reader as reader_mod
 from nomorals.books.bible import BibleBuilder
-from nomorals.books.reader import FollowedStory, ReaderError, StoryReader
+from nomorals.books.reader import ReaderError, StoryReader
 from nomorals.books.sources import Chapter, StoryMeta
 
 

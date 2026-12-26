@@ -33,9 +33,8 @@ sourcehealth turn simply does not happen this cycle and no summary is
 deposited (nothing fabricated about source health).
 """
 
-import pytest
 
-from nomorals.agency.expansion import EXPANSION_SYSTEMS, ExpansionSystems
+from nomorals.agency.expansion import ExpansionSystems
 from nomorals.storage.db import Database
 
 

@@ -85,6 +85,7 @@ class TestShapeCaps(unittest.TestCase):
 
     def test_plan_book_does_not_truncate_model_shape(self):
         import json
+
         from nomorals.books.forge import plan_book
         chapters = [{"title": f"Part {i}", "beats": ["a"]}
                     for i in range(1, 31)]

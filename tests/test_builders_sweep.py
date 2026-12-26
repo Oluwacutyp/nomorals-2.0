@@ -15,9 +15,7 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import signal
-import subprocess
 import tempfile
 import time
 import unittest
@@ -31,11 +29,13 @@ from nomorals.builders import (
     BuildReport,
     HttpExpectation,
     HttpProbe,
+    banner,
     build_and_verify,
     build_zip_and_deliver,
     describe,
     install_deps,
     list_templates,
+    render_steps,
     resolve_installer,
     resolve_theme,
     run_config,
@@ -51,8 +51,6 @@ from nomorals.builders import (
     verify_lock,
     verify_reproducible,
     zip_project,
-    banner,
-    render_steps,
 )
 from nomorals.builders.deliver import _render_caption, _send_zip
 from nomorals.builders.export import export_project, verify_export
@@ -365,8 +363,7 @@ class InstallSweepTests(unittest.TestCase):
         with patch("shutil.which", return_value="/usr/bin/uv"):
             with patch("nomorals.builders.install.subprocess.run",
                        side_effect=fake_run):
-                from nomorals.core.policy import (
-                    Capability, CapabilitySet, Policy)
+                from nomorals.core.policy import Capability, CapabilitySet, Policy
                 policy = Policy(default_grant=CapabilitySet.all())
                 token = policy.issue_confirmation(Capability.EXEC_INSTALL)
                 result = install_deps(self.proj, policy=policy,
@@ -390,8 +387,7 @@ class InstallSweepTests(unittest.TestCase):
         (venv / "bin" / "python").write_text("#!/bin/sh\n")
         with patch("nomorals.builders.install.subprocess.run",
                    side_effect=fake_run):
-            from nomorals.core.policy import (
-                Capability, CapabilitySet, Policy)
+            from nomorals.core.policy import Capability, CapabilitySet, Policy
             policy = Policy(default_grant=CapabilitySet.all())
             token = policy.issue_confirmation(Capability.EXEC_INSTALL)
             result = install_deps(self.proj, policy=policy,

@@ -4,7 +4,6 @@ M-17 (spine alignment + SQLite cognition stores)."""
 
 from __future__ import annotations
 
-import math
 import os
 import tempfile
 import unittest
@@ -22,15 +21,20 @@ from nomorals.memory.cadence import (
     maintenance_status,
     maybe_run_maintenance,
 )
-from nomorals.memory.embeddings import Embedder, _stem as _memory_stem
+from nomorals.memory.embeddings import Embedder
+from nomorals.memory.embeddings import _stem as _memory_stem
 from nomorals.memory.hybrid import rrf_fuse as memory_rrf
 from nomorals.memory.vector_backends import LegacyStoreBackend
 from nomorals.retrieval.spine import (
     HashEmbedder,
-    _stem as _spine_stem,
     cosine_sim,
-    rrf_fuse as spine_rrf,
     tokenize,
+)
+from nomorals.retrieval.spine import (
+    _stem as _spine_stem,
+)
+from nomorals.retrieval.spine import (
+    rrf_fuse as spine_rrf,
 )
 from nomorals.storage.db import Database
 

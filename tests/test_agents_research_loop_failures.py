@@ -33,9 +33,9 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
-from nomorals.core import failure_store as fs
 from nomorals.agents import failures as af
 from nomorals.agents import research_loop as rl
+from nomorals.core import failure_store as fs
 
 
 @pytest.fixture(autouse=True)

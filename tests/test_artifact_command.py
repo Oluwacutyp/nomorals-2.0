@@ -22,8 +22,14 @@ from nomorals.agents.partner_runtime import PartnerRuntime
 from nomorals.core.config import load_settings
 from nomorals.social.chat.base import ChatKind, ChatMessage, ChatRef
 from nomorals.social.chat.control import (
-    COMMAND_DETAILS, CONTROL_COMMANDS, LIST_GROUPS, LIST_ONELINERS,
-    PUBLIC_COMMANDS, caller_may_run, parse_control)
+    COMMAND_DETAILS,
+    CONTROL_COMMANDS,
+    LIST_GROUPS,
+    LIST_ONELINERS,
+    PUBLIC_COMMANDS,
+    caller_may_run,
+    parse_control,
+)
 from nomorals.storage.artifacts import ArtifactStore
 from nomorals.storage.blob import BlobStore
 
