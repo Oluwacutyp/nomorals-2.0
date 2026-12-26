@@ -4454,6 +4454,418 @@ class AlertDeliveryAuditWatchDeliveryHardeningTests(
             "alert_delivery_audit_watch_delivery_plan")
 
 
+class AlertDeliveryAuditWatchDeliveryHardeningAuditTests(
+        unittest.TestCase):
+    """Hardening-audit successor stacked on #182.
+
+    Distinct action names from the parallel #173/#178
+    delivery-audit chain: this audit verifies the hardening
+    semantics (cooldown, retry/clock, masking, proof
+    ordering, fixture cap, ack != fixed) themselves.
+    """
+
+    NOW = AlertDeliveryAuditTests.NOW
+
+    def _setup(self, **policy_over):
+        base = AlertDeliveryAuditWatchDeliveryTests()
+        _digest, policy, watch = base._new_finding_watch()
+        return dict(policy, **policy_over), watch
+
+    def _deliver(self, watch, policy, sender, **kw):
+        from nomorals.tools.verification_fabric import (
+            deliver_alert_delivery_audit_watch)
+        return deliver_alert_delivery_audit_watch(
+            watch, policy, authorized=True,
+            external_authorized=True, sender=sender,
+            now=kw.pop("now", self.NOW), **kw)
+
+    def _audit(self, report, **kw):
+        from nomorals.tools.verification_fabric import (
+            audit_alert_delivery_audit_watch_delivery_hardening)
+        return audit_alert_delivery_audit_watch_delivery_hardening(
+            report, **kw)
+
+    @staticmethod
+    def _codes(audit):
+        return [f["code"] for f in audit["findings"]]
+
+    @staticmethod
+    def _rechain(report):
+        # Recompute chain + report receipt after a forge so
+        # the audit must catch the semantics, not the hash.
+        from nomorals.tools.verification_fabric import _sha
+        prev = "genesis"
+        for index, receipt in enumerate(report["receipts"]):
+            receipt["seq"] = index + 1
+            receipt["prev_receipt_sha256"] = prev
+            body = {k: v for k, v in receipt.items()
+                    if k != "receipt_sha256"}
+            receipt["receipt_sha256"] = _sha(body)
+            prev = receipt["receipt_sha256"]
+        report["chain_head_sha256"] = prev
+        counts = {}
+        for outcome in report["outcomes"]:
+            counts[outcome["status"]] = counts.get(
+                outcome["status"], 0) + 1
+        report["outcome_counts"] = counts
+        report["live_deliveries"] = counts.get(
+            "delivered_live", 0)
+        report["fixture_deliveries"] = counts.get(
+            "delivered_fixture", 0)
+        delivered = sum(counts.get(s, 0) for s in (
+            "delivered_live", "delivered_fixture",
+            "handed_off", "received"))
+        report["partial_delivery"] = bool(
+            delivered and delivered < len(report["outcomes"]))
+        report["delivery"] = (
+            "delivered_live_via_injected_sender"
+            if counts.get("delivered_live")
+            else "no_live_delivery_claimed")
+        report["report_receipt_sha256"] = _sha({
+            "plan": report["plan_receipt_sha256"],
+            "outcomes": report["outcomes"],
+            "retry_plan": report.get("retry_plan") or [],
+            "partial_delivery": report["partial_delivery"],
+            "chain_head": prev})
+        return report
+
+    def _copy(self, report):
+        import copy
+        return copy.deepcopy(report)
+
+    def test_clean_audit_and_verify_rederives(self):
+        policy, watch = self._setup(
+            cooldown_s=3600, max_attempts=3,
+            retry_backoff_s=60)
+        report = self._deliver(
+            watch, policy,
+            lambda e: {"status": "acked",
+                       "evidence_label": "live"})
+        audit = self._audit(
+            report, audit_watch_receipt=watch,
+            policy=policy, now=self.NOW)
+        self.assertTrue(audit["ok"], audit)
+        self.assertTrue(audit["clean"], audit["findings"])
+        self.assertTrue(audit["rederived_envelopes"])
+        self.assertTrue(audit["ack_is_not_fixed"])
+        self.assertFalse(audit["fixed_claimed"])
+        self.assertEqual(
+            audit["action"],
+            "alert_delivery_audit_watch_delivery_"
+            "hardening_audit")
+        from nomorals.tools.verification_fabric import (
+            verify_alert_delivery_audit_watch_delivery_hardening_audit)
+        verified = verify_alert_delivery_audit_watch_delivery_hardening_audit(
+            audit, report=report,
+            audit_watch_receipt=watch, policy=policy,
+            now=self.NOW)
+        self.assertTrue(verified["valid"], verified)
+
+    def test_cooldown_suppression_justified_and_unjustified(self):
+        policy, watch = self._setup(cooldown_s=3600)
+        failing = lambda e: {"status": "failed",  # noqa: E731
+                             "evidence_label": "live"}
+        first = self._deliver(watch, policy, failing)
+        second = self._deliver(
+            watch, policy, failing, prior_delivery=first)
+        self.assertTrue(all(
+            o["status"] == "suppressed_cooldown"
+            for o in second["outcomes"]))
+        self.assertTrue(
+            self._audit(second)["clean"],
+            self._audit(second)["findings"])
+        # Forge: claim suppression with no prior attempt.
+        forged = self._copy(first)
+        forged["receipts"][0]["status"] = \
+            "suppressed_cooldown"
+        forged["receipts"][0]["detail"] = \
+            "cooldown: claimed"
+        forged["receipts"][0]["attempt"] = 0
+        forged["receipts"][0]["proof"] = {
+            "encoded": True, "handed_off": False,
+            "received": False, "acked": False,
+            "level": "encoded"}
+        forged["outcomes"][0]["status"] = \
+            "suppressed_cooldown"
+        forged["outcomes"][0]["proof_level"] = "encoded"
+        audit = self._audit(self._rechain(forged))
+        self.assertIn("cooldown_suppression_unjustified",
+                      self._codes(audit))
+
+    def test_cooldown_violation_sender_called(self):
+        policy, watch = self._setup(cooldown_s=3600)
+        failing = lambda e: {"status": "failed",  # noqa: E731
+                             "evidence_label": "live"}
+        first = self._deliver(watch, policy, failing)
+        second = self._deliver(
+            watch, policy, failing, prior_delivery=first)
+        # Forge the suppressed receipt into a fresh attempt
+        # inside the cooldown window for a new envelope.
+        forged = self._copy(second)
+        row = forged["receipts"][-1]
+        row["status"] = "failed"
+        row["attempt"] = 1
+        row["envelope_sha256"] = "a" * 64
+        forged["outcomes"][0]["status"] = "failed"
+        audit = self._audit(self._rechain(forged))
+        self.assertIn("cooldown_violation_sender_called",
+                      self._codes(audit))
+
+    def test_retry_bounds_clock_and_dead_letter(self):
+        policy, watch = self._setup(
+            max_attempts=3, retry_backoff_s=60)
+        dead = self._deliver(
+            watch, policy,
+            lambda e: {"status": "failed",
+                       "evidence_label": "live"})
+        self.assertTrue(self._audit(dead)["clean"],
+                        self._audit(dead)["findings"])
+        # Tampered retry_at breaks the clock arithmetic.
+        forged = self._copy(dead)
+        forged["receipts"][0]["retry_at"] = self.NOW
+        audit = self._audit(self._rechain(forged))
+        self.assertIn("retry_clock_inconsistent",
+                      self._codes(audit))
+        # A bound below the recorded attempts is exceeded.
+        forged = self._copy(dead)
+        forged["policy"]["max_attempts"] = 1
+        audit = self._audit(self._rechain(forged))
+        self.assertIn("retry_bound_exceeded",
+                      self._codes(audit))
+        # Dropping the dead-letter receipt is named.
+        forged = self._copy(dead)
+        forged["receipts"] = [
+            r for r in forged["receipts"]
+            if r["status"] != "dead_letter"]
+        audit = self._audit(self._rechain(forged))
+        self.assertIn("dead_letter_missing",
+                      self._codes(audit))
+
+    def test_masked_targets_no_raw_echo(self):
+        policy, watch = self._setup()
+        report = self._deliver(
+            watch, policy,
+            lambda e: {"status": "acked",
+                       "evidence_label": "live"})
+        self.assertNotIn("team-room-ref", str(report))
+        forged = self._copy(report)
+        forged["receipts"][0]["target_ref"] = "team-room-ref"
+        audit = self._audit(self._rechain(forged))
+        self.assertIn("raw_target_in_report",
+                      self._codes(audit))
+        self.assertNotIn("team-room-ref", str(audit))
+        forged = self._copy(report)
+        forged["receipts"][0]["target_masked"] = \
+            "ops-team@example.com"
+        audit = self._audit(self._rechain(forged))
+        self.assertTrue(
+            "masked_target_raw_echo" in self._codes(audit)
+            or "envelope_hash_mismatch"
+            in self._codes(audit), self._codes(audit))
+        self.assertNotIn("ops-team@example.com", str(audit))
+        forged = self._copy(report)
+        forged["receipts"][0]["renderer"] = "json"
+        audit = self._audit(self._rechain(forged))
+        self.assertTrue(
+            "renderer_mismatch" in self._codes(audit)
+            or "envelope_hash_mismatch"
+            in self._codes(audit), self._codes(audit))
+
+    def test_proof_level_ordering(self):
+        policy, watch = self._setup()
+        report = self._deliver(
+            watch, policy,
+            lambda e: {"status": "handed_off",
+                       "evidence_label": "live"})
+        self.assertTrue(self._audit(report)["clean"])
+        forged = self._copy(report)
+        forged["receipts"][0]["proof"] = {
+            "encoded": True, "handed_off": False,
+            "received": False, "acked": True,
+            "level": "acked"}
+        audit = self._audit(self._rechain(forged))
+        self.assertIn("proof_level_ordering_violation",
+                      self._codes(audit))
+        # Unsent receipt claiming handed_off proof.
+        rung = self._deliver(watch, policy, None) \
+            if False else None
+        from nomorals.tools.verification_fabric import (
+            deliver_alert_delivery_audit_watch)
+        rung = deliver_alert_delivery_audit_watch(
+            watch, policy, authorized=True,
+            external_authorized=True, sender=None,
+            now=self.NOW)
+        self.assertTrue(self._audit(rung)["clean"],
+                        self._audit(rung)["findings"])
+        forged = self._copy(rung)
+        forged["receipts"][0]["proof"]["handed_off"] = True
+        forged["receipts"][0]["proof"]["level"] = \
+            "handed_off"
+        audit = self._audit(self._rechain(forged))
+        self.assertIn("proof_level_ordering_violation",
+                      self._codes(audit))
+
+    def test_fixture_capped_and_ack_not_fixed(self):
+        policy, watch = self._setup(fixture=True)
+        report = self._deliver(
+            watch, policy,
+            lambda e: {"status": "acked",
+                       "evidence_label": "fixture"})
+        audit = self._audit(report)
+        self.assertTrue(audit["clean"], audit["findings"])
+        self.assertEqual(report["live_deliveries"], 0)
+        forged = self._copy(report)
+        forged["receipts"][0]["live"] = True
+        forged["receipts"][0]["status"] = "delivered_live"
+        forged["outcomes"][0]["status"] = "delivered_live"
+        forged["outcomes"][0]["live"] = True
+        audit = self._audit(self._rechain(forged))
+        self.assertIn("fixture_as_live", self._codes(audit))
+        finding = [f for f in audit["findings"]
+                   if f["code"] == "fixture_as_live"][0]
+        self.assertEqual(finding["severity"], "critical")
+        forged = self._copy(report)
+        forged["ack_is_not_fixed"] = False
+        forged["fixed_claimed"] = True
+        audit = self._audit(self._rechain(forged))
+        self.assertIn("ack_counted_as_fixed",
+                      self._codes(audit))
+        self.assertIn("forged_authority_claim",
+                      self._codes(audit))
+        self.assertFalse(audit["fixed_claimed"])
+
+    def test_secret_no_echo_and_chain_broken(self):
+        policy, watch = self._setup()
+        report = self._deliver(
+            watch, policy,
+            lambda e: {"status": "acked",
+                       "evidence_label": "live"})
+        forged = self._copy(report)
+        forged["note"] = "token=" + "f" * 24
+        audit = self._audit(forged)
+        self.assertIn("secret_or_path_present",
+                      self._codes(audit))
+        self.assertNotIn("f" * 24, str(audit))
+        forged = self._copy(report)
+        forged["receipts"] = forged["receipts"][:-1]
+        audit = self._audit(forged)
+        self.assertTrue(
+            "chain_head_mismatch" in self._codes(audit)
+            or "report_receipt_mismatch"
+            in self._codes(audit), self._codes(audit))
+
+    def test_verify_refuses_closed_vocabulary_forgery(self):
+        policy, watch = self._setup()
+        report = self._deliver(
+            watch, policy,
+            lambda e: {"status": "acked",
+                       "evidence_label": "live"})
+        audit = self._audit(report)
+        from nomorals.tools.verification_fabric import (
+            _sha,
+            verify_alert_delivery_audit_watch_delivery_hardening_audit)
+        for mutate in (
+                lambda a: a.update(clean=False),
+                lambda a: a.update(fixed_claimed=True),
+                lambda a: a["findings"].append({
+                    "code": "made_up_finding",
+                    "severity": "low",
+                    "envelope_sha256": None,
+                    "channel_id": None}),
+                lambda a: a.update(
+                    severity_counts={"critical": 9})):
+            forged = self._copy(audit["hardening_audit_receipt"])
+            mutate(forged)
+            core = {k: v for k, v in forged.items()
+                    if k != "audit_receipt_sha256"}
+            forged["audit_receipt_sha256"] = _sha(core)
+            verified = verify_alert_delivery_audit_watch_delivery_hardening_audit(
+                forged)
+            self.assertFalse(verified["valid"], forged)
+        with self.assertRaises(ValueError):
+            self._audit({"format": "nope"})
+
+    def test_surface_plain_endpoint_get_pure_read(self):
+        import json as _json
+        policy, watch = self._setup(cooldown_s=3600)
+        report = self._deliver(
+            watch, policy,
+            lambda e: {"status": "acked",
+                       "evidence_label": "live"})
+        self.assertEqual(
+            parse_plain(
+                "proof alert delivery audit watch "
+                "delivery hardening audit")["action"],
+            "alert_delivery_audit_watch_delivery_"
+            "hardening_audit")
+        self.assertEqual(
+            parse_plain(
+                "verify proof alert delivery audit watch "
+                "delivery hardening audit")["action"],
+            "alert_delivery_audit_watch_delivery_"
+            "hardening_audit_verify")
+        # Parallel-chain words keep their own actions.
+        self.assertEqual(
+            parse_plain(
+                "proof alert delivery audit watch "
+                "delivery plan")["action"],
+            "alert_delivery_audit_watch_delivery_plan")
+        out = verification_fabric(
+            "alert_delivery_audit_watch_delivery_"
+            "hardening_audit",
+            watch_delivery_report=report)
+        self.assertTrue(out["clean"], out)
+        status = verification_fabric("status")
+        self.assertIn(
+            "fixture_as_live",
+            status["bounds"][
+                "watch_delivery_hardening_audit_findings"])
+        from nomorals.api.devon_endpoints import (
+            DevonEndpoints, HttpError)
+        service = object.__new__(DevonEndpoints)
+
+        def request(method, query=None, body=None):
+            return SimpleNamespace(
+                handler=SimpleNamespace(command=method),
+                query=query or {},
+                json=lambda: body or {})
+
+        code, _ctype, payload = \
+            service.h_devon_verify_fabric(request(
+                "POST", body={
+                    "action":
+                        "alert_delivery_audit_watch_"
+                        "delivery_hardening_audit",
+                    "watch_delivery_report": report}))
+        self.assertEqual(code, 200)
+        audit = _json.loads(payload)
+        self.assertTrue(audit["clean"])
+        # GET pure-read parity with capped JSON evidence.
+        code, _ctype, payload = \
+            service.h_devon_verify_fabric(request(
+                "GET", {
+                    "action":
+                        "alert_delivery_audit_watch_"
+                        "delivery_hardening_audit_verify",
+                    "watch_delivery_hardening_audit_receipt":
+                        _json.dumps(
+                            audit["hardening_audit_receipt"]),
+                    "watch_delivery_report":
+                        _json.dumps(report)}))
+        self.assertEqual(code, 200)
+        self.assertTrue(_json.loads(payload)["valid"])
+        # Prior/now still POST-only on the audit surface.
+        with self.assertRaises(HttpError) as caught:
+            service.h_devon_verify_fabric(request(
+                "GET", {
+                    "action":
+                        "alert_delivery_audit_watch_"
+                        "delivery_hardening_audit",
+                    "watch_delivery_prior": "{}"}))
+        self.assertEqual(caught.exception.status, 405)
+
+
+
 
 if __name__ == "__main__":
     unittest.main()
