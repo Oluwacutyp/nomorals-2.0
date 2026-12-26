@@ -288,6 +288,20 @@ GRAPH_UNKNOWN_CEILING = {
 #: exactly from the exact-head CI artifact in a follow-up commit
 #: (None until then, the PR #31 precedent) — never raised,
 #: never blindly re-recorded.
+#: Delegated paydown (stacked on PR #67): registration now declares
+#: the enumerable delegated surface in the schema (delegate type /
+#: default where known, never required — a delegated parameter may
+#: belong to one action or branch), so undeclared_delegated drops
+#: from the 16-tool / 171-param baseline to only the parameters
+#: registration must not auto-declare: private/internal injection
+#: points, credential-shaped names, confirmation gates, and
+#: context objects. That residual stays censused until each author
+#: declares it explicitly or exempts it with a recorded reason.
+#: The ceiling still pins exactly from the exact-head CI artifact
+#: of the paydown head (None until then) — pinning it from the
+#: local baseline or a predicted residual would be a blind
+#: re-record, and the pin may only land at or below the measured
+#: residual, never above the 16-tool baseline.
 SCHEMA_HANDLER_CEILING = {
     "rejected": 3,
     "variadic_schema": 0,

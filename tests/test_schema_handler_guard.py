@@ -15,6 +15,8 @@ from types import SimpleNamespace
 
 from nomorals.tools.registry import ToolSpec
 from nomorals.tools.schema_handler_guard import (
+    NO_DEFAULT,
+    delegated_parameter_specs,
     schema_handler_census,
     schema_handler_report,
 )
@@ -195,6 +197,116 @@ class SchemaHandlerGuardTests(unittest.TestCase):
         report = schema_handler_report(_spec(handler, {
             "action": {}, "anything": {}}))
         self.assertEqual(report.status, "unknown")
+
+    def test_delegated_specs_carry_signature_metadata(self):
+        def impl(action, query: str = "", limit: int = 10, **kwargs):
+            return query, limit, kwargs.get("cursor")
+        def handler(action, **kwargs):
+            return impl(action, **kwargs)
+        specs = delegated_parameter_specs(handler)
+        self.assertEqual(set(specs), {"query", "limit", "cursor"})
+        self.assertEqual(specs["limit"]["default"], 10)
+        self.assertFalse(specs["limit"]["delegate_required"])
+        self.assertTrue(specs["cursor"]["literal"])
+        self.assertIs(specs["cursor"]["default"], NO_DEFAULT)
+
+    def test_toolspec_declares_delegated_surface(self):
+        def impl(action, query: str = "", limit: int = 10, **kwargs):
+            return query, limit, kwargs.get("cursor")
+        def handler(action, **kwargs):
+            return impl(action, **kwargs)
+        spec = ToolSpec(
+            name="example", fn=handler, capability="net.out",
+            parameters={"action": "str — the action"})
+        self.assertEqual(spec.parameters["limit"]["type"], "integer")
+        self.assertEqual(spec.parameters["limit"]["default"], 10)
+        self.assertEqual(spec.parameters["query"]["type"], "string")
+        self.assertEqual(spec.parameters["cursor"]["type"], "any")
+        # Declared delegated parameters are never required: they may
+        # belong to one action or one forwarding branch only.
+        for name in ("query", "limit", "cursor"):
+            self.assertNotIn("required", spec.parameters[name])
+        report = schema_handler_report(spec)
+        self.assertEqual(report.status, "clean")
+
+    def test_toolspec_delegated_explicit_declaration_wins(self):
+        def impl(action, limit=10):
+            return limit
+        def handler(action, **kwargs):
+            return impl(action, **kwargs)
+        spec = ToolSpec(
+            name="example", fn=handler, capability="net.out",
+            parameters={
+                "action": {"required": True},
+                "limit": {"type": "integer",
+                          "description": "author wording"}})
+        self.assertEqual(
+            spec.parameters["limit"]["description"], "author wording")
+        self.assertNotIn("default", spec.parameters["limit"])
+
+    def test_toolspec_never_auto_declares_sensitive_delegated(self):
+        def impl(action, query="", token="", api_key="",
+                 confirm="", context=None, _df=None):
+            return query
+        def handler(action, **kwargs):
+            return impl(action, **kwargs)
+        spec = ToolSpec(
+            name="example", fn=handler, capability="net.out",
+            parameters={"action": {"required": True}})
+        self.assertIn("query", spec.parameters)
+        for name in ("token", "api_key", "confirm", "context", "_df"):
+            self.assertNotIn(name, spec.parameters)
+        # The residual stays censused, not silently absorbed: the
+        # author declares it explicitly or exempts it with a reason.
+        report = schema_handler_report(spec)
+        self.assertEqual(_cats(report), {
+            ("undeclared_delegated", name)
+            for name in ("token", "api_key", "confirm", "context",
+                         "_df")})
+
+    def test_toolspec_branch_union_and_conflicting_defaults(self):
+        def impl_a(action, mode="fast", only_a=""):
+            return mode, only_a
+        def impl_b(action, mode="slow", only_b=""):
+            return mode, only_b
+        def handler(action, **kwargs):
+            if action == "a":
+                return impl_a(action, **kwargs)
+            return impl_b(action, **kwargs)
+        spec = ToolSpec(
+            name="example", fn=handler, capability="net.out",
+            parameters={"action": {"required": True}})
+        self.assertIn("only_a", spec.parameters)
+        self.assertIn("only_b", spec.parameters)
+        # Branches disagree on the default: advertise none rather
+        # than a default only one branch honours.
+        self.assertNotIn("default", spec.parameters["mode"])
+        report = schema_handler_report(spec)
+        self.assertEqual(report.status, "clean")
+
+    def test_toolspec_opaque_forwarding_declares_nothing(self):
+        def handler(action="", **kwargs):
+            return _delegate(**kwargs)
+        spec = ToolSpec(
+            name="example", fn=handler, capability="net.out",
+            parameters={"action": {}})
+        self.assertEqual(set(spec.parameters), {"action"})
+        report = schema_handler_report(spec)
+        self.assertEqual(report.status, "unknown")
+
+    def test_toolspec_delegate_required_described_not_required(self):
+        def impl(action, slug):
+            return slug
+        def handler(action, **kwargs):
+            return impl(action, **kwargs)
+        spec = ToolSpec(
+            name="example", fn=handler, capability="net.out",
+            parameters={"action": {"required": True}})
+        self.assertIn("slug", spec.parameters)
+        self.assertNotIn("required", spec.parameters["slug"])
+        self.assertIn("requires it",
+                      spec.parameters["slug"]["description"])
+        self.assertEqual(schema_handler_report(spec).status, "clean")
 
     def test_dynamic_key_is_unknown(self):
         def handler(key="", **kwargs):

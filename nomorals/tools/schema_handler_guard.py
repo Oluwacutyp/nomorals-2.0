@@ -23,7 +23,12 @@ schema does not declare, and schema parameters nothing consumes
 (swallowed by ``**kwargs`` — accepted, silently ignored). A handler
 that forwards ``**kwargs`` opaquely, reads it dynamically, or whose
 source/signature cannot be read is ``unknown`` — a measured gap with
-a ratchet ceiling, never a guessed pass. An author may exempt a
+a ratchet ceiling, never a guessed pass. The delegated surface is
+also exported (:func:`delegated_parameter_specs`) so registration
+can declare it instead of only censusing its absence; what cannot
+be declared safely (private, credential-shaped, confirmation, or
+context parameters) stays censused for the author to argue. An
+author may exempt a
 parameter (or the opaque verdict) only with a recorded reason in
 ``metadata["schema_handler"]``; exemptions are censused, not silent.
 """
@@ -44,9 +49,15 @@ __all__ = [
     "SCHEMA_HANDLER_CATEGORIES",
     "SchemaHandlerFinding",
     "SchemaHandlerReport",
+    "delegated_parameter_specs",
     "schema_handler_census",
     "schema_handler_report",
 ]
+
+#: Sentinel for "the delegate declares no default" in the metadata
+#: :func:`delegated_parameter_specs` returns. Distinct from a real
+#: default of ``None``.
+NO_DEFAULT = object()
 
 #: Finding categories, in report order.
 SCHEMA_HANDLER_CATEGORIES = (
@@ -189,11 +200,47 @@ def _resolve_callable(fn: Any, node: ast.expr) -> Any | None:
     return None
 
 
+def _merge_delegated_meta(
+        meta: dict[str, dict[str, Any]], name: str,
+        entry: dict[str, Any]) -> None:
+    """Merge one delegated-parameter observation into ``meta``.
+
+    The same name can arrive from several forwarding branches (or
+    from a delegate signature and literal consumption). Conflicting
+    defaults or annotations degrade to "unknown" (no default, no
+    hint) rather than picking a winner: a declaration built on this
+    metadata must never advertise a default only one branch honours.
+    ``delegate_required`` survives only when every signature
+    observation requires it and no literal observation (which cannot
+    prove requirement) is mixed in.
+    """
+    existing = meta.get(name)
+    if existing is None:
+        meta[name] = dict(entry)
+        return
+    if existing["default"] is not NO_DEFAULT and \
+            entry["default"] is not NO_DEFAULT and \
+            existing["default"] != entry["default"]:
+        existing["default"] = NO_DEFAULT
+        existing["default_conflict"] = True
+    elif existing["default"] is NO_DEFAULT and \
+            not existing.get("default_conflict"):
+        existing["default"] = entry["default"]
+    if existing["annotation"] and entry["annotation"] and \
+            str(existing["annotation"]) != str(entry["annotation"]):
+        existing["annotation"] = ""
+    elif not existing["annotation"]:
+        existing["annotation"] = entry["annotation"]
+    existing["delegate_required"] = bool(
+        existing["delegate_required"] and entry["delegate_required"])
+    existing["literal"] = bool(existing["literal"] or entry["literal"])
+
+
 def _consumed_kwargs(
         fn: Any, var_kw: str, _depth: int = 0,
         _seen: frozenset = frozenset(),
-) -> tuple[set[str], set[str], bool]:
-    """(direct keys, delegated keys, opaque?) for ``**var_kw``.
+) -> tuple[set[str], set[str], bool, dict[str, dict[str, Any]]]:
+    """(direct, delegated, opaque?, delegated metadata) for kwargs.
 
     Tracks simple aliases (``params = kwargs``) and one-hop
     forwarding to a resolvable delegate, whose keyword parameters
@@ -202,14 +249,19 @@ def _consumed_kwargs(
     literal analysis: forwarded to an unresolvable callable, passed
     whole, iterated, or read with a non-literal key — consumption
     then cannot be enumerated and the verdict is unknown, not clean.
+    Delegated metadata carries each delegated name's annotation,
+    default (or ``NO_DEFAULT``), whether the delegate signature
+    requires it, and whether it was seen only as literal
+    consumption, so a caller can declare the delegated surface
+    truthfully instead of merely censusing its absence.
     """
     source = _handler_source(fn)
     if source is None:
-        return set(), set(), True
+        return set(), set(), True, {}
     try:
         tree = ast.parse(source)
     except SyntaxError:
-        return set(), set(), True
+        return set(), set(), True, {}
     aliases = {var_kw}
     changed = True
     while changed:
@@ -224,6 +276,7 @@ def _consumed_kwargs(
                         changed = True
     consumed: set[str] = set()
     delegated: set[str] = set()
+    delegated_meta: dict[str, dict[str, Any]] = {}
     opaque = False
     for node in ast.walk(tree):
         # f(**kwargs) forwarding: follow a resolvable delegate.
@@ -268,17 +321,48 @@ def _consumed_kwargs(
                                         inspect.Parameter.KEYWORD_ONLY) \
                                         and param.name not in supplied:
                                     delegated.add(param.name)
+                                    _merge_delegated_meta(
+                                        delegated_meta, param.name, {
+                                            "annotation": (
+                                                param.annotation
+                                                if param.annotation is not
+                                                inspect.Parameter.empty
+                                                else ""),
+                                            "default": (
+                                                param.default
+                                                if param.default is not
+                                                inspect.Parameter.empty
+                                                else NO_DEFAULT),
+                                            "delegate_required": (
+                                                param.default is
+                                                inspect.Parameter.empty),
+                                            "literal": False,
+                                        })
                                 elif param.kind is inspect.Parameter \
                                         .VAR_KEYWORD:
                                     delegate_var_kw = param.name
                             if delegate_var_kw:
                                 sub_direct, sub_delegated, \
-                                    sub_opaque = _consumed_kwargs(
+                                    sub_opaque, sub_meta = \
+                                    _consumed_kwargs(
                                         delegate, delegate_var_kw,
                                         _depth + 1,
                                         _seen | {id(fn)})
                                 delegated.update(sub_direct)
                                 delegated.update(sub_delegated)
+                                for sub_name in sub_direct:
+                                    _merge_delegated_meta(
+                                        delegated_meta, sub_name, {
+                                            "annotation": "",
+                                            "default": NO_DEFAULT,
+                                            "delegate_required": False,
+                                            "literal": True,
+                                        })
+                                for sub_name, sub_entry in \
+                                        sub_meta.items():
+                                    _merge_delegated_meta(
+                                        delegated_meta, sub_name,
+                                        sub_entry)
                                 opaque = opaque or sub_opaque
                     if not followed:
                         opaque = True
@@ -324,7 +408,58 @@ def _consumed_kwargs(
                 consumed.add(node.left.value)
             else:
                 opaque = True
-    return consumed, delegated, opaque
+    return consumed, delegated, opaque, delegated_meta
+
+
+@functools.lru_cache(maxsize=4096)
+def _delegated_parameter_specs_cached(
+        fn: Any) -> tuple[tuple[str, tuple[tuple[str, Any], ...]], ...]:
+    try:
+        signature = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return ()
+    var_kw = next(
+        (p.name for p in signature.parameters.values()
+         if p.kind is inspect.Parameter.VAR_KEYWORD), None)
+    if not var_kw:
+        return ()
+    _direct, _delegated, _opaque, meta = _consumed_kwargs(fn, var_kw)
+    return tuple(
+        (name, tuple(sorted(entry.items())))
+        for name, entry in sorted(meta.items()))
+
+
+def delegated_parameter_specs(fn: Any) -> dict[str, dict[str, Any]]:
+    """Delegated parameter surface of a ``**kwargs`` handler.
+
+    For a handler that forwards ``**kwargs`` to a resolvable
+    delegate, returns ``{name: {annotation, default,
+    delegate_required, literal}}`` for every parameter the delegate
+    consumes from the forwarded dict — its unsupplied keyword
+    parameters plus literal consumption of its own ``**kwargs``,
+    recursively. ``default`` is ``NO_DEFAULT`` when the delegate
+    declares none (or branches conflict). An unresolvable or dynamic
+    forward contributes nothing: that surface stays unknown, never
+    guessed. Cached per handler object; registration and the census
+    share the derivation.
+    """
+    if fn is None or not callable(fn):
+        return {}
+    try:
+        cached = _delegated_parameter_specs_cached(fn)
+    except TypeError:
+        # Unhashable callable object: derive uncached.
+        try:
+            signature = inspect.signature(fn)
+        except (TypeError, ValueError):
+            return {}
+        var_kw = next(
+            (p.name for p in signature.parameters.values()
+             if p.kind is inspect.Parameter.VAR_KEYWORD), None)
+        if not var_kw:
+            return {}
+        return _consumed_kwargs(fn, var_kw)[3]
+    return {name: dict(entry) for name, entry in cached}
 
 
 def schema_handler_report(spec: Any) -> SchemaHandlerReport:
@@ -394,7 +529,7 @@ def schema_handler_report(spec: Any) -> SchemaHandlerReport:
     delegated: set[str] = set()
     opaque = False
     if var_kw:
-        consumed, delegated, opaque = _consumed_kwargs(fn, var_kw)
+        consumed, delegated, opaque, _meta = _consumed_kwargs(fn, var_kw)
     for param in sorted(schema_params):
         if param in (var_pos, var_kw) or param in {
                 p.name for p in posonly}:

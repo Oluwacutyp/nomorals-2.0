@@ -314,6 +314,107 @@ def _reconcile_required_parameters(
     return out
 
 
+#: Delegated parameters registration must NOT auto-declare, however
+#: truthful the declaration would be: private/internal injection
+#: points (``_df``), credential-shaped names (a schema must not
+#: invite the model to invent or supply a token/password), and
+#: confirmation gates (a hidden ``confirm`` is a human checkpoint,
+#: not model surface). Context objects are injected by dispatch,
+#: never supplied. These stay censused as ``undeclared_delegated``
+#: until the author declares them explicitly or exempts them with a
+#: recorded reason — the residual is argued, never silently absorbed.
+_DELEGATED_NEVER_DECLARE = frozenset({"self", "cls", "context", "ctx"})
+_DELEGATED_CREDENTIAL_SEGMENTS = frozenset({
+    "token", "password", "passwd", "secret", "credential",
+    "credentials", "apikey", "auth", "confirmation", "confirm",
+    "confirmed",
+})
+
+
+def _delegated_declarable(name: str) -> bool:
+    if not name or name.startswith("_"):
+        return False
+    if name in _DELEGATED_NEVER_DECLARE:
+        return False
+    segments = set(name.lower().split("_"))
+    if segments & _DELEGATED_CREDENTIAL_SEGMENTS:
+        return False
+    # Compound credential names without an underscore boundary.
+    lowered = name.lower()
+    return not any(
+        marker in lowered
+        for marker in ("api_key", "private_key", "access_token"))
+
+
+def _declare_delegated_parameters(
+        parameters: dict[str, Any], fn: Callable[..., Any],
+) -> dict[str, Any]:
+    """Declare the delegated surface a ``**kwargs`` handler forwards.
+
+    The sync-wrapper shape — ``def tool(action, **kwargs): return
+    impl(action, **kwargs)`` — hid the delegate's whole parameter
+    surface behind ``additionalProperties: False`` (16 tools / 171
+    parameters at the PR #67 measurement). The guard can enumerate
+    that surface when the delegate resolves, so registration
+    declares it: type and default from the delegate signature where
+    known, ``any`` for literal-only consumption. Declared parameters
+    are never marked required — a delegate parameter may be
+    required only for one action or one forwarding branch, and the
+    schema must not demand it for the others; the description says
+    when the delegate itself requires it. Explicit declarations
+    always win, handler keyword parameters are left to their own
+    declaration, and private/credential/confirmation/context names
+    are never auto-declared (see ``_DELEGATED_NEVER_DECLARE``):
+    they remain censused for the author to argue. Unresolvable
+    forwarding declares nothing and stays unknown.
+    """
+    if not isinstance(parameters, dict):
+        return parameters
+    try:
+        signature = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return parameters
+    handler_params = set(signature.parameters)
+    if not any(
+            param.kind is inspect.Parameter.VAR_KEYWORD
+            for param in signature.parameters.values()):
+        return parameters
+    # Lazy import: the guard is standalone (stdlib only) and must
+    # stay importable without the registry; registration is the
+    # consumer, so the dependency points this way.
+    from .schema_handler_guard import NO_DEFAULT, delegated_parameter_specs
+
+    specs = delegated_parameter_specs(fn)
+    if not specs:
+        return parameters
+    out = dict(parameters)
+    for name in sorted(specs):
+        if name in out or name in handler_params:
+            continue
+        if not _delegated_declarable(name):
+            continue
+        meta = specs[name]
+        entry: dict[str, Any] = {
+            "type": _type_name(meta.get("annotation") or ""),
+        }
+        default = meta.get("default", NO_DEFAULT)
+        if default is not NO_DEFAULT and _jsonable(default):
+            entry["default"] = default
+        if meta.get("delegate_required"):
+            entry["description"] = (
+                "Forwarded to the delegate implementation, which "
+                "requires it when its action runs")
+        elif meta.get("literal"):
+            entry["description"] = (
+                "Forwarded to the delegate implementation "
+                "(consumed from **kwargs)")
+        else:
+            entry["description"] = (
+                "Forwarded to the delegate implementation")
+        out[name] = entry
+    return out
+
+
 #: The brain listing's availability groups (doc 18 §3), decision order.
 LISTING_GROUPS = ("available now", "requires resource/lease",
                   "rejected unless authority", "known down")
@@ -434,7 +535,9 @@ class ToolSpec:
         # whatsapp.py historically passed one) and normalize it to the
         # flat contract, so every consumer sees real parameter names.
         self.parameters = _reconcile_required_parameters(
-            _normalize_parameters(self.parameters), self.fn)
+            _declare_delegated_parameters(
+                _normalize_parameters(self.parameters), self.fn),
+            self.fn)
         _ac: dict[str, str] = {}
         for _action, _cap in dict(self.action_capabilities or {}).items():
             _a = str(_action or "").strip().lower()
