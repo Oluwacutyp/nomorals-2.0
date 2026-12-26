@@ -74,10 +74,20 @@ Hard bounds, stated in every relevant output:
   verifies by recomputation. Strongest board decision is
   ``promote_to_review``; ``changes_requested`` and ``rejected``
   are the other outcomes, and merge is never authorised.
+* Board transport moves that board between Muses/hosts as a
+  hash-verified envelope (packet hash, exact head, board-state
+  hash, sender, sequence chain, issued/expiry) with chunk
+  codecs for file/http/telegram/whatsapp-sized messages.
+  Decoding re-runs the board rules before applying anything,
+  names duplicate/replay/out-of-order/expired/stale outcomes,
+  and issues ack/nack receipts. The organ performs no external
+  send: encoded is not handed off, handed off (a caller claim)
+  is not received, and received is not applied.
 """
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import math
@@ -87,14 +97,15 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
 __all__ = [
     "design_experiment", "discover_gaps", "evaluate_candidate",
     "promotion_packet", "propose_candidate", "recall_lessons",
     "review_board", "review_board_import",
-    "remember_lesson",
+    "board_transport_encode", "board_transport_decode",
+    "board_transport_receipt", "remember_lesson",
     "run_experiment", "run_live_experiment", "self_evolving_dev",
     "verify_receipt",
     "register",
@@ -3093,6 +3104,911 @@ def review_board_import(spec: Any) -> dict[str, Any]:
                 valid and effective == "promote_to_review")}
 
 
+# -- board transport: hash-verified envelopes between hosts ----
+#
+# Transport is a codec and a plan, never a send. Encoding proves
+# only that an envelope exists; handed_off is a caller claim the
+# organ cannot verify; received means a decoder was presented the
+# envelope; applied means it verified, re-ran the board rules and
+# was accepted in sequence. Those four proof levels never blur.
+
+_TRANSPORT_CHANNELS = {"file": 262144, "http": 32768,
+                       "telegram": 3500, "whatsapp": 3500}
+_TRANSPORT_MAX_CHARS = 1048576
+_TRANSPORT_MAX_CHUNKS = 2000
+_TRANSPORT_MAX_TTL = 604800
+_IDENTITY = re.compile(r"^[A-Za-z0-9_.:/@-]{1,160}$")
+_HASH64 = re.compile(r"^[0-9a-f]{64}$")
+_TRANSPORT_SECRET_VALUES = (
+    re.compile(r"ghp_[A-Za-z0-9]{20,}"),
+    re.compile(r"github_pat_[A-Za-z0-9_]{20,}"),
+    re.compile(r"sk-[A-Za-z0-9_-]{20,}"),
+    re.compile(r"AKIA[0-9A-Z]{16}"),
+    re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}"),
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+    re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._-]{16,}"),
+    re.compile(r"(?i)\b(api[_-]?key|access[_-]?token|secret|"
+               r"password)\s*[:=]\s*\S+"),
+)
+_CHUNK_HEADER = re.compile(
+    r"^NOMORALS-BOARD/1 ([0-9a-f]{16}) (\d+)/(\d+) "
+    r"([0-9a-f]{16})\n([A-Za-z0-9_-]+)$")
+
+
+def _secret_value_scan(value: Any, path: str = "",
+                       skip: frozenset = frozenset()) -> str | None:
+    """Refuse secret-shaped values by path only; never echo one."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if str(key) in skip and not path:
+                continue
+            found = _secret_value_scan(
+                item, f"{path}.{key}", skip)
+            if found:
+                return found
+    elif isinstance(value, list):
+        for i, item in enumerate(value[:2000]):
+            found = _secret_value_scan(
+                item, f"{path}[{i}]", skip)
+            if found:
+                return found
+    elif isinstance(value, str) and any(
+            pattern.search(value) for pattern in _TRANSPORT_SECRET_VALUES):
+        return f"secret-shaped value refused at {path or '.'}"
+    return None
+
+
+def _identity(value: Any) -> dict[str, str] | None:
+    if isinstance(value, str):
+        name, host = _packet_text(value, 160), ""
+    elif isinstance(value, dict):
+        name = _packet_text(value.get("name")
+                            or value.get("identity"), 160)
+        host = _packet_text(value.get("host"), 160)
+    else:
+        return None
+    if not _IDENTITY.match(name):
+        return None
+    if host and not _IDENTITY.match(host):
+        return None
+    return {"name": name, "host": host or None}
+
+
+def _parse_iso(value: Any) -> datetime | None:
+    text = _packet_text(value, 40)
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(
+            text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _iso(moment: datetime) -> str:
+    return moment.astimezone(timezone.utc).strftime(
+        "%Y-%m-%dT%H:%M:%SZ")
+
+
+def _transport_bundle(spec: dict[str, Any]
+                      ) -> tuple[dict[str, Any] | None, str | None]:
+    bundle = spec.get("bundle") or spec.get("export") \
+        or spec.get("board_export")
+    if bundle is None and spec.get("kind") == \
+            "experiment-review-board":
+        bundle = spec
+    if bundle is None and isinstance(spec.get("board"), dict):
+        board_out = review_board(spec["board"])
+        if not board_out.get("ok"):
+            return None, str(board_out.get("error"))
+        bundle = board_out["export"]
+    if not isinstance(bundle, dict):
+        return None, ("transport needs a review-board bundle "
+                      "(bundle/export) or a board spec")
+    return bundle, None
+
+
+def _chunk_envelope(envelope: dict[str, Any],
+                    cap: int) -> list[str]:
+    payload = base64.urlsafe_b64encode(
+        _canonical(envelope).encode()).decode().rstrip("=")
+    total = 1
+    while True:
+        header = (f"NOMORALS-BOARD/1 {envelope['envelope_id']} "
+                  f"{total}/{total} {'0' * 16}\n")
+        slice_size = cap - len(header)
+        needed = -(-len(payload) // slice_size)
+        if needed == total:
+            break
+        total = needed
+    chunks = []
+    for index in range(total):
+        piece = payload[index * slice_size:
+                        (index + 1) * slice_size]
+        digest = hashlib.sha256(piece.encode()).hexdigest()[:16]
+        chunks.append(
+            f"NOMORALS-BOARD/1 {envelope['envelope_id']} "
+            f"{index + 1}/{total} {digest}\n{piece}")
+    return chunks
+
+
+def _reassemble(raw: Any) -> tuple[dict[str, Any] | None,
+                                   list[str]]:
+    if isinstance(raw, str):
+        pieces = re.split(r"(?=NOMORALS-BOARD/1 )", raw.strip())
+        chunks = [piece.strip() for piece in pieces if piece.strip()]
+    elif isinstance(raw, list):
+        chunks = [str(chunk).strip() for chunk in raw]
+    else:
+        return None, ["chunks_must_be_a_list_or_text"]
+    if not chunks or len(chunks) > _TRANSPORT_MAX_CHUNKS:
+        return None, ["chunk_count_out_of_bounds"]
+    findings: list[str] = []
+    envelope_id = None
+    total = None
+    slices: dict[int, str] = {}
+    for chunk in chunks:
+        match = _CHUNK_HEADER.match(chunk)
+        if not match:
+            findings.append("chunk_header_unrecognised")
+            continue
+        cid, index, count, digest, piece = match.groups()
+        index, count = int(index), int(count)
+        if envelope_id is None:
+            envelope_id, total = cid, count
+        elif cid != envelope_id or count != total:
+            findings.append("chunk_envelope_mismatch")
+        if not 1 <= index <= count or count > \
+                _TRANSPORT_MAX_CHUNKS:
+            findings.append("chunk_index_out_of_bounds")
+        elif index in slices:
+            findings.append("duplicate_chunk")
+        elif hashlib.sha256(piece.encode()).hexdigest()[:16] \
+                != digest:
+            findings.append("chunk_hash_mismatch")
+        else:
+            slices[index] = piece
+    if total is None or len(slices) != total:
+        findings.append("chunks_incomplete")
+    if findings:
+        return None, sorted(set(findings))
+    payload = "".join(slices[i] for i in range(1, total + 1))
+    try:
+        decoded = base64.urlsafe_b64decode(
+            payload + "=" * (-len(payload) % 4))
+        envelope = json.loads(decoded.decode())
+    except (ValueError, UnicodeDecodeError):
+        return None, ["chunk_payload_undecodable"]
+    if not isinstance(envelope, dict) \
+            or envelope.get("envelope_id") != envelope_id:
+        return None, ["chunk_envelope_id_mismatch"]
+    return envelope, []
+
+
+def _envelope_findings(envelope: Any) -> list[str]:
+    """Integrity + binding checks; board rules re-run separately."""
+    if not isinstance(envelope, dict):
+        return ["envelope_not_an_object"]
+    findings: list[str] = []
+    if envelope.get("kind") != "experiment-review-board-transport" \
+            or envelope.get("version") != 1:
+        findings.append("envelope_kind_unrecognised")
+    if envelope.get("merge_authorized"):
+        findings.append("envelope_claims_merge_authorization")
+    body = {k: v for k, v in envelope.items()
+            if k not in ("envelope_id", "envelope_hash")}
+    if envelope.get("envelope_hash") != _hash(body):
+        findings.append("envelope_hash_mismatch")
+    if envelope.get("envelope_id") != \
+            str(envelope.get("envelope_hash") or "")[:16]:
+        findings.append("envelope_id_mismatch")
+    bundle = envelope.get("bundle")
+    if not isinstance(bundle, dict):
+        findings.append("envelope_bundle_missing")
+        return findings
+    core = bundle.get("core") \
+        if isinstance(bundle.get("core"), dict) else {}
+    dissent = core.get("dissent_chain") \
+        if isinstance(core.get("dissent_chain"), list) else None
+    bindings = (
+        ("payload_hash", _hash(bundle)),
+        ("packet_hash", bundle.get("packet_hash")),
+        ("packet_id", bundle.get("packet_id")),
+        ("candidate_head_sha",
+         bundle.get("candidate_head_sha")),
+        ("board_hash", bundle.get("board_hash")),
+        ("board_state_hash", _hash(core) if core else None),
+        ("decision", bundle.get("decision")),
+        ("dissent_chain_hash",
+         _hash(dissent) if dissent is not None else None),
+        ("dissent_count",
+         len(dissent) if dissent is not None else None),
+    )
+    for field, expected in bindings:
+        if envelope.get(field) != expected:
+            findings.append(f"envelope_{field}_mismatch")
+    if dissent is None:
+        findings.append("dissent_chain_missing")
+    sequence = envelope.get("sequence")
+    if isinstance(sequence, bool) \
+            or not isinstance(sequence, int) or sequence < 1:
+        findings.append("envelope_sequence_invalid")
+    previous = envelope.get("previous_envelope_hash") or ""
+    if previous and not _HASH64.match(str(previous)):
+        findings.append("previous_envelope_hash_invalid")
+    if sequence == 1 and previous:
+        findings.append("genesis_envelope_has_previous")
+    if isinstance(sequence, int) and sequence > 1 \
+            and not previous:
+        findings.append("previous_envelope_hash_missing")
+    if _identity(envelope.get("sender")) is None:
+        findings.append("envelope_sender_invalid")
+    if envelope.get("recipient") is not None and _identity(
+            envelope.get("recipient")) is None:
+        findings.append("envelope_recipient_invalid")
+    issued = _parse_iso(envelope.get("issued_at"))
+    expires = _parse_iso(envelope.get("expires_at"))
+    if issued is None or expires is None or expires <= issued \
+            or (expires - issued).total_seconds() \
+            > _TRANSPORT_MAX_TTL:
+        findings.append("envelope_validity_window_invalid")
+    return findings
+
+
+def board_transport_encode(spec: Any) -> dict[str, Any]:
+    """Encode a verified board bundle into a transport envelope.
+
+    The envelope binds packet hash/id, exact head, board hash and
+    board-state hash, dissent-chain hash and count, sender and
+    recipient identity, sequence with previous-envelope hash
+    chain, and an issued/expiry window. The bundle is verified by
+    recomputation before encoding, so a tampered board is refused
+    rather than transported. Chunk codecs size the envelope for
+    file/http/telegram/whatsapp-sized messages. This is a codec
+    and a transport plan only: the organ performs no external
+    send, and the proof level is ``encoded`` -- not handed off,
+    not received, not applied, never delivered. Hashes are
+    tamper-evidence, not signatures: they bind contents, they do
+    not prove who the sender is. ``merge_authorized`` is always
+    ``False``; ``promote_to_review`` is not merge.
+    """
+    encode_spec, problem = _coerce(spec, "transport", {})
+    if problem:
+        return _err("bad_input", problem)
+    if not isinstance(encode_spec, dict):
+        return _err("bad_input", "transport must be an object")
+    spec = encode_spec
+    secret = _secret_value_scan(spec)
+    if secret:
+        return _err("bad_input", secret)
+    bundle, problem = _transport_bundle(spec)
+    if problem:
+        return _err("bad_input", problem)
+    verified = review_board_import({"bundle": bundle})
+    if not verified.get("valid"):
+        return _err("bad_input",
+                    "board bundle does not verify; refused, "
+                    "not transported: "
+                    + ",".join(verified.get("findings") or []))
+    sender = _identity(spec.get("sender"))
+    if sender is None:
+        return _err("bad_input",
+                    "sender identity {name, host?} is required")
+    recipient = None
+    if spec.get("recipient") is not None:
+        recipient = _identity(spec.get("recipient"))
+        if recipient is None:
+            return _err("bad_input",
+                        "recipient identity is invalid")
+    sequence = spec.get("sequence", 1)
+    if isinstance(sequence, bool) \
+            or not isinstance(sequence, int) \
+            or not 1 <= sequence <= 1000000000:
+        return _err("bad_input",
+                    "sequence must be an int >= 1")
+    previous = str(spec.get("previous_envelope_hash")
+                   or "").lower()
+    if previous and not _HASH64.match(previous):
+        return _err("bad_input",
+                    "previous_envelope_hash must be 64-hex")
+    if sequence > 1 and not previous:
+        return _err("bad_input",
+                    "sequence > 1 needs previous_envelope_hash "
+                    "so the chain can be verified")
+    if sequence == 1 and previous:
+        return _err("bad_input",
+                    "genesis envelope (sequence 1) has no "
+                    "previous envelope")
+    issued = _parse_iso(spec.get("issued_at")) \
+        if spec.get("issued_at") else \
+        datetime.now(timezone.utc).replace(microsecond=0)
+    if issued is None:
+        return _err("bad_input", "issued_at must be ISO-8601")
+    if spec.get("expires_at"):
+        expires = _parse_iso(spec.get("expires_at"))
+        if expires is None:
+            return _err("bad_input",
+                        "expires_at must be ISO-8601")
+    else:
+        ttl = spec.get("ttl_seconds", 86400)
+        if isinstance(ttl, bool) or not isinstance(ttl, int) \
+                or not 60 <= ttl <= _TRANSPORT_MAX_TTL:
+            return _err("bad_input",
+                        "ttl_seconds must be an int 60..604800")
+        expires = issued + timedelta(seconds=ttl)
+    if expires <= issued or (expires - issued).total_seconds() \
+            > _TRANSPORT_MAX_TTL:
+        return _err("bad_input",
+                    "expiry must be after issue, within 7 days")
+    channels = spec.get("channels") or spec.get("channel") \
+        or list(_TRANSPORT_CHANNELS)
+    if isinstance(channels, str):
+        channels = [channels]
+    if not isinstance(channels, list) or not channels or any(
+            channel not in _TRANSPORT_CHANNELS
+            for channel in channels):
+        return _err("bad_input",
+                    "channels must be a subset of file|http|"
+                    "telegram|whatsapp")
+    chunk_size = spec.get("chunk_size")
+    if chunk_size is not None and (
+            isinstance(chunk_size, bool)
+            or not isinstance(chunk_size, int)
+            or not 256 <= chunk_size <= 262144):
+        return _err("bad_input",
+                    "chunk_size must be an int 256..262144")
+    core = bundle["core"]
+    dissent = core["dissent_chain"]
+    body = {
+        "kind": "experiment-review-board-transport",
+        "version": 1,
+        "sender": sender, "recipient": recipient,
+        "sequence": sequence,
+        "previous_envelope_hash": previous or None,
+        "issued_at": _iso(issued), "expires_at": _iso(expires),
+        "packet_hash": bundle["packet_hash"],
+        "packet_id": bundle["packet_id"],
+        "candidate_head_sha": bundle["candidate_head_sha"],
+        "board_hash": bundle["board_hash"],
+        "board_state_hash": _hash(core),
+        "decision": bundle["decision"],
+        "dissent_chain_hash": _hash(dissent),
+        "dissent_count": len(dissent),
+        "payload_hash": _hash(bundle),
+        "bundle": bundle,
+        "external_send_performed_by_organ": False,
+        "merge_authorized": False,
+    }
+    envelope_hash = _hash(body)
+    envelope = {**body, "envelope_id": envelope_hash[:16],
+                "envelope_hash": envelope_hash}
+    if len(_canonical(envelope)) > _TRANSPORT_MAX_CHARS:
+        return _err("bad_input",
+                    "envelope exceeds transport size cap; "
+                    "refused, not truncated")
+    chunks: dict[str, list[str]] = {}
+    plan = []
+    for channel in channels:
+        cap = min(_TRANSPORT_CHANNELS[channel],
+                  chunk_size or _TRANSPORT_CHANNELS[channel])
+        encoded = _chunk_envelope(envelope, cap)
+        if len(encoded) > _TRANSPORT_MAX_CHUNKS:
+            return _err("bad_input",
+                        f"{channel} chunking exceeds chunk cap")
+        chunks[channel] = encoded
+        plan.append({
+            "channel": channel, "codec_cap_chars": cap,
+            "chunk_count": len(encoded),
+            "max_chunk_chars": max(len(c) for c in encoded),
+            "total_chars": sum(len(c) for c in encoded),
+            "external_send_performed": False,
+            "delivery_proof": "none_encoded_only"})
+    summary = (
+        f"Encoded board envelope {envelope['envelope_id']} "
+        f"sequence {sequence} from {sender['name']}"
+        + (f" to {recipient['name']}" if recipient else "")
+        + f": decision {bundle['decision']} on head "
+        f"{str(bundle['candidate_head_sha'])[:12]}, "
+        f"{len(dissent)} dissent entr"
+        f"{'y' if len(dissent) == 1 else 'ies'} preserved, "
+        f"expires {_iso(expires)}. Encoded only -- not handed "
+        "off, not received, not applied; the organ performed "
+        "no external send. Merge is not authorised.")
+    return {"ok": True, "action": "board_transport_encode",
+            "envelope": envelope, "chunks": chunks,
+            "transport_plan": plan,
+            "proof_level": "encoded",
+            "proof": {"encoded": True, "handed_off": False,
+                      "received": False, "applied": False},
+            "delivered": False,
+            "external_send_performed": False,
+            "decision": bundle["decision"],
+            "dissent_count": len(dissent),
+            "summary": summary,
+            "merge_authorized": False,
+            "gain_claimed": False}
+
+
+def _transport_receipt(kind: str, envelope: Any, receiver: Any,
+                       outcome: str, received_at: str,
+                       previous_receipt: str,
+                       extra: dict[str, Any]) -> dict[str, Any]:
+    env = envelope if isinstance(envelope, dict) else {}
+    body = {
+        "kind": kind,
+        "envelope_id": env.get("envelope_id"),
+        "envelope_hash": env.get("envelope_hash"),
+        "sequence": env.get("sequence"),
+        "sender": env.get("sender"),
+        "receiver": receiver,
+        "outcome": outcome,
+        "decision": env.get("decision"),
+        "board_hash": env.get("board_hash"),
+        "packet_hash": env.get("packet_hash"),
+        "candidate_head_sha": env.get("candidate_head_sha"),
+        "received_at": received_at,
+        "previous_receipt_hash": previous_receipt or None,
+        "external_send_performed_by_organ": False,
+        "merge_authorized": False,
+        **extra,
+    }
+    return {**body, "receipt_hash": _hash(body)}
+
+
+def _transport_ledger(spec: dict[str, Any]
+                      ) -> tuple[dict[str, Any] | None, str | None]:
+    raw = spec.get("ledger")
+    if raw is None and spec.get("last_sequence") is None \
+            and spec.get("seen_envelope_hashes") is None:
+        return None, None
+    if raw is None:
+        raw = {"last_sequence": spec.get("last_sequence", 0),
+               "seen_envelope_hashes":
+                   spec.get("seen_envelope_hashes") or [],
+               "last_envelope_hash":
+                   spec.get("last_envelope_hash")}
+    if not isinstance(raw, dict):
+        return None, "ledger must be an object"
+    last = raw.get("last_sequence", 0)
+    if isinstance(last, bool) or not isinstance(last, int) \
+            or not 0 <= last <= 1000000000:
+        return None, "ledger.last_sequence must be an int >= 0"
+    applied_raw = raw.get("applied") or []
+    if not isinstance(applied_raw, list) \
+            or len(applied_raw) > 10000:
+        return None, "ledger.applied capped at 10000"
+    applied = []
+    for entry in applied_raw:
+        if not isinstance(entry, dict) \
+                or isinstance(entry.get("sequence"), bool) \
+                or not isinstance(entry.get("sequence"), int) \
+                or not _HASH64.match(str(
+                    entry.get("envelope_hash") or "")):
+            return None, ("ledger.applied entries need "
+                          "{sequence, envelope_hash}")
+        applied.append({"sequence": entry["sequence"],
+                        "envelope_hash":
+                            entry["envelope_hash"]})
+    seen = raw.get("seen_envelope_hashes") or []
+    if not isinstance(seen, list) or len(seen) > 10000 or any(
+            not _HASH64.match(str(item)) for item in seen):
+        return None, ("ledger.seen_envelope_hashes must be "
+                      "<= 10000 64-hex hashes")
+    seen = list(dict.fromkeys(
+        list(seen) + [e["envelope_hash"] for e in applied]))
+    last_hash = raw.get("last_envelope_hash")
+    if last_hash is not None and not _HASH64.match(
+            str(last_hash)):
+        return None, "ledger.last_envelope_hash must be 64-hex"
+    return {"last_sequence": last,
+            "seen_envelope_hashes": seen,
+            "applied": applied,
+            "last_envelope_hash": last_hash}, None
+
+
+def _transport_decode_spec(
+        spec: Any) -> tuple[Any, str | None]:
+    """Coerce a decode spec under the stronger structure scan.
+
+    Chunk payloads are base64url slices of the envelope, sized by
+    the channel codecs (file chunks reach 262144 chars, past the
+    generic per-string cap), so they are held out of ``_coerce``
+    and bounded here instead: count, per-chunk and total size are
+    refused named, never truncated. The decoded envelope bundle
+    is secret-scanned after reassembly, and every other field
+    still passes the full key+value scan in ``_coerce``.
+    """
+    if not isinstance(spec, dict) or not (
+            {"chunks", "chunk_text"} & set(spec)):
+        return _coerce(spec, "transport", {})
+    held = {key: spec[key] for key in ("chunks", "chunk_text")
+            if key in spec}
+    rest = {key: value for key, value in spec.items()
+            if key not in held}
+    coerced, problem = _coerce(rest, "transport", {})
+    if problem or not isinstance(coerced, dict):
+        return coerced, problem
+    for key, value in held.items():
+        if value is None:
+            continue
+        pieces = value if isinstance(value, list) else [value]
+        if key == "chunks" and not isinstance(value, list):
+            return None, "transport chunks must be a list"
+        if len(pieces) > _TRANSPORT_MAX_CHUNKS:
+            return None, ("transport chunks exceed "
+                          f"{_TRANSPORT_MAX_CHUNKS} chunks")
+        if any(not isinstance(piece, str)
+               or len(piece) > max(_TRANSPORT_CHANNELS.values())
+               for piece in pieces):
+            return None, ("transport chunk exceeds the largest "
+                          "codec cap, refused not truncated")
+        if sum(len(piece) for piece in pieces) > _MAX_TOTAL_CHARS:
+            return None, ("transport chunks exceed "
+                          f"{_MAX_TOTAL_CHARS} total chars")
+    return {**coerced, **held}, None
+
+
+def board_transport_decode(spec: Any) -> dict[str, Any]:
+    """Receive a board envelope: verify, re-run, sequence-check.
+
+    Accepts an envelope object or chunk codecs (list or joined
+    text) with reassembly hash verification. Before anything is
+    applied the envelope hash chain and bindings are verified and
+    the board itself is re-run from the embedded bundle, so COI,
+    quorum floor and stale-head rules are enforced at the
+    receiving host exactly as at the sender -- a transported
+    ``promote_to_review`` whose head has moved is not applied.
+    Against the caller-owned ledger, outcomes are named:
+    ``accepted``, ``duplicate_not_applied`` (idempotent ack),
+    ``replay_conflict``, ``stale_sequence``,
+    ``out_of_order_held`` (missing sequences named; the caller
+    retains the envelope, the organ stores nothing),
+    ``chain_mismatch``, ``expired``, ``not_yet_valid``,
+    ``recipient_mismatch``, ``stale_head_not_applied`` and
+    ``tampered``. Every outcome returns a hash-bound ack or nack
+    receipt; dissent is preserved and returned on every path
+    where the bundle verifies. Proof level is ``received`` until
+    an envelope is ``accepted``, when it becomes ``applied``;
+    neither is delivery proof for any other host, and
+    ``merge_authorized`` is always ``False``.
+    """
+    decode_spec, problem = _transport_decode_spec(spec)
+    if problem:
+        return _err("bad_input", problem)
+    if not isinstance(decode_spec, dict):
+        return _err("bad_input", "transport must be an object")
+    spec = decode_spec
+    secret = _secret_value_scan(
+        spec, skip=frozenset({"chunks", "chunk_text"}))
+    if secret:
+        return _err("bad_input", secret)
+    receiver = _identity(spec.get("receiver"))
+    if receiver is None:
+        return _err("bad_input",
+                    "receiver identity {name, host?} is required")
+    received = _parse_iso(spec.get("received_at")
+                          or spec.get("now")) \
+        if (spec.get("received_at") or spec.get("now")) else \
+        datetime.now(timezone.utc).replace(microsecond=0)
+    if received is None:
+        return _err("bad_input",
+                    "received_at must be ISO-8601")
+    ledger, problem = _transport_ledger(spec)
+    if problem:
+        return _err("bad_input", problem)
+    previous_receipt = str(
+        spec.get("previous_receipt_hash") or "").lower()
+    if previous_receipt and not _HASH64.match(previous_receipt):
+        return _err("bad_input",
+                    "previous_receipt_hash must be 64-hex")
+    findings: list[str] = []
+    envelope = spec.get("envelope")
+    if envelope is None and (spec.get("chunks") is not None
+                             or spec.get("chunk_text")):
+        envelope, chunk_findings = _reassemble(
+            spec.get("chunks")
+            if spec.get("chunks") is not None
+            else spec.get("chunk_text"))
+        findings.extend(chunk_findings)
+    if envelope is None and spec.get("kind") == \
+            "experiment-review-board-transport":
+        envelope = spec
+    if not isinstance(envelope, dict):
+        findings.append("envelope_missing_or_unreadable")
+        envelope = {}
+    else:
+        secret = _secret_value_scan(envelope.get("bundle"))
+        if secret:
+            return _err("bad_input", secret)
+        findings.extend(_envelope_findings(envelope))
+    bundle = envelope.get("bundle") \
+        if isinstance(envelope.get("bundle"), dict) else {}
+    core = bundle.get("core") \
+        if isinstance(bundle.get("core"), dict) else {}
+    dissent = core.get("dissent_chain") \
+        if isinstance(core.get("dissent_chain"), list) else []
+    current_head = _sha40(spec.get("current_head_sha")
+                          or spec.get("head_sha"))
+    if spec.get("current_head_sha") is not None \
+            and current_head is None:
+        return _err("bad_input",
+                    "current_head_sha must be a 40-hex SHA")
+    imported = review_board_import(
+        {"bundle": bundle, "current_head_sha": current_head}) \
+        if bundle else {"valid": False, "findings": [],
+                        "decision": None,
+                        "effective_decision": None,
+                        "stale": None}
+    if bundle and not imported.get("valid"):
+        findings.append("board_rerun_invalid")
+        findings.extend(
+            f"board:{code}"
+            for code in imported.get("findings") or [])
+    issued = _parse_iso(envelope.get("issued_at"))
+    expires = _parse_iso(envelope.get("expires_at"))
+    recipient = envelope.get("recipient")
+    sequence = envelope.get("sequence")
+    sequence = sequence if isinstance(sequence, int) \
+        and not isinstance(sequence, bool) else None
+    envelope_hash = envelope.get("envelope_hash")
+    owed: list[str] = []
+    missing_sequences: list[int] = []
+    if findings:
+        outcome = "tampered"
+    elif ledger is not None and envelope_hash in \
+            ledger["seen_envelope_hashes"]:
+        outcome = "duplicate_not_applied"
+        findings.append("envelope_already_applied")
+    elif recipient is not None and _identity(recipient)[
+            "name"].lower() != receiver["name"].lower():
+        outcome = "recipient_mismatch"
+    elif expires is not None and received > expires:
+        outcome = "expired"
+        owed.append("sender re-encodes a fresh envelope; an "
+                    "expired board clears nothing")
+    elif issued is not None and \
+            (issued - received).total_seconds() > 300:
+        outcome = "not_yet_valid"
+    elif ledger is not None and sequence is not None \
+            and sequence <= ledger["last_sequence"]:
+        known = {e["sequence"]: e["envelope_hash"]
+                 for e in ledger["applied"]}
+        outcome = "replay_conflict" \
+            if sequence in known else "stale_sequence"
+    elif ledger is not None and sequence is not None \
+            and sequence > ledger["last_sequence"] + 1:
+        outcome = "out_of_order_held"
+        missing_sequences = list(range(
+            ledger["last_sequence"] + 1,
+            min(sequence, ledger["last_sequence"] + 101)))
+        owed.append("apply missing sequence(s) "
+                    + ",".join(str(s)
+                               for s in missing_sequences)
+                    + " first; caller retains this envelope, "
+                    "the organ stores nothing")
+    elif ledger is not None and sequence is not None \
+            and ledger["last_envelope_hash"] \
+            and envelope.get("previous_envelope_hash") != \
+            ledger["last_envelope_hash"]:
+        outcome = "chain_mismatch"
+    elif imported.get("stale"):
+        outcome = "stale_head_not_applied"
+        findings.append("head_moved_since_board")
+        owed.append("fresh packet, verdicts and envelope on "
+                    "the current head")
+    else:
+        outcome = "accepted"
+        if ledger is None:
+            findings.append("sequence_unanchored_no_ledger")
+    applied = outcome == "accepted"
+    ack = outcome in ("accepted", "duplicate_not_applied",
+                      "out_of_order_held")
+    updated_ledger = ledger
+    if applied and sequence is not None:
+        base = ledger or {"last_sequence": 0,
+                          "seen_envelope_hashes": [],
+                          "applied": [],
+                          "last_envelope_hash": None}
+        updated_ledger = {
+            "last_sequence": sequence,
+            "seen_envelope_hashes": list(dict.fromkeys(
+                base["seen_envelope_hashes"] + [envelope_hash])),
+            "applied": base["applied"] + [
+                {"sequence": sequence,
+                 "envelope_hash": envelope_hash}],
+            "last_envelope_hash": envelope_hash}
+    effective = imported.get("effective_decision") \
+        if not findings or outcome in (
+            "duplicate_not_applied", "stale_head_not_applied") \
+        else None
+    if outcome == "stale_head_not_applied" \
+            and effective == "promote_to_review":
+        effective = "changes_requested"
+    receipt = _transport_receipt(
+        "board-transport-ack" if ack else "board-transport-nack",
+        envelope, receiver, outcome, _iso(received),
+        previous_receipt,
+        {"effective_decision": effective,
+         "dissent_count": len(dissent),
+         "dissent_chain_hash": envelope.get(
+             "dissent_chain_hash"),
+         "findings": sorted(set(findings))})
+    summary = (
+        f"Transport outcome: {outcome} for envelope "
+        f"{envelope.get('envelope_id') or 'unknown'} sequence "
+        f"{sequence if sequence is not None else 'unknown'} "
+        f"at {receiver['name']}; decision "
+        f"{envelope.get('decision') or 'unknown'}, effective "
+        f"{effective or 'none'}, {len(dissent)} dissent entr"
+        f"{'y' if len(dissent) == 1 else 'ies'} preserved; "
+        f"proof level {'applied' if applied else 'received'} "
+        f"({'ack' if ack else 'nack'} receipt issued). "
+        "Merge is not authorised.")
+    return {"ok": True, "action": "board_transport_decode",
+            "outcome": outcome, "applied": applied,
+            "valid": not findings or outcome in (
+                "duplicate_not_applied",
+                "out_of_order_held",
+                "stale_head_not_applied"),
+            "findings": sorted(set(findings)),
+            "decision": envelope.get("decision")
+            if outcome != "tampered" else None,
+            "effective_decision": effective,
+            "stale": bool(imported.get("stale")),
+            "dissent_chain": dissent,
+            "dissent_count": len(dissent),
+            "missing_sequences": missing_sequences,
+            "ledger": updated_ledger,
+            "receipt": receipt,
+            "proof_level": "applied" if applied else "received",
+            "proof": {"encoded": True, "handed_off": None,
+                      "received": True, "applied": applied},
+            "owed": owed, "summary": summary,
+            "merge_authorized": False,
+            "gain_claimed": bool(
+                applied
+                and effective == "promote_to_review")}
+
+
+def board_transport_receipt(spec: Any) -> dict[str, Any]:
+    """Record a handoff claim or verify an ack/nack receipt.
+
+    With ``handoff`` {channel, external_ref, at, by} the organ
+    issues a hash-bound receipt recording the caller's claim that
+    the envelope was handed to a channel: proof level
+    ``handed_off``, explicitly ``claim_unverified`` -- the organ
+    performed no send and cannot verify one. With ``receipt`` it
+    verifies the receipt hash and its binding to the envelope and
+    reports the proof level that receipt actually earns:
+    accepted ack -> ``applied``, duplicate/held ack and any nack
+    -> ``received``, handoff claim -> ``handed_off``. Receipts
+    are tamper-evidence, not signatures. ``merge_authorized`` is
+    always ``False``.
+    """
+    receipt_spec, problem = _coerce(spec, "transport", {})
+    if problem:
+        return _err("bad_input", problem)
+    if not isinstance(receipt_spec, dict):
+        return _err("bad_input", "transport must be an object")
+    spec = receipt_spec
+    secret = _secret_value_scan(spec)
+    if secret:
+        return _err("bad_input", secret)
+    envelope = spec.get("envelope")
+    if not isinstance(envelope, dict):
+        return _err("bad_input", "envelope is required")
+    findings = _envelope_findings(envelope)
+    if spec.get("handoff") is not None:
+        handoff = spec["handoff"]
+        if not isinstance(handoff, dict):
+            return _err("bad_input", "handoff must be an object")
+        channel = str(handoff.get("channel") or "").lower()
+        if channel not in _TRANSPORT_CHANNELS:
+            return _err("bad_input",
+                        "handoff.channel must be file|http|"
+                        "telegram|whatsapp")
+        by = _identity(handoff.get("by")
+                       or envelope.get("sender"))
+        at = _parse_iso(handoff.get("at")) \
+            if handoff.get("at") else \
+            datetime.now(timezone.utc).replace(microsecond=0)
+        if by is None or at is None:
+            return _err("bad_input",
+                        "handoff needs a valid by identity "
+                        "and ISO-8601 at")
+        sender = _identity(envelope.get("sender")) or {}
+        if by["name"].lower() != str(
+                sender.get("name") or "").lower():
+            findings.append("handoff_by_not_sender")
+        receipt = _transport_receipt(
+            "board-transport-handoff-claim", envelope, None,
+            "handed_off_claimed", _iso(at),
+            str(spec.get("previous_receipt_hash") or "").lower(),
+            {"channel": channel,
+             "external_ref": _packet_text(
+                 handoff.get("external_ref"), 200) or None,
+             "handed_off_by": by,
+             "claim_unverified": True,
+             "findings": sorted(set(findings))})
+        return {"ok": True, "action": "board_transport_receipt",
+                "valid": not findings,
+                "findings": sorted(set(findings)),
+                "receipt": receipt,
+                "proof_level": "handed_off",
+                "proof": {"encoded": True, "handed_off": True,
+                          "received": False, "applied": False},
+                "claim_unverified": True,
+                "external_send_performed": False,
+                "summary": (
+                    "Handoff claim recorded for envelope "
+                    f"{envelope.get('envelope_id')} via "
+                    f"{channel}; the organ performed no send "
+                    "and cannot verify delivery -- handed_off "
+                    "is not received and not applied. Merge "
+                    "is not authorised."),
+                "merge_authorized": False,
+                "gain_claimed": False}
+    receipt = spec.get("receipt")
+    if not isinstance(receipt, dict):
+        return _err("bad_input",
+                    "transport needs handoff or receipt")
+    body = {k: v for k, v in receipt.items()
+            if k != "receipt_hash"}
+    if receipt.get("receipt_hash") != _hash(body):
+        findings.append("receipt_hash_mismatch")
+    if receipt.get("merge_authorized"):
+        findings.append("receipt_claims_merge_authorization")
+    for field in ("envelope_id", "envelope_hash", "sequence",
+                  "board_hash", "packet_hash",
+                  "candidate_head_sha"):
+        if receipt.get(field) != envelope.get(field):
+            findings.append(f"receipt_{field}_mismatch")
+    kind = receipt.get("kind")
+    outcome = receipt.get("outcome")
+    if kind == "board-transport-ack" \
+            and outcome == "accepted":
+        proof_level = "applied"
+    elif kind == "board-transport-handoff-claim":
+        proof_level = "handed_off"
+    elif kind in ("board-transport-ack",
+                  "board-transport-nack"):
+        proof_level = "received"
+    else:
+        findings.append("receipt_kind_unrecognised")
+        proof_level = "encoded"
+    valid = not findings
+    return {"ok": True, "action": "board_transport_receipt",
+            "valid": valid,
+            "findings": sorted(set(findings)),
+            "outcome": outcome if valid else None,
+            "proof_level": proof_level if valid else "encoded",
+            "proof": {"encoded": True,
+                      "handed_off": proof_level in (
+                          "handed_off", "received", "applied")
+                      if valid else False,
+                      "received": proof_level in (
+                          "received", "applied") if valid
+                      else False,
+                      "applied": proof_level == "applied"
+                      and valid},
+            "claim_unverified": kind ==
+            "board-transport-handoff-claim",
+            "external_send_performed": False,
+            "summary": (
+                "Receipt "
+                + (f"verifies against envelope "
+                   f"{envelope.get('envelope_id')}; proof "
+                   f"level {proof_level}"
+                   if valid else
+                   "does NOT verify against this envelope; "
+                   "no proof level beyond encoded is earned")
+                + ". Merge is not authorised."),
+            "merge_authorized": False,
+            "gain_claimed": False}
+
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -3309,6 +4225,18 @@ _ASK_ROUTES = (
     ("recall", re.compile(
         r"\b(recall|remembered|learned|last time|"
         r"what did we learn)\b")),
+    ("board_transport_receipt", re.compile(
+        r"\b(transport|envelope)\b[^.]*"
+        r"\b(receipt|handed off|handoff)\b|"
+        r"\b(receipt|handed off|handoff)\b[^.]*"
+        r"\b(transport|envelope)\b")),
+    ("board_transport_decode", re.compile(
+        r"\b(receive|decode|import|apply)\b[^.]*"
+        r"\b(transport|envelope)\b|"
+        r"\b(transport|envelope)\b[^.]*"
+        r"\b(receive|decode|import|apply)\b")),
+    ("board_transport_encode", re.compile(
+        r"\b(transport|envelope)\b")),
     ("review_board", re.compile(
         r"\breview board\b|\bboard decision\b")),
     ("review_board", re.compile(
@@ -3337,7 +4265,8 @@ _GET_ASK_ROUTES = ("recall", "gaps")
 def _ask(text: str, snapshot: Any, gap: Any, evidence: Any,
          memory: Any, lesson: Any, receipt: Any, limit: int,
          surface: str, runner: Any = None,
-         board: Any = None) -> dict[str, Any]:
+         board: Any = None,
+         transport: Any = None) -> dict[str, Any]:
     words = text.strip()
     if not words or len(words) > _MAX_TEXT:
         return _err("bad_input", f"text must be 1..{_MAX_TEXT} chars")
@@ -3367,6 +4296,17 @@ def _ask(text: str, snapshot: Any, gap: Any, evidence: Any,
     if route == "run":
         return run_experiment(runner if runner is not None
                               else evidence)
+    if route in ("board_transport_encode",
+                 "board_transport_decode",
+                 "board_transport_receipt"):
+        payload = transport if transport is not None \
+            else evidence
+        return {"board_transport_encode":
+                board_transport_encode,
+                "board_transport_decode":
+                board_transport_decode,
+                "board_transport_receipt":
+                board_transport_receipt}[route](payload)
     if route == "review_board":
         return review_board(
             board if board is not None else evidence)
@@ -3387,13 +4327,16 @@ def self_evolving_dev(action: str = "status", text: str = "",
                       lesson: Any = None, receipt: Any = None,
                       runner: Any = None, packet: Any = None,
                       board: Any = None,
+                      transport: Any = None,
                       limit: int = 20, *,
                       surface: str = "full") -> dict[str, Any]:
     """Plain-word self-evolving Dev surface.
 
     Actions: status|gaps|experiment|run|live_run|propose|evaluate|
-    promotion_packet|review_board|review_board_import|verify|
-    remember|recall|ask. Structured
+    promotion_packet|review_board|review_board_import|
+    board_transport_encode|board_transport_decode|
+    board_transport_receipt|verify|remember|recall|ask.
+    Structured
     inputs accept objects
     or JSON
     strings so brain, HTTP and plain-word callers share one organ.
@@ -3425,7 +4368,10 @@ def self_evolving_dev(action: str = "status", text: str = "",
                 "actions": ["gaps", "experiment", "run", "live_run",
                             "propose", "evaluate",
                             "promotion_packet", "review_board",
-                            "review_board_import", "verify",
+                            "review_board_import",
+                            "board_transport_encode",
+                            "board_transport_decode",
+                            "board_transport_receipt", "verify",
                             "remember", "recall", "ask"],
                 "live_sources": sorted(_LIVE_TEMPLATES),
                 "get_actions": list(_GET_ACTIONS),
@@ -3433,6 +4379,7 @@ def self_evolving_dev(action: str = "status", text: str = "",
                            "gap", "baseline+candidate evidence",
                            "promotion packet spec",
                            "review board spec/bundle",
+                           "board transport envelope/chunks",
                            "caller-owned learned memory"],
                 "bounds": {"max_tools": _MAX_TOOLS,
                            "max_goals": _MAX_GOALS,
@@ -3472,6 +4419,15 @@ def self_evolving_dev(action: str = "status", text: str = "",
     if action == "review_board_import":
         return review_board_import(
             board if board is not None else evidence)
+    if action == "board_transport_encode":
+        return board_transport_encode(
+            transport if transport is not None else evidence)
+    if action == "board_transport_decode":
+        return board_transport_decode(
+            transport if transport is not None else evidence)
+    if action == "board_transport_receipt":
+        return board_transport_receipt(
+            transport if transport is not None else evidence)
     if action == "verify":
         receipt_value, problem = _coerce(receipt, "receipt", {})
         if problem:
@@ -3488,11 +4444,15 @@ def self_evolving_dev(action: str = "status", text: str = "",
         return recall_lessons(memory, text, limit_i)
     if action == "ask":
         return _ask(text, snapshot, gap, evidence, memory, lesson,
-                    receipt, limit_i, surface, runner, board)
+                    receipt, limit_i, surface, runner, board,
+                    transport)
     return _err("bad_input",
                 "action must be status|gaps|experiment|run|live_run|"
                 "propose|evaluate|promotion_packet|"
-                "review_board|review_board_import|verify|"
+                "review_board|review_board_import|"
+                "board_transport_encode|"
+                "board_transport_decode|"
+                "board_transport_receipt|verify|"
                 "remember|recall|ask")
 
 
@@ -3525,12 +4485,25 @@ def register(registry: Any) -> None:
             "hash-chained and blocking, stale-head verdicts "
             "invalidated, tamper-evident export/import verified "
             "by recomputation; strongest decision "
-            "promote_to_review), verify unsigned tamper-evidence "
-            "receipts, and recall hash-chained learned lessons. "
-            "Plain words: 'what capability gaps should we fix "
-            "next', 'design an experiment for this gap', 'run the "
-            "experiment trials', 'run a live experiment on this "
-            "package', 'propose a candidate fix', 'evaluate this "
+            "promote_to_review), transport that board between "
+            "hosts as a hash-verified envelope (packet hash, "
+            "exact head, board-state hash, sender, sequence "
+            "chain, expiry; chunk codecs for file/http/"
+            "telegram/whatsapp-sized messages; decode re-runs "
+            "board rules before applying, duplicate/replay/"
+            "out-of-order/expired/stale named, ack/nack "
+            "receipts, dissent preserved; codec and plan only, "
+            "no external send, encoded is not handed off is "
+            "not received is not applied), verify unsigned "
+            "tamper-evidence receipts, and recall hash-chained "
+            "learned lessons. Plain words: 'what capability gaps "
+            "should we fix next', 'design an experiment for this "
+            "gap', 'run the experiment trials', 'run a live "
+            "experiment on this package', 'propose a candidate "
+            "fix', 'transport the review board envelope', "
+            "'receive the board transport envelope', "
+            "'evaluate this "
+
             "evidence', 'assemble the promotion packet', 'convene the review "
             "board', 'what "
             "did we learn last time'. Proposes, runs bounded "
@@ -3543,6 +4516,9 @@ def register(registry: Any) -> None:
                 "status", "gaps", "experiment", "run", "live_run",
                 "propose", "evaluate", "promotion_packet",
                 "review_board", "review_board_import",
+                "board_transport_encode",
+                "board_transport_decode",
+                "board_transport_receipt",
                 "verify", "remember", "recall", "ask")
         },
         needs_brain=False,
@@ -3553,6 +4529,9 @@ def register(registry: Any) -> None:
                        "proof.evidence", "promotion.packet-spec",
                        "review.board-spec",
                        "review.board-bundle",
+                       "review.board-envelope",
+                       "review.board-chunks",
+                       "review.board-ledger",
                        "memory.lessons"],
             "outputs": ["capability.gap-report",
                         "experiment.design",
@@ -3563,6 +4542,9 @@ def register(registry: Any) -> None:
                         "promotion.packet",
                         "review.board-decision",
                         "review.board-bundle",
+                        "review.board-envelope",
+                        "review.board-chunks",
+                        "review.board-transport-receipt",
                         "memory.lessons"],
             "cost": ["local", "net.out"],
             "latency": ["local", "network"],
@@ -3572,7 +4554,10 @@ def register(registry: Any) -> None:
         parameters={
             "action": "str — status|gaps|experiment|run|live_run|"
                       "propose|evaluate|promotion_packet|"
-                      "review_board|review_board_import|verify|"
+                      "review_board|review_board_import|"
+                      "board_transport_encode|"
+                      "board_transport_decode|"
+                      "board_transport_receipt|verify|"
                       "remember|recall|ask",
             "text": "str — plain-word request or recall query",
             "snapshot": "object|JSON — {tools, goals, "
@@ -3628,6 +4613,32 @@ def register(registry: Any) -> None:
                      "review_board_import: {bundle, "
                      "current_head_sha} verified by "
                      "recomputation; merge never authorised",
+            "transport": "object|JSON — board_transport_encode: "
+                         "{bundle|board, sender {name, host?}, "
+                         "recipient?, sequence, "
+                         "previous_envelope_hash (required "
+                         "sequence>1), issued_at?, expires_at?|"
+                         "ttl_seconds, channels [file|http|"
+                         "telegram|whatsapp], chunk_size?} "
+                         "hash-verified envelope + chunk "
+                         "codecs + plan, no external send, "
+                         "proof encoded only; "
+                         "board_transport_decode: {envelope|"
+                         "chunks|chunk_text, receiver, "
+                         "received_at?, current_head_sha?, "
+                         "ledger {last_sequence, "
+                         "seen_envelope_hashes, applied, "
+                         "last_envelope_hash}} re-runs board "
+                         "rules, named duplicate/replay/"
+                         "out-of-order/expired/stale outcomes, "
+                         "ack/nack receipt, proof received "
+                         "until accepted=applied; "
+                         "board_transport_receipt: {envelope, "
+                         "handoff {channel, external_ref, at, "
+                         "by} claim-unverified | receipt} "
+                         "proof handed_off/received/applied "
+                         "never blurred; merge never "
+                         "authorised",
             "limit": "int — gaps/lessons returned, 1..50",
         },
         examples=[
@@ -3639,6 +4650,8 @@ def register(registry: Any) -> None:
             "evaluate this evidence",
             "assemble the promotion packet",
             "convene the review board",
+            "transport the review board envelope",
+            "receive the board transport envelope",
             "what did we learn last time",
         ],
     )
@@ -3651,9 +4664,10 @@ def register(registry: Any) -> None:
                                runner: Any = None,
                                packet: Any = None,
                                board: Any = None,
+                               transport: Any = None,
                                limit: int = 20) -> dict[str, Any]:
         return self_evolving_dev(
             action=action, text=text, snapshot=snapshot, gap=gap,
             evidence=evidence, memory=memory, lesson=lesson,
             receipt=receipt, runner=runner, packet=packet,
-            board=board, limit=limit)
+            board=board, transport=transport, limit=limit)

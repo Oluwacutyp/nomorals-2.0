@@ -586,7 +586,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
     "GET /v1/devon/self-evolving-dev": "Self-evolving Dev status/ask/recall only (?action=ask&text=what+capability+gaps+should+we+fix+next&limit=20; structured evidence requires POST)",
-    "POST /v1/devon/self-evolving-dev": "Self-evolving Dev gaps/experiment/run/live_run/propose/evaluate/promotion_packet/review_board/review_board_import/verify/remember/recall (JSON {action, text, snapshot, gap, evidence, memory, lesson, receipt, runner, packet, board, limit}; runner executes bounded declarative baseline-vs-candidate trials, live_run derives cases from an allowlisted PyPI/GitHub public JSON source and earns proof_level=live only on successful fetch, promotion_packet assembles evaluator/proof/exact-head/breaker/census/risk-rollback/reviewer-checklist evidence with missing evidence named inconclusive, strongest verdict promote_to_review, review_board convenes Author/Reviewer/Breaker seats with per-requirement verdicts bound to packet hash and exact head, quorum floor two non-author approvals incl. one breaker, author never breaks own packet, dissent hash-chained, stale-head verdicts invalidated, export/import tamper-evident by recomputation, merge never authorised)",    "POST /v1/devon/translate": "Translate text via Devon's chat router",
+    "POST /v1/devon/self-evolving-dev": "Self-evolving Dev gaps/experiment/run/live_run/propose/evaluate/promotion_packet/review_board/review_board_import/board_transport_encode/board_transport_decode/board_transport_receipt/verify/remember/recall (JSON {action, text, snapshot, gap, evidence, memory, lesson, receipt, runner, packet, board, transport, limit}; runner executes bounded declarative baseline-vs-candidate trials, live_run derives cases from an allowlisted PyPI/GitHub public JSON source and earns proof_level=live only on successful fetch, promotion_packet assembles evaluator/proof/exact-head/breaker/census/risk-rollback/reviewer-checklist evidence with missing evidence named inconclusive, strongest verdict promote_to_review, review_board convenes Author/Reviewer/Breaker seats with per-requirement verdicts bound to packet hash and exact head, quorum floor two non-author approvals incl. one breaker, author never breaks own packet, dissent hash-chained, stale-head verdicts invalidated, export/import tamper-evident by recomputation, board transport hash-verified envelopes with chunk codecs for file/http/telegram/whatsapp-sized messages, decode re-runs board rules before applying with named duplicate/replay/out-of-order/expired/stale outcomes and ack/nack receipts, dissent preserved, codec/plan only with no external send and encoded/handed-off/received/applied proof levels never blurred, merge never authorised)",
+    "POST /v1/devon/translate": "Translate text via Devon's chat router",
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
     "GET /v1/devon/shows": "Devon shows list/show/episodes/rss/status paged (?action=list&limit=5&offset=5 | ?action=episodes&target=<show_id> | ?action=status)",
     "POST /v1/devon/shows": "Devon shows create/episode/publish/delete/remove/schedule/tick (JSON {action, target, title, text, approve, limit, offset}; publish needs approve=true)",
@@ -2478,10 +2479,12 @@ class DevonEndpoints:
     def h_devon_self_evolving_dev(self, request: Request) -> tuple[int, str, bytes]:
         from nomorals.tools import self_evolving_dev as evolve_tool
 
-        # GET carries status/ask/recall only, with plain text and
-        # limit in the query string; structured snapshot/gap/
-        # evidence/memory/lesson/receipt/runner objects ride POST JSON
-        # only, so evidence never lands in a query string or log.
+        # GET is read-only and carries status/ask/recall only,
+        # with plain text and limit in the query string;
+        # structured snapshot/gap/evidence/memory/lesson/
+        # receipt/runner/packet/board/transport objects ride
+        # POST JSON only, so evidence never lands in a query
+        # string or log, and no route sends anything externally.
         # The organ proposes and evaluates only: no route here can
         # merge, deploy or claim an unproven gain.
         method = request.handler.command
@@ -2489,7 +2492,8 @@ class DevonEndpoints:
             params = dict(request.query)
             structured = sorted(
                 {"snapshot", "gap", "evidence", "memory",
-                 "lesson", "receipt", "runner", "packet"}
+                 "lesson", "receipt", "runner", "packet",
+                 "board", "transport"}
                 & set(params))
             if structured:
                 raise HttpError(
@@ -2535,6 +2539,7 @@ class DevonEndpoints:
             runner=params.get("runner"),
             packet=params.get("packet"),
             board=params.get("board"),
+            transport=params.get("transport"),
             limit=limit,
             surface="get" if method == "GET" else "full")
         if not out.get("ok"):

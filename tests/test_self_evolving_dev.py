@@ -782,7 +782,11 @@ class SelfEvolvingDevEndpointTests(unittest.TestCase):
         self.assertEqual(status, 200)
         for action in ("gaps", "experiment", "run", "live_run",
                        "promotion_packet", "propose",
-                       "evaluate", "verify", "remember"):
+                       "evaluate", "verify", "remember",
+                       "review_board", "review_board_import",
+                       "board_transport_encode",
+                       "board_transport_decode",
+                       "board_transport_receipt"):
             with self.assertRaises(HttpError) as caught:
                 self._call("GET", {"action": action})
             self.assertEqual(caught.exception.status, 400, action)
@@ -797,7 +801,8 @@ class SelfEvolvingDevEndpointTests(unittest.TestCase):
     def test_get_structured_params_refused(self):
         from nomorals.api.devon_endpoints import HttpError
         for key in ("snapshot", "gap", "evidence", "memory",
-                    "lesson", "receipt", "runner", "packet"):
+                    "lesson", "receipt", "runner", "packet",
+                    "board", "transport"):
             with self.assertRaises(HttpError) as caught:
                 self._call("GET", {"action": "status", key: "{}"})
             self.assertEqual(caught.exception.status, 400, key)
@@ -1916,6 +1921,447 @@ class ReviewBoardTests(unittest.TestCase):
             board={"bundle": out["export"]})
         self.assertTrue(imported["valid"], imported)
         self.assertFalse(imported["merge_authorized"])
+
+
+
+def _transport_board(verdicts=None):
+    packet_out = _board_packet()
+    spec = _board_spec(packet_out, verdicts=verdicts) \
+        if verdicts is not None else _board_spec(packet_out)
+    out = self_evolving_dev("review_board", board=spec)
+    assert out["ok"], out
+    return packet_out, out
+
+
+def _encode(board_out=None, **over):
+    board_out = board_out or _transport_board()[1]
+    spec = {"bundle": board_out["export"],
+            "sender": {"name": "Merlin", "host": "host-a"},
+            "recipient": "Striker", "sequence": 1,
+            "issued_at": "2026-12-25T20:00:00Z",
+            "ttl_seconds": 3600}
+    spec.update(over)
+    return self_evolving_dev("board_transport_encode",
+                             transport=spec)
+
+
+def _decode(encoded, **over):
+    spec = {"envelope": encoded["envelope"],
+            "receiver": "Striker",
+            "received_at": "2026-12-25T20:05:00Z",
+            "current_head_sha": "a" * 40,
+            "ledger": {"last_sequence": 0,
+                       "seen_envelope_hashes": [],
+                       "applied": [],
+                       "last_envelope_hash": None}}
+    spec.update(over)
+    return self_evolving_dev("board_transport_decode",
+                             transport=spec)
+
+
+class BoardTransportTests(unittest.TestCase):
+    def test_encode_binds_board_and_proves_encoded_only(self):
+        packet_out, board = _transport_board()
+        out = _encode(board)
+        self.assertTrue(out["ok"], out)
+        envelope = out["envelope"]
+        self.assertEqual(envelope["packet_hash"],
+                         board["export"]["packet_hash"])
+        self.assertEqual(envelope["candidate_head_sha"],
+                         "a" * 40)
+        self.assertEqual(envelope["board_hash"],
+                         board["board"]["board_hash"])
+        self.assertEqual(envelope["board_state_hash"],
+                         evolve_module._hash(
+                             board["export"]["core"]))
+        self.assertEqual(envelope["sender"]["name"], "Merlin")
+        self.assertEqual(envelope["sequence"], 1)
+        self.assertEqual(envelope["expires_at"],
+                         "2026-12-25T21:00:00Z")
+        self.assertEqual(out["proof_level"], "encoded")
+        self.assertFalse(out["delivered"])
+        self.assertFalse(out["external_send_performed"])
+        self.assertFalse(out["proof"]["handed_off"])
+        self.assertFalse(out["proof"]["received"])
+        self.assertFalse(out["proof"]["applied"])
+        self.assertFalse(out["merge_authorized"])
+        self.assertFalse(out["gain_claimed"])
+        plan = {p["channel"]: p for p in out["transport_plan"]}
+        self.assertEqual(set(plan), {"file", "http",
+                                     "telegram", "whatsapp"})
+        for channel, entry in plan.items():
+            self.assertFalse(entry["external_send_performed"])
+            self.assertEqual(entry["delivery_proof"],
+                             "none_encoded_only")
+            self.assertTrue(all(
+                len(chunk) <= entry["codec_cap_chars"]
+                for chunk in out["chunks"][channel]))
+        self.assertGreater(plan["telegram"]["chunk_count"], 1)
+        self.assertIn("not handed off", out["summary"])
+        for req in board["board"]["requirements"]:
+            self.assertIn("passed_count", req)
+            self.assertIn("failed_count", req)
+            self.assertNotIn("pass", req)
+            self.assertNotIn("fail", req)
+
+    def test_decode_chunks_applies_and_ack_receipt_verifies(self):
+        encoded = _encode()
+        out = _decode(encoded,
+                      envelope=None,
+                      chunks=encoded["chunks"]["telegram"])
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["outcome"], "accepted")
+        self.assertTrue(out["applied"])
+        self.assertEqual(out["proof_level"], "applied")
+        self.assertEqual(out["effective_decision"],
+                         "promote_to_review")
+        self.assertTrue(out["gain_claimed"])
+        self.assertFalse(out["merge_authorized"])
+        self.assertEqual(out["ledger"]["last_sequence"], 1)
+        self.assertEqual(out["ledger"]["last_envelope_hash"],
+                         encoded["envelope"]["envelope_hash"])
+        self.assertEqual(out["receipt"]["kind"],
+                         "board-transport-ack")
+        verified = self_evolving_dev(
+            "board_transport_receipt",
+            transport={"envelope": encoded["envelope"],
+                       "receipt": out["receipt"]})
+        self.assertTrue(verified["valid"], verified)
+        self.assertEqual(verified["proof_level"], "applied")
+        self.assertTrue(verified["proof"]["applied"])
+
+    def test_chunk_text_reassembly_any_order(self):
+        encoded = _encode()
+        chunks = list(reversed(encoded["chunks"]["whatsapp"]))
+        out = _decode(encoded, envelope=None,
+                      chunk_text="\n".join(chunks))
+        self.assertEqual(out["outcome"], "accepted")
+        self.assertTrue(out["applied"])
+        out = _decode(encoded, envelope=None,
+                      chunks=encoded["chunks"]["file"])
+        self.assertEqual(out["outcome"], "accepted")
+        self.assertTrue(out["applied"])
+
+    def test_tampered_envelope_and_chunk_are_nacked(self):
+        encoded = _encode()
+        forged = copy.deepcopy(encoded["envelope"])
+        forged["decision"] = "promote_to_review"
+        forged["sequence"] = 9
+        out = _decode(encoded, envelope=forged)
+        self.assertEqual(out["outcome"], "tampered")
+        self.assertFalse(out["applied"])
+        self.assertEqual(out["proof_level"], "received")
+        self.assertEqual(out["receipt"]["kind"],
+                         "board-transport-nack")
+        self.assertIsNone(out["decision"])
+        chunks = list(encoded["chunks"]["telegram"])
+        head, piece = chunks[0].split("\n", 1)
+        chunks[0] = head + "\n" + (
+            "A" if piece[0] != "A" else "B") + piece[1:]
+        out = _decode(encoded, envelope=None, chunks=chunks)
+        self.assertEqual(out["outcome"], "tampered")
+        self.assertIn("chunk_hash_mismatch", out["findings"])
+        out = _decode(encoded, envelope=None,
+                      chunks=encoded["chunks"]["telegram"][:-1])
+        self.assertEqual(out["outcome"], "tampered")
+        self.assertIn("chunks_incomplete", out["findings"])
+
+    def test_duplicate_replay_and_stale_sequence(self):
+        encoded = _encode()
+        first = _decode(encoded)
+        duplicate = _decode(encoded, ledger=first["ledger"])
+        self.assertEqual(duplicate["outcome"],
+                         "duplicate_not_applied")
+        self.assertFalse(duplicate["applied"])
+        self.assertEqual(duplicate["proof_level"], "received")
+        self.assertEqual(duplicate["receipt"]["kind"],
+                         "board-transport-ack")
+        self.assertEqual(duplicate["ledger"], first["ledger"])
+        other = _encode(issued_at="2026-12-25T20:01:00Z")
+        replay = _decode(other, ledger=first["ledger"])
+        self.assertEqual(replay["outcome"], "replay_conflict")
+        self.assertEqual(replay["receipt"]["kind"],
+                         "board-transport-nack")
+        ledger = copy.deepcopy(first["ledger"])
+        ledger["applied"] = []
+        ledger["seen_envelope_hashes"] = []
+        stale = _decode(other, ledger=ledger)
+        self.assertEqual(stale["outcome"], "stale_sequence")
+
+    def test_out_of_order_held_then_chain_applies(self):
+        first = _encode()
+        second = _encode(
+            sequence=2,
+            previous_envelope_hash=
+            first["envelope"]["envelope_hash"],
+            issued_at="2026-12-25T20:02:00Z")
+        held = _decode(second)
+        self.assertEqual(held["outcome"], "out_of_order_held")
+        self.assertEqual(held["missing_sequences"], [1])
+        self.assertFalse(held["applied"])
+        self.assertEqual(held["proof_level"], "received")
+        applied_first = _decode(first)
+        applied_second = _decode(
+            second, ledger=applied_first["ledger"])
+        self.assertEqual(applied_second["outcome"], "accepted")
+        self.assertEqual(
+            applied_second["ledger"]["last_sequence"], 2)
+
+    def test_chain_mismatch_nacked(self):
+        first = _encode()
+        applied_first = _decode(first)
+        wrong = _encode(sequence=2,
+                        previous_envelope_hash="b" * 64)
+        out = _decode(wrong, ledger=applied_first["ledger"])
+        self.assertEqual(out["outcome"], "chain_mismatch")
+        self.assertFalse(out["applied"])
+
+    def test_expired_and_not_yet_valid(self):
+        encoded = _encode()
+        expired = _decode(
+            encoded, received_at="2026-12-25T21:00:01Z")
+        self.assertEqual(expired["outcome"], "expired")
+        self.assertFalse(expired["applied"])
+        early = _decode(encoded,
+                        received_at="2026-12-25T19:00:00Z")
+        self.assertEqual(early["outcome"], "not_yet_valid")
+
+    def test_recipient_mismatch_nacked(self):
+        encoded = _encode()
+        out = _decode(encoded, receiver="Vrede")
+        self.assertEqual(out["outcome"], "recipient_mismatch")
+        self.assertFalse(out["applied"])
+
+    def test_stale_head_board_not_applied(self):
+        encoded = _encode()
+        out = _decode(encoded, current_head_sha="c" * 40)
+        self.assertEqual(out["outcome"],
+                         "stale_head_not_applied")
+        self.assertTrue(out["stale"])
+        self.assertEqual(out["effective_decision"],
+                         "changes_requested")
+        self.assertFalse(out["applied"])
+        self.assertFalse(out["gain_claimed"])
+        self.assertEqual(out["receipt"]["kind"],
+                         "board-transport-nack")
+
+    def test_dissent_preserved_across_transport(self):
+        packet_out = _board_packet()
+        packet = packet_out["packet"]
+        verdicts = [
+            _verdict(packet, "Merlin"),
+            _verdict(packet, "Striker",
+                     decision="changes_requested",
+                     note="measurement gate unproven",
+                     requirements={
+                         req: "fail" if index == 0 else "pass"
+                         for index, req in enumerate(
+                             _req_ids(packet))})]
+        _, board = _transport_board(verdicts)
+        self.assertEqual(board["decision"],
+                         "changes_requested")
+        self.assertEqual(
+            len(board["board"]["dissent_chain"]), 1)
+        encoded = _encode(board)
+        self.assertEqual(encoded["dissent_count"], 1)
+        out = _decode(encoded)
+        self.assertEqual(out["outcome"], "accepted")
+        self.assertEqual(out["effective_decision"],
+                         "changes_requested")
+        self.assertEqual(out["dissent_chain"],
+                         board["board"]["dissent_chain"])
+        self.assertFalse(out["gain_claimed"])
+        self.assertFalse(out["merge_authorized"])
+
+    def test_board_rules_rerun_no_quorum_or_coi_upgrade(self):
+        packet_out = _board_packet()
+        packet = packet_out["packet"]
+        spec = _board_spec(
+            packet_out,
+            verdicts=[_verdict(packet, "Anu"),
+                      _verdict(packet, "Merlin")],
+            roster=[{"name": "Anu", "role": "author"},
+                    {"name": "Anu", "role": "breaker"},
+                    {"name": "Merlin", "role": "reviewer"}],
+            quorum={"min_approvals": 1,
+                    "min_breaker_approvals": 1})
+        board = self_evolving_dev("review_board", board=spec)
+        self.assertEqual(board["decision"],
+                         "changes_requested")
+        encoded = _encode(board)
+        out = _decode(encoded)
+        self.assertEqual(out["effective_decision"],
+                         "changes_requested")
+        self.assertFalse(out["gain_claimed"])
+        forged = copy.deepcopy(board["export"])
+        forged["decision"] = "promote_to_review"
+        refused = _encode({"export": forged})
+        self.assertFalse(refused["ok"])
+        self.assertIn("does not verify", refused["error"])
+
+    def test_secret_shaped_values_refused_not_echoed(self):
+        token = "ghp_" + "A" * 30
+        out = _encode(note=f"see {token}")
+        self.assertFalse(out["ok"])
+        self.assertIn("secret-shaped", out["error"])
+        self.assertNotIn(token, json.dumps(out))
+        out = _encode(api_key="nope")
+        self.assertFalse(out["ok"])
+        encoded = _encode()
+        out = self_evolving_dev(
+            "board_transport_receipt",
+            transport={"envelope": encoded["envelope"],
+                       "handoff": {
+                           "channel": "telegram",
+                           "external_ref":
+                               f"password={token}",
+                           "at": "2026-12-25T20:03:00Z",
+                           "by": "Merlin"}})
+        self.assertFalse(out["ok"])
+        self.assertNotIn(token, json.dumps(out))
+
+    def test_encode_bounds_refused_not_truncated(self):
+        self.assertFalse(_encode(sequence=2)["ok"])
+        self.assertFalse(_encode(
+            previous_envelope_hash="b" * 64)["ok"])
+        self.assertFalse(_encode(channels=["smoke-signal"])["ok"])
+        self.assertFalse(_encode(ttl_seconds=30)["ok"])
+        self.assertFalse(_encode(sender="")["ok"])
+        self.assertFalse(_encode(chunk_size=10)["ok"])
+        encoded = _encode(chunk_size=1000,
+                          channels=["telegram"])
+        self.assertTrue(encoded["ok"], encoded)
+        self.assertTrue(all(
+            len(chunk) <= 1000
+            for chunk in encoded["chunks"]["telegram"]))
+
+    def test_handoff_claim_is_unverified_proof_level(self):
+        encoded = _encode()
+        out = self_evolving_dev(
+            "board_transport_receipt",
+            transport={"envelope": encoded["envelope"],
+                       "handoff": {
+                           "channel": "telegram",
+                           "external_ref": "msg-123",
+                           "at": "2026-12-25T20:03:00Z",
+                           "by": "Merlin"}})
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["proof_level"], "handed_off")
+        self.assertTrue(out["claim_unverified"])
+        self.assertFalse(out["external_send_performed"])
+        self.assertFalse(out["proof"]["received"])
+        self.assertFalse(out["proof"]["applied"])
+        verified = self_evolving_dev(
+            "board_transport_receipt",
+            transport={"envelope": encoded["envelope"],
+                       "receipt": out["receipt"]})
+        self.assertTrue(verified["valid"], verified)
+        self.assertEqual(verified["proof_level"], "handed_off")
+        forged = dict(out["receipt"], outcome="accepted")
+        invalid = self_evolving_dev(
+            "board_transport_receipt",
+            transport={"envelope": encoded["envelope"],
+                       "receipt": forged})
+        self.assertFalse(invalid["valid"])
+        self.assertEqual(invalid["proof_level"], "encoded")
+
+    def test_unanchored_decode_names_missing_ledger(self):
+        encoded = _encode()
+        out = _decode(encoded, ledger=None)
+        self.assertEqual(out["outcome"], "accepted")
+        self.assertIn("sequence_unanchored_no_ledger",
+                      out["findings"])
+        self.assertEqual(out["ledger"]["last_sequence"], 1)
+
+    def test_plain_word_status_registry_endpoint_parity(self):
+        status = self_evolving_dev()
+        for action in ("board_transport_encode",
+                       "board_transport_decode",
+                       "board_transport_receipt"):
+            self.assertIn(action, status["actions"])
+        _, board = _transport_board()
+        encoded = self_evolving_dev(
+            "ask", text="transport the review board envelope",
+            transport={"bundle": board["export"],
+                       "sender": "Merlin",
+                       "recipient": "Striker",
+                       "issued_at": "2026-12-25T20:00:00Z"})
+        self.assertEqual(encoded["proof_level"], "encoded")
+        decoded = self_evolving_dev(
+            "ask", text="receive the board transport envelope",
+            transport={"envelope": encoded["envelope"],
+                       "receiver": "Striker",
+                       "received_at": "2026-12-25T20:05:00Z",
+                       "current_head_sha": "a" * 40})
+        self.assertEqual(decoded["outcome"], "accepted")
+        for action in ("board_transport_encode",
+                       "board_transport_decode",
+                       "board_transport_receipt"):
+            refused = self_evolving_dev(
+                action, transport={}, surface="get")
+            self.assertFalse(refused["ok"], action)
+            self.assertIn("GET carries status/ask/recall only",
+                          refused["error"])
+        refused = self_evolving_dev(
+            "ask", text="transport the review board envelope",
+            transport={"bundle": board["export"],
+                       "sender": "Merlin"},
+            surface="get")
+        self.assertFalse(refused["ok"], refused)
+        self.assertIn("requires POST", refused["error"])
+        import pathlib
+        endpoint = pathlib.Path(
+            "nomorals/api/devon_endpoints.py").read_text()
+        self.assertIn("board_transport_encode", endpoint)
+        self.assertIn('transport=params.get("transport")',
+                      endpoint)
+        self.assertIn("GET is read-only", endpoint)
+        import enum
+        import sys
+        import types
+        policy = types.ModuleType("nomorals.core.policy")
+        policy.Capability = enum.Enum(
+            "Capability", ["AGENT_PLAN"])
+        core = types.ModuleType("nomorals.core")
+        core.policy = policy
+        saved = {name: sys.modules.get(name) for name in
+                 ("nomorals.core", "nomorals.core.policy")}
+        sys.modules["nomorals.core"] = core
+        sys.modules["nomorals.core.policy"] = policy
+        captured = {}
+
+        class FakeRegistry:
+            def register(self, name, **kwargs):
+                captured.update(kwargs, name=name)
+
+                def decorate(func):
+                    captured["func"] = func
+                    return func
+
+                return decorate
+
+        try:
+            evolve_module.register(FakeRegistry())
+        finally:
+            for name, module in saved.items():
+                if module is None:
+                    sys.modules.pop(name, None)
+                else:
+                    sys.modules[name] = module
+        for action in ("board_transport_encode",
+                       "board_transport_decode",
+                       "board_transport_receipt"):
+            self.assertIn(action,
+                          captured["action_capabilities"])
+        self.assertIn("transport", captured["parameters"])
+        self.assertIn("review.board-envelope",
+                      captured["metadata"]["graph"]["outputs"])
+        out = captured["func"](
+            action="board_transport_encode",
+            transport={"bundle": board["export"],
+                       "sender": "Merlin"})
+        self.assertEqual(out["proof_level"], "encoded")
+        self.assertFalse(out["merge_authorized"])
 
 
 if __name__ == "__main__":
