@@ -118,6 +118,17 @@ invented:
   fixture_as_live/recovered/rung_down named, current audit
   supplied or derived by re-running the audit, verify
   re-derives, receipt-only, MEM_READ, no external send.
+- ``transit_reroute_watch_delivery_audit_watch_delivery_audit_watch_delivery``
+  — delivery seam for audit-watch delivery audit-watch
+  events: a hash-verified PR #172 watch receipt encoded per
+  allowlisted channel (telegram/whatsapp/http/file), handed
+  only under strict boolean authorization to a caller-injected
+  sender (no built-in sender; endpoint encode-only named, GET
+  pure read), dedupe/cooldown via caller-owned prior_delivery,
+  ack/nack hash-chained receipts, bounded retry via injected
+  clock, partial/dead-letter named, fixture sender labelled
+  never live, ack never means fixed, proof encoded !=
+  handed_off != received != acked.
 - ``isochrone`` — reachability contours by deterministic local
   computation over one OSRM table request: sampled grid durations,
   per-contour reachable cells, cell-count area estimate, compass
@@ -185,6 +196,8 @@ ACTIONS = ("status", "sources", "geocode", "reverse", "places",
            "delivery_audit",
            "transit_reroute_watch_delivery_audit_watch_"
            "delivery_audit_watch",
+           "transit_reroute_watch_delivery_audit_watch_"
+           "delivery_audit_watch_delivery",
            "isochrone",
            "reachable", "element", "compound",
            "formula", "molar_mass", "constants", "convert",
@@ -235,6 +248,16 @@ _SOURCES = {
              "hashed thresholds (no sender, no socket, "
              "receipt-only, MEM_READ, no external send "
              "claimed)",
+    "transit_reroute_watch_delivery_audit_watch_delivery_"
+    "audit_watch_delivery":
+                       "local encoding of hash-verified "
+                       "audit-watch delivery audit-watch "
+                       "events per allowlisted channel; "
+                       "handoff only to a caller-injected "
+                       "sender under strict authorization "
+                       "(no built-in sender, endpoint "
+                       "encode-only named, no external "
+                       "send claimed)",
     "transit_reroute": "local disruption scoring over "
                        "Transitous MOTIS plan pool (GTFS + "
                        "GTFS-RT alerts, keyless)",
@@ -7891,6 +7914,806 @@ def _transit_watch_delivery_audit_watch_delivery_audit_watch(
             "no external send")}
 
 
+
+# --- Transit audit-watch delivery audit watch delivery seam --
+# The audit-watch delivery audit watch above (PR #172)
+# stays receipt-only; this successor encodes its
+# hash-verified result for an
+# allowlisted channel and, only under strict boolean
+# authorization, hands the envelope to a caller-injected
+# sender. There is no built-in telegram/whatsapp/http/file
+# sender in this organ and the HTTP endpoint injects none,
+# so endpoint proof is encode-only named and a GET is a
+# pure read. Proof levels are the delivery seam's and are
+# never upgraded: encoded != handed_off != received !=
+# acked. Dedupe/cooldown state and the receipt chain are
+# caller-owned via prior_delivery; no scheduler,
+# persistence, or live delivery is claimed, and a fixture
+# sender is labelled fixture and never live.
+MAX_AWDAW_DELIVERY_COOLDOWN_S = \
+    MAX_AUDIT_WATCH_DELIVERY_COOLDOWN_S
+_AWDAW_DELIVERY_KIND = (
+    "transit_reroute_watch_delivery_audit_watch_delivery_"
+    "audit_watch_delivery_receipt")
+
+
+def _awdaw_delivery_prov(note: str) -> dict[str, Any]:
+    return {"organ": "route_place_chem",
+            "action":
+                "transit_reroute_watch_delivery_audit_"
+                "watch_delivery_audit_watch_delivery",
+            "source": _SOURCES[
+                "transit_reroute_watch_delivery_audit_"
+                "watch_delivery_audit_watch_delivery"],
+            "note": note}
+
+
+def _parse_awdaw_delivery_input(value: Any) -> tuple:
+    """(receipt, events, error). Accepts a whole
+    transit_reroute_watch_delivery_audit_watch_
+    delivery_audit_watch result or
+    its bare receipt, dict or JSON string. The receipt
+    hash is verified exactly as the audit watch issues it
+    (spec + previous_hash + snapshot + event_names); a
+    tampered receipt is refused named and nothing is
+    encoded from it. Events, when supplied, must match
+    the hash-bound event_names in order; a bare receipt
+    carries names only, detail absent named."""
+    if value is None or (isinstance(value, str)
+                         and not value.strip()):
+        return None, None, _bad(
+            "audit_watch_result is required: a "
+            "transit_reroute_watch_delivery_audit_watch_"
+            "delivery_audit_watch result or its receipt")
+    obj, error = _parse_audit_input(
+        "audit_watch_result", value)
+    if error:
+        return None, None, error
+    if not isinstance(obj, dict):
+        return None, None, _bad(
+            "audit_watch_result must be an object or JSON "
+            "string carrying an audit-watch result/receipt")
+    if obj.get("action") not in (
+            None,
+            "transit_reroute_watch_delivery_audit_watch_"
+            "delivery_audit_watch"):
+        return None, None, _bad(
+            "audit_watch_result action must be "
+            "transit_reroute_watch_delivery_audit_watch_"
+            "delivery_audit_watch (an earlier watch/audit/"
+            "delivery result is not this audit-watch "
+            "result; refused named)")
+    receipt = obj.get("receipt") if isinstance(
+        obj.get("receipt"), dict) else obj
+    if not isinstance(receipt, dict) or not receipt.get(
+            "receipt_hash"):
+        return None, None, _bad(
+            "audit_watch_result carries no audit-watch "
+            "receipt with a receipt_hash; delivery binds "
+            "to the hash-verified receipt, never to "
+            "unverified event text")
+    if receipt.get("kind") not in (
+            None, _AWD_AUDIT_WATCH_KIND):
+        return None, None, _bad(
+            "audit_watch_result receipt kind must be "
+            + _AWD_AUDIT_WATCH_KIND + " (refused named)")
+    if receipt.get("receipt_version") not in (None, 1):
+        return None, None, _bad(
+            "audit_watch_result receipt_version "
+            "unsupported (refused named)")
+    expected = _canonical_hash({
+        "spec": receipt.get("spec"),
+        "previous_hash": receipt.get("previous_hash"),
+        "snapshot": receipt.get("snapshot"),
+        "event_names": receipt.get("event_names")})
+    if expected != receipt["receipt_hash"]:
+        return None, None, _bad(
+            "audit-watch receipt hash mismatch: the "
+            "receipt does not bind its spec/previous/"
+            "snapshot/events (tampered or mismatched "
+            "receipt refused named; nothing encoded or "
+            "sent)")
+    event_names = receipt.get("event_names")
+    if not isinstance(event_names, list) or not (
+            1 <= len(event_names)
+            <= len(AUDIT_WATCH_DELIVERY_AUDIT_WATCH_EVENTS)) or any(
+            name not in AUDIT_WATCH_DELIVERY_AUDIT_WATCH_EVENTS
+            for name in event_names):
+        return None, None, _bad(
+            "audit-watch receipt event_names must be 1.."
+            f"{len(AUDIT_WATCH_DELIVERY_AUDIT_WATCH_EVENTS)} names from the "
+            "audit-watch event vocabulary: "
+            + ",".join(AUDIT_WATCH_DELIVERY_AUDIT_WATCH_EVENTS)
+            + " (a verify-only receipt with no events "
+            "has nothing to deliver, refused named)")
+    if len(set(event_names)) != len(event_names):
+        return None, None, _bad(
+            "audit-watch receipt event_names must not "
+            "repeat entries (refused named)")
+    snapshot = receipt.get("snapshot")
+    if isinstance(snapshot, dict) and not snapshot.get(
+            "rung_down_named"):
+        snap_error = _validate_awd_audit_snapshot(snapshot)
+        if snap_error:
+            return None, None, snap_error
+    elif snapshot is not None and not isinstance(
+            snapshot, dict):
+        return None, None, _bad(
+            "audit-watch receipt snapshot must be an "
+            "object or null (refused named)")
+    events = obj.get("events")
+    if events is None:
+        events = [{"event": name,
+                   "detail_absent_named": True,
+                   "provenance":
+                       _awdaw_delivery_prov(
+                           "event name from hash-verified "
+                           "audit-watch receipt; detail "
+                           "absent named")}
+                  for name in event_names]
+    if not isinstance(events, list) or len(events) != len(
+            event_names) or any(
+            not isinstance(event, dict)
+            or event.get("event") != name
+            for event, name in zip(events, event_names)):
+        return None, None, _bad(
+            "audit_watch_result events must match the "
+            "receipt event_names in order (events "
+            "outside the hash-bound receipt are refused "
+            "named)")
+    return receipt, events, None
+
+
+def _awdaw_delivery_event_line(event: dict) -> str:
+    name = event.get("event")
+    if event.get("detail_absent_named"):
+        return f"- {name} (detail absent named)"
+    if name == "new_finding":
+        codes = ",".join(
+            str(c)[:80] for c in
+            event.get("finding_codes") or [])[:300]
+        return f"- new_finding: {codes}"
+    if name == "finding_resolved":
+        codes = ",".join(
+            str(c)[:80] for c in
+            event.get("finding_codes") or [])[:300]
+        return f"- finding_resolved: {codes}"
+    if name == "dead_letter_growth":
+        return ("- dead_letter_growth: "
+                f"{event.get('previous_dead_letters')}"
+                f" -> {event.get('current_dead_letters')}"
+                f" (delta {event.get('dead_letter_delta')})")
+    if name == "ack_rate_drop":
+        return ("- ack_rate_drop: "
+                f"{event.get('previous_ack_rate')} -> "
+                f"{event.get('current_ack_rate')} "
+                "triggers "
+                + ",".join(event.get("triggers_named")
+                           or []))
+    if name == "fixture_as_live":
+        return ("- fixture_as_live: fixture/external "
+                "claim flags present; never treated as "
+                "live delivery")
+    if name == "recovered":
+        reasons = ",".join(
+            event.get("reasons_named") or []) or \
+            str(event.get("detail") or "")[:160]
+        return f"- recovered: {reasons}"
+    if name == "rung_down":
+        return ("- rung_down: "
+                + str(event.get("error") or "")[:200]
+                + " (comparison not claimed)")
+    if name == "baseline":
+        return ("- baseline: audit-watch baseline "
+                f"verdict {event.get('current_verdict')}")
+    if name == "no_change":
+        return ("- no_change: verdict "
+                f"{event.get('current_verdict')}")
+    return f"- {name}"
+
+
+def _render_awdaw_delivery(
+        channel: str, receipt: dict, events: list,
+        dedupe_key: str) -> str:
+    """Plain-word rendering per channel, encoding only:
+    proof level encoded, nothing sent. Caller-controlled
+    text (spec label, finding codes, rung error) is
+    escaped so it cannot forge lines or markup."""
+    spec = receipt.get("spec") or {}
+    label = _audit_escape(spec.get("label") or
+                          "delivery audit watch delivery "
+                          "audit watch", 80)
+    snapshot = receipt.get("snapshot") or {}
+    if snapshot.get("rung_down_named"):
+        snapshot = snapshot.get("carried_snapshot") or {}
+    verdict = _audit_escape(
+        snapshot.get("verdict") or "unknown", 40)
+    lines = [_audit_escape(
+        _awdaw_delivery_event_line(event), 400)
+        for event in events]
+    short_hash = str(receipt.get("receipt_hash"))[:12]
+    if channel == "http":
+        return json.dumps({
+            "kind":
+                "transit_reroute_watch_delivery_audit_"
+                "watch_delivery_audit_watch_delivery",
+            "label": label, "verdict": verdict,
+            "event_names": [event["event"]
+                            for event in events],
+            "events": lines,
+            "finding_codes":
+                snapshot.get("finding_codes") or [],
+            "dead_letters": snapshot.get("dead_letters"),
+            "ack_rate": snapshot.get("ack_rate"),
+            "audit_watch_delivery_audit_watch_receipt_hash":
+                receipt["receipt_hash"],
+            "dedupe_key": dedupe_key,
+        }, sort_keys=True, ensure_ascii=False)
+    title = (f"Delivery audit watch delivery audit "
+             f"watch: {label} ({verdict})")
+    body = "\n".join(lines)
+    footer = (f"audit-watch delivery audit-watch receipt {short_hash}… "
+              f"dedupe {dedupe_key[:12]}…")
+    if channel == "telegram":
+        return f"*{title}*\n{body}\n{footer}"
+    if channel == "whatsapp":
+        return f"{title}\n{body}\n{footer}"
+    return (f"# {title}\n"
+            f"audit_watch_delivery_audit_watch_receipt_hash: "
+            f"{receipt['receipt_hash']}\n"
+            f"dedupe_key: {dedupe_key}\n\n{body}\n")
+
+
+def _parse_prior_awdaw_delivery(prior: Any) -> tuple:
+    """({dedupe_key: issued_at_epoch_or_None},
+    previous_delivery_hash, error). Caller-owned dedupe/
+    cooldown/chain state for this seam only: a prior
+    audit-watch-delivery result, its receipt, or a list
+    of either (<=20), dict or JSON string. Each prior
+    receipt hash is verified; a tampered prior, or a
+    receipt from another seam (watch delivery, audit,
+    audit watch), is refused named rather than trusted
+    for dedupe. Only rows the sender seam accepted
+    (handed_off or above) count as delivered: an
+    encoded-only, suppressed, or nacked row must not
+    suppress a real retry."""
+    if prior is None or (isinstance(prior, str)
+                         and not prior.strip()):
+        return {}, None, None
+    obj, error = _parse_audit_input("prior_delivery", prior)
+    if error:
+        return {}, None, error
+    items = obj if isinstance(obj, list) else [obj]
+    if not 1 <= len(items) <= MAX_DELIVERY_PRIOR_RECEIPTS:
+        return {}, None, _bad(
+            "prior_delivery must carry 1.."
+            f"{MAX_DELIVERY_PRIOR_RECEIPTS} receipts "
+            "(refused, not truncated)")
+    delivered: dict = {}
+    previous_hash = None
+    for item in items:
+        if not isinstance(item, dict):
+            return {}, None, _bad(
+                "prior_delivery entries must be objects")
+        receipt = item.get("receipt") if isinstance(
+            item.get("receipt"), dict) else item
+        if not receipt.get("receipt_hash"):
+            return {}, None, _bad(
+                "prior_delivery entry carries no "
+                "audit-watch-delivery receipt_hash "
+                "(unverified dedupe state refused named)")
+        if receipt.get("kind") not in (
+                None, _AWDAW_DELIVERY_KIND):
+            return {}, None, _bad(
+                "prior_delivery receipt kind must be "
+                + _AWDAW_DELIVERY_KIND
+                + " (a receipt from another seam does "
+                "not dedupe this one; refused named)")
+        expected = _canonical_hash({
+            "audit_watch_delivery_audit_watch_receipt_hash":
+                receipt.get("audit_watch_delivery_audit_watch_receipt_hash"),
+            "event_names": receipt.get("event_names"),
+            "channel_receipt_hashes":
+                receipt.get("channel_receipt_hashes"),
+            "suppressed_event_names":
+                receipt.get("suppressed_event_names"),
+            "authorized": receipt.get("authorized")})
+        if expected != receipt["receipt_hash"]:
+            return {}, None, _bad(
+                "prior audit-watch-delivery receipt hash "
+                "mismatch (tampered dedupe/cooldown/"
+                "chain state refused named)")
+        previous_hash = receipt["receipt_hash"]
+        issued = receipt.get("issued_at_epoch")
+        if isinstance(issued, bool) or not isinstance(
+                issued, (int, float)) or not math.isfinite(
+                issued):
+            issued = None
+        keys = list(receipt.get("delivered_dedupe_keys")
+                    or [])
+        for row in item.get("channels") or []:
+            if isinstance(row, dict) and row.get(
+                    "proof_level") in (
+                    "handed_off", "received", "acked") \
+                    and row.get("dedupe_key"):
+                keys.append(row["dedupe_key"])
+        for key in keys:
+            if isinstance(key, str) and (
+                    key not in delivered
+                    or (issued is not None and (
+                        delivered[key] is None
+                        or issued > delivered[key]))):
+                delivered[key] = issued
+    return delivered, previous_hash, None
+
+
+def _transit_watch_delivery_audit_watch_delivery_audit_watch_delivery(
+        audit_watch_result: Any, authorize: Any,
+        channels: Any, targets: Any, quiet_events: Any,
+        deliver_events: Any, max_attempts: Any,
+        retry_base_s: Any, delivery_attempt: Any,
+        delivery_cooldown_s: Any, prior_delivery: Any,
+        sender: Callable | None, clock: Callable | None,
+        now: float) -> dict[str, Any]:
+    # Strict authorization, exactly as the watch delivery
+    # seam: only boolean True authorizes a handoff.
+    if not isinstance(authorize, bool):
+        return _bad(
+            "authorize must be a strict boolean "
+            f"(true/false); got {authorize!r} (refused "
+            "named, nothing encoded or sent)")
+    receipt, events, error = \
+        _parse_awdaw_delivery_input(
+            audit_watch_result)
+    if error:
+        return error
+    channel_list = _parse_delivery_channels(channels)
+    if isinstance(channel_list, dict):
+        return channel_list
+    target_map = _parse_delivery_targets(
+        targets, channel_list)
+    if isinstance(target_map, dict) and target_map.get(
+            "ok") is False:
+        return target_map
+    attempts_cap = _int("max_attempts", max_attempts, 1,
+                        MAX_DELIVERY_ATTEMPTS)
+    if isinstance(attempts_cap, dict):
+        return attempts_cap
+    base_s = _int("retry_base_s", retry_base_s, 1,
+                  MAX_DELIVERY_RETRY_BASE_S)
+    if isinstance(base_s, dict):
+        return base_s
+    attempt = _int("delivery_attempt", delivery_attempt,
+                   1, MAX_DELIVERY_ATTEMPTS)
+    if isinstance(attempt, dict):
+        return attempt
+    if attempt > attempts_cap:
+        return _bad(
+            f"delivery_attempt {attempt} exceeds "
+            f"max_attempts {attempts_cap} (refused "
+            "named; the retry budget is not silently "
+            "extended)")
+    cooldown_s = _int(
+        "delivery_cooldown_s", delivery_cooldown_s, 0,
+        MAX_AWDAW_DELIVERY_COOLDOWN_S)
+    if isinstance(cooldown_s, dict):
+        return cooldown_s
+    quiet = _parse_csv_list("quiet_events", quiet_events,
+                            40)
+    if isinstance(quiet, dict):
+        return quiet
+    quiet = [name.lower() for name in quiet]
+    bad_quiet = [name for name in quiet
+                 if name not in AUDIT_WATCH_DELIVERY_AUDIT_WATCH_EVENTS]
+    if bad_quiet:
+        return _bad(
+            f"unknown quiet_events {bad_quiet}; "
+            "vocabulary: " + ",".join(AUDIT_WATCH_DELIVERY_AUDIT_WATCH_EVENTS))
+    selected = _parse_csv_list(
+        "deliver_events", deliver_events, 40)
+    if isinstance(selected, dict):
+        return selected
+    selected = [name.lower() for name in selected]
+    bad_selected = [name for name in selected
+                    if name not in AUDIT_WATCH_DELIVERY_AUDIT_WATCH_EVENTS]
+    if bad_selected:
+        return _bad(
+            f"unknown deliver_events {bad_selected}; "
+            "vocabulary: " + ",".join(AUDIT_WATCH_DELIVERY_AUDIT_WATCH_EVENTS))
+    # The shared default quiet set is no_change; for the
+    # audit watch a baseline is also not an alert, so the
+    # default expands to baseline+no_change, named --
+    # unless the caller explicitly selected baseline in
+    # deliver_events, which is an explicit override.
+    default_quiet_expanded = (
+        quiet == ["no_change"]
+        and "baseline" not in selected)
+    if default_quiet_expanded:
+        quiet = ["baseline", "no_change"]
+    delivered_keys, previous_delivery_hash, error = \
+        _parse_prior_awdaw_delivery(prior_delivery)
+    if error:
+        return error
+    # Secret-shaped refusal before any encoding is handed
+    # anywhere; the refusal names the path, never value.
+    for label, payload in (
+            ("audit_watch_result", receipt),
+            ("audit_watch_events", events),
+            ("delivery_targets", target_map)):
+        found = _secret_shaped(payload, label)
+        if found:
+            return _bad(
+                "secret-shaped payload refused named at "
+                f"{found}; credentials belong to the "
+                "injected sender, never to the "
+                "audit-watch payload, targets, or "
+                "rendered text (nothing encoded or sent)")
+    clock_now = now
+    if clock is not None:
+        if not callable(clock):
+            return _bad("clock must be a callable "
+                        "returning epoch seconds")
+        try:
+            clock_now = float(clock())
+        except Exception as exc:
+            return _bad(
+                "injected clock failed named: "
+                f"{type(exc).__name__}")
+        if not math.isfinite(clock_now):
+            return _bad("injected clock must return "
+                        "finite epoch seconds")
+    if sender is not None and not callable(sender):
+        return _bad("sender must be a callable seam or "
+                    "None")
+    sender_kind = None
+    fixture_sender = False
+    if sender is not None:
+        sender_kind = str(getattr(
+            sender, "sender_kind",
+            "injected_sender_unlabelled"))[:80]
+        if _secret_shaped(sender_kind, "sender_kind"):
+            sender_kind = "injected_sender_redacted_named"
+        fixture_sender = "fixture" in sender_kind.lower()
+    event_names = [event["event"] for event in events]
+    deliverable = [event for event in events
+                   if event["event"] not in quiet
+                   and (not selected
+                        or event["event"] in selected)]
+    deliverable_names = [event["event"]
+                         for event in deliverable]
+    suppressed_names = [name for name in event_names
+                        if name not in deliverable_names]
+    fixture_as_live = "fixture_as_live" in event_names
+    rows: list[dict[str, Any]] = []
+    for channel in channel_list:
+        target = target_map[channel]
+        target_hash = _canonical_hash(
+            {"channel": channel, "target": target})
+        dedupe_key = _canonical_hash({
+            "audit_watch_delivery_audit_watch_receipt_hash":
+                receipt["receipt_hash"],
+            "event_names": deliverable_names,
+            "channel": channel,
+            "target_hash": target_hash})
+        row: dict[str, Any] = {
+            "channel": channel,
+            "target_masked": _mask_delivery_target(
+                channel, target),
+            "target_hash": target_hash,
+            "dedupe_key": dedupe_key,
+            "attempt": attempt,
+            "proof_level": "encoded",
+            "proof_rank": 0,
+            "sender_status_named": None,
+            "retry_plan": None,
+            "dead_letter_named": False,
+            "fixture_sender_named": fixture_sender,
+            "provenance": _awdaw_delivery_prov(
+                "encoded locally; handoff only via the "
+                "injected sender seam under strict "
+                "authorization")}
+        prior_issued = delivered_keys.get(dedupe_key)
+        already = dedupe_key in delivered_keys
+        redelivery = bool(
+            already and cooldown_s > 0
+            and prior_issued is not None
+            and clock_now - prior_issued >= cooldown_s)
+        if not deliverable:
+            row["status"] = "suppressed_quiet_named"
+            row["suppressed_event_names"] = \
+                suppressed_names
+            row["payload"] = None
+            row["payload_hash"] = None
+        elif already and not redelivery and \
+                cooldown_s > 0 and prior_issued is not None:
+            row["status"] = "cooldown_suppressed_named"
+            row["payload"] = None
+            row["payload_hash"] = None
+            row["cooldown_s_named"] = cooldown_s
+            row["prior_issued_at_epoch_named"] = \
+                prior_issued
+            row["retry_after_epoch"] = \
+                prior_issued + cooldown_s
+            row["prior_issued_in_future_named"] = \
+                prior_issued > clock_now
+        elif already and not redelivery:
+            row["status"] = "duplicate_suppressed_named"
+            row["payload"] = None
+            row["payload_hash"] = None
+            row["cooldown_disabled_named"] = \
+                cooldown_s == 0
+            row["prior_issued_at_epoch_named"] = \
+                prior_issued
+        else:
+            if redelivery:
+                row["redelivery_after_cooldown_named"] = \
+                    True
+                row["cooldown_s_named"] = cooldown_s
+                row["prior_issued_at_epoch_named"] = \
+                    prior_issued
+            payload = _render_awdaw_delivery(
+                channel, receipt, deliverable, dedupe_key)
+            found = _secret_shaped(payload,
+                                   "rendered_payload")
+            if found:
+                return _bad(
+                    "secret-shaped rendered payload "
+                    f"refused named at {found} (nothing "
+                    "sent)")
+            row["payload"] = payload
+            row["payload_chars"] = len(payload)
+            row["payload_hash"] = _canonical_hash(payload)
+            cap = _DELIVERY_PAYLOAD_CAPS[channel]
+            if len(payload) > cap:
+                row["status"] = "payload_too_large_named"
+                row["payload_cap_chars"] = cap
+                row["dead_letter_named"] = True
+                row["dead_letter_reason_named"] = \
+                    "payload_too_large_named"
+            elif not authorize:
+                row["status"] = \
+                    "encoded_not_authorized_named"
+            elif sender is None:
+                row["status"] = \
+                    "encoded_no_sender_injected_named"
+            else:
+                envelope = {
+                    "channel": channel, "target": target,
+                    "payload": payload,
+                    "dedupe_key": dedupe_key,
+                    "audit_watch_delivery_audit_watch_receipt_hash":
+                        receipt["receipt_hash"],
+                    "event_names": deliverable_names,
+                    "attempt": attempt,
+                    "max_attempts": attempts_cap}
+                try:
+                    answer = sender(envelope)
+                except Exception as exc:
+                    answer = {
+                        "status": "nack",
+                        "error":
+                            "sender_exception_named: "
+                            f"{type(exc).__name__}",
+                        "retryable": True}
+                if not isinstance(answer, dict) or str(
+                        answer.get("status") or ""
+                        ).lower() not in (
+                        set(_DELIVERY_SENDER_STATUSES)
+                        | {"nack", "rejected", "failed"}):
+                    answer = {
+                        "status": "nack",
+                        "error":
+                            "invalid_sender_response_named",
+                        "retryable": False}
+                sender_status = str(
+                    answer["status"]).lower()
+                row["sender_status_named"] = sender_status
+                if answer.get("provider_id") is not None:
+                    provider_id = str(
+                        answer["provider_id"])[:120]
+                    row["provider_id_named"] = (
+                        "redacted_secret_shaped_named"
+                        if _secret_shaped(
+                            provider_id, "provider_id")
+                        else provider_id)
+                if sender_status in \
+                        _DELIVERY_SENDER_STATUSES:
+                    proof = _DELIVERY_SENDER_STATUSES[
+                        sender_status]
+                    row["proof_level"] = proof
+                    row["proof_rank"] = \
+                        DELIVERY_PROOF_LEVELS.index(proof)
+                    row["status"] = \
+                        f"handed_to_sender_{proof}"
+                else:
+                    row["status"] = "sender_nack_named"
+                    sender_error = str(
+                        answer.get("error")
+                        or "nack without error named"
+                        )[:200]
+                    row["sender_error_named"] = (
+                        "redacted_secret_shaped_named"
+                        if _secret_shaped(
+                            sender_error, "sender_error")
+                        else sender_error)
+                    retryable = answer.get(
+                        "retryable") is True
+                    if retryable and \
+                            attempt < attempts_cap:
+                        delay = min(
+                            base_s * (2 ** (attempt - 1)),
+                            MAX_DELIVERY_RETRY_DELAY_S)
+                        row["retry_plan"] = {
+                            "next_attempt": attempt + 1,
+                            "max_attempts": attempts_cap,
+                            "delay_s": delay,
+                            "not_before_epoch":
+                                clock_now + delay,
+                            "clock_source_named":
+                                "injected_clock" if clock
+                                else "now_parameter",
+                            "scheduler_claimed": False,
+                            "note": "bounded retry plan "
+                                    "only; no scheduler "
+                                    "runs it and no "
+                                    "sleep happens here "
+                                    "— the caller "
+                                    "re-invokes at/after "
+                                    "not_before_epoch"}
+                    elif retryable:
+                        row["retries_exhausted_named"] = \
+                            True
+                        row["dead_letter_named"] = True
+                        row["dead_letter_reason_named"] = \
+                            "retries_exhausted_named"
+                    else:
+                        row["retryable_named"] = False
+                        row["dead_letter_named"] = True
+                        row["dead_letter_reason_named"] = \
+                            "non_retryable_nack_named"
+        row["channel_receipt_hash"] = _canonical_hash({
+            "previous_delivery_hash":
+                previous_delivery_hash,
+            "dedupe_key": dedupe_key,
+            "channel": channel,
+            "target_hash": target_hash,
+            "payload_hash": row.get("payload_hash"),
+            "proof_level": row["proof_level"],
+            "status": row["status"],
+            "attempt": attempt})
+        rows.append(row)
+    handed = [row for row in rows
+              if row["proof_rank"] >= 1]
+    not_handed = [row for row in rows
+                  if row["proof_rank"] < 1]
+    dead = [row for row in rows if row["dead_letter_named"]]
+    suppressed_rows = [row for row in rows if row[
+        "status"] in ("suppressed_quiet_named",
+                      "duplicate_suppressed_named",
+                      "cooldown_suppressed_named")]
+    if not deliverable:
+        delivery_state = "suppressed_quiet_named"
+    elif handed and not_handed:
+        delivery_state = "partial_delivery_named"
+    elif handed:
+        delivery_state = "handed_to_sender_seam_named"
+    elif dead and len(dead) == len(rows):
+        delivery_state = "dead_letter_named"
+    elif suppressed_rows and len(suppressed_rows) == \
+            len(rows):
+        delivery_state = (
+            "cooldown_suppressed_named" if any(
+                row["status"]
+                == "cooldown_suppressed_named"
+                for row in rows)
+            else "duplicate_suppressed_named")
+    elif not authorize:
+        delivery_state = "encoded_not_authorized_named"
+    elif sender is None:
+        delivery_state = \
+            "encoded_no_sender_injected_named"
+    else:
+        delivery_state = "no_handoff_named"
+    delivery_receipt = {
+        "receipt_version": 1,
+        "kind": _AWDAW_DELIVERY_KIND,
+        "audit_watch_delivery_audit_watch_receipt_hash":
+            receipt["receipt_hash"],
+        "event_names": deliverable_names,
+        "channel_receipt_hashes": [
+            row["channel_receipt_hash"] for row in rows],
+        "suppressed_event_names": suppressed_names,
+        "authorized": authorize,
+        "previous_delivery_hash":
+            previous_delivery_hash,
+        "delivered_dedupe_keys": sorted(
+            row["dedupe_key"] for row in handed),
+        "dead_letter_channel_names": [
+            row["channel"] for row in dead],
+        "delivery_state": delivery_state,
+        "cooldown_s": cooldown_s,
+        "issued_at_epoch": clock_now,
+        "delivery_state_owner": "caller",
+        "persistence_claimed": False,
+        "scheduler_claimed": False,
+        "external_delivery_claimed": False}
+    delivery_receipt["receipt_hash"] = _canonical_hash({
+        "audit_watch_delivery_audit_watch_receipt_hash":
+            receipt["receipt_hash"],
+        "event_names": deliverable_names,
+        "channel_receipt_hashes":
+            delivery_receipt["channel_receipt_hashes"],
+        "suppressed_event_names": suppressed_names,
+        "authorized": authorize})
+    return {
+        "ok": True,
+        "action":
+            "transit_reroute_watch_delivery_audit_watch_"
+            "delivery_audit_watch_delivery",
+        "delivery_state": delivery_state,
+        "partial_delivery_named": bool(
+            handed and not_handed and deliverable),
+        "dead_letter_named": bool(dead),
+        "dead_letter_channel_names": [
+            row["channel"] for row in dead],
+        "authorized": authorize,
+        "sender_injected_named": sender is not None,
+        "sender_kind_named": sender_kind,
+        "fixture_sender_labelled_named":
+            fixture_sender,
+        "fixture_never_live_named": bool(
+            fixture_sender or fixture_as_live),
+        "fixture_as_live_named": fixture_as_live,
+        "ack_means_fixed_named": False,
+        "built_in_sender_named": False,
+        "encode_only_without_injected_sender_named":
+            sender is None,
+        "external_send_claimed": False,
+        "live_delivery_claimed": False,
+        "scheduler_claimed": False,
+        "persistence_claimed": False,
+        "proof_levels": list(DELIVERY_PROOF_LEVELS),
+        "proof_note": (
+            "encoded != handed_off != received != "
+            "acked; a level is claimed only from the "
+            "injected sender's own answer, and even "
+            "acked is the sender's report, not this "
+            "organ observing the far side; a fixture "
+            "sender's ack is labelled fixture and is "
+            "never live delivery"),
+        "audit_watch_delivery_audit_watch_receipt_hash":
+            receipt["receipt_hash"],
+        "event_names": event_names,
+        "deliverable_event_names": deliverable_names,
+        "suppressed_event_names": suppressed_names,
+        "suppression_receipted_named": bool(
+            suppressed_names),
+        "quiet_events_named": quiet,
+        "default_quiet_expanded_named":
+            default_quiet_expanded,
+        "cooldown_s_named": cooldown_s,
+        "cooldown_disabled_named": cooldown_s == 0,
+        "channels": rows,
+        "receipt": delivery_receipt,
+        "coverage_note": (
+            "delivery seam only: this organ renders "
+            "and hash-binds audit-watch delivery audit-watch events and "
+            "hands envelopes to a caller-injected "
+            "sender under strict boolean "
+            "authorization; it contains no telegram/"
+            "whatsapp/http/file sender (the HTTP "
+            "endpoint injects none, so endpoint proof "
+            "is encode-only named and GET is a pure "
+            "read), runs no scheduler, persists no "
+            "dedupe/cooldown/chain state (the caller "
+            "passes prior_delivery back), and claims "
+            "no external or live delivery"),
+        "provenance": _awdaw_delivery_prov(
+            "hash-verified audit-watch delivery audit-watch receipt encoded "
+            "per allowlisted channel; handoff via "
+            "injected sender seam only")}
+
+
 def _parse_contours(contours: str) -> list[int] | dict:
     text = (contours or "15,30").strip()
     parts = [p.strip() for p in text.split(",") if p.strip()]
@@ -8277,6 +9100,20 @@ def parse_ask(text: str) -> dict[str, Any]:
         return {"action":
                 "transit_reroute_watch_delivery_audit_"
                 "watch_delivery_audit"}
+    m = re.search(
+        r"(?:deliver|send)\s+(?:transit\s+)?"
+        r"(?:watch\s+delivery\s+audit\s+watch\s+delivery\s+"
+        r"audit\s+watch|audit\s+watch\s+delivery\s+audit\s+"
+        r"watch|delivery\s+audit\s+watch\s+delivery\s+audit\s+"
+        r"watch)"
+        r"(?:\s+(?:alerts?|updates?|events?))?\s+"
+        r"(?:to|via|on)\s+"
+        r"(telegram|whatsapp|http|file)$", t, re.I)
+    if m:
+        return {"action":
+                "transit_reroute_watch_delivery_audit_"
+                "watch_delivery_audit_watch_delivery",
+                "delivery_channels": m.group(1).lower()}
     m = re.search(
         r"(?:deliver|send)\s+(?:transit\s+)?"
         r"(?:watch\s+delivery\s+audit\s+watch|"
@@ -8701,7 +9538,10 @@ def route_place_chem(action: str = "status", query: str = "",
                          "audit_watch_label_chars":
                              MAX_AUDIT_WATCH_LABEL,
                          "audit_watch_delivery_cooldown_s":
-                             MAX_AUDIT_WATCH_DELIVERY_COOLDOWN_S},
+                             MAX_AUDIT_WATCH_DELIVERY_COOLDOWN_S,
+                         "audit_watch_delivery_audit_watch_"
+                         "delivery_cooldown_s":
+                             MAX_AWDAW_DELIVERY_COOLDOWN_S},
                 "watch_events": list(WATCH_EVENTS),
                 "watch_delivery": _WATCH_DELIVERY,
                 "delivery_channels": list(DELIVERY_CHANNELS),
@@ -8741,6 +9581,11 @@ def route_place_chem(action: str = "status", query: str = "",
                     "caller_owned_previous_audit_state_"
                     "threshold_watch_receipt_only_"
                     "no_external_send_mem_read",
+                "delivery_audit_watch_delivery_audit_"
+                "watch_delivery":
+                    "injected_sender_only_no_built_in_"
+                    "sender_endpoint_encode_only_named_"
+                    "no_external_send_claimed",
                 "provenance": {"organ": "route_place_chem",
                                "action": "status",
                                "retrieved_at": now}}
@@ -8804,6 +9649,16 @@ def route_place_chem(action: str = "status", query: str = "",
             audit_watch_ack_rate_drop,
             audit_watch_dead_letter_growth,
             audit_watch_finding_severities, now)
+    if action == \
+            "transit_reroute_watch_delivery_audit_" \
+            "watch_delivery_audit_watch_delivery":
+        return _transit_watch_delivery_audit_watch_delivery_audit_watch_delivery(
+            audit_watch_result, authorize,
+            delivery_channels, delivery_targets,
+            quiet_events, deliver_events, max_attempts,
+            retry_base_s, delivery_attempt,
+            delivery_cooldown_s, prior_delivery, sender,
+            clock, now)
     lim = _int("limit", limit, 1, MAX_LIMIT)
     if isinstance(lim, dict):
         return lim
@@ -9374,7 +10229,17 @@ def register(registry: Any) -> None:
             "ack_rate_drop/fixture_as_live/recovered/"
             "rung_down, current audit supplied or "
             "derived, verify re-derives, receipt-only, "
-            "MEM_READ, no external send) "
+            "MEM_READ, no external send) + audit-watch "
+            "delivery audit-watch delivery seam (hash-"
+            "verified audit-watch delivery audit-watch "
+            "events encoded per telegram/whatsapp/http/"
+            "file, strict boolean authorization, injected "
+            "sender only, no built-in sender, dedupe/"
+            "cooldown via caller-owned prior_delivery, "
+            "hash-chained ack/nack receipts, bounded "
+            "retry, partial/dead-letter named, fixture "
+            "labelled never live, ack never fixed, proof "
+            "encoded!=handed_off!=received!=acked) "
             "(Transitous MOTIS "
             "GTFS+GTFS-RT, keyless; alerts composed from v6 "
             "stoptimes attachments, empty never proof none "
@@ -9401,6 +10266,8 @@ def register(registry: Any) -> None:
             "'deliver audit watch alerts to telegram', "
             "'audit audit watch delivery receipts', "
             "'watch audit watch delivery audit', "
+            "'deliver audit watch delivery audit watch "
+            "alerts to telegram', "
             "'vehicles near 52.52, "
             "13.405', 'isochrone "
             "15,30 minutes walk from 52.52, 13.405'. Actions: "
@@ -9416,8 +10283,10 @@ def register(registry: Any) -> None:
             "delivery|transit_reroute_watch_delivery_"
             "audit_watch_delivery_audit|"
             "transit_reroute_watch_delivery_audit_"
-            "watch_delivery_audit_watch|isochrone|"
-            "reachable|element|"
+            "watch_delivery_audit_watch|"
+            "transit_reroute_watch_delivery_audit_"
+            "watch_delivery_audit_watch_delivery|"
+            "isochrone|reachable|element|"
             "compound|formula|molar_mass|constants|convert|"
             "brief|ask."),
         capability=Capability.NET_OUT,
@@ -9450,6 +10319,9 @@ def register(registry: Any) -> None:
             "delivery_audit": Capability.MEM_READ,
             "transit_reroute_watch_delivery_audit_watch_"
             "delivery_audit_watch": Capability.MEM_READ,
+            "transit_reroute_watch_delivery_audit_watch_"
+            "delivery_audit_watch_delivery":
+                Capability.NET_OUT,
             "isochrone": Capability.NET_OUT,
             "reachable": Capability.NET_OUT,
             "element": Capability.MEM_READ,
@@ -9483,6 +10355,9 @@ def register(registry: Any) -> None:
                         "geo.transit_reroute_watch_"
                         "delivery_audit_watch_delivery_"
                         "audit_watch",
+                        "geo.transit_reroute_watch_"
+                        "delivery_audit_watch_delivery_"
+                        "audit_watch_delivery",
                         "geo.isochrone", "geo.reachability",
                         "chem.element", "chem.compound",
                         "science.constant", "science.conversion"],
@@ -9508,7 +10383,9 @@ def register(registry: Any) -> None:
                       "audit_watch_delivery_audit|"
                       "transit_reroute_watch_delivery_"
                       "audit_watch_delivery_audit_watch|"
-                      "isochrone|"
+                      "transit_reroute_watch_delivery_"
+                      "audit_watch_delivery_audit_watch_"
+                      "delivery|isochrone|"
                       "reachable|"
                       "element|compound|"
                       "formula|molar_mass|constants|convert|"
