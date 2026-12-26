@@ -752,5 +752,209 @@ class SceneAuditWatchTests(unittest.TestCase):
         self.assertEqual(explicit["action"], "audit")
 
 
+class SceneAuditWatchDeliveryTests(unittest.TestCase):
+    def audit(self, scene=SCENE, **kw):
+        return scene_kernel(action="audit", scene=scene, **kw)
+
+    def watch(self, audit=None, **kw):
+        kw.setdefault("watch_policy", {"allow_fixture": True})
+        return scene_kernel(
+            action="audit_watch",
+            receipt=audit if audit is not None else self.audit(),
+            **kw)
+
+    def escalated(self):
+        first = self.watch(tick=1)
+        return self.watch(self.audit(dict(SCENE, lights=[])),
+                          previous_watch=first, tick=2)
+
+    def deliver_watch(self, watch, sender=None, **kw):
+        kw.setdefault("envelope", {
+            "recipients": ["Team-Lead@example.com",
+                           "team-lead@example.com"],
+            "channel": "chat", "allow_fixture": True})
+        return scene_kernel(action="audit_watch_delivery",
+                            watch=watch, sender=sender, **kw)
+
+    def test_sealed_no_sender_masked_escalation_kept(self):
+        watch = self.escalated()
+        out = self.deliver_watch(watch)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["status"], "sealed_no_sender")
+        self.assertTrue(out["meets_threshold"])
+        self.assertTrue(out["escalation_required"])
+        self.assertFalse(out["escalation_cleared_by_delivery"])
+        self.assertFalse(out["external_send"])
+        self.assertFalse(out["live"])
+        self.assertFalse(out["rendered"])
+        self.assertTrue(out["fixture"])
+        self.assertEqual(out["envelope"]["recipient_count"], 1)
+        self.assertNotIn("team-lead@example.com",
+                         json.dumps(out))
+        self.assertIn("escalation_required",
+                      out["message"]["subject"])
+        ok = scene_kernel(
+            action="audit_watch_delivery_verify", receipt=out)
+        self.assertTrue(ok["valid"], ok)
+
+    def test_below_threshold_suppression_is_not_a_fix(self):
+        steady = self.watch(tick=1)
+        calls = []
+        out = self.deliver_watch(
+            steady, sender=lambda p: calls.append(p) or True)
+        self.assertEqual(out["status"],
+                         "suppressed_below_threshold")
+        self.assertEqual(calls, [])
+        self.assertFalse(out["external_send"])
+        self.assertFalse(out["suppression_is_fix"])
+        self.assertEqual(out["findings_resolved_by_delivery"], 0)
+        always = self.deliver_watch(
+            steady, watch_delivery_policy={"deliver_on": "always"})
+        self.assertEqual(always["status"], "sealed_no_sender")
+        attention = self.watch(tick=1, watch_policy={})
+        out2 = self.deliver_watch(
+            attention,
+            watch_delivery_policy={
+                "deliver_on": "escalation_only"})
+        self.assertEqual(attention["status"], "fixture_only")
+        self.assertEqual(out2["status"],
+                         "suppressed_below_threshold")
+
+    def test_injected_sender_ack_never_clears_escalation(self):
+        watch = self.escalated()
+        seen = {}
+
+        def sender(payload):
+            seen.update(payload)
+            return {"accepted": True, "acknowledged": True,
+                    "message_id": "m-1", "fixed": True,
+                    "live": True}
+        out = self.deliver_watch(watch, sender=sender)
+        self.assertEqual(out["status"], "sent_acknowledged")
+        self.assertTrue(out["external_send"])
+        self.assertTrue(out["escalation_required"])
+        self.assertFalse(out["ack_is_fix"])
+        self.assertGreater(out["unresolved_error_count"], 0)
+        self.assertEqual(out["findings_resolved_by_delivery"], 0)
+        self.assertIn("sender_claimed_fixed",
+                      out["sender_outcome"]
+                      ["sender_claims_rejected"])
+        self.assertNotIn("team-lead@example.com",
+                         json.dumps(seen))
+        self.assertFalse(seen["escalation_cleared_by_delivery"])
+
+    def test_fixture_blocked_and_dry_run_sender_idle(self):
+        watch = self.escalated()
+        calls = []
+        blocked = self.deliver_watch(
+            watch, sender=lambda p: calls.append(p) or True,
+            envelope={"recipients": ["team-lead"],
+                      "channel": "chat"})
+        self.assertEqual(blocked["status"],
+                         "blocked_fixture_not_live")
+        dry = self.deliver_watch(
+            watch, sender=lambda p: calls.append(p) or True,
+            envelope={"recipients": ["team-lead"],
+                      "channel": "chat", "allow_fixture": True,
+                      "dry_run": True})
+        self.assertEqual(dry["status"], "dry_run")
+        self.assertEqual(calls, [])
+
+    def test_duplicate_suppressed_escalation_still_sealed(self):
+        watch = self.escalated()
+        first = self.deliver_watch(watch)
+        calls = []
+        out = self.deliver_watch(
+            watch, sender=lambda p: calls.append(p) or True,
+            previous_watch_delivery=first)
+        self.assertEqual(out["status"], "duplicate_suppressed")
+        self.assertEqual(out["duplicate_of"],
+                         first["receipt_hash"])
+        self.assertEqual(calls, [])
+        self.assertTrue(out["escalation_required"])
+        self.assertFalse(out["suppression_is_fix"])
+
+    def test_policy_strict_unknown_secret_and_sender_type(self):
+        watch = self.escalated()
+        for policy in ({"deliver_on": "sometimes"},
+                       {"include_events": "yes"},
+                       {"max_events": 0}, {"max_events": True},
+                       {"send_alert": True}):
+            out = self.deliver_watch(
+                watch, watch_delivery_policy=policy)
+            self.assertFalse(out["ok"], policy)
+        secret = "api_" + "key=" + chr(34) + "supersecretvalue" + chr(34)
+        out = self.deliver_watch(
+            watch, watch_delivery_policy={"note": secret})
+        self.assertFalse(out["ok"])
+        self.assertNotIn("supersecretvalue", json.dumps(out))
+        out = self.deliver_watch(watch, sender="not-callable")
+        self.assertFalse(out["ok"])
+        self.assertIn("host-injected", out["error"])
+
+    def test_tampered_watch_and_previous_refused(self):
+        watch = self.escalated()
+        out = self.deliver_watch(dict(watch, status="steady"))
+        self.assertFalse(out["ok"])
+        self.assertIn("failed verification", out["error"])
+        first = self.deliver_watch(watch)
+        out = self.deliver_watch(
+            watch, previous_watch_delivery=dict(
+                first, ack_is_fix=True))
+        self.assertFalse(out["ok"])
+        self.assertIn("ack/suppression-as-fix", out["error"])
+
+    def test_verify_rehash_forgery_fails(self):
+        import hashlib
+        out = self.deliver_watch(self.escalated())
+        forged = dict(out, status="sent_acknowledged",
+                      escalation_required=False,
+                      escalation_reasons=[],
+                      escalation_cleared_by_delivery=True,
+                      ack_is_fix=True, live=True, rendered=True,
+                      findings_resolved_by_delivery=2,
+                      unresolved_error_count=0,
+                      meets_threshold=False)
+        body = {k: v for k, v in forged.items()
+                if k not in ("ok", "action", "receipt_hash")}
+        forged["receipt_hash"] = hashlib.sha256(json.dumps(
+            body, sort_keys=True, separators=(",", ":"),
+            ensure_ascii=False).encode()).hexdigest()
+        bad = scene_kernel(
+            action="audit_watch_delivery_verify", receipt=forged)
+        self.assertFalse(bad["valid"])
+        for code in ("status_mismatch",
+                     "escalation_required_mismatch",
+                     "escalation_claimed_cleared_by_delivery",
+                     "ack_claimed_as_fix",
+                     "watch_delivery_claimed_rendered",
+                     "fixture_claimed_live",
+                     "delivery_resolved_findings_claim",
+                     "meets_threshold_mismatch"):
+            self.assertIn(code, bad["critical"])
+
+    def test_fresh_watch_build_and_plain_words(self):
+        scene = dict(SCENE, source="declared")
+        out = scene_kernel(
+            query="deliver audit watch", scene=scene, tick=3,
+            envelope={"recipients": ["team-lead"]},
+            watch_delivery_policy={"deliver_on": "always"})
+        self.assertEqual(out["action"], "audit_watch_delivery")
+        self.assertEqual(out["status"], "sealed_no_sender")
+        self.assertFalse(out["fixture"])
+        verify = scene_kernel(
+            query="verify audit watch delivery", receipt=out)
+        self.assertEqual(verify["action"],
+                         "audit_watch_delivery_verify")
+        self.assertTrue(verify["valid"], verify)
+        status = scene_kernel()
+        self.assertIn("audit_watch_delivery", status["actions"])
+        self.assertIn("suppressed_below_threshold",
+                      status["watch_delivery_statuses"])
+        explicit = scene_kernel(action="audit_watch", scene=scene,
+                                query="deliver audit watch")
+        self.assertEqual(explicit["action"], "audit_watch")
+
+
 if __name__ == "__main__":
     unittest.main()

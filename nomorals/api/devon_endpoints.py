@@ -722,8 +722,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
     "GET /v1/devon/search-everything": "Federated search status/sources/search/retrieve/ask paged (?action=search&q=tide&sources=memory,books&fusion=rrf&limit=5&offset=5 | ?action=ask&text=search+everything+for+tide; provenance per hit, searched/skipped named, caps refused not clamped; private sources only with the bearer token, loopback/no-token is public-only audience_restricted)",
     "POST /v1/devon/search-everything": "Federated search (JSON {action, q, text, sources, types, fusion, mode, limit, offset, since, before, parallel, diversify, deadline_s}; private sources only with the bearer token, loopback/no-token public-only)",
-    "GET /v1/devon/scene-kernel": "World-rendering scene kernel status/scene/entities/lighting/camera/physics/render_plan/validate/verify/audit/audit_verify/audit_delivery/audit_delivery_verify/audit_watch/audit_watch_verify, deterministic simulation never observation (?action=status; audit policy/previous, delivery envelope/previous_delivery and watch delivery/watch_policy/previous_watch/tick POST-only, never in query; no sender over HTTP, delivery sealed, watch sends nothing)",
-    "POST /v1/devon/scene-kernel": "Scene kernel (JSON {action, scene, steps, triangle_budget, receipt, policy, previous, envelope, previous_delivery, delivery, watch_policy, previous_watch, tick}); fixture stays fixture, plan is not a rendered frame, audit is receipt-only sealed-policy findings with re-deriving audit_verify, audit delivery is sealed over HTTP (host-injected sender only, sender key refused; masked deduped recipients, ack is not a fix), audit watch is receipt-only longitudinal drift/escalation vs previous_watch at a caller tick (not a wall clock, ack never suppresses escalation, watch fixes/sends nothing), persists nothing",
+    "GET /v1/devon/scene-kernel": "World-rendering scene kernel status/scene/entities/lighting/camera/physics/render_plan/validate/verify/audit/audit_verify/audit_delivery/audit_delivery_verify/audit_watch/audit_watch_verify/audit_watch_delivery/audit_watch_delivery_verify, deterministic simulation never observation (?action=status; audit policy/previous, delivery envelope/previous_delivery and watch delivery/watch_policy/previous_watch/tick/watch/watch_delivery_policy/previous_watch_delivery POST-only, never in query; no sender over HTTP, deliveries sealed, watch sends nothing)",
+    "POST /v1/devon/scene-kernel": "Scene kernel (JSON {action, scene, steps, triangle_budget, receipt, policy, previous, envelope, previous_delivery, delivery, watch_policy, previous_watch, tick, watch, watch_delivery_policy, previous_watch_delivery}); fixture stays fixture, plan is not a rendered frame, audit is receipt-only sealed-policy findings with re-deriving audit_verify, audit delivery is sealed over HTTP (host-injected sender only, sender key refused; masked deduped recipients, ack is not a fix), audit watch is receipt-only longitudinal drift/escalation vs previous_watch at a caller tick (not a wall clock, ack never suppresses escalation, watch fixes/sends nothing), audit watch delivery transports a verified watch receipt sealed over HTTP (threshold/duplicate suppression and ack never clear escalation or resolve findings, fixture blocked unless allow_fixture), persists nothing",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
@@ -2784,7 +2784,9 @@ class DevonEndpoints:
             params.update({k: str(v) for k, v in body.items()
                            if not isinstance(v, (list, dict))})
         for _key in ("delivery", "watch_policy",
-                     "previous_watch", "tick"):
+                     "previous_watch", "tick", "watch",
+                     "watch_delivery_policy",
+                     "previous_watch_delivery"):
             if _key in request.query:
                 raise HttpError(
                     400, "bad_input",
@@ -2808,7 +2810,12 @@ class DevonEndpoints:
             delivery=body.get("delivery"),
             watch_policy=body.get("watch_policy"),
             previous_watch=body.get("previous_watch"),
-            tick=body.get("tick"))
+            tick=body.get("tick"),
+            watch=body.get("watch"),
+            watch_delivery_policy=body.get(
+                "watch_delivery_policy"),
+            previous_watch_delivery=body.get(
+                "previous_watch_delivery"))
         if not out.get("ok"):
             status = {"bad_input": 400, "refused": 403}.get(
                 str(out.get("error_kind")), 502)
