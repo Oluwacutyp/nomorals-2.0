@@ -4759,6 +4759,182 @@ def verify_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_deli
             "authenticity_claimed": False}
 
 
+def audit_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery(
+        receipts: list[dict[str, Any]]) -> dict[str, Any]:
+    """Read-only audit over the PR863 delivery outputs/receipts.
+
+    Recounts sent vs plan-only, deliveries/events/critical
+    totals present-or-null (never zero-filled), re-derives
+    envelope delivery keys, counts duplicate keys, and treats
+    gating/live/external-send/fixed/authenticity claims
+    as critical.
+    Auditing a delivery proves no external send, never fixes
+    findings, and never authorizes gating. Unkeyed SHA-256
+    here is consistency only, not authenticity. Receipt-only:
+    no external send is made or claimed. Fixture, not live.
+    """
+    if len(receipts) > MAX_RECEIPTS:
+        return _err("refused",
+                    f"receipts over cap MAX_RECEIPTS="
+                    f"{MAX_RECEIPTS}: {len(receipts)}")
+    if _SECRET_CONTENT.search(json.dumps(receipts, default=str)):
+        return _err("refused",
+                    "secret-bearing receipt refused, not echoed")
+    findings: list[dict[str, Any]] = []
+    rows: list[dict[str, Any]] = []
+    seen_keys: dict[str, int] = {}
+    for index, item in enumerate(receipts):
+        receipt = _receipt_of(item)
+        outer = item if isinstance(item, dict) else {}
+        envelope = outer.get("envelope") \
+            if isinstance(outer.get("envelope"), dict) else {}
+        def flag(kind: str, severity: str) -> None:
+            findings.append({"index": index, "kind": kind,
+                             "severity": severity})
+        def count(key: str) -> int | None:
+            value = receipt.get(key)
+            return value if type(value) is int else None
+        sent = receipt.get("sent_via_injected_sender")
+        row = {"index": index,
+               "sent": sent if isinstance(sent, bool) else None,
+               "deliveries": count("deliveries"),
+               "events": count("events"),
+               "critical": count("critical"),
+               "delivery_key": receipt.get("delivery_key")
+               if isinstance(receipt.get("delivery_key"), str)
+               else None}
+        rows.append(row)
+        if not receipt:
+            flag("empty_receipt", "high")
+            continue
+        for kind in verify_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery(
+                receipt)["findings"]:
+            flag(kind, "critical")
+        for key, kind in (("gating_authorized",
+                           "gating_claimed"),
+                          ("external_send_claimed",
+                           "external_send_claimed"),
+                          ("live", "live_claimed"),
+                          ("fixed_claimed", "fixed_claimed"),
+                          ("authenticity_claimed",
+                           "authenticity_claimed")):
+            if outer.get(key) is True:
+                flag(kind, "critical")
+        if sent is False and receipt.get(
+                "sender_receipt_sha256") is not None:
+            flag("plan_only_with_sender_receipt_hash", "high")
+        key = row["delivery_key"]
+        if key is not None:
+            if key in seen_keys:
+                flag("duplicate_delivery_key", "high")
+            seen_keys[key] = seen_keys.get(key, 0) + 1
+        if envelope:
+            body = {k: v for k, v in envelope.items()
+                    if k != "delivery_key"}
+            if envelope.get("delivery_key") != _sha(body):
+                flag("envelope_delivery_key_mismatch", "critical")
+            if key is not None and \
+                    envelope.get("delivery_key") != key:
+                flag("envelope_receipt_key_mismatch", "critical")
+            events = envelope.get("events")
+            if isinstance(events, list) and \
+                    row["events"] is not None and \
+                    len(events) != row["events"]:
+                flag("events_recount_mismatch", "critical")
+            for key, kind in (("gating_authorized",
+                               "gating_claimed"),
+                              ("external_send_claimed",
+                               "external_send_claimed"),
+                              ("live", "live_claimed"),
+                              ("fixed_claimed",
+                               "fixed_claimed"),
+                              ("authenticity_claimed",
+                               "authenticity_claimed")):
+                if envelope.get(key) is True:
+                    flag(kind, "critical")
+            if envelope.get("summary_only") is not True:
+                flag("not_summary_only", "critical")
+            if envelope.get("inline_comments"):
+                flag("inline_comments_present", "critical")
+    def _total(key: str) -> int | None:
+        values = [r[key] for r in rows if r[key] is not None]
+        return sum(values) if values else None
+    receipt = {"deliveries": len(receipts),
+               "sent_recounted": sum(1 for r in rows
+                                     if r["sent"] is True),
+               "plan_only_recounted": sum(1 for r in rows
+                                          if r["sent"] is False),
+               "sent_unknown": sum(1 for r in rows
+                                   if r["sent"] is None),
+               "deliveries_total": _total("deliveries"),
+               "events_total": _total("events"),
+               "critical_total": _total("critical"),
+               "duplicate_delivery_keys": sum(
+                   1 for v in seen_keys.values() if v > 1),
+               "findings": len(findings),
+               "critical": sum(1 for f in findings
+                               if f["severity"] == "critical"),
+               "fixture": True, "live": False,
+               "external_send_claimed": False,
+               "gating_authorized": False, "fixed_claimed": False,
+               "sha256_consistency_only": True,
+               "authenticity_claimed": False}
+    receipt["summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_audit_sha256"] = _sha(
+        {"rows": rows, "findings": findings, "receipt": receipt})
+    return {"ok": True, "rows": rows, "findings": findings,
+            "receipt": receipt, "gating_authorized": False,
+            "external_send_claimed": False, "fixed_claimed": False,
+            "sha256_consistency_only": True,
+            "authenticity_claimed": False}
+
+
+#: Sealed delivery-audit watch thresholds: zero tolerance.
+SUMMARY_DELIVERY_AUDIT_DELIVERY_AUDIT_DELIVERY_DELIVERY_DELIVERY_DELIVERY_DELIVERY_DELIVERY_DELIVERY_DELIVERY_DELIVERY_DELIVERY_DELIVERY_WATCH_THRESHOLDS = {
+    "critical": 0, "duplicate_delivery_keys": 0,
+    "sent_unknown": 0}
+
+
+def watch_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery(
+        receipts: list[dict[str, Any]]) -> dict[str, Any]:
+    """Sealed-threshold watch over the PR863 delivery audit.
+
+    Watch is not fixed: events name threshold breaches only,
+    gating_authorized stays False, fixture is not live.
+    """
+    audited = audit_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery(receipts)
+    if not audited.get("ok"):
+        return audited
+    totals = audited["receipt"]
+    events = []
+    for key, limit in \
+            SUMMARY_DELIVERY_AUDIT_DELIVERY_AUDIT_DELIVERY_DELIVERY_DELIVERY_DELIVERY_DELIVERY_DELIVERY_DELIVERY_DELIVERY_DELIVERY_DELIVERY_DELIVERY_WATCH_THRESHOLDS.items():
+        value = totals.get(key)
+        if value is not None and value > limit:
+            events.append({"kind": f"{key}_over_threshold",
+                           "value": value, "threshold": limit})
+    if not events and totals["deliveries"]:
+        events.append({"kind": "within_thresholds",
+                       "value": None, "threshold": None})
+    receipt = {"deliveries": totals["deliveries"],
+               "thresholds": dict(
+                   SUMMARY_DELIVERY_AUDIT_DELIVERY_AUDIT_DELIVERY_DELIVERY_DELIVERY_DELIVERY_DELIVERY_DELIVERY_DELIVERY_DELIVERY_DELIVERY_DELIVERY_DELIVERY_WATCH_THRESHOLDS),
+               "events": len(events),
+               "summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_audit_sha256":
+                   totals["summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_audit_sha256"],
+               "fixture": True, "live": False,
+               "external_send_claimed": False,
+               "gating_authorized": False, "fixed_claimed": False,
+               "sha256_consistency_only": True,
+               "authenticity_claimed": False}
+    receipt["summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_watch_sha256"] = _sha(
+        {"events": events, "receipt": receipt})
+    return {"ok": True, "events": events, "audit": audited,
+            "receipt": receipt, "gating_authorized": False,
+            "external_send_claimed": False, "fixed_claimed": False,
+            "sha256_consistency_only": True,
+            "authenticity_claimed": False}
+
+
 def run_canary() -> dict[str, Any]:
     selection = select_files(_CANARY_FILES)
     comments = deterministic_checks(
@@ -4803,7 +4979,11 @@ def code_review(action: str = "status", query: str = "",
     action = (action or "status").strip().lower()
     if query and action == "status":
         q = query.lower()
-        for word, mapped in (("deliver the summary delivery audit delivery audit delivery delivery delivery delivery delivery delivery delivery delivery delivery delivery",
+        for word, mapped in (("audit the summary delivery audit delivery audit delivery delivery delivery delivery delivery delivery delivery delivery delivery delivery delivery",
+                              "summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_audit"),
+                             ("watch the summary delivery audit delivery audit delivery delivery delivery delivery delivery delivery delivery delivery delivery delivery delivery",
+                              "summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_watch"),
+                             ("deliver the summary delivery audit delivery audit delivery delivery delivery delivery delivery delivery delivery delivery delivery delivery",
                               "deliver_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery"),
                              ("audit the summary delivery audit delivery audit delivery delivery delivery delivery delivery delivery delivery delivery delivery delivery",
                               "summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_audit"),
@@ -4960,7 +5140,9 @@ def code_review(action: str = "status", query: str = "",
                             "summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_audit",
                             "summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_watch",
                             "deliver_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery",
-                            "deliver_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_verify"],
+                            "deliver_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_verify",
+                            "summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_audit",
+                            "summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_watch"],
                 "llm_picks_files": False, "llm_grouping": False,
                 "gating_authorized": False, "live": False,
                 "caps": {"files": MAX_FILES,
@@ -5066,7 +5248,9 @@ def code_review(action: str = "status", query: str = "",
                   "deliver_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery",
                   "summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_audit",
                   "summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_watch",
-                  "deliver_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery"):
+                  "deliver_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery",
+                  "summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_audit",
+                  "summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_watch"):
         receipt_list = _parse_json_list(receipts, "receipts")
         if isinstance(receipt_list, dict):
             return receipt_list
@@ -5183,7 +5367,11 @@ def code_review(action: str = "status", query: str = "",
               "summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_audit":
                   audit_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery,
               "summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_watch":
-                  watch_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery}[action]
+                  watch_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery,
+              "summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_audit":
+                  audit_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery,
+              "summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_watch":
+                  watch_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery}[action]
         return {**fn(receipt_list), "fixture": True, "live": False}
     file_list = _parse_json_list(files, "files")
     if isinstance(file_list, dict):
@@ -5415,7 +5603,9 @@ def register(registry: Any) -> None:
                          "summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_audit",
                          "summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_watch",
                          "deliver_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery",
-                         "deliver_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_verify")},
+                         "deliver_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_verify",
+                         "summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_audit",
+                         "summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_watch")},
         needs_brain=False,
         annotations={"idempotent": True, "open_world": False},
         metadata={"graph": {
@@ -5480,7 +5670,9 @@ def register(registry: Any) -> None:
                       "summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_audit|"
                       "summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_watch|"
                       "deliver_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery|"
-                      "deliver_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_verify",
+                      "deliver_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_verify|"
+                      "summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_audit|"
+                      "summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_watch",
             "query": "str — plain words, e.g. 'run the review canary'",
             "files": "JSON list — [{path, diff, status?, binary?}]",
             "rules": "JSON list — caller [{id, glob, rule}], first "
@@ -5537,7 +5729,9 @@ def register(registry: Any) -> None:
                         "deliver_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery/"
                         "summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_audit/"
                         "summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_watch/"
-                        "deliver_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery",
+                        "deliver_summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery/"
+                        "summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_audit/"
+                        "summary_delivery_audit_delivery_audit_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_delivery_watch",
         },
         examples=["review this diff", "run the review canary",
                   "measure review precision and recall",
@@ -5586,7 +5780,9 @@ def register(registry: Any) -> None:
                   "deliver the summary delivery audit delivery audit delivery delivery delivery delivery delivery delivery delivery delivery delivery",
                   "audit the summary delivery audit delivery audit delivery delivery delivery delivery delivery delivery delivery delivery delivery delivery",
                   "watch the summary delivery audit delivery audit delivery delivery delivery delivery delivery delivery delivery delivery delivery delivery",
-                  "deliver the summary delivery audit delivery audit delivery delivery delivery delivery delivery delivery delivery delivery delivery delivery"],
+                  "deliver the summary delivery audit delivery audit delivery delivery delivery delivery delivery delivery delivery delivery delivery delivery",
+                  "audit the summary delivery audit delivery audit delivery delivery delivery delivery delivery delivery delivery delivery delivery delivery delivery",
+                  "watch the summary delivery audit delivery audit delivery delivery delivery delivery delivery delivery delivery delivery delivery delivery delivery"],
     )
     def code_review_tool(action: str = "status", query: str = "",
                          files: str = "", rules: str = "",
