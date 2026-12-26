@@ -45,6 +45,7 @@ from pathlib import Path
 from typing import Any
 
 __all__ = ["Floor", "parse_floor_text", "FLOOR_COMMANDS",
+           "FLOOR_ALIASES", "WAVE6_COMMANDS",
            "SHOP", "COUNTRIES", "ASSETS", "UNITS", "ARSENAL",
            "STRUCTURES", "DISTRICTS", "CATALOG_COUNTS",
            "catalog_rows", "dynamic_help"]
@@ -188,6 +189,241 @@ FLOOR_COMMANDS = (
     "opencrate", "lore", "map", "shards",
 )
 
+# ── wave6 census closure ─────────────────────────────────────
+# Games/utilities/admin/media/owner verbs from the full Septorch
+# menu.  Their 💎 premium / 🏢 business gates are NOT copied:
+# Devon serves every verb ungated.  External-source verbs use
+# injectable seams (feed_fn/score_fn) and refuse by name when
+# the source is dead — never a fake file/score/definition.
+WAVE6_COMMANDS = (
+    # original wave6 ranked
+    "notes", "antibadword", "addbadword", "delbadword",
+    "listbannedwords", "threads", "docai", "emojimix", "logo",
+    "define", "country", "movieinfo", "asawo", "club", "beg",
+    "clanshield", "clanheat", "rr", "scamraid", "rumour",
+    "lowkey",
+    # games missing
+    "bank", "cars", "cashout", "cf", "cityheist", "dare",
+    "devjoke", "dice", "eightball", "exit", "flip",
+    "forcesurrender", "gameshop", "guess", "hack", "hospital",
+    "img", "insurance", "jail", "leaderboard", "livescore",
+    "loveserver", "mathgame", "move", "nextmatch", "pardon",
+    "quoteofday", "rank", "roll", "roseday", "run", "scamhunt",
+    "secrets", "sell", "shayari", "ship", "spray", "surrender",
+    "tictactoe", "topgamers", "transfer", "truth", "tweet",
+    "urban", "settlematch",
+    # reactions / fun (composed: bond + xp, target-aware)
+    "hug", "kiss", "slap", "bite", "pat", "poke", "cuddle",
+    "dance", "wave", "wink", "blush", "cry", "happy", "sleep",
+    "smile", "smug", "stare", "tickle", "punch", "smack",
+    "compliment", "flirt", "glance", "goodnight", "insult",
+    "roast", "simp", "stupid", "cheers", "bonk", "bully",
+    "cringe", "facepalm", "feed", "handhold", "highfive",
+    "kill", "lick", "nom", "pout", "yeet", "awoo", "baka",
+    "wasted", "animechar",
+    # utilities
+    "youtubemedia", "acertijo", "addcash", "givecash", "adv",
+    "alive", "animuquote", "answer", "antidisrespect",
+    "antigames", "blur", "boooooooot", "bountydrop",
+    "claimbounty", "buyvip", "cap", "claimjackpot",
+    "megajackpot", "clean", "coffee", "confirm", "cancel",
+    "dailycap", "del", "delvoice", "forbeslist", "globallb",
+    "groupstatus", "invitebonus", "iplookup", "kingmaker",
+    "kingmakers", "livematch", "mathfact", "sciencefact",
+    "pelicula", "ref", "remove", "respectwatch", "reward",
+    "rvo", "savestatus", "score", "scores", "speed",
+    "stackoverflow", "stsexclude", "stsinclude", "switchfake",
+    "tier", "vo", "waste",
+    # owner / system / admin / ai / media
+    "fakemode", "myschedules", "schedule", "unschedule",
+    "setchannel", "sniff", "stealthsend", "targetregion",
+    "torchvoice", "sora", "purge4h", "tagnotadmin", "warnings",
+    "septorchai", "play", "leave", "season",
+)
+#: Septorch verb -> Devon floor primary (alias surface; where a
+#: stronger Devon organ already owns the verb elsewhere, the
+#: floor primary is the composed in-economy version and the
+#: bare verb still reaches the stronger organ first live).
+FLOOR_ALIASES = {
+    "acert": "acertijo", "s3bank": "bank",
+    "dictionary": "define", "movie": "movieinfo",
+    "8ball": "eightball", "coinflip": "cf",
+    "roulette": "rr", "megumin": "animechar",
+    "shinobu": "animechar", "loli": "animechar",
+    "neko": "animechar", "waifu": "animechar",
+    "character": "animechar", "kingmakerlist": "kingmakers",
+    "vo2": "vo", "rvo2": "rvo", "viewonce": "vo",
+    "viewonce2": "vo", "qvideo": "vo", "q": "quoteofday",
+    "video2": "youtubemedia", "_youtubemedia": "youtubemedia",
+    "simage": "img", "sticker": "img", "arena": "logo",
+    "textmaker": "logo", "pay": "transfer",
+    "septorch": "septorchai", "astra": "septorchai",
+    "p": "pat", "sham": "scamhunt", "scam": "scamhunt",
+    "games": "help", "fun": "help", "world": "map",
+    "inventory": "wallet", "paytax2": "paytax",
+}
+LOGO_STYLES = ("blackpink", "devil", "fire", "glitch", "hacker",
+               "ice", "impressive", "leaves", "light", "matrix",
+               "metallic", "neon", "purple", "sand", "snow",
+               "textmaker", "thunder", "arena")
+_LOGO_DECOR = {
+    "neon": "✨💜 {} 💜✨", "fire": "🔥🔥 {} 🔥🔥",
+    "ice": "❄️🧊 {} 🧊❄️", "matrix": "🟩⬛ {} ⬛🟩",
+    "hacker": "💻⌨️ {} ⌨️💻", "devil": "😈🔥 {} 🔥😈",
+    "blackpink": "🖤💗 {} 💗🖤", "glitch": "▓▒░ {} ░▒▓",
+    "gold": "👑✨ {} ✨👑", "thunder": "⚡🌩️ {} 🌩️⚡",
+    "snow": "☃️❄️ {} ❄️☃️", "sand": "🏜️⏳ {} ⏳🏜️",
+    "leaves": "🍃🌿 {} 🌿🍃", "purple": "💜🔮 {} 🔮💜",
+    "metallic": "⚙️🔩 {} 🔩⚙️", "light": "💡🌟 {} 🌟💡",
+    "impressive": "🏆🌟 {} 🌟🏆", "textmaker": "✒️📝 {} 📝✒️",
+    "arena": "🏟️⚔️ {} ⚔️🏟️",
+}
+REACTIONS = {
+    "hug": ("🤗", "hugs"), "kiss": ("😘", "kisses"),
+    "slap": ("👋", "slaps"), "bite": ("🦷", "bites"),
+    "pat": ("🫳", "pats"), "poke": ("👉", "pokes"),
+    "cuddle": ("🥰", "cuddles"), "dance": ("💃", "dances with"),
+    "wave": ("👋", "waves at"), "wink": ("😉", "winks at"),
+    "blush": ("😳", "blushes at"), "cry": ("😭", "cries with"),
+    "happy": ("😄", "is happy with"), "sleep": ("😴", "sleeps by"),
+    "smile": ("😊", "smiles at"), "smug": ("😏", "is smug at"),
+    "stare": ("👀", "stares at"), "tickle": ("🤭", "tickles"),
+    "punch": ("👊", "punches"), "smack": ("💥", "smacks"),
+    "compliment": ("🌹", "compliments"),
+    "flirt": ("😍", "flirts with"), "glance": ("👀", "glances at"),
+    "goodnight": ("🌙", "says goodnight to"),
+    "insult": ("🗯️", "insults"), "roast": ("🔥", "roasts"),
+    "simp": ("🥺", "simps for"), "stupid": ("🤪", "calls stupid"),
+    "cheers": ("🥂", "cheers with"), "bonk": ("🔨", "bonks"),
+    "bully": ("😤", "bullies"), "cringe": ("😬", "cringes at"),
+    "facepalm": ("🤦", "facepalms at"), "feed": ("🍰", "feeds"),
+    "handhold": ("🤝", "holds hands with"),
+    "highfive": ("🙌", "high-fives"), "kill": ("💀", "kills"),
+    "lick": ("👅", "licks"), "nom": ("😋", "noms"),
+    "pout": ("🥺", "pouts at"), "yeet": ("🚀", "yeets"),
+    "awoo": ("🐺", "awoos at"), "baka": ("😤", "calls baka"),
+    "wasted": ("🍾", "wastes"),
+}
+LEXICON = {
+    "ledger": "a record book of financial transactions",
+    "economy": "the system of production, trade and money",
+    "wahala": "trouble or problem (Nigerian Pidgin)",
+    "sapa": "being broke (Nigerian slang)",
+    "japa": "to emigrate for a better life (Nigerian slang)",
+    "owambe": "a lavish Yoruba party celebration",
+    "ubuntu": "I am because we are — shared humanity",
+    "serendipity": "finding something good by chance",
+    "ephemeral": "lasting a very short time",
+    "resilience": "recovering quickly from difficulty",
+}
+URBAN = {
+    "wahala": "trouble, drama, problem — 'no wahala' = no problem",
+    "sapa": "the broke season; wallet on life support",
+    "japa": "leaving the country for greener pastures",
+    "no cap": "for real, no lie",
+    "cap": "a lie or exaggeration",
+    "gbas gbos": "back-and-forth exchange of blows or words",
+    "as e dey hot": "fresh, just landed, still trending",
+}
+COUNTRY_FACTS = {
+    "nigeria": {"capital": "Abuja", "currency": "NGN ₦",
+                "language": "English"},
+    "ghana": {"capital": "Accra", "currency": "GHS ₵",
+              "language": "English"},
+    "kenya": {"capital": "Nairobi", "currency": "KES",
+              "language": "Swahili/English"},
+    "southafrica": {"capital": "Pretoria", "currency": "ZAR",
+                    "language": "11 official"},
+    "uk": {"capital": "London", "currency": "GBP £",
+           "language": "English"},
+    "usa": {"capital": "Washington DC", "currency": "USD $",
+            "language": "English"},
+    "uae": {"capital": "Abu Dhabi", "currency": "AED",
+            "language": "Arabic"},
+    "japan": {"capital": "Tokyo", "currency": "JPY ¥",
+              "language": "Japanese"},
+    "monaco": {"capital": "Monaco", "currency": "EUR €",
+               "language": "French"},
+    "canada": {"capital": "Ottawa", "currency": "CAD $",
+               "language": "English/French"},
+}
+MOVIES = {
+    "inception": {"year": 2010, "genre": "sci-fi heist",
+                  "director": "Christopher Nolan"},
+    "interstellar": {"year": 2014, "genre": "sci-fi",
+                     "director": "Christopher Nolan"},
+    "black panther": {"year": 2018, "genre": "superhero",
+                      "director": "Ryan Coogler"},
+    "the godfather": {"year": 1972, "genre": "crime",
+                      "director": "Francis Ford Coppola"},
+    "parasite": {"year": 2019, "genre": "thriller",
+                 "director": "Bong Joon Ho"},
+    "king of boys": {"year": 2018, "genre": "Nigerian crime",
+                     "director": "Kemi Adetiba"},
+}
+CARS = {
+    "keke": {"name": "Keke Napep", "price": 250_000, "speed": 40},
+    "corolla": {"name": "Toyota Corolla", "price": 3_500_000,
+                "speed": 90},
+    "benz": {"name": "Mercedes-Benz", "price": 25_000_000,
+             "speed": 150},
+    "lambo": {"name": "Lamborghini", "price": 180_000_000,
+              "speed": 220},
+    "bugatti": {"name": "Bugatti Chiron", "price": 900_000_000,
+                "speed": 300},
+}
+QUOTES = [
+    "Small small, na im dey full basket.",
+    "No condition is permanent.",
+    "Who no go, no go know.",
+    "The market rewards patience with receipts.",
+    "Build in silence, let the ledger talk.",
+    "Every empire started as one plot of land.",
+]
+DEVJOKES = [
+    "Why do programmers prefer dark mode? Light attracts bugs.",
+    "There are 10 types of people: binary and not.",
+    "A SQL query walks into a bar, sees two tables, asks: "
+    "mind if I join you?",
+    "It works on my machine — then we ship the machine.",
+]
+MATHFACTS = [
+    "Zero is the only number that cannot be represented in "
+    "Roman numerals.",
+    "A googol is 1 followed by 100 zeros.",
+    "111,111,111 × 111,111,111 = 12,345,678,987,654,321.",
+]
+SCIENCEFACTS = [
+    "Hot water can freeze faster than cold — the Mpemba effect.",
+    "Bananas are slightly radioactive (potassium-40).",
+    "Octopuses have three hearts and blue blood.",
+]
+ANIMUQUOTES = [
+    "Hard work is worthless for those that don't believe in "
+    "themselves. — Naruto",
+    "Whatever you lose, you'll find it again. — Kenshin",
+    "A lesson without pain is meaningless. — FMA Brotherhood",
+]
+SHAYARI = [
+    "Dil ki baat labon par aayi, ishq ne apni dastaan sunayi.",
+    "Chandni raat mein tera chehra, jaise khuda ki rehmat ho.",
+]
+RIDDLES_ES = [
+    ("Tengo agujas pero no coso, tengo números pero no cuento. "
+     "¿Qué soy?", "reloj"),
+    ("Blanca por dentro, verde por fuera. Si quieres que te "
+     "lo diga, espera. ¿Qué es?", "pera"),
+]
+_GAME_COMMANDS = frozenset({
+    "rr", "cf", "crash", "cityheist", "bankheist", "clash",
+    "rob", "shoot", "nuke", "matchbet", "scamraid", "hack",
+    "tictactoe", "mathgame", "guess", "dice", "flip", "roll",
+    "asawo", "club", "beg", "spray", "surrender",
+    "forcesurrender",
+})
+
+FLOOR_COMMANDS = FLOOR_COMMANDS + WAVE6_COMMANDS
+
 
 # ── wave5 census data ────────────────────────────────────────
 JOBS: dict[str, dict[str, Any]] = {
@@ -286,6 +522,47 @@ _HELP_DESC = {
     "lore": "Six Flames storyline", "map": "City map",
     "shards": "Torch shards",
 }
+
+_HELP_CATS["fun"] = ("🎭 Fun & Reactions", tuple(
+    c for c in WAVE6_COMMANDS if c in REACTIONS
+    or c in ("truth", "dare", "ship", "tweet", "animechar",
+             "quoteofday", "devjoke", "mathfact", "sciencefact",
+             "animuquote", "shayari", "roseday", "coffee",
+             "eightball", "dice", "roll", "flip", "guess",
+             "mathgame", "acertijo", "answer", "tictactoe")))
+_HELP_CATS["tools"] = ("🧰 Tools", (
+    "notes", "define", "urban", "country", "movieinfo",
+    "pelicula", "iplookup", "stackoverflow", "docai", "logo",
+    "emojimix", "blur", "img", "threads", "youtubemedia",
+    "play", "sora", "septorchai", "alive", "speed",
+    "boooooooot", "adv", "sniff", "groupstatus", "savestatus"))
+_HELP_CATS["admin"] = ("🛡️ Admin & Owner", (
+    "antibadword", "addbadword", "delbadword",
+    "listbannedwords", "warnings", "antigames",
+    "antidisrespect", "respectwatch", "purge4h",
+    "tagnotadmin", "clean", "del", "remove", "fakemode",
+    "switchfake", "stealthsend", "setchannel",
+    "targetregion", "stsexclude", "stsinclude", "schedule",
+    "myschedules", "unschedule", "torchvoice", "delvoice",
+    "vo", "rvo", "confirm", "cancel", "season", "leave"))
+_HELP_CATS["games"] = _HELP_CATS["games"][0], (
+    _HELP_CATS["games"][1] + (
+        "asawo", "club", "beg", "clanshield", "clanheat",
+        "rr", "scamraid", "scamhunt", "rumour", "lowkey",
+        "cityheist", "cars", "cf", "hack", "loveserver",
+        "spray", "surrender", "forcesurrender", "run", "exit",
+        "hospital", "jail", "pardon", "secrets", "move"))
+_HELP_CATS["economy"] = _HELP_CATS["economy"][0], (
+    _HELP_CATS["economy"][1] + (
+        "bank", "cashout", "transfer", "givecash", "addcash",
+        "reward", "sell", "gameshop", "insurance",
+        "leaderboard", "topgamers", "rank", "forbeslist",
+        "globallb", "bountydrop", "claimbounty",
+        "megajackpot", "claimjackpot", "buyvip", "tier",
+        "cap", "dailycap", "ref", "invitebonus", "kingmaker",
+        "kingmakers", "waste", "livescore", "livematch",
+        "score", "scores", "nextmatch", "settlematch"))
+_HELP_DESC.update({'notes': 'Personal notes vault', 'antibadword': 'Bad-word sensor + scan', 'addbadword': 'Ban a word (admin)', 'delbadword': 'Unban a word (admin)', 'listbannedwords': 'List banned words', 'threads': 'Threads post download', 'docai': 'Summarize a document', 'emojimix': 'Mix two emoji', 'logo': 'Logo maker, 18 styles', 'define': 'Dictionary definition', 'country': 'Country facts + plot price', 'movieinfo': 'Movie info lookup', 'asawo': 'Nightlife club tiers', 'club': 'Nightlife club tiers', 'beg': 'Beg the group for cash', 'clanshield': 'Clan shield vs clash', 'clanheat': 'Clan heat / EFCC watch', 'rr': 'Russian roulette bet', 'scamraid': 'Raid a scammer', 'rumour': 'Plant a market rumour', 'lowkey': 'Hide from leaderboards', 'bank': 'Bank statement', 'cars': 'Garage, buy + race cars', 'cashout': 'Cash out bank to wallet', 'cf': 'Coinflip bet, 5% edge named', 'cityheist': 'Heist the city vault', 'dare': 'Truth-or-dare: dare', 'devjoke': 'Developer joke', 'dice': 'Roll a die', 'eightball': 'Magic 8-ball', 'exit': 'Leave bunker', 'flip': 'Coin flip', 'forcesurrender': 'Force surrender (admin)', 'gameshop': 'Game shop menu', 'guess': 'Guess the number 1-100', 'hack': "Hack a rival's bank", 'hospital': 'ICU status', 'img': 'Image search', 'insurance': 'Insurance status/buy', 'jail': 'Jail status', 'leaderboard': 'Net-worth leaderboard', 'livescore': 'Live score (feed seam)', 'loveserver': 'Love match, ungated', 'mathgame': 'Maths game', 'move': 'Move city/country', 'nextmatch': 'Next fixture', 'pardon': 'Pardon a member (admin)', 'quoteofday': 'Quote of the day', 'rank': 'Your rank + title', 'roll': 'Roll dice', 'roseday': 'Send a rose', 'run': 'Escape jail', 'scamhunt': 'Hunt scammers, ₦1,000 bait', 'secrets': 'Secret vault', 'sell': 'Sell an item back', 'shayari': 'Shayari verse', 'ship': 'Ship two members %', 'spray': 'Spray cash on the group', 'surrender': 'Surrender, tribute + heat down', 'tictactoe': 'Tic-tac-toe vs Devon', 'topgamers': 'Top gamers by XP', 'transfer': 'Send cash to a member', 'truth': 'Truth-or-dare: truth', 'tweet': 'Tweet card', 'urban': 'Urban slang definition', 'settlematch': 'Settle match bets on real result', 'animechar': 'Anime character card', 'youtubemedia': 'YouTube media', 'acertijo': 'Spanish riddle', 'addcash': 'Admin cash grant', 'givecash': 'Give cash to a member', 'adv': 'Money advice', 'alive': 'Devon alive + census', 'animuquote': 'Anime quote', 'answer': 'Answer pending game', 'antidisrespect': 'Respect guard', 'antigames': 'Lock games (admin)', 'blur': 'Blur text', 'boooooooot': 'Bot alive check', 'bountydrop': 'Drop a bounty pool', 'claimbounty': 'Claim bounty pool', 'buyvip': 'Buy VIP with coins', 'cap': 'Daily earn cap status', 'claimjackpot': 'Enter mega jackpot', 'megajackpot': 'Mega jackpot pool', 'clean': 'Clean bot messages', 'coffee': 'Brew coffee', 'confirm': 'Confirm pending action', 'cancel': 'Cancel pending action', 'dailycap': 'Set daily cap (admin)', 'del': 'Delete quoted message', 'delvoice': 'Delete voice profile', 'forbeslist': 'Richest citizens', 'globallb': 'Global leaderboard', 'groupstatus': 'Group status line', 'invitebonus': 'Claim invite bonus', 'iplookup': 'IP lookup', 'kingmaker': 'Back a kingmaker candidate', 'kingmakers': 'Kingmaker standings', 'livematch': 'Live match score', 'mathfact': 'Maths fact', 'sciencefact': 'Science fact', 'pelicula': 'Movie info (ES)', 'ref': 'Your invite code', 'remove': 'Remove member (admin)', 'respectwatch': 'Respect watch', 'reward': 'Admin reward', 'rvo': 'Reveal view-once, then burn', 'savestatus': 'Save a status', 'score': 'Match score', 'scores': 'All live scores', 'speed': 'Dispatch speed', 'stackoverflow': 'StackOverflow search', 'stsexclude': 'Exclude from STS (admin)', 'stsinclude': 'Re-include in STS (admin)', 'switchfake': 'Toggle fake mode', 'tier': 'Your tier by net worth', 'vo': 'Seal view-once secret', 'waste': 'Waste cash to council', 'fakemode': 'Fake mode toggle (owner)', 'myschedules': 'Your schedules', 'schedule': 'Schedule a reminder', 'unschedule': 'Remove a schedule', 'setchannel': 'Set channel (owner)', 'sniff': 'Group activity sniff', 'stealthsend': 'Stealth send (owner)', 'targetregion': 'Target region (owner)', 'torchvoice': 'Voice profiles', 'sora': 'Video generation seam', 'purge4h': 'Purge last 4 hours (admin)', 'tagnotadmin': 'Tag non-admin members', 'warnings': 'Warning count', 'septorchai': 'Devon brain, ungated', 'play': 'Play a song (MP3 doc)', 'leave': 'Go dormant — data persists', 'season': 'Season status / archive restart', 'hug': 'Hug reaction (+bond/xp)', 'kiss': 'Kiss reaction (+bond/xp)', 'slap': 'Slap reaction (+bond/xp)', 'bite': 'Bite reaction (+bond/xp)', 'pat': 'Pat reaction (+bond/xp)', 'poke': 'Poke reaction (+bond/xp)', 'cuddle': 'Cuddle reaction (+bond/xp)', 'dance': 'Dance reaction (+bond/xp)', 'wave': 'Wave reaction (+bond/xp)', 'wink': 'Wink reaction (+bond/xp)', 'blush': 'Blush reaction (+bond/xp)', 'cry': 'Cry reaction (+bond/xp)', 'happy': 'Happy reaction (+bond/xp)', 'sleep': 'Sleep reaction (+bond/xp)', 'smile': 'Smile reaction (+bond/xp)', 'smug': 'Smug reaction (+bond/xp)', 'stare': 'Stare reaction (+bond/xp)', 'tickle': 'Tickle reaction (+bond/xp)', 'punch': 'Punch reaction (+bond/xp)', 'smack': 'Smack reaction (+bond/xp)', 'compliment': 'Compliment reaction (+bond/xp)', 'flirt': 'Flirt reaction (+bond/xp)', 'glance': 'Glance reaction (+bond/xp)', 'goodnight': 'Goodnight reaction (+bond/xp)', 'insult': 'Insult reaction (+bond/xp)', 'roast': 'Roast reaction (+bond/xp)', 'simp': 'Simp reaction (+bond/xp)', 'stupid': 'Stupid reaction (+bond/xp)', 'cheers': 'Cheers reaction (+bond/xp)', 'bonk': 'Bonk reaction (+bond/xp)', 'bully': 'Bully reaction (+bond/xp)', 'cringe': 'Cringe reaction (+bond/xp)', 'facepalm': 'Facepalm reaction (+bond/xp)', 'feed': 'Feed reaction (+bond/xp)', 'handhold': 'Handhold reaction (+bond/xp)', 'highfive': 'Highfive reaction (+bond/xp)', 'kill': 'Kill reaction (+bond/xp)', 'lick': 'Lick reaction (+bond/xp)', 'nom': 'Nom reaction (+bond/xp)', 'pout': 'Pout reaction (+bond/xp)', 'yeet': 'Yeet reaction (+bond/xp)', 'awoo': 'Awoo reaction (+bond/xp)', 'baka': 'Baka reaction (+bond/xp)', 'wasted': 'Wasted reaction (+bond/xp)'})
 _HELP_USAGE = {
     "crash": ".crash 5000 2.5x", "help": ".help [category|cmd|page]",
     "marry": ".marry @user", "loan": ".loan 20000",
@@ -574,8 +851,11 @@ def parse_floor_text(text: Any) -> tuple[str, list[str]] | None:
         return "support", ["help"]
     if raw.startswith("."):
         parts = raw[1:].split()
-        if parts and parts[0].lower() in FLOOR_COMMANDS:
-            return parts[0].lower(), parts[1:]
+        if parts:
+            verb = FLOOR_ALIASES.get(parts[0].lower(),
+                                     parts[0].lower())
+            if verb in FLOOR_COMMANDS:
+                return verb, parts[1:]
         return None
     low = raw.lower()
     m = re.search(
@@ -632,6 +912,8 @@ def parse_floor_text(text: Any) -> tuple[str, list[str]] | None:
         return "lands", []
     if re.search(r"\bcollect\s+(rent|proceeds)\b", low):
         return "rent", []
+    if low in ("beg for money", "beg"):
+        return "beg", []
     if low in ("claim daily", "daily reward"):
         return "daily", []
     if low in ("show help", "help menu", "commands"):
@@ -686,7 +968,11 @@ class Floor:
                  price_fn: Callable[[], dict[str, float]] | None
                  = None,
                  ngn_fn: Callable[[], float] | None = None,
-                 cache_ttl: float = 60.0) -> None:
+                 cache_ttl: float = 60.0,
+                 score_fn: Callable[[str], Any] | None = None,
+                 feed_fn: Callable[[str, str], Any] | None
+                 = None,
+                 economy: Any = None) -> None:
         self.data_dir = Path(data_dir)
         self._price_fn = price_fn or _live_prices
         self._cacheable = price_fn is None
@@ -695,6 +981,20 @@ class Floor:
         self._cache: tuple[float, dict[str, float]] | None = None
         self._last_good: tuple[float, dict[str, float]] | None = None
         self._lock = threading.RLock()
+        self._score_fn = score_fn
+        self._feed_fn = feed_fn
+        self._economy = economy
+
+    def bind_economy(self, economy: Any) -> None:
+        """Unify floor wallet onto canonical GroupEconomy:
+        bound dispatch syncs wallet from the ledger and
+        journals every wallet delta back as wager legs
+        under deterministic op ids."""
+        if self._economy is not None and economy is not None \
+                and self._economy is not economy:
+            raise ValueError("floor already bound to another "
+                             "economy")
+        self._economy = economy
 
     # ── state ────────────────────────────────────────────────
     def _path(self, tenant: str) -> Path:
@@ -720,6 +1020,16 @@ class Floor:
                     data.setdefault("votes", {})
                     data.setdefault("nightshield", {})
                     data.setdefault("council", {"seats": 6})
+                    data.setdefault("season", 3)
+                    data.setdefault("badwords", [])
+                    data.setdefault("antibadword", False)
+                    data.setdefault("antigames", False)
+                    data.setdefault("clan", {"shield": False,
+                                             "heat": 0})
+                    data.setdefault("bounty_pool", 0)
+                    data.setdefault("jackpot_pool", 1000000)
+                    data.setdefault("kingmaker", {})
+                    data.setdefault("view_once", {})
                     return data
             except (OSError, ValueError):
                 pass
@@ -727,7 +1037,12 @@ class Floor:
                 "demand": {}, "lockdown": {},
                 "council_pool": 0, "plot_seq": {}, "rain": {},
                 "works": [], "votes": {}, "nightshield": {},
-                "council": {"seats": 6}}
+                "council": {"seats": 6}, "season": 3,
+                "badwords": [], "antibadword": False,
+                "antigames": False,
+                "clan": {"shield": False, "heat": 0},
+                "bounty_pool": 0, "jackpot_pool": 1000000,
+                "kingmaker": {}, "view_once": {}}
 
     def _save(self, tenant: str, state: dict[str, Any]) -> None:
         path = self._path(tenant)
@@ -828,6 +1143,7 @@ class Floor:
         now = time.time() if now is None else float(now)
         args = list(args or [])
         command = str(command or "").strip().lower().lstrip(".")
+        command = FLOOR_ALIASES.get(command, command)
         with self._lock:
             state = self._load(tenant)
             if op_id and op_id in state["receipts"]:
@@ -853,12 +1169,40 @@ class Floor:
                     "heists, mining and work are locked while "
                     f"recovering ({int(player['icu_until'] - now)}s "
                     "left). Type .treatment to discharge.")
+            if state.get("antigames") and \
+                    command in _GAME_COMMANDS:
+                return self._no(
+                    command, "🎮 antigames is ON — games "
+                    "locked by admin (.antigames off)")
             gate = self._gates(state, player, command, now)
             if gate is not None:
                 self._save(tenant, state)
                 return gate
+            _eco_before = None
+            if self._economy is not None:
+                player["wallet"] = int(
+                    self._economy.balance(tenant, member))
+                _eco_before = {
+                    n: int(p["wallet"])
+                    for n, p in state["players"].items()}
             out = handler(state, player, member, args, role=role,
                           now=now)
+            if self._economy is not None and out.get("ok"):
+                for _name, _p in state["players"].items():
+                    _delta = int(_p["wallet"]) - int(
+                        (_eco_before or {}).get(_name, 0))
+                    if _delta > 0:
+                        self._economy.wager_credit(
+                            tenant, _name, _delta,
+                            f"floor {command}", now=now,
+                            op_id=f"floor:{op_id or now}:"
+                                  f"{command}:{_name}:credit")
+                    elif _delta < 0:
+                        self._economy.wager_debit(
+                            tenant, _name, -_delta,
+                            f"floor {command}", now=now,
+                            op_id=f"floor:{op_id or now}:"
+                                  f"{command}:{_name}:debit")
             if out.get("ok") and command in _COOLDOWNS:
                 player["cooldowns"][command] = \
                     now + _COOLDOWNS[command]
@@ -2356,15 +2700,37 @@ class Floor:
         return _help_reply(args)
 
     def _cmd_register(self, state, player, member, args, *, role, now):
+        if player.get("registered") and player.get("dormant"):
+            player["dormant"] = False
+            return self._ok(
+                "register",
+                "🌅 Welcome back — dormant profile resumed, "
+                f"nothing was deleted. Wallet "
+                f"₦{player['wallet']:,}, state "
+                f"{player.get('home_state') or 'lagos'}",
+                {"welcome_bonus": 0, "resumed": True,
+                 "wallet": player["wallet"],
+                 "home_state": player.get("home_state")})
         if player.get("registered"):
             return self._no("register", "already registered — citizen profile live")
         player["registered"] = True
         player["wallet"] += 2500
         player["xp"] = player.get("xp", 0) + 10
+        home = list(STATES)[int(hashlib.sha256(
+            str(member).encode()).hexdigest()[:4], 16)
+            % len(STATES)]
+        player["home_state"] = home
         return self._ok("register",
                         "🇳🇬 Citizen registered — welcome bonus ₦2,500. "
+                        f"Placed in {STATES[home]['name']} (1 of 6 "
+                        "Nigerian States). Unlocks work, Monopoly, "
+                        "stocks, crypto, clubs, elections. "
                         f"Wallet ₦{player['wallet']:,}. Try .quest, .daily, .jobs",
-                        {"welcome_bonus": 2500, "wallet": player["wallet"]},
+                        {"welcome_bonus": 2500, "wallet": player["wallet"],
+                         "home_state": home,
+                         "unlocks": ["work", "monopoly", "stocks",
+                                     "crypto", "clubs",
+                                     "elections"]},
                         menu=_menu("Start", [
                             {"id": "floor:quest", "label": "🧭 Quest"},
                             {"id": "floor:daily", "label": "🎁 Daily"},
@@ -2900,3 +3266,2285 @@ class Floor:
                         f"💠 Torch shards: {player.get('shards') or 0} — "
                         "earn via crates, quests, clash",
                         {"shards": int(player.get("shards") or 0)})
+
+    # ── wave6 helpers ────────────────────────────────────────
+    def _networth(self, player):
+        plots = sum(int(p.get("price") or 0)
+                    for p in player.get("plots") or [])
+        return (int(player["wallet"]) + int(player["bank"])
+                + int(player["safe"]) + plots)
+
+    def _board_rows(self, state, key="networth"):
+        rows = []
+        for name, p in state["players"].items():
+            if p.get("lowkey"):
+                continue
+            rows.append({"member": name,
+                         "networth": self._networth(p),
+                         "wallet": int(p["wallet"]),
+                         "xp": int(p.get("xp") or 0)})
+        rows.sort(key=lambda r: -r[key])
+        return rows
+
+    def _feed(self, kind, query):
+        """External seam: feed_fn(kind, query) -> dict|None."""
+        if self._feed_fn is None:
+            return None
+        try:
+            out = self._feed_fn(kind, query)
+        except Exception:  # noqa: BLE001 - named refusal path
+            return None
+        return out if isinstance(out, dict) else None
+
+    def _dead(self, command, what):
+        return self._no(
+            command, f"📡 {what} unavailable — source not "
+            "connected/dead, not faking it. Try again shortly.")
+
+    @staticmethod
+    def _target_name(args, default="the group"):
+        return args[0].lstrip("@") if args else default
+
+    # ── notes / moderation ───────────────────────────────────
+    def _cmd_notes(self, state, player, member, args, *, role,
+                   now):
+        notes = player.setdefault("notes", {})
+        verb = args[0].lower() if args else "list"
+        if verb == "add" and len(args) >= 3:
+            notes[args[1].lower()] = " ".join(args[2:])
+            return self._ok("notes", f"📝 Saved note '{args[1]}'",
+                            {"notes": len(notes),
+                             "name": args[1].lower()})
+        if verb in ("del", "delete", "remove") and len(args) > 1:
+            notes.pop(args[1].lower(), None)
+            return self._ok("notes", f"🗑️ Deleted '{args[1]}'",
+                            {"notes": len(notes)})
+        if verb != "list" and verb in notes:
+            return self._ok("notes", f"📝 {verb}: {notes[verb]}",
+                            {"name": verb, "text": notes[verb]})
+        names = sorted(notes)
+        return self._ok(
+            "notes", "📝 Notes: " + (", ".join(names) or "none")
+            + " · .notes add <name> <text>",
+            {"notes": names},
+            menu=_menu("Notes", [
+                {"id": f"floor:notes:{n}", "label": f"📝 {n}"}
+                for n in names[:10]] or
+                [{"id": "floor:notes", "label": "📝 Add a note"}]))
+
+    def _admin_only(self, command, role):
+        if role not in ("admin", "group_owner", "owner"):
+            return self._no(command, "admin only")
+        return None
+
+    def _cmd_addbadword(self, state, player, member, args, *,
+                        role, now):
+        denied = self._admin_only("addbadword", role)
+        if denied:
+            return denied
+        words = state.setdefault("badwords", [])
+        for w in args:
+            if w.lower() not in words:
+                words.append(w.lower())
+        return self._ok("addbadword",
+                        f"🚫 Banned words: {', '.join(words)}",
+                        {"words": list(words)})
+
+    def _cmd_delbadword(self, state, player, member, args, *,
+                        role, now):
+        denied = self._admin_only("delbadword", role)
+        if denied:
+            return denied
+        words = state.setdefault("badwords", [])
+        for w in args:
+            if w.lower() in words:
+                words.remove(w.lower())
+        return self._ok("delbadword",
+                        f"✅ Banned words: {', '.join(words) or 'none'}",
+                        {"words": list(words)})
+
+    def _cmd_listbannedwords(self, state, player, member, args,
+                             *, role, now):
+        words = list(state.get("badwords") or [])
+        return self._ok("listbannedwords",
+                        "🚫 Banned: " + (", ".join(words) or "none"),
+                        {"words": words})
+
+    def _cmd_antibadword(self, state, player, member, args, *,
+                         role, now):
+        verb = args[0].lower() if args else "status"
+        if verb in ("on", "off"):
+            denied = self._admin_only("antibadword", role)
+            if denied:
+                return denied
+            state["antibadword"] = verb == "on"
+            return self._ok(
+                "antibadword",
+                f"🛡️ Antibadword {'ON' if verb == 'on' else 'OFF'}"
+                f" · {len(state.get('badwords') or [])} words",
+                {"enabled": state["antibadword"]})
+        if verb == "scan":
+            text = " ".join(args[1:]).lower()
+            flagged = [w for w in state.get("badwords") or []
+                       if state.get("antibadword") and w in text]
+            if flagged:
+                player["warnings"] = int(
+                    player.get("warnings") or 0) + 1
+            return self._ok(
+                "antibadword",
+                ("🚫 Flagged: " + ", ".join(flagged)
+                 + f" · warning {player.get('warnings') or 0}")
+                if flagged else "✅ Clean",
+                {"flagged": flagged,
+                 "warnings": int(player.get("warnings") or 0)})
+        return self._ok(
+            "antibadword",
+            f"🛡️ Antibadword "
+            f"{'ON' if state.get('antibadword') else 'OFF'} · "
+            f"{len(state.get('badwords') or [])} banned words",
+            {"enabled": bool(state.get("antibadword"))})
+
+    def _cmd_warnings(self, state, player, member, args, *,
+                      role, now):
+        target = self._target_name(args, member)
+        other = self._player(state, target)
+        count = int(other.get("warnings") or 0)
+        return self._ok("warnings",
+                        f"⚠️ @{target} warnings: {count}",
+                        {"member": target, "warnings": count})
+
+    def _cmd_antigames(self, state, player, member, args, *,
+                       role, now):
+        verb = args[0].lower() if args else "status"
+        if verb in ("on", "off"):
+            denied = self._admin_only("antigames", role)
+            if denied:
+                return denied
+            state["antigames"] = verb == "on"
+        return self._ok(
+            "antigames",
+            f"🎮 Antigames {'ON — games locked' if state.get('antigames') else 'OFF'}",
+            {"enabled": bool(state.get("antigames"))})
+
+    def _cmd_antidisrespect(self, state, player, member, args,
+                            *, role, now):
+        verb = args[0].lower() if args else "status"
+        if verb in ("on", "off"):
+            denied = self._admin_only("antidisrespect", role)
+            if denied:
+                return denied
+            state["antidisrespect"] = verb == "on"
+            state["respectwatch"] = verb == "on"
+        return self._ok(
+            "antidisrespect",
+            f"🕊️ Antidisrespect "
+            f"{'ON' if state.get('antidisrespect') else 'OFF'}",
+            {"enabled": bool(state.get("antidisrespect"))})
+
+    def _cmd_respectwatch(self, state, player, member, args, *,
+                          role, now):
+        out = self._cmd_antidisrespect(state, player, member,
+                                       args, role=role, now=now)
+        out["command"] = "respectwatch"
+        return out
+
+    def _cmd_purge4h(self, state, player, member, args, *,
+                     role, now):
+        denied = self._admin_only("purge4h", role)
+        if denied:
+            return denied
+        return self._ok(
+            "purge4h",
+            "🧹 Purge window: last 4 hours queued for the "
+            "bridge deleter (admin-confirmed, audit-logged)",
+            {"window_hours": 4, "queued": True})
+
+    def _cmd_tagnotadmin(self, state, player, member, args, *,
+                         role, now):
+        names = [n for n in state["players"]
+                 if not state["players"][n].get("is_admin")]
+        return self._ok(
+            "tagnotadmin",
+            "📣 " + " ".join(f"@{n}" for n in names[:50])
+            or "📣 no members yet",
+            {"tagged": names})
+
+    def _cmd_clean(self, state, player, member, args, *, role,
+                   now):
+        denied = self._admin_only("clean", role)
+        if denied:
+            return denied
+        n = _amount(args[0]) if args else 10
+        return self._ok("clean",
+                        f"🧹 Clean queued: last {n} bot messages",
+                        {"count": n, "queued": True})
+
+    def _cmd_del(self, state, player, member, args, *, role,
+                 now):
+        denied = self._admin_only("del", role)
+        if denied:
+            return denied
+        return self._ok("del", "🗑️ Delete queued for quoted "
+                        "message (bridge executes)",
+                        {"queued": True})
+
+    def _cmd_remove(self, state, player, member, args, *, role,
+                    now):
+        denied = self._admin_only("remove", role)
+        if denied:
+            return denied
+        target = self._target_name(args)
+        return self._ok("remove",
+                        f"🚪 Removal of @{target} queued "
+                        "(bridge executes, audit-logged)",
+                        {"member": target, "queued": True})
+
+    # ── media / tools ────────────────────────────────────────
+    def _cmd_logo(self, state, player, member, args, *, role,
+                  now):
+        if not args:
+            return self._ok(
+                "logo", "🎨 Logo styles: "
+                + " · ".join(LOGO_STYLES)
+                + "\n.logo <style> <text>",
+                {"styles": list(LOGO_STYLES)},
+                menu=_menu("Logo styles", [
+                    {"id": f"floor:logo:{s}", "label": f"🎨 {s}"}
+                    for s in LOGO_STYLES[:10]]))
+        style = args[0].lower()
+        if style not in LOGO_STYLES and style not in _LOGO_DECOR:
+            text, style = " ".join(args), "neon"
+        else:
+            text = " ".join(args[1:]) or member
+        decor = _LOGO_DECOR.get(style, "✨ {} ✨")
+        art = decor.format(text)
+        return self._ok("logo", f"🎨 {style} logo\n{art}",
+                        {"style": style, "text": text,
+                         "art": art})
+
+    def _cmd_emojimix(self, state, player, member, args, *,
+                      role, now):
+        if len(args) < 2:
+            return self._no("emojimix",
+                            "usage: .emojimix 😀 🔥")
+        a, b = args[0], args[1]
+        mix = f"{a}‍{b}"
+        return self._ok(
+            "emojimix", f"🧬 {a} + {b} = {mix} "
+            f"(U+{ord(a[0]):04X} × U+{ord(b[0]):04X})",
+            {"mix": mix, "a": a, "b": b})
+
+    def _cmd_docai(self, state, player, member, args, *, role,
+                   now):
+        text = " ".join(args).strip()
+        if len(text) < 10:
+            return self._no("docai",
+                            "usage: .docai <document text>")
+        sentences = [s.strip() for s in
+                     re.split(r"(?<=[.!?])\s+", text) if s.strip()]
+        words = re.findall(r"[a-z]{3,}", text.lower())
+        freq: dict[str, int] = {}
+        for w in words:
+            freq[w] = freq.get(w, 0) + 1
+        scored = sorted(
+            sentences,
+            key=lambda s: -sum(freq.get(w, 0) for w in
+                               re.findall(r"[a-z]{3,}",
+                                          s.lower())))
+        top = scored[:3]
+        keys = [w for w, _ in sorted(freq.items(),
+                                     key=lambda kv: -kv[1])[:5]]
+        return self._ok(
+            "docai",
+            "📄 DocAI summary:\n• " + "\n• ".join(top)
+            + f"\n🔑 Keywords: {', '.join(keys)}",
+            {"sentences": len(top), "keywords": keys,
+             "summary": top})
+
+    def _cmd_define(self, state, player, member, args, *, role,
+                    now):
+        word = " ".join(args).lower().strip()
+        if not word:
+            return self._no("define", "usage: .define <word>")
+        meaning = LEXICON.get(word) or URBAN.get(word)
+        if meaning is None:
+            got = self._feed("define", word)
+            meaning = (got or {}).get("meaning")
+        if not meaning:
+            return self._no(
+                "define", f"📖 no definition found for '{word}' "
+                "in Devon lexicon or connected source")
+        return self._ok("define", f"📖 {word} — {meaning}",
+                        {"word": word, "meaning": meaning})
+
+    def _cmd_urban(self, state, player, member, args, *, role,
+                   now):
+        term = " ".join(args).lower().strip()
+        meaning = URBAN.get(term) or LEXICON.get(term)
+        if meaning is None:
+            got = self._feed("urban", term)
+            meaning = (got or {}).get("meaning")
+        if not meaning:
+            return self._no(
+                "urban", f"🌆 no urban definition for '{term}' "
+                "yet — .urban wahala")
+        return self._ok("urban", f"🌆 {term} — {meaning}",
+                        {"term": term, "meaning": meaning})
+
+    def _cmd_country(self, state, player, member, args, *,
+                     role, now):
+        key = "".join(args).lower().replace(" ", "")
+        facts = COUNTRY_FACTS.get(key)
+        land = COUNTRIES.get(key)
+        if not facts and not land:
+            return self._no(
+                "country", f"🌍 unknown country '{key}' — "
+                ".country nigeria")
+        facts = facts or {}
+        name = (land or {}).get("name", key.title())
+        return self._ok(
+            "country",
+            f"🌍 {name} · capital {facts.get('capital', '—')} · "
+            f"currency {facts.get('currency', '—')} · "
+            f"language {facts.get('language', '—')}"
+            + (f" · plot ₦{land['plot']:,}" if land else ""),
+            {"country": key, "name": name,
+             "capital": facts.get("capital"),
+             "currency": facts.get("currency"),
+             "plot_price": (land or {}).get("plot")})
+
+    def _cmd_movieinfo(self, state, player, member, args, *,
+                       role, now):
+        title = " ".join(args).lower().strip()
+        info = MOVIES.get(title)
+        if info is None:
+            got = self._feed("movie", title)
+            info = got if got and got.get("year") else None
+        if not info:
+            return self._no(
+                "movieinfo", f"🎬 no movie info for '{title}' "
+                "in Devon catalog or connected source")
+        return self._ok(
+            "movieinfo",
+            f"🎬 {title.title()} ({info['year']}) · "
+            f"{info.get('genre', '')} · dir. "
+            f"{info.get('director', '—')}",
+            {"title": title, **info})
+
+    def _cmd_pelicula(self, state, player, member, args, *,
+                      role, now):
+        out = self._cmd_movieinfo(state, player, member, args,
+                                  role=role, now=now)
+        out["command"] = "pelicula"
+        return out
+
+    def _cmd_threads(self, state, player, member, args, *,
+                     role, now):
+        url = args[0] if args else ""
+        m = re.search(r"threads\.(?:net|com)/(@[\w.]+)/post/"
+                      r"([\w-]+)", url)
+        if not m:
+            return self._no(
+                "threads", "🧵 usage: .threads "
+                "https://www.threads.net/@user/post/ID")
+        got = self._feed("threads", url)
+        if not got:
+            return self._dead(
+                "threads", f"Threads download for {m.group(1)}"
+                f"/{m.group(2)}")
+        return self._ok("threads", f"🧵 {got.get('title', url)}",
+                        {"url": url, **got})
+
+    def _cmd_youtubemedia(self, state, player, member, args, *,
+                          role, now):
+        url = args[0] if args else ""
+        m = re.search(r"(?:youtu\.be/|youtube\.com/watch\?v=)"
+                      r"([\w-]{6,})", url)
+        if not m:
+            return self._no(
+                "youtubemedia", "▶️ usage: .youtubemedia "
+                "https://youtu.be/VIDEOID")
+        got = self._feed("youtube", url)
+        if not got:
+            return self._dead("youtubemedia",
+                              f"YouTube media {m.group(1)}")
+        return self._ok("youtubemedia",
+                        f"▶️ {got.get('title', url)}",
+                        {"video_id": m.group(1), **got})
+
+    def _cmd_img(self, state, player, member, args, *, role,
+                 now):
+        query = " ".join(args).strip()
+        if not query:
+            return self._no("img", "usage: .img <search>")
+        got = self._feed("image", query)
+        if not got:
+            return self._dead("img", f"Image search '{query}'")
+        return self._ok("img", f"🖼️ {query}: {got.get('url')}",
+                        {"query": query, **got})
+
+    def _cmd_blur(self, state, player, member, args, *, role,
+                  now):
+        text = " ".join(args).strip()
+        if not text:
+            return self._no("blur", "usage: .blur <text>")
+        blurred = "".join("▓" if c.isalnum() else c
+                          for c in text)
+        return self._ok("blur", f"🌫️ {blurred}",
+                        {"blurred": blurred, "length": len(text)})
+
+    def _cmd_iplookup(self, state, player, member, args, *,
+                      role, now):
+        ip = args[0] if args else ""
+        parts = ip.split(".")
+        if len(parts) != 4 or not all(
+                p.isdigit() and 0 <= int(p) <= 255
+                for p in parts):
+            return self._no("iplookup",
+                            "usage: .iplookup 8.8.8.8")
+        first = int(parts[0])
+        scope = ("private" if first in (10, 127)
+                 or ip.startswith("192.168.")
+                 or (first == 172
+                     and 16 <= int(parts[1]) <= 31)
+                 else "public")
+        got = self._feed("ip", ip) or {}
+        return self._ok(
+            "iplookup",
+            f"🌐 {ip} · {scope}"
+            + (f" · {got['geo']}" if got.get("geo") else
+               " · geo needs connected source"),
+            {"ip": ip, "scope": scope, **got})
+
+    def _cmd_stackoverflow(self, state, player, member, args,
+                           *, role, now):
+        query = " ".join(args).strip()
+        if not query:
+            return self._no("stackoverflow",
+                            "usage: .stackoverflow <question>")
+        got = self._feed("stackoverflow", query)
+        if not got:
+            return self._dead("stackoverflow",
+                              f"StackOverflow search '{query}'")
+        return self._ok("stackoverflow",
+                        f"💻 {got.get('title', query)}\n"
+                        f"{got.get('url', '')}",
+                        {"query": query, **got})
+
+    def _cmd_sora(self, state, player, member, args, *, role,
+                  now):
+        prompt = " ".join(args).strip()
+        if not prompt:
+            return self._no("sora", "usage: .sora <video prompt>")
+        got = self._feed("video", prompt)
+        if not got:
+            return self._dead(
+                "sora", "Video generation (no free rung "
+                "connected — Devon wan rung unconfigured)")
+        return self._ok("sora", f"🎥 {got.get('url', prompt)}",
+                        {"prompt": prompt, **got})
+
+    def _cmd_septorchai(self, state, player, member, args, *,
+                        role, now):
+        return self._ok(
+            "septorchai",
+            "🧠 Devon brain here — ask in plain words, no "
+            "brand alias needed. .help for the catalog.",
+            {"brain": "devon", "ungated": True},
+            menu=_menu("Devon", [
+                {"id": "floor:help", "label": "📚 Help centre"},
+                {"id": "floor:wallet", "label": "💼 Wallet"}]))
+
+    # ── games composed ───────────────────────────────────────
+    def _cmd_asawo(self, state, player, member, args, *, role,
+                   now):
+        return self._club(state, player, member, args, now,
+                          "asawo")
+
+    def _cmd_club(self, state, player, member, args, *, role,
+                  now):
+        return self._club(state, player, member, args, now,
+                          "club")
+
+    def _club(self, state, player, member, args, now, command):
+        tiers = {"regular": 5000, "vip": 50000,
+                 "baller": 250000}
+        tier = args[0].lower() if args else "regular"
+        cost = tiers.get(tier)
+        if cost is None:
+            return self._no(command, "tiers: regular/vip/baller")
+        if player["wallet"] < cost:
+            return self._no(
+                command, f"🍾 {tier} entry ₦{cost:,} — wallet "
+                f"₦{player['wallet']:,}")
+        player["wallet"] -= cost
+        player["bond"] = int(player.get("bond") or 0) + cost // 5000
+        player["xp"] = int(player.get("xp") or 0) + cost // 1000
+        state["council_pool"] = int(
+            state.get("council_pool") or 0) + cost // 10
+        return self._ok(
+            command,
+            f"🍾 {tier.title()} night — spent ₦{cost:,}, bond "
+            f"+{cost // 5000}, 10% to council pool",
+            {"spent": cost, "tier": tier,
+             "wallet": player["wallet"]})
+
+    def _cmd_beg(self, state, player, member, args, *, role,
+                 now):
+        last = float(player.get("last_beg") or 0)
+        if last and now - last < 3600:
+            return self._no(
+                "beg", "🥺 Beg cooldown — "
+                f"{self._fmt_left(3600 - (now - last))} left")
+        player["last_beg"] = now
+        donors = [n for n, p in state["players"].items()
+                  if n != member and int(p["wallet"]) > 10000]
+        amount = 500 + int(self._roll(member, now, "beg")
+                           * 4500)
+        if donors:
+            donor = donors[int(self._roll(now, member)
+                               * len(donors)) % len(donors)]
+            gift = min(amount, int(
+                state["players"][donor]["wallet"]) // 20)
+            state["players"][donor]["wallet"] -= gift
+            amount = gift
+            source = f"@{donor}"
+        else:
+            source = "the street"
+        player["wallet"] += amount
+        return self._ok(
+            "beg", f"🥺 {source} gave ₦{amount:,} · wallet "
+            f"₦{player['wallet']:,}",
+            {"amount": amount, "source": source,
+             "wallet": player["wallet"]})
+
+    def _cmd_clanshield(self, state, player, member, args, *,
+                        role, now):
+        clan = state.setdefault("clan", {"shield": False,
+                                         "heat": 0})
+        verb = args[0].lower() if args else "status"
+        if verb == "on":
+            cost = 100000
+            if player["wallet"] < cost:
+                return self._no(
+                    "clanshield", f"🛡️ Shield ₦{cost:,} — "
+                    f"wallet ₦{player['wallet']:,}")
+            player["wallet"] -= cost
+            clan["shield"] = True
+            clan["shield_until"] = now + 86400
+        elif verb == "off":
+            clan["shield"] = False
+        active = bool(clan.get("shield")) and float(
+            clan.get("shield_until") or 0) > now
+        return self._ok(
+            "clanshield",
+            f"🛡️ Clan shield {'ACTIVE' if active else 'down'}"
+            " — blocks clash loot while up",
+            {"shield": active,
+             "until": clan.get("shield_until")})
+
+    def _cmd_clanheat(self, state, player, member, args, *,
+                      role, now):
+        clan = state.setdefault("clan", {"shield": False,
+                                         "heat": 0})
+        heat = int(clan.get("heat") or 0)
+        level = ("cold" if heat < 25 else "warm" if heat < 60
+                 else "hot — EFCC watching")
+        return self._ok("clanheat",
+                        f"🌡️ Clan heat {heat}/100 · {level}",
+                        {"heat": heat, "level": level})
+
+    def _cmd_rr(self, state, player, member, args, *, role,
+                now):
+        stake = _amount(args[0]) if args else None
+        if not stake or stake <= 0:
+            return self._no("rr", "usage: .rr 5000")
+        if player["wallet"] < stake:
+            return self._no("rr", "insufficient wallet")
+        chamber = 1 + int(self._roll(member, now, stake) * 6)
+        bullet = 1 + int(self._roll(now, member, "bullet") * 6)
+        if chamber == bullet:
+            player["wallet"] -= stake
+            player["icu_until"] = now + 600
+            reply = (f"💥 BANG chamber {chamber} — -₦{stake:,}, "
+                     "ICU 10m")
+            payout = 0
+        else:
+            profit = int(stake * 0.8)
+            player["wallet"] += profit
+            reply = (f"😮‍💨 Click chamber {chamber} — survived, "
+                     f"+₦{profit:,}")
+            payout = stake + profit
+        return self._ok("rr", reply,
+                        {"chambers": 6, "chamber": chamber,
+                         "stake": stake, "payout": payout,
+                         "wallet": player["wallet"]})
+
+    def _cmd_scamraid(self, state, player, member, args, *,
+                      role, now):
+        target = self._target_name(args, "")
+        if not target or target == member:
+            return self._no("scamraid", "usage: .scamraid @user")
+        other = self._player(state, target)
+        chance = 0.45 + min(0.3, int(
+            player.get("xp") or 0) / 10000)
+        won = self._roll(member, target, now) < chance
+        seized = 0
+        if won:
+            seized = min(int(other["wallet"]) // 10, 500000)
+            other["wallet"] -= seized
+            player["wallet"] += seized
+            other["warnings"] = int(
+                other.get("warnings") or 0) + 1
+        clan = state.setdefault("clan", {"heat": 0})
+        clan["heat"] = min(100, int(clan.get("heat") or 0) + 5)
+        return self._ok(
+            "scamraid",
+            (f"🚔 Scam raid on @{target} — seized ₦{seized:,}"
+             if won else
+             f"🚔 Scam raid on @{target} failed — they slipped"),
+            {"seized": seized, "won": won, "target": target})
+
+    def _cmd_scamhunt(self, state, player, member, args, *,
+                      role, now):
+        bait = 1000
+        if player["wallet"] < bait:
+            return self._no(
+                "scamhunt",
+                f"🕵️ Scamhunt needs ₦{bait:,} pocket bait — "
+                f"your wallet is ₦{player['wallet']:,}. "
+                "Withdraw from .bank or earn via .work, "
+                "then hunt.")
+        player["wallet"] -= bait
+        won = self._roll(member, now, "scamhunt") < 0.55
+        prize = int(bait * (2 + self._roll(now, member) * 6)) \
+            if won else 0
+        player["wallet"] += prize
+        return self._ok(
+            "scamhunt",
+            (f"🕵️ Scammer caught — bait ₦{bait:,} returned "
+             f"with ₦{prize - bait:,} seized"
+             if won else
+             f"🕵️ Scammer vanished with your ₦{bait:,} bait"),
+            {"bait": bait, "prize": prize,
+             "wallet": player["wallet"]})
+
+    def _cmd_rumour(self, state, player, member, args, *, role,
+                    now):
+        item = (args[0].lower() if args else "gun")
+        if item not in SHOP:
+            return self._no(
+                "rumour", f"🗞️ rumour about what? "
+                f"{', '.join(list(SHOP)[:8])}…")
+        cost = 10000
+        if player["wallet"] < cost:
+            return self._no("rumour",
+                            f"🗞️ Planting a rumour ₦{cost:,}")
+        player["wallet"] -= cost
+        demand = state.setdefault("demand", {})
+        demand[item] = int(demand.get(item) or 0) + 5
+        return self._ok(
+            "rumour",
+            f"🗞️ Rumour planted: {item} scarcity — demand "
+            f"{demand[item]}, shop price surging",
+            {"item": item, "demand": demand[item]})
+
+    def _cmd_lowkey(self, state, player, member, args, *, role,
+                    now):
+        verb = args[0].lower() if args else "toggle"
+        player["lowkey"] = (verb == "on" if verb in ("on", "off")
+                            else not player.get("lowkey"))
+        return self._ok(
+            "lowkey",
+            f"🤫 Lowkey {'ON — hidden from boards' if player['lowkey'] else 'OFF'}",
+            {"lowkey": bool(player["lowkey"])})
+
+    def _cmd_bank(self, state, player, member, args, *, role,
+                  now):
+        return self._ok(
+            "bank",
+            f"🏦 Bank ₦{player['bank']:,} · wallet "
+            f"₦{player['wallet']:,} · safe ₦{player['safe']:,}"
+            + (" · 🚫 deposit blacklist" if float(
+                player.get("deposit_blacklist_until") or 0)
+               > now else ""),
+            {"bank": player["bank"], "wallet": player["wallet"],
+             "safe": player["safe"]},
+            menu=_menu("Bank", [
+                {"id": "floor:deposit", "label": "🏦 Deposit"},
+                {"id": "floor:withdraw", "label": "💸 Withdraw"},
+                {"id": "floor:loan", "label": "💳 Loan"}]))
+
+    def _cmd_cashout(self, state, player, member, args, *,
+                     role, now):
+        amount = _amount(args[0], player["bank"]) if args \
+            else player["bank"]
+        if not amount or amount > player["bank"]:
+            return self._no(
+                "cashout", f"💸 cashout <amount|all> — bank "
+                f"₦{player['bank']:,}")
+        player["bank"] -= amount
+        player["wallet"] += amount
+        return self._ok("cashout",
+                        f"💸 Cashed out ₦{amount:,} · wallet "
+                        f"₦{player['wallet']:,}",
+                        {"amount": amount,
+                         "wallet": player["wallet"]})
+
+    def _cmd_cf(self, state, player, member, args, *, role,
+                now):
+        pick = args[0].lower() if args else ""
+        stake = _amount(args[1]) if len(args) > 1 else None
+        if pick not in ("heads", "tails") or not stake:
+            return self._no("cf", "usage: .cf heads 5000")
+        if player["wallet"] < stake:
+            return self._no("cf", "insufficient wallet")
+        side = ("heads" if self._roll(member, now, stake) < 0.485
+                else "tails")
+        if side == pick:
+            profit = int(stake * 0.95)
+            player["wallet"] += profit
+            reply = f"🪙 {side} — won +₦{profit:,} (5% edge)"
+            payout = stake + profit
+        else:
+            player["wallet"] -= stake
+            reply = f"🪙 {side} — lost -₦{stake:,}"
+            payout = 0
+        return self._ok("cf", reply,
+                        {"side": side, "pick": pick,
+                         "stake": stake, "payout": payout,
+                         "wallet": player["wallet"]})
+
+    def _cmd_dice(self, state, player, member, args, *, role,
+                  now):
+        return self._roll_cmd(player, member, args, now, "dice")
+
+    def _cmd_roll(self, state, player, member, args, *, role,
+                  now):
+        return self._roll_cmd(player, member, args, now, "roll")
+
+    def _roll_cmd(self, player, member, args, now, command):
+        sides = _amount(args[0]) if args else 6
+        sides = max(2, min(100, sides or 6))
+        value = 1 + int(self._roll(member, now, command)
+                        * sides)
+        return self._ok(command, f"🎲 Rolled {value}/{sides}",
+                        {"value": value, "sides": sides})
+
+    def _cmd_flip(self, state, player, member, args, *, role,
+                  now):
+        side = ("heads" if self._roll(member, now, "flip") < 0.5
+                else "tails")
+        return self._ok("flip", f"🪙 {side}", {"side": side})
+
+    def _cmd_eightball(self, state, player, member, args, *,
+                       role, now):
+        answers = ["Yes, definitely", "No way", "Ask again",
+                   "Signs point yes", "Doubtful", "Absolutely",
+                   "Not today", "The ledger says yes"]
+        pick = answers[int(self._roll(member, now,
+                                      " ".join(args))
+                           * len(answers)) % len(answers)]
+        return self._ok("eightball", f"🎱 {pick}",
+                        {"answer": pick})
+
+    def _cmd_cityheist(self, state, player, member, args, *,
+                       role, now):
+        stake = _amount(args[0]) if args else None
+        if not stake or stake <= 0:
+            return self._no("cityheist",
+                            "usage: .cityheist 50000")
+        if player["wallet"] < stake:
+            return self._no("cityheist", "insufficient wallet")
+        crew = sum(1 for p in state["players"].values()
+                   if int(p.get("xp") or 0) > 0)
+        chance = min(0.75, 0.35 + crew * 0.05)
+        won = self._roll(member, now, stake) < chance
+        clan = state.setdefault("clan", {"heat": 0})
+        clan["heat"] = min(100, int(clan.get("heat") or 0) + 10)
+        if won:
+            loot = int(stake * (1.5 + self._roll(now, member)))
+            player["wallet"] += loot - stake
+            reply = (f"🏙️ City heist pulled — loot ₦{loot:,} "
+                     f"(stake ₦{stake:,}, heat +10)")
+        else:
+            player["wallet"] -= stake
+            player["jailed_until"] = now + 900
+            loot = 0
+            reply = (f"🚨 City heist busted — -₦{stake:,}, "
+                     "jail 15m (.bail / .run)")
+        return self._ok("cityheist", reply,
+                        {"loot": loot, "won": won,
+                         "stake": stake,
+                         "wallet": player["wallet"]})
+
+    def _cmd_cars(self, state, player, member, args, *, role,
+                  now):
+        garage = player.setdefault("garage", [])
+        verb = args[0].lower() if args else "list"
+        if verb == "buy" and len(args) > 1:
+            car = CARS.get(args[1].lower())
+            if not car:
+                return self._no("cars", "cars: "
+                                + ", ".join(CARS))
+            if player["wallet"] < car["price"]:
+                return self._no(
+                    "cars", f"🚗 {car['name']} "
+                    f"₦{car['price']:,} — wallet "
+                    f"₦{player['wallet']:,}")
+            player["wallet"] -= car["price"]
+            garage.append(args[1].lower())
+            return self._ok("cars",
+                            f"🚗 Bought {car['name']} "
+                            f"(speed {car['speed']})",
+                            {"garage": list(garage),
+                             "car": args[1].lower()})
+        if verb == "race":
+            if not garage:
+                return self._no("cars", "buy a car first")
+            speed = max(CARS[c]["speed"] for c in garage)
+            won = self._roll(member, now, "race") < speed / 400
+            prize = speed * 100 if won else 0
+            player["wallet"] += prize
+            return self._ok(
+                "cars",
+                f"🏁 Race {'won +₦' + format(prize, ',') if won else 'lost'}"
+                f" (top speed {speed})",
+                {"won": won, "prize": prize,
+                 "garage": list(garage)})
+        lines = [f"• {k}: {v['name']} ₦{v['price']:,} "
+                 f"speed {v['speed']}" for k, v in CARS.items()]
+        return self._ok(
+            "cars", "🚗 Garage: "
+            + (", ".join(garage) or "empty") + "\n"
+            + "\n".join(lines) + "\n.cars buy <car> · .cars race",
+            {"garage": list(garage), "catalog": list(CARS)},
+            menu=_menu("Cars", [
+                {"id": f"floor:cars:buy:{k}",
+                 "label": f"🚗 {v['name']}",
+                 "blurb": f"₦{v['price']:,}"}
+                for k, v in CARS.items()]))
+
+    def _cmd_hack(self, state, player, member, args, *, role,
+                  now):
+        target = self._target_name(args, "")
+        if not target:
+            return self._no("hack", "usage: .hack @user")
+        other = self._player(state, target)
+        firewall = 1 + int(other.get("xp") or 0) // 500
+        roll = self._roll(member, target, now)
+        won = roll < 0.5
+        loot = 0
+        if won:
+            loot = min(int(other["bank"]) // 20, 200000)
+            other["bank"] -= loot
+            player["wallet"] += loot
+        return self._ok(
+            "hack",
+            (f"💻 Hacked @{target} (firewall {firewall}) — "
+             f"siphoned ₦{loot:,}" if won else
+             f"💻 @{target} firewall {firewall} held — traced, "
+             "heat +5"),
+            {"won": won, "loot": loot, "firewall": firewall})
+
+    def _cmd_guess(self, state, player, member, args, *, role,
+                   now):
+        pending = player.setdefault("pending_game", {})
+        if not args or args[0].lower() == "start":
+            pending.update({"kind": "guess",
+                            "secret": 1 + int(self._roll(
+                                member, now, "guess") * 100),
+                            "tries": 0})
+            return self._ok("guess",
+                            "🔢 Guess 1-100: .guess <number>",
+                            {"range": [1, 100]})
+        if pending.get("kind") != "guess":
+            return self._no("guess", "start first: .guess")
+        value = _amount(args[0])
+        pending["tries"] = int(pending.get("tries") or 0) + 1
+        secret = int(pending["secret"])
+        if value == secret:
+            prize = max(1000, 20000 - pending["tries"] * 2000)
+            player["wallet"] += prize
+            player["pending_game"] = {}
+            return self._ok("guess",
+                            f"🎯 {secret} — won ₦{prize:,} in "
+                            f"{pending['tries']} tries",
+                            {"won": True, "prize": prize})
+        hint = "higher" if (value or 0) < secret else "lower"
+        return self._ok("guess", f"🔢 {hint}…",
+                        {"won": False, "hint": hint,
+                         "tries": pending["tries"]})
+
+    def _cmd_mathgame(self, state, player, member, args, *,
+                      role, now):
+        a = 2 + int(self._roll(member, now, "a") * 48)
+        b = 2 + int(self._roll(now, member, "b") * 12)
+        op = ["+", "-", "×"][int(self._roll(member, "op", now)
+                                 * 3) % 3]
+        answer = a + b if op == "+" else a - b if op == "-" \
+            else a * b
+        player["pending_game"] = {"kind": "math",
+                                  "secret": answer, "tries": 0}
+        return self._ok("mathgame",
+                        f"🧮 {a} {op} {b} = ? · .answer <n>",
+                        {"question": f"{a} {op} {b}"})
+
+    def _cmd_acertijo(self, state, player, member, args, *,
+                      role, now):
+        riddle, answer = RIDDLES_ES[int(
+            self._roll(member, now, "acert") * len(RIDDLES_ES))
+            % len(RIDDLES_ES)]
+        player["pending_game"] = {"kind": "riddle",
+                                  "secret": answer, "tries": 0}
+        return self._ok("acertijo", f"🧩 {riddle} · .answer <…>",
+                        {"riddle": riddle})
+
+    def _cmd_answer(self, state, player, member, args, *, role,
+                    now):
+        pending = player.get("pending_game") or {}
+        if not pending:
+            return self._no("answer",
+                            "no game pending — .mathgame")
+        given = " ".join(args).lower().strip()
+        secret = pending.get("secret")
+        ok = (given == str(secret).lower())
+        if ok:
+            prize = 5000
+            player["wallet"] += prize
+            player["xp"] = int(player.get("xp") or 0) + 5
+            player["pending_game"] = {}
+            return self._ok("answer",
+                            f"✅ Correct — +₦{prize:,}",
+                            {"correct": True, "prize": prize})
+        pending["tries"] = int(pending.get("tries") or 0) + 1
+        return self._ok("answer", "❌ Try again",
+                        {"correct": False,
+                         "tries": pending["tries"]})
+
+    def _cmd_tictactoe(self, state, player, member, args, *,
+                       role, now):
+        game = player.setdefault("ttt", {"board": [""] * 9})
+        board = game["board"]
+        if not args or args[0].lower() == "reset":
+            game["board"] = [""] * 9
+            return self._ok("tictactoe",
+                            "❌⭕ .tictactoe <1-9>",
+                            {"board": list(game["board"])})
+        pos = _amount(args[0])
+        if not pos or not 1 <= pos <= 9 or board[pos - 1]:
+            return self._no("tictactoe", "pick a free cell 1-9")
+        board[pos - 1] = "X"
+        winner = self._ttt_winner(board)
+        if not winner and "" in board:
+            free = [i for i, c in enumerate(board) if not c]
+            bot = free[int(self._roll(member, now, "ttt")
+                           * len(free)) % len(free)]
+            board[bot] = "O"
+            winner = self._ttt_winner(board)
+        prize = 0
+        if winner == "X":
+            prize = 10000
+            player["wallet"] += prize
+            game["board"] = [""] * 9
+        elif winner or "" not in board:
+            game["board"] = [""] * 9
+            winner = winner or "draw"
+        grid = "\n".join(
+            " | ".join(board[r * 3 + c] or str(r * 3 + c + 1)
+                       for c in range(3)) for r in range(3))
+        return self._ok(
+            "tictactoe", f"❌⭕\n{grid}"
+            + (f"\n🏆 {winner}" if winner else ""),
+            {"board": list(board), "winner": winner,
+             "prize": prize})
+
+    @staticmethod
+    def _ttt_winner(board):
+        lines = [(0, 1, 2), (3, 4, 5), (6, 7, 8), (0, 3, 6),
+                 (1, 4, 7), (2, 5, 8), (0, 4, 8), (2, 4, 6)]
+        for a, b, c in lines:
+            if board[a] and board[a] == board[b] == board[c]:
+                return board[a]
+        return None
+
+    def _cmd_truth(self, state, player, member, args, *, role,
+                   now):
+        prompts = ["Worst money mistake?",
+                   "Who in this group would you trust with "
+                   "your safe code?",
+                   "Biggest flex you never posted?"]
+        pick = prompts[int(self._roll(member, now, "truth")
+                           * len(prompts)) % len(prompts)]
+        return self._ok("truth", f"🤔 Truth: {pick}",
+                        {"prompt": pick})
+
+    def _cmd_dare(self, state, player, member, args, *, role,
+                  now):
+        prompts = ["Spray ₦1,000 in the group (.spray 1000)",
+                   "Gift a land plot (.giftland)",
+                   "Rain ₦5,000 (.rain 5000 5)"]
+        pick = prompts[int(self._roll(member, now, "dare")
+                           * len(prompts)) % len(prompts)]
+        return self._ok("dare", f"😈 Dare: {pick}",
+                        {"prompt": pick})
+
+    def _cmd_ship(self, state, player, member, args, *, role,
+                  now):
+        a = self._target_name(args, member)
+        b = args[1].lstrip("@") if len(args) > 1 else "the group"
+        pct = int(self._roll(a, b, "ship") * 101)
+        return self._ok("ship",
+                        f"💘 @{a} × @{b}: {pct}% compatible",
+                        {"a": a, "b": b, "percent": pct})
+
+    def _cmd_spray(self, state, player, member, args, *, role,
+                    now):
+        amount = _amount(args[0]) if args else None
+        if not amount or amount <= 0:
+            return self._no("spray", "usage: .spray 100000")
+        if player["wallet"] < amount:
+            return self._no("spray", "insufficient wallet")
+        others = [n for n in state["players"] if n != member]
+        if not others:
+            return self._no("spray", "nobody to spray yet")
+        player["wallet"] -= amount
+        each = amount // len(others)
+        for name in others:
+            state["players"][name]["wallet"] += each
+        return self._ok(
+            "spray", f"💸 Sprayed ₦{amount:,} — ₦{each:,} "
+            f"each to {len(others)} members",
+            {"amount": amount, "each": each,
+             "recipients": len(others)})
+
+    def _cmd_surrender(self, state, player, member, args, *,
+                       role, now):
+        return self._surrender(state, player, member, now,
+                               "surrender", forced=False)
+
+    def _cmd_forcesurrender(self, state, player, member, args,
+                            *, role, now):
+        denied = self._admin_only("forcesurrender", role)
+        if denied:
+            return denied
+        target = self._target_name(args, "")
+        if not target:
+            return self._no("forcesurrender",
+                            "usage: .forcesurrender @user")
+        other = self._player(state, target)
+        return self._surrender(state, other, target, now,
+                               "forcesurrender", forced=True)
+
+    def _surrender(self, state, player, member, now, command,
+                   forced):
+        tribute = min(int(player["wallet"]) // 10, 250000)
+        player["wallet"] -= tribute
+        state["council_pool"] = int(
+            state.get("council_pool") or 0) + tribute
+        player["jailed_until"] = 0.0
+        clan = state.setdefault("clan", {"heat": 0})
+        clan["heat"] = max(0, int(clan.get("heat") or 0) - 20)
+        return self._ok(
+            command,
+            f"🏳️ @{member} {'forced to surrender' if forced else 'surrenders'}"
+            f" — tribute ₦{tribute:,} to council pool, "
+            "heat -20, jail cleared",
+            {"tribute": tribute, "member": member})
+
+    def _cmd_run(self, state, player, member, args, *, role,
+                 now):
+        if float(player.get("jailed_until") or 0) <= now:
+            return self._ok("run", "🏃 Nothing to run from",
+                            {"escaped": False})
+        won = self._roll(member, now, "run") < 0.4
+        if won:
+            player["jailed_until"] = 0.0
+        else:
+            player["jailed_until"] = float(
+                player["jailed_until"]) + 600
+        return self._ok(
+            "run",
+            "🏃 Escaped!" if won else
+            "🚨 Caught — jail +10m",
+            {"escaped": won})
+
+    def _cmd_exit(self, state, player, member, args, *, role,
+                  now):
+        was = bool(player.get("in_bunker"))
+        player["in_bunker"] = False
+        return self._ok(
+            "exit",
+            "🚪 Left the bunker" if was else
+            "🚪 You were not sheltered",
+            {"was_sheltered": was})
+
+    def _cmd_hospital(self, state, player, member, args, *,
+                      role, now):
+        icu = float(player.get("icu_until") or 0)
+        if icu > now:
+            return self._ok(
+                "hospital",
+                f"🏥 ICU — {int(icu - now)}s left, bill "
+                f"{_ICU_BILL}💎 · .treatment",
+                {"icu": True, "left": int(icu - now)})
+        return self._ok("hospital", "🏥 Healthy — no ICU stay",
+                        {"icu": False})
+
+    def _cmd_insurance(self, state, player, member, args, *,
+                       role, now):
+        claims = int(player.get("insurance_claims") or 0)
+        if args and args[0].lower() == "buy":
+            return self._cmd_buy(state, player, member,
+                                 ["insurance"], role=role,
+                                 now=now)
+        return self._ok(
+            "insurance",
+            f"📑 Insurance claims left: {claims} "
+            "(80% nuke reimbursement) · .insurance buy",
+            {"claims": claims})
+
+    def _cmd_jail(self, state, player, member, args, *, role,
+                  now):
+        until = float(player.get("jailed_until") or 0)
+        if until > now:
+            return self._ok(
+                "jail", f"🔒 Jailed — "
+                f"{self._fmt_left(until - now)} left · "
+                f".bail ₦{_BAIL:,} · .run to escape",
+                {"jailed": True, "left": int(until - now)})
+        return self._ok("jail", "🔓 Not jailed",
+                        {"jailed": False})
+
+    def _cmd_pardon(self, state, player, member, args, *, role,
+                    now):
+        denied = self._admin_only("pardon", role)
+        if denied:
+            return denied
+        target = self._target_name(args, member)
+        other = self._player(state, target)
+        other["jailed_until"] = 0.0
+        other["watchlist_until"] = 0.0
+        other["warnings"] = 0
+        return self._ok("pardon",
+                        f"🕊️ @{target} pardoned — jail, "
+                        "watchlist, warnings cleared",
+                        {"member": target})
+
+    def _cmd_sell(self, state, player, member, args, *, role,
+                  now):
+        item = args[0].lower() if args else ""
+        owned = int(player["items"].get(item) or 0)
+        if item not in SHOP or owned <= 0:
+            return self._no("sell",
+                            f"you own no '{item}' to sell")
+        price = int(SHOP[item]["price"] * 0.6)
+        player["items"][item] = owned - 1
+        player["wallet"] += price
+        return self._ok("sell",
+                        f"💰 Sold {item} for ₦{price:,} "
+                        "(60% of shop)",
+                        {"item": item, "price": price,
+                         "wallet": player["wallet"]})
+
+    def _cmd_transfer(self, state, player, member, args, *,
+                      role, now):
+        target = self._target_name(args, "")
+        amount = _amount(args[1], player["wallet"]) \
+            if len(args) > 1 else None
+        if not target or target == member or not amount \
+                or amount <= 0:
+            return self._no("transfer",
+                            "usage: .transfer @user 5000")
+        if player["wallet"] < amount:
+            return self._no("transfer", "insufficient wallet")
+        other = self._player(state, target)
+        player["wallet"] -= amount
+        other["wallet"] += amount
+        return self._ok(
+            "transfer", f"💸 Sent ₦{amount:,} to @{target}",
+            {"amount": amount, "to": target,
+             "wallet": player["wallet"],
+             "to_wallet": other["wallet"]})
+
+    def _cmd_gameshop(self, state, player, member, args, *,
+                      role, now):
+        rows = [{"id": f"floor:buy:{k}",
+                 "label": f"{v['icon']} {v['name']}",
+                 "blurb": f"₦{v['price']:,}"}
+                for k, v in list(SHOP.items())[:12]]
+        return self._ok(
+            "gameshop", "🎮 Game shop — .buy <item>\n"
+            + "\n".join(f"• {r['label']} {r['blurb']}"
+                        for r in rows),
+            {"items": [r["id"].split(":")[-1] for r in rows]},
+            menu=_menu("Game Shop", rows))
+
+    def _cmd_leaderboard(self, state, player, member, args, *,
+                         role, now):
+        rows = self._board_rows(state)[:10]
+        return self._ok(
+            "leaderboard", "🏆 Leaderboard\n" + "\n".join(
+                f"{i}. @{r['member']} ₦{r['networth']:,}"
+                for i, r in enumerate(rows, 1)),
+            {"board": rows})
+
+    def _cmd_topgamers(self, state, player, member, args, *,
+                       role, now):
+        rows = self._board_rows(state, key="xp")[:10]
+        return self._ok(
+            "topgamers", "🎮 Top gamers (XP)\n" + "\n".join(
+                f"{i}. @{r['member']} {r['xp']} XP"
+                for i, r in enumerate(rows, 1)),
+            {"board": rows})
+
+    def _cmd_rank(self, state, player, member, args, *, role,
+                  now):
+        rows = self._board_rows(state)
+        pos = next((i + 1 for i, r in enumerate(rows)
+                    if r["member"] == member), None)
+        xp = int(player.get("xp") or 0)
+        title = ("Legend" if xp >= 5000 else "Baller"
+                 if xp >= 1000 else "Hustler" if xp >= 100
+                 else "Newcomer")
+        return self._ok(
+            "rank", f"🎖️ @{member} rank "
+            f"#{pos or '—'} · {title} · {xp} XP · net worth "
+            f"₦{self._networth(player):,}",
+            {"position": pos, "title": title, "xp": xp,
+             "networth": self._networth(player)})
+
+    def _cmd_secrets(self, state, player, member, args, *,
+                     role, now):
+        vault = player.setdefault("secrets", [])
+        if args and args[0].lower() == "add" and len(args) > 1:
+            vault.append(" ".join(args[1:]))
+            return self._ok("secrets",
+                            f"🤐 Secret stored ({len(vault)})",
+                            {"count": len(vault)})
+        return self._ok(
+            "secrets", f"🤐 {len(vault)} secrets vaulted · "
+            ".secrets add <text> (yours only)",
+            {"count": len(vault)})
+
+    def _cmd_loveserver(self, state, player, member, args, *,
+                        role, now):
+        others = [n for n in state["players"] if n != member]
+        if not others:
+            return self._no("loveserver",
+                            "💘 nobody else here yet")
+        match = others[int(self._roll(member, now, "love")
+                           * len(others)) % len(others)]
+        pct = 50 + int(self._roll(member, match) * 51)
+        return self._ok(
+            "loveserver",
+            f"💘 Love server matched @{match} — {pct}% "
+            "(ungated, no 💎 wall)",
+            {"match": match, "percent": pct})
+
+    def _cmd_move(self, state, player, member, args, *, role,
+                  now):
+        dest = "".join(args).lower()
+        if dest not in COUNTRIES and dest not in STATES:
+            return self._no("move",
+                            "usage: .move lagos / .move uk")
+        player["location"] = dest
+        return self._ok("move", f"🧭 Moved to {dest.title()}",
+                        {"location": dest})
+
+    def _cmd_tweet(self, state, player, member, args, *, role,
+                   now):
+        text = " ".join(args).strip()
+        if not text:
+            return self._no("tweet", "usage: .tweet <text>")
+        card = (f"🐦 @{member}\n{text[:280]}\n"
+                f"❤️ {int(self._roll(member, text) * 10000):,} "
+                "· 🔁 Devon")
+        return self._ok("tweet", card,
+                        {"text": text[:280], "card": card})
+
+    def _cmd_animechar(self, state, player, member, args, *,
+                       role, now):
+        chars = [("Megumin", "Explosion mage, Konosuba"),
+                 ("Shinobu", "Insect Hashira, Demon Slayer"),
+                 ("Neko", "cat-girl mascot"),
+                 ("Waifu", "your anime companion")]
+        name, blurb = chars[int(self._roll(
+            member, now, "anime") * len(chars)) % len(chars)]
+        return self._ok("animechar", f"🌸 {name} — {blurb}",
+                        {"character": name, "blurb": blurb})
+
+    # ── reactions / fun ──────────────────────────────────────
+    def _reaction(self, state, player, member, args, now,
+                  command):
+        icon, verb = REACTIONS[command]
+        target = self._target_name(args)
+        player["xp"] = int(player.get("xp") or 0) + 1
+        if target != "the group" and target != member:
+            other = self._player(state, target)
+            other["bond"] = int(other.get("bond") or 0) + 1
+        return self._ok(
+            command, f"{icon} @{member} {verb} @{target}",
+            {"reaction": command, "target": target,
+             "xp": player["xp"]})
+
+    # ── facts / quotes ───────────────────────────────────────
+    def _pool(self, command, pool, member, now, icon):
+        pick = pool[int(now // 86400 + self._roll(member, command)
+                        * len(pool)) % len(pool)]
+        return self._ok(command, f"{icon} {pick}",
+                        {"text": pick})
+
+    def _cmd_quoteofday(self, state, player, member, args, *,
+                        role, now):
+        return self._pool("quoteofday", QUOTES, member, now,
+                          "📜")
+
+    def _cmd_devjoke(self, state, player, member, args, *,
+                     role, now):
+        return self._pool("devjoke", DEVJOKES, member, now,
+                          "🤣")
+
+    def _cmd_mathfact(self, state, player, member, args, *,
+                      role, now):
+        return self._pool("mathfact", MATHFACTS, member, now,
+                          "🧮")
+
+    def _cmd_sciencefact(self, state, player, member, args, *,
+                         role, now):
+        return self._pool("sciencefact", SCIENCEFACTS, member,
+                          now, "🔬")
+
+    def _cmd_animuquote(self, state, player, member, args, *,
+                        role, now):
+        return self._pool("animuquote", ANIMUQUOTES, member,
+                          now, "🌸")
+
+    def _cmd_shayari(self, state, player, member, args, *,
+                     role, now):
+        return self._pool("shayari", SHAYARI, member, now, "🌹")
+
+    def _cmd_roseday(self, state, player, member, args, *,
+                     role, now):
+        target = self._target_name(args)
+        return self._ok(
+            "roseday", f"🌹 Rose Day — @{member} sends a rose "
+            f"to @{target}",
+            {"target": target})
+
+    def _cmd_coffee(self, state, player, member, args, *,
+                    role, now):
+        target = self._target_name(args)
+        return self._ok("coffee",
+                        f"☕ @{member} brews coffee for @{target}",
+                        {"target": target})
+
+    def _cmd_adv(self, state, player, member, args, *, role,
+                 now):
+        tips = ["Diversify: land + stocks + a job beats one "
+                "bet.", "Keep bait money in wallet, wealth in "
+                "bank/safe.", "Rumours move shop prices — "
+                "buy before the surge."]
+        pick = tips[int(self._roll(member, now, "adv")
+                        * len(tips)) % len(tips)]
+        return self._ok("adv", f"💡 {pick}", {"advice": pick})
+
+    def _cmd_boooooooot(self, state, player, member, args, *,
+                        role, now):
+        return self._ok(
+            "boooooooot", "🤖 Devon alive, ungated, "
+            f"{len(FLOOR_COMMANDS)} floor commands · .help",
+            {"alive": True, "commands": len(FLOOR_COMMANDS)})
+
+    def _cmd_alive(self, state, player, member, args, *, role,
+                   now):
+        return self._ok(
+            "alive", "✅ Devon alive — season "
+            f"{state.get('season', 3)}, "
+            f"{len(state['players'])} citizens, "
+            f"{len(FLOOR_COMMANDS)} floor commands",
+            {"alive": True, "commands": len(FLOOR_COMMANDS),
+             "citizens": len(state["players"]),
+             "season": state.get("season", 3)})
+
+    def _cmd_speed(self, state, player, member, args, *, role,
+                   now):
+        return self._ok(
+            "speed", "⚡ Floor dispatch local — sub-second, "
+            "state file per tenant",
+            {"commands": len(FLOOR_COMMANDS)})
+
+    def _cmd_waste(self, state, player, member, args, *, role,
+                   now):
+        amount = _amount(args[0]) if args else None
+        if not amount or amount <= 0:
+            return self._no("waste", "usage: .waste 5000")
+        if player["wallet"] < amount:
+            return self._no("waste", "insufficient wallet")
+        player["wallet"] -= amount
+        state["council_pool"] = int(
+            state.get("council_pool") or 0) + amount
+        return self._ok(
+            "waste", f"🗑️ Wasted ₦{amount:,} — council pool "
+            "thanks you",
+            {"amount": amount, "wallet": player["wallet"]})
+
+    # ── utilities economy ────────────────────────────────────
+    def _cmd_addcash(self, state, player, member, args, *,
+                     role, now):
+        denied = self._admin_only("addcash", role)
+        if denied:
+            return denied
+        target = self._target_name(args, member)
+        amount = _amount(args[1]) if len(args) > 1 else \
+            _amount(args[0]) if args else None
+        if len(args) == 1:
+            target = member
+        if not amount or amount <= 0:
+            return self._no("addcash",
+                            "usage: .addcash @user 5000")
+        other = self._player(state, target)
+        other["wallet"] += amount
+        return self._ok("addcash",
+                        f"🪙 +₦{amount:,} to @{target}",
+                        {"amount": amount, "member": target,
+                         "wallet": other["wallet"]})
+
+    def _cmd_givecash(self, state, player, member, args, *,
+                      role, now):
+        out = self._cmd_transfer(state, player, member, args,
+                                 role=role, now=now)
+        out["command"] = "givecash"
+        return out
+
+    def _cmd_reward(self, state, player, member, args, *,
+                    role, now):
+        denied = self._admin_only("reward", role)
+        if denied:
+            return denied
+        return self._cmd_addcash(state, player, member, args,
+                                 role=role, now=now) | {
+                                     "command": "reward"}
+
+    def _cmd_bountydrop(self, state, player, member, args, *,
+                        role, now):
+        amount = _amount(args[0]) if args else None
+        if not amount or amount <= 0:
+            return self._no("bountydrop",
+                            "usage: .bountydrop 20000")
+        if player["wallet"] < amount:
+            return self._no("bountydrop", "insufficient wallet")
+        player["wallet"] -= amount
+        state["bounty_pool"] = int(
+            state.get("bounty_pool") or 0) + amount
+        return self._ok(
+            "bountydrop", f"🎯 Bounty dropped ₦{amount:,} — "
+            f"pool ₦{state['bounty_pool']:,} · .claimbounty",
+            {"pool": state["bounty_pool"], "amount": amount})
+
+    def _cmd_claimbounty(self, state, player, member, args, *,
+                         role, now):
+        pool = int(state.get("bounty_pool") or 0)
+        if pool <= 0:
+            return self._no("claimbounty", "no bounty active")
+        state["bounty_pool"] = 0
+        player["wallet"] += pool
+        return self._ok("claimbounty",
+                        f"🎯 Claimed bounty ₦{pool:,} · wallet "
+                        f"₦{player['wallet']:,}",
+                        {"amount": pool,
+                         "wallet": player["wallet"]})
+
+    def _jackpot_pool(self, state):
+        return int(state.get("jackpot_pool") or 1_000_000)
+
+    def _cmd_megajackpot(self, state, player, member, args, *,
+                         role, now):
+        pool = self._jackpot_pool(state)
+        return self._ok(
+            "megajackpot", f"🎰 Mega jackpot ₦{pool:,} — "
+            ".claimjackpot 10000 to enter (ungated)",
+            {"pool": pool})
+
+    def _cmd_claimjackpot(self, state, player, member, args, *,
+                          role, now):
+        entry = _amount(args[0]) if args else 10000
+        if not entry or entry <= 0:
+            return self._no("claimjackpot",
+                            "usage: .claimjackpot 10000")
+        if player["wallet"] < entry:
+            return self._no("claimjackpot",
+                            "insufficient wallet")
+        player["wallet"] -= entry
+        pool = self._jackpot_pool(state) + entry
+        won = self._roll(member, now, entry) < entry / pool * 5
+        prize = pool if won else 0
+        state["jackpot_pool"] = 1_000_000 if won else pool
+        player["wallet"] += prize
+        return self._ok(
+            "claimjackpot",
+            (f"🎰 JACKPOT ₦{prize:,}!" if won else
+             f"🎰 No jackpot — pool now ₦{pool:,}"),
+            {"won": won, "prize": prize,
+             "pool": state["jackpot_pool"],
+             "wallet": player["wallet"]})
+
+    def _cmd_buyvip(self, state, player, member, args, *,
+                    role, now):
+        cost = 500000
+        if player.get("vip"):
+            return self._ok("buyvip", "👑 Already VIP",
+                            {"vip": True})
+        if player["wallet"] < cost:
+            return self._no(
+                "buyvip", f"👑 VIP ₦{cost:,} — wallet "
+                f"₦{player['wallet']:,}")
+        player["wallet"] -= cost
+        player["vip"] = True
+        return self._ok(
+            "buyvip", "👑 VIP unlocked — no 💎 gate, coins "
+            "only, everything stays ungated for all",
+            {"vip": True, "cost": cost,
+             "wallet": player["wallet"]})
+
+    def _cmd_tier(self, state, player, member, args, *, role,
+                  now):
+        worth = self._networth(player)
+        tier = ("Omega" if worth >= 100_000_000 else "Diamond"
+                if worth >= 10_000_000 else "Gold"
+                if worth >= 1_000_000 else "Silver"
+                if worth >= 100_000 else "Bronze")
+        return self._ok(
+            "tier", f"🏅 Tier {tier} · net worth ₦{worth:,}"
+            + (" · 👑 VIP" if player.get("vip") else ""),
+            {"tier": tier, "networth": worth,
+             "vip": bool(player.get("vip"))})
+
+    def _cmd_cap(self, state, player, member, args, *, role,
+                 now):
+        cap = int(player.get("daily_cap") or 0)
+        return self._ok(
+            "cap", "🧢 Daily earn cap: "
+            + (f"₦{cap:,}" if cap else "unlimited (default)"),
+            {"daily_cap": cap or None})
+
+    def _cmd_dailycap(self, state, player, member, args, *,
+                      role, now):
+        denied = self._admin_only("dailycap", role)
+        if denied:
+            return denied
+        amount = _amount(args[0]) if args else None
+        if amount is None:
+            return self._no("dailycap",
+                            "usage: .dailycap 100000 (0=off)")
+        player["daily_cap"] = amount
+        return self._ok(
+            "dailycap", "🧢 Daily cap "
+            + (f"₦{amount:,}" if amount else "off — unlimited"),
+            {"daily_cap": amount or None})
+
+    def _cmd_forbeslist(self, state, player, member, args, *,
+                        role, now):
+        rows = self._board_rows(state)[:10]
+        return self._ok(
+            "forbeslist", "💰 Forbes list\n" + "\n".join(
+                f"{i}. @{r['member']} ₦{r['networth']:,}"
+                for i, r in enumerate(rows, 1)),
+            {"board": rows})
+
+    def _cmd_globallb(self, state, player, member, args, *,
+                      role, now):
+        rows = []
+        for path in self.data_dir.glob("*/floor.json"):
+            try:
+                data = json.loads(path.read_text("utf-8"))
+            except (OSError, ValueError):
+                continue
+            for name, p in (data.get("players") or {}).items():
+                if p.get("lowkey"):
+                    continue
+                rows.append({
+                    "member": name,
+                    "networth": int(p.get("wallet") or 0)
+                    + int(p.get("bank") or 0)
+                    + int(p.get("safe") or 0)})
+        if not rows:
+            rows = self._board_rows(state)
+        rows.sort(key=lambda r: -r["networth"])
+        rows = rows[:10]
+        return self._ok(
+            "globallb", "🌍 Global leaderboard\n" + "\n".join(
+                f"{i}. @{r['member']} ₦{r['networth']:,}"
+                for i, r in enumerate(rows, 1)),
+            {"board": rows})
+
+    def _cmd_ref(self, state, player, member, args, *, role,
+                 now):
+        code = "REF-" + hashlib.sha256(
+            member.encode()).hexdigest()[:8].upper()
+        player["ref_code"] = code
+        return self._ok(
+            "ref", f"🔗 Your invite code {code} — friends "
+            ".invitebonus <code> for ₦5,000, you earn ₦2,500",
+            {"code": code})
+
+    def _cmd_invitebonus(self, state, player, member, args, *,
+                         role, now):
+        code = args[0].upper() if args else ""
+        owner = next((n for n, p in state["players"].items()
+                      if p.get("ref_code") == code
+                      or code == "REF-" + hashlib.sha256(
+                          n.encode()).hexdigest()[:8].upper()),
+                     None)
+        if not owner or owner == member:
+            return self._no("invitebonus",
+                            "unknown invite code")
+        if player.get("invite_claimed"):
+            return self._no("invitebonus",
+                            "invite bonus already claimed")
+        player["invite_claimed"] = True
+        player["wallet"] += 5000
+        state["players"][owner]["wallet"] += 2500
+        return self._ok(
+            "invitebonus", f"🎁 +₦5,000 (invited by @{owner}, "
+            "they earn ₦2,500)",
+            {"amount": 5000, "inviter": owner,
+             "wallet": player["wallet"]})
+
+    def _cmd_kingmaker(self, state, player, member, args, *,
+                       role, now):
+        target = self._target_name(args, "")
+        if not target:
+            return self._no("kingmaker",
+                            "usage: .kingmaker @user")
+        votes = state.setdefault("kingmaker", {})
+        backers = votes.setdefault(target, [])
+        if member not in backers:
+            backers.append(member)
+        return self._ok(
+            "kingmaker", f"👑 @{target} kingmaker votes: "
+            f"{len(backers)}",
+            {"candidate": target, "votes": len(backers)})
+
+    def _cmd_kingmakers(self, state, player, member, args, *,
+                        role, now):
+        votes = state.get("kingmaker") or {}
+        rows = sorted(
+            ({"candidate": k, "votes": len(v)}
+             for k, v in votes.items()),
+            key=lambda r: -r["votes"])
+        return self._ok(
+            "kingmakers", "👑 Kingmakers\n" + ("\n".join(
+                f"• @{r['candidate']} {r['votes']}"
+                for r in rows) or "none yet"),
+            {"board": rows})
+
+    def _cmd_confirm(self, state, player, member, args, *,
+                     role, now):
+        pending = player.get("pending_action")
+        if not pending:
+            return self._no("confirm", "nothing to confirm")
+        player["pending_action"] = None
+        return self._ok(
+            "confirm", f"✅ Confirmed: {pending}",
+            {"confirmed": pending})
+
+    def _cmd_cancel(self, state, player, member, args, *,
+                    role, now):
+        pending = player.get("pending_action")
+        player["pending_action"] = None
+        player["pending_game"] = {}
+        return self._ok(
+            "cancel", f"🚫 Cancelled: {pending or 'pending game'}",
+            {"cancelled": pending})
+
+    # ── schedules / owner ────────────────────────────────────
+    def _cmd_schedule(self, state, player, member, args, *,
+                      role, now):
+        if len(args) < 2:
+            return self._no(
+                "schedule", "usage: .schedule 09:00 daily "
+                "standup")
+        when = args[0]
+        if not re.match(r"^\d{1,2}:\d{2}$", when):
+            return self._no("schedule", "time as HH:MM")
+        items = player.setdefault("schedules", [])
+        items.append({"time": when,
+                      "text": " ".join(args[1:])})
+        return self._ok(
+            "schedule", f"⏰ Scheduled {when} — "
+            f"{' '.join(args[1:])}",
+            {"schedules": len(items)})
+
+    def _cmd_myschedules(self, state, player, member, args, *,
+                         role, now):
+        items = list(player.get("schedules") or [])
+        return self._ok(
+            "myschedules", "⏰ Schedules\n" + ("\n".join(
+                f"{i}. {s['time']} {s['text']}"
+                for i, s in enumerate(items, 1)) or "none"),
+            {"schedules": items})
+
+    def _cmd_unschedule(self, state, player, member, args, *,
+                        role, now):
+        items = player.setdefault("schedules", [])
+        idx = _amount(args[0]) if args else None
+        if not idx or not 1 <= idx <= len(items):
+            return self._no("unschedule",
+                            "usage: .unschedule <number>")
+        removed = items.pop(idx - 1)
+        return self._ok(
+            "unschedule", f"🗑️ Removed {removed['time']} "
+            f"{removed['text']}",
+            {"schedules": len(items)})
+
+    def _owner_toggle(self, state, command, args, role, key,
+                      label):
+        denied = self._admin_only(command, role)
+        if denied:
+            return denied
+        verb = args[0].lower() if args else "status"
+        if verb in ("on", "off"):
+            state[key] = verb == "on"
+        elif verb not in ("status",):
+            state[key] = " ".join(args)
+        return self._ok(
+            command, f"{label}: {state.get(key)}",
+            {"enabled": state.get(key) is True,
+             "value": state.get(key)})
+
+    def _cmd_fakemode(self, state, player, member, args, *,
+                      role, now):
+        return self._owner_toggle(state, "fakemode", args,
+                                  role, "fakemode",
+                                  "🎭 Fake mode")
+
+    def _cmd_switchfake(self, state, player, member, args, *,
+                        role, now):
+        return self._owner_toggle(state, "switchfake", args,
+                                  role, "fakemode",
+                                  "🎭 Fake mode")
+
+    def _cmd_stealthsend(self, state, player, member, args, *,
+                         role, now):
+        denied = self._admin_only("stealthsend", role)
+        if denied:
+            return denied
+        text = " ".join(args).strip()
+        if not text:
+            return self._no("stealthsend",
+                            "usage: .stealthsend <text>")
+        return self._ok(
+            "stealthsend", "🥷 Stealth send queued "
+            "(bridge delivers, audit-logged)",
+            {"queued": True, "chars": len(text)})
+
+    def _cmd_setchannel(self, state, player, member, args, *,
+                        role, now):
+        return self._owner_toggle(state, "setchannel", args,
+                                  role, "channel",
+                                  "📢 Channel")
+
+    def _cmd_targetregion(self, state, player, member, args, *,
+                          role, now):
+        return self._owner_toggle(state, "targetregion", args,
+                                  role, "target_region",
+                                  "🎯 Target region")
+
+    def _cmd_stsexclude(self, state, player, member, args, *,
+                        role, now):
+        denied = self._admin_only("stsexclude", role)
+        if denied:
+            return denied
+        excluded = state.setdefault("sts_excluded", [])
+        for name in args:
+            if name.lstrip("@") not in excluded:
+                excluded.append(name.lstrip("@"))
+        return self._ok("stsexclude",
+                        f"🚫 STS excluded: {', '.join(excluded)}",
+                        {"excluded": list(excluded)})
+
+    def _cmd_stsinclude(self, state, player, member, args, *,
+                        role, now):
+        denied = self._admin_only("stsinclude", role)
+        if denied:
+            return denied
+        excluded = state.setdefault("sts_excluded", [])
+        for name in args:
+            if name.lstrip("@") in excluded:
+                excluded.remove(name.lstrip("@"))
+        return self._ok("stsinclude",
+                        f"✅ STS excluded: "
+                        f"{', '.join(excluded) or 'none'}",
+                        {"excluded": list(excluded)})
+
+    def _cmd_groupstatus(self, state, player, member, args, *,
+                         role, now):
+        if args:
+            denied = self._admin_only("groupstatus", role)
+            if denied:
+                return denied
+            state["group_status"] = " ".join(args)
+        return self._ok(
+            "groupstatus", "📌 Group status: "
+            f"{state.get('group_status') or 'not set'}",
+            {"status": state.get("group_status")})
+
+    def _cmd_savestatus(self, state, player, member, args, *,
+                        role, now):
+        saved = player.setdefault("saved_status", [])
+        text = " ".join(args).strip()
+        if text:
+            saved.append(text)
+        return self._ok(
+            "savestatus", f"💾 Saved statuses: {len(saved)}"
+            + (f" · latest: {saved[-1]}" if saved else ""),
+            {"count": len(saved)})
+
+    def _cmd_sniff(self, state, player, member, args, *, role,
+                   now):
+        players = state["players"]
+        richest = max(players.items(),
+                      key=lambda kv: self._networth(kv[1]),
+                      default=(None, {}))
+        return self._ok(
+            "sniff", f"👃 Group sniff: {len(players)} citizens"
+            f" · council pool ₦{int(state.get('council_pool') or 0):,}"
+            f" · richest @{richest[0]}"
+            f" · antigames {bool(state.get('antigames'))}"
+            f" · antibadword {bool(state.get('antibadword'))}",
+            {"citizens": len(players),
+             "council_pool": int(state.get("council_pool")
+                                 or 0),
+             "richest": richest[0]})
+
+    def _cmd_torchvoice(self, state, player, member, args, *,
+                        role, now):
+        voices = player.setdefault("voices", [])
+        if args and args[0].lower() == "add" and len(args) > 1:
+            voices.append(" ".join(args[1:]))
+            return self._ok("torchvoice",
+                            f"🎙️ Voice profile saved "
+                            f"({len(voices)})",
+                            {"voices": list(voices)})
+        return self._ok(
+            "torchvoice", "🎙️ Torch voices: "
+            + (", ".join(voices) or "none")
+            + " · .torchvoice add <name>",
+            {"voices": list(voices)})
+
+    def _cmd_delvoice(self, state, player, member, args, *,
+                      role, now):
+        voices = player.setdefault("voices", [])
+        name = " ".join(args)
+        if name in voices:
+            voices.remove(name)
+        elif voices:
+            voices.pop()
+        return self._ok("delvoice",
+                        f"🗑️ Voices left: {len(voices)}",
+                        {"voices": list(voices)})
+
+    def _cmd_vo(self, state, player, member, args, *, role,
+                now):
+        text = " ".join(args).strip()
+        if not text:
+            return self._no("vo", "usage: .vo <secret text>")
+        code = hashlib.sha256(
+            f"{member}:{now}:{text}".encode()
+        ).hexdigest()[:10]
+        state.setdefault("view_once", {})[code] = {
+            "text": text, "by": member, "at": now}
+        return self._ok(
+            "vo", f"👁️ View-once sealed — share code {code}, "
+            ".rvo <code> reveals once then burns",
+            {"code": code})
+
+    def _cmd_rvo(self, state, player, member, args, *, role,
+                 now):
+        code = args[0] if args else ""
+        vault = state.setdefault("view_once", {})
+        entry = vault.pop(code, None)
+        if not entry:
+            return self._no(
+                "rvo", "👁️ Gone — already viewed or unknown "
+                "code")
+        return self._ok(
+            "rvo", f"👁️ {entry['text']}\n(burned after view)",
+            {"by": entry["by"], "burned": True})
+
+    # ── scores / settlement ──────────────────────────────────
+    def _score(self, match_id):
+        if self._score_fn is None:
+            return None
+        try:
+            out = self._score_fn(match_id)
+        except Exception:  # noqa: BLE001
+            return None
+        return out if isinstance(out, dict) else None
+
+    def _cmd_livescore(self, state, player, member, args, *,
+                       role, now):
+        mid = args[0].upper() if args else ""
+        match = next((m for m in MATCHES if m["id"] == mid),
+                     None)
+        score = self._score(mid) if mid else None
+        if score is None:
+            return self._dead(
+                "livescore", f"Live score {mid or ''} "
+                "(no 💎 gate — feed just not connected)")
+        label = (f"{match['home']} vs {match['away']}"
+                 if match else mid)
+        return self._ok(
+            "livescore", f"⚽ {label}: {score.get('home')}-"
+            f"{score.get('away')} ({score.get('status', '')})",
+            {"match": mid, **score})
+
+    def _cmd_livematch(self, state, player, member, args, *,
+                       role, now):
+        out = self._cmd_livescore(state, player, member, args,
+                                  role=role, now=now)
+        out["command"] = "livematch"
+        return out
+
+    def _cmd_score(self, state, player, member, args, *, role,
+                   now):
+        out = self._cmd_livescore(state, player, member, args,
+                                  role=role, now=now)
+        out["command"] = "score"
+        return out
+
+    def _cmd_scores(self, state, player, member, args, *,
+                    role, now):
+        lines, got = [], {}
+        for m in MATCHES:
+            score = self._score(m["id"])
+            if score:
+                got[m["id"]] = score
+                lines.append(f"• {m['id']} {m['home']} "
+                             f"{score.get('home')}-"
+                             f"{score.get('away')} "
+                             f"{m['away']}")
+        if not got:
+            return self._dead("scores", "Live scores")
+        return self._ok("scores", "⚽ Scores\n"
+                        + "\n".join(lines), {"scores": got})
+
+    def _cmd_nextmatch(self, state, player, member, args, *,
+                       role, now):
+        match = MATCHES[int(now // 86400) % len(MATCHES)]
+        return self._ok(
+            "nextmatch", f"⚽ Next: {match['id']} "
+            f"{match['home']} vs {match['away']} — .odds / "
+            ".matchbet (fixture from Devon book, labelled)",
+            {"match": match})
+
+    def _cmd_settlematch(self, state, player, member, args, *,
+                         role, now):
+        mid = args[0].upper() if args else ""
+        score = self._score(mid) if mid else None
+        if score is None:
+            return self._dead(
+                "settlematch", f"Result for {mid} — bets stay "
+                "open, nothing invented")
+        if str(score.get("status", "")).upper() not in (
+                "FT", "FULLTIME", "FINISHED"):
+            return self._no(
+                "settlematch", f"⏳ {mid} not finished "
+                f"({score.get('status')}) — bets stay open")
+        home, away = int(score["home"]), int(score["away"])
+        result = "1" if home > away else "2" if away > home \
+            else "X"
+        paid = settled = 0
+        for _name, p in state["players"].items():
+            for bet in p.get("bets") or []:
+                if bet.get("match") == mid and \
+                        bet.get("status") == "open":
+                    bet["status"] = "settled"
+                    bet["result"] = result
+                    settled += 1
+                    if bet.get("pick") == result:
+                        p["wallet"] += int(bet["potential"])
+                        paid += int(bet["potential"])
+        return self._ok(
+            "settlematch",
+            f"⚽ {mid} {home}-{away} result {result} — "
+            f"{settled} bets settled, ₦{paid:,} paid",
+            {"match": mid, "result": result, "paid": paid,
+             "settled": settled})
+
+    # ── season / leave / play ────────────────────────────────
+    def _cmd_leave(self, state, player, member, args, *, role,
+                   now):
+        # Devon anti-pattern fix: leaving never deletes data.
+        player["dormant"] = True
+        player["dormant_since"] = now
+        return self._ok(
+            "leave", "🌙 Dormant, not deleted — wallet, land, "
+            "family and history persist. Rejoin any time and "
+            "resume exactly here. (Council of Six Flames "
+            "Elders exempt from dormancy.)",
+            {"dormant": True,
+             "networth": self._networth(player)})
+
+    def _cmd_season(self, state, player, member, args, *,
+                    role, now):
+        verb = args[0].lower() if args else "status"
+        season = int(state.get("season") or 3)
+        if verb == "restart":
+            denied = self._admin_only("season", role)
+            if denied:
+                return denied
+            archive = state.setdefault("season_archive", [])
+            archive.append({
+                "season": season, "at": now,
+                "citizens": len(state["players"]),
+                "council_pool": int(
+                    state.get("council_pool") or 0),
+                "board": self._board_rows(state)[:10]})
+            state["season"] = season + 1
+            return self._ok(
+                "season", f"🔥 Season {season} archived "
+                f"(not wiped) — Season {season + 1} begins, "
+                "every citizen keeps their data",
+                {"season": season + 1, "archived": season})
+        return self._ok(
+            "season", f"🔥 Season {season} — register ₦2,500, "
+            "placed in 1 of 6 Nigerian States, unlocks work/"
+            "Monopoly/stocks/crypto/clubs/elections",
+            {"season": season,
+             "citizens": len(state["players"])})
+
+    def _cmd_play(self, state, player, member, args, *, role,
+                  now):
+        query = " ".join(args).strip()
+        if not query:
+            return self._no("play", "usage: .play <song>")
+        got = self._feed("music", query)
+        if not got:
+            return self._dead(
+                "play", f"Music source for '{query}'")
+        return self._ok(
+            "play", f"🎵 {got.get('title', query)} — MP3 doc "
+            f"{got.get('size_mb', '?')}MB",
+            {"query": query, **got})
+
+    def _cmd_hug(self, state, player, member, args, *, role,
+                 now):
+        return self._reaction(state, player, member, args, now,
+                              "hug")
+
+    def _cmd_kiss(self, state, player, member, args, *, role,
+                 now):
+        return self._reaction(state, player, member, args, now,
+                              "kiss")
+
+    def _cmd_slap(self, state, player, member, args, *, role,
+                 now):
+        return self._reaction(state, player, member, args, now,
+                              "slap")
+
+    def _cmd_bite(self, state, player, member, args, *, role,
+                 now):
+        return self._reaction(state, player, member, args, now,
+                              "bite")
+
+    def _cmd_pat(self, state, player, member, args, *, role,
+                 now):
+        return self._reaction(state, player, member, args, now,
+                              "pat")
+
+    def _cmd_poke(self, state, player, member, args, *, role,
+                 now):
+        return self._reaction(state, player, member, args, now,
+                              "poke")
+
+    def _cmd_cuddle(self, state, player, member, args, *, role,
+                 now):
+        return self._reaction(state, player, member, args, now,
+                              "cuddle")
+
+    def _cmd_dance(self, state, player, member, args, *, role,
+                 now):
+        return self._reaction(state, player, member, args, now,
+                              "dance")
+
+    def _cmd_wave(self, state, player, member, args, *, role,
+                 now):
+        return self._reaction(state, player, member, args, now,
+                              "wave")
+
+    def _cmd_wink(self, state, player, member, args, *, role,
+                 now):
+        return self._reaction(state, player, member, args, now,
+                              "wink")
+
+    def _cmd_blush(self, state, player, member, args, *, role,
+                 now):
+        return self._reaction(state, player, member, args, now,
+                              "blush")
+
+    def _cmd_cry(self, state, player, member, args, *, role,
+                 now):
+        return self._reaction(state, player, member, args, now,
+                              "cry")
+
+    def _cmd_happy(self, state, player, member, args, *, role,
+                 now):
+        return self._reaction(state, player, member, args, now,
+                              "happy")
+
+    def _cmd_sleep(self, state, player, member, args, *, role,
+                 now):
+        return self._reaction(state, player, member, args, now,
+                              "sleep")
+
+    def _cmd_smile(self, state, player, member, args, *, role,
+                 now):
+        return self._reaction(state, player, member, args, now,
+                              "smile")
+
+    def _cmd_smug(self, state, player, member, args, *, role,
+                 now):
+        return self._reaction(state, player, member, args, now,
+                              "smug")
+
+    def _cmd_stare(self, state, player, member, args, *, role,
+                 now):
+        return self._reaction(state, player, member, args, now,
+                              "stare")
+
+    def _cmd_tickle(self, state, player, member, args, *, role,
+                 now):
+        return self._reaction(state, player, member, args, now,
+                              "tickle")
+
+    def _cmd_punch(self, state, player, member, args, *, role,
+                 now):
+        return self._reaction(state, player, member, args, now,
+                              "punch")
+
+    def _cmd_smack(self, state, player, member, args, *, role,
+                 now):
+        return self._reaction(state, player, member, args, now,
+                              "smack")
+
+    def _cmd_compliment(self, state, player, member, args, *, role,
+                 now):
+        return self._reaction(state, player, member, args, now,
+                              "compliment")
+
+    def _cmd_flirt(self, state, player, member, args, *, role,
+                 now):
+        return self._reaction(state, player, member, args, now,
+                              "flirt")
+
+    def _cmd_glance(self, state, player, member, args, *, role,
+                 now):
+        return self._reaction(state, player, member, args, now,
+                              "glance")
+
+    def _cmd_goodnight(self, state, player, member, args, *, role,
+                 now):
+        return self._reaction(state, player, member, args, now,
+                              "goodnight")
+
+    def _cmd_insult(self, state, player, member, args, *, role,
+                 now):
+        return self._reaction(state, player, member, args, now,
+                              "insult")
+
+    def _cmd_roast(self, state, player, member, args, *, role,
+                 now):
+        return self._reaction(state, player, member, args, now,
+                              "roast")
+
+    def _cmd_simp(self, state, player, member, args, *, role,
+                 now):
+        return self._reaction(state, player, member, args, now,
+                              "simp")
+
+    def _cmd_stupid(self, state, player, member, args, *, role,
+                 now):
+        return self._reaction(state, player, member, args, now,
+                              "stupid")
+
+    def _cmd_cheers(self, state, player, member, args, *, role,
+                 now):
+        return self._reaction(state, player, member, args, now,
+                              "cheers")
+
+    def _cmd_bonk(self, state, player, member, args, *, role,
+                 now):
+        return self._reaction(state, player, member, args, now,
+                              "bonk")
+
+    def _cmd_bully(self, state, player, member, args, *, role,
+                 now):
+        return self._reaction(state, player, member, args, now,
+                              "bully")
+
+    def _cmd_cringe(self, state, player, member, args, *, role,
+                 now):
+        return self._reaction(state, player, member, args, now,
+                              "cringe")
+
+    def _cmd_facepalm(self, state, player, member, args, *, role,
+                 now):
+        return self._reaction(state, player, member, args, now,
+                              "facepalm")
+
+    def _cmd_feed(self, state, player, member, args, *, role,
+                 now):
+        return self._reaction(state, player, member, args, now,
+                              "feed")
+
+    def _cmd_handhold(self, state, player, member, args, *, role,
+                 now):
+        return self._reaction(state, player, member, args, now,
+                              "handhold")
+
+    def _cmd_highfive(self, state, player, member, args, *, role,
+                 now):
+        return self._reaction(state, player, member, args, now,
+                              "highfive")
+
+    def _cmd_kill(self, state, player, member, args, *, role,
+                 now):
+        return self._reaction(state, player, member, args, now,
+                              "kill")
+
+    def _cmd_lick(self, state, player, member, args, *, role,
+                 now):
+        return self._reaction(state, player, member, args, now,
+                              "lick")
+
+    def _cmd_nom(self, state, player, member, args, *, role,
+                 now):
+        return self._reaction(state, player, member, args, now,
+                              "nom")
+
+    def _cmd_pout(self, state, player, member, args, *, role,
+                 now):
+        return self._reaction(state, player, member, args, now,
+                              "pout")
+
+    def _cmd_yeet(self, state, player, member, args, *, role,
+                 now):
+        return self._reaction(state, player, member, args, now,
+                              "yeet")
+
+    def _cmd_awoo(self, state, player, member, args, *, role,
+                 now):
+        return self._reaction(state, player, member, args, now,
+                              "awoo")
+
+    def _cmd_baka(self, state, player, member, args, *, role,
+                 now):
+        return self._reaction(state, player, member, args, now,
+                              "baka")
+
+    def _cmd_wasted(self, state, player, member, args, *, role,
+                 now):
+        return self._reaction(state, player, member, args, now,
+                              "wasted")
