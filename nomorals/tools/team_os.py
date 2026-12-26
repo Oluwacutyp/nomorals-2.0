@@ -188,7 +188,21 @@ load, not proof the work happened. Expiry is computed from heartbeat
 timestamps supplied by the store clock; a lane whose owner stops
 heartbeating expires on sweep and its work is re-emitted as a
 handover successor instead of silently dying.
-"""
+
+- audit watch delivery: ``delivery_ack_remediation_watch_delivery_audit_watch_delivery`` re-derives
+  the audit watch from the hash-verified previous
+  delivery-audit receipt plus the watch delivery
+  receipt supplied again and hands its summary
+  payload (hashes, verdicts, events, counts --
+  never raw records) to board-member targets only
+  through a sender injected in code under strict-
+  boolean authorization and a channel allowlist,
+  with dedupe, cooldown, bounded retry and a
+  dead-letter ledger; plain words/HTTP have no
+  seam and can never authorize or send. Fixture
+  stays fixture, handed_off != delivered,
+  ack != fixed, cleared != fixed, fixture != live. ``delivery_ack_remediation_watch_delivery_audit_watch_delivery_verify`` is a pure
+  read re-deriving the delivery receipt."""
 
 from __future__ import annotations
 
@@ -7507,6 +7521,537 @@ def _delivery_ack_remediation_watch_delivery_audit_watch(state, params,
                 "ack != fixed, cleared != fixed, fixture != live, handed_off != delivered"}
 
 
+# -------------------------------------- Team sync ack remediation audit watch delivery
+# Delivery seam successor to audit/watch: the watch receipt
+# re-derived now is handed to board-member targets only
+# through a sender callable injected in code (plain words
+# and HTTP have no seam and can never authorize or send),
+# under strict-boolean authorization and a channel
+# allowlist. The payload is the watch summary only --
+# hashes, verdicts, closed-vocabulary events and counts,
+# never raw records or dead letters. Dedupe by payload
+# hash + recipient + channel, a per-target cooldown,
+# bounded retry with computed backoff (slept only via an
+# injected sleeper) and a dead-letter ledger; every
+# outcome is hash-chained. Fixture evidence stays fixture,
+# handed_off is not delivered, a cleared finding is named
+# never claimed fixed, and an ack is evidence never the finding fixed. Verify is a pure
+# read re-deriving the delivery receipt and ledger entry.
+
+REMEDIATION_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_SCHEMA = "team-os-delivery-ack-remediation-watch-delivery-audit-watch-delivery/1"
+_REMEDIATION_AUDIT_WATCH_DELIVERY_OUTCOMES = (
+    "handed_off_live", "handed_off_fixture",
+    "duplicate_suppressed", "cooldown_suppressed",
+    "sender_not_injected", "dead_lettered")
+_REMEDIATION_AUDIT_WATCH_DELIVERY_CORE_FIELDS = (
+    "schema", "delivered_at", "actor", "audit_watch_hash",
+    "payload_hash", "params", "summary", "outcomes",
+    "verdict", "fixed_claimed")
+_MAX_AUDIT_WATCH_DELIVERY_ENTRIES = 512
+
+
+def _remediation_audit_watch_delivery_ledger(state, create=False):
+    transport = _transport_state(state)
+    book = transport.get("ack_remediation_watch_delivery_audit_watch_delivery")
+    if book is None:
+        book = {"entries": {}, "dead_letters": {},
+                "chain_head": "0" * 64, "seq": 0}
+        if create:
+            transport["ack_remediation_watch_delivery_audit_watch_delivery"] = book
+        return book
+    if not isinstance(book, dict) or not isinstance(
+            book.get("entries"), dict) or not isinstance(
+            book.get("dead_letters"), dict):
+        raise TeamOSError(
+            "team store audit-watch-delivery section corrupt; "
+            "refusing to overwrite", "store_corrupt")
+    return book
+
+
+def _remediation_audit_watch_delivery_targets(state, params, actor):
+    raw = _object_param(params.get("recipients"),
+                        "recipients")
+    if raw is None:
+        recipient = params.get("recipient")
+        if not recipient:
+            raise TeamOSError(
+                "audit watch delivery requires recipients "
+                "[{recipient, channel}, ...] or "
+                "recipient+channel")
+        raw = [{"recipient": recipient,
+                "channel": params.get("channel") or "file"}]
+    if isinstance(raw, dict):
+        raw = [raw]
+    if not isinstance(raw, list) \
+            or not 1 <= len(raw) <= MAX_DELIVERY_BATCH:
+        raise TeamOSError(
+            f"recipients must be a list of "
+            f"1..{MAX_DELIVERY_BATCH} targets")
+    allowed_raw = _object_param(
+        params.get("allowed_channels"), "allowed_channels")
+    allowed = None
+    if allowed_raw is not None:
+        if not isinstance(allowed_raw, list) \
+                or not allowed_raw:
+            raise TeamOSError(
+                "allowed_channels must be a non-empty list")
+        allowed = {_channel({"channel": item})
+                   for item in allowed_raw}
+    targets, seen = [], set()
+    for item in raw:
+        if not isinstance(item, dict):
+            raise TeamOSError(
+                "each recipient target must be "
+                "{recipient, channel}")
+        recipient = _identity(item.get("recipient"),
+                              "recipient")
+        channel = _channel(
+            {"channel": item.get("channel")
+             or params.get("channel") or "file"})
+        if recipient not in state["members"]:
+            raise TeamOSError(
+                f"recipient {recipient!r} is not a board "
+                "member; audit watch delivery allowlist is "
+                "board members only", "unauthorized")
+        if recipient == actor:
+            raise TeamOSError(
+                "recipient must differ from the acting "
+                "member; self-delivery proves nothing")
+        if allowed is not None and channel not in allowed:
+            raise TeamOSError(
+                f"channel {channel!r} is not on the "
+                f"batch channel allowlist "
+                f"{sorted(allowed)}", "unauthorized")
+        key = (recipient, channel)
+        if key in seen:
+            raise TeamOSError(
+                f"duplicate audit watch delivery target "
+                f"{recipient!r} via {channel!r} in one "
+                "batch", "conflict")
+        seen.add(key)
+        targets.append({"recipient": recipient,
+                        "channel": channel})
+    return targets
+
+
+def _remediation_audit_watch_payload(state, watch):
+    events = [{
+        "event": event.get("event"),
+        "kind": event.get("kind"),
+        "recipient": event.get("recipient"),
+        "channel": event.get("channel"),
+        "detail": _audit_detail(event.get("detail"))}
+        for event in watch["events"][:50]]
+    current = watch["current_audit"]
+    return {
+        "kind": "ack_remediation_watch_delivery_audit_watch",
+        "audit_watch_hash":
+            watch["watch_delivery_audit_watch_hash"],
+        "current_watch_delivery_audit_hash":
+            watch["current_watch_delivery_audit_hash"],
+        "previous_verdict": watch["previous_verdict"],
+        "current_verdict": watch["current_verdict"],
+        "watch_verdict": watch["verdict"],
+        "summary": watch["summary"],
+        "audit_summary": current["summary"],
+        "events": events,
+        "events_truncated": max(
+            0, len(watch["events"]) - len(events)),
+        "fixed_claimed": False,
+        "honesty": "ack != fixed, cleared != fixed, "
+                   "fixture != live; this payload is "
+                   "audit-watch evidence, not remediation"}
+
+
+def _delivery_ack_remediation_watch_delivery_audit_watch_delivery(state, params, now):
+    _strict_authorized(params)
+    actor = _text(params.get("member"), "member", limit=80)
+    _member(state, actor)
+    # Re-derive the watch now from the hash-verified
+    # previous audit; a supplied watch is never trusted.
+    watch = _delivery_ack_remediation_watch_delivery_audit_watch(state, params, now)
+    payload = _remediation_audit_watch_payload(state, watch)
+    secret = _secret_shaped(payload)
+    if secret:
+        raise TeamOSError(
+            f"secret-shaped watch payload refused "
+            f"({secret}); nothing was sent to any "
+            "recipient", "unauthorized")
+    # Dedupe hash over the stable payload subset: watch/
+    # audit hashes embed watched/audited time, so hashing
+    # them would defeat dedupe of the same watch content.
+    payload_hash = _hash({
+        key: value for key, value in payload.items()
+        if key not in ("audit_watch_hash",
+                       "current_watch_delivery_audit_hash")})
+    targets = _remediation_audit_watch_delivery_targets(state, params, actor)
+    max_attempts = _int_param(params, "max_attempts", 3,
+                              1, 8)
+    base_delay = _int_param(params, "base_delay_seconds",
+                            5, 1, 3600)
+    max_delay = _int_param(params, "max_delay_seconds",
+                           300, 1, 86400)
+    if max_delay < base_delay:
+        raise TeamOSError("max_delay_seconds must be >= "
+                          "base_delay_seconds")
+    cooldown = params.get("cooldown_seconds")
+    if cooldown in (None, ""):
+        cooldown = 3600
+    if isinstance(cooldown, bool) or not isinstance(
+            cooldown, int) or not 0 <= cooldown <= 2592000:
+        raise TeamOSError(
+            "cooldown_seconds must be an int "
+            "0..2592000, refused not clamped")
+    book = _remediation_audit_watch_delivery_ledger(state, create=True)
+    sleeper = params.get("_delivery_sleeper")
+    outcomes = []
+    prev = book.get("chain_head") or "0" * 64
+    genesis = prev
+    for target in targets:
+        recipient, channel = target["recipient"], \
+            target["channel"]
+        dedupe_key = (f"{payload_hash}|{recipient}|"
+                      f"{channel}")
+        row = {"recipient": recipient, "channel": channel,
+               "dedupe_key": dedupe_key, "outcome": None,
+               "attempts": 0, "evidence_class": None,
+               "sender_receipt_id": None,
+               "last_error": None, "delays_seconds": [],
+               "prev": prev, "receipt_hash": None}
+        existing = book["entries"].get(dedupe_key)
+        last_target_at = max(
+            (entry.get("last_sent_at") or 0
+             for entry in book["entries"].values()
+             if isinstance(entry, dict)
+             and entry.get("recipient") == recipient
+             and entry.get("channel") == channel
+             and entry.get("status") in (
+                 "handed_off_live", "handed_off_fixture")),
+            default=0)
+        sender_fn = _seam_for(
+            params.get("_delivery_sender"), channel)
+        if existing is not None and existing.get(
+                "status") in ("handed_off_live",
+                              "handed_off_fixture"):
+            row["outcome"] = "duplicate_suppressed"
+            row["evidence_class"] = existing.get(
+                "evidence_class")
+            row["sender_receipt_id"] = existing.get(
+                "sender_receipt_id")
+        elif cooldown and last_target_at and \
+                now - last_target_at < cooldown and \
+                not (existing is not None and existing.get(
+                    "status") == "dead_lettered"):
+            row["outcome"] = "cooldown_suppressed"
+            row["last_error"] = (
+                f"last audit watch delivery to {recipient} via "
+                f"{channel} was {int(now - last_target_at)}"
+                f"s ago, inside the {cooldown}s cooldown; "
+                "suppressed named, not sent")
+        elif sender_fn is None:
+            row["outcome"] = "sender_not_injected"
+            row["last_error"] = (
+                f"sender_not_injected: no sender seam "
+                f"for channel {channel!r}; nothing was "
+                "sent and no proof advanced (HTTP/plain "
+                "words have no seam)")
+        else:
+            if existing is None and len(
+                    book["entries"]) >= \
+                    _MAX_AUDIT_WATCH_DELIVERY_ENTRIES:
+                raise TeamOSError(
+                    f"audit watch delivery ledger cap "
+                    f"{_MAX_AUDIT_WATCH_DELIVERY_ENTRIES} "
+                    "reached; refusing to forget delivery "
+                    "evidence", "cap")
+            evidence = _evidence_class(sender_fn)
+            row["evidence_class"] = evidence
+            failure = None
+            for attempt in range(1, max_attempts + 1):
+                row["attempts"] = attempt
+                packet = {
+                    "channel": channel,
+                    "recipient": recipient,
+                    "sender": actor,
+                    "kind": "ack_remediation_watch_delivery_audit_watch_delivery",
+                    "payload": copy.deepcopy(payload),
+                    "payload_hash": payload_hash,
+                    "idempotency_key": dedupe_key,
+                    "attempt": attempt}
+                try:
+                    receipt = sender_fn(packet)
+                except Exception as exc:
+                    detail = f"{type(exc).__name__}: {exc}"[:200]
+                    if _secret_shaped(detail):
+                        detail = (f"{type(exc).__name__}: "
+                                  "[redacted]")
+                    failure = f"sender_error: {detail}"
+                    receipt = None
+                if receipt is not None:
+                    if not isinstance(receipt, dict) \
+                            or receipt.get("accepted") \
+                            is not True:
+                        failure = (
+                            "sender_rejected: sender seam "
+                            "did not return "
+                            "{accepted: true}")
+                    else:
+                        failure = None
+                        receipt_id = receipt.get(
+                            "receipt_id")
+                        if not isinstance(receipt_id, str) \
+                                or not receipt_id or len(
+                                receipt_id) > 200 or \
+                                _secret_shaped(receipt_id):
+                            receipt_id = _hash({
+                                "packet": dedupe_key,
+                                "attempt": attempt})[:16]
+                        row["sender_receipt_id"] = receipt_id
+                        break
+                if attempt < max_attempts:
+                    delay = _delivery_delay(
+                        payload_hash, attempt + 1,
+                        base_delay, max_delay)
+                    row["delays_seconds"].append(delay)
+                    if callable(sleeper):
+                        try:
+                            sleeper(delay)
+                        except Exception as exc:
+                            failure = (
+                                f"sleeper_error: "
+                                f"{type(exc).__name__}; "
+                                "retry stopped named")
+                            break
+            if failure is None:
+                row["outcome"] = (
+                    "handed_off_live" if evidence == "live"
+                    else "handed_off_fixture")
+            else:
+                row["outcome"] = "dead_lettered"
+                row["last_error"] = (
+                    f"{failure} (attempts exhausted: "
+                    f"{row['attempts']} bounded attempts)")
+            entry = {
+                "dedupe_key": dedupe_key,
+                "payload_hash": payload_hash,
+                "audit_watch_hash": watch["watch_delivery_audit_watch_hash"],
+                "recipient": recipient,
+                "channel": channel,
+                "status": row["outcome"],
+                "evidence_class": evidence,
+                "attempts": (existing or {}).get(
+                    "attempts", 0) + row["attempts"],
+                "sender_receipt_id":
+                    row["sender_receipt_id"],
+                "last_error": row["last_error"],
+                "last_sent_at": now
+                if failure is None else (existing or {}).get(
+                    "last_sent_at"),
+                "updated_at": now}
+            book["entries"][dedupe_key] = entry
+            if failure is None:
+                book["dead_letters"].pop(dedupe_key, None)
+            else:
+                book["dead_letters"][dedupe_key] = {
+                    "dedupe_key": dedupe_key,
+                    "payload_hash": payload_hash,
+                    "audit_watch_hash": watch["watch_delivery_audit_watch_hash"],
+                    "recipient": recipient,
+                    "channel": channel,
+                    "reason": row["last_error"],
+                    "attempts": entry["attempts"],
+                    "evidence_class": evidence,
+                    "dead_at": now,
+                    "replay_plan": {
+                        "action": "delivery_ack_remediation_watch_delivery_audit_watch_delivery",
+                        "requires": "strict-boolean "
+                                    "authorized=true, the "
+                                    "previous audit "
+                                    "supplied again, and "
+                                    "an injected sender "
+                                    "seam for the channel",
+                        "idempotency": "same payload hash"
+                                       "+recipient+channel "
+                                       "dedupe key"}}
+        body = {field: row[field] for field in (
+            "recipient", "channel", "dedupe_key",
+            "outcome", "attempts", "evidence_class",
+            "sender_receipt_id", "prev")}
+        body.update({"payload_hash": payload_hash,
+                     "audit_watch_hash": watch["watch_delivery_audit_watch_hash"],
+                     "at": now})
+        row["receipt_hash"] = _hash(body)
+        prev = row["receipt_hash"]
+        outcomes.append(row)
+    book["chain_head"] = prev
+    book["seq"] = int(book.get("seq") or 0) + 1
+    counts = {}
+    for row in outcomes:
+        counts[row["outcome"]] = \
+            counts.get(row["outcome"], 0) + 1
+    handed = counts.get("handed_off_live", 0) + \
+        counts.get("handed_off_fixture", 0)
+    settled = handed + counts.get("duplicate_suppressed", 0)
+    if settled == len(outcomes):
+        verdict = "audit_watch_delivery_complete"
+    elif settled:
+        verdict = "audit_watch_delivery_partial"
+    else:
+        verdict = "audit_watch_delivery_none_sent"
+    core = {
+        "schema": REMEDIATION_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_SCHEMA,
+        "delivered_at": now, "actor": actor,
+        "audit_watch_hash": watch["watch_delivery_audit_watch_hash"],
+        "payload_hash": payload_hash,
+        "params": {"max_attempts": max_attempts,
+                   "base_delay_seconds": base_delay,
+                   "max_delay_seconds": max_delay,
+                   "cooldown_seconds": cooldown,
+                   "chain_genesis": genesis,
+                   "ledger_seq": book["seq"]},
+        "summary": {"targets": len(outcomes),
+                    "handed_off": handed,
+                    "outcome_counts": counts,
+                    "watch_verdict": watch["verdict"],
+                    "events": len(watch["events"])},
+        "outcomes": outcomes, "verdict": verdict,
+        "fixed_claimed": False}
+    delivery_hash = _hash(core)
+    receipt = _receipt(
+        state, "ack_remediation_watch_delivery_audit_watch_delivery", actor,
+        {"audit_watch_hash": watch["watch_delivery_audit_watch_hash"],
+         "payload_hash": payload_hash,
+         "audit_watch_delivery_hash": delivery_hash,
+         "verdict": verdict, "counts": counts}, now)
+    lines = ["# Team sync ack remediation watch delivery audit watch delivery", "",
+             f"- verdict: `{verdict}`",
+             f"- handed_off: {handed}  targets: "
+             f"{len(outcomes)}",
+             f"- audit_watch_delivery_hash: `{delivery_hash}`",
+             ""]
+    for row in outcomes[:50]:
+        lines.append(
+            "- {who}/{channel}: {outcome}".format(
+                who=html.escape(row["recipient"])
+                .replace("|", "\\|"),
+                channel=row["channel"],
+                outcome=row["outcome"]))
+    lines.append("")
+    lines.append("Audit watch delivery hands the re-derived watch summary to the injected seam only; fixture != live, handed_off != delivered, ack != fixed, cleared != fixed.")
+    return {**core, "audit_watch_delivery_hash": delivery_hash,
+            "payload": payload,
+            "digest_markdown": "\n".join(lines),
+            "outcome_vocabulary": list(_REMEDIATION_AUDIT_WATCH_DELIVERY_OUTCOMES),
+            "receipt_hash": receipt["hash"],
+            "external_send_performed_by_organ": False,
+            "send_performed_by_injected_seam": bool(handed),
+            "proof_note": "audit watch delivery re-derives the audit watch from the hash-verified previous delivery-audit receipt and the watch delivery receipt supplied again and hands its summary to an injected sender under strict authorization; dedupe/cooldown suppress repeats named, bounded retry dead-letters named, fixture != live, ack != fixed, cleared != fixed"}
+
+
+def _delivery_ack_remediation_watch_delivery_audit_watch_delivery_verify(state, params, now):
+    supplied = _object_param(params.get("audit_watch_delivery"),
+                             "audit_watch_delivery")
+    if supplied is None or not isinstance(supplied, dict) \
+            or supplied.get("schema") != REMEDIATION_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_SCHEMA:
+        raise TeamOSError(
+            f"audit_watch_delivery must be a "
+            f"{REMEDIATION_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_SCHEMA} object from delivery_ack_remediation_watch_delivery_audit_watch_delivery")
+    secret = _secret_shaped(supplied)
+    if secret:
+        raise TeamOSError(
+            f"secret-shaped audit watch delivery receipt "
+            f"refused ({secret})", "unauthorized")
+    mismatches = []
+    supplied_core = {field: supplied.get(field)
+                     for field in _REMEDIATION_AUDIT_WATCH_DELIVERY_CORE_FIELDS}
+    try:
+        hash_ok = supplied.get("audit_watch_delivery_hash") == \
+            _hash(supplied_core)
+    except (TypeError, ValueError):
+        hash_ok = False
+    if not hash_ok:
+        mismatches.append("audit_watch_delivery_hash_mismatch")
+    if supplied.get("fixed_claimed") is not False:
+        mismatches.append("fixed_claimed_mismatch")
+    payload = supplied.get("payload")
+    if isinstance(payload, dict):
+        stable = {
+            key: value for key, value in payload.items()
+            if key not in ("audit_watch_hash",
+                           "current_watch_delivery_audit_hash")}
+        if _hash(stable) != supplied.get("payload_hash"):
+            mismatches.append("payload_hash_mismatch")
+    outcomes = supplied.get("outcomes")
+    if not isinstance(outcomes, list) or any(
+            not isinstance(row, dict)
+            or row.get("outcome") not in _REMEDIATION_AUDIT_WATCH_DELIVERY_OUTCOMES
+            for row in outcomes):
+        mismatches.append("outcome_vocabulary_mismatch")
+        outcomes = outcomes if isinstance(outcomes, list) \
+            else []
+    params_in = supplied.get("params") or {}
+    prev = params_in.get("chain_genesis") \
+        if isinstance(params_in, dict) else None
+    book = _remediation_audit_watch_delivery_ledger(state)
+    for row in outcomes:
+        if not isinstance(row, dict):
+            continue
+        if row.get("prev") != prev:
+            mismatches.append("receipt_chain_break")
+        body = {field: row.get(field) for field in (
+            "recipient", "channel", "dedupe_key",
+            "outcome", "attempts", "evidence_class",
+            "sender_receipt_id", "prev")}
+        body.update({
+            "payload_hash": supplied.get("payload_hash"),
+            "audit_watch_hash": supplied.get("audit_watch_hash"),
+            "at": supplied.get("delivered_at")})
+        try:
+            row_ok = row.get("receipt_hash") == _hash(body)
+        except (TypeError, ValueError):
+            row_ok = False
+        if not row_ok:
+            mismatches.append("outcome_receipt_mismatch")
+        prev = row.get("receipt_hash")
+        if row.get("outcome") in (
+                "handed_off_live", "handed_off_fixture",
+                "dead_lettered"):
+            entry = book["entries"].get(
+                row.get("dedupe_key"))
+            if entry is None:
+                mismatches.append("ledger_entry_missing")
+            elif entry.get("status") != row.get("outcome"):
+                mismatches.append("ledger_status_drift")
+        if row.get("outcome") == "handed_off_live" and \
+                row.get("evidence_class") != "live":
+            mismatches.append("fixture_as_live")
+        if row.get("outcome") == "handed_off_fixture" and \
+                row.get("evidence_class") == "live":
+            mismatches.append("live_as_fixture")
+    counts = {}
+    for row in outcomes:
+        if isinstance(row, dict):
+            counts[row.get("outcome")] = \
+                counts.get(row.get("outcome"), 0) + 1
+    summary = supplied.get("summary") or {}
+    if summary.get("outcome_counts") != counts or \
+            summary.get("targets") != len(outcomes):
+        mismatches.append("summary_recount_mismatch")
+    return {
+        "verified": not mismatches,
+        "mismatches": sorted(set(mismatches)),
+        "audit_watch_delivery_hash":
+            supplied.get("audit_watch_delivery_hash"),
+        "verdict": supplied.get("verdict"),
+        "fixed_claimed": False,
+        "proof_note": "verify re-derives the delivery "
+                      "receipt hash, outcome chain and "
+                      "ledger entries; unkeyed-hash "
+                      "consistency is not authenticity, "
+                      "fixture != live, handed_off != "
+                      "delivered, ack != fixed, cleared != fixed"}
+
+
 _LEGACY_STATES = {
     "open": "active", "in_progress": "active", "active": "active",
     "claimed": "active", "waiting": "blocked", "blocked": "blocked",
@@ -7810,6 +8355,9 @@ _PLAIN = (
     (re.compile(r"^(?:sync ack remediation watch delivery audit|"
                 r"audit sync ack remediation watch delivery watch delivery)$"),
      "delivery_ack_remediation_watch_delivery_audit", {}),
+    # Plain words can never authorize an audit-watch send.
+    (re.compile(r"^(?:deliver sync ack remediation watch delivery audit watch)$"),
+     "delivery_ack_remediation_watch_delivery_audit_watch_delivery", {}),
     # Plain words can never authorize a send: this routes to the
     # delivery action, which refuses without strict-boolean
     # authorization and an injected sender seam.
@@ -7890,6 +8438,8 @@ _ACTIONS = {
         _delivery_ack_remediation_execute,
     "delivery_ack_remediation_watch_delivery":
         _delivery_ack_remediation_watch_delivery,
+    "delivery_ack_remediation_watch_delivery_audit_watch_delivery":
+        _delivery_ack_remediation_watch_delivery_audit_watch_delivery,
     "migrate_claims": _migrate_claims,
 }
 
@@ -7912,7 +8462,8 @@ TRANSPORT_READ_ACTIONS = ("transport_status",
                           "delivery_ack_remediation_watch",
                           "delivery_ack_remediation_watch_delivery_verify",
                           "delivery_ack_remediation_watch_delivery_audit",
-                          "delivery_ack_remediation_watch_delivery_audit_watch")
+                          "delivery_ack_remediation_watch_delivery_audit_watch",
+                          "delivery_ack_remediation_watch_delivery_audit_watch_delivery_verify")
 _TRANSPORT_READS = {
     "transport_status": _transport_status,
     "transport_retry_plan": _transport_retry_plan,
@@ -7939,6 +8490,8 @@ _TRANSPORT_READS = {
         _delivery_ack_remediation_watch_delivery_audit,
     "delivery_ack_remediation_watch_delivery_audit_watch":
         _delivery_ack_remediation_watch_delivery_audit_watch,
+    "delivery_ack_remediation_watch_delivery_audit_watch_delivery_verify":
+        _delivery_ack_remediation_watch_delivery_audit_watch_delivery_verify,
 }
 READ_ACTIONS = ("snapshot", "train", "verify", "members", "lanes",
                 "decisions") + TRANSPORT_READ_ACTIONS
@@ -7994,6 +8547,7 @@ def team_os(action: str = "snapshot", query: str = "",
             execution: Any = None, previous: Any = None,
             cooldown_seconds: int = 0,
             watch_delivery: Any = None,
+            audit_watch_delivery: Any = None,
             delivery_sender: Any = None,
             delivery_ack_waiter: Any = None,
             delivery_clock: Any = None,
@@ -8077,6 +8631,12 @@ def team_os(action: str = "snapshot", query: str = "",
                       "delivery_ack_remediation_watch_delivery_audit",
                   "ack_remediation_watch_delivery_audit_watch":
                       "delivery_ack_remediation_watch_delivery_audit_watch",
+                  "ack_remediation_watch_delivery_audit_watch_delivery":
+                      "delivery_ack_remediation_watch_delivery_audit_watch_delivery",
+                  "sync_ack_remediation_watch_delivery_audit_watch_delivery":
+                      "delivery_ack_remediation_watch_delivery_audit_watch_delivery",
+                  "verify_ack_remediation_watch_delivery_audit_watch_delivery":
+                      "delivery_ack_remediation_watch_delivery_audit_watch_delivery_verify",
                   "claim_migration": "migrate_claims"}.get(
                       action, action)
         moment = _now(now)
@@ -8123,6 +8683,7 @@ def team_os(action: str = "snapshot", query: str = "",
                   "previous": previous,
                   "cooldown_seconds": cooldown_seconds,
                   "watch_delivery": watch_delivery,
+                  "audit_watch_delivery": audit_watch_delivery,
                   # Injected seams are Python-caller only; they
                   # never ride JSON, receipts, or the endpoint.
                   "_delivery_sender": delivery_sender,
@@ -8322,6 +8883,10 @@ def register(registry: Any) -> None:
                 Capability.DB_READ,
             "delivery_ack_remediation_watch_delivery_audit_watch":
                 Capability.DB_READ,
+            "delivery_ack_remediation_watch_delivery_audit_watch_delivery":
+                Capability.DB_WRITE,
+            "delivery_ack_remediation_watch_delivery_audit_watch_delivery_verify":
+                Capability.DB_READ,
         },        needs_brain=False,
         annotations={"idempotent": False, "open_world": False},
         metadata={"graph": {
@@ -8346,7 +8911,8 @@ def register(registry: Any) -> None:
                         "team.ack-remediation-audit",
                         "team.ack-remediation-watch",
                         "team.ack-remediation-watch-delivery",
-                        "team.ack-remediation-watch-delivery-audit"],
+                        "team.ack-remediation-watch-delivery-audit",
+                        "team.ack-remediation-watch-delivery-audit-watch-delivery"],
             "cost": ["local"],
             "latency": ["local"],
             "idempotency": "false",
@@ -8376,10 +8942,11 @@ def register(registry: Any) -> None:
                       "delivery_ack_remediation_watch|"
                       "delivery_ack_remediation_watch_delivery_verify|"
                       "delivery_ack_remediation_watch_delivery_audit|"
-                      "delivery_ack_remediation_watch_delivery_audit_watch "
+                      "delivery_ack_remediation_watch_delivery_audit_watch|"
+                      "delivery_ack_remediation_watch_delivery_audit_watch_delivery_verify "
                       "(pure reads) | "
-                      "delivery_ack_remediation_watch_delivery "
-                      "(write) | plain",
+                      "delivery_ack_remediation_watch_delivery|delivery_ack_remediation_watch_delivery_audit_watch_delivery "
+                      "(writes) | plain",
             "query": "str — plain words for action=plain",
             "member": "str — acting member name (required for "
                       "mutations; lane owner unless override)",
@@ -8503,6 +9070,7 @@ def register(registry: Any) -> None:
                   "sync ack remediation audit",
                   "sync ack remediation watch",
                   "deliver sync ack remediation watch",
+                  "deliver sync ack remediation watch delivery audit watch",
                   "sync ack remediation watch delivery audit",
                   "render board as markdown",
                   "render board as html",
@@ -8553,7 +9121,8 @@ def register(registry: Any) -> None:
                      execution: Any = None,
                      previous: Any = None,
                      cooldown_seconds: int = 0,
-                     watch_delivery: Any = None) -> dict[str, Any]:
+                     watch_delivery: Any = None,
+                     audit_watch_delivery: Any = None) -> dict[str, Any]:
         return team_os(            action=action, query=query, member=member, lane=lane,
             title=title, department=department,
             departments=departments, files=files,
@@ -8587,4 +9156,5 @@ def register(registry: Any) -> None:
             max_steps=max_steps, execution=execution,
             previous=previous,
             cooldown_seconds=cooldown_seconds,
-            watch_delivery=watch_delivery)
+            watch_delivery=watch_delivery,
+            audit_watch_delivery=audit_watch_delivery)
