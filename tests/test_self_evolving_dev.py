@@ -3066,5 +3066,205 @@ class BoardDeliveryReconcileTests(unittest.TestCase):
                       endpoint)
 
 
+
+class BoardDeliveryRemediationTests(unittest.TestCase):
+    def _applied_record(self):
+        encoded = _encode()
+        ack = _decode(encoded)["receipt"]
+        out = self_evolving_dev(
+            "board_delivery_deliver",
+            transport=_delivery_spec(encoded),
+            sender=_live_sender(ack=ack))
+        assert out["status"] == "applied", out
+        return encoded, out["record"]
+
+    def _plan(self, records, **over):
+        spec = {"records": records,
+                "now": "2026-12-25T20:12:00Z"}
+        spec.update(over)
+        return self_evolving_dev(
+            "board_delivery_remediation_plan", transport=spec)
+
+    def test_remediation_clean_verify_pure_plain(self):
+        encoded, record = self._applied_record()
+        snapshot = copy.deepcopy(record)
+        out = self._plan(
+            [record], envelopes=[encoded["envelope"]],
+            expected=[{"recipient": "Striker",
+                       "channel": "telegram",
+                       "envelope_hash":
+                           encoded["envelope"]
+                           ["envelope_hash"]}])
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["verdict"], "remediation_none")
+        self.assertEqual(out["steps"], [])
+        self.assertEqual(out["reconcile_verdict"],
+                         "reconcile_clean")
+        self.assertIn(out["plan_hash"],
+                      out["digest_markdown"])
+        self.assertFalse(out["merge_authorized"])
+        self.assertFalse(out["external_send_performed"])
+        self.assertEqual(record, snapshot)  # pure read
+        # Every reconcile finding kind has a mapping.
+        self.assertEqual(
+            set(evolve_module._BOARD_REMEDIATION_MAP),
+            set(evolve_module._RECONCILE_FINDING_SEVERITY))
+        verify = self_evolving_dev(
+            "board_delivery_remediation_verify",
+            transport={"remediation": out, "records": [record],
+                       "envelopes": [encoded["envelope"]]})
+        self.assertTrue(verify["verified"], verify)
+        self.assertEqual(verify["mismatches"], [])
+        plain = self_evolving_dev(
+            "ask", text="board delivery remediation plan",
+            transport={"records": [record],
+                       "now": "2026-12-25T20:12:00Z"})
+        self.assertEqual(
+            plain["action"],
+            "board_delivery_remediation_plan")
+        plain = self_evolving_dev(
+            "ask",
+            text="verify board delivery remediation plan",
+            transport={"remediation": out,
+                       "records": [record],
+                       "envelopes": [encoded["envelope"]]})
+        self.assertTrue(plain["verified"], plain)
+
+    def test_remediation_fixture_claim_blocking_steps(self):
+        encoded = _encode()
+
+        def fixture_sender(channel, recipient, chunk, index,
+                           count, envelope_id):
+            return {"ok": True, "external_ref": f"fx-{index}"}
+
+        record = self_evolving_dev(
+            "board_delivery_deliver",
+            transport=_delivery_spec(encoded),
+            sender=fixture_sender)["record"]
+        forged = copy.deepcopy(record)
+        forged["status"] = "applied"
+        forged["proof_level"] = "applied"
+        forged["proof"] = {"encoded": True, "handed_off": True,
+                           "received": True, "applied": True}
+        forged = evolve_module._seal_delivery_record(forged)
+        out = self._plan([forged])
+        self.assertEqual(out["verdict"],
+                         "remediation_blocking", out["steps"])
+        by_finding = {s["finding_kind"]: s
+                      for s in out["steps"]}
+        self.assertEqual(
+            by_finding["fixture_proof_claim"]["action_kind"],
+            "downgrade_proof_claim")
+        self.assertTrue(
+            by_finding["fixture_proof_claim"]["blocking"])
+        self.assertEqual(
+            by_finding["live_proof_without_ack"]
+            ["action_kind"], "downgrade_proof_claim")
+        for step in out["steps"]:
+            self.assertFalse(step["executes"])
+            self.assertIn(step["action_kind"],
+                          out["action_kinds_vocabulary"])
+
+    def test_remediation_partial_and_missing_need_sender(self):
+        encoded = _encode()
+        partial = self_evolving_dev(
+            "board_delivery_deliver",
+            transport=_delivery_spec(encoded),
+            sender=_live_sender(fail_chunks=(2,)))["record"]
+        out = self._plan(
+            [partial],
+            expected=[{"recipient": "Vrede",
+                       "channel": "file"}])
+        by_finding = {s["finding_kind"]: s
+                      for s in out["steps"]}
+        replay = by_finding["partial_delivery"]
+        self.assertEqual(replay["action_kind"],
+                         "replay_failed_chunks")
+        self.assertTrue(replay["requires_strict_grant"])
+        self.assertTrue(replay["requires_injected_sender"])
+        missing = by_finding["expected_target_missing"]
+        self.assertEqual(missing["action_kind"],
+                         "deliver_missing_target")
+        self.assertTrue(missing["blocking"])
+        self.assertGreaterEqual(
+            out["summary"]["grant_steps"], 2)
+        self.assertFalse(out["external_send_performed"])
+
+    def test_remediation_stale_ack_is_not_fixed_by_ack(self):
+        encoded = _encode()
+        pending = self_evolving_dev(
+            "board_delivery_deliver",
+            transport=_delivery_spec(encoded),
+            sender=_live_sender())["record"]
+        out = self._plan([pending],
+                         now="2026-12-25T22:12:00Z",
+                         stale_after_seconds=3600)
+        by_finding = {s["finding_kind"]: s
+                      for s in out["steps"]}
+        step = by_finding["stale_pending_ack"]
+        self.assertEqual(step["action_kind"],
+                         "await_or_replay_ack")
+        self.assertIn("not itself the fix",
+                      step["instruction"])
+        self.assertIn("ack is not the finding fixed",
+                      out["proof_note"])
+
+    def test_remediation_verify_tamper_and_drift(self):
+        _encoded, record = self._applied_record()
+        out = self._plan([record])
+        forged = {**out, "verdict": "remediation_blocking"}
+        verify = self_evolving_dev(
+            "board_delivery_remediation_verify",
+            transport={"remediation": forged,
+                       "records": [record]})
+        self.assertFalse(verify["verified"])
+        self.assertIn("plan_hash_mismatch",
+                      verify["mismatches"])
+        bad = self_evolving_dev(
+            "board_delivery_remediation_verify",
+            transport={"remediation": {"schema": "nope"},
+                       "records": [record]})
+        self.assertFalse(bad["ok"])
+        verify = self_evolving_dev(
+            "board_delivery_remediation_verify",
+            transport={"remediation": out,
+                       "records": [record, record]})
+        self.assertFalse(verify["verified"])
+        self.assertIn("reconcile_changed_since_plan",
+                      verify["mismatches"])
+
+    def test_remediation_bounds_secret_endpoint_parity(self):
+        _encoded, record = self._applied_record()
+        for spec in ({"records": [record], "max_steps": True},
+                     {"records": [record], "max_steps": 513},
+                     {"records": [record], "max_steps": -1},
+                     {"records": "nope"}):
+            out = self_evolving_dev(
+                "board_delivery_remediation_plan",
+                transport=spec)
+            self.assertFalse(out["ok"], spec)
+        truncated = self._plan(
+            [record, record], max_steps=1)
+        self.assertTrue(truncated["ok"], truncated)
+        self.assertLessEqual(len(truncated["steps"]), 1)
+        secret = "sk-" + "A" * 40
+        leaky = copy.deepcopy(record)
+        leaky["note"] = secret
+        out = self._plan([leaky])
+        self.assertFalse(out["ok"])
+        self.assertNotIn(secret, json.dumps(out))
+        status = self_evolving_dev()
+        for action in ("board_delivery_remediation_plan",
+                       "board_delivery_remediation_verify"):
+            self.assertIn(action, status["actions"])
+        import pathlib
+        endpoint = pathlib.Path(
+            "nomorals/api/devon_endpoints.py").read_text()
+        self.assertIn("board_delivery_remediation_plan",
+                      endpoint)
+        self.assertIn("board_delivery_remediation_verify",
+                      endpoint)
+
+
 if __name__ == "__main__":
     unittest.main()
