@@ -428,3 +428,105 @@ class MemoryRecallLedgerWatchTests(unittest.TestCase):
         self.assertEqual(out["verdict"], "pass", out)
         self.assertIn("deliver_ledger_watch",
                       memory_recall()["actions"])
+
+
+class MemoryRecallLedgerWatchDeliveryTests(unittest.TestCase):
+    def _receipt(self, attempt=1):
+        return MemoryRecallLedgerTests()._receipt(attempt)
+    def _alerting(self):
+        # History rewrite at threshold: watch alerts.
+        return {"previous": [self._receipt(1), self._receipt(2)],
+                "current": [self._receipt(1)],
+                "watch": {"threshold": 1, "consecutive_failures": 0}}
+    def _deliver(self, payload, delivery=None):
+        return call(action="deliver_ledger_watch_delivery",
+                    ledger=json.dumps(payload),
+                    delivery=json.dumps(delivery or
+                                        {"target": "ops"}))
+    def test_alert_needed_receipt_only_sends_nothing(self):
+        out = self._deliver(self._alerting())
+        self.assertTrue(out["watch"]["alert"], out)
+        d = out["delivery"]
+        self.assertTrue(d["needed"])
+        self.assertFalse(d["sent"])
+        self.assertFalse(out["external_send"])
+        self.assertFalse(d["sender_injected"])
+        self.assertTrue(d["retryable"])
+        self.assertEqual(d["next_action"], "retry_attempt_2")
+        self.assertFalse(d["live_proven"])
+        self.assertTrue(d["fixture_is_not_live"])
+        self.assertFalse(d["fixed"])
+        self.assertNotIn('"ops"', json.dumps(out))
+    def test_no_alert_no_delivery_needed(self):
+        payload = {"previous": [], "current": [self._receipt(1)],
+                   "watch": {"threshold": 1}}
+        out = self._deliver(payload)
+        self.assertEqual(out["watch"]["verdict"], "pass", out)
+        self.assertFalse(out["delivery"]["needed"])
+        self.assertEqual(out["delivery"]["next_action"],
+                         "no_delivery_needed")
+        self.assertFalse(out["external_send"])
+    def test_dedupe_and_exhaustion_and_ack_not_fixed(self):
+        first = self._deliver(self._alerting(),
+                              {"target": "ops", "attempt": 3,
+                               "acknowledged": True})
+        d = first["delivery"]
+        self.assertEqual(d["next_action"], "exhausted_escalate_host")
+        self.assertFalse(d["retryable"])
+        self.assertTrue(d["ack_is_not_fixed"])
+        again = self._deliver(
+            self._alerting(),
+            {"target": "ops",
+             "previous_ledger_sha256": d["ledger_sha256"]})
+        self.assertTrue(again["delivery"]["deduped"])
+        self.assertFalse(again["delivery"]["needed"])
+        self.assertEqual(again["delivery"]["next_action"],
+                         "no_delivery_needed")
+    def test_receipt_verifies_and_appends_to_ledger(self):
+        d = self._deliver(self._alerting())["delivery"]
+        verified = call(action="deliver_verify",
+                        delivery=json.dumps(d))
+        self.assertEqual(verified["verdict"], "pass", verified)
+        ledger = call(action="deliver_ledger",
+                      ledger=json.dumps([d]))
+        self.assertEqual(ledger["verdict"], "pass", ledger)
+        self.assertEqual(ledger["next_action"], "retry_attempt_2")
+        from nomorals.tools.memory_recall import (
+            deliver_ledger_watch_alert)
+        sent_to = []
+        live = deliver_ledger_watch_alert(
+            self._alerting(), {"target": "ops"},
+            sender=sent_to.append)
+        self.assertTrue(live["delivery"]["sent"])
+        self.assertTrue(live["external_send"])
+        self.assertEqual(len(sent_to), 1)
+        self.assertEqual(live["delivery"]["next_action"],
+                         "none_already_sent")
+        def boom(_receipt):
+            raise RuntimeError("down")
+        failed = deliver_ledger_watch_alert(
+            self._alerting(), {"target": "ops"}, sender=boom)
+        self.assertFalse(failed["delivery"]["sent"])
+        self.assertEqual(failed["delivery"]["sender_error"],
+                         "RuntimeError")
+        self.assertTrue(failed["delivery"]["retryable"])
+        forged = dict(d, sent=True, external_send=True)
+        bad = call(action="deliver_verify",
+                   delivery=json.dumps(forged))
+        self.assertEqual(bad["verdict"], "fail")
+    def test_caps_secret_and_plain_word(self):
+        over = self._deliver(self._alerting(),
+                             {"target": "ops", "attempt": 99})
+        self.assertFalse(over["ok"])
+        self.assertEqual(over["error_kind"], "cap_exceeded")
+        token = "ghp_" + "a" * 24
+        secret = self._deliver(self._alerting(), {"target": token})
+        self.assertFalse(secret["ok"])
+        self.assertEqual(secret["error_kind"], "secret_refused")
+        self.assertNotIn(token, json.dumps(secret))
+        out = call(query="ledger watch delivery",
+                   ledger=json.dumps(self._alerting()),
+                   delivery=json.dumps({"target": "ops"}))
+        self.assertTrue(out["delivery"]["needed"], out)
+        self.assertIn("deliver_ledger_watch_delivery",
+                      memory_recall()["actions"])
