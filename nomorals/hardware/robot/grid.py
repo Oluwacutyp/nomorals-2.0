@@ -44,6 +44,11 @@ def _grid_workers(workers: int | None, items: int) -> int:
     still force any width (unlimited override); results are
     identical at every width.
     """
+    if workers is not None and (isinstance(workers, bool)
+                                 or not isinstance(workers, int)
+                                 or workers < 1):
+        raise RobotError(
+            "bad_scan", "workers must be a positive integer")
     width = workers
     if width is None:
         raw = (os.environ.get("NM_HARDWARE_GRID_WORKERS") or "").strip()
@@ -60,10 +65,17 @@ class OccupancyGrid:
     def __init__(self, width_m: float = 20.0, height_m: float = 20.0,
                  cell_m: float = 0.05,
                  origin_x: float = -10.0, origin_y: float = -10.0) -> None:
+        for value in (width_m, height_m, cell_m, origin_x, origin_y):
+            if isinstance(value, bool) or not isinstance(
+                    value, (int, float)) or not math.isfinite(value):
+                raise RobotError(
+                    "bad_scan", "grid dims must be finite numbers")
         if width_m <= 0 or height_m <= 0 or cell_m <= 0:
             raise RobotError(
-                "bad_scan",
-                f"grid dims must be positive, got {width_m}x{height_m}@{cell_m}")
+                "bad_scan", "grid dims must be positive")
+        if (width_m / cell_m) * (height_m / cell_m) > 64_000_000:
+            raise RobotError(
+                "bad_scan", "grid would exceed 64M cells")
         self.width_m = float(width_m)
         self.height_m = float(height_m)
         self.cell_m = float(cell_m)
@@ -205,6 +217,9 @@ class OccupancyGrid:
         note this differs from per-beam clamping only when a cell
         would saturate mid-scan, where merged-then-clamped is the
         more honest evidence sum)."""
+        if not isinstance(pose, Pose) or not isinstance(scan, Scan):
+            raise RobotError(
+                "bad_scan", "update needs a Pose and a Scan")
         origin = self.to_cell(pose.x, pose.y)
         beams = list(zip(scan.angles, scan.ranges, strict=True))
         width = _grid_workers(workers, len(beams))
@@ -255,7 +270,10 @@ class OccupancyGrid:
         over (dx, dy, dθ) around the given pose, maximizing the
         scan's log-odds score. Refuses when the grid has too little
         in it to match against (a match on an empty map is a fake)."""
-        known = sum(1 for value in self._cells if abs(value) > 0.05)
+        if not isinstance(pose, Pose) or not isinstance(scan, Scan):
+            raise RobotError(
+                "bad_scan", "localize needs a Pose and a Scan")
+        known = self._tally[0]
         if known < 20:
             raise RobotError(
                 "pose_unknown",
@@ -317,10 +335,12 @@ class OccupancyGrid:
 
         Compares in log-odds space: no exp() per cell over a
         160k-cell grid."""
-        if not 0.0 < threshold < 1.0:
+        if isinstance(threshold, bool) or not isinstance(
+                threshold, (int, float)) \
+                or not math.isfinite(threshold) \
+                or not 0.0 < threshold < 1.0:
             raise RobotError(
-                "bad_scan",
-                f"occupancy threshold must be in (0, 1), got {threshold}")
+                "bad_scan", "occupancy threshold must be in (0, 1)")
         limit = math.log(threshold / (1.0 - threshold))
         out = []
         cells = self._cells
@@ -336,6 +356,10 @@ class OccupancyGrid:
         """The map as text: '#' occupied, '.' free, ' ' unknown.
         Downsampled to ``width`` columns; the robot's pose is not
         drawn here (the caller knows it)."""
+        if isinstance(width, bool) or not isinstance(width, int) \
+                or not 1 <= width <= 10000:
+            raise RobotError(
+                "bad_scan", "ascii width must be an integer 1..10000")
         step_x = max(1, self.width // width)
         # Text cells are ~twice as tall as wide, so step twice as
         # far vertically to keep the map's aspect honest.
@@ -383,7 +407,13 @@ class OccupancyGrid:
     # ── persistence ────────────────────────────────────────────────
     def save(self, path: str | Path) -> dict:
         """Save the grid as JSON (log-odds packed as base64 floats)."""
+        if not isinstance(path, (str, os.PathLike)) \
+                or not str(path).strip():
+            raise RobotError("bad_scan", "grid path must be non-blank")
         path = Path(path)
+        if path.is_symlink() or path.parent.is_symlink():
+            raise RobotError(
+                "bad_scan", "refusing to write through a symlink")
         path.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "width_m": self.width_m, "height_m": self.height_m,
@@ -392,27 +422,68 @@ class OccupancyGrid:
             "observations": self.observations,
             "cells_b64": base64.b64encode(self._cells.tobytes()).decode("ascii"),
         }
-        path.write_text(json.dumps(payload), encoding="utf-8")
+        tmp = path.with_name(path.name + ".tmp")
+        if tmp.is_symlink():
+            raise RobotError(
+                "bad_scan", "refusing to write through a symlink")
+        tmp.write_text(json.dumps(payload), encoding="utf-8")
+        os.replace(tmp, path)
         return {"path": str(path), "cells": self.width * self.height,
                 "observations": self.observations}
 
     @classmethod
     def load(cls, path: str | Path) -> OccupancyGrid:
-        """Load a grid saved by :meth:`save`."""
-        raw = json.loads(Path(path).read_text(encoding="utf-8"))
-        grid = cls(width_m=raw["width_m"], height_m=raw["height_m"],
-                   cell_m=raw["cell_m"],
-                   origin_x=raw["origin_x"], origin_y=raw["origin_y"])
-        blob = base64.b64decode(raw["cells_b64"])
+        """Load a grid saved by :meth:`save`.
+
+        A damaged record refuses by name (``bad_scan``) with its
+        bytes preserved — never silently emptied, never echoed."""
+        if not isinstance(path, (str, os.PathLike)) \
+                or not str(path).strip():
+            raise RobotError("bad_scan", "grid path must be non-blank")
+        path = Path(path)
+        if path.is_symlink():
+            raise RobotError(
+                "bad_scan", "refusing to read through a symlink")
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            raise
+        except (OSError, ValueError) as exc:
+            raise RobotError(
+                "bad_scan", "saved grid is damaged") from exc
+        if not isinstance(raw, dict):
+            raise RobotError("bad_scan", "saved grid is damaged")
+        try:
+            grid = cls(width_m=raw["width_m"],
+                       height_m=raw["height_m"],
+                       cell_m=raw["cell_m"],
+                       origin_x=raw["origin_x"],
+                       origin_y=raw["origin_y"])
+            blob = base64.b64decode(raw["cells_b64"], validate=True)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise RobotError(
+                "bad_scan", "saved grid is damaged") from exc
         cells = array("f")
-        cells.frombytes(blob)
+        try:
+            cells.frombytes(blob)
+        except ValueError as exc:
+            raise RobotError(
+                "bad_scan", "saved grid is damaged") from exc
         if len(cells) != grid.width * grid.height:
             raise RobotError(
                 "bad_scan",
-                f"saved grid has {len(cells)} cells, expected "
-                f"{grid.width * grid.height}")
+                "saved grid cell count does not match its dims")
+        if any(not math.isfinite(v) or v < L_MIN or v > L_MAX
+               for v in cells):
+            raise RobotError(
+                "bad_scan", "saved grid cells are damaged")
+        observations = raw.get("observations", 0)
+        if isinstance(observations, bool) or not isinstance(
+                observations, int) or observations < 0:
+            raise RobotError(
+                "bad_scan", "saved grid observations are damaged")
         grid._cells = cells
-        grid.observations = int(raw.get("observations", 0))
+        grid.observations = observations
         tally = [0, 0, 0]
         for value in cells:
             flags = cls._classify(value)

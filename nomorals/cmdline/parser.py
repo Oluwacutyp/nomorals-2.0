@@ -6095,13 +6095,21 @@ def _build_cmd_robot_119(sub: Any, _shared: dict[str, Any]) -> None:
                      "--steps JSON [NAME] | serve [NAME] | unserve [NAME] | "
                      "served | blink [NAME] | battery [NAME] | attach "
                      "--kind loopback|serial [--port PATH] [NAME] | detach "
-                     "[NAME] | drop [NAME] | export --output DIR [NAME]"),
+                     "[NAME] | drop [NAME] | export --output DIR [NAME] | "
+                     "home | actions [FILTER] | errors [FILTER]"),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     robot.add_argument("--json", action="store_true",
                        help="Output as JSON")
     robot_sub = robot.add_subparsers(dest="robot_action", required=True)
     robot_sub.add_parser("list", help="robots now")
+    robot_sub.add_parser("home", help="robot home directory")
+    r_actions = robot_sub.add_parser("actions", help="action catalogue")
+    r_actions.add_argument("robot_arg", nargs="?", default=None,
+                           help="filter")
+    r_errors = robot_sub.add_parser("errors", help="error codes")
+    r_errors.add_argument("robot_arg", nargs="?", default=None,
+                          help="filter")
     r_create = robot_sub.add_parser("create", help="make a robot")
     r_create.add_argument("robot", nargs="?", default="",
                           help="robot name (default default)")
@@ -6140,6 +6148,10 @@ def _build_cmd_robot_119(sub: Any, _shared: dict[str, Any]) -> None:
                         help="depth row JSON: [metres...]")
     r_scan.add_argument("--fov", type=float, default=None,
                         help="field of view in degrees (depth rows)")
+    r_scan.add_argument("--max-range", type=float, default=None,
+                        dest="max_range", help="sensor max range (m)")
+    r_scan.add_argument("--beams", type=int, default=None,
+                        help="beam count (cloudcam scans)")
     r_map = robot_sub.add_parser("map", help="counts + ascii map")
     r_map.add_argument("robot", nargs="?", default="",
                        help="robot name (default default)")
@@ -6154,6 +6166,14 @@ def _build_cmd_robot_119(sub: Any, _shared: dict[str, Any]) -> None:
                        help="cloudcam (instead of --ranges)")
     r_loc.add_argument("--session", default="",
                        help="cloudcam session name")
+    r_loc.add_argument("--depths", default="",
+                       help="depth row JSON: [metres...]")
+    r_loc.add_argument("--fov", type=float, default=None,
+                       help="field of view in degrees (depth rows)")
+    r_loc.add_argument("--max-range", type=float, default=None,
+                       dest="max_range", help="sensor max range (m)")
+    r_loc.add_argument("--beams", type=int, default=None,
+                       help="beam count (cloudcam scans)")
     r_plan = robot_sub.add_parser("plan", help="scripted drive")
     r_plan.add_argument("--steps", required=True,
                         help="plan JSON: [{m1, m2, seconds}...]")

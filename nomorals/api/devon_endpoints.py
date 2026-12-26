@@ -567,6 +567,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/facemcap", "devon_facemcap"),
     ("GET", "/v1/devon/kinect", "devon_kinect"),
     ("POST", "/v1/devon/kinect", "devon_kinect"),
+    ("GET", "/v1/devon/robot", "devon_robot"),
+    ("POST", "/v1/devon/robot", "devon_robot"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -806,6 +808,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/facemcap": "Facemcap load/drive/export/render/attach/drop + reads (JSON {action, query, name, path, mapping, root, fps, rig, render_dir, export, output, show, index, limit, offset}; writes POST-only so a recording/mapping/output path never rides a query string, fps 0 refused and never widened while frame index 0 is the first frame, mapping/root/fps belong to a .csv load only, a damaged replacement leaves the old take loaded and export/render write atomically, no take/rig/show/file/frame 404, damaged recording/mapping or symlinked input or output 403, missing Pillow or unwritable output 503, organ failure 502)",
     "GET /v1/devon/kinect": "Kinect status/home/actions/info/devices/device/enums/enum/config/libraries/parity/attribution reads paged (?action=enums&limit=2&offset=2 | ?action=enum&name=depth_mode | ?action=device&index=0; reads create nothing and never start the cameras, a missing SDK/device is a report with sdk_present/device_count, device index 0 is the first device, no device 404, no SDK for a device read 503, provenance the owner's own sensor and SDK)",
     "POST /v1/devon/kinect": "Kinect probe + reads (JSON {action, query, name, index, frames, timeout_ms, limit, offset}; probe POST-only so a frame count and capture timeout never ride a query string and cameras never start from a GET, frames 0 is enumeration-only while timeout_ms 0 is refused and never widened, frames/timeout_ms belong to probe only, no device 404, no SDK for a device read 503, organ failure 502)",
+    "GET /v1/devon/robot": "Robot status/home/actions/list/served/map/errors reads paged (?action=list&limit=2&offset=2 | ?action=status&name=<robot> | ?action=map&name=<robot>&width=40; reads create nothing and a missing robot is 404, never a materialised default, simulated drives labelled simulated, provenance the owner's own robot daemons)",
+    "POST /v1/devon/robot": "Robot create/drive/stop/start/tick/scan/localize/plan/serve/unserve/blink/battery/attach/detach/drop/export + reads (JSON {action, query, name, m1, m2, seconds, dt, source, session, ranges, depths, fov, max_range, beams, steps, host, port, l1, l2, kind, device, baud, output, width, limit, offset}; writes POST-only so scan ranges, plan steps, a serial device path and an export directory never ride a query string and motors never move from a GET, seconds/max_range/fov/baud 0 refused and never widened while dt 0 and serve port 0 are real, loopback-only control serve, export atomic and symlink-refused with no path echoed, no robot/scan/depth 404, refused plan/serve/symlink 403, no serial hardware 503, organ failure 502)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -9448,6 +9452,114 @@ class DevonEndpoints:
                                 or "kinect_failed"),
                             str(out.get("error")
                                 or "kinect failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_robot(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 215: composed robot query; GET reads only
+        # (status/home/actions/list/served/map/errors), every
+        # daemon mutation POST-only so scan ranges, plan steps,
+        # a serial device path and an export directory never
+        # ride a query string and motors never move from a GET.
+        # Home = NM_HOME or ~/.nomorals. Validation runs before
+        # any daemon, device or file is touched; reads create
+        # nothing and a missing robot is 404.
+        from types import SimpleNamespace
+        from nomorals.tools.robot import (
+            robot_is_write, robot_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = {"action", "query", "name", "m1", "m2",
+                   "seconds", "dt", "source", "session",
+                   "ranges", "depths", "fov", "max_range",
+                   "beams", "steps", "host", "port", "l1", "l2",
+                   "kind", "device", "baud", "output", "width",
+                   "limit", "offset"}
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(
+                400, "bad_input",
+                f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None \
+                and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input",
+                            "action must be a string")
+        action = str(raw_action or "status").strip().lower() \
+            .replace("-", "_")
+        if not is_post and robot_is_write(action):
+            raise HttpError(
+                400, "bad_input",
+                f"robot {action} is POST-only")
+        if not is_post:
+            content = sorted(set(src) - {"action", "query",
+                                         "name", "width",
+                                         "limit", "offset"})
+            if content:
+                raise HttpError(
+                    400, "bad_input",
+                    f"{', '.join(content)} is POST-only and never "
+                    "rides a query string")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0),
+                               ("m1", None), ("m2", None),
+                               ("port", None), ("l1", None),
+                               ("l2", None), ("baud", None),
+                               ("beams", None), ("width", None)):
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                fields[name_] = default
+                continue
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                fields[name_] = int(raw)
+            except (TypeError, ValueError):
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name_} must be an integer") from None
+            if isinstance(raw, str) and str(
+                    fields[name_]) != raw.strip().lstrip("+"):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+        for name_ in ("seconds", "dt", "fov", "max_range"):
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                fields[name_] = None
+                continue
+            if isinstance(raw, bool) or not isinstance(
+                    raw, (int, float)):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a number")
+            fields[name_] = raw
+        for name_ in ("query", "name", "source", "session",
+                      "host", "kind", "device", "output"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            fields[name_] = raw or ""
+        for name_ in ("ranges", "depths", "steps"):
+            fields[name_] = src.get(name_)
+        home = os.path.expanduser(
+            (os.environ.get("NM_HOME") or "").strip()
+            or "~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(
+            home_path=home))
+        out = robot_query(
+            action=action, context=context, **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "unavailable": 503,
+                      "upstream": 502}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "robot_failed"),
+                            str(out.get("error")
+                                or "robot failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_hashcrack(self, request: Request) -> tuple[int, str, bytes]:

@@ -34,8 +34,12 @@ class RobotError(Exception):
     """A robot refusal, carrying its stable code."""
 
     def __init__(self, kind: str, detail: str = "") -> None:
-        if kind not in CODES:
-            raise ValueError(f"unknown robot error code {kind!r}")
+        if not isinstance(kind, str) or kind not in CODES:
+            raise ValueError("unknown robot error code")
         self.kind = kind
+        # Detail is a plain-words string; garbage types are
+        # refused, never repr-echoed into a reply.
+        if detail is not None and not isinstance(detail, str):
+            raise ValueError("robot error detail must be a string")
         self.detail = detail or kind
         super().__init__(f"{kind}: {self.detail}")

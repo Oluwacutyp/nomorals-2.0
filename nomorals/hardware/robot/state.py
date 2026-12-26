@@ -28,6 +28,14 @@ class Pose:
     y: float = 0.0
     theta: float = 0.0  # heading, 0 = +x, counter-clockwise positive
 
+    def __post_init__(self) -> None:
+        for value in (self.x, self.y, self.theta):
+            if isinstance(value, bool) or not isinstance(
+                    value, (int, float)) or not math.isfinite(value):
+                raise ValueError("pose values must be finite numbers")
+        self.x, self.y, self.theta = (
+            float(self.x), float(self.y), float(self.theta))
+
     def as_dict(self) -> dict[str, float]:
         return {"x": self.x, "y": self.y, "theta": self.theta,
                 "heading_deg": math.degrees(self.theta)}
@@ -62,13 +70,26 @@ class RobotState:
                                   repr=False, compare=False)
 
     def set_motors(self, m1: int, m2: int) -> None:
-        """Command new motor speeds (clamped to -100..100)."""
+        """Command new motor speeds (clamped to -100..100).
+
+        Garbage types refuse: ``True``/``"50"``/``50.5`` are not
+        motor speeds, and laundering them into one is how a
+        ``"false"`` string drives a robot."""
+        for value in (m1, m2):
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ValueError("motor speeds must be integers")
         with self._lock:
-            self.m1 = max(-100, min(100, int(m1)))
-            self.m2 = max(-100, min(100, int(m2)))
+            self.m1 = max(-100, min(100, m1))
+            self.m2 = max(-100, min(100, m2))
 
     def set_blink(self, l1: int, l2: int) -> None:
-        """Command the two LEDs (0/1 each)."""
+        """Command the two LEDs (0/1 each; ``"false"`` is not off,
+        it is garbage and refuses)."""
+        for value in (l1, l2):
+            if isinstance(value, bool):
+                continue
+            if not isinstance(value, int) or value not in (0, 1):
+                raise ValueError("LED values must be 0 or 1")
         with self._lock:
             self.l1 = 1 if l1 else 0
             self.l2 = 1 if l2 else 0
@@ -83,9 +104,16 @@ class RobotState:
 
     def set_written(self, m1: int, m2: int, l1: int, l2: int) -> None:
         """Record what the hardware confirmed applied."""
+        for value in (m1, m2):
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ValueError("written motor speeds must be integers")
+        for value in (l1, l2):
+            if not isinstance(value, bool) and (
+                    not isinstance(value, int) or value not in (0, 1)):
+                raise ValueError("written LED values must be 0 or 1")
         with self._lock:
-            self.written_m1 = int(m1)
-            self.written_m2 = int(m2)
+            self.written_m1 = m1
+            self.written_m2 = m2
             self.written_l1 = 1 if l1 else 0
             self.written_l2 = 1 if l2 else 0
 

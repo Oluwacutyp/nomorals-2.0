@@ -14,7 +14,7 @@ _log = get_logger(__name__)
 class RuntimeRobotMixin:
     """RuntimeRobotMixin for :class:`PartnerRuntime`."""
 
-    # ── robot daemon: /robot ────────────────────────────────────────
+    # ── robot daemon: /robot ───────────────────────────────────────
     def _control_robot(self, tail: str, chat_key: str,
                        message: Any = None) -> str:
         """Robot daemon — drive a robot, map where it is, find it again.
@@ -44,21 +44,116 @@ class RuntimeRobotMixin:
         /robot detach [name]               drop the hardware
         /robot drop [name]                 forget the robot
         /robot export <dir> [name]         map.pgm + map.json + map.txt
+        /robot home | actions | errors     paged plain-words reads
+
+        Wave 215: delegates to robot_query — the same composed
+        organ the brain tool, CLI and endpoint drive — legacy
+        chat shapes kept.
         """
-        from ...tools.robot import robot_sync
+        from ...tools.robot import robot_query
 
         parts = (tail or "").split()
         if not parts:
             return self._control_robot_help()
-        verb = parts[0]
+        verb = parts[0].lower()
         rest = parts[1:]
         try:
+            kwargs: dict[str, Any] = {"limit": 100}
+            if verb in ("list", "served", "home"):
+                if rest:
+                    return self._control_robot_help()
+            elif verb in ("actions", "errors"):
+                if len(rest) > 1:
+                    return self._control_robot_help()
+                if rest:
+                    kwargs["query"] = rest[0]
+            elif verb in ("create", "status", "stop", "start",
+                          "tick", "map", "serve", "unserve",
+                          "battery", "detach", "drop"):
+                if len(rest) > 1:
+                    return self._control_robot_help()
+                kwargs["name"] = rest[0] if rest else "default"
+            elif verb == "drive":
+                if not rest or len(rest) > 4:
+                    return self._control_robot_help()
+                try:
+                    left = int(rest[0])
+                    right = int(rest[1]) if len(rest) > 1 else left
+                    seconds = (float(rest[2])
+                               if len(rest) > 2 else None)
+                except ValueError:
+                    return self._control_robot_help()
+                kwargs.update(
+                    name=rest[3] if len(rest) > 3 else "default",
+                    m1=left, m2=right, seconds=seconds)
+            elif verb in ("scan", "localize"):
+                if not rest or len(rest) > 3:
+                    return self._control_robot_help()
+                if rest[0] == "cloudcam":
+                    kwargs["source"] = "cloudcam"
+                    if len(rest) > 1:
+                        kwargs["session"] = rest[1]
+                    kwargs["name"] = (rest[2] if len(rest) > 2
+                                      else "default")
+                else:
+                    if len(rest) > 2:
+                        return self._control_robot_help()
+                    try:
+                        kwargs["ranges"] = json.loads(rest[0])
+                    except (ValueError, TypeError):
+                        return self._control_robot_help()
+                    kwargs["name"] = (rest[1] if len(rest) > 1
+                                      else "default")
+            elif verb == "plan":
+                if not rest or len(rest) > 2:
+                    return self._control_robot_help()
+                try:
+                    kwargs["steps"] = json.loads(rest[0])
+                except (ValueError, TypeError):
+                    return self._control_robot_help()
+                kwargs["name"] = (rest[1] if len(rest) > 1
+                                  else "default")
+            elif verb == "blink":
+                if len(rest) > 3:
+                    return self._control_robot_help()
+                try:
+                    kwargs["l1"] = int(rest[0]) if rest else 1
+                    kwargs["l2"] = (int(rest[1])
+                                    if len(rest) > 1 else 0)
+                except ValueError:
+                    return self._control_robot_help()
+                kwargs["name"] = (rest[2] if len(rest) > 2
+                                  else "default")
+            elif verb == "attach":
+                if not rest or len(rest) > 3:
+                    return self._control_robot_help()
+                kwargs["kind"] = rest[0]
+                if rest[0].lower() == "loopback":
+                    if len(rest) > 2:
+                        return self._control_robot_help()
+                    kwargs["name"] = (rest[1] if len(rest) > 1
+                                      else "default")
+                else:
+                    kwargs["device"] = (rest[1]
+                                        if len(rest) > 1 else "")
+                    kwargs["name"] = (rest[2] if len(rest) > 2
+                                      else "default")
+            elif verb == "export":
+                if not rest or len(rest) > 2:
+                    return self._control_robot_help()
+                kwargs["output"] = rest[0]
+                kwargs["name"] = (rest[1] if len(rest) > 1
+                                  else "default")
+            else:
+                return self._control_robot_help()
+            result = robot_query(verb, **kwargs)
+            if not result.get("ok"):
+                return f"robot: {result.get('error') or 'failed'}"
+            name = kwargs.get("name", "default")
             if verb == "list":
-                result = robot_sync(action="list")
                 robots = result.get("robots", [])
                 if not robots:
-                    return ("robot: no robots yet "
-                            "(/robot create [name] first)")
+                    return result.get("reply") or "robot: no robots"
                 lines = ["robot robots:"]
                 for entry in robots:
                     pose = entry.get("pose", {})
@@ -71,7 +166,6 @@ class RuntimeRobotMixin:
                         f"heading={pose.get('heading_deg', 0):.1f}°")
                 return "\n".join(lines)
             if verb == "served":
-                result = robot_sync(action="served")
                 servers = result.get("robots", [])
                 if not servers:
                     return "robot: no robots served"
@@ -80,156 +174,58 @@ class RuntimeRobotMixin:
                     lines.append(f"  {server.get('name')} — "
                                  f"port {server.get('port')}")
                 return "\n".join(lines)
-            if verb == "create":
-                name = rest[0] if rest else "default"
-                result = robot_sync(action="create", node=name)
-                if not result.get("ok"):
-                    return f"robot: {result.get('error')}"
+            if verb in ("create", "status", "drive", "tick"):
                 return self._robot_status_text(result)
-            if verb == "status":
-                name = rest[0] if rest else "default"
-                result = robot_sync(action="status", node=name)
-                if not result.get("ok"):
-                    return f"robot: {result.get('error')}"
-                return self._robot_status_text(result)
-            if verb == "drive":
-                if not rest:
-                    return self._control_robot_help()
-                try:
-                    left = int(rest[0])
-                    right = int(rest[1]) if len(rest) > 1 else left
-                    seconds = (float(rest[2]) if len(rest) > 2 else None)
-                    name = rest[3] if len(rest) > 3 else "default"
-                except ValueError:
-                    return self._control_robot_help()
-                result = robot_sync(action="drive", node=name, value=left,
-                                    params={"m2": right, "seconds": seconds})
-                if not result.get("ok"):
-                    return f"robot: {result.get('error')}"
-                return self._robot_status_text(result)
-            if verb in ("stop", "start", "tick", "detach", "drop"):
-                name = rest[0] if rest else "default"
-                result = robot_sync(action=verb, node=name)
-                if not result.get("ok"):
-                    return f"robot: {result.get('error')}"
-                if verb == "stop":
-                    return f"robot: {name} stopped"
-                if verb == "start":
-                    return f"robot: {name} tick loop running"
-                if verb == "tick":
-                    return self._robot_status_text(result)
-                if verb == "detach":
-                    return f"robot: {name} hardware detached (simulated now)"
+            if verb == "stop":
+                return f"robot: {name} stopped"
+            if verb == "start":
+                return f"robot: {name} tick loop running"
+            if verb == "detach":
+                return (f"robot: {name} hardware detached "
+                        "(simulated now)")
+            if verb == "drop":
                 return f"robot: {name} dropped"
-            if verb in ("scan", "localize"):
-                if not rest:
-                    return self._control_robot_help()
-                params: dict[str, Any] = {}
-                name = "default"
-                if rest[0] == "cloudcam":
-                    params["source"] = "cloudcam"
-                    if len(rest) > 1:
-                        params["session"] = rest[1]
-                    if len(rest) > 2:
-                        name = rest[2]
-                else:
-                    try:
-                        params["ranges"] = json.loads(rest[0])
-                    except (ValueError, TypeError):
-                        return self._control_robot_help()
-                    if len(rest) > 1:
-                        name = rest[1]
-                result = robot_sync(action=verb, node=name, params=params)
-                if not result.get("ok"):
-                    return f"robot: {result.get('error')}"
-                if verb == "scan":
-                    return (f"robot: {name} scan folded in — "
-                            f"{result.get('hits')} hits, "
-                            f"{result.get('free')} free cells, "
-                            f"{result.get('hit')} occupied")
+            if verb == "scan":
+                return (f"robot: {name} scan folded in — "
+                        f"{result.get('hits')} hits, "
+                        f"{result.get('free')} free cells, "
+                        f"{result.get('hit')} occupied")
+            if verb == "localize":
                 pose = result.get("pose", {})
-                return (f"robot: {name} localized — x={pose.get('x', 0):.2f} "
+                return (f"robot: {name} localized — "
+                        f"x={pose.get('x', 0):.2f} "
                         f"y={pose.get('y', 0):.2f} "
                         f"heading={pose.get('heading_deg', 0):.1f}° "
                         f"(score {result.get('score', 0):.1f})")
             if verb == "map":
-                name = rest[0] if rest else "default"
-                result = robot_sync(action="map", node=name)
-                if not result.get("ok"):
-                    return f"robot: {result.get('error')}"
-                return (f"robot: {name} map — {result.get('observed')} "
-                        f"observed cells, {result.get('occupied')} occupied, "
+                return (f"robot: {name} map — "
+                        f"{result.get('observed')} observed cells, "
+                        f"{result.get('occupied')} occupied, "
                         f"{result.get('free')} free\n"
                         f"{result.get('ascii', '')}")
             if verb == "plan":
-                if not rest:
-                    return self._control_robot_help()
-                try:
-                    steps = json.loads(rest[0])
-                except (ValueError, TypeError):
-                    return self._control_robot_help()
-                name = rest[1] if len(rest) > 1 else "default"
-                result = robot_sync(action="plan", node=name,
-                                    params={"steps": steps})
-                if not result.get("ok"):
-                    return f"robot: {result.get('error')}"
                 return (f"robot: {name} plan queued — "
                         f"{result.get('plan', {}).get('steps')} steps")
             if verb == "serve":
-                name = rest[0] if rest else "default"
-                result = robot_sync(action="serve", node=name)
-                if not result.get("ok"):
-                    return f"robot: {result.get('error')}"
-                return (f"robot: {name} serving control on 127.0.0.1:"
-                        f"{result.get('port')}")
+                return (f"robot: {name} serving control on "
+                        f"127.0.0.1:{result.get('port')}")
             if verb == "unserve":
-                name = rest[0] if rest else "default"
-                result = robot_sync(action="unserve", node=name)
-                if not result.get("ok"):
-                    return f"robot: {result.get('error')}"
                 return f"robot: {name} stopped serving"
             if verb == "blink":
-                try:
-                    l1 = int(rest[0]) if rest else 1
-                    l2 = int(rest[1]) if len(rest) > 1 else 0
-                    name = rest[2] if len(rest) > 2 else "default"
-                except ValueError:
-                    return self._control_robot_help()
-                result = robot_sync(action="blink", node=name,
-                                    params={"l1": l1, "l2": l2})
-                if not result.get("ok"):
-                    return f"robot: {result.get('error')}"
-                return f"robot: {name} LEDs l1={l1} l2={l2}"
+                return (f"robot: {name} LEDs l1={kwargs['l1']} "
+                        f"l2={kwargs['l2']}")
             if verb == "battery":
-                name = rest[0] if rest else "default"
-                result = robot_sync(action="battery", node=name)
-                if not result.get("ok"):
-                    return f"robot: {result.get('error')}"
                 return f"robot: {name} battery {result.get('battery')}%"
             if verb == "attach":
-                if not rest:
-                    return self._control_robot_help()
-                kind = rest[0]
-                port = rest[1] if len(rest) > 1 else ""
-                name = rest[2] if len(rest) > 2 else "default"
-                result = robot_sync(action="attach", node=name,
-                                    params={"kind": kind, "port": port})
-                if not result.get("ok"):
-                    return f"robot: {result.get('error')}"
-                return (f"robot: {name} attached ({result.get('backend')}) — "
-                        f"firmware {result.get('firmware')}, "
-                        f"battery {result.get('battery')}%")
+                return (f"robot: {name} attached "
+                        f"({result.get('backend')}) — firmware "
+                        f"{result.get('firmware')}, battery "
+                        f"{result.get('battery')}%")
             if verb == "export":
-                if not rest:
-                    return self._control_robot_help()
-                output = rest[0]
-                name = rest[1] if len(rest) > 1 else "default"
-                result = robot_sync(action="export", node=name, output=output)
-                if not result.get("ok"):
-                    return f"robot: {result.get('error')}"
+                output = kwargs["output"].rstrip("/")
                 return (f"robot: {name} map exported — "
-                        f"{result.get('pgm')}, {result.get('json')}")
-            return self._control_robot_help()
+                        f"{output}/map.pgm, {output}/map.json")
+            return result.get("reply") or "robot: ok"
         except Exception as exc:  # noqa: BLE001 - chat replies, never traces
             record_failure("robot.robot", exc)
             _log.exception("robot command failed: %s", exc)
@@ -247,7 +243,8 @@ class RuntimeRobotMixin:
             "/robot serve | unserve | served [name]\n"
             "/robot blink [l1] [l2] | battery [name]\n"
             "/robot attach loopback|serial <port> | detach [name]\n"
-            "/robot drop [name] | export <dir> [name]")
+            "/robot drop [name] | export <dir> [name]\n"
+            "/robot home | actions | errors")
 
     def _robot_status_text(self, status: dict[str, Any]) -> str:
         pose = status.get("pose", {})

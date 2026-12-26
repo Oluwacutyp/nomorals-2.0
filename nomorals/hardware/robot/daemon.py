@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import socketserver
 import threading
 from dataclasses import dataclass
@@ -53,12 +54,16 @@ class RobotDaemon:
     def __init__(self, name: str,
                  geometry: Geometry | None = None,
                  grid: OccupancyGrid | None = None) -> None:
-        if not name or not str(name).strip():
+        if not isinstance(name, str) or not name.strip():
             raise RobotError("bad_name", "a robot needs a non-empty name")
-        self.name = str(name).strip()
-        self.geometry = geometry or Geometry()
+        if geometry is not None and not isinstance(geometry, Geometry):
+            raise RobotError("bad_drive", "geometry must be a Geometry")
+        if grid is not None and not isinstance(grid, OccupancyGrid):
+            raise RobotError("bad_scan", "grid must be an OccupancyGrid")
+        self.name = name.strip()
+        self.geometry = geometry if geometry is not None else Geometry()
         self.state = RobotState(name=self.name)
-        self.grid = grid or OccupancyGrid()
+        self.grid = grid if grid is not None else OccupancyGrid()
         self.backend: RobotBackend | None = None
         self._plan: list[DrivePlanStep] = []
         self._plan_index = 0
@@ -84,11 +89,30 @@ class RobotDaemon:
         that never answered — a half-attached lie. Now a failed
         attach changes nothing: the previous backend (if any) keeps
         driving and the refusal propagates."""
-        firmware = backend.fw()
-        battery = backend.battery()
+        if backend is None or not all(
+                callable(getattr(backend, verb, None))
+                for verb in ("fw", "battery", "mogo", "blink",
+                             "stop", "close")):
+            raise RobotError(
+                "no_serial", "attach needs a robot backend")
+        try:
+            firmware = backend.fw()
+            battery = backend.battery()
+        except RobotError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise RobotError(
+                "no_serial",
+                "the backend did not answer") from exc
+        if not isinstance(firmware, str) or isinstance(
+                battery, bool) or not isinstance(
+                battery, (int, float)) or not math.isfinite(battery):
+            raise RobotError(
+                "no_serial", "the backend answered nonsense")
         with self._lock:
             if self.backend is not None:
-                self.backend.close()
+                with contextlib.suppress(Exception):
+                    self.backend.close()
             self.backend = backend
             self.firmware = firmware
             self.state.battery = battery
@@ -100,7 +124,8 @@ class RobotDaemon:
             if self.backend is not None:
                 with contextlib.suppress(Exception):
                     self.backend.stop()
-                self.backend.close()
+                with contextlib.suppress(Exception):
+                    self.backend.close()
                 self.backend = None
                 self.firmware = None
                 self.state.battery = None
@@ -115,14 +140,19 @@ class RobotDaemon:
         if not isinstance(m1, int) or isinstance(m1, bool) \
                 or not isinstance(m2, int) or isinstance(m2, bool):
             raise RobotError("bad_drive",
-                             f"motor speeds must be integers, got {m1!r}/{m2!r}")
+                             "motor speeds must be integers")
         if m1 < -100 or m1 > 100 or m2 < -100 or m2 > 100:
             raise RobotError(
                 "bad_drive",
-                f"motor speeds must be -100..100, got {m1}/{m2}")
-        if seconds is not None and seconds <= 0:
-            raise RobotError("bad_drive",
-                             f"drive seconds must be positive, got {seconds}")
+                "motor speeds must be -100..100")
+        if seconds is not None and (isinstance(seconds, bool)
+                                     or not isinstance(
+                                         seconds, (int, float))
+                                     or not math.isfinite(seconds)
+                                     or seconds <= 0):
+            raise RobotError(
+                "bad_drive",
+                "drive seconds must be a positive finite number")
         self.state.set_motors(m1, m2)
         if seconds is not None:
             remaining = float(seconds)
@@ -149,6 +179,10 @@ class RobotDaemon:
         motor commands, run the plan, and push the motors to the
         backend (written/applied tracking). Safe to call directly —
         this is how a manual step works without the loop."""
+        if isinstance(dt, bool) or not isinstance(dt, (int, float)) \
+                or not math.isfinite(dt) or dt < 0:
+            raise RobotError(
+                "bad_drive", "tick dt must be a finite number >= 0")
         with self._lock:
             self._run_plan(dt)
             pose = step_pose(self.state.pose, self.state.m1, self.state.m2,
@@ -221,21 +255,31 @@ class RobotDaemon:
                              "a plan is a non-empty list of steps")
         for raw in steps:
             if not isinstance(raw, dict):
-                raise RobotError("bad_plan", f"plan step not an object: {raw!r}")
-            try:
-                m1 = int(raw["m1"])
-                m2 = int(raw["m2"])
-                seconds = float(raw["seconds"])
-            except (KeyError, TypeError, ValueError) as exc:
+                raise RobotError(
+                    "bad_plan", "plan step is not an object")
+            if set(raw) - {"m1", "m2", "seconds"}:
                 raise RobotError(
                     "bad_plan",
-                    f"plan step needs m1, m2, seconds: {raw!r}") from exc
+                    "plan step keys are m1, m2, seconds only")
+            m1, m2 = raw.get("m1"), raw.get("m2")
+            seconds = raw.get("seconds")
+            if any(isinstance(v, bool) or not isinstance(v, int)
+                   for v in (m1, m2)):
+                raise RobotError(
+                    "bad_plan", "plan motor speeds must be integers")
+            if isinstance(seconds, bool) or not isinstance(
+                    seconds, (int, float)) \
+                    or not math.isfinite(seconds):
+                raise RobotError(
+                    "bad_plan",
+                    "plan step seconds must be a finite number")
+            seconds = float(seconds)
             if m1 < -100 or m1 > 100 or m2 < -100 or m2 > 100:
-                raise RobotError("bad_plan",
-                                 f"plan motor speeds must be -100..100: {raw!r}")
+                raise RobotError(
+                    "bad_plan", "plan motor speeds must be -100..100")
             if seconds <= 0:
-                raise RobotError("bad_plan",
-                                 f"plan step seconds must be positive: {raw!r}")
+                raise RobotError(
+                    "bad_plan", "plan step seconds must be positive")
             parsed.append(DrivePlanStep(m1, m2, seconds))
         # Wave 7 fix: refuse BEFORE queueing. Before, the plan was
         # stored and only then refused for a stopped loop — the
@@ -267,8 +311,10 @@ class RobotDaemon:
     def stop_loop(self) -> dict:
         """Stop the tick loop (the motors stop with it)."""
         self.state.stop_motors()
-        self._push_motors()
-        self._stop_event.set()
+        try:
+            self._push_motors()
+        finally:
+            self._stop_event.set()
         thread = self._thread
         if thread is not None:
             thread.join(timeout=2.0)
@@ -294,6 +340,8 @@ class RobotDaemon:
         Wave 7: pose read + grid update hold the daemon lock, so a
         scan can never fold into the map from a half-integrated
         pose while the tick loop is mid-step (or vice versa)."""
+        if not isinstance(scan, Scan):
+            raise RobotError("bad_scan", "scan must be a Scan")
         with self._lock:
             pose = Pose(self.state.pose.x, self.state.pose.y,
                         self.state.pose.theta)
@@ -308,6 +356,8 @@ class RobotDaemon:
         """Re-find the robot in its own map from a fresh scan. The
         pose is updated to the match (the robot moves there).
         Locked against the tick loop, like scan()."""
+        if not isinstance(scan, Scan):
+            raise RobotError("bad_scan", "scan must be a Scan")
         with self._lock:
             result = self.grid.localize(self.state.pose, scan,
                                          workers=workers)
@@ -323,10 +373,17 @@ class RobotDaemon:
         back. A non-loopback host is refused: remote control of a
         robot from off the machine is an explicit opt-in the daemon
         does not offer."""
-        if host not in ("127.0.0.1", "localhost", "::1"):
+        if not isinstance(host, str) or host not in (
+                "127.0.0.1", "localhost", "::1"):
+            # Anti-hijack: unauthenticated drive commands stay on
+            # this machine; the refused host is never echoed.
             raise RobotError(
                 "drive_refused",
-                f"robot control serves loopback only, not {host!r}")
+                "robot control serves loopback only")
+        if isinstance(port, bool) or not isinstance(port, int) \
+                or not 0 <= port <= 65535:
+            raise RobotError(
+                "drive_refused", "serve port must be 0..65535")
         with self._lock:
             if self._server is not None:
                 raise RobotError(
@@ -344,8 +401,13 @@ class RobotDaemon:
                         if line.upper() == "QUIT":
                             return
 
-            server = socketserver.ThreadingTCPServer(
-                (host, port), Handler)
+            try:
+                server = socketserver.ThreadingTCPServer(
+                    (host, port), Handler)
+            except OSError as exc:
+                raise RobotError(
+                    "drive_refused",
+                    "the control port could not be bound") from exc
             server.daemon_threads = True
             self._server = server
             self._server_port = int(server.server_address[1])
@@ -379,7 +441,7 @@ class RobotDaemon:
         except (ValueError, RobotError) as exc:
             if isinstance(exc, RobotError):
                 return {"ok": False, "error": str(exc), "kind": exc.kind}
-            return {"ok": False, "error": f"bad numbers in {line!r}"}
+            return {"ok": False, "error": "bad numbers"}
 
     def unserve(self) -> dict:
         """Stop the TCP control server."""
@@ -421,17 +483,23 @@ _ROBOTS_LOCK = threading.Lock()
 
 def get_robot(name: str = "default") -> RobotDaemon:
     """The named robot, or a ``no_robot`` refusal."""
+    if name is not None and not isinstance(name, str):
+        raise RobotError("bad_name", "robot name must be a string")
     with _ROBOTS_LOCK:
         robot = _ROBOTS.get((name or "").strip() or "default")
     if robot is None:
-        raise RobotError("no_robot",
-                         f"no robot named {name!r} — create it first")
+        raise RobotError(
+            "no_robot", "no such robot — create it first")
     return robot
 
 
 def create_robot(name: str = "default",
                  geometry: Geometry | None = None) -> RobotDaemon:
     """Create (or return, if it already exists) the named robot."""
+    if name is not None and not isinstance(name, str):
+        raise RobotError("bad_name", "robot name must be a string")
+    if geometry is not None and not isinstance(geometry, Geometry):
+        raise RobotError("bad_drive", "geometry must be a Geometry")
     name = (name or "").strip() or "default"
     with _ROBOTS_LOCK:
         robot = _ROBOTS.get(name)
@@ -451,11 +519,15 @@ def list_robots() -> list[dict]:
 def drop_robot(name: str = "default") -> dict:
     """Stop a robot's loop + server and forget it."""
     robot = get_robot(name)
-    if robot.state.running:
-        robot.stop_loop()
-    if robot._server is not None:
-        robot.unserve()
-    robot.detach()
-    with _ROBOTS_LOCK:
-        _ROBOTS.pop(robot.name, None)
+    try:
+        if robot.state.running:
+            robot.stop_loop()
+        if robot._server is not None:
+            robot.unserve()
+        robot.detach()
+    finally:
+        # A failing stop step never leaves a half-dropped robot
+        # still registered and drivable.
+        with _ROBOTS_LOCK:
+            _ROBOTS.pop(robot.name, None)
     return {"ok": True, "dropped": robot.name}

@@ -22,6 +22,7 @@ Backends:
 from __future__ import annotations
 
 import contextlib
+import math
 import threading
 
 from .errors import RobotError
@@ -67,6 +68,14 @@ class LoopbackBackend(RobotBackend):
 
     def __init__(self, firmware: str = "loopback-1.0",
                  battery: float = 100.0) -> None:
+        if not isinstance(firmware, str) or not firmware.strip():
+            raise RobotError(
+                "no_serial", "loopback firmware must be a string")
+        if isinstance(battery, bool) or not isinstance(
+                battery, (int, float)) or not math.isfinite(battery) \
+                or not 0 <= battery <= 100:
+            raise RobotError(
+                "no_serial", "loopback battery must be 0..100")
         self.firmware = firmware
         self._battery = float(battery)
         self.commands: list[tuple] = []
@@ -81,11 +90,19 @@ class LoopbackBackend(RobotBackend):
 
     def mogo(self, m1: int, m2: int) -> bool:
         with self._lock:
-            self.commands.append(("mogo", int(m1), int(m2)))
+            if any(isinstance(v, bool) or not isinstance(v, int)
+                   or not -100 <= v <= 100 for v in (m1, m2)):
+                raise RobotError(
+                    "bad_drive", "motor speeds must be -100..100")
+            self.commands.append(("mogo", m1, m2))
         return True
 
     def blink(self, l1: int, l2: int) -> bool:
         with self._lock:
+            if any(not isinstance(v, bool) and (
+                    not isinstance(v, int) or v not in (0, 1))
+                    for v in (l1, l2)):
+                raise RobotError("bad_drive", "LED values must be 0 or 1")
             self.commands.append(("blink", 1 if l1 else 0,
                                   1 if l2 else 0))
         return True
@@ -112,6 +129,18 @@ class SerialBackend(RobotBackend):
 
     def __init__(self, port: str, baud: int = 9600,
                  timeout: float = 1.0) -> None:
+        if not isinstance(port, str) or not port.strip():
+            raise RobotError(
+                "no_serial", "serial port must be a non-blank path")
+        if isinstance(baud, bool) or not isinstance(baud, int) \
+                or baud <= 0:
+            raise RobotError(
+                "no_serial", "serial baud must be a positive integer")
+        if isinstance(timeout, bool) or not isinstance(
+                timeout, (int, float)) or not math.isfinite(timeout) \
+                or timeout <= 0:
+            raise RobotError(
+                "no_serial", "serial timeout must be positive")
         try:
             import serial  # type: ignore[import-not-found]
         except ImportError as exc:
@@ -124,7 +153,7 @@ class SerialBackend(RobotBackend):
         except Exception as exc:  # noqa: BLE001 — port missing, denied, …
             raise RobotError(
                 "no_serial",
-                f"cannot open serial device {port!r}: {exc}") from exc
+                "cannot open the serial device") from exc
         self.port = port
         # One wire, one conversation: a command's write and its
         # ACK read must be atomic or concurrent drive sources
@@ -142,7 +171,7 @@ class SerialBackend(RobotBackend):
         if not reply.startswith("ACK"):
             raise RobotError(
                 "no_serial",
-                f"device did not acknowledge {line!r} (got {reply!r})")
+                "device did not acknowledge the command")
         return reply
 
     def fw(self) -> str:
@@ -154,13 +183,21 @@ class SerialBackend(RobotBackend):
             return float(reply)
         except ValueError as exc:
             raise RobotError(
-                "no_serial", f"device battery unreadable: {reply!r}") from exc
+                "no_serial", "device battery unreadable") from exc
 
     def mogo(self, m1: int, m2: int) -> bool:
-        self._command(f"MOGO {int(m1)} {int(m2)}")
+        if any(isinstance(v, bool) or not isinstance(v, int)
+               or not -100 <= v <= 100 for v in (m1, m2)):
+            raise RobotError(
+                "bad_drive", "motor speeds must be -100..100")
+        self._command(f"MOGO {m1} {m2}")
         return True
 
     def blink(self, l1: int, l2: int) -> bool:
+        if any(not isinstance(v, bool) and (
+                not isinstance(v, int) or v not in (0, 1))
+                for v in (l1, l2)):
+            raise RobotError("bad_drive", "LED values must be 0 or 1")
         self._command(f"BLINK {1 if l1 else 0} {1 if l2 else 0}")
         return True
 

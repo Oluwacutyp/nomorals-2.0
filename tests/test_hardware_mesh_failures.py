@@ -89,7 +89,7 @@ def test_robot_control_failure_path_records(monkeypatch):
     def _boom(*args, **kwargs):
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(robot_tool, "robot_sync", _boom)
+    monkeypatch.setattr(robot_tool, "robot_query", _boom)
     partner_failures.clear_failures()
     mixin = RuntimeRobotMixin()
     reply = mixin._control_robot("status", "test")

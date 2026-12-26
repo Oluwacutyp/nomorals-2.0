@@ -32,17 +32,29 @@ class Geometry:
     wheelbase: float = 0.30      # metres between the drive wheels
     max_wheel_speed: float = 0.5  # m/s at motor command 100
 
+    def __post_init__(self) -> None:
+        for value in (self.wheelbase, self.max_wheel_speed):
+            if isinstance(value, bool) or not isinstance(
+                    value, (int, float)) or not math.isfinite(value) \
+                    or value <= 0:
+                raise RobotError(
+                    "bad_drive",
+                    "geometry values must be positive finite numbers")
+        object.__setattr__(self, "wheelbase", float(self.wheelbase))
+        object.__setattr__(
+            self, "max_wheel_speed", float(self.max_wheel_speed))
+
 
 def wheel_speeds(m1: int, m2: int, geometry: Geometry) -> tuple[float, float]:
     """Motor commands (-100..100) -> left/right wheel speeds (m/s)."""
     for value in (m1, m2):
         if not isinstance(value, int) or isinstance(value, bool):
             raise RobotError("bad_drive",
-                             f"motor speeds must be integers, got {m1!r}/{m2!r}")
+                             "motor speeds must be integers")
         if value < -100 or value > 100:
             raise RobotError(
                 "bad_drive",
-                f"motor speeds must be -100..100, got {m1}/{m2}")
+                "motor speeds must be -100..100")
     scale = geometry.max_wheel_speed / 100.0
     return m1 * scale, m2 * scale
 
@@ -58,6 +70,11 @@ def step_pose(pose: Pose, m1: int, m2: int, dt: float,
               geometry: Geometry) -> Pose:
     """Integrate one tick exactly. Returns the new pose (the input
     pose is not mutated). dt <= 0 is a no-op that returns a copy."""
+    if isinstance(dt, bool) or not isinstance(dt, (int, float)) \
+            or not math.isfinite(dt):
+        raise RobotError("bad_drive", "dt must be a finite number")
+    if not isinstance(geometry, Geometry):
+        raise RobotError("bad_drive", "geometry must be a Geometry")
     if dt <= 0:
         return Pose(pose.x, pose.y, pose.theta)
     v, w = velocities(m1, m2, geometry)
