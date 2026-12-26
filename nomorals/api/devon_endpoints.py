@@ -491,6 +491,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/studio", "devon_studio"),
     ("GET", "/v1/devon/wiki", "devon_wiki"),
     ("POST", "/v1/devon/wiki", "devon_wiki"),
+    ("GET", "/v1/devon/pagewise", "devon_pagewise"),
+    ("POST", "/v1/devon/pagewise", "devon_pagewise"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -654,6 +656,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/studio": "Studio cut_silences/split_scenes/reframe/remove_background/rough_cut/batch/grade_lut/grade_curves/grade_wheels/auto_grade/match_shot/look/render_timeline/apply_effect/edit_template + reads (JSON {action, path, paths, lut, reference, image, background, tier, segmentation, aspect, op, look, effect, param, clip_id, keys, easing, direction, format, template, name, out_name, master, red, green, blue, params, timeline, beats, words, noise_db, min_duration, padding, threshold, min_length, strength, at, start, duration, end, z0, z1, still_duration, lift_r, lift_g, lift_b, gamma_r, gamma_g, gamma_b, gain_r, gain_g, gain_b, limit, offset}; writes POST-only, paths confined to the workspace)",
     "GET /v1/devon/wiki": "Wiki status/home/actions/types/categories/list/read/search/links/backlinks/orphans/broken/history/nav/sitemap/sidebar/canonical/related/duplicates/graph/stale/health/doctor/integrity/stats/audit/learning/export paged (?action=list&limit=5&offset=5 | ?action=search&query=alpha | ?action=status; local wiki store, provenance named)",
     "POST /v1/devon/wiki": "Wiki create/edit/retitle/revert/template/import/from_memory/board/remove/reparent/move/metadata/canonical_new/backup/repair/restore + reads (JSON {action, slug, title, body, query, text, type, category, parent, summary, note, subcategory, cover, prev, next, path, new_slug, tag, tags, order, rev, days, threshold, payload, replace, prefix, limit, offset}; writes POST-only, backup confined to the workspace)",
+    "GET /v1/devon/pagewise": "Pagewise status/home/actions/positions/levels/info/inspect/pages/fonts/images/annotations/parity/attribution paged (?action=actions&limit=5&offset=5 | ?action=info&source=doc.pdf | ?action=status; local PDF organ, workspace-confined, provenance named)",
+    "POST /v1/devon/pagewise": "Pagewise merge/select/delete/reorder/rotate/crop/stamp/compress/repair/protect/unlock/archive/scan/sign/annotate/metadata + reads (JSON {action, sources, source, output, ranges, pages, order, degrees, box, text, position, password, owner_password, level, images, rect, title, page, author, limit, offset}; writes POST-only, passwords never in a query string, paths confined to the workspace, original never clobbered)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -6435,6 +6439,78 @@ class DevonEndpoints:
                                 or "wiki_failed"),
                             str(out.get("error")
                                 or "wiki failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_pagewise(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 177: composed pagewise query; GET reads only, writes
+        # POST-only (passwords never ride a query string), paths
+        # confined to <NM_HOME>/workspace.
+        from types import SimpleNamespace
+
+        from nomorals.tools.pagewise import pagewise_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        action = str(src.get("action") or "status").strip().lower() \
+            .replace("-", "_")
+        reads = ("status", "home", "actions", "positions", "levels",
+                 "info", "inspect", "pages", "fonts", "images",
+                 "annotations", "parity", "attribution")
+        writes = ("merge", "select", "delete", "reorder", "rotate",
+                  "crop", "stamp", "compress", "repair", "protect",
+                  "unlock", "archive", "scan", "sign", "annotate",
+                  "metadata")
+        if not is_post and action not in reads:
+            raise HttpError(
+                400, "bad_input",
+                f"{action} is POST-only" if action in writes
+                else f"unknown pagewise action {action!r}")
+        fields = {}
+        for name_, default in (("limit", 20), ("offset", 0),
+                               ("page", 1), ("degrees", 0)):
+            raw = src.get(name_)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                fields[name_] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer") from None
+        for name_ in ("source", "output", "ranges", "pages", "order",
+                      "box", "text", "position", "password",
+                      "owner_password", "level", "rect", "title",
+                      "author"):
+            raw = src.get(name_)
+            if raw is None:
+                continue
+            if not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            fields[name_] = raw
+        for name_ in ("sources", "images"):
+            raw = src.get(name_)
+            if raw is not None:
+                fields[name_] = raw
+        home = os.environ.get("NM_HOME") or os.path.expanduser(
+            "~/.nomorals")
+        workspace = os.path.join(home, "workspace")
+        context = SimpleNamespace(
+            settings=SimpleNamespace(home_path=home), memory=None)
+        out = pagewise_query(action=action, context=context,
+                             confine_root=workspace, **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403,
+                      "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "pagewise_failed"),
+                            str(out.get("error")
+                                or "pagewise failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_figcraft(self, request: Request) -> tuple[int, str, bytes]:

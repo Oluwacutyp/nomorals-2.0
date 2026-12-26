@@ -36,6 +36,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import io
+import math
 import re
 import secrets
 import struct
@@ -1364,6 +1365,13 @@ def _count_markers(data: bytes) -> int:
                 re.finditer(rb"(\d+)\s+0\s+obj\b", data)})
 
 
+#: PDF/A levels whose XMP identification this organ writes exactly
+#: (part + conformance); anything else is refused, never claimed.
+_PDF_A_LEVELS = {"1a": ("1", "A"), "1b": ("1", "B"),
+                 "2a": ("2", "A"), "2b": ("2", "B"),
+                 "2u": ("2", "U"), "3a": ("3", "A"),
+                 "3b": ("3", "B"), "3u": ("3", "U")}
+
 _XMP_TEMPLATE = """<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>
 <x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="Devon pagewise">
  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
@@ -1465,6 +1473,12 @@ def run_pagewise(job: PagewiseJob) -> PagewiseResult:
         closures.append(_closure(src.objects, sorted(seed_set)))
 
     work: list[_WorkPage] = []
+    # A page op that empties the work list (delete every page, scan
+    # with no images) must fail honestly below, never resurrect the
+    # sources whole as if no op ran (wave 177 root-fix).
+    touched = any(not isinstance(
+        op, (CompressOp, ProtectOp, ArchiveOp, UnlockOp))
+        for op in job.ops)
     measurements: list[dict[str, Any]] = []
     labels: list[str] = []
     protect: ProtectOp | None = None
@@ -1502,6 +1516,14 @@ def run_pagewise(job: PagewiseJob) -> PagewiseResult:
                 page = target[i - 1]
                 page.rotate = (page.rotate + op.degrees) % 360
         elif isinstance(op, CropOp):
+            if len(op.box) != 4 or not all(
+                    isinstance(v, (int, float))
+                    and not isinstance(v, bool) and math.isfinite(v)
+                    for v in op.box) or op.box[2] <= op.box[0] \
+                    or op.box[3] <= op.box[1]:
+                raise _fail("crop box needs finite x0,y0,x1,y1 with "
+                            "x1 > x0 and y1 > y0",
+                            kind="invalid_argument")
             target = _ensure_work(work, sources, closures, op.source)
             for i in _parse_ranges(op.pages, len(target), "crop"):
                 target[i - 1].crop = op.box
@@ -1523,6 +1545,14 @@ def run_pagewise(job: PagewiseJob) -> PagewiseResult:
             image = op.image
             if isinstance(image, (str, Path)):
                 image = _read_source_bytes(image)
+            if len(op.rect) != 4 or not all(
+                    isinstance(v, (int, float))
+                    and not isinstance(v, bool) and math.isfinite(v)
+                    for v in op.rect) or op.rect[2] <= 0 \
+                    or op.rect[3] <= 0:
+                raise _fail("sign rect needs finite x,y,w,h with "
+                            "w > 0 and h > 0",
+                            kind="invalid_argument")
             body, _w, _h = _image_xobject(image)
             x, y, rw, rh = op.rect
             draw = (f"q {rw} 0 0 {rh} {x} {y} cm /ImS Do Q"
@@ -1557,6 +1587,11 @@ def run_pagewise(job: PagewiseJob) -> PagewiseResult:
         elif isinstance(op, UnlockOp):
             pass  # handled at load time
         elif isinstance(op, ArchiveOp):
+            if str(op.level).strip().lower() not in _PDF_A_LEVELS:
+                raise _fail(
+                    f"unknown PDF/A level {op.level!r}; use one of "
+                    + ", ".join(sorted(_PDF_A_LEVELS)),
+                    kind="invalid_argument")
             archive = op
         elif isinstance(op, ScanOp):
             for image in op.images:
@@ -1584,7 +1619,7 @@ def run_pagewise(job: PagewiseJob) -> PagewiseResult:
             raise _fail(f"unknown pagewise op {op!r}",
                         kind="invalid_argument")
 
-    if not work:
+    if not work and not touched:
         # no page op touched anything: the job is its sources, whole
         for si, src in enumerate(sources):
             for page in src.pages:
@@ -1610,7 +1645,14 @@ def run_pagewise(job: PagewiseJob) -> PagewiseResult:
     extra_catalog: dict[str, Any] = {}
     output_intent_icc: bytes | None = None
     if archive is not None:
-        xmp = _XMP_TEMPLATE.encode()
+        _part, _conf = _PDF_A_LEVELS[
+            str(archive.level).strip().lower()]
+        xmp = _XMP_TEMPLATE.replace(
+            "<pdfaid:part>1</pdfaid:part>",
+            f"<pdfaid:part>{_part}</pdfaid:part>").replace(
+            "<pdfaid:conformance>B</pdfaid:conformance>",
+            f"<pdfaid:conformance>{_conf}</pdfaid:conformance>"
+        ).encode()
         metadata_obj = (
             b"<< /Type /Metadata /Subtype /XML /Length "
             + str(len(xmp)).encode() + b" >>\nstream\n" + xmp
