@@ -3693,5 +3693,273 @@ class BoardDeliveryRemediationExecuteAuditTests(
             endpoint)
 
 
+
+class BoardDeliveryRemediationExecuteWatchDeliveryTests(
+        unittest.TestCase):
+    def _setup(self):
+        encoded = _encode()
+        partial = self_evolving_dev(
+            "board_delivery_deliver",
+            transport=_delivery_spec(encoded),
+            sender=_live_sender(fail_chunks=(2,)))["record"]
+        delivery = _delivery_spec(encoded)
+        spec = {
+            "records": [partial],
+            "envelopes": [encoded["envelope"]],
+            "now": "2026-12-25T20:12:00Z",
+            "authorized": True,
+            "grants": [delivery["grant"]],
+            "allowed_senders": delivery["allowed_senders"],
+            "allowed_recipients":
+                delivery["allowed_recipients"],
+            "allowed_channels": delivery["allowed_channels"],
+            "policy": delivery["policy"],
+            "chunk_size": delivery["chunk_size"]}
+        out = self_evolving_dev(
+            "board_delivery_remediation_execute",
+            transport=spec, sender=_live_sender())
+        self.assertTrue(out["ok"], out)
+        evidence = {
+            "authorized": True,
+            "grants": [delivery["grant"]],
+            "allowed_senders": delivery["allowed_senders"],
+            "allowed_recipients":
+                delivery["allowed_recipients"],
+            "allowed_channels": delivery["allowed_channels"]}
+        first = self_evolving_dev(
+            "board_delivery_remediation_execute_audit",
+            transport={"execution": out,
+                       "records_after":
+                           out["records_after"],
+                       "envelopes": [encoded["envelope"]],
+                       "now": "2026-12-25T20:13:00Z"})
+        self.assertTrue(first["ok"], first)
+        return encoded, out, evidence, first
+
+    def _deliver(self, encoded, out, evidence, first,
+                 sender=None, **over):
+        spec = {"previous": first, "execution": out,
+                "records_after": out["records_after"],
+                "envelopes": [encoded["envelope"]],
+                "grant_evidence": evidence,
+                "authorized": True, "actor": "Merlin",
+                "recipients": [{"recipient": "Striker",
+                                "channel": "file"}],
+                "allowed_recipients": ["Striker"],
+                "allowed_channels": ["file"],
+                "cooldown_seconds": 3600,
+                "now": "2026-12-25T20:16:00Z"}
+        spec.update(over)
+        return self_evolving_dev(
+            "board_delivery_remediation_execute_"
+            "watch_delivery",
+            transport=spec, sender=sender)
+
+    def test_watch_delivery_fixture_dedupe_cooldown(self):
+        encoded, out, evidence, first = self._setup()
+        calls = []
+
+        def fixture_sender(channel, recipient, text,
+                           index, count, payload_id):
+            calls.append((channel, recipient["name"],
+                          text, index, count, payload_id))
+            return {"ok": True, "external_ref": "fx-1"}
+
+        delivered = self._deliver(
+            encoded, out, evidence, first,
+            sender={"file": fixture_sender})
+        self.assertTrue(delivered["ok"], delivered)
+        self.assertEqual(delivered["verdict"],
+                         "watch_delivery_complete")
+        row = delivered["outcomes"][0]
+        self.assertEqual(row["outcome"],
+                         "handed_off_fixture")
+        self.assertEqual(row["evidence_class"], "fixture")
+        self.assertFalse(delivered["fixed_claimed"])
+        self.assertFalse(delivered["merge_authorized"])
+        self.assertFalse(
+            delivered["external_send_performed_by_organ"])
+        self.assertTrue(
+            delivered["send_performed_by_injected_seam"])
+        self.assertIn("ack != fixed",
+                      delivered["proof_note"])
+        self.assertIn("cleared != fixed",
+                      delivered["proof_note"])
+        # Payload is watch summary only: no raw records.
+        self.assertNotIn("records_after", calls[0][2])
+        self.assertNotIn("envelope_hash", calls[0][2])
+        # Dedupe from the hash-verified prior receipt.
+        again = self._deliver(
+            encoded, out, evidence, first,
+            sender={"file": fixture_sender},
+            prior_deliveries=[delivered],
+            now="2026-12-25T20:17:00Z")
+        self.assertEqual(again["outcomes"][0]["outcome"],
+                         "duplicate_suppressed", again)
+        self.assertEqual(len(calls), 1)
+        # Cooldown: same target, prior receipt inside the
+        # window but a different payload (no grant
+        # evidence changes the watch) is suppressed named.
+        cooled = self._deliver(
+            encoded, out, None, first,
+            sender={"file": fixture_sender},
+            prior_deliveries=[delivered],
+            now="2026-12-25T20:18:00Z")
+        self.assertEqual(cooled["outcomes"][0]["outcome"],
+                         "cooldown_suppressed", cooled)
+        self.assertEqual(len(calls), 1)
+        # Verify re-derives watch + outcome chain.
+        verify = self_evolving_dev(
+            "board_delivery_remediation_execute_"
+            "watch_delivery_verify",
+            transport={"watch_delivery": delivered,
+                       "previous": first,
+                       "execution": out,
+                       "records_after":
+                           out["records_after"],
+                       "envelopes": [encoded["envelope"]],
+                       "grant_evidence": evidence,
+                       "now": "2026-12-25T20:19:00Z"})
+        self.assertTrue(verify["ok"], verify)
+        self.assertTrue(verify["verified"], verify)
+        self.assertFalse(verify["merge_authorized"])
+
+    def test_watch_delivery_strict_authorize_no_seam(self):
+        encoded, out, evidence, first = self._setup()
+        for over in ({"authorized": False},
+                     {"authorized": "true"},
+                     {"authorized": 1}):
+            result = self._deliver(
+                encoded, out, evidence, first, **over)
+            self.assertFalse(result["ok"], over)
+        # Plain words can never authorize a send.
+        plain = self_evolving_dev(
+            "ask",
+            text="deliver board delivery remediation "
+                 "execution watch",
+            transport={"previous": first,
+                       "execution": out,
+                       "records_after":
+                           out["records_after"],
+                       "envelopes": [encoded["envelope"]],
+                       "actor": "Merlin",
+                       "recipients": [{
+                           "recipient": "Striker",
+                           "channel": "file"}],
+                       "allowed_recipients": ["Striker"],
+                       "allowed_channels": ["file"]})
+        self.assertFalse(plain["ok"], plain)
+        # HTTP shape: authorized but no injected seam.
+        result = self._deliver(encoded, out, evidence,
+                               first)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["verdict"],
+                         "watch_delivery_none_sent")
+        self.assertEqual(result["outcomes"][0]["outcome"],
+                         "sender_not_injected")
+        self.assertFalse(
+            result["send_performed_by_injected_seam"])
+        # Allowlists + self-delivery refused.
+        result = self._deliver(
+            encoded, out, evidence, first,
+            recipients=[{"recipient": "Vrede",
+                         "channel": "file"}])
+        self.assertFalse(result["ok"])
+        result = self._deliver(
+            encoded, out, evidence, first,
+            allowed_channels=["telegram"])
+        self.assertFalse(result["ok"])
+        result = self._deliver(
+            encoded, out, evidence, first,
+            recipients=[{"recipient": "Merlin",
+                         "channel": "file"}],
+            allowed_recipients=["Merlin", "Striker"])
+        self.assertFalse(result["ok"])
+
+    def test_watch_delivery_retry_dead_letter_live(self):
+        encoded, out, evidence, first = self._setup()
+        calls = []
+
+        def failing(channel, recipient, text, index,
+                    count, payload_id):
+            calls.append(index)
+            return {"ok": False, "failure": "down",
+                    "evidence_class": "live"}
+        failing.evidence_class = "live"
+
+        result = self._deliver(
+            encoded, out, evidence, first,
+            sender={"file": failing}, max_attempts=3,
+            base_delay_seconds=5, max_delay_seconds=60)
+        self.assertTrue(result["ok"], result)
+        row = result["outcomes"][0]
+        self.assertEqual(row["outcome"], "dead_lettered")
+        self.assertEqual(row["attempts"], 3)
+        self.assertEqual(row["delays_seconds"], [5, 10])
+        self.assertIn("replay_plan", row)
+        self.assertFalse(
+            row["replay_plan"]["merge_authorized"])
+        self.assertEqual(result["verdict"],
+                         "watch_delivery_none_sent")
+        # A live seam earns handed_off_live only.
+        def live(channel, recipient, text, index, count,
+                 payload_id):
+            return {"ok": True, "external_ref": "live-1",
+                    "evidence_class": "live"}
+        live.evidence_class = "live"
+        result = self._deliver(
+            encoded, out, evidence, first,
+            sender={"file": live},
+            now="2026-12-25T22:16:00Z")
+        self.assertEqual(result["outcomes"][0]["outcome"],
+                         "handed_off_live", result)
+
+    def test_watch_delivery_tamper_secret_endpoint(self):
+        encoded, out, evidence, first = self._setup()
+        forged = {**first, "verdict": "execute_audit_ok"}
+        result = self._deliver(
+            encoded, out, evidence, forged,
+            sender={"file": lambda *a: {"ok": True}})
+        self.assertFalse(result["ok"], result)
+        secret = "sk-" + "x" * 40
+        leaky = {**first, "note": secret}
+        result = self._deliver(encoded, out, evidence,
+                               leaky)
+        self.assertFalse(result["ok"])
+        self.assertNotIn(secret, json.dumps(result))
+        good = self._deliver(
+            encoded, out, evidence, first,
+            sender={"file": lambda *a: {
+                "ok": True, "external_ref": "fx"}})
+        self.assertTrue(good["ok"], good)
+        tampered = {**good,
+                    "verdict": "watch_delivery_none_sent"}
+        verify = self_evolving_dev(
+            "board_delivery_remediation_execute_"
+            "watch_delivery_verify",
+            transport={"watch_delivery": tampered})
+        self.assertTrue(verify["ok"], verify)
+        self.assertFalse(verify["verified"], verify)
+        # Tampered prior receipt refused for dedupe.
+        result = self._deliver(
+            encoded, out, evidence, first,
+            prior_deliveries=[tampered],
+            now="2026-12-25T22:16:00Z")
+        self.assertFalse(result["ok"], result)
+        import pathlib
+        endpoint = pathlib.Path(
+            "nomorals/api/devon_endpoints.py").read_text()
+        self.assertIn(
+            "board_delivery_remediation_execute_"
+            "watch_delivery", endpoint)
+        status = self_evolving_dev("status")
+        self.assertIn(
+            "board_delivery_remediation_execute_"
+            "watch_delivery", status["actions"])
+        self.assertIn(
+            "board_delivery_remediation_execute_"
+            "watch_delivery_verify", status["actions"])
+
+
 if __name__ == "__main__":
     unittest.main()
