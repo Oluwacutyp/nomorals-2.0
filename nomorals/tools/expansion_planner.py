@@ -29,7 +29,8 @@ from typing import Any
 __all__ = ["register", "expansion_planner", "gap_scan",
            "originate_departments", "decompose_primitives",
            "plan_waves", "sequence_tasks", "risk_register",
-           "scenario_coverage", "verify_receipt"]
+           "scenario_coverage", "verify_receipt", "audit_plan",
+           "dispatch_audit", "ack_audit", "verify_audit_packet"]
 
 MAX_DOMAINS = 200
 MAX_DEPARTMENTS = 200
@@ -39,12 +40,16 @@ MAX_TASKS = 500
 MAX_RISKS = 200
 MAX_EXISTING = 10000
 MAX_TEXT = 20000
+MAX_FINDINGS = 500
+MAX_PRIOR = 1000
+MAX_COOLDOWN = 86400
 
 _SECRET = re.compile(
     r"(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
     r"sk-[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|"
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----|"
-    r"(api[_-]?key|access[_-]?token|password)\s*[:=]\s*['\"][^'\"]{8,}['\"])",
+    r"(api[_-]?key|access[_-]?token|password)\s*[:=]\s*"
+    r"['\"]?[A-Za-z0-9_\-]{8,})",
     re.IGNORECASE)
 _NAME = re.compile(r"^[a-z][a-z0-9_]{1,63}$")
 
@@ -597,8 +602,374 @@ def verify_receipt(receipt: Any = None) -> dict[str, Any]:
             "silent_skips": 0}
 
 
+
+# --- Expansion audit layer (successor): audit a plan receipt, seal
+# --- an audit packet, dispatch it only through an injected sender,
+# --- and record acknowledgements. Receipt-only throughout: an ack
+# --- is not a fix, a fixture is not live, a plan is not bytes, and
+# --- no sender means nothing was sent, however the packet reads.
+
+def _strict_bool(value: Any, label: str) -> bool | dict[str, Any]:
+    """Booleans are exactly bool; 1, "true", "yes" are refused."""
+    if type(value) is not bool:
+        return _err("bad_input",
+                    f"{label} must be a strict boolean, "
+                    f"got {type(value).__name__}")
+    return value
+
+
+def _mask_recipient(recipient: Any) -> str | dict[str, Any]:
+    text = str(recipient or "").strip()
+    if not text or len(text) > 320:
+        return _err("bad_input", "recipient required (<=320 chars)")
+    if _secret_scan(text):
+        return _err("refused",
+                    "secret-bearing recipient refused, not echoed")
+    if "@" in text:
+        local, _, domain = text.partition("@")
+        head = local[:1] if local else "*"
+        return f"{head}***@{domain[:64]}"
+    return f"{text[:2]}***" if len(text) > 2 else "***"
+
+
+def _finding(findings: list, code: str, severity: str,
+             detail: str) -> None:
+    if len(findings) < MAX_FINDINGS:
+        findings.append({"code": code, "severity": severity,
+                         "detail": detail[:400],
+                         "fixed": False,
+                         "remediation_owed": severity == "critical"})
+
+
+def audit_plan(receipt: Any = None,
+               existing_departments: Any = None,
+               expected_sha: Any = None,
+               fixture: Any = False) -> dict[str, Any]:
+    """Audit one expansion receipt; findings named, never fixed."""
+    fx = _strict_bool(fixture, "fixture")
+    if isinstance(fx, dict):
+        return fx
+    try:
+        rec = _parse(receipt, {})
+    except (ValueError, TypeError):
+        return _err("bad_input", "receipt must be a JSON object")
+    if not isinstance(rec, dict) or not rec:
+        return _err("bad_input", "receipt object required")
+    if _secret_scan(rec):
+        return _err("refused",
+                    "secret-bearing receipt refused, not echoed")
+    findings: list[dict[str, Any]] = []
+    claimed = rec.get("receipt_hash")
+    if not isinstance(claimed, str) or not re.fullmatch(
+            r"[0-9a-f]{64}", claimed or ""):
+        _finding(findings, "receipt_hash_missing_or_malformed",
+                 "critical", "receipt_hash must be sha256 hex")
+        claimed = None
+    else:
+        body = {k: v for k, v in rec.items()
+                if k not in ("ok", "action", "receipt_hash")}
+        if _hash(body) != claimed:
+            _finding(findings, "receipt_hash_mismatch", "critical",
+                     "recomputed hash differs from receipt_hash; "
+                     "the receipt was altered or forged")
+    if expected_sha not in (None, ""):
+        exp = str(expected_sha).strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{7,64}", exp):
+            return _err("bad_input",
+                        "expected_sha must be hex, 7..64 chars")
+        if claimed is None or not claimed.startswith(exp):
+            _finding(findings, "sha_inconsistent", "critical",
+                     "expected_sha does not prefix receipt_hash; "
+                     "auditing a different receipt than named")
+    for flag in ("plan_is_bytes", "built", "live"):
+        val = rec.get(flag, False)
+        if type(val) is not bool:
+            _finding(findings, f"{flag}_not_strict_bool", "critical",
+                     f"{flag}={val!r} is not a strict boolean")
+        elif val is True:
+            _finding(findings, f"{flag}_claimed", "critical",
+                     f"{flag}=True: a plan is not bytes, not "
+                     "built, and not live")
+    rec_fixture = rec.get("fixture", False)
+    if type(rec_fixture) is not bool:
+        _finding(findings, "fixture_not_strict_bool", "critical",
+                 "fixture flag is not a strict boolean")
+    if fx and rec.get("live") is True:
+        _finding(findings, "fixture_claimed_live", "critical",
+                 "fixture audit of a live-claiming receipt; "
+                 "fixture never counts as live")
+    if rec.get("silent_skips") != 0:
+        _finding(findings, "silent_skips_nonzero", "critical",
+                 f"silent_skips={rec.get('silent_skips')!r}, "
+                 "must be exactly 0")
+    depts = _names(existing_departments, MAX_EXISTING,
+                   "existing_departments")
+    if isinstance(depts, dict):
+        return depts
+    for dept in rec.get("new_departments") or []:
+        if not isinstance(dept, dict):
+            _finding(findings, "department_malformed", "critical",
+                     "new_departments entry is not an object")
+            continue
+        if dept.get("name") in depts:
+            _finding(findings, "department_not_beyond_existing",
+                     "critical",
+                     f"{dept.get('name')!r} already exists; "
+                     "counted as new in error")
+        if dept.get("built") is not False:
+            _finding(findings, "department_claimed_built",
+                     "critical",
+                     f"{dept.get('name')!r} built is not "
+                     "strictly False")
+    for dup in rec.get("duplicates_named") or []:
+        if isinstance(dup, dict) and \
+                dup.get("counted_as_new") is not False:
+            _finding(findings, "duplicate_counted_as_new",
+                     "critical",
+                     f"duplicate {dup.get('name')!r} lacks "
+                     "counted_as_new=False")
+    births, seen_births = [], set()
+    pools = [rec.get("tool_births_needed") or []]
+    pools += [d.get("tool_births_needed") or []
+              for d in rec.get("new_departments") or []
+              if isinstance(d, dict)]
+    for pool in pools:
+        for birth in pool:
+            key = birth.get("tool_name") if isinstance(
+                birth, dict) else None
+            if key not in seen_births:
+                seen_births.add(key)
+                births.append(birth)
+    for birth in births:
+        if not isinstance(birth, dict):
+            continue
+        if birth.get("provisional") is not True:
+            _finding(findings, "birth_not_provisional", "critical",
+                     f"{birth.get('tool_name')!r} provisional "
+                     "is not strictly True")
+        if birth.get("proven_on_live_task") is True and \
+                birth.get("live_proof_receipt") is None:
+            _finding(findings, "birth_proven_without_live_receipt",
+                     "critical",
+                     f"{birth.get('tool_name')!r} claims live "
+                     "proof with no live proof receipt named")
+        if birth.get("fixture_counts_as_live") is not False:
+            _finding(findings, "fixture_counts_as_live", "critical",
+                     f"{birth.get('tool_name')!r} does not carry "
+                     "fixture_counts_as_live=False")
+    waves = rec.get("waves") or []
+    if waves and [w.get("wave") for w in waves
+                  if isinstance(w, dict)] != list(range(len(waves))):
+        _finding(findings, "waves_not_sequential", "warning",
+                 "wave numbers are not 0..n-1 in order")
+    critical = [f for f in findings if f["severity"] == "critical"]
+    return _receipt("audit", {
+        "kind": "expansion_audit",
+        "audited_receipt_hash": claimed,
+        "fixture": fx,
+        "verdict": "findings" if critical else "clean",
+        "findings": findings,
+        "finding_count": len(findings),
+        "critical_count": len(critical),
+        "remediation_owed": [f["code"] for f in critical],
+        "fixed": False,
+        "ack_is_fix": False,
+        "receipt_only": True})
+
+
+def _seal_packet(body: dict[str, Any]) -> dict[str, Any]:
+    packet = dict(body)
+    packet["sealed"] = True
+    packet["packet_hash"] = _hash(packet)
+    return packet
+
+
+def verify_audit_packet(packet: Any = None) -> dict[str, Any]:
+    """Recompute the seal; any tamper or claim inflation fails."""
+    try:
+        pkt = _parse(packet, {})
+    except (ValueError, TypeError):
+        return _err("bad_input", "packet must be a JSON object")
+    if not isinstance(pkt, dict) or "packet_hash" not in pkt:
+        return _err("bad_input", "sealed packet required")
+    if _secret_scan(pkt):
+        return _err("refused",
+                    "secret-bearing packet refused, not echoed")
+    critical = []
+    body = {k: v for k, v in pkt.items() if k != "packet_hash"}
+    if _hash(body) != pkt.get("packet_hash"):
+        critical.append("packet_hash_mismatch")
+    if pkt.get("sealed") is not True:
+        critical.append("packet_not_sealed")
+    if pkt.get("fixed") is not False:
+        critical.append("packet_claims_fixed")
+    if pkt.get("ack_is_fix") is not False:
+        critical.append("ack_claimed_as_fix")
+    if pkt.get("live") is True or pkt.get("built") is True:
+        critical.append("packet_claims_live_or_built")
+    if pkt.get("fixture") is True and pkt.get("sent") is True:
+        critical.append("fixture_packet_claimed_sent_live")
+    return {"ok": True, "action": "verify_packet",
+            "valid": not critical, "critical": critical,
+            "live": False, "fixture": False,
+            "plan_is_bytes": False, "built": False,
+            "fixed": False, "silent_skips": 0}
+
+
+def dispatch_audit(receipt: Any = None, recipient: Any = None,
+                   sender: Any = None,
+                   prior_dispatches: Any = None,
+                   cooldown_seconds: Any = 3600,
+                   now: Any = None, fixture: Any = False,
+                   expected_sha: Any = None,
+                   existing_departments: Any = None
+                   ) -> dict[str, Any]:
+    """Seal + dispatch an audit packet via the injected sender.
+
+    No sender, a suppressed duplicate, or a sender that does not
+    strictly accept means sent=False on the receipt -- receipt-only,
+    never a claimed delivery. The raw recipient never enters the
+    packet or receipt; the injected sender owns routing and sees
+    only the masked label, so this organ cannot leak an address.
+    """
+    fx = _strict_bool(fixture, "fixture")
+    if isinstance(fx, dict):
+        return fx
+    masked = _mask_recipient(recipient)
+    if isinstance(masked, dict):
+        return masked
+    try:
+        cooldown = int(cooldown_seconds)
+    except (TypeError, ValueError):
+        return _err("bad_input", "cooldown_seconds must be int")
+    if isinstance(cooldown_seconds, bool) or \
+            not 0 <= cooldown <= MAX_COOLDOWN:
+        return _err("refused",
+                    f"cooldown_seconds cap {MAX_COOLDOWN}")
+    try:
+        moment = float(now) if now not in (None, "") else None
+    except (TypeError, ValueError):
+        return _err("bad_input", "now must be epoch seconds")
+    if isinstance(now, bool):
+        return _err("bad_input", "now must be epoch seconds")
+    priors = _rows(prior_dispatches, MAX_PRIOR, "prior_dispatches")
+    if isinstance(priors, dict):
+        return priors
+    audit = audit_plan(receipt, existing_departments,
+                       expected_sha, fx)
+    if not audit.get("ok"):
+        return audit
+    if any(f["code"] in ("receipt_hash_mismatch",
+                         "sha_inconsistent",
+                         "receipt_hash_missing_or_malformed")
+           for f in audit["findings"]):
+        return _err("refused",
+                    "dispatch refused: receipt hash / SHA "
+                    "inconsistent; audit the named receipt first")
+    dedupe_key = _hash({
+        "audited": audit["audited_receipt_hash"],
+        "recipient_masked": masked, "kind": "expansion_audit"})
+    suppressed = None
+    for prior in priors:
+        if not isinstance(prior, dict):
+            return _err("bad_input",
+                        "prior_dispatches entries must be objects")
+        if prior.get("dedupe_key") != dedupe_key:
+            continue
+        sent_at = prior.get("dispatched_at")
+        if moment is None or not isinstance(
+                sent_at, (int, float)) or isinstance(sent_at, bool):
+            suppressed = "duplicate_without_clock_evidence"
+            break
+        if 0 <= moment - float(sent_at) < cooldown:
+            suppressed = "duplicate_within_cooldown"
+            break
+    packet = _seal_packet({
+        "kind": "expansion_audit_packet",
+        "recipient_masked": masked,
+        "dedupe_key": dedupe_key,
+        "audit": {k: audit[k] for k in (
+            "audited_receipt_hash", "verdict", "findings",
+            "critical_count", "remediation_owed",
+            "receipt_hash")},
+        "fixture": fx, "live": False, "built": False,
+        "fixed": False, "ack_is_fix": False,
+        "receipt_only": True, "silent_skips": 0})
+    sent, sender_error = False, None
+    if suppressed:
+        status = "suppressed_duplicate"
+    elif sender is None:
+        status = "sealed_not_sent_no_sender"
+    elif not callable(sender):
+        return _err("bad_input", "sender must be callable or None")
+    elif fx:
+        # A fixture dispatch exercises sealing/dedupe only; the
+        # sender is not called, so fixture can never pose as a
+        # live delivery.
+        status = "fixture_sealed_not_sent"
+    else:
+        try:
+            result = sender(packet)
+        except Exception as exc:  # sender failure named, not sent
+            result, sender_error = None, type(exc).__name__
+        accepted = result is True or (
+            isinstance(result, dict)
+            and result.get("accepted") is True)
+        sent = bool(accepted)
+        status = "sent_sender_accepted" if sent else \
+            "sender_did_not_accept"
+    return _receipt("dispatch_audit", {
+        "kind": "expansion_audit_dispatch",
+        "status": status, "sent": sent,
+        "sender_error": sender_error,
+        "suppressed_reason": suppressed,
+        "recipient_masked": masked,
+        "dedupe_key": dedupe_key,
+        "dispatched_at": moment if sent else None,
+        "cooldown_seconds": cooldown,
+        "packet": packet,
+        "fixture": fx, "fixed": False, "ack_is_fix": False,
+        "receipt_only": True})
+
+
+def ack_audit(packet: Any = None, acknowledged: Any = None,
+              acknowledged_by: Any = None) -> dict[str, Any]:
+    """Record an acknowledgement. Ack is not a fix, ever."""
+    ack = _strict_bool(acknowledged, "acknowledged")
+    if isinstance(ack, dict):
+        return ack
+    verdict = verify_audit_packet(packet)
+    if not verdict.get("ok"):
+        return verdict
+    if not verdict["valid"]:
+        return _err("refused",
+                    "ack refused: packet seal invalid: "
+                    + ",".join(verdict["critical"]))
+    pkt = _parse(packet, {})
+    masked = _mask_recipient(acknowledged_by) \
+        if acknowledged_by else "***"
+    if isinstance(masked, dict):
+        return masked
+    owed = list((pkt.get("audit") or {}).get(
+        "remediation_owed") or [])
+    return _receipt("ack_audit", {
+        "kind": "expansion_audit_ack",
+        "packet_hash": pkt.get("packet_hash"),
+        "acknowledged": ack,
+        "acknowledged_by_masked": masked,
+        "fixed": False, "ack_is_fix": False,
+        "remediation_owed": owed,
+        "remediation_still_owed": bool(owed),
+        "next": "remediation receipts owed; this ack closes "
+                "nothing" if owed else
+                "no critical remediation owed; ack recorded",
+        "receipt_only": True})
+
+
 _ACTIONS = ("status", "gap_scan", "departments", "primitives",
-            "waves", "plan", "sequence", "risk", "coverage", "verify")
+            "waves", "plan", "sequence", "risk", "coverage",
+            "verify", "audit", "dispatch_audit", "ack_audit",
+            "verify_packet")
 
 
 def expansion_planner(action: str = "status", query: str = "",
@@ -610,10 +981,19 @@ def expansion_planner(action: str = "status", query: str = "",
                       scenarios: Any = None, tasks: Any = None,
                       risks: Any = None, goals: Any = None,
                       limit: Any = None,
-                      receipt: Any = None) -> dict[str, Any]:
+                      receipt: Any = None,
+                      recipient: Any = None, sender: Any = None,
+                      prior_dispatches: Any = None,
+                      cooldown_seconds: Any = 3600,
+                      now: Any = None, fixture: Any = False,
+                      expected_sha: Any = None,
+                      packet: Any = None,
+                      acknowledged: Any = None,
+                      acknowledged_by: Any = None
+                      ) -> dict[str, Any]:
     act = (action or "status").strip().lower().replace("-", "_")
     q = (query or "").strip().lower()
-    if _secret_scan([goal, query]):
+    if _secret_scan([goal, query, acknowledged_by]):
         return _err("refused", "secret-bearing input refused, not echoed")
     if act == "status" and q:
         if "gap" in q:
@@ -628,6 +1008,12 @@ def expansion_planner(action: str = "status", query: str = "",
             act = "sequence"
         elif "risk" in q:
             act = "risk"
+        elif "audit" in q and "ack" in q:
+            act = "ack_audit"
+        elif "audit" in q and ("dispatch" in q or "send" in q):
+            act = "dispatch_audit"
+        elif "audit" in q:
+            act = "audit"
         elif "scenario" in q or "coverage" in q or "unlikely" in q:
             act = "coverage"
         elif "expand" in q or "plan" in q or "universal" in q:
@@ -660,6 +1046,18 @@ def expansion_planner(action: str = "status", query: str = "",
         return scenario_coverage(scenarios, existing_tools)
     if act == "verify":
         return verify_receipt(receipt)
+    if act == "audit":
+        return audit_plan(receipt, existing_departments,
+                          expected_sha, fixture)
+    if act == "dispatch_audit":
+        return dispatch_audit(
+            receipt, recipient, sender, prior_dispatches,
+            cooldown_seconds, now, fixture, expected_sha,
+            existing_departments)
+    if act == "ack_audit":
+        return ack_audit(packet, acknowledged, acknowledged_by)
+    if act == "verify_packet":
+        return verify_audit_packet(packet)
     if act == "plan":
         gap = gap_scan(domains, existing_departments,
                        existing_tools, goals)
@@ -735,7 +1133,14 @@ def register(registry: Any) -> None:
             "'plan the expansion', 'originate new departments', "
             "'gap scan', 'unlikely scenario coverage'. Actions: "
             "status, gap_scan, departments, primitives, waves, plan, "
-            "sequence, risk, coverage, verify."),
+            "sequence, risk, coverage, verify, plus the audit "
+            "layer: audit a plan receipt (hash/SHA consistency, "
+            "strict booleans, findings named, fixed=False), "
+            "dispatch_audit seals a masked packet and sends only "
+            "through an injected sender with dedupe/cooldown "
+            "(no sender or fixture means sent=False, receipt-"
+            "only), ack_audit records acknowledgement which is "
+            "never a fix, verify_packet recomputes the seal."),
         capability=Capability.VERIFY_RUN,
         action_capabilities={name: Capability.VERIFY_RUN
                              for name in _ACTIONS},
@@ -750,7 +1155,12 @@ def register(registry: Any) -> None:
             "idempotency": "true", "surfaces": ["brain", "http"]}},
         parameters={
             "action": "str — status|gap_scan|departments|primitives|"
-                      "waves|plan|sequence|risk|coverage|verify",
+                      "waves|plan|sequence|risk|coverage|verify|"
+                      "audit|dispatch_audit|ack_audit|verify_packet",
+            "receipt": "JSON expansion receipt to audit",
+            "recipient": "str — masked in every packet/receipt",
+            "expected_sha": "str — must prefix receipt_hash",
+            "packet": "JSON sealed audit packet",
             "query": "str — plain words",
             "goal": "str",
             "domains": "JSON list of wanted domains",
@@ -771,9 +1181,21 @@ def register(registry: Any) -> None:
                                existing_tools: str = "",
                                candidates: str = "",
                                scenarios: str = "", tasks: str = "",
-                               risks: str = "") -> dict[str, Any]:
+                               risks: str = "", receipt: str = "",
+                               recipient: str = "",
+                               expected_sha: str = "",
+                               packet: str = "",
+                               acknowledged: Any = None,
+                               acknowledged_by: str = ""
+                               ) -> dict[str, Any]:
+        # No sender on the registry surface: dispatch_audit here
+        # seals and receipts only, sent=False, by construction.
         return expansion_planner(
             action=action, query=query, goal=goal, domains=domains,
             existing_departments=existing_departments,
             existing_tools=existing_tools, candidates=candidates,
-            scenarios=scenarios, tasks=tasks, risks=risks)
+            scenarios=scenarios, tasks=tasks, risks=risks,
+            receipt=receipt, recipient=recipient,
+            expected_sha=expected_sha, packet=packet,
+            acknowledged=acknowledged,
+            acknowledged_by=acknowledged_by)

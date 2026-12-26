@@ -193,3 +193,249 @@ class ExpansionPlannerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ExpansionAuditTests(unittest.TestCase):
+    def _plan(self):
+        return expansion_planner(
+            action="plan", goal="g", domains=["legal"],
+            existing_departments=["music"])
+
+    def test_audit_clean_plan_fixed_false(self):
+        plan = self._plan()
+        out = expansion_planner(action="audit", receipt=plan)
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["verdict"], "clean")
+        self.assertEqual(out["critical_count"], 0)
+        self.assertFalse(out["fixed"])
+        self.assertFalse(out["ack_is_fix"])
+        self.assertTrue(out["receipt_only"])
+        self.assertEqual(out["audited_receipt_hash"],
+                         plan["receipt_hash"])
+
+    def test_audit_hash_tamper_critical(self):
+        forged = dict(self._plan(), new_count=999)
+        out = expansion_planner(action="audit", receipt=forged)
+        self.assertEqual(out["verdict"], "findings")
+        codes = [f["code"] for f in out["findings"]]
+        self.assertIn("receipt_hash_mismatch", codes)
+        self.assertIn("receipt_hash_mismatch",
+                      out["remediation_owed"])
+
+    def test_audit_sha_consistency(self):
+        plan = self._plan()
+        ok = expansion_planner(
+            action="audit", receipt=plan,
+            expected_sha=plan["receipt_hash"][:12])
+        self.assertEqual(ok["verdict"], "clean")
+        bad = expansion_planner(
+            action="audit", receipt=plan,
+            expected_sha="0" * 12)
+        codes = [f["code"] for f in bad["findings"]]
+        self.assertIn("sha_inconsistent", codes)
+
+    def test_audit_strict_bool_flags(self):
+        plan = dict(self._plan(), built="false", live=0)
+        out = expansion_planner(action="audit", receipt=plan)
+        codes = [f["code"] for f in out["findings"]]
+        self.assertIn("built_not_strict_bool", codes)
+        self.assertIn("live_not_strict_bool", codes)
+        out = expansion_planner(action="audit",
+                                receipt=self._plan(),
+                                fixture="true")
+        self.assertFalse(out["ok"])
+
+    def test_audit_fixture_never_live(self):
+        plan = dict(self._plan(), live=True)
+        out = expansion_planner(action="audit", receipt=plan,
+                                fixture=True)
+        codes = [f["code"] for f in out["findings"]]
+        self.assertIn("fixture_claimed_live", codes)
+        self.assertIn("live_claimed", codes)
+        self.assertTrue(out["fixture"])
+        self.assertFalse(out["live"])
+
+    def test_audit_existing_department_and_birth_claims(self):
+        plan = self._plan()
+        name = plan["new_departments"][0]["name"]
+        out = expansion_planner(
+            action="audit", receipt=plan,
+            existing_departments=[name])
+        codes = [f["code"] for f in out["findings"]]
+        self.assertIn("department_not_beyond_existing", codes)
+
+    def test_dispatch_no_sender_receipt_only_masked(self):
+        out = expansion_planner(
+            action="dispatch_audit", receipt=self._plan(),
+            recipient="someone@example.com")
+        self.assertTrue(out["ok"])
+        self.assertFalse(out["sent"])
+        self.assertEqual(out["status"],
+                         "sealed_not_sent_no_sender")
+        self.assertEqual(out["recipient_masked"],
+                         "s***@example.com")
+        self.assertNotIn("someone@", json.dumps(out))
+        self.assertTrue(out["packet"]["sealed"])
+        verdict = expansion_planner(
+            action="verify_packet", packet=out["packet"])
+        self.assertTrue(verdict["valid"])
+
+    def test_dispatch_injected_sender_strict_accept(self):
+        seen = []
+        out = expansion_planner(
+            action="dispatch_audit", receipt=self._plan(),
+            recipient="ops-team", now=1000,
+            sender=lambda pkt: seen.append(pkt) or True)
+        self.assertTrue(out["sent"])
+        self.assertEqual(out["status"], "sent_sender_accepted")
+        self.assertEqual(seen[0]["recipient_masked"], "op***")
+        self.assertNotIn("ops-team", json.dumps(out))
+        # Truthy-but-not-strict acceptance is not acceptance.
+        out = expansion_planner(
+            action="dispatch_audit", receipt=self._plan(),
+            recipient="ops-team", now=1000,
+            sender=lambda pkt: {"accepted": "yes"})
+        self.assertFalse(out["sent"])
+        out = expansion_planner(
+            action="dispatch_audit", receipt=self._plan(),
+            recipient="ops-team", now=1000,
+            sender=lambda pkt: 1)
+        self.assertFalse(out["sent"])
+
+    def test_dispatch_sender_failure_named_not_sent(self):
+        def boom(pkt):
+            raise RuntimeError("down")
+        out = expansion_planner(
+            action="dispatch_audit", receipt=self._plan(),
+            recipient="ops", sender=boom)
+        self.assertFalse(out["sent"])
+        self.assertEqual(out["sender_error"], "RuntimeError")
+
+    def test_dispatch_dedupe_cooldown(self):
+        plan = self._plan()
+        first = expansion_planner(
+            action="dispatch_audit", receipt=plan,
+            recipient="ops@example.com", now=1000,
+            sender=lambda pkt: True)
+        self.assertTrue(first["sent"])
+        calls = []
+        second = expansion_planner(
+            action="dispatch_audit", receipt=plan,
+            recipient="ops@example.com", now=2000,
+            cooldown_seconds=3600,
+            prior_dispatches=[{
+                "dedupe_key": first["dedupe_key"],
+                "dispatched_at": first["dispatched_at"]}],
+            sender=lambda pkt: calls.append(pkt) or True)
+        self.assertFalse(second["sent"])
+        self.assertEqual(second["status"], "suppressed_duplicate")
+        self.assertEqual(second["suppressed_reason"],
+                         "duplicate_within_cooldown")
+        self.assertEqual(calls, [])
+        # After cooldown the same packet may dispatch again.
+        third = expansion_planner(
+            action="dispatch_audit", receipt=plan,
+            recipient="ops@example.com", now=100000,
+            cooldown_seconds=3600,
+            prior_dispatches=[{
+                "dedupe_key": first["dedupe_key"],
+                "dispatched_at": first["dispatched_at"]}],
+            sender=lambda pkt: True)
+        self.assertTrue(third["sent"])
+
+    def test_dispatch_fixture_sender_not_called(self):
+        calls = []
+        out = expansion_planner(
+            action="dispatch_audit", receipt=self._plan(),
+            recipient="ops@example.com", fixture=True,
+            sender=lambda pkt: calls.append(pkt) or True)
+        self.assertFalse(out["sent"])
+        self.assertEqual(out["status"], "fixture_sealed_not_sent")
+        self.assertEqual(calls, [])
+        self.assertTrue(out["fixture"])
+        self.assertFalse(out["live"])
+
+    def test_dispatch_hash_inconsistent_refused(self):
+        forged = dict(self._plan(), new_count=999)
+        out = expansion_planner(
+            action="dispatch_audit", receipt=forged,
+            recipient="ops@example.com",
+            sender=lambda pkt: True)
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["error_kind"], "refused")
+
+    def test_packet_tamper_verify_fails(self):
+        out = expansion_planner(
+            action="dispatch_audit", receipt=self._plan(),
+            recipient="ops@example.com")
+        pkt = dict(out["packet"], fixed=True)
+        verdict = expansion_planner(action="verify_packet",
+                                    packet=pkt)
+        self.assertFalse(verdict["valid"])
+        self.assertIn("packet_hash_mismatch", verdict["critical"])
+        self.assertIn("packet_claims_fixed", verdict["critical"])
+
+    def test_ack_is_not_a_fix(self):
+        plan = dict(self._plan(), silent_skips=3)
+        # Re-seal hash so dispatch proceeds with findings owed.
+        import hashlib as _h
+        body = {k: v for k, v in plan.items()
+                if k not in ("ok", "action", "receipt_hash")}
+        plan["receipt_hash"] = _h.sha256(json.dumps(
+            body, sort_keys=True,
+            separators=(",", ":")).encode()).hexdigest()
+        disp = expansion_planner(
+            action="dispatch_audit", receipt=plan,
+            recipient="ops@example.com")
+        self.assertTrue(disp["ok"])
+        ack = expansion_planner(
+            action="ack_audit", packet=disp["packet"],
+            acknowledged=True,
+            acknowledged_by="lead@example.com")
+        self.assertTrue(ack["ok"])
+        self.assertTrue(ack["acknowledged"])
+        self.assertFalse(ack["fixed"])
+        self.assertFalse(ack["ack_is_fix"])
+        self.assertTrue(ack["remediation_still_owed"])
+        self.assertIn("silent_skips_nonzero",
+                      ack["remediation_owed"])
+        self.assertEqual(ack["acknowledged_by_masked"],
+                         "l***@example.com")
+        self.assertNotIn("lead@", json.dumps(ack))
+
+    def test_ack_strict_bool_and_tampered_packet(self):
+        disp = expansion_planner(
+            action="dispatch_audit", receipt=self._plan(),
+            recipient="ops@example.com")
+        out = expansion_planner(
+            action="ack_audit", packet=disp["packet"],
+            acknowledged="yes")
+        self.assertFalse(out["ok"])
+        pkt = dict(disp["packet"], verdict="clean")
+        out = expansion_planner(
+            action="ack_audit", packet=pkt, acknowledged=True)
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["error_kind"], "refused")
+
+    def test_audit_secret_refused_not_echoed(self):
+        plan = dict(self._plan(),
+                    goal="api_key=" + chr(39) + "supersecretvalue123"
+                    + chr(39))
+        out = expansion_planner(action="audit", receipt=plan)
+        self.assertFalse(out["ok"])
+        self.assertNotIn("supersecretvalue123", json.dumps(out))
+        out = expansion_planner(
+            action="dispatch_audit", receipt=self._plan(),
+            recipient="api_key=" + chr(39)
+            + "supersecretvalue123" + chr(39))
+        self.assertFalse(out["ok"])
+        self.assertNotIn("supersecretvalue123", json.dumps(out))
+
+    def test_audit_plain_words_and_status(self):
+        out = expansion_planner(query="audit the expansion plan",
+                                receipt=self._plan())
+        self.assertEqual(out["action"], "audit")
+        status = expansion_planner()
+        for act in ("audit", "dispatch_audit", "ack_audit",
+                    "verify_packet"):
+            self.assertIn(act, status["actions"])
