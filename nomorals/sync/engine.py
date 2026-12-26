@@ -361,7 +361,8 @@ class SyncEngine:
         the peer's start, and every already-seen record is an idempotent
         no-op on apply. Rows already carrying a seq cursor are untouched.
         """
-        from .store import TABLE as STORE_TABLE, ensure_column
+        from .store import TABLE as STORE_TABLE
+        from .store import ensure_column
 
         for col in ("push_seq", "pull_seq"):
             ensure_column(self.db, PROGRESS_TABLE, col,

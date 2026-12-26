@@ -23,8 +23,6 @@ never carries a usable secret, even the repo owner's.
 
 from __future__ import annotations
 
-from .limits import cap_seq as _cap_seq, cap_text as _cap_text, env_int as _env_int
-
 import json
 import os
 import re
@@ -35,8 +33,10 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from .audit_patterns import (
-    entropy_hits, redact_secret, scan_text_for_secrets)
+from .audit_patterns import entropy_hits, scan_text_for_secrets
+from .limits import cap_seq as _cap_seq
+from .limits import cap_text as _cap_text
+from .limits import env_int as _env_int
 
 __all__ = [
     "RepoAuditor", "audit_repo", "SEED_ADVISORIES",

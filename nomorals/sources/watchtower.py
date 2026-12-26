@@ -56,8 +56,8 @@ import contextlib
 import json
 import math
 import socket
-import threading
 import statistics
+import threading
 import time
 import urllib.error
 import urllib.parse

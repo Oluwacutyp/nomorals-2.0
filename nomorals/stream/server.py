@@ -31,7 +31,8 @@ from urllib.parse import parse_qs, urlparse
 from ..core.events import Event, global_bus
 from ..core.logging_setup import get_logger
 from ..version import __version__
-from ._poll import PAGE_LIMIT, POLL_INTERVAL as _POLL_INTERVAL
+from ._poll import PAGE_LIMIT
+from ._poll import POLL_INTERVAL as _POLL_INTERVAL
 from .errors import StreamClosed, SubscriberLimitExceeded
 from .hub import EventHub
 from .sse import ServerSentEvent, format_sse

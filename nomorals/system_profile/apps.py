@@ -95,7 +95,6 @@ def _parallel(fn: Any, items: list[Any]) -> list[Any]:
     if len(items) <= 1:
         return [fn(item) for item in items]
     from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
-
     from .department import resolve_workers
 
     width = resolve_workers(items=len(items))

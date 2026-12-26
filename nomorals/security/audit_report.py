@@ -22,8 +22,6 @@ store in this system; it is never silently reset.
 
 from __future__ import annotations
 
-from .limits import cap_seq as _cap_seq, cap_text as _cap_text
-
 import json
 import re
 import time
@@ -33,6 +31,8 @@ from typing import Any, Callable
 
 from ..core.logging_setup import get_logger
 from .audit_evidence import pack_for_storage
+from .limits import cap_seq as _cap_seq
+from .limits import cap_text as _cap_text
 
 _log = get_logger(__name__)
 

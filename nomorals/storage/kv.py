@@ -57,7 +57,7 @@ from typing import Any, Callable, Iterable, Mapping, NamedTuple
 from ..core.errors import StorageError
 from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
-from ..core.style import active_theme, header, kv_lines, styled_table
+from ..core.style import active_theme, header, styled_table
 
 __all__ = ["KVStore", "now"]
 

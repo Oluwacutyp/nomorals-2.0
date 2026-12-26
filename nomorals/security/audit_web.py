@@ -31,8 +31,6 @@ assets (registry-declared) read at the own-asset cap.
 
 from __future__ import annotations
 
-from .limits import cap_seq as _cap_seq, cap_text as _cap_text, env_int as _env_int, own_sample_cap as _own_sample_cap, sample_cap as _sample_cap
-
 import ipaddress
 import json
 import re
@@ -42,12 +40,15 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any
 
-from .audit_evidence import (
-    build_pack,
-    field_sensitivity, schema_of)
+from .audit_evidence import build_pack, field_sensitivity, schema_of
 from .audit_patterns import jwt_payload, scan_text_for_secrets
+from .limits import cap_seq as _cap_seq
+from .limits import cap_text as _cap_text
+from .limits import env_int as _env_int
+from .limits import own_sample_cap as _own_sample_cap
+from .limits import sample_cap as _sample_cap
 
 __all__ = [
     "Fetcher", "FetchResult", "ScanBudgetExceeded",

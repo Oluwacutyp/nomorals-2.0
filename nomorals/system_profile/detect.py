@@ -29,12 +29,11 @@ from __future__ import annotations
 
 import os
 import platform as _platform
-import threading
-import time
 import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 from typing import Any
 
@@ -463,7 +462,6 @@ def detect_disks(system: str | None = None) -> dict[str, Any]:
             # per device, order preserved, never serial.
             if real_devs:
                 from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
-
                 from .department import resolve_workers
 
                 width = resolve_workers(items=len(real_devs))
@@ -572,7 +570,6 @@ def detect_network_identity(
         # can block on NSS); order preserved.
         if names:
             from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
-
             from .department import resolve_workers
 
             width = resolve_workers(items=len(names))

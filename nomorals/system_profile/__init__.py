@@ -28,7 +28,6 @@ from .department import (
     snapshot_history,
     system_profile_health,
 )
-from .state import state_info
 from .live import LiveSystemProfile, live_profile
 from .profile import (
     SystemProfile,
@@ -39,6 +38,8 @@ from .profile import (
     invalidate_cached_profile,
     system_profile_line,
 )
+from .state import state_info
+
 
 def apps_inventory(query: str = "", limit: int = 0) -> dict:
     """Installed-app inventory (stale-while-revalidate), package surface."""

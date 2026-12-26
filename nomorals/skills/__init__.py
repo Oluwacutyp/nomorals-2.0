@@ -13,18 +13,31 @@ strategies and playbooks as texts.  One remembers *how*; this one
 
 from __future__ import annotations
 
-from .bench import (BENCH_RUNS_DDL, BENCH_STEPS_DDL, SkillBench,
-                    format_score, sparkline)
-from .manifest import (RESERVED_NAMES, NAME_RE, SEMVER_RE, TYPE_NAMES,
-                       ManifestError, SkillManifest, WiringError,
-                       diff_manifests, parse_wiring_root,
-                       resolve_expression, sanitize_description,
-                       validate_schema)
+from .bench import BENCH_RUNS_DDL, BENCH_STEPS_DDL, SkillBench, format_score, sparkline
+from .manifest import (
+                    NAME_RE,
+                    RESERVED_NAMES,
+                    SEMVER_RE,
+                    TYPE_NAMES,
+                    ManifestError,
+                    SkillManifest,
+                    WiringError,
+                    diff_manifests,
+                    parse_wiring_root,
+                    resolve_expression,
+                    sanitize_description,
+                    validate_schema,
+)
 from .registry import SKILL_PACKAGES_DDL, InstalledSkill, SkillRegistry
-from .repair import (REPAIR_TICKETS_DDL, RepairTicket, RepairTicketStore,
-                     build_ticket, format_ticket, suggest_fix)
-from .runner import (DRY_RUN_SKIPPED, SkillResult, SkillRunner, StepResult,
-                     format_result)
+from .repair import (
+                    REPAIR_TICKETS_DDL,
+                    RepairTicket,
+                    RepairTicketStore,
+                    build_ticket,
+                    format_ticket,
+                    suggest_fix,
+)
+from .runner import DRY_RUN_SKIPPED, SkillResult, SkillRunner, StepResult, format_result
 from .service import SkillService, allow_env_for
 
 __all__ = [

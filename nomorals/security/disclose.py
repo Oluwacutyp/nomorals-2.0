@@ -15,19 +15,18 @@ pairs, masked, with repro steps. Sending stays the owner's act.
 """
 from __future__ import annotations
 
-from .limits import cap_seq as _cap_seq, cap_text as _cap_text
-
 import json
 import re
 import urllib.parse
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 from ..core.errors import ToolError
 from ..core.http import HttpClient
-from ..core.policy import Capability
 from ..core.logging_setup import get_logger
+from ..core.policy import Capability
+from .limits import cap_seq as _cap_seq
+from .limits import cap_text as _cap_text
 
 _log = get_logger(__name__)
 __all__ = ["score", "Tier", "find_contacts", "draft", "register"]

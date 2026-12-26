@@ -19,7 +19,6 @@ from __future__ import annotations
 import array
 import math
 import random
-import struct
 import time
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Sequence

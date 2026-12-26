@@ -16,6 +16,8 @@ lanes, metrics, learning) + :mod:`nomorals.sources.department`
 
 from __future__ import annotations
 
+from typing import Any as _Any
+
 from .learning import (
     CollectionEntry,
     LearningCollection,
@@ -31,7 +33,6 @@ from .software import (
     SoftwareCatalog,
     SoftwareRecord,
 )
-from typing import Any as _Any
 
 # Corporation symbols load lazily (PEP 562): importing the package
 # stays fast and `python -m nomorals.sources.department` stays clean.

@@ -23,8 +23,14 @@ from typing import Any
 
 from .audit_repo import audit_repo
 from .audit_report import (
-    AuditBook, discover_contacts_repo, discover_contacts_web,
-    draft_disclosure, grade_findings, render_report_md, summarize)
+    AuditBook,
+    discover_contacts_repo,
+    discover_contacts_web,
+    draft_disclosure,
+    grade_findings,
+    render_report_md,
+    summarize,
+)
 from .audit_web import Fetcher, scan_url
 
 __all__ = ["AuditService", "record_outcome", "run_job"]

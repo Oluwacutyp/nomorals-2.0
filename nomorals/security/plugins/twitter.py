@@ -7,6 +7,7 @@ import time
 
 from .interface import AuthResult, LoginResult, SessionData, WebPlugin
 
+
 class TwitterPlugin(WebPlugin):
     name, domain = "twitter", "x.com"
     auth_cookies = ("auth_token",)

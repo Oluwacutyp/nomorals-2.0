@@ -13,8 +13,6 @@ logs), `platforms`. A source that returns nothing contributes nothing.
 """
 from __future__ import annotations
 
-from .limits import cap_seq as _cap_seq
-
 import json
 import os
 import re
@@ -25,6 +23,7 @@ from typing import Any
 from ..core.http import HttpClient
 from ..core.logging_setup import get_logger
 from ..core.policy import Capability
+from .limits import cap_seq as _cap_seq
 
 _log = get_logger(__name__)
 __all__ = ["KEYS", "Exposure", "harvest_exposure", "register"]

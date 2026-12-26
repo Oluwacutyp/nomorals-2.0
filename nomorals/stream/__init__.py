@@ -21,9 +21,14 @@ Endpoints:
 
 from __future__ import annotations
 
-from .errors import (BackpressureError, StreamAuthError,
-                     StreamClosed, StreamError, StreamGap,
-                     SubscriberLimitExceeded)
+from .errors import (
+                     BackpressureError,
+                     StreamAuthError,
+                     StreamClosed,
+                     StreamError,
+                     StreamGap,
+                     SubscriberLimitExceeded,
+)
 from .hub import EventHub, StreamSubscription, Subscription
 from .server import StreamServer, emit_sse, serve
 from .sse import ServerSentEvent, format_sse
@@ -47,4 +52,5 @@ __all__ = [
 
 # Dashboard client (Groups Tier 2): one client, four jobs, TimedGrant-enforced.
 from .dashboard_client import DashboardClient, DashboardSnapshot, JobResult
+
 __all__ += ["DashboardClient", "DashboardSnapshot", "JobResult"]

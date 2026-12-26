@@ -93,11 +93,11 @@ import socket
 import sqlite3
 import time
 import uuid
-from pathlib import Path
-from urllib.parse import quote as _url_quote
 from collections import Counter
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
+from urllib.parse import quote as _url_quote
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ..core.logging_setup import get_logger
@@ -943,8 +943,7 @@ def _plan_row(row: dict[str, Any], *, now: float) -> dict[str, Any]:
         next_run = row.get("cron_next_run")
         next_ts = _num(next_run) if next_run is not None else None
         if is_rrule:
-            from .recurrence import (canonical_rrule_expression,
-                                     parse_rrule)
+            from .recurrence import canonical_rrule_expression, parse_rrule
             try:
                 body = canonical_rrule_expression(expr)
                 created = _num(row.get("created_at"), now)

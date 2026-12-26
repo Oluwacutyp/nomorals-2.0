@@ -41,8 +41,6 @@ says clean.
 
 from __future__ import annotations
 
-from .limits import cap_seq as _cap_seq, env_int as _env_int
-
 import hashlib
 import json
 import re
@@ -63,6 +61,8 @@ from ..core.decoder import (
 from ..core.http import HttpClient, url_filename
 from ..core.logging_setup import get_logger
 from .audit_patterns import entropy_hits, scan_text_for_secrets
+from .limits import cap_seq as _cap_seq
+from .limits import env_int as _env_int
 
 _log = get_logger(__name__)
 

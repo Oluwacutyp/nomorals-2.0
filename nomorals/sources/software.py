@@ -32,7 +32,6 @@ every skill herself, and the alternatives list says so.
 from __future__ import annotations
 
 import contextlib
-import json
 import re
 import threading
 import urllib.parse

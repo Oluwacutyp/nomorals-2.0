@@ -32,9 +32,16 @@ from pathlib import Path
 from typing import Any, Callable, Protocol, Sequence
 
 from .identity import Target
-from .models import (CapExceededError, NotFoundError, StickerConfig,
-                     StickerError, TargetBusyError, TransportError,
-                     default_home, new_id)
+from .models import (
+    CapExceededError,
+    NotFoundError,
+    StickerConfig,
+    StickerError,
+    TargetBusyError,
+    TransportError,
+    default_home,
+    new_id,
+)
 from .store import AuditLog
 
 _SCHEMA = """

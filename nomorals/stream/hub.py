@@ -36,10 +36,11 @@ from typing import Any, Callable
 from ..core.events import Event, global_bus
 from ..core.logging_setup import get_logger
 from ._poll import (
-    PAGE_LIMIT,
     _ts_of,
     classify_one,
     drain_backlog,
+)
+from ._poll import (
     page_limit as _resolve_page_limit,
 )
 from .errors import StreamClosed, SubscriberLimitExceeded
