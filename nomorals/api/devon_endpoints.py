@@ -507,6 +507,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/codecard", "devon_codecard"),
     ("GET", "/v1/devon/explain-command", "devon_explain_command"),
     ("POST", "/v1/devon/explain-command", "devon_explain_command"),
+    ("GET", "/v1/devon/watch-offers", "devon_watch_offers"),
+    ("POST", "/v1/devon/watch-offers", "devon_watch_offers"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -686,6 +688,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/codecard": "Codecard render + reads (JSON {action, code, file, language, theme, preset, chrome, watermark, title, font_size, line_numbers, out, query, limit, offset}; render POST-only so code never rides a query string, file/out confined to the workspace, PNG plus editable document, deterministic render hash)",
     "GET /v1/devon/explain-command": "Explain status/home/actions/list/show reads paged (?action=list&limit=2&offset=2 | ?action=show&explanation_id=<id>; host man-corpus state + stored explanations, reads create nothing, provenance named)",
     "POST /v1/devon/explain-command": "Explain explain/ingest/explain_and_run + reads (JSON {action, command, explanation_id, query, man_roots, force, auto_ingest, timeout, limit, offset}; writes POST-only so command text never rides a query string, fragments grounded in host man pages or marked unknown never guessed, no sandboxed runner on this surface so explain_and_run names the run unavailable and never fakes it)",
+    "GET /v1/devon/watch-offers": "Watch-offers status/home/actions/offers/list reads paged (?action=list&limit=2&offset=2 | ?action=offers&title=Dune&territory=NG; stored offers + watchlist only, reads create nothing and check no catalogue, every offer carries checked_at + staleness, provenance named)",
+    "POST /v1/devon/watch-offers": "Watch-offers where/watch/unwatch/reconcile/changes + reads (JSON {action, title, territory, refresh, query, limit, offset}; writes POST-only — where may check archive.org/TMDB catalogues and store offers, changes consumes the alerts it returns; TMDB key is server-side input only, never echoed; no-offer is 404, already-watched 403, every catalogue down 503)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -6799,6 +6803,71 @@ class DevonEndpoints:
                                 or "share_failed"),
                             str(out.get("error")
                                 or "share failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_watch_offers(
+            self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 185: composed watch-offers query; GET reads only
+        # (status/home/actions/offers/list — stored state, no
+        # catalogue check), where/watch/unwatch/reconcile/changes
+        # POST-only. Home resolves through NM_HOME inside the
+        # organ (the same store the brain tool uses); catalogue
+        # adapters are the organ defaults (archive.org keyless,
+        # TMDB keyed server-side, never echoed).
+        from nomorals.tools.watch_offers import (
+            watch_offers_is_write, watch_offers_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        action = str(src.get("action") or "status").strip().lower() \
+            .replace("-", "_")
+        if not is_post and watch_offers_is_write(action):
+            raise HttpError(400, "bad_input",
+                            f"watch-offers {action} is POST-only")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0)):
+            raw = src.get(name_)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                fields[name_] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer") from None
+        raw_refresh = src.get("refresh")
+        if raw_refresh in (None, ""):
+            fields["refresh"] = False
+        elif isinstance(raw_refresh, bool):
+            fields["refresh"] = raw_refresh
+        elif isinstance(raw_refresh, str) \
+                and raw_refresh.strip().lower() in ("true", "false"):
+            fields["refresh"] = \
+                raw_refresh.strip().lower() == "true"
+        else:
+            raise HttpError(400, "bad_input",
+                            "refresh must be true or false")
+        for name_ in ("title", "territory", "query"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            fields[name_] = raw or ""
+        if not fields["territory"]:
+            fields["territory"] = "NG"
+        out = watch_offers_query(action=action, **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403,
+                      "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "watch_offers_failed"),
+                            str(out.get("error")
+                                or "watch-offers failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_explain_command(

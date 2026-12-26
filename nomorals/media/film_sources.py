@@ -60,6 +60,7 @@ from __future__ import annotations
 import abc
 import contextlib
 import json
+import math
 import os
 import re
 import time
@@ -850,7 +851,7 @@ def normalize_title(title: str) -> str:
     "Dune: Part Two (2024)" and "dune part two" are the same title;
     "Dune" and "Dune: Part Two" are not.
     """
-    text = (title or "").strip().lower()
+    text = title.strip().lower() if isinstance(title, str) else ""
     text = re.sub(r"\(\s*(?:19|20)\d{2}\s*\)", " ", text)
     text = re.sub(r"[^a-z0-9]+", " ", text)
     return re.sub(r"\s+", " ", text).strip()
@@ -858,7 +859,7 @@ def normalize_title(title: str) -> str:
 
 def parse_title_query(text: str) -> tuple[str, int | None]:
     """Split "Title (2024)" / "Title 2024" into (title, year|None)."""
-    raw = (text or "").strip()
+    raw = text.strip() if isinstance(text, str) else ""
     match = re.search(r"\(\s*((?:19|20)\d{2})\s*\)\s*$", raw)
     if match:
         return raw[: match.start()].strip(), int(match.group(1))
@@ -870,7 +871,8 @@ def parse_title_query(text: str) -> tuple[str, int | None]:
 
 def _valid_territory(territory: str) -> str:
     """Upper-case ISO alpha-2 territory, or "" when it is not one."""
-    code = (territory or "").strip().upper()
+    code = territory.strip().upper() \
+        if isinstance(territory, str) else ""
     return code if re.fullmatch(r"[A-Z]{2}", code) else ""
 
 
@@ -880,6 +882,41 @@ def _quality_hint(title: str) -> str:
         return ""
     found = match.group(1).lower()
     return "4K" if found == "4k" else found
+
+
+def _safe_price(value: Any) -> float | None:
+    """A real non-negative price, or None — bool/NaN/inf/garbage
+    and negative prices are not prices, never coerced into one."""
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        price = float(value)
+    except (TypeError, ValueError):
+        return None
+    return price if math.isfinite(price) and price >= 0 else None
+
+
+def _safe_epoch(value: Any) -> float:
+    """A real epoch, or 0.0 (never) — bool/NaN/inf/garbage and
+    negative epochs are not verification dates."""
+    if isinstance(value, bool) or value is None:
+        return 0.0
+    try:
+        epoch = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    return epoch if math.isfinite(epoch) and epoch > 0 else 0.0
+
+
+def _territory_or_empty(territory: Any) -> str:
+    """Empty means the default territory; a non-empty garbage
+    code resolves to "" (no match) instead of silently becoming
+    the default — watching in "Nigeria" must not watch in NG
+    by stealth, and NG offers must not answer for "XX1"."""
+    if territory is None or (isinstance(territory, str)
+                             and not territory.strip()):
+        return DEFAULT_TERRITORY
+    return _valid_territory(territory)
 
 
 @dataclass
@@ -906,8 +943,23 @@ class Offer:
     source_adapter: str = ""
 
     def __post_init__(self) -> None:
-        self.territory = (self.territory or "").strip().upper()
-        self.kind = (self.kind or "").strip().lower()
+        self.title_ref = self.title_ref \
+            if isinstance(self.title_ref, str) else ""
+        self.service = self.service \
+            if isinstance(self.service, str) else ""
+        self.territory = self.territory.strip().upper() \
+            if isinstance(self.territory, str) else ""
+        self.kind = self.kind.strip().lower() \
+            if isinstance(self.kind, str) else ""
+        self.price = _safe_price(self.price)
+        self.currency = self.currency \
+            if isinstance(self.currency, str) else ""
+        self.quality = self.quality \
+            if isinstance(self.quality, str) else ""
+        self.note = self.note if isinstance(self.note, str) else ""
+        self.checked_at = _safe_epoch(self.checked_at)
+        self.source_adapter = self.source_adapter \
+            if isinstance(self.source_adapter, str) else ""
 
     def key(self) -> tuple[str, str, str, str]:
         return (normalize_title(self.title_ref), self.service,
@@ -925,17 +977,16 @@ class Offer:
     def from_dict(cls, raw: Any) -> Offer:
         raw = raw if isinstance(raw, dict) else {}
         return cls(
-            title_ref=str(raw.get("title_ref", "") or ""),
-            service=str(raw.get("service", "") or ""),
-            territory=str(raw.get("territory", "") or DEFAULT_TERRITORY),
-            kind=str(raw.get("kind", "") or "stream"),
-            price=(None if raw.get("price") is None
-                   else float(raw.get("price"))),
-            currency=str(raw.get("currency", "") or ""),
-            quality=str(raw.get("quality", "") or ""),
-            note=str(raw.get("note", "") or ""),
-            checked_at=float(raw.get("checked_at", 0.0) or 0.0),
-            source_adapter=str(raw.get("source_adapter", "") or ""))
+            title_ref=raw.get("title_ref") if isinstance(raw.get("title_ref"), str) else "",
+            service=raw.get("service") if isinstance(raw.get("service"), str) else "",
+            territory=raw.get("territory") if isinstance(raw.get("territory"), str) else "",
+            kind=raw.get("kind") if isinstance(raw.get("kind"), str) else "",
+            price=_safe_price(raw.get("price")),
+            currency=raw.get("currency") if isinstance(raw.get("currency"), str) else "",
+            quality=raw.get("quality") if isinstance(raw.get("quality"), str) else "",
+            note=raw.get("note") if isinstance(raw.get("note"), str) else "",
+            checked_at=_safe_epoch(raw.get("checked_at")),
+            source_adapter=raw.get("source_adapter") if isinstance(raw.get("source_adapter"), str) else "")
 
 
 @dataclass
@@ -949,6 +1000,19 @@ class OfferChange:
     at: float = 0.0
     seen: bool = False
 
+    def __post_init__(self) -> None:
+        self.title = self.title if isinstance(self.title, str) else ""
+        self.territory = self.territory.strip().upper() \
+            if isinstance(self.territory, str) else ""
+        self.service = self.service \
+            if isinstance(self.service, str) else ""
+        self.kind = self.kind.strip().lower() \
+            if isinstance(self.kind, str) else ""
+        self.at = _safe_epoch(self.at)
+        # Only a real True is seen — the string "false" in a
+        # corrupt store must not swallow an unseen alert.
+        self.seen = self.seen is True
+
     def to_dict(self) -> dict[str, Any]:
         return {"title": self.title, "territory": self.territory,
                 "service": self.service, "kind": self.kind,
@@ -958,12 +1022,12 @@ class OfferChange:
     def from_dict(cls, raw: Any) -> OfferChange:
         raw = raw if isinstance(raw, dict) else {}
         return cls(
-            title=str(raw.get("title", "") or ""),
-            territory=str(raw.get("territory", "") or DEFAULT_TERRITORY),
-            service=str(raw.get("service", "") or ""),
-            kind=str(raw.get("kind", "") or "new"),
-            at=float(raw.get("at", 0.0) or 0.0),
-            seen=bool(raw.get("seen", False)))
+            title=raw.get("title") if isinstance(raw.get("title"), str) else "",
+            territory=raw.get("territory") if isinstance(raw.get("territory"), str) else "",
+            service=raw.get("service") if isinstance(raw.get("service"), str) else "",
+            kind=raw.get("kind") if isinstance(raw.get("kind"), str) else "",
+            at=_safe_epoch(raw.get("at")),
+            seen=raw.get("seen") is True)
 
 
 def _offer_key_str(key: tuple[str, str, str, str]) -> str:
@@ -986,16 +1050,20 @@ def _read_json(path: Path) -> dict[str, Any]:
 
 
 def _resolve_home(home: Any, context: Any) -> Path:
-    if home is not None:
-        return Path(home)
+    if isinstance(home, (str, Path)) and str(home).strip():
+        return Path(home).expanduser()
     settings = getattr(context, "settings", None) if context else None
     found = None
     if settings is not None:
         found = getattr(settings, "home_path", None) or getattr(
             settings, "home", None)
-    if found is not None:
-        return Path(found)
-    return Path("~/.nomorals").expanduser()
+    if isinstance(found, (str, Path)) and str(found).strip():
+        return Path(found).expanduser()
+    # NM_HOME wins (core.paths is the one home resolution) —
+    # ignoring it stranded offers where no other surface looked.
+    from ..core.paths import nm_home
+
+    return nm_home()
 
 
 class OfferStore:
@@ -1018,15 +1086,27 @@ class OfferStore:
 
     def _offers(self) -> dict[str, Any]:
         raw = self._data.get("offers")
-        return raw if isinstance(raw, dict) else {}
+        if not isinstance(raw, dict):
+            return {}
+        return {k: v for k, v in raw.items()
+                if isinstance(v, dict)}
 
     def _watchlist(self) -> list[dict[str, Any]]:
         raw = self._data.get("watchlist")
-        return list(raw) if isinstance(raw, list) else []
+        if not isinstance(raw, list):
+            return []
+        # Corrupt rows (non-dict, empty-normalizing title,
+        # garbage territory) are dropped, never crashed on and
+        # never shown as a watched title in a made-up country.
+        return [row for row in raw if isinstance(row, dict)
+                and normalize_title(str(row.get("title", "")))
+                and _valid_territory(str(row.get("territory", "")))]
 
     def _changes(self) -> list[dict[str, Any]]:
         raw = self._data.get("changes")
-        return list(raw) if isinstance(raw, list) else []
+        if not isinstance(raw, list):
+            return []
+        return [row for row in raw if isinstance(row, dict)]
 
     # -- staleness ------------------------------------------------------
     @staticmethod
@@ -1035,6 +1115,9 @@ class OfferStore:
         if not offer.checked_at:
             return "never"
         age = float(now if now is not None else time.time()) - offer.checked_at
+        if age < -FRESH_WITHIN_S:
+            # Verified in the far future is not verified.
+            return "never"
         if age <= FRESH_WITHIN_S:
             return "fresh"
         if age <= STALE_AFTER_S:
@@ -1067,12 +1150,16 @@ class OfferStore:
     def offers_for(self, title: str, territory: str) -> list[Offer]:
         """Stored offers for one title in one territory, by service."""
         want = normalize_title(title)
-        code = _valid_territory(territory) or DEFAULT_TERRITORY
+        code = _territory_or_empty(territory)
+        if not want or not code:
+            return []
         out = []
         for raw in self._offers().values():
             offer = Offer.from_dict(raw)
             if (normalize_title(offer.title_ref) == want
-                    and offer.territory == code):
+                    and offer.territory == code
+                    and offer.service
+                    and offer.kind in OFFER_KINDS):
                 out.append(offer)
         out.sort(key=lambda o: (o.service.lower(), o.kind))
         return out
@@ -1080,24 +1167,30 @@ class OfferStore:
     # -- watchlist ------------------------------------------------------
     def watch(self, title: str, territory: str, *,
               now: float | None = None) -> bool:
-        """Watch a title in a territory; False when already watched."""
-        code = _valid_territory(territory) or DEFAULT_TERRITORY
+        """Watch a title in a territory; False when already watched
+        or when the title/territory is not a real one."""
+        code = _territory_or_empty(territory)
         key = normalize_title(title)
+        if not key or not code:
+            return False
         rows = self._watchlist()
         for row in rows:
             if (normalize_title(str(row.get("title", ""))) == key
                     and str(row.get("territory", "")).upper() == code):
                 return False
-        rows.append({"title": (title or "").strip(), "territory": code,
-                     "added_at": float(now if now is not None
-                                       else time.time())})
+        rows.append({"title": title.strip(), "territory": code,
+                     "added_at": _safe_epoch(
+                         now if now is not None
+                         else time.time())})
         self._data["watchlist"] = rows
         self._save()
         return True
 
     def unwatch(self, title: str, territory: str) -> bool:
-        code = _valid_territory(territory) or DEFAULT_TERRITORY
+        code = _territory_or_empty(territory)
         key = normalize_title(title)
+        if not key or not code:
+            return False
         rows = self._watchlist()
         kept = [row for row in rows
                 if not (normalize_title(str(row.get("title", ""))) == key
@@ -1109,8 +1202,10 @@ class OfferStore:
         return True
 
     def is_watched(self, title: str, territory: str) -> bool:
-        code = _valid_territory(territory) or DEFAULT_TERRITORY
+        code = _territory_or_empty(territory)
         key = normalize_title(title)
+        if not key or not code:
+            return False
         return any(
             normalize_title(str(row.get("title", ""))) == key
             and str(row.get("territory", "")).upper() == code
@@ -1121,6 +1216,22 @@ class OfferStore:
                  str(row.get("territory", "")).upper())
                 for row in self._watchlist()]
 
+    def watchlist_entries(self) -> list[dict[str, Any]]:
+        """Watchlist rows with added_at, in stored order."""
+        return [{"title": str(row.get("title", "")),
+                 "territory": str(row.get("territory", "")).upper(),
+                 "added_at": _safe_epoch(row.get("added_at"))}
+                for row in self._watchlist()]
+
+    def summary(self) -> dict[str, Any]:
+        """Store counts for status surfaces; reads create nothing."""
+        return {"offers": len(self._offers()),
+                "watchlist": len(self._watchlist()),
+                "changes": len(self._changes()),
+                "unseen_changes": len(self.unseen_changes()),
+                "last_tick": self.last_tick(),
+                "store_present": self._path.is_file()}
+
     # -- changes ---------------------------------------------------------
     def record_change(self, change: OfferChange) -> None:
         rows = self._changes()
@@ -1129,8 +1240,16 @@ class OfferStore:
         self._save()
 
     def unseen_changes(self) -> list[OfferChange]:
-        return [OfferChange.from_dict(raw) for raw in self._changes()
-                if not raw.get("seen")]
+        out = []
+        for raw in self._changes():
+            change = OfferChange.from_dict(raw)
+            if change.seen or change.kind not in ("new", "leaving") \
+                    or not normalize_title(change.title) \
+                    or not change.service \
+                    or not _valid_territory(change.territory):
+                continue
+            out.append(change)
+        return out
 
     def mark_changes_seen(self, changes: list[OfferChange]) -> None:
         wanted = {(c.title, c.territory, c.service, c.kind, c.at)
@@ -1140,8 +1259,8 @@ class OfferStore:
         for row in rows:
             ident = (str(row.get("title", "")), str(row.get("territory", "")),
                      str(row.get("service", "")), str(row.get("kind", "")),
-                     float(row.get("at", 0.0) or 0.0))
-            if ident in wanted and not row.get("seen"):
+                     _safe_epoch(row.get("at")))
+            if ident in wanted and row.get("seen") is not True:
                 row["seen"] = True
                 changed = True
         if changed:
@@ -1169,8 +1288,8 @@ class OfferStore:
         return dict(raw) if isinstance(raw, dict) else {}
 
     def last_tick(self) -> float | None:
-        value = self._data.get("last_tick")
-        return None if value is None else float(value)
+        value = _safe_epoch(self._data.get("last_tick"))
+        return value or None
 
     def set_last_tick(self, now: float) -> None:
         self._data["last_tick"] = float(now)
@@ -1233,14 +1352,17 @@ class ArchiveOrgOfferAdapter(OfferAdapter):
         now_f = float(now if now is not None else time.time())
         candidates = self._source.search(title, limit=8)
         offers = []
-        for cand in candidates:
-            if normalize_title(cand.title) != normalize_title(title):
+        for cand in candidates or []:
+            cand_title = getattr(cand, "title", "")
+            if not isinstance(cand_title, str) \
+                    or normalize_title(cand_title) \
+                    != normalize_title(title):
                 continue
             offers.append(Offer(
-                title_ref=cand.title or title, service="archive.org",
+                title_ref=cand_title or title, service="archive.org",
                 territory=_valid_territory(territory) or DEFAULT_TERRITORY,
                 kind="stream", price=None, currency="",
-                quality=_quality_hint(cand.title), note="free",
+                quality=_quality_hint(cand_title), note="free",
                 checked_at=now_f, source_adapter=self.name))
         self.last_note = (f"{len(offers)} free stream(s) on archive.org"
                           if offers else "no archive.org copy")
@@ -1317,7 +1439,9 @@ class TMDBOfferAdapter(OfferAdapter):
         except Exception:  # noqa: BLE001 - malformed JSON = no match
             results = []
         match = None
-        for row in results:
+        for row in results if isinstance(results, list) else []:
+            if not isinstance(row, dict):
+                continue
             row_title = str(row.get("title", "") or "")
             if normalize_title(row_title) != normalize_title(query):
                 continue
@@ -1331,6 +1455,11 @@ class TMDBOfferAdapter(OfferAdapter):
             self.last_note = "no exact title match on TMDB"
             return []
         movie_id = match.get("id")
+        if isinstance(movie_id, bool) \
+                or not isinstance(movie_id, (int, str)) \
+                or not str(movie_id).strip():
+            self.last_note = "TMDB match carried no movie id"
+            return []
         prov_raw = self._fetcher(
             f"{_TMDB_BASE}/movie/{movie_id}/watch/providers"
             f"?api_key={self.api_key}")
@@ -1339,11 +1468,17 @@ class TMDBOfferAdapter(OfferAdapter):
                              if prov_raw else {})
         except Exception:  # noqa: BLE001 - malformed JSON = no offers
             per_territory = {}
-        entry = per_territory.get(code) or {}
+        entry = per_territory.get(code) \
+            if isinstance(per_territory, dict) else None
+        entry = entry if isinstance(entry, dict) else {}
         offers: list[Offer] = []
         for provider_field, kind in (("flatrate", "stream"), ("rent", "rent"),
                             ("buy", "buy")):
-            for provider in entry.get(provider_field) or []:
+            providers = entry.get(provider_field)
+            for provider in providers \
+                    if isinstance(providers, list) else []:
+                if not isinstance(provider, dict):
+                    continue
                 service = str(provider.get("provider_name", "") or "")
                 if not service:
                     continue
@@ -1392,7 +1527,7 @@ def reconcile_offers(store: OfferStore, title: str, territory: str, *,
     """
     now_f = float(now if now is not None else time.time())
     code = _valid_territory(territory)
-    if not (title or "").strip():
+    if not isinstance(title, str) or not normalize_title(title):
         return {"ok": False, "title": title, "territory": territory,
                 "offers": [], "new": [], "leaving": [], "adapters": {},
                 "stale": False, "error": "a title is needed"}
@@ -1405,6 +1540,7 @@ def reconcile_offers(store: OfferStore, title: str, territory: str, *,
     try:
         runs = adapters if adapters is not None else default_offer_adapters(context)
         fresh: dict[tuple[str, str, str, str], Offer] = {}
+        skipped_offers = 0
         outcomes: dict[str, Any] = {}
         fetched_ok: set[str] = set()
         for adapter in runs:
@@ -1419,6 +1555,18 @@ def reconcile_offers(store: OfferStore, title: str, territory: str, *,
                 continue
             fetched_ok.add(adapter.name)
             for offer in offers:
+                # An adapter answer for another title/territory,
+                # or with no service / a made-up kind, is not an
+                # offer for this title — storing it fired change
+                # events for films nobody asked about.
+                if not isinstance(offer, Offer) \
+                        or normalize_title(offer.title_ref) \
+                        != normalize_title(title) \
+                        or offer.territory != code \
+                        or not offer.service \
+                        or offer.kind not in OFFER_KINDS:
+                    skipped_offers += 1
+                    continue
                 if not offer.source_adapter:
                     offer.source_adapter = adapter.name
                 if not offer.checked_at:
@@ -1452,6 +1600,7 @@ def reconcile_offers(store: OfferStore, title: str, territory: str, *,
                 "leaving": sorted({stored_by_key[key].service
                                    for key in leaving_keys}),
                 "adapters": outcomes,
+                "skipped_offers": skipped_offers,
                 "stale": any(OfferStore.staleness(o, now=now_f) == "stale"
                              for o in offers),
                 "error": ""}
@@ -1474,7 +1623,7 @@ def where_to_watch(store: OfferStore, title: str, territory: str, *,
     """
     now_f = float(now if now is not None else time.time())
     code = _valid_territory(territory)
-    if not (title or "").strip():
+    if not isinstance(title, str) or not normalize_title(title):
         return {"ok": False, "title": title, "territory": territory,
                 "offers": [], "stale": False,
                 "error": "a title is needed"}
@@ -1501,6 +1650,8 @@ def where_to_watch(store: OfferStore, title: str, territory: str, *,
             if info.get("reason"))
         return {"ok": False, "title": title, "territory": code,
                 "offers": [], "stale": False,
+                "adapters": result.get("adapters") or {},
+                "new": [], "leaving": [],
                 "error": (f"no streaming offer found for {title!r} in "
                           f"{code}"
                           + (f" ({notes})" if notes else ""))}
@@ -1518,17 +1669,19 @@ def format_offers_reply(result: dict[str, Any]) -> str:
     offers = result.get("offers") or []
     lines = [f"{title}" + (f" in {territory}" if territory else "") + ":"]
     for offer in offers:
+        if not isinstance(offer, dict):
+            continue
         service = str(offer.get("service", ""))
         kind = str(offer.get("kind", ""))
-        price = offer.get("price")
+        price = _safe_price(offer.get("price"))
         currency = str(offer.get("currency", "") or "")
         if price is None:
             price_text = str(offer.get("note", "") or "no price listed")
         else:
-            price_text = f"{float(price):.2f} {currency}".strip()
+            price_text = f"{price:.2f} {currency}".strip()
         quality = str(offer.get("quality", "") or "")
-        checked = offer.get("checked_at") or 0
-        when = (time.strftime("%Y-%m-%d", time.gmtime(float(checked)))
+        checked = _safe_epoch(offer.get("checked_at"))
+        when = (time.strftime("%Y-%m-%d", time.gmtime(checked))
                 if checked else "never")
         staleness = str(offer.get("staleness", "") or "")
         lines.append(f"- {service}: {kind}"
