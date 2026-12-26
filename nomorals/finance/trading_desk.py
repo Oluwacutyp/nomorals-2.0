@@ -88,7 +88,14 @@ class RiskPolicy:
     consec_loss_halt_n: int = 5           # halt after N consecutive losses
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        # live_unlocked is NEVER persisted: a grant lives in the
+        # unified store with its TTL (or, bare-desk fallback, in
+        # memory with an expiry stamp). Persisting the mirror flag
+        # let it survive restart past the TTL and let a hand-edited
+        # state file arm live trading.
+        out = asdict(self)
+        out.pop("live_unlocked", None)
+        return out
 
 
 @dataclass
@@ -204,13 +211,23 @@ def _details_are_demo(details: Any) -> bool:
     settings = details.get("settings")
     if isinstance(settings, dict):
         containers.append(settings)
+    demo_signal = False
+    real_signal = False
     for container in containers:
         mode = container.get("trade_mode")
-        if isinstance(mode, str) and mode.strip().lower() == _DEMO_TRADE_MODE_VALUE:
-            return True
-        if container.get("demo") is True or container.get("is_demo") is True:
-            return True
-    return False
+        if isinstance(mode, str):
+            m = mode.strip().lower()
+            if m == _DEMO_TRADE_MODE_VALUE:
+                demo_signal = True
+            elif m in ("real", "live"):
+                real_signal = True
+        for key in ("demo", "is_demo"):
+            if container.get(key) is True:
+                demo_signal = True
+            elif container.get(key) is False:
+                real_signal = True
+    # Contradictory evidence never grants the demo exemption.
+    return demo_signal and not real_signal
 
 
 def _cheap_account_id(connector: Any) -> str | None:
@@ -275,6 +292,7 @@ class TradingDesk:
         self.settings = settings
         self.db = db
         self._unlock_store = unlock_store
+        self._desk_unlock_expires_at: float | None = None
         self._load_state()
 
     # ── persistence ──────────────────────────────────────────────
@@ -286,8 +304,14 @@ class TradingDesk:
             raw = {}
         pol = raw.get("policy") or {}
         for k, v in pol.items():
+            # Hand-edited / legacy persisted live_unlocked never arms
+            # the desk: grants come only from the TTL'd store (or the
+            # in-memory bare-desk fallback) via unlock_live().
+            if k == "live_unlocked":
+                continue
             if hasattr(self.policy, k):
                 setattr(self.policy, k, v)
+        self.policy.live_unlocked = False
         for p in raw.get("paper_positions") or []:
             try:
                 pos = PaperPosition(**p)
@@ -348,6 +372,17 @@ class TradingDesk:
         except Exception:  # noqa: BLE001 - a store read failure is not live
             return False
 
+    def _desk_flag_live(self) -> bool:
+        """In-memory desk mirror, honoured only before its expiry."""
+        if not self.policy.live_unlocked:
+            return False
+        exp = self._desk_unlock_expires_at
+        if exp is not None and self._now() >= exp:
+            self.policy.live_unlocked = False
+            self._desk_unlock_expires_at = None
+            return False
+        return True
+
     def live_status(self) -> dict[str, Any]:
         """The one live-state status verb for this desk."""
         try:
@@ -355,7 +390,15 @@ class TradingDesk:
         except Exception as exc:  # noqa: BLE001
             out = {"live": False, "store": "error", "error": str(exc)}
         out["desk_mode"] = self.mode
-        out["policy_live_unlocked"] = bool(self.policy.live_unlocked)
+        desk_live = self._desk_flag_live()
+        out["policy_live_unlocked"] = desk_live
+        if desk_live and not out.get("live"):
+            # Bare-desk fallback grant: status must not report
+            # not-live while the desk flag arms orders.
+            out["live"] = True
+            out["store"] = out.get("store") or "desk"
+            if self._desk_unlock_expires_at is not None:
+                out["desk_expires_at"] = self._desk_unlock_expires_at
         try:
             out["account_kind"] = ("demo" if self._is_demo_account()
                                    else "not-demo")
@@ -370,6 +413,7 @@ class TradingDesk:
         """Revoke the unified live unlock + the desk flag. Live goes inert."""
         out = self.unlock_store().revoke(reason or "operator revoke")
         self.policy.live_unlocked = False
+        self._desk_unlock_expires_at = None
         self._save_state()
         self._journal("live_revoked", reason=reason or "operator revoke")
         return out
@@ -951,6 +995,9 @@ class TradingDesk:
             # path has a DB or a finance home, so this only ever fires
             # for bare/test desks; the desk flag still gates live_open.
             self.policy.live_unlocked = True
+            # Bare-desk fallback is in-memory only, same 24h TTL:
+            # restart or expiry re-locks, state file never arms.
+            self._desk_unlock_expires_at = self._now() + 24 * 3600
             self._save_state()
             self._journal("live_unlocked",
                           note="operator confirmed risks", store="desk")
@@ -962,6 +1009,9 @@ class TradingDesk:
                     "deprecated_phrase": (
                         confirm.strip().lower() != LIVE_PHRASE.lower())}
         self.policy.live_unlocked = True
+        exp = grant.get("expires_at")
+        self._desk_unlock_expires_at = (
+            float(exp) if isinstance(exp, (int, float)) else None)
         self._save_state()
         self._journal("live_unlocked", note="operator confirmed risks",
                       store=grant["store"],
@@ -1111,7 +1161,7 @@ class TradingDesk:
             lines.append(f"  {field} = {val}"
                          + (f"  ({note})" if note else ""))
         lines.append("  live_unlocked = "
-                     f"{p.live_unlocked}  (set via unlock only)")
+                     f"{self._desk_flag_live()}  (set via unlock only)")
         return "\n".join(lines)
 
     def live_open(self, instrument: str, side: str, volume: float, *,
@@ -1134,7 +1184,7 @@ class TradingDesk:
         # One live state (Focus 2): the desk flag mirrors the shared
         # store, and a grant made through the CCXT path authorises
         # this desk too. Demo accounts keep their exemption.
-        if (not self.policy.live_unlocked and not self._store_is_live()
+        if (not self._desk_flag_live() and not self._store_is_live()
                 and not self._is_demo_account()):
             raise DeskError(
                 "live trading is locked — run unlock_live("
