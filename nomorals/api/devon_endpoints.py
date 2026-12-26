@@ -539,6 +539,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/paper-record", "devon_paper_record"),
     ("GET", "/v1/devon/voicestudio", "devon_voicestudio"),
     ("POST", "/v1/devon/voicestudio", "devon_voicestudio"),
+    ("GET", "/v1/devon/consensus", "devon_consensus"),
+    ("POST", "/v1/devon/consensus", "devon_consensus"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -750,6 +752,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/paper-record": "Paper-record record/search/watch/unwatch/check_feeds + reads (JSON {action, query, record_id, topic, limit, offset}; content actions POST-only so a title, DOI or topic never rides a query string, record fetches the full Semantic Scholar record, stores it and names the influential citations, search pages with a probe row, check_feeds reports only never-seen papers, no paper/record/feed 404, titleless stored row 403, unwritable store 503, dead paper source 502)",
     "GET /v1/devon/voicestudio": "VoiceStudio status/home/actions/formats/licenses/voices/recorded/dub_status reads paged (?action=voices&limit=2&offset=2 | ?action=recorded | ?action=dub_status&job_id=<id>; local backend health + profiles + recorded receipts, catalogue reads touch nothing, API key never echoed, provenance named)",
     "POST /v1/devon/voicestudio": "VoiceStudio speak/transcribe/clone/design/dub/narrate + reads (JSON {action, query, text, voice, model, response_format, audio, video, language, name, description, sample_text, out, job_id, timeout, limit, offset}; content actions POST-only so text, a description, a sample or a file path never rides a query string, base URL environment-only, missing file 404, auth/unexposed operation 403, down backend/unwritable store 503, backend failure 502)",
+    "GET /v1/devon/consensus": "Consensus status/home/actions/stances/depths/list/latest/show/meter/verdicts/papers/dissent reads paged (?action=list&limit=2&offset=2 | ?action=verdicts&review_id=<id>&stance=no | ?action=stances; stored reviews only, reads create nothing and check no scholarly source, every verdict quotes its paper, unknown review 404, non-yes/no review meter 403, provenance named)",
+    "POST /v1/devon/consensus": "Consensus ask + reads (JSON {action, query, question, review_id, depth, stance, limit, offset}; ask POST-only so a research question never rides a query string, ask retrieves from OpenAlex/Semantic Scholar/arXiv keyless, classifies and weighs each paper and stores the review, depth quick|deep, no papers/review 404, unwritable store 503, dead scholarly source 502)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -8119,6 +8123,79 @@ class DevonEndpoints:
                                 or "voicestudio_failed"),
                             str(out.get("error")
                                 or "voice studio failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_consensus(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 201: composed consensus query; GET reads only
+        # (status/home/actions/stances/depths/list/latest/show/
+        # meter/verdicts/papers/dissent), ask POST-only so a
+        # research question never rides a query string.
+        # Validation runs before the store or any scholarly
+        # source is touched.
+        from nomorals.tools.consensus import (
+            consensus_is_write, consensus_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = {"action", "query", "question", "review_id",
+                   "depth", "stance", "limit", "offset"}
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(
+                400, "bad_input",
+                f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None \
+                and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input",
+                            "action must be a string")
+        action = str(raw_action or "status").strip().lower() \
+            .replace("-", "_")
+        if not is_post and consensus_is_write(action):
+            raise HttpError(
+                400, "bad_input",
+                f"consensus {action} is POST-only")
+        if not is_post:
+            content = sorted(set(src) - {"action", "query",
+                                         "review_id", "stance",
+                                         "limit", "offset"})
+            if content:
+                raise HttpError(
+                    400, "bad_input",
+                    f"{', '.join(content)} is POST-only and never "
+                    "rides a query string")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0)):
+            raw = src.get(name_)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                fields[name_] = int(raw) \
+                    if raw not in (None, "") else default
+            except (TypeError, ValueError):
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name_} must be an integer") from None
+        for name_ in ("query", "question", "review_id", "depth",
+                      "stance"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            fields[name_] = raw or ""
+        out = consensus_query(action=action, **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "unavailable": 503,
+                      "upstream": 502}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "consensus_failed"),
+                            str(out.get("error")
+                                or "consensus failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_hashcrack(self, request: Request) -> tuple[int, str, bytes]:

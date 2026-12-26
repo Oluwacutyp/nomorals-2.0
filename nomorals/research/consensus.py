@@ -56,8 +56,10 @@ __all__ = [
     "format_consensus_reply",
 ]
 
+import copy
 import hashlib
 import json
+import math
 import time
 from dataclasses import dataclass
 from datetime import datetime
@@ -69,6 +71,7 @@ from .extraction import (
     EvidenceTable,
     Paper,
     _content_words,
+    _int_or_none,
     _default_home,
     _score_sentence,
     _sentences,
@@ -122,6 +125,46 @@ _DESIGN_MARKERS: tuple[tuple[str, str], ...] = (
 DEPTH_LIMITS: dict[str, int] = {"quick": 10, "deep": 25}
 
 
+# ── garbage-type guards ───────────────────────────────────────────────────
+# Stored/upstream data degrades field-by-field, never crashes the
+# meter and never char-splits a string into rows/authors/sources.
+# Bools are not numbers; 0 citations is a real count and stays 0.
+
+def _s(value: Any) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def _finite(value: Any, default: float = 0.0) -> float:
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, (int, float)) and math.isfinite(float(value)):
+        return float(value)
+    if isinstance(value, str):
+        try:
+            out = float(value.strip())
+        except ValueError:
+            return default
+        return out if math.isfinite(out) else default
+    return default
+
+
+def _count(value: Any) -> int:
+    n = _int_or_none(value)
+    return n if n is not None and n >= 0 else 0
+
+
+def _rows(value: Any) -> list[dict[str, Any]]:
+    if not isinstance(value, (list, tuple)):
+        return []
+    return [r for r in value if isinstance(r, dict)]
+
+
+def _strs(value: Any) -> list[str]:
+    if not isinstance(value, (list, tuple)):
+        return []
+    return [v for v in value if isinstance(v, str) and v]
+
+
 # ── shapes ────────────────────────────────────────────────────────────────
 
 @dataclass
@@ -141,6 +184,20 @@ class StanceVerdict:
     year: int | None = None
     weight: float = 1.0
 
+    def __post_init__(self) -> None:
+        self.paper_id = _s(self.paper_id)
+        self.stance = _s(self.stance).strip().lower()
+        self.finding_quote = _s(self.finding_quote)
+        self.counter_quote = _s(self.counter_quote)
+        self.study_design = _s(self.study_design).strip() or "not stated"
+        cites = _int_or_none(self.citations_count)
+        self.citations_count = cites if cites is not None \
+            and cites >= 0 else None
+        year = _int_or_none(self.year)
+        self.year = year if year is not None and year > 0 else None
+        self.weight = max(MIN_WEIGHT, min(
+            MAX_WEIGHT, _finite(self.weight, 1.0)))
+
     def to_dict(self) -> dict[str, Any]:
         return {"paper_id": self.paper_id, "stance": self.stance,
                 "finding_quote": self.finding_quote,
@@ -150,7 +207,9 @@ class StanceVerdict:
                 "year": self.year, "weight": self.weight}
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> StanceVerdict:
+    def from_dict(cls, data: Any) -> StanceVerdict:
+        if not isinstance(data, dict):
+            return cls(paper_id="", stance="", finding_quote="")
         return cls(paper_id=data.get("paper_id", ""),
                    stance=data.get("stance", ""),
                    finding_quote=data.get("finding_quote", ""),
@@ -158,7 +217,7 @@ class StanceVerdict:
                    study_design=data.get("study_design", "not stated"),
                    citations_count=data.get("citations_count"),
                    year=data.get("year"),
-                   weight=float(data.get("weight", 1.0)))
+                   weight=data.get("weight", 1.0))
 
 
 # ── question shape ────────────────────────────────────────────────────────
@@ -169,7 +228,7 @@ def is_binary_question(question: str) -> bool:
     "What does the evidence say about X" is not binary — it has no
     proposition to tally, so it gets prose instead of a meter.
     """
-    words = (question or "").strip().lower().split(None, 1)
+    words = _s(question).strip().lower().split(None, 1)
     if not words:
         return False
     return words[0].rstrip("?").strip("“\"'(") in _BINARY_OPENERS
@@ -179,7 +238,8 @@ def is_binary_question(question: str) -> bool:
 
 def detect_study_design(paper: Paper) -> str:
     """Name the study design from the abstract (title as fallback)."""
-    text = ((paper.abstract or "").strip() or paper.title).lower()
+    text = ((_s(getattr(paper, "abstract", "")).strip()
+             or _s(getattr(paper, "title", ""))).lower())
     for marker, design in _DESIGN_MARKERS:
         if marker in text:
             return design
@@ -195,20 +255,23 @@ def paper_weight(paper: Paper, design: str, *, now: int | None = None) -> float:
     for a medium one (cohort / case-control); −0.25 when there is
     no abstract to read. Bounded to [0.5, 2.5].
     """
-    year = now if now is not None else datetime.now().year
+    now_year = _int_or_none(now)
+    year = now_year if now_year is not None and now_year > 0 \
+        else datetime.now().year
     weight = 1.0
-    cites = paper.citations or 0
+    cites = _count(getattr(paper, "citations", None))
     if cites >= 50:
         weight += 0.5
     elif cites >= 10:
         weight += 0.25
-    if paper.year and year - paper.year <= 5:
+    paper_year = _int_or_none(getattr(paper, "year", None))
+    if paper_year and 0 <= year - paper_year <= 5:
         weight += 0.5
-    if design in _STRONG_DESIGNS:
+    if _s(design) in _STRONG_DESIGNS:
         weight += 0.5
-    elif design in _MEDIUM_DESIGNS:
+    elif _s(design) in _MEDIUM_DESIGNS:
         weight += 0.25
-    if not (paper.abstract or "").strip():
+    if not _s(getattr(paper, "abstract", "")).strip():
         weight -= 0.25
     return max(MIN_WEIGHT, min(MAX_WEIGHT, weight))
 
@@ -226,6 +289,11 @@ def classify_stance(paper: Paper, question: str,
     "possibly". No overlapping sentence at all means no verdict:
     the paper stays out of the meter and is named as unclassified.
     """
+    if not isinstance(question, str) or not question.strip():
+        return None
+    if not isinstance(_s(getattr(paper, "text", None)), str) \
+            or not _s(getattr(paper, "text", "")).strip():
+        return None
     schema = default_schema(question)
     stance_col = next((c for c in schema.columns if c.name == "stance"),
                       None)
@@ -247,8 +315,10 @@ def classify_stance(paper: Paper, question: str,
             best_no = (raw, sent)
     design = detect_study_design(paper)
     weight = paper_weight(paper, design, now=now)
-    base = {"paper_id": paper.id, "study_design": design,
-            "citations_count": paper.citations, "year": paper.year,
+    base = {"paper_id": _s(getattr(paper, "id", "")),
+            "study_design": design,
+            "citations_count": getattr(paper, "citations", None),
+            "year": getattr(paper, "year", None),
             "weight": weight}
     if best_yes is not None and best_no is not None:
         weaker = min(best_yes[0], best_no[0])
@@ -282,17 +352,21 @@ def build_meter(verdicts: list[StanceVerdict],
     thin" (fewer than 3 classified papers — no consensus is
     claimed). Dissent is the non-leading stances that have papers.
     """
+    clean = [v for v in verdicts
+             if isinstance(v, StanceVerdict)
+             and _s(v.stance).strip().lower() in STANCES] \
+        if isinstance(verdicts, (list, tuple)) else []
     counts = {stance: 0 for stance in STANCES}
     weights = {stance: 0.0 for stance in STANCES}
-    for verdict in verdicts:
-        if verdict.stance not in counts:
-            continue
-        counts[verdict.stance] += 1
-        weights[verdict.stance] += verdict.weight
+    for verdict in clean:
+        stance = _s(verdict.stance).strip().lower()
+        counts[stance] += 1
+        weights[stance] += max(MIN_WEIGHT, min(
+            MAX_WEIGHT, _finite(verdict.weight, 1.0)))
     total_weight = sum(weights.values())
     shares = {stance: (weights[stance] / total_weight if total_weight
                        else 0.0) for stance in STANCES}
-    n = len(verdicts)
+    n = len(clean)
     leading = "" if n == 0 else max(
         STANCES, key=lambda s: (weights[s], counts[s]))
     if n < MIN_CLASSIFIED_FOR_CONSENSUS:
@@ -304,6 +378,7 @@ def build_meter(verdicts: list[StanceVerdict],
     else:
         strength = "split"
     dissent = [s for s in STANCES if s != leading and counts[s] > 0]
+    unclassified = _count(unclassified)
     meter = {"n": n, "classified": n, "unclassified": unclassified,
              "counts": counts, "weights": weights, "shares": shares,
              "leading": leading, "strength": strength,
@@ -321,16 +396,21 @@ def what_would_change_it(meter: dict[str, Any]) -> str:
     side would have to gain to overturn it — a large trial or
     meta-analysis finding the opposite.
     """
-    strength = meter.get("strength", "too thin")
-    n = int(meter.get("n", 0))
+    if not isinstance(meter, dict):
+        meter = {}
+    strength = _s(meter.get("strength")) or "too thin"
+    n = _count(meter.get("n"))
     if strength == "too thin":
         return (f"more papers — only {n} classified paper(s) in the "
                 f"set; a consensus needs at least "
                 f"{MIN_CLASSIFIED_FOR_CONSENSUS} classified papers")
-    weights = meter.get("weights") or {}
-    leading = meter.get("leading", "")
-    lead_w = float(weights.get(leading, 0.0))
-    others = {s: float(w) for s, w in weights.items() if s != leading}
+    raw_weights = meter.get("weights")
+    weights = raw_weights if isinstance(raw_weights, dict) else {}
+    leading = _s(meter.get("leading"))
+    lead_w = max(0.0, _finite(weights.get(leading)))
+    others = {_s(k): max(0.0, _finite(w))
+              for k, w in weights.items()
+              if _s(k) and _s(k) != leading}
     runner = max(others, key=lambda s: others[s]) if others else ""
     runner_w = others.get(runner, 0.0)
     if strength == "split":
@@ -365,7 +445,10 @@ class ConsensusStore:
     """
 
     def __init__(self, path: str | Path = "") -> None:
-        self.path = str(path) if path else str(
+        if path is not None and not isinstance(path, (str, Path)):
+            raise TypeError("consensus store path must be a string path")
+        self.path = str(path).strip() if _s(path).strip() \
+            or isinstance(path, Path) and str(path).strip() else str(
             _default_home(None) / "data" / CONSENSUS_FILENAME)
         self._data: dict[str, Any] = {"reviews": {}}
         self._load()
@@ -376,33 +459,55 @@ class ConsensusStore:
             data = json.loads(raw)
             if isinstance(data, dict) and isinstance(
                     data.get("reviews"), dict):
-                self._data = data
+                # Corrupt rows are dropped, never crash list/get
+                # or get echoed back as reviews.
+                self._data = {"reviews": {
+                    k: v for k, v in data["reviews"].items()
+                    if isinstance(k, str) and k
+                    and isinstance(v, dict)}}
         except (OSError, ValueError):
             self._data = {"reviews": {}}
 
     def _save(self) -> None:
         path = Path(self.path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
+        import os
+        import threading
+        tmp = path.with_name(
+            f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
         tmp.write_text(json.dumps(self._data, indent=2),
                        encoding="utf-8")
         tmp.replace(path)
 
     def save(self, review: dict[str, Any]) -> None:
-        self._data["reviews"][review["id"]] = review
+        if not isinstance(review, dict) \
+                or not _s(review.get("id")).strip():
+            raise ValueError("consensus review needs an id")
+        self._data["reviews"][_s(review["id"]).strip()] = \
+            copy.deepcopy(review)
         self._save()
 
     def get(self, review_id: str) -> dict[str, Any] | None:
-        return self._data["reviews"].get(review_id)
+        if not isinstance(review_id, str):
+            return None
+        found = self._data["reviews"].get(review_id.strip())
+        return copy.deepcopy(found) if isinstance(found, dict) else None
 
     def list(self) -> list[dict[str, Any]]:
         """Review metadata, newest first."""
-        out = [{
-            "id": r.get("id", ""), "question": r.get("question", ""),
-            "created_at": r.get("created_at", 0.0),
-            "papers_classified": (r.get("meter") or {}).get("n", 0),
-            "strength": (r.get("meter") or {}).get("strength", ""),
-        } for r in self._data["reviews"].values()]
+        out = []
+        for r in self._data["reviews"].values():
+            if not isinstance(r, dict):
+                continue
+            meter = r.get("meter") if isinstance(
+                r.get("meter"), dict) else {}
+            out.append({
+                "id": _s(r.get("id")),
+                "question": _s(r.get("question")),
+                "created_at": _finite(r.get("created_at")),
+                "papers_classified": _count(meter.get("n")),
+                "strength": _s(meter.get("strength")),
+            })
         out.sort(key=lambda r: r["created_at"], reverse=True)
         return out
 
@@ -438,13 +543,14 @@ def answer_consensus(
     returns ok False with the reason named, and the miss is still
     recorded so it is visible.
     """
-    question = (question or "").strip()
+    question = _s(question).strip()
     if not question:
         return {"ok": False, "question": question, "review_id": "",
                 "meter": None,
                 "error": "give me a research question",
                 "reply": "give me a research question — "
                          "/consensus <does X …?>"}
+    depth = _s(depth).strip().lower()
     if depth not in DEPTH_LIMITS:
         raise ValueError(
             f"unknown consensus depth “{depth}” — quick|deep")
@@ -455,26 +561,36 @@ def answer_consensus(
     answer = answer_question(
         home, question, limit=DEPTH_LIMITS[depth], store=evidence_store,
         fetch_json=fetch_json, fetch_text=fetch_text)
+    if not isinstance(answer, dict):
+        answer = {"ok": False, "error": "no papers found",
+                  "reply": "no papers found"}
     if not answer.get("ok"):
         review = {"id": review_id, "question": question,
                   "binary": binary, "depth": depth,
-                  "evidence_review_id": answer.get("review_id", ""),
+                  "evidence_review_id": _s(answer.get("review_id")),
                   "created_at": time.time(), "papers_screened": 0,
                   "papers_included": 0, "meter": None, "verdicts": [],
-                  "papers": [], "synthesis": answer.get("synthesis"),
-                  "sources": answer.get("sources") or [],
-                  "error": answer.get("error", "no papers found")}
+                  "papers": [], "synthesis": answer.get("synthesis") if isinstance(answer.get("synthesis"), dict) else {},
+                  "sources": _strs(answer.get("sources")),
+                  "error": _s(answer.get("error")) or "no papers found"}
         store.save(review)
         return {"ok": False, "question": question,
                 "review_id": review_id,
-                "evidence_review_id": answer.get("review_id", ""),
+                "evidence_review_id": _s(answer.get("review_id")),
                 "depth": depth, "binary": binary, "meter": None,
-                "error": answer.get("error", "no papers found"),
-                "reply": answer.get("reply") or answer.get("error", "")}
-    table = EvidenceTable.from_dict(answer.get("table") or {})
+                "error": _s(answer.get("error")) or "no papers found",
+                "reply": _s(answer.get("reply")) or _s(answer.get("error")) or "no papers found"}
+    try:
+        table = EvidenceTable.from_dict(
+            answer.get("table") if isinstance(
+                answer.get("table"), dict) else {})
+        papers = [pp for pp in table.paper_set.papers
+                  if isinstance(pp, Paper)]
+    except Exception:  # noqa: BLE001 - corrupt evidence shape
+        papers = []
     verdicts: list[StanceVerdict] = []
     unclassified = 0
-    for paper in table.paper_set.papers:
+    for paper in papers:
         verdict = classify_stance(paper, question, now=now)
         if verdict is None:
             unclassified += 1
@@ -484,28 +600,28 @@ def answer_consensus(
         else None
     review = {"id": review_id, "question": question,
               "binary": binary, "depth": depth,
-              "evidence_review_id": answer.get("review_id", ""),
+              "evidence_review_id": _s(answer.get("review_id")),
               "created_at": time.time(),
-              "papers_screened": answer.get("papers_screened", 0),
-              "papers_included": answer.get("papers_included", 0),
+              "papers_screened": _count(answer.get("papers_screened")),
+              "papers_included": _count(answer.get("papers_included")),
               "meter": meter,
               "verdicts": [v.to_dict() for v in verdicts],
-              "papers": [p.to_dict() for p in table.paper_set.papers],
-              "synthesis": answer.get("synthesis") or {},
-              "sources": answer.get("sources") or []}
+              "papers": [p.to_dict() for p in papers],
+              "synthesis": answer.get("synthesis") if isinstance(answer.get("synthesis"), dict) else {},
+              "sources": _strs(answer.get("sources"))}
     store.save(review)
     out: dict[str, Any] = {
         "ok": True, "question": question, "review_id": review_id,
-        "evidence_review_id": answer.get("review_id", ""),
+        "evidence_review_id": _s(answer.get("review_id")),
         "depth": depth, "binary": binary,
-        "papers_screened": answer.get("papers_screened", 0),
-        "papers_included": answer.get("papers_included", 0),
+        "papers_screened": _count(answer.get("papers_screened")),
+        "papers_included": _count(answer.get("papers_included")),
         "meter": meter,
         "verdicts": [v.to_dict() for v in verdicts],
-        "papers": [p.to_dict() for p in table.paper_set.papers],
-        "synthesis": answer.get("synthesis") or {},
-        "sources": answer.get("sources") or [],
-        "csv_path": answer.get("csv_path", "")}
+        "papers": [p.to_dict() for p in papers],
+        "synthesis": answer.get("synthesis") if isinstance(answer.get("synthesis"), dict) else {},
+        "sources": _strs(answer.get("sources")),
+        "csv_path": _s(answer.get("csv_path"))}
     out["reply"] = format_consensus_reply(out)
     return out
 
@@ -513,39 +629,52 @@ def answer_consensus(
 # ── rendering ─────────────────────────────────────────────────────────────
 
 def _bar(share: float) -> str:
-    filled = int(round(share * 10))
+    filled = int(round(max(0.0, min(1.0, _finite(share))) * 10))
     return "█" * filled + "░" * (10 - filled)
 
 
 def _n_papers(n: int) -> str:
+    n = _count(n)
     return "1 paper" if n == 1 else f"{n} papers"
 
 
 def format_consensus_reply(answer: dict[str, Any]) -> str:
     """Render a consensus answer (or a stored review) as plain chat text."""
+    if not isinstance(answer, dict):
+        return "no answer"
     if not answer.get("ok", True):
-        return answer.get("reply") or answer.get("error") or "no answer"
-    question = answer.get("question", "")
-    meter = answer.get("meter")
-    papers = [Paper.from_dict(p) for p in answer.get("papers") or []]
+        return _s(answer.get("reply")) or _s(answer.get("error")) \
+            or "no answer"
+    question = _s(answer.get("question"))
+    meter = answer.get("meter") if isinstance(
+        answer.get("meter"), dict) else None
+    papers = []
+    for row in _rows(answer.get("papers")):
+        try:
+            papers.append(Paper.from_dict(row))
+        except Exception:  # noqa: BLE001 - corrupt stored paper
+            continue
     by_id = {p.id: p for p in papers}
     verdicts = [StanceVerdict.from_dict(v)
-                for v in answer.get("verdicts") or []]
-    synthesis = answer.get("synthesis") or {}
-    sources = answer.get("sources") or []
+                for v in _rows(answer.get("verdicts"))]
+    synthesis = answer.get("synthesis") if isinstance(
+        answer.get("synthesis"), dict) else {}
+    sources = _strs(answer.get("sources"))
     if meter is None:
         lines = [
             f"No meter for “{question}” — it is not a yes/no "
             f"question, so there is no stance to tally. Here is "
             f"what the papers say instead.",
-            "Synthesis — " + str(synthesis.get("summary", "")) + ".",
+            "Synthesis — " + _s(synthesis.get("summary")) + ".",
         ]
-        for item in synthesis.get("disagreements", []):
+        for item in _rows(synthesis.get("disagreements")):
+            values = item.get("values")
+            shown = [str(v) for v in values] if isinstance(
+                values, (list, tuple)) else []
             lines.append(
-                f"  Disagrees on {item.get('column', '')}: "
-                + " vs ".join(str(v) for v in item.get("values", []))
-                + ".")
-        for name in synthesis.get("unanswered", []):
+                f"  Disagrees on {_s(item.get('column'))}: "
+                + " vs ".join(shown) + ".")
+        for name in _strs(synthesis.get("unanswered")):
             lines.append(f"  Still unanswered: {name}.")
         lines.append("Ask a yes/no question (does / is / can …) for a "
                      "meter of what the field agrees on.")
@@ -553,12 +682,15 @@ def format_consensus_reply(answer: dict[str, Any]) -> str:
                      "Semantic Scholar, arXiv). Every verdict quotes "
                      "its paper — no paper, no claim.")
         return "\n".join(lines)
-    strength = str(meter.get("strength", "too thin")).upper()
-    counts = meter.get("counts") or {}
-    weights = meter.get("weights") or {}
-    shares = meter.get("shares") or {}
-    n = int(meter.get("n", 0))
-    unclassified = int(meter.get("unclassified", 0))
+    strength = (_s(meter.get("strength")) or "too thin").upper()
+    counts = meter.get("counts") if isinstance(
+        meter.get("counts"), dict) else {}
+    weights = meter.get("weights") if isinstance(
+        meter.get("weights"), dict) else {}
+    shares = meter.get("shares") if isinstance(
+        meter.get("shares"), dict) else {}
+    n = _count(meter.get("n"))
+    unclassified = _count(meter.get("unclassified"))
     lines = [
         f"Consensus on “{question}” — {strength}",
         f"Meter over {_n_papers(n)} ({n} classified"
@@ -568,13 +700,13 @@ def format_consensus_reply(answer: dict[str, Any]) -> str:
     if sources:
         lines.append("Sources: " + "; ".join(sources) + ".")
     for stance in STANCES:
-        count = int(counts.get(stance, 0))
+        count = _count(counts.get(stance))
         if not count:
             continue
-        share = float(shares.get(stance, 0.0))
+        share = max(0.0, min(1.0, _finite(shares.get(stance))))
         lines.append(
             f"{stance.upper()} {_bar(share)} {share * 100:.0f}% — "
-            f"{_n_papers(count)} (weight {weights.get(stance, 0.0):.1f})")
+            f"{_n_papers(count)} (weight {_finite(weights.get(stance)):.1f})")
     for idx, verdict in enumerate(verdicts, 1):
         paper = by_id.get(verdict.paper_id)
         if paper is None:
@@ -589,7 +721,7 @@ def format_consensus_reply(answer: dict[str, Any]) -> str:
         if verdict.counter_quote:
             lines.append(
                 f"    but also: “{verdict.counter_quote}”")
-    dissent = meter.get("dissent") or []
+    dissent = [d for d in _strs(meter.get("dissent")) if d in STANCES]
     for stance in dissent:
         for verdict in verdicts:
             if verdict.stance != stance:
@@ -601,8 +733,8 @@ def format_consensus_reply(answer: dict[str, Any]) -> str:
                 f"Dissent ({stance}): {paper.title} — "
                 f"“{verdict.finding_quote}”")
     lines.append("What would change it: "
-                 + str(meter.get("what_would_change_it", "")) + ".")
-    lines.append("Synthesis — " + str(synthesis.get("summary", "")) + ".")
+                 + _s(meter.get("what_would_change_it")) + ".")
+    lines.append("Synthesis — " + _s(synthesis.get("summary")) + ".")
     lines.append("Corpus: open scholarly sources only (OpenAlex, "
                  "Semantic Scholar, arXiv). A meter over "
                  f"{_n_papers(n)} never wears the authority of one over "
