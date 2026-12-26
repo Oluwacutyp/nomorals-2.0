@@ -1,5 +1,5 @@
 {
-  "schema": "gate-debt-paydown/v1",
+  "schema": "gate-debt-paydown/v2",
   "head_sha": "09b048eca87e7bb41a401747ee7471b3a42350e5",
   "base_sha": "a40ad690af9802692bcaf89492a3eb1532720632",
   "today": "2026-12-25",
@@ -88,6 +88,32 @@
       "remaining_after_retire": 1
     }
   ],
+  "repair_lanes": {
+    "total": 7,
+    "keep_total": 7,
+    "by_root_cause_class": {
+      "error_scan_bare_except_e101": 3,
+      "error_scan_bare_except_e101_and_shard_timeout": 1,
+      "layering_contract_violation": 1,
+      "lint_ratchet_ceiling_debt": 1,
+      "secret_scan_allowlist_adjudication": 1
+    },
+    "by_owner": {
+      "merlin-seam": 1,
+      "striker-ci-gates": 1,
+      "striker-error-ratchet": 4,
+      "striker-privacy": 1
+    },
+    "branches": [
+      "anu/gate-repair-merlin-seam-ci-layering-gate",
+      "anu/gate-repair-striker-ci-gates-ci-lint-ratchet-gate",
+      "anu/gate-repair-striker-error-ratchet-ci-ci-py3-11-shard-0",
+      "anu/gate-repair-striker-error-ratchet-ci-ci-py3-11-shard-1",
+      "anu/gate-repair-striker-error-ratchet-ci-ci-py3-12-shard-0",
+      "anu/gate-repair-striker-error-ratchet-ci-ci-py3-12-shard-1",
+      "anu/gate-repair-striker-privacy-ci-secret-scan-gate"
+    ]
+  },
   "plan": [
     {
       "gate": "ci / layering (gate)",
@@ -110,6 +136,28 @@
         "owner": "merlin-seam",
         "gate": "ci / layering (gate)",
         "action": "keep_entry_and_work_successor_lane"
+      },
+      "repair_lane": {
+        "lane_id": "paydown-merlin-seam-ci-layering-gate",
+        "status": "planned_not_started",
+        "owner": "merlin-seam",
+        "gate": "ci / layering (gate)",
+        "classification": "keep",
+        "keep_reason": "evidence_pending",
+        "root_cause_class": "layering_contract_violation",
+        "root_cause_basis": "gate_name_and_ledger_reason",
+        "evidence_needed": [
+          "completed passing head check-run for 'ci / layering (gate)' on the exact successor head (pending, missing, skipped or unknown never retires the entry)",
+          "fresh base check-run snapshot for 'ci / layering (gate)' proving the failure was pre-existing, or that the base has since been fixed",
+          "layering violation list on the successor head diffed against the base list, showing the standing violations removed and no new violation added",
+          "reviewed PR deleting the ledger entry only after the passing head evidence exists; auto_delete remains false"
+        ],
+        "verification_command": "python3 -m pytest tests/test_layering.py",
+        "verification_run": "dispatch the ci workflow on the successor branch exact head and require check-run 'ci / layering (gate)' to complete with conclusion success; queued or pending is not green",
+        "successor_branch": "anu/gate-repair-merlin-seam-ci-layering-gate",
+        "blocking_condition": "blocked_on_evidence: head state is missing and base state is pending; the entry stays keep and cannot retire until a completed passing head check-run exists, and the lane must land or renew by 2027-01-24",
+        "review_by": "2027-01-24",
+        "auto_delete": false
       },
       "rank": 1
     },
@@ -135,6 +183,28 @@
         "gate": "ci / lint-ratchet (gate)",
         "action": "keep_entry_and_work_successor_lane"
       },
+      "repair_lane": {
+        "lane_id": "paydown-striker-ci-gates-ci-lint-ratchet-gate",
+        "status": "planned_not_started",
+        "owner": "striker-ci-gates",
+        "gate": "ci / lint-ratchet (gate)",
+        "classification": "keep",
+        "keep_reason": "evidence_pending",
+        "root_cause_class": "lint_ratchet_ceiling_debt",
+        "root_cause_basis": "gate_name_and_ledger_reason",
+        "evidence_needed": [
+          "completed passing head check-run for 'ci / lint-ratchet (gate)' on the exact successor head (pending, missing, skipped or unknown never retires the entry)",
+          "fresh base check-run snapshot for 'ci / lint-ratchet (gate)' proving the failure was pre-existing, or that the base has since been fixed",
+          "ruff finding counts per code at or below the recorded ceilings, with ceilings only ever lowered, never raised",
+          "reviewed PR deleting the ledger entry only after the passing head evidence exists; auto_delete remains false"
+        ],
+        "verification_command": "python3 -m nomorals.tools.ruff_ratchet",
+        "verification_run": "dispatch the ci workflow on the successor branch exact head and require check-run 'ci / lint-ratchet (gate)' to complete with conclusion success; queued or pending is not green",
+        "successor_branch": "anu/gate-repair-striker-ci-gates-ci-lint-ratchet-gate",
+        "blocking_condition": "blocked_on_evidence: head state is missing and base state is pending; the entry stays keep and cannot retire until a completed passing head check-run exists, and the lane must land or renew by 2027-01-24",
+        "review_by": "2027-01-24",
+        "auto_delete": false
+      },
       "rank": 2
     },
     {
@@ -158,6 +228,28 @@
         "owner": "striker-error-ratchet",
         "gate": "ci / CI (py3.11, shard 0)",
         "action": "keep_entry_and_work_successor_lane"
+      },
+      "repair_lane": {
+        "lane_id": "paydown-striker-error-ratchet-ci-ci-py3-11-shard-0",
+        "status": "planned_not_started",
+        "owner": "striker-error-ratchet",
+        "gate": "ci / CI (py3.11, shard 0)",
+        "classification": "keep",
+        "keep_reason": "evidence_pending",
+        "root_cause_class": "error_scan_bare_except_e101",
+        "root_cause_basis": "gate_name_and_ledger_reason",
+        "evidence_needed": [
+          "completed passing head check-run for 'ci / CI (py3.11, shard 0)' on the exact successor head (pending, missing, skipped or unknown never retires the entry)",
+          "fresh base check-run snapshot for 'ci / CI (py3.11, shard 0)' proving the failure was pre-existing, or that the base has since been fixed",
+          "error-scan report with zero E101 bare-except findings outside the vendored trees",
+          "reviewed PR deleting the ledger entry only after the passing head evidence exists; auto_delete remains false"
+        ],
+        "verification_command": "python3 -m nomorals.tools.error_scan nomorals/",
+        "verification_run": "dispatch the ci workflow on the successor branch exact head and require check-run 'ci / CI (py3.11, shard 0)' to complete with conclusion success; queued or pending is not green",
+        "successor_branch": "anu/gate-repair-striker-error-ratchet-ci-ci-py3-11-shard-0",
+        "blocking_condition": "blocked_on_evidence: head state is missing and base state is pending; the entry stays keep and cannot retire until a completed passing head check-run exists, and the lane must land or renew by 2027-01-24",
+        "review_by": "2027-01-24",
+        "auto_delete": false
       },
       "rank": 3
     },
@@ -183,6 +275,29 @@
         "gate": "ci / CI (py3.11, shard 1)",
         "action": "keep_entry_and_work_successor_lane"
       },
+      "repair_lane": {
+        "lane_id": "paydown-striker-error-ratchet-ci-ci-py3-11-shard-1",
+        "status": "planned_not_started",
+        "owner": "striker-error-ratchet",
+        "gate": "ci / CI (py3.11, shard 1)",
+        "classification": "keep",
+        "keep_reason": "evidence_pending",
+        "root_cause_class": "error_scan_bare_except_e101_and_shard_timeout",
+        "root_cause_basis": "gate_name_and_ledger_reason",
+        "evidence_needed": [
+          "completed passing head check-run for 'ci / CI (py3.11, shard 1)' on the exact successor head (pending, missing, skipped or unknown never retires the entry)",
+          "fresh base check-run snapshot for 'ci / CI (py3.11, shard 1)' proving the failure was pre-existing, or that the base has since been fixed",
+          "error-scan report with zero E101 bare-except findings outside the vendored trees",
+          "shard runtime inside the 90-minute suite cap with executed-vs-collected counts matching, on the exact successor head",
+          "reviewed PR deleting the ledger entry only after the passing head evidence exists; auto_delete remains false"
+        ],
+        "verification_command": "python3 -m nomorals.tools.error_scan nomorals/",
+        "verification_run": "dispatch the ci workflow on the successor branch exact head and require check-run 'ci / CI (py3.11, shard 1)' to complete with conclusion success; queued or pending is not green",
+        "successor_branch": "anu/gate-repair-striker-error-ratchet-ci-ci-py3-11-shard-1",
+        "blocking_condition": "blocked_on_evidence: head state is missing and base state is pending; the entry stays keep and cannot retire until a completed passing head check-run exists, and the lane must land or renew by 2027-01-24",
+        "review_by": "2027-01-24",
+        "auto_delete": false
+      },
       "rank": 4
     },
     {
@@ -206,6 +321,28 @@
         "owner": "striker-error-ratchet",
         "gate": "ci / CI (py3.12, shard 0)",
         "action": "keep_entry_and_work_successor_lane"
+      },
+      "repair_lane": {
+        "lane_id": "paydown-striker-error-ratchet-ci-ci-py3-12-shard-0",
+        "status": "planned_not_started",
+        "owner": "striker-error-ratchet",
+        "gate": "ci / CI (py3.12, shard 0)",
+        "classification": "keep",
+        "keep_reason": "evidence_pending",
+        "root_cause_class": "error_scan_bare_except_e101",
+        "root_cause_basis": "gate_name_and_ledger_reason",
+        "evidence_needed": [
+          "completed passing head check-run for 'ci / CI (py3.12, shard 0)' on the exact successor head (pending, missing, skipped or unknown never retires the entry)",
+          "fresh base check-run snapshot for 'ci / CI (py3.12, shard 0)' proving the failure was pre-existing, or that the base has since been fixed",
+          "error-scan report with zero E101 bare-except findings outside the vendored trees",
+          "reviewed PR deleting the ledger entry only after the passing head evidence exists; auto_delete remains false"
+        ],
+        "verification_command": "python3 -m nomorals.tools.error_scan nomorals/",
+        "verification_run": "dispatch the ci workflow on the successor branch exact head and require check-run 'ci / CI (py3.12, shard 0)' to complete with conclusion success; queued or pending is not green",
+        "successor_branch": "anu/gate-repair-striker-error-ratchet-ci-ci-py3-12-shard-0",
+        "blocking_condition": "blocked_on_evidence: head state is missing and base state is pending; the entry stays keep and cannot retire until a completed passing head check-run exists, and the lane must land or renew by 2027-01-24",
+        "review_by": "2027-01-24",
+        "auto_delete": false
       },
       "rank": 5
     },
@@ -231,6 +368,28 @@
         "gate": "ci / CI (py3.12, shard 1)",
         "action": "keep_entry_and_work_successor_lane"
       },
+      "repair_lane": {
+        "lane_id": "paydown-striker-error-ratchet-ci-ci-py3-12-shard-1",
+        "status": "planned_not_started",
+        "owner": "striker-error-ratchet",
+        "gate": "ci / CI (py3.12, shard 1)",
+        "classification": "keep",
+        "keep_reason": "evidence_pending",
+        "root_cause_class": "error_scan_bare_except_e101",
+        "root_cause_basis": "gate_name_and_ledger_reason",
+        "evidence_needed": [
+          "completed passing head check-run for 'ci / CI (py3.12, shard 1)' on the exact successor head (pending, missing, skipped or unknown never retires the entry)",
+          "fresh base check-run snapshot for 'ci / CI (py3.12, shard 1)' proving the failure was pre-existing, or that the base has since been fixed",
+          "error-scan report with zero E101 bare-except findings outside the vendored trees",
+          "reviewed PR deleting the ledger entry only after the passing head evidence exists; auto_delete remains false"
+        ],
+        "verification_command": "python3 -m nomorals.tools.error_scan nomorals/",
+        "verification_run": "dispatch the ci workflow on the successor branch exact head and require check-run 'ci / CI (py3.12, shard 1)' to complete with conclusion success; queued or pending is not green",
+        "successor_branch": "anu/gate-repair-striker-error-ratchet-ci-ci-py3-12-shard-1",
+        "blocking_condition": "blocked_on_evidence: head state is missing and base state is pending; the entry stays keep and cannot retire until a completed passing head check-run exists, and the lane must land or renew by 2027-01-24",
+        "review_by": "2027-01-24",
+        "auto_delete": false
+      },
       "rank": 6
     },
     {
@@ -255,8 +414,30 @@
         "gate": "ci / secret-scan (gate)",
         "action": "keep_entry_and_work_successor_lane"
       },
+      "repair_lane": {
+        "lane_id": "paydown-striker-privacy-ci-secret-scan-gate",
+        "status": "planned_not_started",
+        "owner": "striker-privacy",
+        "gate": "ci / secret-scan (gate)",
+        "classification": "keep",
+        "keep_reason": "evidence_pending",
+        "root_cause_class": "secret_scan_allowlist_adjudication",
+        "root_cause_basis": "gate_name_and_ledger_reason",
+        "evidence_needed": [
+          "completed passing head check-run for 'ci / secret-scan (gate)' on the exact successor head (pending, missing, skipped or unknown never retires the entry)",
+          "fresh base check-run snapshot for 'ci / secret-scan (gate)' proving the failure was pre-existing, or that the base has since been fixed",
+          "hash-allowlist adjudication record for every excused hit, with no secret pattern weakened or removed to go green",
+          "reviewed PR deleting the ledger entry only after the passing head evidence exists; auto_delete remains false"
+        ],
+        "verification_command": "python3 -m nomorals.tools.secret_scan",
+        "verification_run": "dispatch the ci workflow on the successor branch exact head and require check-run 'ci / secret-scan (gate)' to complete with conclusion success; queued or pending is not green",
+        "successor_branch": "anu/gate-repair-striker-privacy-ci-secret-scan-gate",
+        "blocking_condition": "blocked_on_evidence: head state is missing and base state is pending; the entry stays keep and cannot retire until a completed passing head check-run exists, and the lane must land or renew by 2027-01-24",
+        "review_by": "2027-01-24",
+        "auto_delete": false
+      },
       "rank": 7
     }
   ],
-  "receipt_sha256": "214c8e1ef211163e3d0ccfd275aaa05c2b10734a2d4ba0ac820903f3d908ae51"
+  "receipt_sha256": "8c3baa3c2cac9c014582125b203a346d5fa11b7beaf9f199e22f5b50fa327adc"
 }

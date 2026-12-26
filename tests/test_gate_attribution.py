@@ -358,7 +358,7 @@ def test_committed_paydown_plan_matches_ledger_and_never_auto_deletes():
 
     plan = json.loads(PAYDOWN_PLAN.read_text(encoding="utf-8"))
     entries = validate_ledger(json.loads(LEDGER.read_text(encoding="utf-8")))
-    assert plan["schema"] == "gate-debt-paydown/v1"
+    assert plan["schema"] == "gate-debt-paydown/v2"
     assert plan["auto_delete"] is False
     assert {e["gate"] for e in plan["plan"]} == {e["gate"] for e in entries}
     assert plan["burn_down"]["total"] == len(entries)
@@ -390,3 +390,186 @@ def test_paydown_cli_exit_codes(tmp_path):
     assert main(argv) == 2  # blocked by new failure
     head.write_text("not json")
     assert main(argv) == 3
+
+
+# --- repair lanes successor (stacked on the paydown plan) ---
+
+LANE_FIELDS = {
+    "lane_id", "status", "owner", "gate", "classification", "keep_reason",
+    "root_cause_class", "root_cause_basis", "evidence_needed",
+    "verification_command", "verification_run", "successor_branch",
+    "blocking_condition", "review_by", "auto_delete",
+}
+
+
+def reasoned_debt(gate, owner, reason):
+    entry = owned_debt(gate, owner)
+    entry["reason"] = reason
+    return entry
+
+
+def test_keep_gates_each_get_a_concrete_repair_lane():
+    entries = [
+        reasoned_debt("ci / layering (gate)", "merlin-seam",
+                      "Standing layering contract failure on main."),
+        reasoned_debt("ci / lint-ratchet (gate)", "striker-ci-gates",
+                      "Ruff ratchet ceilings sit below live findings."),
+        reasoned_debt("ci / secret-scan (gate)", "striker-privacy",
+                      "Standing secret-scan failure under adjudication."),
+        reasoned_debt("ci / CI (py3.11, shard 0)", "striker-error-ratchet",
+                      "E101 bare-except error-scan debt on main."),
+        reasoned_debt("ci / CI (py3.11, shard 1)", "striker-error-ratchet",
+                      "E101 bare-except debt and timed out at the suite cap."),
+    ]
+    head = [run(e["gate"], "failure") for e in entries]
+    plan = paydown(entries, head, head, today=TODAY)
+    lanes = {e["gate"]: e["repair_lane"] for e in plan["plan"]}
+    assert all(e["classification"] == "keep" for e in plan["plan"])
+    assert {g: lane["root_cause_class"] for g, lane in lanes.items()} == {
+        "ci / layering (gate)": "layering_contract_violation",
+        "ci / lint-ratchet (gate)": "lint_ratchet_ceiling_debt",
+        "ci / secret-scan (gate)": "secret_scan_allowlist_adjudication",
+        "ci / CI (py3.11, shard 0)": "error_scan_bare_except_e101",
+        "ci / CI (py3.11, shard 1)":
+            "error_scan_bare_except_e101_and_shard_timeout",
+    }
+    commands = {g: lane["verification_command"] for g, lane in lanes.items()}
+    assert commands["ci / layering (gate)"] == \
+        "python3 -m pytest tests/test_layering.py"
+    assert commands["ci / lint-ratchet (gate)"] == \
+        "python3 -m nomorals.tools.ruff_ratchet"
+    assert commands["ci / secret-scan (gate)"] == \
+        "python3 -m nomorals.tools.secret_scan"
+    assert commands["ci / CI (py3.11, shard 0)"] == \
+        "python3 -m nomorals.tools.error_scan nomorals/"
+    branches = [lane["successor_branch"] for lane in lanes.values()]
+    assert len(set(branches)) == len(branches)
+    assert all(b.startswith("anu/gate-repair-") for b in branches)
+    for gate, lane in lanes.items():
+        assert set(lane) == LANE_FIELDS, gate
+        assert lane["status"] == "planned_not_started"
+        assert lane["auto_delete"] is False
+        assert lane["owner"] and lane["gate"] == gate
+        assert lane["root_cause_basis"] == "gate_name_and_ledger_reason"
+        assert any("passing head check-run" in item
+                   for item in lane["evidence_needed"])
+        assert gate in lane["verification_run"]
+        assert "queued or pending is not green" in lane["verification_run"]
+        assert lane["blocking_condition"].startswith(
+            "blocked_until_repair_lands")
+        assert "2027-01-24" in lane["blocking_condition"]
+    # The timeout shard owes runtime evidence the plain E101 shard does not.
+    assert any("90-minute" in item for item in
+               lanes["ci / CI (py3.11, shard 1)"]["evidence_needed"])
+    assert not any("90-minute" in item for item in
+                   lanes["ci / CI (py3.11, shard 0)"]["evidence_needed"])
+    assert plan["repair_lanes"]["total"] == 5
+    assert plan["repair_lanes"]["keep_total"] == 5
+    assert plan["repair_lanes"]["branches"] == sorted(branches)
+    assert plan["repair_lanes"]["by_owner"] == {
+        "merlin-seam": 1, "striker-ci-gates": 1,
+        "striker-error-ratchet": 2, "striker-privacy": 1,
+    }
+    # Deterministic: same ledger and snapshots, same lanes and receipt.
+    again = paydown(entries, head, head, today=TODAY)
+    assert again["receipt_sha256"] == plan["receipt_sha256"]
+    assert [e["repair_lane"] for e in again["plan"]] == \
+        [e["repair_lane"] for e in plan["plan"]]
+
+
+def test_pending_evidence_lane_never_retires_and_blocks_on_evidence():
+    entries = [debt("ci / a"), debt("ci / b"), debt("ci / c")]
+    head = [run("ci / a", None, status="queued"), run("ci / b", "skipped")]
+    plan = paydown(entries, head, [], today=TODAY)
+    assert plan["auto_delete"] is False
+    assert plan["burn_down"]["retire_now"] == 0
+    for entry in plan["plan"]:
+        assert entry["classification"] == "keep"
+        lane = entry["repair_lane"]
+        assert lane is not None and lane["auto_delete"] is False
+        assert lane["blocking_condition"].startswith("blocked_on_evidence")
+        assert "cannot retire" in lane["blocking_condition"]
+
+
+def test_repair_lane_blocking_conditions_name_the_keep_reason():
+    entries = [debt("ci / unattr"), debt("ci / mask")]
+    head = [run("ci / unattr", "failure"), run("ci / mask", "skipped")]
+    base = [run("ci / mask", "failure")]
+    plan = paydown(entries, head, base, today=TODAY)
+    lanes = {e["gate"]: e["repair_lane"] for e in plan["plan"]}
+    assert lanes["ci / unattr"]["blocking_condition"].startswith(
+        "blocked_on_base_evidence")
+    assert lanes["ci / mask"]["blocking_condition"].startswith(
+        "blocked_on_unskipped_run")
+
+
+def test_unclassified_gate_lane_is_honest_not_guessed():
+    plan = paydown([debt("ci / mystery (gate)")],
+                   [run("ci / mystery (gate)", "failure")],
+                   [run("ci / mystery (gate)", "failure")], today=TODAY)
+    lane = plan["plan"][0]["repair_lane"]
+    assert lane["root_cause_class"] == "unclassified_standing_failure"
+    assert lane["root_cause_basis"] == "no_known_class_matched_gate_or_reason"
+    assert "gate_attribution paydown" in lane["verification_command"]
+    assert any("root-cause evidence" in item
+               for item in lane["evidence_needed"])
+
+
+def test_retire_now_gets_no_repair_lane_and_summary_counts_lanes():
+    entries = [debt("ci / done"), debt("ci / keep")]
+    head = [run("ci / done", "success"), run("ci / keep", "failure")]
+    plan = paydown(entries, head, head, today=TODAY)
+    by_gate = {e["gate"]: e for e in plan["plan"]}
+    assert by_gate["ci / done"]["classification"] == "retire_now"
+    assert by_gate["ci / done"]["repair_lane"] is None
+    assert by_gate["ci / keep"]["repair_lane"] is not None
+    assert plan["repair_lanes"]["total"] == 1
+    assert plan["repair_lanes"]["keep_total"] == 1
+    assert sum(plan["repair_lanes"]["by_root_cause_class"].values()) == 1
+
+
+def test_repair_lane_markdown_names_branch_command_and_blocker():
+    entry = reasoned_debt("ci / layering (gate)", "merlin-seam",
+                          "Standing layering contract failure.")
+    plan = paydown([entry], [run("ci / layering (gate)", "failure")],
+                   [run("ci / layering (gate)", "failure")], today=TODAY)
+    markdown = render_paydown_markdown(plan)
+    lane = plan["plan"][0]["repair_lane"]
+    assert "Repair lanes (planned, not started" in markdown
+    assert lane["successor_branch"] in markdown
+    assert lane["verification_command"] in markdown
+    assert "layering_contract_violation" in markdown
+    assert "blocked_until_repair_lands" in markdown
+
+
+def test_committed_plan_repair_lanes_cover_every_keep_gate():
+    plan = json.loads(PAYDOWN_PLAN.read_text(encoding="utf-8"))
+    keep = [e for e in plan["plan"] if e["classification"] == "keep"]
+    assert keep, "seeded plan must keep its debt gates, not retire them"
+    assert plan["auto_delete"] is False
+    assert plan["repair_lanes"]["keep_total"] == len(keep)
+    assert plan["repair_lanes"]["total"] == len(
+        [e for e in plan["plan"] if e["repair_lane"]])
+    branches = []
+    for entry in keep:
+        lane = entry["repair_lane"]
+        assert lane is not None, entry["gate"]
+        assert set(lane) == LANE_FIELDS
+        assert lane["owner"] == entry["owner"]
+        assert lane["status"] == "planned_not_started"
+        assert lane["auto_delete"] is False
+        assert lane["root_cause_class"] != "unclassified_standing_failure"
+        assert lane["verification_command"]
+        assert lane["evidence_needed"]
+        assert lane["blocking_condition"]
+        branches.append(lane["successor_branch"])
+    assert len(set(branches)) == len(branches)
+    assert plan["repair_lanes"]["branches"] == sorted(
+        e["repair_lane"]["successor_branch"]
+        for e in plan["plan"] if e["repair_lane"])
+    classes = plan["repair_lanes"]["by_root_cause_class"]
+    assert classes["layering_contract_violation"] == 1
+    assert classes["lint_ratchet_ceiling_debt"] == 1
+    assert classes["secret_scan_allowlist_adjudication"] == 1
+    assert classes["error_scan_bare_except_e101"] == 3
+    assert classes["error_scan_bare_except_e101_and_shard_timeout"] == 1
