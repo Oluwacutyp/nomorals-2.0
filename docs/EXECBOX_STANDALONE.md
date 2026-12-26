@@ -9,8 +9,8 @@ CI repair loop (`run_until_green`), whole-project green criteria
 make / mvn / gradle test, atomic fix writes with backup and
 restore-on-red), parallel
 batch lanes (`run_many`, per-key ordered, error-isolated),
-metrics/health, department-learning wiring, QA gate and standalone
-proof.
+metrics/health, department-learning wiring, QA gate, standalone
+proof and `query` (validated paged parity composition, wave 263).
 
 Run it alone, no live system, credentials or network:
 
@@ -54,3 +54,16 @@ PYTHON* injection keys stay scrubbed); ambient env is never inherited.
 
 
 Evidence department (`nomorals/execbox/evidence/`): `RunJournal` durable JSONL run history (code hash by default, replay specs, per-language aggregates), test-report parsers (pytest/unittest/JUnit/go/cargo/coverage; unparseable is unverified, never green), and `ArtifactCache` content-addressed compile cache (LRU/TTL, hit-rate metrics, fail-open miss). Wire journaling with `CodeRunner.attach_journal(...)`; parse suite output via `run_code action=report`.
+
+Parity surface (wave 263): `GET/POST /v1/devon/execbox`,
+`python -m nomorals.execbox <action>` and plain `execbox <verb>`
+delegate to `nomorals.execbox.query` — catalog reads paged and
+create-nothing (counts only, no code), scoped reads/writes
+POST-only behind tenant+owner, garbage/bare-string/`"false"`/
+falsy-zero types named (timeout 0 = owner ceiling, workers 0 =
+unlimited). `file=`/`project=`/`env=`/egress stay on the
+code/tool surface, never JSON. The department brain tool
+delegates query reads only; execution stays owner-surface.
+
+Tests: `tests/test_execbox_query.py` (wave 263) plus the wave-5 /
+wave-13 / wave-14 execbox suites.

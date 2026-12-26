@@ -92,6 +92,7 @@ __all__ = [
     "resolve_rounds", "resolve_timeout",
     "record_outcome", "resolve_workers", "self_proof",
     "suppress_learning",
+    "execbox_is_write", "execbox_query", "format_execbox_query",
 ]
 
 MAX_TIMEOUT = 300.0
@@ -409,7 +410,14 @@ class CodeRunner:
         from .department import parallel_map, resolve_workers
 
         started = time.perf_counter()
-        seq = list(jobs or [])
+        if isinstance(jobs, (str, bytes, dict)) or \
+                not isinstance(jobs, (list, tuple)):
+            raise ToolError(
+                "run_many jobs must be a list of job objects, "
+                "not a bare string or object")
+        if any(not isinstance(job, dict) for job in jobs):
+            raise ToolError("run_many each job must be an object")
+        seq = list(jobs)
 
         def _one(job: dict[str, Any]) -> dict[str, Any]:
             with suppress_learning():
@@ -453,6 +461,12 @@ class CodeRunner:
         """
         from ..tools.shell import SandboxLimits, run_sandboxed
 
+        if isinstance(args, (str, bytes)) or \
+                not isinstance(args, (list, tuple)):
+            raise ToolError(
+                "args must be a list of strings, not a bare string")
+        if not isinstance(code, str):
+            raise ToolError("code must be a string")
         if not (code or "").strip() and not file:
             raise ToolError("run_code needs code or file=")
         lang = normalize_language(lang) or self.detect_language(code, file)
@@ -1324,4 +1338,10 @@ from .department import (  # noqa: E402
     qa_self_check,
     resolve_workers,
     self_proof,
+)
+
+from .query import (  # noqa: E402
+    execbox_is_write,
+    execbox_query,
+    format_execbox_query,
 )

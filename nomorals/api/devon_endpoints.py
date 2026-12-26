@@ -663,6 +663,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/museum-failures", "devon_museum_failures"),
     ("GET", "/v1/devon/tier0-rollback", "devon_tier0_rollback"),
     ("POST", "/v1/devon/tier0-rollback", "devon_tier0_rollback"),
+    ("GET", "/v1/devon/execbox", "devon_execbox"),
+    ("POST", "/v1/devon/execbox", "devon_execbox"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -942,6 +944,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/museum-failures": "Museum-failures record/acknowledge/unacknowledge/prune/import/flush/restart_writer/proof/command + recent/query/groups/metrics/trend/alerts/site_report/fingerprint_report/retention_plan/acknowledged/export/format/learning/health/qa/writer/count scoped reads (JSON {action, text, site, site_prefix, exc_type, contains, fingerprint, message, detail, rows, dedup, keep_last, total_ever, threshold, buckets, burst, since, until, bucket_s, window_s, now, older_than, timeout_s, tenant_id, owner_id, limit, offset}; content/filters/fingerprints/rows/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, keep_last=0/threshold=0 honoured, ledger bound to one home cross-home refused, symlinked/corrupt store refused/unavailable never emptied/quarantined, acknowledgements in-memory+bundles labelled not persisted)",
     "GET /v1/devon/tier0-rollback": "Tier0-rollback status/home/actions/help/specialists/capabilities catalog reads paged (?action=specialists&limit=2; catalog reads create nothing, reply/items stripped on GET, counts only, provenance tier0_rollback organ, no path/promotion name echoed)",
     "POST /v1/devon/tier0-rollback": "Tier0-rollback rollback/rollback_many/rollback_all/retry/forget/prune/compact_journal/proof/command/record + list/promotion/history/recover/verify_journal/journal/plan/audit/graph/metrics/learning/health/qa/stuck/export/workers scoped reads (JSON {action, text, name, names, status, statuses, contains, description, metadata, depends_on, cascade, force, workers, timeout_s, attempts, backoff_s, max_backoff_s, keep_last, stuck_after_s, history_limit, jobs, sleep_s, tenant_id, owner_id, limit, offset}; promotion names/content/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, workers=0/attempts=0 unlimited and keep_last=0 honoured, registry bound to one home cross-home refused, symlinked/corrupt journal refused/unavailable never emptied/compacted-over, record named unavailable from JSON rollback fns are code never faked)",
+    "GET /v1/devon/execbox": "Execbox status/home/actions/help/specialists/capabilities catalog reads paged (?action=specialists&limit=2; catalog reads create nothing, reply/items stripped on GET, counts only, provenance execbox organ, no code/path echoed)",
+    "POST /v1/devon/execbox": "Execbox run/run_many/until_green/proof/command + languages/language/detect/version/metrics/learning/health/qa/workers/caps scoped reads (JSON {action, text, code, stdin, lang, filename, contains, status, expected, argv, jobs, refresh, available_only, timeout_s, max_rounds, workers, proof_jobs, sleep_s, tenant_id, owner_id, limit, offset}; code/stdin/argv/filters/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, timeout_s=0 owner ceiling and workers=0 unlimited honoured, file/project/env/egress stay code-surface only, no code/path/binary/tenant echoed)",
     "GET /v1/devon/paper-reader": "Paper-reader status/home/actions/styles/list/show/findings/questions/cite reads paged (?action=list&limit=2&offset=2 | ?action=findings&reading_id=<id> | ?action=cite&reading_id=<id>&style=bibtex; stored readings only, reads create nothing and check no scholarly source, every finding quoted verbatim from the paper, unknown reading 404, provenance named)",
     "POST /v1/devon/paper-reader": "Paper-reader read/explain/ask/paraphrase/explain_span + reads (JSON {action, query, reading_id, question, text, style, limit, offset}; content actions POST-only so pasted text, a question or a span never rides a query string, read/explain ingest from the open-access or arXiv PDF, the abstract, pasted text or a local file and store the reading, ask logs the question, style apa|mla|chicago|bibtex, no paper/reading/span 404, question the paper does not cover 403, unwritable store 503, dead paper source 502)",
     "GET /v1/devon/paper-record": "Paper-record status/home/actions/intents/list/show/influential/feeds reads paged (?action=list&limit=2&offset=2 | ?action=influential&record_id=<id> | ?action=intents; stored records and watched topics only, reads create nothing and check no scholarly source, TLDR is Semantic Scholar's own or generated locally and stored, unknown record 404, provenance named)",
@@ -13011,6 +13015,51 @@ class DevonEndpoints:
             raise HttpError(status, str(out.get("error_kind") or "tier0_rollback_failed"), str(out.get("error") or "tier0_rollback failed")[:400])
         return 200, "application/json", _json_bytes(_tier0_rollback_public(out, include_content=is_post))
 
+    def h_devon_execbox(self, request: Request) -> tuple[int, str, bytes]:
+        from types import SimpleNamespace
+        from nomorals.execbox.query import GET_READS, execbox_is_write, execbox_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = {"action","text","args","code","stdin","lang","language","filename","contains","status","expected","argv","jobs","refresh","available_only","timeout_s","max_rounds","workers","proof_jobs","sleep_s","tenant_id","owner_id","actor_id","limit","offset"}
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(400, "bad_input", f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input", "action must be a string")
+        action = str(raw_action or "status").strip().lower().replace("-", "_")
+        if not is_post:
+            for name_ in allowed - {"action","limit","offset"}:
+                if name_ in src:
+                    raise HttpError(400, "bad_input", f"{name_} is POST-only and never rides a query string")
+            if execbox_is_write(action) or action not in GET_READS:
+                raise HttpError(400, "bad_input", f"execbox {action} is POST-only")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0), ("max_rounds", None), ("workers", None), ("proof_jobs", None)):
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                if default is not None: fields[name_] = default
+                continue
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer")
+            try: fields[name_] = int(raw)
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer") from None
+            if isinstance(raw, str) and str(fields[name_]) != raw.strip().lstrip("+"):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer")
+        for name_ in allowed - {"action","limit","offset","max_rounds","workers","proof_jobs"}:
+            if name_ in src: fields[name_] = src.get(name_)
+        home = os.path.expanduser((os.environ.get("NM_HOME") or "").strip() or (os.environ.get("NOMORALS_HOME") or "").strip() or "~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(home_path=home),
+                                  actor="owner")
+        out = execbox_query(action=action, context=context, **fields)
+        if not out.get("ok"):
+            status = {"bad_input":400,"not_found":404,"refused":403,"unavailable":503,"upstream":502}.get(str(out.get("error_kind")),502)
+            raise HttpError(status, str(out.get("error_kind") or "execbox_failed"), str(out.get("error") or "execbox failed")[:400])
+        return 200, "application/json", _json_bytes(_execbox_public(out, include_content=is_post))
+
     def h_devon_family(self, request: Request) -> tuple[int, str, bytes]:
         # Wave 234: composed family query; GET reads only, add/revoke/role/item_add/item_share/item_delete/check/safety_set/export POST-only so a name, body, check text, term or export never rides a query string. Owner-context roster authority; root <home>/family (NM_FAMILY_ROOT honoured); reads create nothing; paths/terms never leave on GET.
         from types import SimpleNamespace
@@ -14258,6 +14307,26 @@ def _tier0_rollback_public(value: Any, *, include_content: bool) -> Any:
         return out
     if isinstance(value, list):
         return [_tier0_rollback_public(item, include_content=include_content) for item in value]
+    return value
+
+def _execbox_public(value: Any, *, include_content: bool) -> Any:
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            if key in ("path", "workdir", "binary", "home", "root",
+                       "store", "tenant_id", "owner_id",
+                       "api_key", "secret", "token", "password",
+                       "authorization", "env"):
+                continue
+            if not include_content and key in ("reply", "items",
+                    "language", "result", "batch", "metrics",
+                    "learning", "health", "qa", "caps",
+                    "proof", "commands", "surfaces"):
+                continue
+            out[key] = _execbox_public(item, include_content=include_content)
+        return out
+    if isinstance(value, list):
+        return [_execbox_public(item, include_content=include_content) for item in value]
     return value
 
 def _family_public(value: Any, *, include_content: bool) -> Any:
