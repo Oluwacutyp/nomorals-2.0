@@ -4,7 +4,8 @@ import math
 import unittest
 
 from nomorals.tools.world_render import (
-    build_preset, parse_ask, validate_scene, world_render)
+    _candidate_pairs, _hash, build_preset, parse_ask,
+    validate_scene, world_render)
 
 BALL_SCENE = {
     "name": "drop", "seed": 1,
@@ -750,6 +751,391 @@ class TestLivingBridge(unittest.TestCase):
             out["caps"]["bridge_work_pair_steps"], 2_000_000)
         self.assertIn(out["living_world_module"],
                       ("present", "absent-in-tree"))
+
+
+
+class TestAnimationExport(unittest.TestCase):
+    def test_animated_svg_deterministic_and_replayable(self):
+        kwargs = dict(action="animate", preset="bouncing", seed=7,
+                      frame_count=6, stride=10, fps=12)
+        out = world_render(**kwargs)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["animation_format"], "animated_svg")
+        self.assertIn('data-animation="world-render"',
+                      out["export"])
+        self.assertEqual(out["export"].count("<animate "), 6)
+        self.assertNotIn("<set ", out["export"])
+        again = world_render(
+            **kwargs, expected_chain_hash=out["chain_hash"])
+        self.assertEqual(again["export_sha256"],
+                         out["export_sha256"])
+        self.assertTrue(again["chain_match"])
+        self.assertEqual(len(out["frames"]), 6)
+        self.assertNotEqual(out["frames"][0]["frame_hash"],
+                            out["frames"][-1]["frame_hash"])
+
+    def test_ascii_filmstrip_and_manifest(self):
+        ascii_out = world_render(
+            action="animate", scene=BALL_SCENE, frame_count=3,
+            stride=20, animation_format="ascii_filmstrip",
+            cols=40, rows=12)
+        self.assertTrue(ascii_out["ok"], ascii_out)
+        self.assertIn("--- frame 2", ascii_out["export"])
+        manifest = world_render(
+            action="animate", scene=BALL_SCENE, frame_count=3,
+            stride=20, animation_format="json_manifest")
+        self.assertEqual(manifest["export"]["format"],
+                         "world-render-animation-manifest/1")
+        self.assertEqual(len(manifest["export"]["frames"]), 3)
+
+    def test_snapshots_animation_uses_frames_chain(self):
+        snapshots = [_living_status(tick=45),
+                     _living_status(tick=46, rain=20.0)]
+        out = world_render(
+            action="animate", snapshots=snapshots,
+            animation_format="animated_svg", fps=4)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["frame_count"], 2)
+        self.assertIn("world-render-living", out["export"])
+        framed = world_render(action="frames",
+                              snapshots=snapshots, format="svg")
+        self.assertEqual(out["chain_hash"], framed["chain_hash"])
+
+    def test_animation_budgets_and_laws_refused_named(self):
+        for kwargs, fragment in (
+                ({"frame_count": 65}, "frame_count"),
+                ({"fps": 0}, "fps"),
+                ({"animation_format": "gif"}, "animation_format"),
+                ({"frame_count": 64, "stride": 1000}, "work")):
+            out = world_render(action="animate",
+                               preset="skyline", **kwargs)
+            self.assertFalse(out["ok"], kwargs)
+            self.assertIn(fragment, out["error"])
+        injected = dict(BALL_SCENE)
+        injected["orbit_well"] = {"x": 0, "y": 0, "mu": 10}
+        out = world_render(action="animate", scene=injected)
+        self.assertFalse(out["ok"])
+        self.assertIn("preset law", out["error"])
+        orbit = world_render(action="animate", preset="orbit",
+                             seed=3, frame_count=3, stride=5)
+        self.assertTrue(orbit["ok"], orbit)
+        self.assertIn("orbit_well", orbit["receipt"]["laws"])
+
+    def test_plain_words_animate(self):
+        parsed = parse_ask("animate bouncing balls 24 frames")
+        self.assertEqual(parsed["action"], "animate")
+        self.assertEqual(parsed["preset"], "bouncing")
+        self.assertEqual(parsed["frame_count"], 24)
+        out = world_render(
+            action="ask",
+            text="animate bouncing balls 4 frames as ascii")
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["animation_format"],
+                         "ascii_filmstrip")
+
+    def test_animate_preset_laws_actually_move_frames(self):
+        # The receipt's laws must be the laws that determined the
+        # frames: final frame hash reconstructs exactly from the
+        # simulate trajectory (which applies _laws) for both law
+        # presets. Before the fix animate hashed the laws but
+        # simulated plain gravity, so this equality failed.
+        for preset, seed, stride, frames in (
+                ("orbit", 3, 50, 3), ("pendulum", 2, 30, 4),
+                ("bouncing", 0, 10, 13), ("garden", 1, 5, 5)):
+            anim = world_render(
+                action="animate", preset=preset, seed=seed,
+                frame_count=frames, stride=stride,
+                animation_format="json_manifest")
+            self.assertTrue(anim["ok"], anim)
+            if preset in ("orbit", "pendulum"):
+                self.assertTrue(anim["receipt"]["laws"])
+            total = stride * (frames - 1)
+            sim = world_render(action="simulate", preset=preset,
+                               seed=seed, steps=total)
+            scene_hash = validate_scene(
+                build_preset(preset, seed))["scene"]["scene_hash"]
+            expected = _hash({
+                "scene": scene_hash,
+                "laws": anim["receipt"]["laws"], "steps": total,
+                "entities": sim["state"]["entities"]})
+            self.assertEqual(
+                anim["frames"][-1]["frame_hash"], expected, preset)
+            self.assertEqual(anim["frames"][-1]["contacts"],
+                             sim["state"]["contacts"])
+
+    def test_animate_work_budget_counts_pair_checks(self):
+        # Incremental simulation: receipt work is the actual work.
+        scene = {"entities": [
+            {"id": f"e{i}", "transform": {"x": 10 + i * 30,
+                                          "y": 100},
+             "body": {"shape": "circle", "radius": 5}}
+            for i in range(10)]}
+        out = world_render(action="animate", scene=scene,
+                           frame_count=64, stride=10)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["receipt"]["total_steps"], 630)
+        self.assertEqual(out["receipt"]["work_entity_steps"], 6300)
+        self.assertEqual(out["receipt"]["active_pairs"], 45)
+        self.assertEqual(out["receipt"]["work_pair_checks"],
+                         630 * 45)
+        # The old in-budget worst case (256 dynamic entities,
+        # 64 frames, stride 124 = 8.16B pair checks) is refused
+        # named up front, not run.
+        big = {"entities": [
+            {"id": f"e{i}",
+             "transform": {"x": 10 + (i % 16) * 40,
+                           "y": 10 + (i // 16) * 30},
+             "body": {"shape": "circle", "radius": 5}}
+            for i in range(256)]}
+        out = world_render(action="animate", scene=big,
+                           frame_count=64, stride=124)
+        self.assertFalse(out["ok"])
+        self.assertIn("pair-checks", out["error"])
+        # Static scenes pay no pair checks: skyline animates.
+        out = world_render(action="animate", preset="skyline",
+                           seed=1, frame_count=4, stride=5)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["receipt"]["work_pair_checks"], 0)
+
+    def test_animate_budget_counts_pair_generation(self):
+        # Stacked statics: broadphase must not generate the
+        # 32,640 static-static pairs per step (that was an
+        # unbudgeted 118s DoS with receipt pair-checks=0), and
+        # the candidate budget must count pair generation for
+        # dynamic-involved pairs, refused named up front.
+        import time
+
+        def stacked(dynamic):
+            return {"entities": [
+                {"id": f"e{i}",
+                 "transform": {"x": 100, "y": 100},
+                 "body": {"shape": "circle", "radius": 5,
+                          "static": i >= dynamic}}
+                for i in range(256)]}
+
+        start = time.monotonic()
+        out = world_render(action="animate", scene=stacked(0),
+                           frame_count=64, stride=124,
+                           animation_format="json_manifest")
+        elapsed = time.monotonic() - start
+        self.assertTrue(out["ok"], out)
+        self.assertLess(elapsed, 30.0)
+        receipt = out["receipt"]
+        self.assertEqual(receipt["work_pair_checks"], 0)
+        self.assertEqual(
+            receipt["work_pair_generation_checks"], 0)
+        self.assertEqual(receipt["work_candidate_checks"], 0)
+        # 1 dynamic + 255 static stacked at max stride: pair
+        # checks alone fit (255 x 7812), generation does not.
+        start = time.monotonic()
+        out = world_render(action="animate", scene=stacked(1),
+                           frame_count=64, stride=124)
+        self.assertLess(time.monotonic() - start, 2.0)
+        self.assertFalse(out["ok"])
+        self.assertIn("pair-generation", out["error"])
+        # In-budget mixed stack: receipt generation bound is
+        # steps x active pairs x shared-cell span (4).
+        out = world_render(action="animate", scene=stacked(1),
+                           frame_count=64, stride=10,
+                           animation_format="json_manifest")
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(
+            out["receipt"]["work_pair_generation_checks"],
+            630 * 255 * 4)
+        self.assertEqual(out["receipt"]["work_pair_checks"],
+                         630 * 255)
+        # Candidate generation itself emits no static-static
+        # pairs and exactly the dynamic-involved ones.
+        ents = validate_scene(stacked(1))["scene"]["entities"]
+        self.assertEqual(len(_candidate_pairs(ents)), 255)
+        ents = validate_scene(stacked(0))["scene"]["entities"]
+        self.assertEqual(_candidate_pairs(ents), [])
+
+    def test_animated_svg_exactly_one_frame_visible(self):
+        import re
+
+        def visible(svg, t):
+            # Evaluate discrete SMIL opacity at time t (seconds).
+            shown = []
+            for idx, (values, key_times, dur, repeat, fill) in \
+                    enumerate(re.findall(
+                        r'<animate attributeName="opacity" '
+                        r'calcMode="discrete" values="([^"]+)" '
+                        r'keyTimes="([^"]+)" begin="0s" '
+                        r'dur="([0-9.]+)s" repeatCount="([^"]+)"'
+                        r'( fill="freeze")?/>', svg)):
+                vals = [float(v) for v in values.split(";")]
+                keys = [float(k) for k in key_times.split(";")]
+                duration = float(dur)
+                if repeat == "indefinite":
+                    phase = (t % duration) / duration
+                elif t >= duration:
+                    if fill:
+                        if vals[-1] == 1:
+                            shown.append(idx)
+                    continue
+                else:
+                    phase = t / duration
+                value = vals[0]
+                for key, val in zip(keys, vals):
+                    if phase >= key:
+                        value = val
+                if value == 1:
+                    shown.append(idx)
+            return shown
+
+        for loop in (True, False):
+            out = world_render(action="animate", preset="bouncing",
+                               seed=1, frame_count=4, stride=2,
+                               fps=2, loop=loop)
+            self.assertTrue(out["ok"], out)
+            self.assertNotIn("<set ", out["export"])
+            for slot in range(4):
+                t = slot / 2 + 0.1
+                self.assertEqual(visible(out["export"], t),
+                                 [slot], (loop, t))
+            if loop:
+                self.assertEqual(visible(out["export"], 2.1), [0])
+            else:
+                # After the end only the last frame holds.
+                self.assertEqual(visible(out["export"], 5.0), [3])
+        # Snapshot-sequence SVG uses the same timing.
+        snapshots = [_living_status(tick=45),
+                     _living_status(tick=46, rain=20.0),
+                     _living_status(tick=47, rain=0.0)]
+        out = world_render(action="animate", snapshots=snapshots,
+                           animation_format="animated_svg", fps=2,
+                           loop=False)
+        self.assertTrue(out["ok"], out)
+        self.assertNotIn("<set ", out["export"])
+        for slot in range(3):
+            self.assertEqual(
+                visible(out["export"], slot / 2 + 0.1), [slot])
+        self.assertEqual(visible(out["export"], 5.0), [2])
+
+    def test_animate_living_snapshot_and_world(self):
+        out = world_render(action="animate",
+                           snapshot=_living_status(),
+                           frame_count=4, stride=5,
+                           animation_format="ascii_filmstrip")
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["frame_count"], 4)
+        self.assertEqual(out["world_id"], "lagos-2")
+        self.assertEqual(out["bridge_receipt"]["tick"], 45)
+        self.assertIn("single living snapshot",
+                      out["bridge_receipt"]["note"])
+        self.assertEqual(
+            out["receipt"]["living_world"]["snapshot_hash"],
+            out["bridge_receipt"]["snapshot_hash"])
+        parsed = parse_ask("animate my living world 24 frames")
+        self.assertEqual(parsed["action"], "animate")
+        self.assertEqual(parsed["frame_count"], 24)
+        self.assertEqual(parsed["world"], "")
+        parsed = parse_ask(
+            "animate living world called lagos-2 8 frames as ascii")
+        self.assertEqual(parsed["world"], "lagos-2")
+        self.assertEqual(parsed["frame_count"], 8)
+        # By-id animate fetches through the organ when present and
+        # refuses named when absent; it never invents a world.
+        import sys
+        import types
+        fake = types.ModuleType("nomorals.tools.living_world")
+
+        def fake_living_world(action="status", world="", limit=20,
+                              **_kw):
+            if action == "status":
+                payload = _living_status()
+                return {"ok": True, "world": payload["world"],
+                        "entities": payload["entities"]}
+            return {"ok": True, "events": []}
+
+        fake.living_world = fake_living_world
+        key = "nomorals.tools.living_world"
+        prior = sys.modules.get(key)
+        sys.modules[key] = fake
+        try:
+            out = world_render(
+                action="ask",
+                text="animate living world called lagos-2 "
+                     "4 frames as ascii")
+        finally:
+            if prior is None:
+                del sys.modules[key]
+            else:
+                sys.modules[key] = prior
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["frame_count"], 4)
+        self.assertEqual(out["source"], "living_world-module")
+        out = world_render(action="animate", world="some-world")
+        if not out["ok"]:
+            self.assertIn("living", out["error"])
+
+    def test_animate_inapplicable_params_refused_named(self):
+        snapshots = [_living_status(tick=45),
+                     _living_status(tick=46)]
+        cases = [
+            ({"snapshots": snapshots, "frame_count": 64},
+             "frame_count/stride do not apply"),
+            ({"snapshots": snapshots, "stride": 999},
+             "frame_count/stride do not apply"),
+            ({"scene": BALL_SCENE, "snapshot": _living_status()},
+             "exactly one source"),
+            ({"scene": BALL_SCENE, "world": "lagos-2"},
+             "exactly one source"),
+            ({"preset": "bouncing", "snapshot": _living_status()},
+             "exactly one source"),
+            ({"preset": "bouncing", "steps": 120},
+             "steps=120 does not apply"),
+            ({"preset": "bouncing", "expected_frame_hash": "abc"},
+             "expected_chain_hash"),
+        ]
+        for kwargs, fragment in cases:
+            out = world_render(action="animate", **kwargs)
+            self.assertFalse(out["ok"], kwargs)
+            self.assertIn(fragment, out["error"], kwargs)
+        out = world_render(action="render", preset="bouncing",
+                           frame_count=4)
+        self.assertFalse(out["ok"])
+        self.assertIn("only apply to action=animate", out["error"])
+
+    def test_http_animate_strict_int_and_loop(self):
+        import json as json_mod
+        from nomorals.api.devon_endpoints import (
+            DevonEndpoints, HttpError)
+
+        class FakeHandler:
+            command = "POST"
+
+        class FakeRequest:
+            def __init__(self, body):
+                self.query = {}
+                self.handler = FakeHandler()
+                self._body = body
+
+            def json(self):
+                return self._body
+
+        handler = DevonEndpoints.__new__(DevonEndpoints)
+        base = {"action": "animate", "preset": "bouncing",
+                "seed": 1, "frame_count": 2, "stride": 1}
+        status, _ctype, payload = handler.h_devon_world_render(
+            FakeRequest(dict(base)))
+        self.assertEqual(status, 200)
+        self.assertTrue(json_mod.loads(payload)["ok"])
+        for body, fragment in (
+                ({**base, "frame_count": 24.9}, "frame_count"),
+                ({**base, "frame_count": True}, "frame_count"),
+                ({**base, "loop": "banana"}, "loop"),
+                ({**base, "loop": 2}, "loop")):
+            with self.assertRaises(HttpError) as caught:
+                handler.h_devon_world_render(FakeRequest(body))
+            self.assertEqual(caught.exception.status, 400)
+            self.assertIn(fragment, str(caught.exception))
+        status, _ctype, payload = handler.h_devon_world_render(
+            FakeRequest({**base, "loop": "false"}))
+        self.assertEqual(status, 200)
+        self.assertFalse(json_mod.loads(payload)["loop"])
+
 
 
 if __name__ == "__main__":

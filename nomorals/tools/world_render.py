@@ -35,13 +35,21 @@ by ambient + directional + point diffuse terms over its material
 color, depth-sorts by z, and projects through the camera.
 
 Actions: describe | validate | simulate | render | replay | ask |
-bridge | frames. Bridge converts a living_world snapshot/status
-payload (or a world id when that organ is in tree) into a kernel
-scene; frames renders successive snapshots as hash-chained frames.
+bridge | frames | animate. Bridge converts a living_world
+snapshot/status payload (or a world id when that organ is in tree)
+into a kernel scene; frames renders successive snapshots as
+hash-chained frames; animate exports a bounded deterministic
+animation (animated SVG, ASCII filmstrip, or JSON manifest) from a
+scene/preset, one living snapshot/world simulated forward, or
+successive snapshots, with preset laws applied and hashed,
+incremental simulation, per-frame/chain hashes, and entity-step +
+pair-check + broadphase candidate-generation + export-byte budgets
+refused by name.
 Plain words build procedural scenes from a seed: "render a bouncing
 ball scene", "make a solar system seed 7", "render a city skyline
 at night", "simulate rain over a skyline for 120 steps as ascii",
-"render my living world as ascii".
+"render my living world as ascii", "animate bouncing balls 24
+frames", "animate my living world 24 frames".
 Caps refuse named, never clamp: entities/lights/steps, serialized
 scene size, unknown or mistyped fields at every object level, and a
 work budget (dynamic collision pair-steps) so no in-cap scene can
@@ -67,7 +75,14 @@ __all__ = ["world_render", "register", "ACTIONS", "ENGINE_VERSION",
 
 ENGINE_VERSION = "world-kernel/1"
 ACTIONS = ("describe", "validate", "simulate", "render",
-           "replay", "ask", "bridge", "frames")
+           "replay", "ask", "bridge", "frames", "animate")
+ANIMATION_FORMATS = ("animated_svg", "ascii_filmstrip",
+                     "json_manifest")
+MAX_ANIMATION_FRAMES = 64
+MAX_ANIMATION_WORK = 2_000_000
+MAX_ANIMATION_PAIR_CHECKS = 2_000_000
+MAX_ANIMATION_CANDIDATE_WORK = 8_000_000
+MAX_ANIMATION_BYTES = 2_000_000
 MAX_ENTITIES = 256
 MAX_LIGHTS = 32
 MAX_STEPS = 1000
@@ -481,6 +496,10 @@ def _candidate_pairs(ents: list[dict[str, Any]]) -> list[tuple[int, int]]:
     order — and therefore the trajectory — is deterministic and
     matches the old all-pairs i<j order for candidate pairs."""
     solid = [i for i, e in enumerate(ents) if e["shape"] != "none"]
+    if not any(not ents[i]["static"] for i in solid):
+        # No dynamic solid: no pair can resolve, so skip the
+        # grid rebuild entirely instead of charging it per step.
+        return []
     cell = 64.0
     grid: dict[tuple[int, int], list[int]] = {}
     big: list[int] = []
@@ -497,19 +516,32 @@ def _candidate_pairs(ents: list[dict[str, Any]]) -> list[tuple[int, int]]:
         for cx in range(x0, x1 + 1):
             for cy in range(y0, y1 + 1):
                 grid.setdefault((cx, cy), []).append(i)
+    # Generate only dynamic-involved pairs: static-static pairs
+    # can never collide, and generating them into the set first
+    # (filtering afterwards) made stacked statics an O(E^2)-per-
+    # step DoS no budget counted. Partitioning each cell keeps
+    # generation proportional to pairs that can actually resolve;
+    # the returned sorted list is identical to the old filtered
+    # one, so trajectories are unchanged.
     pairs: set[tuple[int, int]] = set()
     for members in grid.values():
-        for a in range(len(members)):
-            for b in range(a + 1, len(members)):
-                i, j = members[a], members[b]
+        dynamic = [i for i in members if not ents[i]["static"]]
+        if not dynamic:
+            continue
+        static = [i for i in members if ents[i]["static"]]
+        for a in range(len(dynamic)):
+            for b in range(a + 1, len(dynamic)):
+                i, j = dynamic[a], dynamic[b]
+                pairs.add((i, j) if i < j else (j, i))
+            for j in static:
+                i = dynamic[a]
                 pairs.add((i, j) if i < j else (j, i))
     for i in big:
         for j in solid:
-            if i != j:
+            if i != j and not (ents[i]["static"]
+                               and ents[j]["static"]):
                 pairs.add((i, j) if i < j else (j, i))
-    return sorted(pair for pair in pairs
-                  if not (ents[pair[0]]["static"]
-                          and ents[pair[1]]["static"]))
+    return sorted(pairs)
 
 
 def _work_pairs(scene: dict[str, Any], steps: int) -> int:
@@ -524,50 +556,131 @@ def _work_pairs(scene: dict[str, Any], steps: int) -> int:
     return pairs * steps
 
 
-def simulate_scene(scene: dict[str, Any], steps: int) -> dict[str, Any]:
-    """Fixed-timestep deterministic simulation; returns final state."""
+def _active_pairs(ents: list[dict[str, Any]]) -> list[tuple[int, int]]:
+    """Every solid pair with at least one dynamic body, i<j order.
+
+    This is the animate pair-check budget unit (same count as
+    _work_pairs): the worst case the broadphase cannot shrink
+    when every solid is stacked in one cell. Actual stepping
+    uses _candidate_pairs post-move, exactly as simulate does,
+    so animate frames equal simulate states at the same steps.
+    """
+    return [(i, j) for i in range(len(ents))
+            for j in range(i + 1, len(ents))
+            if ents[i]["shape"] != "none"
+            and ents[j]["shape"] != "none"
+            and not (ents[i]["static"] and ents[j]["static"])]
+
+
+def _candidate_work_estimate(scene: dict[str, Any],
+                             steps: int) -> tuple[int, int]:
+    """Upper bounds (candidate work, pair-generation work).
+
+    Per step the broadphase inserts each solid entity into the
+    grid cells its AABB spans (oversized entities ride the big
+    list, paired against every solid) and generates candidate
+    pairs per shared cell. Both terms are counted: insertions
+    alone understated stacked scenes by the whole pair-
+    generation term (256 stacked statics generated 32,640 pairs
+    per step while the receipt claimed zero pair-checks).
+    Generation now only emits dynamic-involved pairs, so its
+    bound is, per active pair, the most cells the pair can share
+    (the smaller entity's maximum cell span), or one big-list
+    attempt when either entity is oversized at every position.
+    An entity that is oversized only at some alignments is
+    charged the worse of its grid span and the big-list scan.
+    Static-static generation is zero by construction.
+    """
+    solid = [e for e in scene["entities"] if e["shape"] != "none"]
+    if not any(not e["static"] for e in solid):
+        # Broadphase short-circuits: zero candidate work, the
+        # entity-step budget alone bounds the movement loop.
+        return 0, 0
+    spans: list[int] = []
+    certain_big: list[bool] = []
+    per_step = 0
+    for ent in solid:
+        hx, hy = _half(ent)
+        cells_x = int(2 * hx // 64) + 2
+        cells_y = int(2 * hy // 64) + 2
+        span = cells_x * cells_y
+        spans.append(span)
+        # Minimum span count per axis is int(2h // 64) + 1; past
+        # 9 the entity rides the big list at every position.
+        big_always = cells_x > 10 or cells_y > 10
+        certain_big.append(big_always)
+        if big_always:
+            per_step += len(solid)
+        elif cells_x > 9 or cells_y > 9:
+            per_step += max(span, len(solid))
+        else:
+            per_step += span
+    generation = 0
+    for i in range(len(solid)):
+        for j in range(i + 1, len(solid)):
+            if solid[i]["static"] and solid[j]["static"]:
+                continue
+            if certain_big[i] or certain_big[j]:
+                generation += 1
+            else:
+                generation += min(spans[i], spans[j])
+    return (per_step + generation) * steps, generation * steps
+
+def _step_entities(scene: dict[str, Any],
+                   ents: list[dict[str, Any]],
+                   pairs: list[tuple[int, int]] | None = None) -> int:
+    """One fixed-dt step in place; returns contacts this step.
+
+    Collision pairs are the broadphase candidates computed after
+    movement, exactly as simulate_scene has always done; passing
+    a fixed pair list is only for callers that budget it.
+    """
     dt = scene["time"]["dt"]
     gx, gy = scene["gravity"]
     drag = scene["drag"]
     width, height = scene["bounds"]["width"], scene["bounds"]["height"]
-    ents = [dict(e) for e in scene["entities"]]
     contacts = 0
-    for _ in range(steps):
-        damp = max(0.0, 1.0 - drag * dt)
-        for ent in ents:
-            if ent["static"]:
-                continue
-            ent["vx"] = (ent["vx"] + gx * dt) * damp
-            ent["vy"] = (ent["vy"] + gy * dt) * damp
-            ent["x"] += ent["vx"] * dt
-            ent["y"] += ent["vy"] * dt
-            ent["rotation"] = (ent["rotation"]
-                               + ent["vx"] * dt * 0.5) % 360.0
-            if ent["shape"] == "none":
-                # Field entities (rain, sparks) wrap, never bounce.
-                ent["x"] %= width
-                ent["y"] %= height
-                continue
-            hx, hy = _half(ent)
-            if ent["x"] < hx:
-                ent["x"] = hx
-                ent["vx"] = abs(ent["vx"]) * ent["restitution"]
-            elif ent["x"] > width - hx:
-                ent["x"] = width - hx
-                ent["vx"] = -abs(ent["vx"]) * ent["restitution"]
-            if ent["y"] < hy:
-                ent["y"] = hy
-                ent["vy"] = abs(ent["vy"]) * ent["restitution"]
-            elif ent["y"] > height - hy:
-                ent["y"] = height - hy
-                ent["vy"] = -abs(ent["vy"]) * ent["restitution"]
-                ent["vx"] *= (1.0 - ent["friction"])
-            if abs(ent["vx"]) < 0.5 and abs(ent["vy"]) < 0.5 \
-                    and ent["y"] >= height - hy - 0.5:
-                ent["vx"] = ent["vy"] = 0.0
-        for i, j in _candidate_pairs(ents):
-            if _collide(ents[i], ents[j]):
-                contacts += 1
+    damp = max(0.0, 1.0 - drag * dt)
+    for ent in ents:
+        if ent["static"]:
+            continue
+        ent["vx"] = (ent["vx"] + gx * dt) * damp
+        ent["vy"] = (ent["vy"] + gy * dt) * damp
+        ent["x"] += ent["vx"] * dt
+        ent["y"] += ent["vy"] * dt
+        ent["rotation"] = (ent["rotation"]
+                           + ent["vx"] * dt * 0.5) % 360.0
+        if ent["shape"] == "none":
+            # Field entities (rain, sparks) wrap, never bounce.
+            ent["x"] %= width
+            ent["y"] %= height
+            continue
+        hx, hy = _half(ent)
+        if ent["x"] < hx:
+            ent["x"] = hx
+            ent["vx"] = abs(ent["vx"]) * ent["restitution"]
+        elif ent["x"] > width - hx:
+            ent["x"] = width - hx
+            ent["vx"] = -abs(ent["vx"]) * ent["restitution"]
+        if ent["y"] < hy:
+            ent["y"] = hy
+            ent["vy"] = abs(ent["vy"]) * ent["restitution"]
+        elif ent["y"] > height - hy:
+            ent["y"] = height - hy
+            ent["vy"] = -abs(ent["vy"]) * ent["restitution"]
+            ent["vx"] *= (1.0 - ent["friction"])
+        if abs(ent["vx"]) < 0.5 and abs(ent["vy"]) < 0.5 \
+                and ent["y"] >= height - hy - 0.5:
+            ent["vx"] = ent["vy"] = 0.0
+    if pairs is None:
+        pairs = _candidate_pairs(ents)
+    for i, j in pairs:
+        if _collide(ents[i], ents[j]):
+            contacts += 1
+    return contacts
+
+
+def _frame_entities(ents: list[dict[str, Any]]) -> list[dict[str, Any]]:
     frame = []
     for ent in ents:
         frame.append({
@@ -581,8 +694,19 @@ def simulate_scene(scene: dict[str, Any], steps: int) -> dict[str, Any]:
             "color": ent["color"], "opacity": ent["opacity"],
             "emissive": ent["emissive"], "glyph": ent["glyph"],
         })
-    return {"entities": frame, "steps": steps, "dt": dt,
-            "sim_time": round(steps * dt, 6), "contacts": contacts}
+    return frame
+
+
+def simulate_scene(scene: dict[str, Any], steps: int) -> dict[str, Any]:
+    """Fixed-timestep deterministic simulation; returns final state."""
+    dt = scene["time"]["dt"]
+    ents = [dict(e) for e in scene["entities"]]
+    contacts = 0
+    for _ in range(steps):
+        contacts += _step_entities(scene, ents)
+    return {"entities": _frame_entities(ents), "steps": steps,
+            "dt": dt, "sim_time": round(steps * dt, 6),
+            "contacts": contacts}
 
 
 def _shade(color: str, factors: tuple[float, float, float]) -> str:
@@ -1013,10 +1137,11 @@ def _fetch_living_payload(world_id: str) -> dict[str, Any]:
     if module is None:
         return _bad(
             f"living_world module is {status} in this tree; pass a "
-            "snapshot payload (status/snapshot shape) to bridge, or "
-            "merge the living-world organ first")
+            "snapshot payload (status/snapshot shape) to "
+            "bridge/animate, or merge the living-world organ "
+            "first")
     if not world_id:
-        return _bad("bridge by world id requires world=<slug>; or "
+        return _bad("living world by id requires world=<slug>; or "
                     "pass a snapshot payload")
     if not _ID_RE.match(world_id):
         return _bad("bridge world id is not a plain id")
@@ -1644,6 +1769,438 @@ def _bridge_frames(snapshots: Any, fmt: str, steps: int, cols: int,
             }}
 
 
+# --- Animation export ----------------------------------------------------
+# Successor to frames: one bounded, replayable animation artifact.
+# This layer clips ASCII ranges before looping, validates preset
+# laws (validated top-level contract fields, inside scene_hash)
+# and applies them through the same path simulate uses
+# (hashed into the receipt, so the export commits to what actually
+# determined its frames), simulates incrementally frame to frame
+# (never re-simulating from scratch), and caps entity-step work,
+# collision pair-checks, and export bytes by refusal, never clamp.
+# Animated SVG timing is one discrete opacity animation per frame
+# group over the total duration, so exactly one group is visible
+# in each frame slot (looping, or holding the last frame).
+
+def _animation_laws(norm: dict[str, Any], *,
+                    from_preset: bool) -> dict:
+    """Preset laws from the validated scene, or named refusal.
+
+    The kernel contract validates orbit_well/pendulum_anchor and
+    hashes them into scene_hash. Animate keeps the stricter export
+    contract: laws are generated by a preset, never injected in a
+    user/living scene, so the receipt cannot claim a law the
+    caller smuggled in.
+    """
+    laws = {key: norm[key] for key in
+            ("orbit_well", "pendulum_anchor") if key in norm}
+    if laws and not from_preset:
+        key = sorted(laws)[0]
+        return _bad(
+            f"{key} is a preset law and is refused in a "
+            "user scene for animate; use the preset so the "
+            "law is generated and hashed, not injected")
+    return laws
+
+
+def _render_ascii_clipped(scene: dict[str, Any],
+                          state: dict[str, Any],
+                          cols: int, rows: int) -> str:
+    cam = scene["camera"]
+    grid = [[" "] * cols for _ in range(rows)]
+    for ent in sorted(state["entities"], key=lambda e: e["z"]):
+        sx, sy = _project(ent, cam)
+        cx = int(sx / cam["width"] * cols)
+        cy = int(sy / cam["height"] * rows)
+        if ent["shape"] == "none":
+            span_x = span_y = 1
+        else:
+            hx, hy = _half(ent)
+            span_x = max(1, round(hx * 2 * cam["zoom"]
+                                  / cam["width"] * cols))
+            span_y = max(1, round(hy * 2 * cam["zoom"]
+                                  / cam["height"] * rows))
+        # Intersect with the grid BEFORE looping: in-contract
+        # entity/zoom/camera values can otherwise name spans far
+        # larger than the raster.
+        x0 = max(0, cx - span_x // 2)
+        x1 = min(cols, cx + span_x // 2 + 1)
+        y0 = max(0, cy - span_y // 2)
+        y1 = min(rows, cy + span_y // 2 + 1)
+        for yy in range(y0, y1):
+            for xx in range(x0, x1):
+                grid[yy][xx] = ent["glyph"]
+    return "\n".join("".join(row).rstrip() for row in grid)
+
+
+def _smil_opacity(idx: int, frame_count: int, fps: int,
+                  loop: bool) -> str:
+    """Discrete opacity timing: exactly one frame visible per slot.
+
+    One <animate> over the total duration with values/keyTimes
+    naming this frame's slot [idx/F, (idx+1)/F). Looping repeats
+    the whole cycle; non-looping freezes on the final value, which
+    is 1 only for the last frame and 0 for every earlier frame.
+    (A per-frame <set begin=idx/fps fill=freeze> instead turns
+    frames on cumulatively and never off.)
+    """
+    duration = frame_count / fps
+    if frame_count == 1:
+        values, key_times = "1", "0"
+    elif idx == 0:
+        values = "1;0"
+        key_times = f"0;{1 / frame_count:.6f}"
+    elif idx == frame_count - 1:
+        values = "0;1"
+        key_times = f"0;{idx / frame_count:.6f}"
+    else:
+        values = "0;1;0"
+        key_times = (f"0;{idx / frame_count:.6f};"
+                     f"{(idx + 1) / frame_count:.6f}")
+    repeat = "indefinite" if loop else "1"
+    fill = "" if loop else ' fill="freeze"'
+    return (f'<animate attributeName="opacity" calcMode="discrete" '
+            f'values="{values}" keyTimes="{key_times}" begin="0s" '
+            f'dur="{duration:.6f}s" repeatCount="{repeat}"{fill}/>')
+
+
+def _animated_svg(scene: dict[str, Any],
+                  frame_states: list[dict[str, Any]],
+                  fps: int, loop: bool) -> str:
+    cam = scene["camera"]
+    duration = len(frame_states) / fps
+    parts = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" '
+        f'width="{cam["width"]:.0f}" height="{cam["height"]:.0f}" '
+        f'viewBox="0 0 {cam["width"]:.0f} {cam["height"]:.0f}" '
+        f'data-animation="world-render" data-frames="'
+        f'{len(frame_states)}" data-fps="{fps}">',
+        f'<rect width="100%" height="100%" '
+        f'fill="{cam["background"]}"/>',
+    ]
+    for idx, state in enumerate(frame_states):
+        parts.append(
+            f'<g opacity="0">'
+            + _smil_opacity(idx, len(frame_states), fps, loop))
+        for ent in sorted(state["entities"],
+                          key=lambda e: e["z"]):
+            sx, sy = _project(ent, cam)
+            fill = _shade(ent["color"],
+                          _light_rgb(ent, scene["lights"]))
+            hx, hy = _half(ent)
+            hx, hy = hx * cam["zoom"], hy * cam["zoom"]
+            common = (f'fill="{fill}" '
+                      f'fill-opacity="{ent["opacity"]}" '
+                      f'data-id="{ent["id"]}" '
+                      f'data-kind="{ent["kind"]}"')
+            if ent["shape"] == "none":
+                tx = sx - ent["vx"] * cam["zoom"] * 0.02
+                ty = sy - ent["vy"] * cam["zoom"] * 0.02
+                parts.append(
+                    f'<line x1="{tx:.2f}" y1="{ty:.2f}" '
+                    f'x2="{sx:.2f}" y2="{sy:.2f}" '
+                    f'stroke="{fill}" '
+                    f'stroke-opacity="{ent["opacity"]}" '
+                    f'stroke-width="2" data-id="{ent["id"]}" '
+                    f'data-kind="{ent["kind"]}"/>')
+            elif ent["shape"] == "box":
+                parts.append(
+                    f'<rect x="{sx - hx:.2f}" y="{sy - hy:.2f}" '
+                    f'width="{hx * 2:.2f}" height="{hy * 2:.2f}" '
+                    f'{common} transform="rotate('
+                    f'{ent["rotation"]:.2f} {sx:.2f} {sy:.2f})"/>')
+            else:
+                parts.append(
+                    f'<ellipse cx="{sx:.2f}" cy="{sy + hy:.2f}" '
+                    f'rx="{hx:.2f}" ry="{max(1.0, hy * 0.25):.2f}" '
+                    f'fill="#000000" fill-opacity="0.25"/>')
+                parts.append(
+                    f'<circle cx="{sx:.2f}" cy="{sy:.2f}" '
+                    f'r="{hx:.2f}" {common}/>')
+        parts.append("</g>")
+    parts.append(
+        f'<!-- duration_s={duration:.4f} loop={str(loop).lower()} '
+        f'proof=local-deterministic-simulation -->')
+    parts.append("</svg>")
+    return "\n".join(parts)
+
+
+def _animate_states(norm: dict[str, Any], laws: dict[str, Any],
+                    frame_count: int,
+                    stride: int) -> list[dict[str, Any]]:
+    """Frame states by incremental simulation, exact vs simulate.
+
+    Total simulated steps are stride*(frame_count-1), never the
+    quadratic re-simulation from scratch per frame. Without laws
+    the entity list carries across frames unrounded, so frame k
+    equals simulate_scene(norm, k*stride) exactly. With preset
+    laws the per-step sequence replicates _simulate_with_laws
+    (law delta, one kernel step, rounded merge, pendulum rod
+    projection) carrying `current` across frames, so frame k
+    equals _simulate_with_laws(norm, k*stride) exactly --
+    the laws in the receipt are the laws that moved the frames.
+    """
+    dt = norm["time"]["dt"]
+    states: list[dict[str, Any]] = []
+    contacts = 0
+    if not laws:
+        ents = [dict(e) for e in norm["entities"]]
+        for idx in range(frame_count):
+            if idx:
+                for _ in range(stride):
+                    contacts += _step_entities(norm, ents)
+            steps = idx * stride
+            states.append({
+                "entities": _frame_entities(ents), "steps": steps,
+                "dt": dt, "sim_time": round(steps * dt, 6),
+                "contacts": contacts})
+        return states
+    current = {k: v for k, v in norm.items()
+               if k not in ("orbit_well", "pendulum_anchor")}
+    current["entities"] = [dict(e) for e in norm["entities"]]
+    by_id = {e["id"]: e for e in current["entities"]}
+    for idx in range(frame_count):
+        if idx:
+            for _ in range(stride):
+                for ent in current["entities"]:
+                    if ent["static"]:
+                        continue
+                    if "orbit_well" in laws \
+                            and ent["kind"] == "planet":
+                        well = laws["orbit_well"]
+                        dx = well["x"] - ent["x"]
+                        dy = well["y"] - ent["y"]
+                        dist = max(20.0, math.hypot(dx, dy))
+                        accel = well["mu"] / (dist * dist)
+                        ent["vx"] += accel * dx / dist * dt
+                        ent["vy"] += accel * dy / dist * dt
+                    if "pendulum_anchor" in laws \
+                            and ent["kind"] == "bob":
+                        anchor = laws["pendulum_anchor"]
+                        dx = ent["x"] - anchor["x"]
+                        dy = ent["y"] - anchor["y"]
+                        ent["_rod"] = math.hypot(dx, dy) or 1.0
+                stepped = simulate_scene(current, 1)
+                contacts += stepped["contacts"]
+                for frame_ent in stepped["entities"]:
+                    src = by_id[frame_ent["id"]]
+                    src["x"], src["y"] = (frame_ent["x"],
+                                          frame_ent["y"])
+                    src["vx"], src["vy"] = (frame_ent["vx"],
+                                            frame_ent["vy"])
+                    src["rotation"] = frame_ent["rotation"]
+                    if "pendulum_anchor" in laws \
+                            and src["kind"] == "bob":
+                        anchor = laws["pendulum_anchor"]
+                        dx = src["x"] - anchor["x"]
+                        dy = src["y"] - anchor["y"]
+                        dist = math.hypot(dx, dy) or 1.0
+                        rod = src.get("_rod", dist)
+                        src["x"] = anchor["x"] + dx / dist * rod
+                        src["y"] = anchor["y"] + dy / dist * rod
+                        radial = (src["vx"] * dx
+                                  + src["vy"] * dy) / dist
+                        src["vx"] -= radial * dx / dist
+                        src["vy"] -= radial * dy / dist
+        steps = idx * stride
+        state = simulate_scene(current, 0)
+        state["steps"] = steps
+        state["sim_time"] = round(steps * dt, 6)
+        state["contacts"] = contacts
+        states.append(state)
+    return states
+
+
+def _animate_scene(norm: dict[str, Any], *,
+                   from_preset: bool, animation_format: str,
+                   frame_count: int, stride: int, fps: int,
+                   loop: bool, cols: int, rows: int,
+                   chain_context: dict[str, Any] | None = None) -> dict:
+    laws = _animation_laws(norm, from_preset=from_preset)
+    if laws.get("ok") is False:
+        return laws
+    total_steps = stride * (frame_count - 1)
+    entities = len(norm["entities"])
+    active_pairs = len(_active_pairs(norm["entities"]))
+    work = entities * max(1, total_steps)
+    pair_checks = total_steps * active_pairs
+    if work > MAX_ANIMATION_WORK:
+        return _bad(
+            f"animation work {work} entity-steps exceeds budget "
+            f"{MAX_ANIMATION_WORK}; reduce entities, frames, or "
+            "stride (refused, never clamped)")
+    if pair_checks > MAX_ANIMATION_PAIR_CHECKS:
+        return _bad(
+            f"animation work {pair_checks} collision pair-checks "
+            f"({total_steps} steps x {active_pairs} active pairs) "
+            f"exceeds budget {MAX_ANIMATION_PAIR_CHECKS}; reduce "
+            "entities, frames, or stride (refused, never clamped)")
+    candidate_work, generation_work = \
+        _candidate_work_estimate(norm, total_steps)
+    if candidate_work > MAX_ANIMATION_CANDIDATE_WORK:
+        return _bad(
+            f"animation work {candidate_work} candidate-grid "
+            f"checks including {generation_work} broadphase "
+            f"pair-generation checks ({total_steps} steps over "
+            f"{entities} entities) exceeds budget "
+            f"{MAX_ANIMATION_CANDIDATE_WORK}; reduce entities, "
+            "frames, or stride (refused, never clamped)")
+    states = _animate_states(norm, laws, frame_count, stride)
+    frame_rows = []
+    genesis: dict[str, Any] = {"genesis": "world-animation",
+                               "scene_hash": norm["scene_hash"],
+                               "laws": laws}
+    if chain_context:
+        genesis["context"] = chain_context
+    prev_chain = _hash(genesis)
+    for idx, state in enumerate(states):
+        steps = idx * stride
+        frame_hash = _hash({"scene": norm["scene_hash"],
+                            "laws": laws, "steps": steps,
+                            "entities": state["entities"]})
+        chain = _hash({"prev_chain_hash": prev_chain,
+                       "frame_hash": frame_hash, "index": idx,
+                       "steps": steps})
+        frame_rows.append({
+            "index": idx, "steps": steps,
+            "sim_time": state["sim_time"],
+            "frame_hash": frame_hash,
+            "prev_chain_hash": prev_chain, "chain_hash": chain,
+            "contacts": state["contacts"]})
+        prev_chain = chain
+    if animation_format == "animated_svg":
+        export: Any = _animated_svg(norm, states, fps, loop)
+        media_type = "image/svg+xml"
+    elif animation_format == "ascii_filmstrip":
+        export = "\n\n".join(
+            f"--- frame {row['index']} steps={row['steps']} "
+            f"hash={row['frame_hash'][:12]} ---\n"
+            + _render_ascii_clipped(norm, state, cols, rows)
+            for row, state in zip(frame_rows, states))
+        media_type = "text/plain"
+    else:
+        export = {
+            "format": "world-render-animation-manifest/1",
+            "scene_hash": norm["scene_hash"], "laws": laws,
+            "fps": fps, "loop": loop, "stride": stride,
+            "frames": frame_rows}
+        media_type = "application/json"
+    export_bytes = len(json.dumps(export, sort_keys=True,
+                                  default=str).encode()) \
+        if not isinstance(export, str) else len(export.encode())
+    if export_bytes > MAX_ANIMATION_BYTES:
+        return _bad(
+            f"animation export {export_bytes} bytes exceeds cap "
+            f"{MAX_ANIMATION_BYTES}; reduce frames/entities")
+    return {
+        "ok": True, "action": "animate",
+        "animation_format": animation_format,
+        "media_type": media_type, "export": export,
+        "export_bytes": export_bytes,
+        "export_sha256": hashlib.sha256(
+            (export if isinstance(export, str) else json.dumps(
+                export, sort_keys=True)).encode()).hexdigest(),
+        "fps": fps, "loop": loop, "stride": stride,
+        "frame_count": frame_count, "frames": frame_rows,
+        "chain_hash": prev_chain,
+        "receipt": {
+            "engine": ENGINE_VERSION,
+            "scene": norm["name"], "seed": norm["seed"],
+            "scene_hash": norm["scene_hash"], "laws": laws,
+            "laws_hash": _hash(laws),
+            "frame_count": frame_count, "stride": stride,
+            "total_steps": total_steps,
+            "fps": fps, "loop": loop, "work_entity_steps": work,
+            "work_pair_checks": pair_checks,
+            "work_candidate_checks": candidate_work,
+            "work_pair_generation_checks": generation_work,
+            "active_pairs": active_pairs,
+            "chain_hash": prev_chain,
+            "proof": "local-deterministic-simulation",
+            "provenance": {
+                "organ": "world_render",
+                "replay": "same scene/preset+seed+frames+stride"
+                          " -> same chain_hash and export_sha256",
+            },
+        },
+        "proof": "local-deterministic-simulation",
+    }
+
+
+def _animate_snapshots(snapshots: Any, *, animation_format: str,
+                       fps: int, loop: bool, cols: int,
+                       rows: int) -> dict:
+    # Reuse frames validation/chain, then export that exact
+    # sequence. JSON format is the frame manifest; SVG/ascii are
+    # rendered per snapshot scene through the bridge conversion.
+    fmt = "svg" if animation_format == "animated_svg" else "ascii"
+    framed = _bridge_frames(snapshots, fmt, 0, cols, rows)
+    if framed.get("ok") is False:
+        return framed
+    if animation_format == "json_manifest":
+        export: Any = {
+            "format": "world-render-animation-manifest/1",
+            "source": "living_world snapshots",
+            "world_id": framed["world_id"], "fps": fps,
+            "loop": loop,
+            "frames": [{"index": f["index"], "tick": f["tick"],
+                        "chain_hash": f["chain_hash"],
+                        "frame_hash": f["bridge_receipt"]
+                        ["frame_hash"]}
+                       for f in framed["frames"]]}
+        media_type = "application/json"
+    elif animation_format == "ascii_filmstrip":
+        export = "\n\n".join(
+            f"--- frame {f['index']} tick={f['tick']} "
+            f"hash={f['chain_hash'][:12]} ---\n{f['render']}"
+            for f in framed["frames"])
+        media_type = "text/plain"
+    else:
+        # Each bridge frame is a full SVG; nest them as timed
+        # groups by stripping the outer svg tags. Bridge SVG is
+        # kernel-generated from validated colors/ids.
+        groups = []
+        for idx, frame in enumerate(framed["frames"]):
+            inner = frame["render"].split(">", 1)[1]
+            inner = inner.rsplit("</svg>", 1)[0]
+            groups.append(
+                '<g opacity="0">'
+                + _smil_opacity(idx, framed["frame_count"],
+                                fps, loop)
+                + inner + "</g>")
+        export = ('<svg xmlns="http://www.w3.org/2000/svg" '
+                  'width="800" height="600" '
+                  'viewBox="0 0 800 600" '
+                  f'data-animation="world-render-living" '
+                  f'data-frames="{framed["frame_count"]}" '
+                  f'data-fps="{fps}">' + "".join(groups)
+                  + "</svg>")
+        media_type = "image/svg+xml"
+    export_bytes = len(export.encode()) if isinstance(
+        export, str) else len(json.dumps(
+            export, sort_keys=True).encode())
+    if export_bytes > MAX_ANIMATION_BYTES:
+        return _bad(
+            f"animation export {export_bytes} bytes exceeds cap "
+            f"{MAX_ANIMATION_BYTES}")
+    return {
+        "ok": True, "action": "animate",
+        "animation_format": animation_format,
+        "media_type": media_type, "export": export,
+        "export_bytes": export_bytes,
+        "export_sha256": hashlib.sha256(
+            (export if isinstance(export, str) else json.dumps(
+                export, sort_keys=True)).encode()).hexdigest(),
+        "fps": fps, "loop": loop,
+        "frame_count": framed["frame_count"],
+        "frames": framed["frames"],
+        "chain_hash": framed["chain_hash"],
+        "world_id": framed["world_id"],
+        "proof": "local-deterministic-simulation",
+        "provenance": framed["provenance"],
+    }
+
+
 def parse_ask(text: str) -> dict[str, Any]:
     if not isinstance(text, str):
         return _bad("ask text must be a string")
@@ -1656,6 +2213,54 @@ def parse_ask(text: str) -> dict[str, Any]:
     if low in ("describe world kernel", "world kernel contracts",
                "what can world render do"):
         return {"action": "describe"}
+    if re.search(r"\banimat\w*\b", low):
+        animation_format = (
+            "ascii_filmstrip" if re.search(r"\bascii\b", low) else
+            "json_manifest" if re.search(r"\bmanifest\b", low) else
+            "animated_svg")
+        frames_match = re.search(r"\b(\d+)\s+frames?\b", low)
+        fps_match = re.search(r"\b(\d+)\s*fps\b", low)
+        stride_match = re.search(r"\bstride\s+(\d+)\b", low)
+        common = {
+            "action": "animate",
+            "animation_format": animation_format,
+            "frame_count": int(frames_match.group(1))
+            if frames_match else 24,
+            "stride": int(stride_match.group(1))
+            if stride_match else 5,
+            "fps": int(fps_match.group(1)) if fps_match else 12,
+            "steps": 0}
+        if re.search(r"\bliving world\b", low):
+            slug = ""
+            match = re.search(
+                r"\bworld\s+(?:called\s+)?"
+                r"([a-z0-9][a-z0-9_-]{0,63})", low)
+            if match and not match.group(1).isdigit() \
+                    and match.group(1) not in (
+                    "as", "seed", "for", "snapshot", "frames",
+                    "frame", "map", "in", "on", "stride"):
+                slug = match.group(1)
+            return {**common, "living": True, "world": slug}
+        parsed_preset = None
+        for pattern, name in (
+                (r"bouncing|balls?", "bouncing"),
+                (r"solar|orbit|planets?", "orbit"),
+                (r"skyline|city|cities", "skyline"),
+                (r"rain", "rain"), (r"pendulum", "pendulum"),
+                (r"garden|flowers?", "garden")):
+            if re.search(rf"\b(?:{pattern})\b", low):
+                parsed_preset = name
+                break
+        if parsed_preset is None:
+            return _bad("animate needs a preset or living world: "
+                        "'animate bouncing balls 24 frames' or "
+                        "'animate my living world 24 frames'")
+        seed_match = re.search(r"\bseed\s+(-?\d+)\b", low)
+        if seed_match and len(seed_match.group(1).lstrip("-")) > 10:
+            return _bad("seed must be a 32-bit integer")
+        return {**common, "preset": parsed_preset,
+                "seed": int(seed_match.group(1))
+                if seed_match else 0}
     if re.search(r"\bliving world\b", low) or (
             re.search(r"\bbridge\b", low)
             and re.search(r"\bsnapshot\b", low)):
@@ -1667,7 +2272,8 @@ def parse_ask(text: str) -> dict[str, Any]:
         match = re.search(
             r"\bworld\s+(?:called\s+)?"
             r"([a-z0-9][a-z0-9_-]{0,63})", low)
-        if match and match.group(1) not in (
+        if match and not match.group(1).isdigit() \
+                and match.group(1) not in (
                 "as", "seed", "for", "snapshot", "frames", "map",
                 "in", "on"):
             slug = match.group(1)
@@ -1738,19 +2344,32 @@ def world_render(action: str = "describe", scene: Any = None,
                  cols: int = 72, rows: int = 24,
                  snapshot: Any = None, snapshots: Any = None,
                  world: str = "",
-                 expected_chain_hash: str = "") -> dict[str, Any]:
+                 expected_chain_hash: str = "",
+                 animation_format: str = "animated_svg",
+                 frame_count: int | None = None,
+                 stride: int | None = None,
+                 fps: int | None = None, loop: bool = True,
+                 living: bool = False) -> dict[str, Any]:
     # steps=None (or -1 from tool/HTTP surfaces) means the action
-    # default: 120 for scene actions, 0 for bridge/frames so a
-    # snapshot renders at its own tick state.
+    # default: 120 for scene actions, 0 for bridge/frames/animate
+    # so a snapshot renders at its own tick state.
+    # frame_count/stride/fps=None means "not passed": animate
+    # resolves its defaults (24/5/12) only where they apply, so a
+    # parameter that cannot apply is refused named instead of
+    # silently ignored. `living` is the plain-words marker that a
+    # living-world animate was asked for even with no slug yet.
+    raw_steps = steps
     if steps is None or steps == -1:
-        steps = 0 if action in BRIDGE_ACTIONS else 120
+        steps = 0 if action in BRIDGE_ACTIONS + ("animate",) else 120
     if action == "ask":
         parsed = parse_ask(text)
         if parsed.get("ok") is False:
             return parsed
         extra = {key: value for key, value in (
             ("snapshot", snapshot), ("snapshots", snapshots),
-            ("expected_chain_hash", expected_chain_hash))
+            ("expected_chain_hash", expected_chain_hash),
+            ("frame_count", frame_count), ("stride", stride),
+            ("fps", fps))
             if value is not None and value != ""}
         return world_render(**{**parsed, **extra,
                                "cols": cols, "rows": rows})
@@ -1771,7 +2390,14 @@ def world_render(action: str = "describe", scene: Any = None,
                          "living_entities": MAX_LIVING_ENTITIES,
                          "living_events": MAX_LIVING_EVENTS,
                          "bridge_work_pair_steps":
-                             MAX_BRIDGE_WORK},
+                             MAX_BRIDGE_WORK,
+                         "animation_frames": MAX_ANIMATION_FRAMES,
+                         "animation_work": MAX_ANIMATION_WORK,
+                         "animation_pair_checks":
+                             MAX_ANIMATION_PAIR_CHECKS,
+                         "animation_candidate_checks":
+                             MAX_ANIMATION_CANDIDATE_WORK,
+                         "animation_bytes": MAX_ANIMATION_BYTES},
                 "living_world_module":
                     _living_world_module()[1],
                 "contracts": {
@@ -1802,6 +2428,18 @@ def world_render(action: str = "describe", scene: Any = None,
                               "chained frame receipts, chain replay "
                               "verification; aggregate entity-pair-"
                               "step work budget refused named",
+                    "animate": "scene/preset, one living "
+                               "snapshot/world (converted scene "
+                               "simulated forward), or successive "
+                               "snapshots (tick sequence) -> "
+                               "animated_svg | ascii_filmstrip | "
+                               "json_manifest, preset laws applied "
+                               "and hashed, incremental simulation, "
+                               "per-frame+chain hashes, entity-step "
+                               "+ pair-check + candidate-generation "
+                               "+ export-byte budgets refused "
+                               "named, inapplicable "
+                               "parameters refused named",
                 },
                 "proof": "local-deterministic-simulation"}
     if isinstance(seed, bool) or not isinstance(seed, int) \
@@ -1817,6 +2455,155 @@ def world_render(action: str = "describe", scene: Any = None,
         if isinstance(value, bool) or not isinstance(value, int) \
                 or not lo <= value <= hi:
             return _bad(f"{label} must be {lo}..{hi}, got {value!r}")
+    if action != "animate" and (frame_count is not None
+                                or stride is not None
+                                or fps is not None):
+        return _bad("frame_count/stride/fps only apply to "
+                    f"action=animate, not action={action!r} "
+                    "(refused, never silently ignored)")
+    if action == "animate":
+        if animation_format not in ANIMATION_FORMATS:
+            return _bad(
+                f"animation_format must be one of "
+                f"{ANIMATION_FORMATS}, got {animation_format!r}")
+        if raw_steps not in (None, -1, 0):
+            return _bad(
+                f"steps={raw_steps!r} does not apply to animate; "
+                "stride is the physics steps between frames "
+                "(refused, never silently ignored)")
+        if expected_frame_hash:
+            return _bad("expected_frame_hash does not apply to "
+                        "animate; replay an animation with "
+                        "expected_chain_hash")
+        if not isinstance(loop, bool):
+            return _bad("loop must be a boolean")
+        fps_value = 12 if fps is None else fps
+        if isinstance(fps_value, bool) or not isinstance(
+                fps_value, int) or not 1 <= fps_value <= 60:
+            return _bad(f"fps must be 1..60, got {fps_value!r}")
+        world_slug = world.strip() if isinstance(world, str) else ""
+        if world and not isinstance(world, str):
+            return _bad(f"world must be a slug string, "
+                        f"got {world!r}")
+        sources = [name for name, present in (
+            ("snapshots", snapshots is not None),
+            ("snapshot", snapshot is not None),
+            ("world", bool(world_slug) or living),
+            ("scene", scene is not None),
+            ("preset", bool(preset))) if present]
+        if len(sources) > 1:
+            return _bad(
+                f"animate takes exactly one source, got "
+                f"{sources}; pass snapshots, snapshot, world, "
+                "scene, or preset alone (nothing is silently "
+                "ignored)")
+        if snapshots is not None:
+            if frame_count is not None or stride is not None:
+                return _bad(
+                    "frame_count/stride do not apply to "
+                    "snapshots animate: the frame count is "
+                    "len(snapshots) and each frame is its own "
+                    "tick (refused, never silently ignored)")
+            out = _animate_snapshots(
+                snapshots, animation_format=animation_format,
+                fps=fps_value, loop=loop, cols=cols, rows=rows)
+        elif snapshot is not None or world_slug or living:
+            frame_value = 24 if frame_count is None else frame_count
+            stride_value = 5 if stride is None else stride
+            for label, value, lo, hi in (
+                    ("frame_count", frame_value, 1,
+                     MAX_ANIMATION_FRAMES),
+                    ("stride", stride_value, 1, MAX_STEPS)):
+                if isinstance(value, bool) or not isinstance(
+                        value, int) or not lo <= value <= hi:
+                    return _bad(f"{label} must be {lo}..{hi}, "
+                                f"got {value!r}")
+            source = "payload"
+            payload = snapshot
+            if payload is None:
+                fetched = _fetch_living_payload(world_slug)
+                if fetched.get("ok") is False:
+                    return fetched
+                payload = fetched["payload"]
+                source = fetched["source"]
+            checked_snap = normalize_living_snapshot(payload)
+            if checked_snap.get("ok") is False:
+                return checked_snap
+            snap = checked_snap["snapshot"]
+            converted = living_snapshot_to_scene(snap)
+            valid = validate_scene(converted["scene"])
+            if valid.get("ok") is False:
+                return _bad("converted scene refused by kernel: "
+                            f"{valid['error']}")
+            out = _animate_scene(
+                valid["scene"], from_preset=False,
+                animation_format=animation_format,
+                frame_count=frame_value, stride=stride_value,
+                fps=fps_value, loop=loop, cols=cols, rows=rows,
+                chain_context={
+                    "source": "living_world",
+                    "world_id": snap["id"], "tick": snap["tick"],
+                    "snapshot_hash": snap["snapshot_hash"]})
+            if out.get("ok"):
+                _, module_status = _living_world_module()
+                out["source"] = source
+                out["world_id"] = snap["id"]
+                out["annotations"] = converted["annotations"]
+                out["bridge_receipt"] = {
+                    "world_id": snap["id"],
+                    "world_name": snap["name"],
+                    "world_seed": snap["seed"],
+                    "tick": snap["tick"],
+                    "season": snap["season"],
+                    "snapshot_hash": snap["snapshot_hash"],
+                    "scene_hash": valid["scene"]["scene_hash"],
+                    "source": source,
+                    "living_world_module": module_status,
+                    "mapping": converted["mapping"],
+                    "annotations": len(converted["annotations"]),
+                    "note": "single living snapshot converted "
+                            "to a scene and simulated forward "
+                            "stride steps per frame; successive "
+                            "tick history is snapshots animate, "
+                            "never invented here",
+                    "proof": "local-deterministic-simulation",
+                }
+                out["receipt"]["living_world"] = {
+                    "world_id": snap["id"], "tick": snap["tick"],
+                    "snapshot_hash": snap["snapshot_hash"],
+                    "source": source}
+        else:
+            frame_value = 24 if frame_count is None else frame_count
+            stride_value = 5 if stride is None else stride
+            for label, value, lo, hi in (
+                    ("frame_count", frame_value, 1,
+                     MAX_ANIMATION_FRAMES),
+                    ("stride", stride_value, 1, MAX_STEPS)):
+                if isinstance(value, bool) or not isinstance(
+                        value, int) or not lo <= value <= hi:
+                    return _bad(f"{label} must be {lo}..{hi}, "
+                                f"got {value!r}")
+            raw_scene = scene
+            if preset:
+                if preset not in PRESETS:
+                    return _bad(f"preset must be one of {PRESETS}")
+                raw_scene = build_preset(preset, seed)
+            if raw_scene is None:
+                return _bad("animate requires scene, preset, "
+                            "snapshot, snapshots, or world")
+            checked = validate_scene(raw_scene)
+            if checked.get("ok") is False:
+                return checked
+            out = _animate_scene(
+                checked["scene"], from_preset=bool(preset),
+                animation_format=animation_format,
+                frame_count=frame_value, stride=stride_value,
+                fps=fps_value, loop=loop, cols=cols, rows=rows)
+        if out.get("ok") and expected_chain_hash:
+            out["chain_match"] = \
+                expected_chain_hash == out["chain_hash"]
+            out["expected_chain_hash"] = expected_chain_hash
+        return out
     if action in BRIDGE_ACTIONS:
         if scene is not None or preset:
             return _bad("bridge/frames take snapshot(s) or world, "
@@ -1909,13 +2696,16 @@ def register(registry: Any) -> None:
             "bouncing ball scene', 'make a solar system seed 7', "
             "'render a city skyline at night as ascii', 'simulate "
             "rain for 120 steps', 'render my living world as "
-            "ascii', 'bridge living world snapshot'. Bridge/frames "
+            "ascii', 'bridge living world snapshot', "
+            "'animate bouncing balls 24 frames'. Bridge/frames "
             "convert living_world snapshot/status payloads (or a "
             "world id when that organ is in tree) into kernel "
             "scenes with annotations and hash-chained frame "
-            "receipts. Actions: describe|validate|simulate|"
-            "render|replay|ask|bridge|frames. Local deterministic "
-            "simulation, never observation."),
+            "receipts. Animate exports animated SVG/ascii "
+            "filmstrip/JSON manifest under work+byte budgets. "
+            "Actions: describe|validate|simulate|"
+            "render|replay|ask|bridge|frames|animate. Local "
+            "deterministic simulation, never observation."),
         capability=Capability.MEDIA,
         action_capabilities={
             "describe": Capability.MEM_READ,
@@ -1926,6 +2716,7 @@ def register(registry: Any) -> None:
             "ask": Capability.MEDIA,
             "bridge": Capability.MEDIA,
             "frames": Capability.MEDIA,
+            "animate": Capability.MEDIA,
         },
         needs_brain=False,
         annotations={"idempotent": True, "open_world": False},
@@ -1935,7 +2726,10 @@ def register(registry: Any) -> None:
                        "living_world.snapshots"],
             "outputs": ["world.frame", "render.svg", "render.ascii",
                         "world.receipt", "world.annotations",
-                        "world.chain_receipt"],
+                        "world.chain_receipt",
+                        "render.animated_svg",
+                        "render.ascii_filmstrip",
+                        "render.animation_manifest"],
             "cost": ["local"],
             "latency": ["local"],
             "idempotency": "true",
@@ -1943,7 +2737,7 @@ def register(registry: Any) -> None:
         }},
         parameters={
             "action": "str — describe|validate|simulate|render|"
-                      "replay|ask|bridge|frames",
+                      "replay|ask|bridge|frames|animate",
             "scene": "str — scene JSON (entities/lights/camera/"
                      "bounds/gravity/time)",
             "preset": "str — bouncing|orbit|skyline|rain|pendulum|"
@@ -1962,14 +2756,25 @@ def register(registry: Any) -> None:
                          "world payloads for frames",
             "world": "str — living world slug (bridge by id when "
                      "the organ is in tree)",
-            "expected_chain_hash": "str — frames chain replay "
-                                   "check hash",
+            "expected_chain_hash": "str — frames/animate chain "
+                                   "replay check hash",
+            "animation_format": "str — animated_svg|"
+                                "ascii_filmstrip|json_manifest",
+            "frame_count": "int — animation frames 1..64 "
+                           "(0 = default 24; animate only)",
+            "stride": "int — physics steps between frames "
+                      "(0 = default 5; animate only)",
+            "fps": "int — animation frames per second 1..60 "
+                   "(0 = default 12; animate only)",
+            "loop": "bool — loop animated SVG",
         },
         examples=["render a bouncing ball scene",
                   "make a solar system seed 7",
                   "render a city skyline at night as ascii",
                   "render my living world as ascii",
-                  "bridge living world snapshot"],
+                  "bridge living world snapshot",
+                  "animate bouncing balls 24 frames",
+                  "animate my living world 24 frames"],
     )
     def world_render_tool(
             action: str = "describe", scene: str = "",
@@ -1979,11 +2784,18 @@ def register(registry: Any) -> None:
             cols: int = 72, rows: int = 24,
             snapshot: str = "", snapshots: str = "",
             world: str = "",
-            expected_chain_hash: str = "") -> dict[str, Any]:
+            expected_chain_hash: str = "",
+            animation_format: str = "animated_svg",
+            frame_count: int = 0, stride: int = 0,
+            fps: int = 0, loop: bool = True) -> dict[str, Any]:
         return world_render(
             action=action, scene=scene or None, preset=preset,
             seed=seed, steps=steps, format=format, text=text,
             expected_frame_hash=expected_frame_hash,
             cols=cols, rows=rows, snapshot=snapshot or None,
             snapshots=snapshots or None, world=world,
-            expected_chain_hash=expected_chain_hash)
+            expected_chain_hash=expected_chain_hash,
+            animation_format=animation_format,
+            frame_count=frame_count or None,
+            stride=stride or None, fps=fps or None,
+            loop=loop)
