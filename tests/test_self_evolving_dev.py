@@ -7250,3 +7250,97 @@ class BoardAuditWatchDeliveryAuditWatchDeliveryAuditWatchDeliveryAuditWatchDeliv
 
 if __name__ == "__main__":
     unittest.main()
+
+class BoardSucc579AuditWatchTests(unittest.TestCase):
+    def _base(self):
+        return BoardAuditWatchDeliveryAuditWatchDeliveryAuditWatchDeliveryAuditWatchDeliveryAuditWatchDeliveryAuditWatchDeliveryAuditWatchDeliveryAuditWatchDeliveryAuditWatchDeliveryTests()
+
+    def _setup_out(self, sender=None):
+        base = self._base()
+        _b, first, out = base._setup()
+        result = base._deliver(first, out, sender=sender)
+        self.assertTrue(result["ok"], result)
+        return base, result
+
+    def _audit(self, delivered, **over):
+        spec = {"audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery": delivered,
+                "now": "2026-12-25T23:00:00Z"}
+        spec.update(over)
+        return self_evolving_dev("board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit", transport=spec)
+
+    def test_succ579_audit_fixture_named(self):
+        def fixture_sender(channel, recipient, text,
+                           index, count, payload_id):
+            return {"ok": True, "external_ref": "fx-succ"}
+        _base, delivered = self._setup_out(
+            sender={"file": fixture_sender})
+        audit = self._audit(delivered)
+        self.assertTrue(audit["ok"], audit)
+        kinds = [f["kind"] for f in audit["findings"]]
+        self.assertIn("fixture_handed_off_not_live", kinds)
+        self.assertNotIn("fixture_as_live", kinds)
+        self.assertFalse(audit["fixed_claimed"])
+        self.assertFalse(audit["merge_authorized"])
+        self.assertFalse(audit["external_send_performed"])
+
+    def test_succ579_audit_critical_claims(self):
+        def fixture_sender(channel, recipient, text,
+                           index, count, payload_id):
+            return {"ok": True, "external_ref": "fx-succ"}
+        _base, delivered = self._setup_out(
+            sender={"file": fixture_sender})
+        forged = json.loads(json.dumps(delivered))
+        forged["fixed_claimed"] = True
+        forged["merge_authorized"] = True
+        forged["outcomes"][0]["outcome"] = "handed_off_live"
+        forged["payload"]["records_after"] = [{"raw": 1}]
+        audit = self._audit(forged)
+        self.assertTrue(audit["ok"], audit)
+        critical = [f["kind"] for f in audit["findings"]
+                    if f.get("severity") == "critical"]
+        self.assertIn("fixed_claimed_mismatch", critical)
+        self.assertIn("merge_authorized_mismatch", critical)
+        self.assertIn("payload_raw_leak", critical)
+        self.assertIn("fixture_as_live", critical)
+        self.assertFalse(audit["merge_authorized"])
+        self.assertFalse(audit["fixed_claimed"])
+
+    def test_succ579_audit_watch_diff(self):
+        def fixture_sender(channel, recipient, text,
+                           index, count, payload_id):
+            return {"ok": True, "external_ref": "fx-succ"}
+        _base, none_sent = self._setup_out()
+        first = self._audit(none_sent)
+        self.assertTrue(first["ok"], first)
+        self.assertIn("sender_not_injected_named",
+                      [f["kind"] for f in first["findings"]])
+        _base, delivered = self._setup_out(
+            sender={"file": fixture_sender})
+        watch = self_evolving_dev(
+            "board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch",
+            transport={"audit": first, "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery": delivered,
+                       "now": "2026-12-25T23:10:00Z"})
+        self.assertTrue(watch["ok"], watch)
+        events = [e["event"] for e in watch["events"]]
+        self.assertIn("finding_cleared_named", events)
+        self.assertIn("handed_off_increased", events)
+        self.assertFalse(watch["fixed_claimed"])
+        self.assertFalse(watch["merge_authorized"])
+        forged = {**first, "verdict": "forged_verdict"}
+        bad = self_evolving_dev(
+            "board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch",
+            transport={"audit": forged, "audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery": delivered,
+                       "now": "2026-12-25T23:20:00Z"})
+        self.assertFalse(bad["ok"], bad)
+
+    def test_succ579_audit_secret_and_status(self):
+        _base, delivered = self._setup_out()
+        secret = json.loads(json.dumps(delivered))
+        secret["payload"]["note"] = "api_key=" + "sk-" + "live-" + "x" * 24
+        result = self._audit(secret)
+        self.assertFalse(result["ok"], result)
+        self.assertNotIn("sk-live", json.dumps(result))
+        status = self_evolving_dev("status")
+        self.assertIn("board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit", status["actions"])
+        self.assertIn("board_delivery_remediation_execute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch", status["actions"])
+
