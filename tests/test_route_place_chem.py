@@ -823,6 +823,7 @@ class TestTransitIsochrone(unittest.TestCase):
         for action in ("transit_route", "transit_stops",
                        "transit_departures", "transit_alerts",
                        "transit_vehicles", "transit_trip",
+                       "transit_reroute",
                        "isochrone", "reachable"):
             self.assertIn(action, status["actions"])
         sources = call(action="sources")
@@ -840,6 +841,251 @@ class TestTransitIsochrone(unittest.TestCase):
             "docs/TRANSIT_ALERTS.md").read_bytes()
         self.assertGreater(len(alerts_docs), 10_000)
 
+
+def _reroute_fetch(url, timeout_s=25, post_data=None):
+    if "transitous" in url and "/plan" in url:
+        def place(name, stop_id):
+            return {"name": name, "stopId": stop_id,
+                    "lat": 52.52, "lon": 13.40,
+                    "tz": "Europe/Berlin",
+                    "modes": ["METRO", "TRAM", "BUS"],
+                    "vertexType": "TRANSIT"}
+        a = place("Hauptbahnhof", "de_x:hbf")
+        b = place("Alexanderplatz", "de_x:alex")
+        mid = place("Friedrichstr", "de_x:friedrich")
+
+        def leg(mode, route, trip, start, end, sched_start,
+                sched_end, realtime=False, cancelled=False,
+                alerts=None, walk_m=None, walk_s=None):
+            if mode == "WALK":
+                return {"mode": "WALK", "duration": walk_s,
+                        "distance": walk_m, "realTime": False,
+                        "startTime": start, "endTime": end,
+                        "from": a, "to": b,
+                        "intermediateStops": []}
+            return {"mode": mode, "routeShortName": route,
+                    "routeId": "route-" + route,
+                    "tripId": trip, "headsign": "East",
+                    "agencyName": "Agency",
+                    "duration": 600, "distance": None,
+                    "realTime": realtime,
+                    "cancelled": cancelled,
+                    "startTime": start, "endTime": end,
+                    "scheduledStartTime": sched_start,
+                    "scheduledEndTime": sched_end,
+                    "from": a, "to": b,
+                    "intermediateStops": [mid],
+                    "alerts": alerts or []}
+
+        def itin(duration, transfers, start, end, legs):
+            return {"duration": duration,
+                    "transfers": transfers,
+                    "startTime": start, "endTime": end,
+                    "legs": legs}
+        severe = {"cause": "TECHNICAL_PROBLEM",
+                  "effect": "NO_SERVICE",
+                  "severityLevel": "SEVERE",
+                  "headerText": "S5 suspended",
+                  "descriptionText": "No trains",
+                  "impactPeriod": [{
+                      "start": "2026-12-28T00:00:00Z",
+                      "end": "2026-12-29T00:00:00Z"}],
+                  "communicationPeriod": []}
+        info = {"cause": "CONSTRUCTION", "effect": "DETOUR",
+                "severityLevel": "INFO",
+                "headerText": "U2 detour",
+                "descriptionText": "Via other track",
+                "impactPeriod": [],
+                "communicationPeriod": []}
+        return {"itineraries": [
+            # earliest arrival but feed-cancelled: baseline
+            itin(600, 0, "2026-12-28T10:00:00Z",
+                 "2026-12-28T10:10:00Z",
+                 [leg("BUS", "100", "trip-100",
+                      "2026-12-28T10:00:00Z",
+                      "2026-12-28T10:10:00Z",
+                      "2026-12-28T10:00:00Z",
+                      "2026-12-28T10:10:00Z",
+                      cancelled=True)]),
+            # S5 with severe no-service alert
+            itin(720, 0, "2026-12-28T10:00:00Z",
+                 "2026-12-28T10:12:00Z",
+                 [leg("METRO", "S5", "trip-S5",
+                      "2026-12-28T10:00:00Z",
+                      "2026-12-28T10:12:00Z",
+                      "2026-12-28T10:00:00Z",
+                      "2026-12-28T10:12:00Z",
+                      alerts=[severe])]),
+            # U2 scheduled-only, info alert, arrives 10:18
+            itin(1080, 0, "2026-12-28T10:00:00Z",
+                 "2026-12-28T10:18:00Z",
+                 [leg("SUBWAY", "U2", "trip-U2",
+                      "2026-12-28T10:00:00Z",
+                      "2026-12-28T10:18:00Z",
+                      "2026-12-28T10:00:00Z",
+                      "2026-12-28T10:18:00Z",
+                      alerts=[info])]),
+            # M5 realtime 600s late, 1 transfer, walk, 10:20
+            itin(1200, 1, "2026-12-28T10:00:00Z",
+                 "2026-12-28T10:20:00Z",
+                 [leg("WALK", None, None,
+                      "2026-12-28T10:00:00Z",
+                      "2026-12-28T10:05:00Z", None, None,
+                      walk_m=400.0, walk_s=300),
+                  leg("TRAM", "M5", "trip-M5",
+                      "2026-12-28T10:15:00Z",
+                      "2026-12-28T10:20:00Z",
+                      "2026-12-28T10:05:00Z",
+                      "2026-12-28T10:10:00Z",
+                      realtime=True)])]}
+    return fake_fetch(url, timeout_s, post_data)
+
+
+class TestTransitReroute(unittest.TestCase):
+    def reroute(self, **kw):
+        kw.setdefault("action", "transit_reroute")
+        kw.setdefault(
+            "points", "52.5251,13.3694;52.5200,13.4050")
+        kw.setdefault("depart_at", "2026-12-28T10:00:00Z")
+        kw.setdefault("fetch", _reroute_fetch)
+        return call(**kw)
+
+    def test_ranks_excludes_and_deltas(self):
+        out = self.reroute(cancelled_trips="trip-S5")
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["pool_itineraries_named"], 4)
+        # baseline = earliest arrival (cancelled bus 10:10)
+        self.assertTrue(out["baseline"]["disrupted_named"])
+        self.assertEqual(
+            out["baseline"]["disrupted_legs"][0]
+            ["reasons"][0]["kind"], "leg_cancelled_by_feed")
+        # bus + S5 excluded, U2 beats delayed/transfer M5
+        self.assertEqual(out["excluded_count_named"], 2)
+        routes = [a["itinerary"]["legs"][-1]
+                  ["route_short_name"]
+                  for a in out["alternatives"]]
+        self.assertEqual(routes, ["U2", "M5"])
+        best = out["alternatives"][0]
+        self.assertEqual(best["rank"], 1)
+        self.assertIn("provenance", best)
+        self.assertIn("provenance", best["score"])
+        self.assertEqual(
+            best["score"]["scheduled_only_legs_named"], 1)
+        self.assertGreater(
+            best["score"]["alert_penalty_s"], 0)
+        m5 = out["alternatives"][1]["score"]
+        self.assertEqual(m5["max_leg_delay_s"], 600)
+        self.assertGreater(m5["delay_risk_penalty_s"], 0)
+        self.assertEqual(m5["walking_distance_m"], 400.0)
+        self.assertEqual(m5["transfers"], 1)
+        delta = out["baseline_vs_reroute_delta"]
+        self.assertEqual(delta["arrival_delta_s"], 480)
+        self.assertFalse(delta["best_is_baseline_named"])
+        self.assertIn("invisible", out["coverage_note"])
+        self.assertIn("scoring_weights", out)
+
+    def test_route_stop_and_alert_filters(self):
+        by_route = self.reroute(cancelled_routes="s5")
+        self.assertEqual(
+            by_route["excluded_count_named"], 2)
+        by_stop = self.reroute(
+            cancelled_stops="de_x:friedrich")
+        self.assertTrue(by_stop["all_disrupted_named"])
+        self.assertEqual(by_stop["alternatives"], [])
+        self.assertIsNone(
+            by_stop["baseline_vs_reroute_delta"])
+        by_effect = self.reroute(alert_effects="NO_SERVICE")
+        kinds = [r["kind"] for e in by_effect["excluded"]
+                 for leg in e["disrupted_legs"]
+                 for r in leg["reasons"]]
+        self.assertIn("alert_effect_filter", kinds)
+        by_sev = self.reroute(alert_severities="severe")
+        self.assertEqual(by_sev["excluded_count_named"], 2)
+        # unfiltered info alert alone never hard-excludes U2
+        plain = self.reroute()
+        self.assertEqual(plain["excluded_count_named"], 1)
+        self.assertEqual(plain["count"], 3)
+
+    def test_penalise_instead_of_exclude(self):
+        out = self.reroute(cancelled_routes="S5",
+                           exclude_disrupted=False)
+        # penalise mode excludes nothing, not even the
+        # feed-cancelled bus; both disrupted rows rank last
+        self.assertEqual(out["excluded_count_named"], 0)
+        self.assertEqual(out["count"], 4)
+        s5 = [a for a in out["alternatives"]
+              if a["itinerary"]["legs"][0]
+              ["route_short_name"] == "S5"][0]
+        self.assertTrue(s5["disrupted_named"])
+        self.assertGreater(
+            s5["score"]["hard_disruption_penalty_s"], 0)
+        self.assertIn(
+            s5["pool_index"],
+            [a["pool_index"]
+             for a in out["alternatives"][-2:]])
+
+    def test_empty_pool_named_never_invented(self):
+        def empty_fetch(url, timeout_s=25, post_data=None):
+            if "/plan" in url:
+                return {"itineraries": []}
+            return fake_fetch(url, timeout_s, post_data)
+        out = self.reroute(fetch=empty_fetch)
+        self.assertTrue(out["ok"], out)
+        self.assertTrue(out["empty_named"])
+        self.assertFalse(out["all_disrupted_named"])
+        self.assertEqual(out["alternatives"], [])
+        self.assertIsNone(out["baseline"])
+        self.assertIn("not proof", out["coverage_note"])
+
+    def test_caps_vocab_and_timezone_refuse(self):
+        base = dict(action="transit_reroute",
+                    points="52.5,13.3;52.52,13.4",
+                    fetch=_reroute_fetch)
+        self.assertFalse(call(**base)["ok"])  # no depart_at
+        self.assertFalse(call(
+            depart_at="2026-12-28T10:00:00", **base)["ok"])
+        self.assertFalse(self.reroute(limit=11)["ok"])
+        self.assertFalse(self.reroute(
+            delay_threshold_s=7201)["ok"])
+        self.assertFalse(self.reroute(
+            delay_threshold_s=-1)["ok"])
+        self.assertFalse(self.reroute(
+            cancelled_routes=",".join(
+                f"R{i}" for i in range(21)))["ok"])
+        self.assertFalse(self.reroute(
+            cancelled_trips="has space")["ok"])
+        self.assertFalse(self.reroute(
+            cancelled_routes="S5,S5")["ok"])
+        bad = self.reroute(alert_severities="CATASTROPHIC")
+        self.assertFalse(bad["ok"])
+        self.assertIn("vocabulary", bad["error"])
+        self.assertFalse(self.reroute(
+            alert_effects="EXPLODED")["ok"])
+        self.assertFalse(self.reroute(
+            exclude_disrupted="maybe")["ok"])
+
+    def test_plain_words_and_status(self):
+        parsed = parse_ask(
+            "reroute from Berlin Hauptbahnhof to "
+            "Alexanderplatz avoiding route S5")
+        self.assertEqual(parsed["action"], "transit_reroute")
+        self.assertEqual(parsed["cancelled_routes"], "S5")
+        self.assertEqual(parsed["destination"],
+                         "Alexanderplatz")
+        stop = parse_ask(
+            "alternative transit from A to B if stop "
+            "Friedrichstr is cancelled")
+        self.assertEqual(stop["cancelled_stops"],
+                         "Friedrichstr")
+        status = call(action="status")
+        self.assertIn("transit_reroute", status["actions"])
+        self.assertIn(
+            "transit_reroute",
+            call(action="sources")["sources"])
+        import pathlib
+        docs = pathlib.Path(
+            "docs/TRANSIT_REROUTE.md").read_bytes()
+        self.assertGreater(len(docs), 10_000)
 
 if __name__ == "__main__":
     unittest.main()
