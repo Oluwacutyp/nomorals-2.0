@@ -237,7 +237,13 @@ def _dictionary(query: str, timeout: float,
         "https://api.dictionaryapi.dev/api/v2/entries/en/"
         + urllib.parse.quote(word), timeout, fetcher)
     if problem:
+        if "HTTP 404" in problem:
+            return _err("not_found",
+                        f"no dictionary entry for {word!r}")
         return _err("rung_down", f"dictionaryapi.dev: {problem}")
+    if not isinstance(data, list):
+        return _err("rung_down",
+                    "dictionaryapi.dev: unexpected response shape")
     entries = []
     for entry in (data or [])[:3]:
         meanings = []
@@ -270,6 +276,15 @@ def _country(query: str, timeout: float,
         timeout, fetcher)
     if problem:
         return _err("rung_down", f"restcountries.com: {problem}")
+    if not isinstance(data, list):
+        detail = ""
+        if isinstance(data, dict):
+            errors = data.get("errors") or []
+            if errors and isinstance(errors[0], dict):
+                detail = f": {errors[0].get('message', '')}"[:200]
+        return _err("rung_down",
+                    "restcountries.com: unexpected response "
+                    f"shape (API may be deprecated){detail}")
     rows = [{"name": (r.get("name") or {}).get("common"),
              "official": (r.get("name") or {}).get("official"),
              "cca2": r.get("cca2"), "cca3": r.get("cca3"),
@@ -279,7 +294,7 @@ def _country(query: str, timeout: float,
              "languages": r.get("languages"),
              "currencies": r.get("currencies"),
              "timezones": r.get("timezones")}
-            for r in (data or [])[:5]]
+            for r in data[:5] if isinstance(r, dict)]
     if not rows:
         return _err("not_found", f"no country matching {name!r}")
     return _row("restcountries.com", {"matches": rows})
@@ -314,8 +329,13 @@ def _manga(query: str, timeout: float,
         + urllib.parse.quote(title), timeout, fetcher)
     if problem:
         return _err("rung_down", f"mangadex: {problem}")
+    if not isinstance(data, dict) or not isinstance(
+            data.get("data"), list):
+        return _err("rung_down", "mangadex: unexpected response shape")
     rows = []
-    for item in (data or {}).get("data", [])[:5]:
+    for item in data["data"][:5]:
+        if not isinstance(item, dict):
+            continue
         attrs = item.get("attributes") or {}
         titles = attrs.get("title") or {}
         rows.append({"id": item.get("id"),
@@ -404,7 +424,10 @@ def _dns(query: str, timeout: float,
         elapsed = round((time.monotonic() - started) * 1000, 1)
         if problem:
             return _err("rung_down", f"dns.google: {problem}")
-        answers = [a.get("data") for a in (data or {}).get("Answer", [])]
+        raw = (data or {}).get("Answer", []) if isinstance(
+            data, dict) else []
+        answers = [a.get("data") for a in raw
+                   if isinstance(a, dict)]
         return _row("dns.google", {"host": host, "a_records": answers},
                     elapsed_ms=elapsed)
     try:
@@ -468,13 +491,21 @@ def _email(query: str, timeout: float,
         timeout, fetcher)
     if problem:
         return _err("rung_down", f"dns.google MX: {problem}")
-    mx = sorted(str(a.get("data")) for a in (data or {}).get("Answer", [])
-                if a.get("data"))
+    answers = (data or {}).get("Answer", []) if isinstance(
+        data, dict) else []
+    mx = sorted(str(a.get("data")) for a in answers
+                if isinstance(a, dict) and a.get("data"))
+    # RFC 7505 null MX ("0 ."): domain accepts no mail at all.
+    null_mx = bool(mx) and all(
+        record.split()[-1] == "." for record in mx)
     return _row("dns.google-mx",
                 {"email_domain": domain, "mx_records": mx,
-                 "deliverable_domain": bool(mx)},
-                claim="MX presence proves the domain accepts mail; "
-                      "the mailbox itself is not probed")
+                 "null_mx": null_mx,
+                 "deliverable_domain": bool(mx) and not null_mx},
+                claim=("null MX (RFC 7505): this domain accepts "
+                       "no mail" if null_mx else
+                       "MX presence proves the domain accepts "
+                       "mail; the mailbox itself is not probed"))
 
 
 def _subdomains(query: str, timeout: float,
@@ -487,8 +518,12 @@ def _subdomains(query: str, timeout: float,
             "%." + domain), timeout, fetcher)
     if problem:
         return _err("rung_down", f"crt.sh: {problem}")
+    if not isinstance(data, list):
+        return _err("rung_down", "crt.sh: unexpected response shape")
     names = set()
-    for row in data or []:
+    for row in data:
+        if not isinstance(row, dict):
+            continue
         for name in str(row.get("name_value", "")).splitlines():
             name = name.strip().lower().lstrip("*.")
             if name.endswith("." + domain) or name == domain:
