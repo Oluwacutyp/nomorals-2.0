@@ -2173,6 +2173,34 @@ async function cmdSendMedia(req) {
   const headerKeyboard = () => (overflowMode === 'text'
     ? [flat.slice(0, nativePageSize), flat.slice(nativePageSize)]
     : [nativeChunks[0] || [], []]);
+  // B1 partial success: once the media has landed, a failed
+  // caption/buttons follow-up degrades the verdict — it never
+  // throws into an ok:false for a delivered media, which would
+  // invite the caller's retry to duplicate it. The degradation
+  // rides the reply as `degraded`, named, never silent.
+  // Mirror of core.logging_setup.scrub_secrets: bridge error
+  // text may carry token-bearing URLs; `degraded` leaves the
+  // bridge in the reply, so scrub at construction.
+  const scrubSecrets = (text) => String(text ?? '')
+    .replace(/bot(\d+):[A-Za-z0-9_-]{20,}/g, 'bot$1:***')
+    .replace(/\b(bearer|basic)\s+[A-Za-z0-9._\-+/=]{8,}/gi,
+      '[REDACTED_AUTH]')
+    .replace(/\b(sk|hf|pk|ghp|gho|ghs|github_pat)_[A-Za-z0-9_-]{12,}\b/g,
+      '[REDACTED_KEY]')
+    .replace(/\b(api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|token|secret|password|passwd|client[_-]?secret)\b\s*[:=]\s*\S{6,}/gi,
+      '$1=[REDACTED]');
+  const degradedFollow = (sent, form, err, pages = 1,
+                          detail = '') => {
+    if (sent) {
+      sent.degraded = 'caption/buttons follow-up failed after '
+        + `media landed: ${scrubSecrets(err?.message || err)}${detail}`;
+    }
+    // Report the INTENDED page count, never a hardcoded 1:
+    // a failed continuation/list follow-up underreported the
+    // keyboard as one page in the journal.
+    return attachButtonsMeta(
+      sent, form, pages, [sent?.key?.id || '']);
+  };
   // After the header page lands, send any continuation pages
   // and stamp the verdict on the media message.
   const finishHeaderPages = async (waMsg) => {
@@ -2180,28 +2208,51 @@ async function cmdSendMedia(req) {
       return attachButtonsMeta(
         waMsg, 'interactive', 1, [waMsg?.key?.id || '']);
     }
-    const rest = await sendButtonPages(chat, {
-      body: continuedBody(2, nativeChunks.length),
-      flat: flat.slice(nativePageSize), style: 'interactive',
-      overflow: overflowMode, pageSize: nativePageSize,
-      startIndex: 2, totalPages: nativeChunks.length,
-    });
-    return attachButtonsMeta(
-      waMsg, 'interactive', nativeChunks.length,
-      [waMsg?.key?.id || '', ...rest.ids]);
+    try {
+      const rest = await sendButtonPages(chat, {
+        body: continuedBody(2, nativeChunks.length),
+        flat: flat.slice(nativePageSize), style: 'interactive',
+        overflow: overflowMode, pageSize: nativePageSize,
+        startIndex: 2, totalPages: nativeChunks.length,
+      });
+      return attachButtonsMeta(
+        waMsg, 'interactive', nativeChunks.length,
+        [waMsg?.key?.id || '', ...rest.ids]);
+    } catch (err) {
+      return degradedFollow(
+        waMsg, 'interactive', err, nativeChunks.length,
+        `; ${nativeChunks.length - 1} continuation page(s) `
+        + 'unconfirmed');
+    }
   };
   // The list-form follow-up, stamped on the media message.
   const followWithList = async (sent, body) => {
-    const r = await sendListFollowups(chat, body, flat, req);
-    return attachButtonsMeta(
-      sent, r.form, r.pages, [sent?.key?.id || '', ...r.ids]);
+    try {
+      const r = await sendListFollowups(chat, body, flat, req);
+      return attachButtonsMeta(
+        sent, r.form, r.pages, [sent?.key?.id || '', ...r.ids]);
+    } catch (err) {
+      const pages = buttonOverflow(req) === 'text' ? 1
+        : Math.max(1, chunkButtons(
+          flat, buttonPageSize('list', req)).length);
+      return degradedFollow(
+        sent, 'list', err, pages,
+        `; ${flat.length} button(s) in ${pages} list `
+        + 'page(s) unconfirmed');
+    }
   };
   // A text-lines follow-up, stamped on the media message.
   const followWithText = async (sent, body) => {
-    const follow = await wa.sendMessage(chat, { text: body });
-    return attachButtonsMeta(
-      sent, 'text', 1,
-      [sent?.key?.id || '', follow?.key?.id || '']);
+    try {
+      const follow = await wa.sendMessage(chat, { text: body });
+      return attachButtonsMeta(
+        sent, 'text', 1,
+        [sent?.key?.id || '', follow?.key?.id || '']);
+    } catch (err) {
+      return degradedFollow(
+        sent, 'text', err, 1,
+        `; dropped ${body.length} chars`);
+    }
   };
   const isImage = ['.jpg', '.jpeg', '.png', '.webp'].includes(ext);
   const isVideo = ['.mp4', '.mov', '.gif'].includes(ext);
@@ -2369,7 +2420,14 @@ async function cmdSendMedia(req) {
       if (flat.length) {
         return followWithText(sent, follow.join('\n'));
       }
-      await wa.sendMessage(chat, { text: follow.join('\n') });
+      try {
+        await wa.sendMessage(chat, { text: follow.join('\n') });
+      } catch (err) {
+        // B1: caption follow-up failed, media landed.
+        sent.degraded = 'caption follow-up failed after '
+          + `media landed: ${scrubSecrets(err?.message || err)}; dropped `
+          + `${follow.join('\n').length} chars`;
+      }
     }
     return sent;
   }
@@ -2436,6 +2494,7 @@ async function handleCommand(sock, req) {
           : cmd === 'send_buttons' ? await cmdSendButtons(req)
           : await cmdSendFlow(req);
         const out = { ok: true, message_id: sent?.key?.id || '' };
+        if (sent?.degraded) out.degraded = sent.degraded;
         if (sent?.buttonsForm) {
           out.buttons_form = sent.buttonsForm;
           out.buttons_pages = sent.buttonsPages || 1;

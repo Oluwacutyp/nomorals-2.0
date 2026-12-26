@@ -99,7 +99,7 @@ import uuid
 from typing import Any
 
 from ...core.limits import register_cap
-from ...core.logging_setup import get_logger
+from ...core.logging_setup import get_logger, scrub_secrets
 from .baileys_guard import BURST_MAX, BURST_WINDOW_S, BaileysPacer, WarningDetector
 from .base import (
     ChatAdapter,
@@ -5431,8 +5431,14 @@ class WhatsAppAdapter(ChatAdapter):
                     chat, "" if dressed else caption, buttons,
                     origin_command=origin_command,
                     buttons_form=buttons_form)
+            # B1: bridge partial success (media landed, caption/
+            # buttons follow-up failed) surfaces as degraded-ok.
+            _degraded = scrub_secrets(
+                str(response.get("degraded") or ""))
             return SendResult(ok=True, platform=self.name,
                               message_id=str(response.get("message_id") or ""),
+                              error=_degraded,
+                              delivery_degraded=bool(_degraded),
                               seconds=time.perf_counter() - started)
         self.stats["send_errors"] += 1
         if response.get("ambiguous"):

@@ -187,6 +187,49 @@ def _send_accepts(adapter: Any, name: str) -> bool:
                for param in params.values())
 
 
+def _media_accepts(adapter: Any, name: str) -> bool:
+    """True when ``adapter.send_media`` can receive keyword
+    ``name`` — declared explicitly OR via ``**kwargs``.
+
+    Media slice 2 (breaker B4): kwargs are probed BEFORE dispatch,
+    never discovered by catching ``TypeError`` after it. A
+    ``TypeError`` raised inside an adapter may come after the
+    media already landed; retrying with fewer kwargs then
+    re-dispatches a possibly-sent file (duplicate)."""
+    try:
+        import inspect
+
+        params = inspect.signature(adapter.send_media).parameters
+    except (TypeError, ValueError):
+        return False
+    if name in params:
+        return True
+    return any(param.kind is inspect.Parameter.VAR_KEYWORD
+               for param in params.values())
+
+
+def _caption_degraded(
+        result: SendResult, error: str, *,
+        dropped_chars: int = 0,
+        dropped_pieces: int = 0) -> SendResult:
+    """Media landed, a caption-remainder piece did not (B1).
+
+    The verdict stays ok — reporting whole-send failure invites
+    the outbox/caller retry to re-send the landed media — with
+    the degradation named on the result, never silent."""
+    # scrub_secrets: the piece error may carry a token-bearing
+    # request URL; the note lands in result.error AND the log.
+    note = ("caption remainder failed after media landed: "
+            f"{scrub_secrets(error or 'send failed')}; dropped "
+            f"{dropped_chars} chars in {dropped_pieces} "
+            "caption piece(s)")
+    _log.warning("gateway: %s (platform %s, message %s)",
+                 note, result.platform, result.message_id)
+    result.delivery_degraded = True
+    result.error = note
+    return result
+
+
 def _normalize_buttons(
         buttons: list | None) -> list | None:
     """Lower rich ``Action`` items in button rows to JSON-safe
@@ -1727,50 +1770,40 @@ class ChatGateway:
         instead of going out bare.
         """
         def _call() -> SendResult:
+            # B4: every optional kwarg is signature-probed before
+            # dispatch (declared or **kwargs). An adapter without
+            # the F7 caption kwarg / media-buttons verb simply
+            # never receives it — formatting/buttons degrade,
+            # delivery doesn't, and no TypeError is ever used as
+            # the discovery mechanism after dispatch.
             extra: dict[str, Any] = {}
-            if caption_parse_mode:
+            if caption_parse_mode and _media_accepts(
+                    adapter, "parse_mode"):
                 extra["parse_mode"] = caption_parse_mode
-            if buttons:
+            if buttons and _media_accepts(adapter, "buttons"):
                 extra["buttons"] = buttons
-            if origin_command is not None:
-                try:
-                    import inspect
-
-                    if ("origin_command" in inspect.signature(
-                            adapter.send_media).parameters):
-                        extra["origin_command"] = origin_command
-                except (TypeError, ValueError):
-                    pass
-            if output_kind is not None:
-                try:
-                    import inspect
-
-                    _params = inspect.signature(
-                        adapter.send_media).parameters
-                    if ("output_kind" in _params
-                            and "output_meta" in _params):
-                        extra["output_kind"] = output_kind
-                        extra["output_meta"] = output_meta
-                except (TypeError, ValueError):
-                    pass
+            if origin_command is not None and _media_accepts(
+                    adapter, "origin_command"):
+                extra["origin_command"] = origin_command
+            if output_kind is not None and _media_accepts(
+                    adapter, "output_kind") and _media_accepts(
+                    adapter, "output_meta"):
+                extra["output_kind"] = output_kind
+                extra["output_meta"] = output_meta
             try:
                 result = adapter.send_media(
                     chat, media, caption=caption, **extra)
-            except TypeError:
-                # An adapter without the F7 caption kwarg or the
-                # media-buttons verb (third-party or test double):
-                # the file still goes — formatting/buttons
-                # degrade, delivery doesn't.
-                extra.pop("buttons", None)
-                extra.pop("origin_command", None)
-                extra.pop("output_kind", None)
-                extra.pop("output_meta", None)
-                try:
-                    result = adapter.send_media(
-                        chat, media, caption=caption, **extra)
-                except TypeError:
-                    result = adapter.send_media(chat, media,
-                                                caption=caption)
+            except TypeError as exc:
+                # Raised inside the adapter — the media may
+                # already have landed. Never re-dispatch with
+                # fewer kwargs (duplicate); delivery-unknown
+                # stops every retry layer at one attempt.
+                return SendResult(
+                    ok=False, platform=chat.platform,
+                    error=("TypeError inside send_media, media "
+                           "not re-dispatched: "
+                           f"{scrub_secrets(str(exc))}"),
+                    delivery_unknown=True)
             if result.ok:
                 self.touch(chat)
             return result
@@ -1826,11 +1859,22 @@ class ChatGateway:
             # goes out as text, in order, as part of the same row.
             rest = payload.get("caption_rest") or []
             if result.ok and rest:
-                for piece in rest:
+                for index, piece in enumerate(rest):
                     piece_result, _ = self._send_one_chunk(
                         adapter, chat, str(piece), parse_mode=cap_mode)
                     if not piece_result.ok:
-                        return piece_result, attempts
+                        # B1: media landed — degraded-ok, so the
+                        # outbox completes the row instead of
+                        # retrying it into a duplicate media.
+                        # Name the dropped remainder amount: the
+                        # failed piece plus every piece after it.
+                        remaining = rest[index:]
+                        return _caption_degraded(
+                            result, piece_result.error,
+                            dropped_chars=sum(
+                                len(str(item))
+                                for item in remaining),
+                            dropped_pieces=len(remaining)), attempts
             return result, attempts
         buttons_raw = payload.get("buttons")
         buttons: list[list[tuple[str, str]]] | None = None
@@ -3381,13 +3425,20 @@ class ChatGateway:
                 output_kind=output_kind, output_meta=output_meta)
             if not result.ok:
                 return result
-            for piece in caption_rest:
+            for index, piece in enumerate(caption_rest):
                 piece_result = self._send_direct(
                     platform, chat, piece, ordered=False)
                 if not piece_result.ok:
-                    return SendResult(
-                        ok=False, platform=platform,
-                        error=f"caption remainder: {piece_result.error}")
+                    # B1: media landed — degraded-ok, never a
+                    # whole-send failure inviting a resend.
+                    # Name the dropped remainder amount: the
+                    # failed piece plus every piece after it.
+                    remaining = caption_rest[index:]
+                    return _caption_degraded(
+                        result, piece_result.error,
+                        dropped_chars=sum(
+                            len(item) for item in remaining),
+                        dropped_pieces=len(remaining))
             return result
 
         with self._lock_for(chat):
