@@ -27,6 +27,7 @@ classification step is what turns a result into a retry decision.
 
 from __future__ import annotations
 
+import re
 import time
 from typing import Any, Callable
 
@@ -45,7 +46,7 @@ from ...core.errors import (
 from ...core.retry import (BackoffPolicy, RetryBudget,
                            reset_shared_retry_budgets,
                            shared_retry_budget)
-from .base import SendResult
+from .base import SendResult, SendVerdict, normalize_send_result
 from .failures import record_failure
 
 __all__ = [
@@ -90,7 +91,15 @@ _DELIVERY_UNKNOWN_PATTERNS: tuple[str, ...] = (
 )
 _QUEUED_PATTERNS: tuple[str, ...] = (
     "queued for delivery on reconnect",
+    "queued for retry",
+    "queued_escalated",
 )
+#: deduped:<reason> string form (gateway suppression, flags
+#: stripped): the reason is a first-class outcome, never a
+#: retryable failed_unknown.
+_DEDUPED_RE = re.compile(
+    r"deduped:([a-z_]+)")
+_VERDICT_OUTCOMES = frozenset(v.value for v in SendVerdict)
 
 
 def is_delivery_unknown_error(error: Any) -> bool:
@@ -108,25 +117,65 @@ def is_queued_error(error: Any) -> bool:
 def classify_send_outcome(result: Any) -> str:
     """Named outcome for a send result / error / exception.
 
-    ``delivered`` | ``delivery_unknown`` | ``queued`` |
-    ``failed_terminal`` | ``failed_transient`` |
-    ``failed_unknown``. Flags win over error text; the named
-    error strings are honoured when flags were stripped, so an
-    ack-lost send is never misfiled as a clean failure."""
-    if getattr(result, "ok", False):
-        return "delivered"
-    if getattr(result, "delivery_unknown", False):
+    Verdict/suppressed_reason/flags BEFORE ok (minting gate):
+    an ok+unknown or ok+already_delivered shape is never
+    ``delivered``.  Returns the SendVerdict vocabulary for
+    structured shapes, plus ``failed_terminal`` /
+    ``failed_transient`` / ``failed_unknown`` for plain
+    failures.  String-only shapes (deduped:<reason>, queued
+    for retry, *_escalated) are honoured when flags were
+    stripped, so a suppressed send is never misfiled as a
+    clean retryable failure."""
+    if isinstance(result, bool):
+        return "delivered" if result else "failed_unknown"
+    verdict = str(getattr(
+        getattr(result, "verdict", ""), "value",
+        getattr(result, "verdict", "")) or "").strip().lower()
+    if verdict in _VERDICT_OUTCOMES:
+        # Flags still beat a delivered verdict (ok+unknown).
+        if verdict == "delivered" and getattr(
+                result, "delivery_unknown", False):
+            return "delivery_unknown"
+        if verdict == "delivered" and getattr(
+                result, "queued", False):
+            return "queued"
+        return verdict
+    suppressed = str(getattr(
+        result, "suppressed_reason", "") or "").strip().lower()
+    if suppressed in _VERDICT_OUTCOMES:
+        return suppressed
+    if suppressed:
+        # Unknown suppression reason: fail closed, unresolved.
         return "delivery_unknown"
+    if getattr(result, "delivery_unknown", False):
+        return ("delivery_unknown_escalated"
+                if getattr(result, "escalated", False)
+                else "delivery_unknown")
     if getattr(result, "queued", False):
-        return "queued"
+        return ("queued_escalated"
+                if getattr(result, "escalated", False)
+                else "queued")
     error = getattr(result, "error", result)
+    text = str(error or "").lower()
+    match = _DEDUPED_RE.search(text)
+    if match:
+        reason = match.group(1)
+        return (reason if reason in _VERDICT_OUTCOMES
+                else "delivery_unknown")
+    if "delivery_unknown_escalated" in text:
+        return "delivery_unknown_escalated"
+    if "queued_escalated" in text:
+        return "queued_escalated"
     if is_delivery_unknown_error(error):
         return "delivery_unknown"
     if is_queued_error(error):
         return "queued"
+    if getattr(result, "ok", False):
+        return "delivered"
     kind = classify_send_error(
         error if isinstance(error, (str, BaseException)) else None)
     return f"failed_{kind}"
+
 
 #: Substring patterns (lowercased error text). Terminal is checked FIRST:
 #: a permanent error must never be retried even if it also mentions a
@@ -151,6 +200,8 @@ _TERMINAL_PATTERNS: tuple[str, ...] = (
     # dispatch may already be live and a queued send already sits
     # in the durable outbox — re-entering either duplicates it.
     "bridge ack unconfirmed", "queued for delivery on reconnect",
+    "queued for retry", "queued_escalated",
+    "delivery_unknown_escalated", "deduped:",
     "unexpected keyword argument",
     "got multiple values for argument",
     "missing a required argument",
@@ -279,6 +330,12 @@ def send_with_retry(
                 delivery_unknown=bool(
                     getattr(exc, "delivery_unknown", False)),
                 queued=bool(getattr(exc, "queued", False)),
+                verdict=str(getattr(
+                    getattr(exc, "verdict", ""), "value",
+                    getattr(exc, "verdict", "")) or ""),
+                suppressed_reason=str(getattr(
+                    exc, "suppressed_reason", "") or ""),
+                escalated=bool(getattr(exc, "escalated", False)),
             )
         if not isinstance(result, SendResult):
             # Duck-typed results keep their verdict: stripping an
@@ -293,11 +350,21 @@ def send_with_retry(
                           f"send returned {type(result).__name__}"),
                 delivery_unknown=bool(getattr(
                     result, "delivery_unknown", False)),
-                queued=bool(getattr(result, "queued", False)))
+                queued=bool(getattr(result, "queued", False)),
+                verdict=str(getattr(
+                    getattr(result, "verdict", ""), "value",
+                    getattr(result, "verdict", "")) or ""),
+                suppressed_reason=str(getattr(
+                    result, "suppressed_reason", "") or ""),
+                escalated=bool(getattr(
+                    result, "escalated", False)),
+                age_s=float(getattr(result, "age_s", 0.0) or 0.0),
+                escalate_at=float(
+                    getattr(result, "escalate_at", 0.0) or 0.0))
+        normalize_send_result(result)
         if result.ok:
             return result, attempts
-        if getattr(result, "delivery_unknown", False) or \
-                getattr(result, "queued", False):
+        if result.non_retryable:
             # Exactly one attempt: the message may already be
             # live (unknown) or already queued for its one
             # delivery (queued) — a retry is a duplicate.

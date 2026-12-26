@@ -247,6 +247,25 @@ def _classify_probe_send(result: Any) -> str:
     """
     if isinstance(result, bool):
         return "delivered" if result else "failed"
+    # Structured verdict first (PR-A): already_delivered with a
+    # real stored message_id and no deduped: marker is
+    # stand-down, never delivered — the v2 blind spot.
+    verdict = str(getattr(
+        _result_field(result, "verdict"), "value",
+        _result_field(result, "verdict")) or "").strip().lower()
+    if verdict and verdict != "delivered":
+        if verdict in ("delivery_unknown",
+                       "delivery_unknown_escalated"):
+            return "delivery_unknown"
+        if verdict in ("queued", "queued_escalated"):
+            return "queued"
+        if verdict.startswith("failed"):
+            return "failed"
+        return f"suppressed:{verdict}"
+    if verdict == "delivered" and not (
+            _result_field(result, "delivery_unknown")
+            or _result_field(result, "queued")):
+        return "delivered"
     reason = str(_result_field(result, "suppressed_reason") or "")
     if not reason:
         for name in ("message_id", "error"):

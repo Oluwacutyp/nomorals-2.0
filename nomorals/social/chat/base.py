@@ -25,6 +25,7 @@ import threading
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from enum import Enum
 from typing import Any, Callable
 
 from ...core.logging_setup import get_logger
@@ -35,6 +36,8 @@ __all__ = [
     "ChatMessage",
     "MediaRef",
     "SendResult",
+    "SendVerdict",
+    "normalize_send_result",
     "ChatAdapter",
     "IncomingHandler",
     "is_owner_chat",
@@ -491,6 +494,49 @@ class ChatMessage:
         return self.media[0] if self.media else None
 
 
+class SendVerdict(str, Enum):
+    """Structured send outcome (gateway minting gate, PR-A).
+
+    ``ok`` is demoted: it is True iff ``verdict == delivered``
+    (this call freshly landed the message).  Every stand-down /
+    unresolved / skipped shape carries its own verdict and
+    ``ok=False``, so no caller can stamp, count or mint on a
+    suppression by reading ``ok`` alone.
+    """
+
+    DELIVERED = "delivered"
+    ALREADY_DELIVERED = "already_delivered"
+    IN_FLIGHT = "in_flight"
+    DELIVERY_UNKNOWN = "delivery_unknown"
+    DELIVERY_UNKNOWN_ESCALATED = "delivery_unknown_escalated"
+    QUEUED = "queued"
+    QUEUED_ESCALATED = "queued_escalated"
+    EXHAUSTED = "exhausted"
+    FAILED_TERMINAL = "failed_terminal"
+    FAILED_TRANSIENT = "failed_transient"
+    FAILED_UNKNOWN = "failed_unknown"
+    SKIPPED = "skipped"
+    DRY_RUN = "dry_run"
+    REFUSED = "refused"
+    PARTIAL = "partial"
+
+
+#: Verdicts where the message may still land (or may already
+#: have): never ok, never retryable, never mintable.
+UNRESOLVED_VERDICTS = frozenset({
+    SendVerdict.IN_FLIGHT.value,
+    SendVerdict.DELIVERY_UNKNOWN.value,
+    SendVerdict.DELIVERY_UNKNOWN_ESCALATED.value,
+    SendVerdict.QUEUED.value,
+    SendVerdict.QUEUED_ESCALATED.value,
+})
+
+
+def _verdict_str(value: Any) -> str:
+    raw = getattr(value, "value", value)
+    return str(raw or "").strip().lower()
+
+
 @dataclass
 class SendResult:
     ok: bool
@@ -533,11 +579,43 @@ class SendResult:
     #: but it is NOT retryable: re-entering the send would queue
     #: a second copy. Claim ledgers leave the claim in flight.
     queued: bool = False
+    #: Structured verdict (SendVerdict value).  Empty only for a
+    #: legacy unspecified failure; a fresh delivery always
+    #: carries ``delivered`` after normalisation.
+    verdict: str = ""
+    #: Suppression reason when a claim/lane stood this send down
+    #: (already_delivered / in_flight / exhausted / a stuck
+    #: state).  Probe v2 already reads this name first.
+    suppressed_reason: str = ""
+    escalated: bool = False
+    age_s: float = 0.0
+    escalate_at: float = 0.0
+
+    def __post_init__(self) -> None:
+        normalize_send_result(self)
+
+    @property
+    def stand_down(self) -> bool:
+        return _verdict_str(self.verdict) == \
+            SendVerdict.ALREADY_DELIVERED.value
+
+    @property
+    def unresolved(self) -> bool:
+        return _verdict_str(self.verdict) in UNRESOLVED_VERDICTS
+
+    @property
+    def mintable(self) -> bool:
+        """Only a fresh delivery may mint live-proof evidence."""
+        return _verdict_str(self.verdict) == \
+            SendVerdict.DELIVERED.value and bool(self.ok)
 
     @property
     def non_retryable(self) -> bool:
         """True when no retry layer may re-enter this send."""
-        return bool(self.delivery_unknown or self.queued)
+        return bool(self.delivery_unknown or self.queued
+                    or self.unresolved or self.stand_down
+                    or _verdict_str(self.verdict)
+                    == SendVerdict.EXHAUSTED.value)
 
     def to_dict(self) -> dict[str, Any]:
         return {"ok": self.ok, "platform": self.platform, "message_id": self.message_id,
@@ -547,7 +625,76 @@ class SendResult:
                 "views": self.views,
                 "buttons_form": self.buttons_form,
                 "delivery_unknown": self.delivery_unknown,
-                "queued": self.queued}
+                "queued": self.queued,
+                "verdict": _verdict_str(self.verdict),
+                "suppressed_reason": self.suppressed_reason,
+                "escalated": self.escalated,
+                "age_s": self.age_s,
+                "escalate_at": self.escalate_at}
+
+
+def normalize_send_result(result: Any) -> Any:
+    """Enforce the verdict invariant on one send result, in place.
+
+    Flags/verdict beat ``ok``: delivery_unknown/queued/escalated
+    or any non-delivered verdict forces ``ok=False`` (ok+unknown
+    is unknown, never delivered); ``ok=True`` with no verdict is
+    a fresh delivery and is stamped ``delivered``; a
+    ``suppressed_reason`` with no verdict becomes that verdict.
+    Contradictions are logged named, never silently ok.  Duck
+    objects are normalised best-effort via setattr.
+    """
+    try:
+        verdict = _verdict_str(getattr(result, "verdict", ""))
+        suppressed = str(
+            getattr(result, "suppressed_reason", "") or "").strip()
+        unknown = bool(getattr(result, "delivery_unknown", False))
+        queued = bool(getattr(result, "queued", False))
+        escalated = bool(getattr(result, "escalated", False))
+        ok = bool(getattr(result, "ok", False))
+        if not verdict and suppressed:
+            verdict = suppressed.lower()
+        if verdict.endswith("_escalated"):
+            escalated = True
+        if unknown or verdict in (
+                SendVerdict.DELIVERY_UNKNOWN.value,
+                SendVerdict.DELIVERY_UNKNOWN_ESCALATED.value):
+            verdict = (
+                SendVerdict.DELIVERY_UNKNOWN_ESCALATED.value
+                if escalated or verdict.endswith("_escalated")
+                else SendVerdict.DELIVERY_UNKNOWN.value)
+            unknown, queued, ok = True, False, False
+        elif queued or verdict in (
+                SendVerdict.QUEUED.value,
+                SendVerdict.QUEUED_ESCALATED.value):
+            verdict = (
+                SendVerdict.QUEUED_ESCALATED.value
+                if escalated or verdict.endswith("_escalated")
+                else SendVerdict.QUEUED.value)
+            queued, ok = True, False
+        elif verdict and verdict != SendVerdict.DELIVERED.value:
+            if ok:
+                _log.warning(
+                    "send verdict %s arrived ok=True; demoted "
+                    "(ok is fresh-delivered only)", verdict)
+            ok = False
+        elif ok:
+            verdict = SendVerdict.DELIVERED.value
+        if verdict == SendVerdict.ALREADY_DELIVERED.value \
+                and not suppressed:
+            suppressed = SendVerdict.ALREADY_DELIVERED.value
+        for name, value in (("ok", ok), ("verdict", verdict),
+                            ("suppressed_reason", suppressed),
+                            ("delivery_unknown", unknown),
+                            ("queued", queued),
+                            ("escalated", escalated)):
+            try:
+                setattr(result, name, value)
+            except Exception:  # noqa: BLE001 - duck best-effort
+                pass
+    except Exception as exc:  # noqa: BLE001 - never break a send
+        _log.warning("normalize_send_result failed: %s", exc)
+    return result
 
 
 class ChatAdapter(ABC):
