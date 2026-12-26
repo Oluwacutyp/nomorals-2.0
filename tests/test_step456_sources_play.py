@@ -169,12 +169,14 @@ def test_step5_invariant_resume_never_splices_on_validator_change(tmp_path):
     dest = tmp_path / "song.mp3"
     dest.write_bytes(b"OLD-PARTIAL")
     (tmp_path / "song.mp3.resume.json").write_text(
-        json.dumps({"etag": '"old"', "last_modified": "Mon, 01 Jan 2024"}))
+        json.dumps({"url": "https://example.test/song.mp3", "total": 5,
+                    "etag": '"old"',
+                    "last_modified": "Mon, 01 Jan 2024"}))
     calls = {"n": 0}
 
     def head(url):
         return {"etag": '"NEW"', "last_modified": "Tue, 02 Jan 2024",
-                "content_length": "4", "accept_ranges": "bytes"}
+                "content_length": "5", "accept_ranges": "bytes"}
 
     def get_range(url, start, end, headers=None):
         calls["n"] += 1
@@ -192,7 +194,9 @@ def test_step5_resume_continues_when_validators_match(tmp_path):
     dest = tmp_path / "song.mp3"
     dest.write_bytes(b"HEL")
     (tmp_path / "song.mp3.resume.json").write_text(
-        json.dumps({"etag": '"same"', "last_modified": "Mon, 01 Jan 2024"}))
+        json.dumps({"url": "https://example.test/song.mp3", "total": 5,
+                    "etag": '"same"',
+                    "last_modified": "Mon, 01 Jan 2024"}))
 
     def head(url):
         return {"etag": '"same"', "last_modified": "Mon, 01 Jan 2024",

@@ -342,7 +342,10 @@ def test_mid_stream_failure_keeps_partial_then_resumes(tmp_path):
     dest = tmp_path / "song.mp3"
     first = kit.download("https://x.test/song.mp3", dest)
     assert not first.ok and "connection reset" in (first.error or "")
-    assert dest.stat().st_size == 1000  # the landed bytes ARE the partial
+    # Slice 5: the landed bytes are the .part partial; dest itself
+    # never holds a partial.
+    assert not dest.exists()
+    assert (tmp_path / "song.mp3.part").stat().st_size == 1000
     assert first.size_bytes == 1000
     assert list(tmp_path.glob("*.resume.json")), "validators not saved"
     server.fail_after = None
@@ -429,69 +432,92 @@ class _FakeResponse:
         return chunk
 
 
+class _FakeGuardedStream:
+    """HttpStream shape: status/headers first, bounded chunks."""
+
+    def __init__(self, resp, status, headers, chunk_bytes):
+        self._resp = resp
+        self.status = status
+        self.headers = headers
+        self._chunk_bytes = chunk_bytes
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def __iter__(self):
+        while True:
+            chunk = self._resp.read(self._chunk_bytes)
+            if not chunk:
+                return
+            yield chunk
+
+
+class _FakeGuardedClient:
+    """The guarded core client seam the kit's default transport
+    rides (slice 5 — no bare urlopen anywhere in the kit)."""
+
+    def __init__(self, body, *, fail_at=None):
+        self.body = body
+        self.fail_at = fail_at
+        self.requests = []
+        self.responses = []
+        self.seen_ranges = []
+
+    def head(self, url, headers=None, timeout=None):
+        self.requests.append(("HEAD", url, headers))
+        return SimpleNamespace(
+            status=200, url=url,
+            headers={"content-length": str(len(self.body)),
+                     "etag": "v1", "accept-ranges": "bytes"})
+
+    def open_stream(self, method, url, headers=None, timeout=None,
+                    max_bytes=0, chunk_bytes=1 << 18):
+        range_hdr = (headers or {}).get("Range")
+        self.seen_ranges.append(range_hdr)
+        self.requests.append((method, url, headers))
+        start = int(range_hdr.split("=")[1].split("-")[0]) \
+            if range_hdr else 0
+        resp = _FakeResponse(self.body[start:], fail_at=self.fail_at)
+        self.responses.append(resp)
+        if start:
+            return _FakeGuardedStream(
+                resp, 206,
+                {"content-range":
+                 f"bytes {start}-{len(self.body) - 1}/{len(self.body)}"},
+                chunk_bytes)
+        return _FakeGuardedStream(resp, 200, {}, chunk_bytes)
+
+
 def test_default_transport_reads_in_bounded_chunks(tmp_path):
-    from nomorals.media import download_kit
-
     body = bytes(range(256)) * 40  # 10240 bytes
-    responses: list[_FakeResponse] = []
-    requests: list = []
-
-    def fake_urlopen(req, timeout=None):
-        requests.append(req)
-        if req.get_method() == "HEAD":
-            resp = _FakeResponse(b"")
-            resp.headers = {"Content-Length": str(len(body)), "ETag": "v1"}
-            return resp
-        start = 0
-        range_hdr = req.get_header("Range")
-        if range_hdr:
-            start = int(range_hdr.split("=")[1].split("-")[0])
-        resp = _FakeResponse(body[start:])
-        responses.append(resp)
-        return resp
-
-    kit = ResumeDownloader()
+    client = _FakeGuardedClient(body)
+    kit = ResumeDownloader(http_client=client)
     dest = tmp_path / "song.mp3"
-    with mock.patch.object(download_kit.urllib.request, "urlopen",
-                           fake_urlopen):
-        report = kit.download("https://x.test/song.mp3", dest)
+    report = kit.download("https://x.test/song.mp3", dest)
     assert report.ok, report.error
     assert dest.read_bytes() == body
-    assert responses, "default transport never fetched"
-    sizes = responses[0].read_sizes
+    assert client.responses, "default transport never fetched"
+    sizes = client.responses[0].read_sizes
     assert sizes and all(isinstance(s, int) and s > 0 for s in sizes), \
         f"default transport must read in bounded chunks, got {sizes[:3]}"
 
 
 def test_default_transport_resume_sends_range_header(tmp_path):
-    from nomorals.media import download_kit
-
     body = bytes(range(256)) * 40
-    state = {"fail": True}
-    seen_ranges: list = []
-
-    def fake_urlopen(req, timeout=None):
-        if req.get_method() == "HEAD":
-            resp = _FakeResponse(b"")
-            resp.headers = {"Content-Length": str(len(body)), "ETag": "v1"}
-            return resp
-        range_hdr = req.get_header("Range")
-        seen_ranges.append(range_hdr)
-        start = int(range_hdr.split("=")[1].split("-")[0]) if range_hdr else 0
-        return _FakeResponse(body[start:],
-                             fail_at=1000 if state["fail"] else None)
-
-    kit = ResumeDownloader()
+    client = _FakeGuardedClient(body, fail_at=1000)
+    kit = ResumeDownloader(http_client=client)
     dest = tmp_path / "song.mp3"
-    with mock.patch.object(download_kit.urllib.request, "urlopen",
-                           fake_urlopen):
-        first = kit.download("https://x.test/song.mp3", dest)
-        assert not first.ok
-        assert dest.stat().st_size == 1000
-        state["fail"] = False
-        second = kit.download("https://x.test/song.mp3", dest)
+    first = kit.download("https://x.test/song.mp3", dest)
+    assert not first.ok
+    assert not dest.exists()  # partial is .part, never dest
+    assert (tmp_path / "song.mp3.part").stat().st_size == 1000
+    client.fail_at = None
+    second = kit.download("https://x.test/song.mp3", dest)
     assert second.ok, second.error
-    assert "bytes=1000-" in seen_ranges
+    assert "bytes=1000-" in client.seen_ranges
     assert dest.read_bytes() == body
 
 
