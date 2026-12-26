@@ -75,6 +75,8 @@ CLI_ALIASES: dict[str, list[str]] = {
     "verify-matrix": ["vm"],
     "deep-eval": ["de"],
     "ladder": [],
+    "personal-health": [],
+    "personal-finance": [],
     "wiki": [],
     "recruit": [],
     "sandbox": ["sb"],
@@ -579,6 +581,8 @@ _COMMAND_INDEX: tuple[tuple[str, tuple[str, ...], str], ...] = (
     ('retrieval', (), 'Retrieval department: demo, doctor, health, spine verbs'),
     ('hijack-guard', (), 'Hijack guard: demo, check, health, metrics, learning, qa'),
     ('ladder', (), 'Capability ladder: vertical end-to-end missions with held-out learning proof and honest live gates'),
+    ('personal-health', (), 'personal health read-only: status, summary, readiness, search (nm health logs; this door never writes)'),
+    ('personal-finance', (), 'personal finance read-only: summary, budgets, search, goals (nm finance is bank linking)'),
 )
 
 
@@ -3692,6 +3696,68 @@ def _build_cmd_ladder_250(sub: Any, _shared: dict[str, Any]) -> None:
     )
     ld_p.add_argument("studio_args", nargs=argparse.REMAINDER, default=[],
                       help="ladder action and flags, passed through")
+
+def _build_cmd_personal_251(sub: Any, _shared: dict[str, Any]) -> None:
+    """Parser wiring for: personal-health, personal-finance.
+
+    No argparse ``choices`` on the action and ``--days`` /
+    ``--limit`` are strings, so unknown / write / spend /
+    garbage reach the handler and refuse identically to the
+    HTTP and brain doors instead of argparse laundering them.
+    """
+    ph = sub.add_parser(
+        "personal-health", aliases=CLI_ALIASES["personal-health"],
+        help="personal health read-only: status, summary, readiness, search (nm health logs; this door never writes)",
+        description=("nm personal-health [status] [--json]\n"
+                     "nm personal-health summary|timeline|readiness|week|patterns|costs|gate|burnout|failures|caps|help [--days N] [--limit N] [--json]\n"
+                     "nm personal-health search|ask|prep <words...> [--days N] [--limit N] [--json]\n"
+                     "nm personal-health log|meal|form|route ... (refuses write gate)"),
+    )
+    ph.add_argument("personal_health_action", nargs="?",
+                    default="status",
+                    help="read action (default status)")
+    ph.add_argument("personal_health_rest", nargs="*",
+                    default=[], help="search/ask/prep words")
+    ph.add_argument("--days", default=None,
+                    help="window in days (0 = all)")
+    ph.add_argument("--limit", default=None,
+                    help="max rows (0 = all)")
+    ph.add_argument("--json", action="store_true",
+                    help="Output as JSON")
+    pf = sub.add_parser(
+        "personal-finance",
+        aliases=CLI_ALIASES["personal-finance"],
+        help="personal finance read-only: summary, budgets, search, goals (nm finance is bank linking)",
+        description=("nm personal-finance [status] [--json]\n"
+                     "nm personal-finance summary [--period P] [--category C] [--json]\n"
+                     "nm personal-finance budgets|goals|alerts|mandates [--json]\n"
+                     "nm personal-finance recurring|upcoming|subscriptions|insights [--days N] [--json]\n"
+                     "nm personal-finance search <words...> [--limit N] [--json]\n"
+                     "nm personal-finance mandate <id> [--json]\n"
+                     "nm personal-finance log|set|digest ... (write gate) | send|trade|unlock ... (spend gate)"),
+    )
+    pf.add_argument("personal_finance_action", nargs="?",
+                    default="status",
+                    help="read action (default status)")
+    pf.add_argument("personal_finance_rest", nargs="*",
+                    default=[],
+                    help="search words or mandate id")
+    pf.add_argument("--period", default=None,
+                    help="summary period (default month)")
+    pf.add_argument("--category", default=None,
+                    help="summary category filter")
+    pf.add_argument("--query", default=None,
+                    help="search text (search only)")
+    pf.add_argument("--mandate-id", default=None,
+                    dest="mandate_id",
+                    help="mandate id (mandate only)")
+    pf.add_argument("--days", default=None,
+                    help="window in days (>= 1)")
+    pf.add_argument("--limit", default=None,
+                    help="max rows (0 = all)")
+    pf.add_argument("--json", action="store_true",
+                    help="Output as JSON")
+
 
 
 def _build_cmd_wiki_82(sub: Any, _shared: dict[str, Any]) -> None:
@@ -10771,9 +10837,10 @@ _CHUNK_BUILDERS: tuple[tuple[tuple[str, ...], Any], ...] = (
     (('retrieval',), _build_cmd_retrieval_248),
     (('hijack-guard',), _build_cmd_hijack_guard_249),
     (('ladder',), _build_cmd_ladder_250),
+    (('personal-health', 'personal-finance'), _build_cmd_personal_251),
 )
 
-_COMMAND_COMPONENT: dict[str, tuple[int, ...]] = {'doctor': [0], 'consent': [1], 'bench': [2], 'organs': [3], 'config': [4], 'core': [5], 'context': [6], 'setup': [7], 'brain': [8], 'models': [9], 'data': [10], 'tools': [11], 'ci': [12], 'memory': [13], 'owner': [14], 'power': [15, 16], 'pulse': [15, 16], 'benchmark': [17], 'run': [18], 'agent': [19], 'ask': [20], 'backup': [21], 'snapshot': [22], 'recover': [23], 'update': [24], 'golden': [25], 'missions': [26], 'serve': [27], 'tui': [28], 'stream': [29], 'anime': [30], 'characters': [31], 'shows': [32], 'extensions': [33], 'publicface': [34], 'pulses': [35], 'queue': [36], 'sent': [37], 'commands': [38], 'status': [39], 'sysprofile': [40], 'session': [41], 'chat': [42], 'mind': [43], 'zip': [44], 'file': [45], 'deliver': [46], 'autonomy': [47], 'cognition': [48], 'why': [49], 'agency': [50], 'goal': [51], 'idea': [52], 'goals': [53], 'mission': [54], 'skill': [55], 'control': [56], 'mcp': [57], 'project': [58], 'kg': [59], 'simulate': [60], 'research-loop': [61], 'arena-research': [62], 'code': [63], 'graph': [64], 'fleet': [65], 'trace': [66], 'prompt': [67], 'media': [68], 'artist': [69], 'trendops': [70], 'studio': [71, 72], 'account': [71, 72], 'captcha': [73], 'fonts': [74], 'bet': [75], 'apk': [76, 84], 're': [76, 84], 'braineval': [77, 78], 'sandbox': [77, 78], 'godtier': [79], 'verify-matrix': [80], 'deep-eval': [81], 'wiki': [82], 'recruit': [83], 'desk': [85], 'health': [86], 'household': [87], 'family': [88], 'iddocs': [89], 'life': [90], 'people': [91], 'prefs': [92], 'profile': [93], 'decisions': [94], 'commitments': [95], 'markets': [96], 'pattern': [97], 'pump': [98], 'weather': [99], 'scene': [100], 'voice': [101], 'mocap': [102, 103], 'cloudcam': [102, 103], 'show': [104], 'vtuber': [105], 'sceneproject': [106], 'facemcap': [107], 'facemesh': [108], 'g2p': [109], 'sentence': [110], 'smarthome': [111], 'installed': [112], 'host': [113], 'os': [114], 'computer': [115], 'game': [116], 'camwall': [117], 'env': [118], 'robot': [119], 'inbox': [120], 'vision': [121], 'imggen': [122], 'shorts': [123], 'animato': [124], 'download': [125], 'video': [126], 'board': [127], 'director': [128], 'audio': [129], 'room': [130, 174], 'timeline': [130, 174], 'briefing': [131], 'outcomes': [132], 'notify': [133], 'offline': [134], 'kinect': [135], 'hardware': [136], 'hubserver': [137], 'av': [138], 'errors': [139], 'heal': [140], 'redteam': [141], 'airports': [142], 'compute': [143], 'soundtrack': [144], 'evidence': [145], 'devask': [146], 'explain': [147], 'regex': [148], 'fmt': [149], 'consensus': [150], 'papergraph': [151], 'visuals': [152], 'scholar': [153], 'readpaper': [154], 'soundscape': [155], 'flight': [156], 'i18n': [157], 'location': [158], 'travel': [159], 'breach': [160], 'scam': [161], 'engage': [162], 'burn': [163], 'focus': [164], 'planning': [165], 'workflow': [166], 'plan': [167], 'museum': [168], 'community': [169], 'groups': [170], 'fed': [171], 'fedban': [172], 'digest': [173], 'improve': [175], 'trade': [176], 'proxy': [177], 'sources': [178], 'maps': [179], 'swarm': [180], 'book': [181], 'books': [182], 'hub': [183], 'cipher': [184], 'osint': [185], 'sec': [186], 'security': [187], 'structure': [188, 189], 'money': [188, 189], 'arena': [190], 'trial': [191], 'train': [192], 'render': [193], 'help': [194], 'cookies': [195], 'workspace': [196], 'reason': [197], 'partner': [198], 'monitor': [199], 'watch': [200], 'crack': [201], 'decode': [202], 'music': [203], 'exec': [204], 'apps': [205], 'build': [206], 'webgame': [207], 'craft': [208], 'connectors': [209], 'integrations': [210], 'finance': [211], 'fx': [212], 'native': [213], 'cards': [214], 'doc': [215], 'browse': [216], 'repo': [217], 'wisdom': [218], 'datasci': [219], 'plugin': [220], 'mesh': [221], 'sync': [222], 'ticket': [223], 'failures': [224], 'menu': [225], 'search': [226], 'trigger': [227], 'schedule': [228], 'db': [229], 'storage': [230], 'analytics': [231], 'completion': [232], 'learn': [233], 'legal': [234], 'legacy': [235], 'matching': [236], 'ledger': [237], 'commerce': [237], 'marketing': [237], 'property': [237], 'immune': [238], 'repair': [239], 'impossible': [240], 'tier0-rollback': [241], 'museum-failures': [242], 'archives': [243], 'verification': [244], 'console': [245], 'careers': [246], 'assets': [247], 'retrieval': [248], 'hijack-guard': [249], 'ladder': [250]}
+_COMMAND_COMPONENT: dict[str, tuple[int, ...]] = {'doctor': [0], 'consent': [1], 'bench': [2], 'organs': [3], 'config': [4], 'core': [5], 'context': [6], 'setup': [7], 'brain': [8], 'models': [9], 'data': [10], 'tools': [11], 'ci': [12], 'memory': [13], 'owner': [14], 'power': [15, 16], 'pulse': [15, 16], 'benchmark': [17], 'run': [18], 'agent': [19], 'ask': [20], 'backup': [21], 'snapshot': [22], 'recover': [23], 'update': [24], 'golden': [25], 'missions': [26], 'serve': [27], 'tui': [28], 'stream': [29], 'anime': [30], 'characters': [31], 'shows': [32], 'extensions': [33], 'publicface': [34], 'pulses': [35], 'queue': [36], 'sent': [37], 'commands': [38], 'status': [39], 'sysprofile': [40], 'session': [41], 'chat': [42], 'mind': [43], 'zip': [44], 'file': [45], 'deliver': [46], 'autonomy': [47], 'cognition': [48], 'why': [49], 'agency': [50], 'goal': [51], 'idea': [52], 'goals': [53], 'mission': [54], 'skill': [55], 'control': [56], 'mcp': [57], 'project': [58], 'kg': [59], 'simulate': [60], 'research-loop': [61], 'arena-research': [62], 'code': [63], 'graph': [64], 'fleet': [65], 'trace': [66], 'prompt': [67], 'media': [68], 'artist': [69], 'trendops': [70], 'studio': [71, 72], 'account': [71, 72], 'captcha': [73], 'fonts': [74], 'bet': [75], 'apk': [76, 84], 're': [76, 84], 'braineval': [77, 78], 'sandbox': [77, 78], 'godtier': [79], 'verify-matrix': [80], 'deep-eval': [81], 'wiki': [82], 'recruit': [83], 'desk': [85], 'health': [86], 'household': [87], 'family': [88], 'iddocs': [89], 'life': [90], 'people': [91], 'prefs': [92], 'profile': [93], 'decisions': [94], 'commitments': [95], 'markets': [96], 'pattern': [97], 'pump': [98], 'weather': [99], 'scene': [100], 'voice': [101], 'mocap': [102, 103], 'cloudcam': [102, 103], 'show': [104], 'vtuber': [105], 'sceneproject': [106], 'facemcap': [107], 'facemesh': [108], 'g2p': [109], 'sentence': [110], 'smarthome': [111], 'installed': [112], 'host': [113], 'os': [114], 'computer': [115], 'game': [116], 'camwall': [117], 'env': [118], 'robot': [119], 'inbox': [120], 'vision': [121], 'imggen': [122], 'shorts': [123], 'animato': [124], 'download': [125], 'video': [126], 'board': [127], 'director': [128], 'audio': [129], 'room': [130, 174], 'timeline': [130, 174], 'briefing': [131], 'outcomes': [132], 'notify': [133], 'offline': [134], 'kinect': [135], 'hardware': [136], 'hubserver': [137], 'av': [138], 'errors': [139], 'heal': [140], 'redteam': [141], 'airports': [142], 'compute': [143], 'soundtrack': [144], 'evidence': [145], 'devask': [146], 'explain': [147], 'regex': [148], 'fmt': [149], 'consensus': [150], 'papergraph': [151], 'visuals': [152], 'scholar': [153], 'readpaper': [154], 'soundscape': [155], 'flight': [156], 'i18n': [157], 'location': [158], 'travel': [159], 'breach': [160], 'scam': [161], 'engage': [162], 'burn': [163], 'focus': [164], 'planning': [165], 'workflow': [166], 'plan': [167], 'museum': [168], 'community': [169], 'groups': [170], 'fed': [171], 'fedban': [172], 'digest': [173], 'improve': [175], 'trade': [176], 'proxy': [177], 'sources': [178], 'maps': [179], 'swarm': [180], 'book': [181], 'books': [182], 'hub': [183], 'cipher': [184], 'osint': [185], 'sec': [186], 'security': [187], 'structure': [188, 189], 'money': [188, 189], 'arena': [190], 'trial': [191], 'train': [192], 'render': [193], 'help': [194], 'cookies': [195], 'workspace': [196], 'reason': [197], 'partner': [198], 'monitor': [199], 'watch': [200], 'crack': [201], 'decode': [202], 'music': [203], 'exec': [204], 'apps': [205], 'build': [206], 'webgame': [207], 'craft': [208], 'connectors': [209], 'integrations': [210], 'finance': [211], 'fx': [212], 'native': [213], 'cards': [214], 'doc': [215], 'browse': [216], 'repo': [217], 'wisdom': [218], 'datasci': [219], 'plugin': [220], 'mesh': [221], 'sync': [222], 'ticket': [223], 'failures': [224], 'menu': [225], 'search': [226], 'trigger': [227], 'schedule': [228], 'db': [229], 'storage': [230], 'analytics': [231], 'completion': [232], 'learn': [233], 'legal': [234], 'legacy': [235], 'matching': [236], 'ledger': [237], 'commerce': [237], 'marketing': [237], 'property': [237], 'immune': [238], 'repair': [239], 'impossible': [240], 'tier0-rollback': [241], 'museum-failures': [242], 'archives': [243], 'verification': [244], 'console': [245], 'careers': [246], 'assets': [247], 'retrieval': [248], 'hijack-guard': [249], 'ladder': [250], 'personal-health': [251], 'personal-finance': [251]}
 
 
 # ── lazy-tree infrastructure ──────────────────────────────────────────

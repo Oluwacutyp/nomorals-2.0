@@ -72,6 +72,8 @@ _LAZY: dict[str, tuple[str, str]] = {
     "_cmd_golden": ("golden", "_cmd_golden"),
     "_cmd_groups": ("groups", "_cmd_groups"),
     "_cmd_health": ("health", "_cmd_health"),
+    "_cmd_personal_health": ("personal", "_cmd_personal_health"),
+    "_cmd_personal_finance": ("personal", "_cmd_personal_finance"),
     "_cmd_help": ("meta", "_cmd_help"),
     "_cmd_household": ("household", "_cmd_household"),
     "_cmd_hub": ("hub", "_cmd_hub"),
