@@ -1,4 +1,5 @@
-"""``nm museum`` — the Museum census from the console.
+"""``nm museum`` — the Museum census from the console (wave 227:
+delegates to the one composed ``museum_query``).
 
 The console twin of chat /museum (``agents/partner/runtime_meta.py:
 _control_museum``) over the same ``nomorals.museum.Museum``: bare
@@ -121,156 +122,134 @@ def _usage_error(message: str) -> int:
 
 
 def _cmd_museum(args: argparse.Namespace, context: Any) -> int:
-    """``nm museum [census|<shelf>|find <id>|search <words>|send <id>|
-    zip <id>|unzip <id>|attach <slug> <id> [note]|companions <slug>|
-    cite <slug>]``."""
+    """``nm museum [census|status|shelves|actions|health|<shelf>|
+    find <id>|search <words>|send <id>|zip <id>|unzip <id>|
+    attach <slug> <id> [note]|detach <slug> <id>|
+    companions <slug>|cite <slug>]`` — wave 227: every verb
+    delegates to ``museum_query`` over the rich census museum,
+    legacy text/JSON shapes kept."""
+    from ...museum.query import museum_query
+
     action = getattr(args, "museum_action", None)
     rest = list(getattr(args, "museum_rest", None) or [])
     as_json = bool(getattr(args, "json", False))
-    try:
-        museum = _museum(context)
-    except Exception as exc:  # noqa: BLE001 - museum path is the whole command
-        return _usage_error(f"museum unavailable: {exc}")
+    if action is not None and not isinstance(action, str):
+        return _usage_error("museum: action must be a string")
+    if any(not isinstance(w, str) for w in rest):
+        return _usage_error("museum: arguments must be strings")
+    verb = (action or "census").strip().lower()
 
-    if action is None or action == "census":
-        res = museum.census()
+    def query(qaction: str, **fields: Any) -> dict[str, Any]:
+        try:
+            museum = _museum(context)
+        except Exception:  # noqa: BLE001 - named, no path echo
+            return {"ok": False, "error": "museum unavailable",
+                    "error_kind": "unavailable"}
+        return museum_query(qaction, museum=museum,
+                            limit=1_000_000, **fields)
+
+    def emit(out: dict[str, Any], legacy: Any = None) -> int:
         if as_json:
-            print(json.dumps(res, indent=2, default=str))
-            return 0
-        print(museum.render(res))
-        return 0
+            print(json.dumps(legacy if legacy is not None else out,
+                             indent=2, default=str))
+        else:
+            print(out.get("reply") or "museum: done")
+        return 0 if out.get("ok") else 2
 
-    if action == "find":
+    if verb in ("census", "all"):
+        out = query("census", shelf=rest[0] if rest else "")
+        if out.get("unknown_shelf"):
+            return _unknown_shelf(out, rest[0], as_json)
+        legacy = {"artifacts": out.get("artifacts", []),
+                  "by_shelf": out.get("by_shelf", {}),
+                  "count": out.get("census_count", 0),
+                  "errors": out.get("errors") or {}}
+        if rest:
+            legacy["shelf"] = rest[0].strip().lower()
+        if as_json:
+            print(json.dumps(legacy, indent=2, default=str))
+            return 0 if out.get("ok") else 2
+        print(out.get("card_text") or "museum is empty")
+        return 0 if out.get("ok") else 2
+    if verb in ("status", "shelves", "hall", "actions", "help",
+                "health", "home"):
+        return emit(query(verb))
+    if verb in ("find", "show", "open"):
         if not rest:
             return _usage_error(
                 "usage: nm museum find <id> — nm museum lists the cards "
                 "and their ids")
-        card = museum.find(rest[0])
-        if card is None:
+        out = query("show", ref=rest[0])
+        if not out.get("ok"):
             return _usage_error(
                 f"no single card matches {rest[0]!r} — nm museum lists "
-                "them, use the full id")
+                "them, use the full id"
+                if out.get("error_kind") == "not_found"
+                else f"museum find: {out.get('error')}")
+        card = out["card"]
         if as_json:
             print(json.dumps({"card": card}, indent=2, default=str))
             return 0
         sub = {"artifacts": [card], "by_shelf": {card["shelf"]: 1},
                "count": 1, "errors": {}}
-        print(museum.render(sub))
+        print(_museum(context).render(sub))
         return 0
-
-    if action == "search":
+    if verb == "search":
         if not rest:
             return _usage_error(
                 "usage: nm museum search <words> — find artifacts by "
                 "name, kind, or date")
-        res = museum.search(" ".join(rest))
+        out = query("search", query=" ".join(rest))
+        legacy = {"artifacts": out.get("artifacts", []),
+                  "by_shelf": out.get("by_shelf", {}),
+                  "count": out.get("census_count", 0),
+                  "errors": out.get("errors") or {},
+                  "card_text": out.get("card_text", "")}
         if as_json:
-            print(json.dumps(res, indent=2, default=str))
-            return 0
-        print(res.get("card_text") or "no match")
-        return 0
-
-    if action == "zip":
+            print(json.dumps(legacy, indent=2, default=str))
+            return 0 if out.get("ok") else 2
+        print(out.get("card_text") or out.get("error") or "no match")
+        return 0 if out.get("ok") else 2
+    if verb in ("zip", "unzip"):
         if not rest:
             return _usage_error(
-                "usage: nm museum zip <id> — pack one card into the "
-                "museum store")
-        try:
-            out = museum.zip_card(rest[0])
-        except ValueError as exc:
-            return _usage_error(f"museum zip: {exc}")
-        if as_json:
-            print(json.dumps(out, indent=2, default=str))
-            return 0
-        print(f"zipped {out.get('title')} [{out.get('card')}] — "
-              f"{out.get('files')} file(s) → {out.get('zip')}")
-        return 0
-
-    if action == "unzip":
-        if not rest:
-            return _usage_error(
-                "usage: nm museum unzip <id> — unpack a zip card into "
-                "the museum store")
-        try:
-            out = museum.unzip_card(rest[0])
-        except ValueError as exc:
-            return _usage_error(f"museum unzip: {exc}")
-        if as_json:
-            print(json.dumps(out, indent=2, default=str))
-            return 0
-        text = (f"unzipped {out.get('card')} — {out.get('files')} "
-                f"file(s) → {out.get('destination')}")
-        if out.get("skipped_count"):
-            text += (f" ({out.get('skipped_count')} unsafe member(s) "
-                     "skipped)")
-        print(text)
-        return 0
-
-    if action == "attach":
+                f"usage: nm museum {verb} <id> — "
+                + ("pack one card into the museum store"
+                   if verb == "zip" else
+                   "unpack a zip card into the museum store"))
+        out = query(verb, ref=rest[0],
+                    dest_name=rest[1] if len(rest) > 1 else "")
+        if not out.get("ok"):
+            return _usage_error(f"museum {verb}: {out.get('error')}")
+        return emit(out, legacy=out["entry"])
+    if verb in ("attach", "detach"):
         if len(rest) < 2:
             return _usage_error(
-                "usage: nm museum attach <book slug> <artifact id> "
-                "[note]")
-        try:
-            out = museum.attach_companion(
-                rest[0], rest[1], note=" ".join(rest[2:]))
-        except ValueError as exc:
-            return _usage_error(f"museum attach: {exc}")
-        if as_json:
-            print(json.dumps(out, indent=2, default=str))
-            return 0
-        text = (f"attached {out.get('artifact')} to "
-                f"{out.get('book')}")
-        if out.get("note"):
-            text += f" — {out.get('note')}"
-        print(text)
-        return 0
-
-    if action == "companions":
+                f"usage: nm museum {verb} <book slug> <artifact id>"
+                + (" [note]" if verb == "attach" else ""))
+        out = query(verb, slug=rest[0], ref=rest[1],
+                    **({"note": " ".join(rest[2:])}
+                       if verb == "attach" else {}))
+        if not out.get("ok"):
+            return _usage_error(f"museum {verb}: {out.get('error')}")
+        return emit(out, legacy=out["entry"])
+    if verb == "companions":
         if not rest:
             return _usage_error(
                 "usage: nm museum companions <book slug>")
-        comps = museum.companions_for_book(rest[0])
-        if as_json:
-            print(json.dumps({"book": rest[0], "companions": comps},
-                             indent=2, default=str))
-            return 0
-        if not comps:
-            print(f"{rest[0]} has no companion artifacts yet")
-            return 0
-        lines = [f"companions of {rest[0]}:"]
-        for comp in comps:
-            card = comp.get("card") or {}
-            mark = ("missing from the museum" if comp.get("missing")
-                    else card.get("title", comp.get("artifact")))
-            lines.append(f"  {comp.get('artifact')} — {mark}"
-                         + (f" — {comp['note']}"
-                            if comp.get("note") else ""))
-        print("\n".join(lines))
-        return 0
-
-    if action == "cite":
+        out = query("companions", slug=rest[0])
+        return emit(out, legacy={
+            "book": rest[0],
+            "companions": out.get("companions", [])})
+    if verb == "cite":
         if not rest:
             return _usage_error("usage: nm museum cite <book slug>")
-        cited = museum.cite(rest[0])
-        if as_json:
-            print(json.dumps(cited, indent=2, default=str))
-            return 0
-        arts = cited.get("artifacts") or []
-        missing = cited.get("missing") or []
-        if not arts and not missing:
-            print(f"{rest[0]} cites no artifacts yet")
-            return 0
-        lines = [f"{rest[0]} cites:"]
-        for card in arts:
-            lines.append(f"  [{card.get('id')}] {card.get('title')} — "
-                         f"{card.get('kind')}")
-        for ref in missing:
-            lines.append(f"  {ref} — missing from the museum")
-        print("\n".join(lines))
-        return 0
-
-    if action == "send":
+        out = query("cite", slug=rest[0])
+        return emit(out, legacy={
+            "book": rest[0], "artifacts": out.get("artifacts", []),
+            "count": out.get("cited_count", 0),
+            "missing": out.get("missing", [])})
+    if verb == "send":
         if not rest:
             return _usage_error(
                 "usage: nm museum send <id> — nm museum lists the "
@@ -280,25 +259,34 @@ def _cmd_museum(args: argparse.Namespace, context: Any) -> int:
         return 0
 
     # Anything else is a shelf name, as in chat.
-    shelf = str(action).strip().lower()
-    res = museum.census()
-    by_shelf = res.get("by_shelf") or {}
-    if shelf not in by_shelf:
-        known = ", ".join(sorted(by_shelf))
-        text = (f"no shelf {shelf!r} in the museum"
-                + (f" — shelves: {known}" if known
-                   else " — the museum is empty"))
-        if as_json:
-            print(json.dumps({**res, "shelf": shelf,
-                              "unknown_shelf": True}, indent=2, default=str))
-            return 0
-        print(text)
-        return 0
-    filtered = [c for c in res["artifacts"] if c.get("shelf") == shelf]
-    sub = {"artifacts": filtered, "by_shelf": {shelf: len(filtered)},
-           "count": len(filtered), "errors": {}}
+    out = query("shelf", shelf=verb)
+    if out.get("unknown_shelf"):
+        return _unknown_shelf(out, verb, as_json)
+    legacy = {"artifacts": out.get("artifacts", []),
+              "by_shelf": out.get("by_shelf", {}),
+              "count": out.get("census_count", 0),
+              "errors": {}, "shelf": verb}
     if as_json:
-        print(json.dumps({**sub, "shelf": shelf}, indent=2, default=str))
+        print(json.dumps(legacy, indent=2, default=str))
+        return 0 if out.get("ok") else 2
+    print(out.get("card_text") or "museum is empty")
+    return 0 if out.get("ok") else 2
+
+
+def _unknown_shelf(out: dict[str, Any], shelf: str,
+                   as_json: bool) -> int:
+    """Legacy unknown-shelf shape: named in words, exit 0."""
+    by_shelf = out.get("by_shelf") or {}
+    known = ", ".join(sorted(by_shelf))
+    text = (f"no shelf {shelf.strip().lower()!r} in the museum"
+            + (f" — shelves: {known}" if known
+               else " — the museum is empty"))
+    if as_json:
+        print(json.dumps(
+            {"artifacts": [], "by_shelf": by_shelf, "count": 0,
+             "errors": out.get("errors") or {},
+             "shelf": shelf.strip().lower(),
+             "unknown_shelf": True}, indent=2, default=str))
         return 0
-    print(museum.render(sub))
+    print(text)
     return 0

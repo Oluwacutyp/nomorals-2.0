@@ -1320,6 +1320,30 @@ class RuntimeMetaMixin:
         verb = words[0].lower()
         if verb == "hall":
             return self._museum_hall(session_edit=True)
+        if verb in ("status", "shelves"):
+            return self._museum_hall(session_edit=True)
+        if verb in ("actions", "help"):
+            return ("🏛️ museum verbs: /museum (hall) · "
+                    "/museum <shelf> · /museum open <n> · "
+                    "/museum page <n> · /museum send <n|id> · "
+                    "/museum all [shelf] · /museum search <words> · "
+                    "/museum zip <id> · /museum unzip <id> · "
+                    "/museum attach <slug> <id> [note] · "
+                    "/museum detach <slug> <id> · "
+                    "/museum companions <slug> · /museum cite <slug>")
+        if verb == "detach":
+            if len(words) < 3:
+                return ("usage: /museum detach <book slug> "
+                        "<artifact id>")
+            outcome = self._owner_tool_call(
+                "museum_library", action="companion",
+                verb="detach", slug=words[1], ref=words[2])
+            if not outcome.ok:
+                return ("museum detach failed: "
+                        f"{getattr(outcome.error, 'message', outcome.error)}")
+            value = outcome.value or {}
+            return (f"detached {value.get('artifact')} from "
+                    f"{value.get('book')}")
         if verb == "shelf":
             if len(words) < 2:
                 # Bare "/museum shelf": the word is a shelf name, not

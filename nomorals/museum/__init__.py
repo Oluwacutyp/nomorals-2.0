@@ -34,6 +34,12 @@ from .core import (
     trendops_exhibitor,
     vault_exhibitor,
 )
+from .query import (
+    MUSEUM_QUERY_ACTIONS,
+    format_museum_query,
+    museum_is_write,
+    museum_query,
+)
 from .department import (
     SPECIALISTS,
     MuseumIndex,
@@ -53,6 +59,10 @@ from .department import (
 
 __all__ = [
     "MUSEUM_PAGE_SIZE",
+    "MUSEUM_QUERY_ACTIONS",
+    "format_museum_query",
+    "museum_is_write",
+    "museum_query",
     "Museum",
     "MuseumIndex",
     "SPECIALISTS",

@@ -591,6 +591,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/commitments", "devon_commitments"),
     ("GET", "/v1/devon/household", "devon_household"),
     ("POST", "/v1/devon/household", "devon_household"),
+    ("GET", "/v1/devon/museum", "devon_museum"),
+    ("POST", "/v1/devon/museum", "devon_museum"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -798,6 +800,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/paper-graph": "Paper-graph map + reads (JSON {action, query, review_id, depth, limit, offset}; map POST-only so a seed title or DOI never rides a query string, map resolves the seed from OpenAlex (Semantic Scholar only to resolve) and records the graph or the miss, depth quick|deep, no paper 404, seed with no OpenAlex record 403, unwritable store 503, organ failure 502)",
     "GET /v1/devon/household": "Household status/home/actions/commitments/calendar/assets/members/audit/visible/search reads paged (?action=commitments&limit=2&offset=2 | ?action=search&query=<text> | ?action=visible&person_id=<id>; owner-context only, a non-owner actor 403, reads create nothing, missing household reads not-ready, no such commitment 404, ambiguous prefix 403, provenance the household's own shared records, no filesystem path echoed outside home)",
     "POST /v1/devon/household": "Household add/done/reopen/cancel + reads (JSON {action, query, kind, what, title, name, owner_person, person_id, commitment_id, due, when, actor, limit, offset}; writes POST-only so shared text never rides a query string, limit 0 refused and never widened while due/when 0 is a real instant, garbage types and fields that do not belong to the action named, unparseable due/when refused, symlinked store 403, damaged store 503, organ failure 502)",
+    "GET /v1/devon/museum": "Museum status/home/actions/shelves/census/shelf/search/show/companions/cite/health reads paged (?action=census&limit=2&offset=2 | ?action=search&query=<words> | ?action=show&ref=<id-or-unique-prefix> | ?action=shelf&shelf=<name>; owner-context census over the home shelves, reads create nothing, unknown shelf/card 404, ambiguous prefix 403, corrupt companions quarantined and named, provenance each card's shelf/exhibitor, no filesystem path echoed outside home)",
+    "POST /v1/devon/museum": "Museum zip/unzip/attach/detach + reads (JSON {action, query, shelf, kind, date, ref, slug, note, dest_name, limit, offset}; writes POST-only so a companion note never rides a query string, limit 0 refused and never widened, garbage types and fields that do not belong to the action named, symlinked store 403, damaged store 503, organ failure 502)",
     "GET /v1/devon/paper-reader": "Paper-reader status/home/actions/styles/list/show/findings/questions/cite reads paged (?action=list&limit=2&offset=2 | ?action=findings&reading_id=<id> | ?action=cite&reading_id=<id>&style=bibtex; stored readings only, reads create nothing and check no scholarly source, every finding quoted verbatim from the paper, unknown reading 404, provenance named)",
     "POST /v1/devon/paper-reader": "Paper-reader read/explain/ask/paraphrase/explain_span + reads (JSON {action, query, reading_id, question, text, style, limit, offset}; content actions POST-only so pasted text, a question or a span never rides a query string, read/explain ingest from the open-access or arXiv PDF, the abstract, pasted text or a local file and store the reading, ask logs the question, style apa|mla|chicago|bibtex, no paper/reading/span 404, question the paper does not cover 403, unwritable store 503, dead paper source 502)",
     "GET /v1/devon/paper-record": "Paper-record status/home/actions/intents/list/show/influential/feeds reads paged (?action=list&limit=2&offset=2 | ?action=influential&record_id=<id> | ?action=intents; stored records and watched topics only, reads create nothing and check no scholarly source, TLDR is Semantic Scholar's own or generated locally and stored, unknown record 404, provenance named)",
@@ -10701,6 +10705,93 @@ class DevonEndpoints:
                                 or "household failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
+    def h_devon_museum(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 227: composed museum query; GET reads only
+        # (status/home/actions/shelves/census/shelf/search/show/
+        # companions/cite/health), zip/unzip/attach/detach
+        # POST-only so a companion note never rides a query
+        # string. Owner-context census; home = NM_HOME (legacy
+        # NOMORALS_HOME honoured) or ~/.nomorals, store
+        # <home>/museum (NM_MUSEUM_ROOT honoured by the query).
+        # Validation before the museum; reads create nothing;
+        # card/store filesystem paths never leave the endpoint.
+        from types import SimpleNamespace
+        from nomorals.museum.query import (
+            museum_is_write, museum_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = {"action", "query", "shelf", "kind", "date",
+                   "ref", "slug", "note", "dest_name",
+                   "limit", "offset"}
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(
+                400, "bad_input",
+                f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None \
+                and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input",
+                            "action must be a string")
+        action = str(raw_action or "status").strip().lower() \
+            .replace("-", "_")
+        if not is_post:
+            for name_ in ("note", "dest_name"):
+                if name_ in src:
+                    raise HttpError(
+                        400, "bad_input",
+                        f"{name_} is POST-only and never rides "
+                        "a query string")
+            if museum_is_write(action):
+                raise HttpError(
+                    400, "bad_input",
+                    f"museum {action} is POST-only")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0)):
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                fields[name_] = default
+                continue
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                fields[name_] = int(raw)
+            except (TypeError, ValueError):
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name_} must be an integer") from None
+            if isinstance(raw, str) and str(
+                    fields[name_]) != raw.strip().lstrip("+"):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+        for name_ in ("query", "shelf", "kind", "date", "ref",
+                      "slug", "note", "dest_name"):
+            if name_ in src:
+                fields[name_] = src.get(name_)
+        home = os.path.expanduser(
+            (os.environ.get("NM_HOME") or "").strip()
+            or (os.environ.get("NOMORALS_HOME") or "").strip()
+            or "~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(
+            home_path=home))
+        out = museum_query(action=action, context=context, **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "unavailable": 503,
+                      "upstream": 502}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "museum_failed"),
+                            str(out.get("error")
+                                or "museum failed")[:400])
+        return 200, "application/json", _json_bytes(
+            _museum_public(out))
+
+
     def h_devon_hashcrack(self, request: Request) -> tuple[int, str, bytes]:
         # Wave 193: composed hashcrack query; GET reads only
         # (status/home/actions/algorithms/modes/corpus — the
@@ -11262,6 +11353,32 @@ from nomorals.tools.units import convert_units  # noqa: E402,F401
 # HTTP plumbing + entry point
 # ---------------------------------------------------------------------------
 
+
+def _museum_public(value: Any) -> Any:
+    """Endpoint view of a museum answer: card/store filesystem
+    paths stay on the owner's surfaces; names travel."""
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            if key == "path":
+                continue
+            if key in ("zip", "destination", "archive") \
+                    and isinstance(item, str):
+                out[key] = os.path.basename(item.rstrip("/"))
+            elif key in ("card_text", "reply") \
+                    and isinstance(item, str):
+                # Absolute paths (2+ segments; /museum commands
+                # are one) collapse to their final name.
+                out[key] = re.sub(
+                    r"/(?:[\w.\-]+/){2,}[\w.\-]*",
+                    lambda m: m.group(0).rsplit("/", 1)[-1],
+                    item)
+            else:
+                out[key] = _museum_public(item)
+        return out
+    if isinstance(value, list):
+        return [_museum_public(item) for item in value]
+    return value
 
 def _make_handler(service: DevonEndpoints) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):

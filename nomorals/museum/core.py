@@ -755,7 +755,22 @@ class Museum:
                  workers: int | None = None) -> None:
         # Census lane width: explicit workers > NM_MUSEUM_WORKERS
         # owner override > profile-aware tune. 0 = unlimited.
+        # Garbage refuses by name: "false"/True never launder
+        # into a lane width, a blank root is no root (never cwd).
+        if workers is not None and (isinstance(workers, bool)
+                                    or not isinstance(workers, int)):
+            raise ValueError("workers must be an integer or None")
         self.workers = workers
+        for _name, _root in (("apk_root", apk_root),
+                             ("trendops_root", trendops_root),
+                             ("downloads_root", downloads_root),
+                             ("archives_root", archives_root),
+                             ("museum_root", museum_root)):
+            if _root is not None and (not isinstance(
+                    _root, (str, os.PathLike))
+                    or not str(_root).strip()):
+                raise ValueError(
+                    f"{_name} must be a non-blank path or None")
         self.apk_root = Path(apk_root) if apk_root else None
         self.library = library
         self.char_store = char_store
@@ -809,7 +824,11 @@ class Museum:
         """A future system (desk, pulse, anything) joins the census by
         registering a callable returning cards. The core never changes
         for a new system."""
-        self._exhibitors[name] = fn
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("exhibitor name must be a non-blank string")
+        if not callable(fn):
+            raise ValueError("exhibitor must be callable")
+        self._exhibitors[name.strip()] = fn
 
     @learned("census", verdict=lambda r: (
         not r.get("errors"),
@@ -859,6 +878,8 @@ class Museum:
         """Resolve an artifact by exact id or unique id prefix (the
         apkforge rule, generalized). ``census`` reuses a snapshot
         the caller already paid for — batches never re-census."""
+        if ref is not None and not isinstance(ref, str):
+            raise ValueError("ref must be a string")
         ref = (ref or "").strip()
         if not ref:
             return None
@@ -880,6 +901,10 @@ class Museum:
         downloads, library-book, and zip cards carry). An empty
         query with no filters is the whole census. ``census``
         reuses a snapshot instead of re-censusing."""
+        for _name, _val in (("query", query), ("kind", kind),
+                            ("date", date)):
+            if _val is not None and not isinstance(_val, str):
+                raise ValueError(f"{_name} must be a string")
         words = (query or "").strip().lower().split()
         want_kind = (kind or "").strip().lower()
         want_date = (date or "").strip()
@@ -978,11 +1003,22 @@ class Museum:
         ``<museum>/zips/<name>.zip``. The zip is itself a museum card
         on the next census (the museum-store exhibitor), so the
         packed artifact never lives in a side index that drifts."""
+        if dest_name is not None and not isinstance(dest_name, str):
+            raise ValueError("dest_name must be a string")
         store = self._store_root("zip")
+        if store.is_symlink() or (store / "zips").is_symlink():
+            raise ValueError(
+                "museum store is a symlink — refused")
         card = self._resolve_card(ref, census=census)
         src = self._card_source(card)
+        if src.is_symlink():
+            raise ValueError(
+                "museum store is a symlink — refused")
         if src.is_dir():
             members = sorted(f for f in src.rglob("*") if f.is_file())
+            if any(f.is_symlink() for f in members):
+                raise ValueError(
+                    "museum store is a symlink — refused")
             arc_names = [str(f.relative_to(src.parent)) for f in members]
         else:
             members, arc_names = [src], [src.name]
@@ -1034,7 +1070,12 @@ class Museum:
         named in ``skipped``; the good members still land. The whole
         unpack is refused only when nothing could be extracted or a
         bomb cap trips — checked before anything is written."""
+        if dest_name is not None and not isinstance(dest_name, str):
+            raise ValueError("dest_name must be a string")
         store = self._store_root("unzip")
+        if store.is_symlink() or (store / "unpacked").is_symlink():
+            raise ValueError(
+                "museum store is a symlink — refused")
         card = self._resolve_card(ref, census=census)
         path = Path(str(card.get("path") or ""))
         if not path.is_file() or path.suffix.lower() != ".zip":
@@ -1044,6 +1085,9 @@ class Museum:
                 "(museum unzip handles .zip; nm zip extract handles "
                 "the rest)")
         dest = store / "unpacked" / self._slug(dest_name or path.stem)
+        if dest.is_symlink():
+            raise ValueError(
+                "museum store is a symlink — refused")
         with zipfile.ZipFile(path) as zf:
             infos = [i for i in zf.infolist() if not i.is_dir()]
             total = sum(i.file_size for i in infos)
@@ -1124,12 +1168,24 @@ class Museum:
     def _load_companions(self) -> list[dict[str, Any]]:
         if self._companions_loaded:
             return self._companions
-        self._companions_loaded = True
         path = self._companions_file()
+        if path is not None and path.is_symlink():
+            raise ValueError(
+                "museum store is a symlink — refused")
+        self._companions_loaded = True
         if path is not None and path.is_file():
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
-                self._companions = list(data.get("companions") or [])
+                rows = data.get("companions") \
+                    if isinstance(data, dict) else None
+                if not isinstance(rows, list) or any(
+                        not isinstance(e, dict)
+                        or not isinstance(e.get("book"), str)
+                        or not isinstance(e.get("artifact"), str)
+                        for e in rows):
+                    raise ValueError(
+                        "companions store has the wrong shape")
+                self._companions = list(rows)
             except (OSError, ValueError) as exc:
                 record_failure("museum.companions.load", exc)
                 # Quarantine the corrupt store before any later save
@@ -1152,12 +1208,22 @@ class Museum:
         path = self._companions_file()
         if path is None:
             return
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(
-            {"version": 1, "companions": self._companions}, indent=2),
-            encoding="utf-8")
-        os.replace(tmp, path)
+        if path.is_symlink() or path.parent.is_symlink():
+            raise ValueError(
+                "museum store is a symlink — refused")
+        tmp = path.with_name(
+            f"{path.name}.tmp-{os.getpid()}-{int(time.time()*1000)}")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_text(json.dumps(
+                {"version": 1,
+                 "companions": self._companions}, indent=2),
+                encoding="utf-8")
+            os.replace(tmp, path)
+        except OSError:
+            tmp.unlink(missing_ok=True)
+            raise OSError(
+                "companions store could not be saved") from None
 
     @learned("attach_companion")
     def attach_companion(self, book_slug: str, artifact_ref: str,
@@ -1166,6 +1232,11 @@ class Museum:
         book's companion (theme music, source render, illustration).
         The book must exist in the attached library and the artifact
         must resolve to one card; re-attaching updates the note."""
+        for _name, _val in (("book_slug", book_slug),
+                            ("artifact_ref", artifact_ref),
+                            ("note", note)):
+            if _val is not None and not isinstance(_val, str):
+                raise ValueError(f"{_name} must be a string")
         slug = (book_slug or "").strip()
         ref = (artifact_ref or "").strip()
         if not slug or not ref:
@@ -1185,32 +1256,48 @@ class Museum:
                 "them, use the full id")
         comps = self._load_companions()
         note = (note or "").strip()
-        for entry in comps:
-            if entry.get("book") == slug and \
-                    entry.get("artifact") == card["id"]:
-                entry["note"] = note
-                self._save_companions()
-                return {"book": slug, "artifact": card["id"],
-                        "note": note, "updated": True}
-        comps.append({
-            "book": slug, "artifact": card["id"], "note": note,
-            "attached_at": time.strftime("%Y-%m-%dT%H:%M:%S",
-                                         time.localtime())})
-        self._save_companions()
+        snapshot = [dict(e) for e in comps]
+        try:
+            for entry in comps:
+                if entry.get("book") == slug and \
+                        entry.get("artifact") == card["id"]:
+                    entry["note"] = note
+                    self._save_companions()
+                    return {"book": slug, "artifact": card["id"],
+                            "note": note, "updated": True}
+            comps.append({
+                "book": slug, "artifact": card["id"], "note": note,
+                "attached_at": time.strftime("%Y-%m-%dT%H:%M:%S",
+                                             time.localtime())})
+            self._save_companions()
+        except Exception:
+            # A swallowed save failure must not leave memory
+            # claiming a link the store never took.
+            self._companions = snapshot
+            raise
         return {"book": slug, "artifact": card["id"], "note": note,
                 "attached": True}
 
     @learned("detach_companion")
     def detach_companion(self, book_slug: str,
                          artifact_ref: str) -> dict[str, Any]:
+        for _name, _val in (("book_slug", book_slug),
+                            ("artifact_ref", artifact_ref)):
+            if _val is not None and not isinstance(_val, str):
+                raise ValueError(f"{_name} must be a string")
         slug = (book_slug or "").strip()
         ref = (artifact_ref or "").strip()
         comps = self._load_companions()
+        snapshot = [dict(e) for e in comps]
         for entry in list(comps):
             if entry.get("book") == slug and \
                     entry.get("artifact") == ref:
                 comps.remove(entry)
-                self._save_companions()
+                try:
+                    self._save_companions()
+                except Exception:
+                    self._companions = snapshot
+                    raise
                 return {"book": slug, "artifact": ref, "removed": ref}
         raise ValueError(
             f"{ref!r} is not a companion of {slug!r}")
@@ -1218,6 +1305,8 @@ class Museum:
     def companions_for_book(self, slug: str) -> list[dict[str, Any]]:
         """A book's companions, each with its live card — or
         ``missing`` when the artifact has left the museum."""
+        if slug is not None and not isinstance(slug, str):
+            raise ValueError("slug must be a string")
         out: list[dict[str, Any]] = []
         entries = [e for e in self._load_companions()
                    if e.get("book") == slug]

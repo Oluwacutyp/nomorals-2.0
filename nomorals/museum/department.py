@@ -309,6 +309,13 @@ def resolve_workers(workers: int | None = None, *,
     the work itself. Capability is invariant: every profile runs
     the same census/search/pack; only width adapts.
     """
+    if workers is not None and (isinstance(workers, bool)
+                                 or not isinstance(workers, int)):
+        raise ValueError("workers must be an integer or None")
+    if items is not None and (isinstance(items, bool)
+                               or not isinstance(items, int)
+                               or items < 0):
+        raise ValueError("items must be an integer >= 0 or None")
     chosen: int | None = workers
     if chosen is None:
         raw = (os.environ.get("NM_MUSEUM_WORKERS") or "").strip()
@@ -366,6 +373,12 @@ def parallel_map(fn: Callable[[Any], Any], items: Iterable[Any], *,
     "error": ...}`` in its slot (recovery); without it the first
     failure in input order raises, deterministically.
     """
+    if isinstance(items, (str, bytes, dict)):
+        raise ValueError(
+            "items must be a sequence, not a bare string/mapping")
+    if not isinstance(capture_errors, bool) \
+            or not isinstance(owner, bool):
+        raise ValueError("capture_errors/owner must be booleans")
     seq = list(items)
     if not seq:
         return []
@@ -401,6 +414,8 @@ def with_retry(fn: Callable[[], Any], *, attempts: int = 3,
                backoff_s: float = 0.05,
                retry_on: tuple[type[BaseException], ...] = (OSError,),
                ) -> Any:
+    if isinstance(attempts, bool) or not isinstance(attempts, int):
+        raise ValueError("attempts must be an integer")
     """Retry transient IO with exponential backoff (recovery).
 
     ``attempts`` is owner-tunable (0/negative = keep trying until
@@ -447,6 +462,11 @@ class MuseumIndex:
     """
 
     def __init__(self, store_path: str | Path | None = None) -> None:
+        if store_path is not None and (not isinstance(
+                store_path, (str, os.PathLike))
+                or not str(store_path).strip()):
+            raise ValueError(
+                "store_path must be a non-blank path or None")
         self.store_path = Path(store_path) if store_path else None
         self.cards: list[dict[str, Any]] = []
         self.built_at: float = 0.0
@@ -466,6 +486,15 @@ class MuseumIndex:
                    store_path: str | Path | None = None,
                    errors: dict[str, str] | None = None,
                    ) -> "MuseumIndex":
+        if isinstance(cards, (str, bytes, dict)):
+            raise ValueError(
+                "cards must be a sequence of cards, not a bare "
+                "string/mapping")
+        if store_path is not None and (not isinstance(
+                store_path, (str, os.PathLike))
+                or not str(store_path).strip()):
+            raise ValueError(
+                "store_path must be a non-blank path or None")
         index = cls.__new__(cls)
         index.store_path = Path(store_path) if store_path else None
         index.cards = []
@@ -477,7 +506,10 @@ class MuseumIndex:
         index._by_kind = {}
         index._by_shelf = {}
         index._by_date = {}
-        index._set_cards(list(cards))
+        rows = list(cards)
+        if any(not isinstance(c, dict) for c in rows):
+            raise ValueError("cards must be card objects")
+        index._set_cards(rows)
         return index
 
     def _set_cards(self, cards: list[dict[str, Any]]) -> None:
@@ -523,6 +555,10 @@ class MuseumIndex:
     def load(self) -> dict[str, Any]:
         """Load (and migrate/quarantine) the store. Never raises."""
         path = self.store_path
+        if path is not None and path.is_symlink():
+            self.recovery.append(
+                "index store is a symlink — refused, not read")
+            return {"loaded": 0, "recovery": list(self.recovery)}
         if path is None or not path.is_file():
             return {"loaded": 0, "recovery": list(self.recovery)}
         try:
@@ -568,6 +604,10 @@ class MuseumIndex:
         """Atomically persist the snapshot (retry with backoff)."""
         if self.store_path is None:
             return {"saved": False, "reason": "in-memory index"}
+        if self.store_path.is_symlink() \
+                or self.store_path.parent.is_symlink():
+            raise ValueError(
+                "index store is a symlink — refused")
         payload = {"schema": INDEX_SCHEMA, "department": DEPARTMENT,
                    "built_at": self.built_at, "errors": self.errors,
                    "cards": self.cards}
@@ -601,6 +641,14 @@ class MuseumIndex:
         owner decides when a snapshot is too old; nothing is hidden
         or silently refreshed behind their back.
         """
+        for _name, _val in (("query", query), ("kind", kind),
+                            ("date", date), ("shelf", shelf)):
+            if _val is not None and not isinstance(_val, str):
+                raise ValueError(f"{_name} must be a string")
+        if ttl_s is not None and (isinstance(ttl_s, bool)
+                                   or not isinstance(
+                                       ttl_s, (int, float))):
+            raise ValueError("ttl_s must be a number or None")
         started = time.perf_counter()
         words = (query or "").strip().lower().split()
         want_kind = (kind or "").strip().lower()
@@ -652,6 +700,8 @@ class MuseumIndex:
 
     def find(self, ref: str) -> dict[str, Any] | None:
         """Resolve by exact id or unique prefix, from the snapshot."""
+        if ref is not None and not isinstance(ref, str):
+            raise ValueError("ref must be a string")
         ref = (ref or "").strip()
         if not ref:
             return None
@@ -735,6 +785,10 @@ def hash_cards(cards: Iterable[dict[str, Any]], *,
         return {"id": card.get("id"), "path": str(path),
                 "sha256": _sha256_file(path), "ok": True}
 
+    if isinstance(cards, (str, bytes, dict)):
+        raise ValueError(
+            "cards must be a sequence of cards, not a bare "
+            "string/mapping")
     return _run_batch("hash_cards", one, list(cards), workers, owner)
 
 
@@ -742,6 +796,10 @@ def dedupe_cards(cards: Iterable[dict[str, Any]], *,
                  workers: int | None = None,
                  owner: bool = False) -> dict[str, Any]:
     """Same-bytes card groups (parallel deep hash, then group)."""
+    if isinstance(cards, (str, bytes, dict)):
+        raise ValueError(
+            "cards must be a sequence of cards, not a bare "
+            "string/mapping")
     seq = list(cards)
     hashed = hash_cards(seq, workers=workers, owner=owner)
     by_hash: dict[str, list[str]] = {}
@@ -760,6 +818,9 @@ def zip_many(museum: Any, refs: Iterable[str], *,
              workers: int | None = None,
              owner: bool = False) -> dict[str, Any]:
     """Pack many cards in parallel off ONE census snapshot."""
+    if isinstance(refs, (str, bytes, dict)):
+        raise ValueError(
+            "refs must be a sequence of refs, not a bare string")
     seq = list(refs)
     with suppress_learning():
         census = museum.census()
@@ -775,6 +836,9 @@ def unzip_many(museum: Any, refs: Iterable[str], *,
                workers: int | None = None,
                owner: bool = False) -> dict[str, Any]:
     """Unpack many zip cards in parallel off ONE census snapshot."""
+    if isinstance(refs, (str, bytes, dict)):
+        raise ValueError(
+            "refs must be a sequence of refs, not a bare string")
     seq = list(refs)
     with suppress_learning():
         census = museum.census()

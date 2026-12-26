@@ -3368,6 +3368,20 @@ def register(registry: Any) -> None:
 
         return KnowledgeGraph(db)
 
+    def _museum_query(action: str, museum: Any = None,
+                      **fields: Any) -> dict[str, Any]:
+        """Wave 227: every museum brain tool delegates to the one
+        composed ``museum_query`` over the rich census museum;
+        legacy shapes are rebuilt at this surface."""
+        from ..museum.query import museum_query
+
+        out = museum_query(action, museum=museum or _museum(),
+                           limit=1_000_000, **fields)
+        if not out.get("ok") and not out.get("unknown_shelf"):
+            raise ValueError(str(out.get("error")
+                                 or "museum failed"))
+        return out
+
     @registry.register(
         "museum_census",
         description=(
@@ -3394,28 +3408,33 @@ def register(registry: Any) -> None:
         },
     )
     def museum_census(apk_root: str = "", shelf: str = "") -> dict[str, Any]:
-        museum = _museum(apk_root)
-        res = museum.census()
+        if apk_root is not None and not isinstance(apk_root, str):
+            raise ValueError("apk_root must be a string")
+        if shelf is not None and not isinstance(shelf, str):
+            raise ValueError("shelf must be a string")
+        museum = _museum(apk_root or "")
         wanted = (shelf or "").strip().lower()
-        if not wanted:
-            return {**res, "card_text": museum.render(res)}
-        by_shelf = res.get("by_shelf") or {}
-        if wanted not in by_shelf:
-            # The honest check is against the live census's by_shelf:
-            # there is no central registry of shelf names, and a shelf
-            # that is real but currently empty holds no cards, so it is
-            # refused with the shelves that do hold cards named.
+        out = _museum_query("census", museum=museum, shelf=wanted)
+        if out.get("unknown_shelf"):
+            # Legacy shape: the refusal names the shelf the owner
+            # typed and the shelves that hold cards.
+            by_shelf = out.get("by_shelf") or {}
             known = ", ".join(sorted(by_shelf))
             text = (f"no shelf {wanted!r} in the museum"
                     + (f" — shelves: {known}" if known
                        else " — the museum is empty"))
-            return {**res, "card_text": text, "shelf": wanted,
+            return {"artifacts": [], "by_shelf": by_shelf,
+                    "count": 0, "errors": out.get("errors") or {},
+                    "card_text": text, "shelf": wanted,
                     "unknown_shelf": True}
-        filtered = [c for c in res["artifacts"]
-                    if c.get("shelf") == wanted]
-        sub = {"artifacts": filtered, "by_shelf": {wanted: len(filtered)},
-               "count": len(filtered), "errors": {}}
-        return {**sub, "card_text": museum.render(sub), "shelf": wanted}
+        res = {"artifacts": out["artifacts"],
+               "by_shelf": out["by_shelf"],
+               "count": out["census_count"],
+               "errors": out.get("errors") or {}}
+        if not wanted:
+            return {**res, "card_text": out["card_text"]}
+        return {**res, "errors": {}, "card_text": out["card_text"],
+                "shelf": wanted}
 
     @registry.register(
         "museum_find",
@@ -3433,7 +3452,18 @@ def register(registry: Any) -> None:
         },
     )
     def museum_find(ref: str, apk_root: str = "") -> dict[str, Any]:
-        return {"card": _museum(apk_root).find(ref)}
+        from ..museum.query import museum_query
+
+        if apk_root is not None and not isinstance(apk_root, str):
+            raise ValueError("apk_root must be a string")
+        out = museum_query("show", ref=ref,
+                           museum=_museum(apk_root or ""))
+        if not out.get("ok"):
+            if out.get("error_kind") in ("not_found", "refused"):
+                return {"card": None}
+            raise ValueError(str(out.get("error")
+                                 or "museum failed"))
+        return {"card": out["card"]}
 
     @registry.register(
         "museum_library",
@@ -3473,6 +3503,18 @@ def register(registry: Any) -> None:
                        date: str = "", top: int = 8, ref: str = "",
                        slug: str = "", verb: str = "", note: str = "",
                        class_name: str = "") -> dict[str, Any]:
+        if action is not None and not isinstance(action, str):
+            raise ValueError("action must be a string")
+        for _name, _val in (("query", query), ("kind", kind),
+                            ("date", date), ("ref", ref),
+                            ("slug", slug), ("verb", verb),
+                            ("note", note),
+                            ("class_name", class_name)):
+            if _val is not None and not isinstance(_val, str):
+                raise ValueError(f"{_name} must be a string")
+        if isinstance(top, bool) or not isinstance(top, int) \
+                or top < 1:
+            raise ValueError("top must be an integer >= 1")
         museum = _museum()
         lib = _library()
         act = (action or "").strip().lower()
@@ -3482,7 +3524,8 @@ def register(registry: Any) -> None:
                 raise ValueError(
                     "search needs words, a kind, or a date — "
                     "museum_library search <words>")
-            found = museum.search(q, kind=kind, date=date)
+            found = _museum_query("search", museum=museum, query=q,
+                                  kind=kind, date=date)
             books = [b for b in lib.list_books()
                      if not q or q.lower() in
                      f"{b.get('slug', '')} {b.get('title', '')} "
@@ -3494,8 +3537,9 @@ def register(registry: Any) -> None:
                     hits = [h.to_dict() for h in
                             lib.search(q, top=max(1, int(top)))]
                 except Exception as exc:  # noqa: BLE001 — a failing passage lane never kills the museum half
-                    search_note = (f"library passage search failed: "
-                                   f"{exc}")
+                    search_note = ("library passage search failed "
+                                   "— named here, museum half "
+                                   "still answers")
             text = _render_unified(q or kind or date,
                                    found["artifacts"], books, hits)
             return {"query": q, "kind": kind, "date": date,
@@ -3505,25 +3549,43 @@ def register(registry: Any) -> None:
                     "card_text": text + (f"\n{search_note}"
                                          if search_note else "")}
         if act == "find":
-            return {"card": museum.find(ref)}
+            from ..museum.query import museum_query
+
+            out = museum_query("show", ref=ref, museum=museum)
+            if not out.get("ok"):
+                if out.get("error_kind") in ("not_found", "refused"):
+                    return {"card": None}
+                raise ValueError(str(out.get("error")
+                                     or "museum failed"))
+            return {"card": out["card"]}
         if act == "zip":
-            return museum.zip_card(ref)
+            return _museum_query("zip", museum=museum,
+                                 ref=ref)["entry"]
         if act == "unzip":
-            return museum.unzip_card(ref)
+            return _museum_query("unzip", museum=museum,
+                                 ref=ref)["entry"]
         if act == "companion":
             v = (verb or "").strip().lower()
             if v == "attach":
-                return museum.attach_companion(slug, ref, note=note)
+                return _museum_query("attach", museum=museum,
+                                     slug=slug, ref=ref,
+                                     note=note)["entry"]
             if v == "detach":
-                return museum.detach_companion(slug, ref)
+                return _museum_query("detach", museum=museum,
+                                     slug=slug, ref=ref)["entry"]
             if v == "list":
+                out = _museum_query("companions", museum=museum,
+                                    slug=slug)
                 return {"book": slug,
-                        "companions": museum.companions_for_book(slug)}
+                        "companions": out["companions"]}
             raise ValueError(
                 f"unknown companion verb {verb!r} — "
                 "attach | detach | list")
         if act == "cite":
-            return museum.cite(slug)
+            out = _museum_query("cite", museum=museum, slug=slug)
+            return {"book": slug, "artifacts": out["artifacts"],
+                    "count": out["cited_count"],
+                    "missing": out["missing"]}
         if act == "shelves":
             view = lib.central_library()
             return {**view, "card_text": _render_central(view)}
@@ -3549,7 +3611,9 @@ def register(registry: Any) -> None:
                 "tags": entry.get("tags") or [],
                 "progress_percent": entry.get("progress_percent", 0),
                 "classes": lib.book_classes(slug),
-                "companions": museum.companions_for_book(slug),
+                "companions": _museum_query(
+                    "companions", museum=museum,
+                    slug=slug)["companions"],
             }
             return {**view, "card_text": _render_book_open(view)}
         if act == "export":

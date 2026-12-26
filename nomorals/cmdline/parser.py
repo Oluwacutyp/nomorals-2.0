@@ -8120,7 +8120,8 @@ def _build_cmd_museum_168(sub: Any, _shared: dict[str, Any]) -> None:
                      "nm museum find <id>\\n"
                      "nm museum search <words>\\n"
                      "nm museum zip <id> | unzip <id>\\n"
-                     "nm museum attach <slug> <id> [note] | companions <slug> | cite <slug>\\n"
+                     "nm museum attach <slug> <id> [note] | detach <slug> <id> | companions <slug> | cite <slug>\\n"
+                     "nm museum status | shelves | actions | health\\n"
                      "nm museum send <id> — refused: sending needs a "
                      "live chat\\n"
                      "The same census as chat /museum, over the same "
@@ -8128,7 +8129,7 @@ def _build_cmd_museum_168(sub: Any, _shared: dict[str, Any]) -> None:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     museum_p.add_argument("museum_action", nargs="?", default=None,
-                          help="census, a shelf name, find, search, zip, unzip, attach, companions, cite, or send")
+                          help="census, status, shelves, actions, health, a shelf name, find, search, zip, unzip, attach, detach, companions, cite, or send")
     museum_p.add_argument("museum_rest", nargs="*", default=[],
                           help="action arguments (card id)")
     museum_p.add_argument("--json", action="store_true",
