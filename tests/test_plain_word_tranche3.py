@@ -78,7 +78,7 @@ class Tranche3ShapeTests(unittest.TestCase):
     def test_next_65_present_four_each(self):
         self.assertEqual(len(TRANCHE3), 65)
         self.assertEqual(len(set(TRANCHE3)), 65)
-        self.assertEqual(len(PLAIN_WORD_EXAMPLES), 130)
+        self.assertEqual(len(PLAIN_WORD_EXAMPLES), 195)
         for name in TRANCHE3:
             examples = PLAIN_WORD_EXAMPLES[name]
             self.assertEqual(len(examples), 4, name)
@@ -125,12 +125,12 @@ class Tranche3AuditTests(unittest.TestCase):
 
     def test_missing_and_status_counts(self):
         out = paraphrase_specs(RICH)
-        self.assertEqual(out["overlay_tools"], 130)
-        self.assertEqual(len(out["missing_overlay_tools"]), 126)
+        self.assertEqual(out["overlay_tools"], 195)
+        self.assertEqual(len(out["missing_overlay_tools"]), 191)
         self.assertIn("git_branch",
                       out["missing_overlay_tools"])
         status = plain_word_census("status")
-        self.assertEqual(status["overlay_tools"], 130)
+        self.assertEqual(status["overlay_tools"], 195)
 
     def test_receipt_deterministic(self):
         a = paraphrase_specs(RICH)["receipt_hash"]

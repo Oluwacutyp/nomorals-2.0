@@ -48,8 +48,8 @@ Method, enforced in code (Striker Breaker PR57 findings 1-11):
   with no distinguishing declared words is named
   human-authoring-required rather than drafted.
 * ``paraphrase`` scores every curated overlay utterance
-  (tranches 2-3: four per tool, question/indirect plus
-  synonym-led forms; 130 overlay tools) with the examples field excluded and
+  (tranches 2-4: four per tool, question/indirect plus
+  synonym-led forms; 195 overlay tools) with the examples field excluded and
   name tokens stripped, and reports form/verb/overlap
   diversity per tool. A paraphrase earns no credit from
   the overlay it lives in; overlay tools missing from the

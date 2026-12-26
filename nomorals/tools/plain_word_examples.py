@@ -46,7 +46,17 @@ literal extraction are not recovered, so the ranking is
 selection evidence, not registry truth. Compiler evidence
 over those static specs ranks 248/260 tranche-3 utterances
 first for their tool; the 12 misses are rival collisions
-the census paraphrase action keeps visible.
+the census paraphrase action keeps visible. Tranche 4
+(stacked on tranche 3) adds the next 65 tools in the same
+severity/margin order from that selection (all 65
+name_dependent; identical-description ``*_department``
+surfaces still excluded and named), four utterances each.
+Compiler evidence over the same static specs ranks 257/260
+tranche-4 utterances first for their tool; the 3 misses are
+rival collisions (tgbot_promote, llm_switch, reader_stats)
+kept visible. Diversity measured: every tranche-4 tool
+>=2 forms, >=3 leading verbs, zero flags, mean pairwise
+overlap 0.15, worst tool mean 0.27.
 
 The overlay is applied at registration (so catalogs and every
 surface see the examples on the spec), in the plain-word
@@ -199,6 +209,71 @@ PLAIN_WORD_EXAMPLES: dict[str, tuple[str, ...]] = {
     "visuals_action": ("render a real scene from the visuals surface", "probe the visuals system and measure the png", "what can the visuals surfaces do", "visual scene rendering please"),
     "studio_timeline_new": ("create a new multi track edit timeline", "start a timeline with video audio and text tracks", "can you set up a fresh editing timeline", "new edit timeline please"),
     "git_branch": ("show the current git branch and local branches", "which branch am i on", "can you list local branches here", "show branch status please now"),
+    "resend_report": ("resend that already built report zip to this chat", "send the finished report archive again", "can you deliver that existing report bundle once more", "repeat delivery of the built report please"),
+    "games": ("host a game we can play together", "invent a new game for this chat", "can you start a playable game session", "game night with a fresh invented game please"),
+    "llm_budget": ("show todays language model spending budget", "set the daily llm budget limit", "how much model budget remains today", "adjust the daily model spend cap please"),
+    "book_list": ("list every book on disk with progress", "show my local books and reading positions", "which books are stored here", "catalogue of books on disk please"),
+    "whatsapp_group_settings": ("make that whatsapp group announce only for admins", "restrict whatsapp group setting changes to admins", "can you lock who sends in that whatsapp group", "admin only posting on whatsapp please"),
+    "media_job_status": ("poll that background media job for progress", "check whether the media render finished", "how far along is that media job", "background media output status please"),
+    "fs_copy": ("copy this file inside the workspace", "duplicate that workspace file to the other folder", "can you make a second copy of this file", "file duplication in the workspace please"),
+    "write_rewrite": ("rewrite this passage in a sharper directed style", "revise that paragraph while keeping its meaning", "can you recast this prose more vividly", "directed passage rewrite please"),
+    "document_pdf": ("build a pdf document from these sections", "turn this shaped content into a pdf file", "can you make a titled pdf from that text", "pdf document generation please"),
+    "social_history": ("read recent message history from that chat", "show the last messages in this conversation", "what was said recently in that chat", "chat history recap please"),
+    "mcp_resources": ("list resources on that enabled mcp server", "read this resource from the external mcp server", "which resources does that mcp server expose", "mcp resource catalogue please"),
+    "tgbot_promote": ("promote her to admin through the telegram bot", "give that user bot granted admin rights", "can the bot make him a group admin", "bot admin promotion with a title please"),
+    "shorts_publish": ("publish the due planned shorts from my calendar", "post todays queued short videos now", "can you release the shorts that are due", "due shorts publication please"),
+    "onion_fetch": ("fetch that onion address through tor", "open this url over a tor circuit", "can you rotate the circuit and fetch that page", "tor routed page fetch please"),
+    "mcp_prompts": ("list prompts offered by that mcp server", "get this prompt template from the mcp server", "which prompt templates are available there", "mcp prompt catalogue please"),
+    "osint_graph": ("show the persistent identity correlation graph", "link these identifiers in the osint graph", "who connects to that identity in the graph", "identity correlation map please"),
+    "tgbot_admins": ("list group admins through the telegram bot", "show channel administrators via the bot", "who are the admins according to the bot", "bot reported admin roster please"),
+    "corpus": ("show the cracking corpus and learning loop", "add this sample to the cracking corpus", "what has the corpus learned lately", "cracking corpus status please"),
+    "failure_digest": ("read the failure learning digest", "rank evolution targets from recent failures", "which lessons should drive the next fixes", "failure digest with ranked targets please"),
+    "graph_query": ("query the code graph for who calls this function", "find where that symbol is defined in the graph", "can you trace callers through the code graph", "code graph ownership lookup please"),
+    "library_sources": ("show library sources as living seeds", "grow the library source list from these seeds", "which sources feed the library", "living library seed sources please"),
+    "research_cancel": ("cancel that queued background research job", "stop the running research task now", "can you abort that research job by id", "background research cancellation please"),
+    "service_status": ("health check the service connectors", "show which connectors are reachable", "are the service integrations healthy", "connector health status please"),
+    "reader_highlight": ("highlight this passage in the followed chapter", "list my highlights from that story", "can you export the highlighted passages", "chapter highlight collection please"),
+    "zip_create": ("zip these workspace files into an archive", "bundle that directory as a zip file", "can you compress those paths into one archive", "zip archive creation please"),
+    "photo_library": ("match these product photos to their skus", "show which photos belong to that product sku", "can you catalogue the product photo library", "photo to sku mapping please"),
+    "finance_import": ("import this bank statement csv into the ledger", "load those bank transactions from csv", "can you ingest the statement file into finance", "bank statement import please"),
+    "media_hub": ("orchestrate the whole media system in one call", "run the media hub workflow end to end", "can you coordinate media generation through the hub", "one call media orchestration please"),
+    "image_inpaint": ("inpaint the masked region of this image", "fill that masked area from my prompt", "can you repaint inside the image mask", "masked image inpainting please"),
+    "memory_unified_recall": ("recall memories and conversations across every chat", "search all chats and memories together for that", "what do we know from every conversation about this", "unified memory recall please"),
+    "report_publish": ("research this and send a formatted report to the chat", "create the pdf report and publish it there", "can you turn that research into a sent report", "report creation and delivery please"),
+    "verify_list": ("list available verifiers in the registry", "show every registered verification checker", "which verifiers can i run", "verifier registry catalogue please"),
+    "llm_switch": ("switch the active llm provider in the chain", "make that provider the live model route", "can you change which provider answers next", "provider switching please now"),
+    "git_diff": ("show the unified diff of the working tree", "display changes against that git ref", "what exactly changed in those files", "working tree diff please"),
+    "general_agent": ("run the general agent on this open ended job", "hand that unscoped task to the brain directed agent", "can you delegate this broad job generally", "general purpose agent run please"),
+    "gen_shot_to_timeline": ("drop that generated shot into the edit timeline", "insert the generated clip at this timeline position", "can you place that shot in the edit file", "generated shot timeline placement please"),
+    "fs_move": ("move this file inside the workspace", "rename that workspace directory", "can you relocate those files to the other folder", "workspace file move please"),
+    "web_fetch": ("fetch that url and return its text", "open this web page as plain text", "can you pull the readable content from that link", "web page text fetch please"),
+    "blender_live": ("steer my live blender session through mcp", "run this action in the open blender scene", "can you query the live blender operator session", "live blender control please"),
+    "shuffle": ("shuffle these names into random order", "randomise the order of that list", "can you mix up these choices fairly", "random shuffle please now"),
+    "reader_stats": ("show reading stats for followed stories", "how much have i read across serials", "can you summarise my story reading activity", "followed story statistics please"),
+    "fs_delete": ("delete this file inside the workspace", "remove that workspace directory", "can you erase those workspace paths", "workspace deletion please now"),
+    "story_bookmark": ("bookmark this place in the followed story", "list my bookmarks on that serial", "can you save this chapter position as a bookmark", "story bookmark collection please"),
+    "story_progress": ("show my progress on that followed story", "where am i in this serial right now", "can you check the chapter i reached", "followed story progress please"),
+    "finance_log": ("log this spend in the finance ledger", "record that income entry", "can you add this expense to my finances", "spend and income logging please"),
+    "workspace_control": ("control the virtual cpu farm", "scale the workspace compute workers", "can you adjust the virtual cpu capacity", "cpu farm control please"),
+    "presence_surfaces": ("list the available presence surfaces", "deliver this to that presence surface", "can you record feedback on the surface reaction", "presence surface delivery please"),
+    "studio_automation_batch": ("apply cut silences to many video files at once", "batch auto reframe those clips", "can you run that studio automation across the folder", "batch video automation please"),
+    "gen_shot": ("generate a video shot of a lagos street at night", "create an editing shot from this prompt", "can you generate that cinematic clip shot", "text to video shot generation please"),
+    "zip_send": ("zip those files and send the archive to the chat", "bundle that directory and deliver it on telegram", "can you archive and send this folder", "zip and send in one call please"),
+    "library_session": ("start a library reading session", "end my current reading session and record it", "can you track this reading sitting", "reading session tracking please"),
+    "social_send_file": ("send this file to that chat", "deliver the audio document to her conversation", "can you share that video file in the chat", "file delivery to chat please"),
+    "side_chat": ("open a persistent side conversation thread", "list my side chats and their topics", "can you continue that side thread", "side conversation management please"),
+    "briefing": ("give me the morning briefing digest", "summarise what happened overnight", "what should i know this morning", "overnight briefing please now"),
+    "backup_now": ("back up everything right now", "run an immediate backup on request", "can you snapshot the data now", "instant backup please now"),
+    "probe_overlimit": ("run the parity probe that returns over limit", "return the deliberately oversized probe result", "can you trigger the overlimit parity check", "over limit probe please"),
+    "git_status": ("show git working tree status", "which files are staged unstaged and untracked", "can you check the repository state and branch", "git status summary please"),
+    "lip_sync": ("lip sync this video to the new audio", "make the subjects lips match that voice track", "can you sync mouth movement with the speech", "lip synchronised video please"),
+    "builders_proxy_probe": ("health probe that builders proxy backend", "check this backend host and port over http", "can you ping the proxy backend endpoint", "backend health probe please"),
+    "disclose_contacts": ("find published security contacts for that domain", "look up security txt and rdap abuse contacts", "who should receive a security disclosure there", "security contact discovery please"),
+    "profile": ("switch which person profile this chat runs as", "show the active per person profile", "can you run as the household member profile", "profile switching please now"),
+    "document_text": ("build a plain text document from these sections", "turn this shaped content into a txt file", "can you make a titled text document", "plain text document generation please"),
+    "builders_proxy_health": ("show builders proxy department health", "report proxy specialists routes and deployments", "how healthy is the builders proxy system", "proxy health metrics please"),
+    "file_kind": ("detect this files format from magic bytes", "identify what kind of file that really is", "can you sniff the true format of this file", "magic byte file detection please"),
+    "shell_run": ("run this shell command in the sandboxed workspace", "execute that command and return its output", "can you run it in the workspace shell", "sandboxed shell execution please"),
 }
 
 def merge_examples(name: str, existing: object) -> list[str]:

@@ -50,7 +50,7 @@ TERSE = [spec("telegram_unban", "Unban a user."),
 
 class TrancheShapeTests(unittest.TestCase):
     def test_four_utterances_each(self):
-        self.assertEqual(len(PLAIN_WORD_EXAMPLES), 130)
+        self.assertEqual(len(PLAIN_WORD_EXAMPLES), 195)
         for name, examples in PLAIN_WORD_EXAMPLES.items():
             self.assertEqual(len(examples), 4, name)
             self.assertEqual(len(set(examples)), 4, name)
@@ -116,7 +116,7 @@ class ParaphraseAuditTests(unittest.TestCase):
     def test_missing_overlay_tools_named(self):
         out = paraphrase_specs(RICH)
         self.assertEqual(out["audited_tools"], 2)
-        self.assertEqual(len(out["missing_overlay_tools"]), 128)
+        self.assertEqual(len(out["missing_overlay_tools"]), 193)
         self.assertIn("git_commit",
                       out["missing_overlay_tools"])
 
@@ -130,14 +130,14 @@ class ParaphraseAuditTests(unittest.TestCase):
         out = plain_word_census("paraphrase", specs=RICH)
         self.assertTrue(out["ok"], out)
         self.assertFalse(out["executed"])
-        self.assertEqual(out["overlay_tools"], 130)
+        self.assertEqual(out["overlay_tools"], 195)
         self.assertFalse(plain_word_census(
             "paraphrase", tool="no_such_tool",
             specs=RICH)["ok"])
         self.assertFalse(plain_word_census(
             "paraphrase", limit=0, specs=RICH)["ok"])
         status = plain_word_census("status")
-        self.assertEqual(status["overlay_tools"], 130)
+        self.assertEqual(status["overlay_tools"], 195)
 
     def test_compiler_uses_paraphrase(self):
         plan = compile_intent(
