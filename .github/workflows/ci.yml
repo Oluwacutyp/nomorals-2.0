@@ -37,5 +37,6 @@ jobs:
     uses: ./.github/workflows/shared-ci.yml
     with:
       python-versions: '["3.11", "3.12"]'
-      shards: "[0, 1]"
+      shards: "[0, 1, 2, 3, 4, 5, 6, 7]"
+      shard-count: 8
       suite-timeout-minutes: 90

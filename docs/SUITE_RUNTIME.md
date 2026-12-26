@@ -3,7 +3,7 @@
 ## Runner (Reliability Batch A)
 
 The canonical runner is **pytest** over `tests/`, sharded
-deterministically by file in CI (2 shards). `unittest discover` only
+deterministically by file in CI (8 shards per Python version). `unittest discover` only
 executed `TestCase` classes and silently never ran ~15k collected
 plain-function tests; pytest executes both populations, and each CI
 shard records its executed-vs-collected counts.
@@ -12,12 +12,12 @@ shard records its executed-vs-collected counts.
 
 - **Date:** 2026-12-24, wave-76 working tree
 - **Test files:** 3,155 (`tests/test_*.py`)
-- **Test functions:** 61,627 test functions (`def test_` in
+- **Test functions:** 61,628 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo :** 2,953,810 non-blank, non-comment lines across 7,309 files (1,987,711 lines in `nomorals/` across 4,111 files)
+- **Python in repo :** 2,953,825 non-blank, non-comment lines across 7,309 files (1,987,711 lines in `nomorals/` across 4,111 files)
 - **Tool census:** 1188 tools (measured live 2026-12-23 wave-29
   integrator, isolated venv): 1188 names, 0 failed
   modules, 83 needs-brain; 254 `nm` CLI
@@ -75,13 +75,11 @@ mkdir -p ~/workspace/suite-runs/tmpdir
 TMPDIR=~/workspace/suite-runs/tmpdir python3 -m pytest tests -q \
   --junitxml=/tmp/junit-full.xml > ~/workspace/suite-runs/full-run.log 2>&1
 echo "exit=$?"
-# Sharded form (the CI shape, 2 shards):
+# Sharded form (the CI shape, 8 shards; shard 0 shown):
 TMPDIR=~/workspace/suite-runs/tmpdir python3 -m pytest tests --collect-only -q \
   | grep -oE '^tests/[^:]+\.py' | sort -u > /tmp/all_files.txt
-awk 'NR % 2 == 0' /tmp/all_files.txt > /tmp/shard0.txt
-awk 'NR % 2 == 1' /tmp/all_files.txt > /tmp/shard1.txt
+awk 'NR % 8 == 0' /tmp/all_files.txt > /tmp/shard0.txt
 TMPDIR=~/workspace/suite-runs/tmpdir python3 -m pytest $(cat /tmp/shard0.txt) -q --junitxml=/tmp/junit-s0.xml
-TMPDIR=~/workspace/suite-runs/tmpdir python3 -m pytest $(cat /tmp/shard1.txt) -q --junitxml=/tmp/junit-s1.xml
 ```
 
 Record here when it lands: date, HEAD, executed, collected, passed,
@@ -120,11 +118,19 @@ in `schema_migrations_audit` and neither weakens the guard generally:
 
 ## Stated budget
 
-**90 minutes.** Enforced by `timeout-minutes: 90` on the CI suite step
-(`.github/workflows/ci.yml`). A run exceeding 90 minutes fails the
-budget — it is not merely slow. Measured 59 minutes on 2026-10-14
-leaves ~50% headroom — against the retired population, not the current
-one.
+**90 minutes per shard step.** Enforced by `timeout-minutes: 90` on
+the CI suite step (`.github/workflows/ci.yml`). A run exceeding 90
+minutes fails the budget — it is not merely slow. Measured 59 minutes
+on 2026-10-14 leaves ~50% headroom — against the retired population,
+not the current one. At 2 shards per Python version every shard timed
+out at 90 minutes with no verdict (PR24 run 51835380399, PR25 run
+51842577099, PR26 run 51852244614, PR27 run 51880769451 shard 0;
+2026-12-25/26): ~61k tests run serially per Python version do not fit
+2x90 minutes, and each shard also paid repeated full collections.
+The shard count is therefore 8 per Python version (same population,
+same 90-minute step budget, slowest tests named via `--durations=25`);
+per-shard wall time on the first 8-shard runs is owed here before any
+budget claim is made.
 
 ## Temp-disk requirement
 
@@ -311,5 +317,5 @@ executed 61,972, passed 60,881, failed 0, errors 0,
 skipped 1,091.** Recorded green at wave-80 tree; live proof
 with Stephanie still owed (WA buttons tap, sparks, arena).
 
-Census 61,627 test functions / 3,155 test files; commands 1016
+Census 61,628 test functions / 3,155 test files; commands 1016
 (566 public), parity missing 0.
