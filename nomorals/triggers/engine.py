@@ -1126,8 +1126,10 @@ class TriggerEngine:
         ``parallel`` | ``single`` | ``queued``; ``poll_s`` overrides the
         engine poll interval for this trigger's source.
         """
-        if not str(name or "").strip():
+        if not isinstance(name, str) or not name.strip():
             raise TriggerError("trigger needs a name")
+        if not isinstance(enabled, bool):
+            raise TriggerError("enabled must be a boolean")
         spec = validate_trigger_spec(
             source, condition, action, action_params, cooldown_s=cooldown_s,
             conditions=conditions, mode=mode, poll_s=poll_s)
@@ -1166,6 +1168,16 @@ class TriggerEngine:
         """
         from .templates import render_template
 
+        if params is not None and not isinstance(params, dict):
+            raise TriggerError("template params must be an object")
+        if "enabled" in overrides and not isinstance(
+                overrides["enabled"], bool):
+            raise TriggerError("enabled must be a boolean")
+        for _key in ("cooldown_s", "poll_s"):
+            if _key in overrides and (
+                    isinstance(overrides[_key], bool)
+                    or not isinstance(overrides[_key], (int, float))):
+                raise TriggerError(f"{_key} must be a number")
         spec = render_template(template_name, params)
         name = str(overrides.pop("name", None) or spec.get("name")
                    or template_name)
@@ -1175,8 +1187,9 @@ class TriggerEngine:
             dict(spec.get("condition") or {}),
             str(spec.get("action") or "notify"),
             dict(spec.get("action_params") or {}),
-            cooldown_s=float(spec.get("cooldown_s") or 0.0),
-            enabled=bool(overrides.pop("enabled", True)),
+            cooldown_s=float(overrides.pop(
+                "cooldown_s", spec.get("cooldown_s") or 0.0)),
+            enabled=overrides.pop("enabled", True),
             conditions=overrides.pop("conditions", None),
             mode=str(overrides.pop("mode", "parallel")),
             poll_s=float(overrides.pop("poll_s",
@@ -1203,6 +1216,8 @@ class TriggerEngine:
         return removed
 
     def set_enabled(self, trigger_id: str, enabled: bool) -> Trigger:
+        if not isinstance(enabled, bool):
+            raise TriggerError("enabled must be a boolean")
         trigger = self.store.get(trigger_id)
         if trigger is None:
             raise TriggerError(f"unknown trigger {trigger_id!r}")
