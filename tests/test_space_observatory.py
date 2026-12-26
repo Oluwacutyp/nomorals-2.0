@@ -1080,5 +1080,368 @@ class SpaceObservatoryPlanetsEclipsesStarsTests(unittest.TestCase):
             self.assertIsNone(out["rungs"][action])
 
 
+class SpaceObservatorySkyCatalogSunSeasonsTests(unittest.TestCase):
+    """constellations / deep_sky / sun / seasons local slice."""
+
+    def test_constellations_catalog_and_observer_sort(self):
+        out = call("constellations", limit=25, latitude=6.45,
+                   longitude=3.39)
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["catalog_size"], 39)
+        self.assertEqual(out["iau_total"], 88)
+        self.assertEqual(out["total_matched"], 39)
+        self.assertTrue(out["more_named"])
+        elevations = [r["observer"]["elevation_deg"]
+                      for r in out["constellations"]]
+        self.assertEqual(elevations,
+                         sorted(elevations, reverse=True))
+        for row in out["constellations"]:
+            self.assertTrue(
+                0 < row["area_sq_deg_approx"] < 1400)
+            self.assertIn(row["best_evening_month_approx"],
+                          ("January", "February", "March",
+                           "April", "May", "June", "July",
+                           "August", "September", "October",
+                           "November", "December"))
+            self.assertEqual(row["provenance"]["evidence"],
+                             "local_computed")
+        self.assertIn("NOT IAU", out["model_note"])
+
+    def test_constellations_search_zero_and_caps(self):
+        out = call("constellations", query="orion",
+                   latitude=6.45, longitude=3.39)
+        self.assertEqual(out["count"], 1)
+        row = out["constellations"][0]
+        self.assertEqual(row["brightest_star"], "Rigel")
+        self.assertEqual(row["best_evening_month_approx"],
+                         "December")
+        self.assertFalse(row["centre_circumpolar"])
+        self.assertFalse(row["centre_never_rises"])
+        out = call("constellations", query="UMa")
+        self.assertEqual(out["constellations"][0]
+                         ["constellation"], "Ursa Major")
+        # Southern centre never rises from far-north latitude;
+        # Ursa Minor centre is circumpolar from Lagos-north
+        # latitudes well above the equator.
+        out = call("constellations", query="crux",
+                   latitude=80.0, longitude=0.0)
+        self.assertTrue(out["constellations"][0]
+                        ["centre_never_rises"])
+        out = call("constellations", query="ursa minor",
+                   latitude=51.5, longitude=0.0)
+        self.assertTrue(out["constellations"][0]
+                        ["centre_circumpolar"])
+        out = call("constellations", query="krypton")
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["count"], 0)
+        self.assertTrue(out["zero_results_named"])
+        self.assertIn("88 IAU", out["zero_note"])
+        self.assertFalse(call("constellations",
+                              query="x" * 201)["ok"])
+        self.assertFalse(call("constellations", limit=26)["ok"])
+        self.assertFalse(call("constellations", latitude=6.45)
+                         ["ok"])
+
+    def test_deep_sky_catalog_order_and_moon(self):
+        out = call("deep_sky", limit=25, latitude=6.45,
+                   longitude=3.39)
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["catalog_size"], 36)
+        self.assertEqual(out["messier_total"], 110)
+        mags = [r["visual_magnitude_approx"]
+                for r in out["deep_sky"]]
+        self.assertEqual(mags, sorted(mags))
+        self.assertEqual(out["deep_sky"][0]["designation"],
+                         "M45")
+        for row in out["deep_sky"]:
+            self.assertTrue(
+                0 <= row["moon_separation_deg_approx"] <= 180)
+            self.assertTrue(
+                0 <= row["moon_illumination_percent"] <= 100)
+            self.assertGreater(row["distance_ly_approx"], 0)
+            self.assertEqual(row["provenance"]["evidence"],
+                             "local_computed")
+        self.assertIn("36 of", out["model_note"])
+
+    def test_deep_sky_search_designation_type_zero(self):
+        out = call("deep_sky", query="M31")
+        self.assertEqual(out["count"], 1)
+        row = out["deep_sky"][0]
+        self.assertEqual(row["name"], "Andromeda Galaxy")
+        self.assertGreater(row["distance_ly_approx"], 2_000_000)
+        out = call("deep_sky", query="galaxy", limit=25)
+        self.assertGreaterEqual(out["total_matched"], 10)
+        self.assertTrue(all("galaxy" in r["type"]
+                            for r in out["deep_sky"]))
+        out = call("deep_sky", query="orion")
+        self.assertEqual([r["designation"]
+                          for r in out["deep_sky"]], ["M42"])
+        out = call("deep_sky", query="globular cluster",
+                   limit=25)
+        self.assertTrue(all(r["type"] == "globular cluster"
+                            for r in out["deep_sky"]))
+        self.assertGreaterEqual(out["total_matched"], 5)
+        out = call("deep_sky", query="m999")
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["count"], 0)
+        self.assertTrue(out["zero_results_named"])
+        self.assertFalse(call("deep_sky", limit=0)["ok"])
+        self.assertFalse(call("deep_sky", query="x" * 201)
+                         ["ok"])
+
+    def test_sun_position_and_equation_of_time_anchors(self):
+        # Known equation-of-time extrema: about -14 min near
+        # Feb 11, about +16 min near Nov 3 (sundial vs clock).
+        for (month, day), lo, hi in (((2, 11), -16, -12),
+                                     ((11, 3), 14, 18)):
+            ts = datetime(2026, month, day, 12,
+                          tzinfo=timezone.utc).timestamp()
+            out = space_observatory("sun", _fetch=fetch,
+                                    _now=lambda ts=ts: ts)
+            self.assertTrue(lo < out[
+                "equation_of_time_minutes_approx"] < hi,
+                (month, out["equation_of_time_minutes_approx"]))
+        # Solstice declinations approach +/- obliquity.
+        for (month, day), sign in (((6, 21), 1), ((12, 21), -1)):
+            ts = datetime(2026, month, day, 12,
+                          tzinfo=timezone.utc).timestamp()
+            out = space_observatory("sun", _fetch=fetch,
+                                    _now=lambda ts=ts: ts)
+            self.assertTrue(
+                23.0 < sign * out["declination_deg"] < 23.6)
+            self.assertTrue(0.98 < out["distance_au"] < 1.02)
+            self.assertTrue(
+                31 < out["angular_diameter_arcmin"] < 33)
+            self.assertEqual(
+                out["subsolar_point"]["latitude_deg"],
+                out["declination_deg"])
+            self.assertEqual(out["provenance"]["evidence"],
+                             "local_computed")
+        self.assertIn("never look at the Sun",
+                      out["model_note"])
+
+    def test_sun_day_lagos_and_equator(self):
+        out = call("sun", latitude=6.45, longitude=3.39)
+        self.assertTrue(out["ok"])
+        day = out["day"]
+        self.assertEqual(day["utc_date"], "2026-12-26")
+        self.assertTrue(day["sunrise_utc_approx"]
+                        .startswith("2026-12-26T05:"))
+        self.assertTrue(day["sunset_utc_approx"]
+                        .startswith("2026-12-26T17:"))
+        # December day in Lagos is shorter than June day.
+        self.assertTrue(11.4 < day["day_length_hours_approx"]
+                        < 12.0)
+        self.assertTrue(55 < day["max_elevation_deg"] < 65)
+        for label in ("civil_twilight", "nautical_twilight",
+                      "astronomical_twilight"):
+            self.assertEqual(
+                len(day["crossings_utc_approx"][label]), 2,
+                label)
+        self.assertIn("normal", day["regime"])
+        ts = datetime(2026, 3, 20, 12,
+                      tzinfo=timezone.utc).timestamp()
+        out = space_observatory("sun", latitude=0.0,
+                                longitude=0.0, _fetch=fetch,
+                                _now=lambda: ts)
+        # Equator at equinox: ~12h07 with the -0.833 deg
+        # threshold, Sun essentially overhead at noon.
+        self.assertTrue(12.0 < out["day"]
+                        ["day_length_hours_approx"] < 12.3)
+        self.assertGreater(out["day"]["max_elevation_deg"], 85)
+
+    def test_sun_polar_day_night_and_white_nights_named(self):
+        cases = ((80.0, 6, "polar day"),
+                 (80.0, 12, "polar night"),
+                 (-80.0, 12, "polar day"),
+                 (65.0, 6, "no astronomical night"))
+        for lat, month, regime in cases:
+            ts = datetime(2026, month, 21, 12,
+                          tzinfo=timezone.utc).timestamp()
+            out = space_observatory(
+                "sun", latitude=lat, longitude=0.0,
+                _fetch=fetch, _now=lambda ts=ts: ts)
+            self.assertIn(regime, out["day"]["regime"],
+                          (lat, month, out["day"]))
+            if "polar" in regime:
+                self.assertIsNone(
+                    out["day"]["day_length_hours_approx"])
+                self.assertIsNone(
+                    out["day"]["sunrise_utc_approx"])
+        self.assertFalse(call("sun", latitude=91,
+                              longitude=0)["ok"])
+        self.assertFalse(call("sun", longitude=3.39)["ok"])
+
+    def test_seasons_known_2026_instants(self):
+        start = datetime(2026, 1, 1,
+                         tzinfo=timezone.utc).timestamp()
+        out = space_observatory("seasons", days=400, limit=25,
+                                _fetch=fetch,
+                                _now=lambda: start)
+        self.assertTrue(out["ok"])
+        got = [(r["event"], r["at_utc_approx"][:10])
+               for r in out["events"]]
+        # Known 2026 calendar: perihelion Jan 3, March
+        # equinox Mar 20, June solstice Jun 21, aphelion
+        # Jul 6 (model Jul 5-6), September equinox Sep 23,
+        # December solstice Dec 21.
+        self.assertEqual(got[:6], [
+            ("Perihelion", "2026-01-03"),
+            ("March equinox", "2026-03-20"),
+            ("June solstice", "2026-06-21"),
+            ("Aphelion", "2026-07-05"),
+            ("September equinox", "2026-09-23"),
+            ("December solstice", "2026-12-21"),
+        ])
+        by_event = {r["event"]: r for r in out["events"]}
+        self.assertTrue(0.982 < by_event["Perihelion"]
+                        ["earth_sun_distance_au"] < 0.985)
+        self.assertTrue(1.015 < by_event["Aphelion"]
+                        ["earth_sun_distance_au"] < 1.018)
+        self.assertEqual(by_event["June solstice"]
+                         ["season_starting_northern"], "summer")
+        self.assertEqual(by_event["June solstice"]
+                         ["season_starting_southern"], "winter")
+        for row in out["events"]:
+            self.assertEqual(row["provenance"]["evidence"],
+                             "local_computed")
+        self.assertIn("not an almanac", out["model_note"])
+
+    def test_seasons_current_filter_caps_zero(self):
+        out = call("seasons", days=400, limit=25)
+        current = out["current_astronomical_season"]
+        self.assertEqual(current["northern_hemisphere"],
+                         "winter")
+        self.assertEqual(current["southern_hemisphere"],
+                         "summer")
+        self.assertEqual(out["events"][0]["event"],
+                         "Perihelion")
+        out = call("seasons", query="solstice", days=400,
+                   limit=25)
+        self.assertTrue(all(r["kind"] == "solstice"
+                            for r in out["events"]))
+        self.assertEqual(out["total_events"], 2)
+        out = call("seasons", query="equinox", days=400,
+                   limit=25)
+        self.assertEqual(out["total_events"], 2)
+        self.assertFalse(call("seasons", query="monsoon")
+                         ["ok"])
+        self.assertFalse(call("seasons", days=1096)["ok"])
+        self.assertFalse(call("seasons", days=0)["ok"])
+        self.assertFalse(call("seasons", days=True)["ok"])
+        out = call("seasons", days=7)
+        self.assertTrue(out["ok"])
+        # Perihelion is ~9 days after NOW, so a 7-day window
+        # is honestly empty.
+        self.assertEqual(out["count"], 0)
+        self.assertTrue(out["zero_results_named"])
+
+    def test_ask_constellations_deep_sky_sun_seasons(self):
+        parsed = parse_ask(
+            "constellations tonight at 6.45, 3.39")
+        self.assertEqual(parsed["action"], "constellations")
+        self.assertEqual(parsed["latitude"], 6.45)
+        self.assertEqual(parse_ask("constellation orion"),
+                         {"action": "constellations",
+                          "query": "orion"})
+        self.assertEqual(
+            parse_ask("is orion up at 6.45, 3.39")["action"],
+            "constellations")
+        parsed = parse_ask("deep sky tonight at 6.45, 3.39")
+        self.assertEqual(parsed["action"], "deep_sky")
+        self.assertEqual(parse_ask("messier 31"),
+                         {"action": "deep_sky", "query": "m31"})
+        self.assertEqual(parse_ask("m42")["query"], "m42")
+        self.assertEqual(parse_ask("andromeda galaxy")
+                         ["action"], "deep_sky")
+        self.assertEqual(parse_ask("pleiades")["action"],
+                         "deep_sky")
+        self.assertEqual(parse_ask("galaxies tonight"),
+                         {"action": "deep_sky",
+                          "query": "galaxy"})
+        parsed = parse_ask("sunrise at 6.45, 3.39")
+        self.assertEqual((parsed["action"],
+                          parsed["latitude"]),
+                         ("sun", 6.45))
+        self.assertEqual(parse_ask("day length at 6.45, 3.39")
+                         ["action"], "sun")
+        self.assertEqual(parse_ask("where is the sun")
+                         ["action"], "sun")
+        self.assertEqual(parse_ask("next solstice"),
+                         {"action": "seasons", "days": 400,
+                          "query": "solstice"})
+        self.assertEqual(parse_ask("when is the equinox")
+                         ["query"], "equinox")
+        self.assertEqual(parse_ask("perihelion")["query"],
+                         "perihelion")
+        # Earlier routes unshadowed.
+        self.assertEqual(parse_ask("stars in orion"),
+                         {"action": "stars", "query": "orion"})
+        self.assertEqual(parse_ask("solar eclipse")["action"],
+                         "eclipses")
+        self.assertEqual(parse_ask("space weather")["action"],
+                         "solar")
+        self.assertEqual(parse_ask("moon phase")["action"],
+                         "moon")
+        self.assertEqual(parse_ask("where is jupiter")
+                         ["action"], "planets")
+        self.assertEqual(parse_ask("aurora tonight")["action"],
+                         "solar")
+        self.assertEqual(
+            parse_ask("meteor showers next 60 days")["action"],
+            "meteors")
+        self.assertEqual(parse_ask("where is sirius")["action"],
+                         "stars")
+        out = call("ask", text="messier 31")
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["deep_sky"][0]["designation"],
+                         "M31")
+        out = call("ask", text="next solstice")
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["events"][0]["kind"], "solstice")
+        out = call("ask", text="sunrise at 6.45, 3.39")
+        self.assertTrue(out["ok"])
+        self.assertIsNotNone(out["day"]["sunrise_utc_approx"])
+
+    def test_sky_brief_includes_new_local_lanes(self):
+        out = call("sky_brief", latitude=6.45, longitude=3.39)
+        self.assertTrue(out["ok"])
+        for lane in ("constellations", "deep_sky", "sun",
+                     "seasons"):
+            self.assertIn(lane, out)
+            self.assertEqual(
+                out[lane]["provenance"]["evidence"],
+                "local_computed", lane)
+        self.assertEqual(out["constellations"]["count"], 10)
+        self.assertEqual(out["deep_sky"]["count"], 10)
+        self.assertIsNotNone(out["sun"]["day"]
+                             ["sunrise_utc_approx"])
+        self.assertGreater(out["seasons"]["total_events"], 0)
+
+    def test_status_and_sources_new_surface(self):
+        out = call("status")
+        for action in ("constellations", "deep_sky", "sun",
+                       "seasons"):
+            self.assertIn(action, out["actions"])
+        self.assertEqual(out["caps"]["season_days"],
+                         "1..1095")
+        self.assertEqual(out["caps"]["constellations_catalog"],
+                         "39 of 88")
+        self.assertEqual(out["caps"]["deep_sky_catalog"],
+                         "36 of 110")
+        out = call("sources")
+        for action in ("constellations", "deep_sky", "sun",
+                       "seasons"):
+            self.assertIn(action,
+                          out["local_actions_no_network"])
+            self.assertIsNone(out["rungs"][action])
+        # No new hosts: allowlist unchanged from predecessor.
+        self.assertEqual(out["allowed_hosts"], [
+            "api.wheretheiss.at", "celestrak.org",
+            "exoplanetarchive.ipac.caltech.edu",
+            "ll.thespacedevs.com", "services.swpc.noaa.gov",
+            "ssd-api.jpl.nasa.gov"])
+
+
 if __name__ == "__main__":
     unittest.main()
