@@ -128,7 +128,9 @@ class TriageEngine:
                 "title": str(raw.get("title", "")),
                 "body": str(raw.get("body", "")),
                 "state": str(raw.get("state", "open")),
-                "labels": list(raw.get("labels") or []),
+                "labels": ([raw["labels"]]
+                           if isinstance(raw.get("labels"), str)
+                           else list(raw.get("labels") or [])),
                 "author": str(raw.get("author", "")),
                 "author_association": str(
                     raw.get("author_association", "")),

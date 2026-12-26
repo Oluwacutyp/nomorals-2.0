@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import threading
 import time
 from pathlib import Path
@@ -49,9 +50,14 @@ def triage_path(settings: Any = None) -> Path:
     """The triage store path, honoring the runtime settings home."""
     if settings is not None:
         home = getattr(settings, "home_path", None)
-        if home is not None:
-            return Path(home) / "triage" / "triage.json"
-    return Path.home() / ".nomorals" / "triage" / "triage.json"
+        # Blank home never means the working directory.
+        if home is not None and str(home).strip():
+            return Path(str(home).strip()).expanduser() / "triage" / "triage.json"
+    env_home = (os.environ.get("NM_HOME") or "").strip() or \
+        (os.environ.get("NOMORALS_HOME") or "").strip()
+    base = Path(env_home).expanduser() if env_home else \
+        Path.home() / ".nomorals"
+    return base / "triage" / "triage.json"
 
 
 def item_key(repo: str, number: int) -> str:
@@ -91,6 +97,21 @@ class TriageStore:
                 loaded = json.loads(self.path.read_text())
                 if not isinstance(loaded, dict):
                     raise ValueError("triage store is not a JSON object")
+                # Wrong-shaped fields are corruption, not data:
+                # a bare-string repos would char-split on read.
+                if not (isinstance(loaded.get("repos", []), list)
+                        and all(isinstance(r, str)
+                                for r in loaded.get("repos", []))
+                        and isinstance(loaded.get("items", {}), dict)
+                        and all(isinstance(loaded.get(k, []), list)
+                                for k in ("groups", "candidates",
+                                          "decisions", "writes",
+                                          "ruled_out"))
+                        and not isinstance(
+                            loaded.get("next_decision", 1), bool)
+                        and isinstance(
+                            loaded.get("next_decision", 1), int)):
+                    raise ValueError("triage store shape is damaged")
             except (ValueError, OSError):
                 # Recovery: preserve the corrupt bytes for forensics,
                 # flag it, start from a blank schema — never a
@@ -108,7 +129,8 @@ class TriageStore:
             merged.update(loaded)
             # Migration: pre-versioning files gain the current
             # schema_version; unknown future keys are preserved.
-            if not isinstance(merged.get("schema_version"), int):
+            if isinstance(merged.get("schema_version"), bool) or \
+                    not isinstance(merged.get("schema_version"), int):
                 merged["schema_version"] = SCHEMA_VERSION
             self.data = merged
 

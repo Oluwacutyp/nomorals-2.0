@@ -132,15 +132,21 @@ class IssueInput:
 
     @classmethod
     def from_dict(cls, row: dict[str, Any]) -> IssueInput:
+        def _int(value: Any) -> int:
+            return 0 if isinstance(value, bool) else int(value or 0)
+
+        labels = row.get("labels") or []
         return cls(
-            number=int(row.get("number") or 0),
+            number=_int(row.get("number")),
             title=str(row.get("title") or ""),
             url=str(row.get("url") or ""),
             created_at=row.get("created_at"),
             updated_at=row.get("updated_at"),
-            comments=int(row.get("comments") or 0),
-            reactions=int(row.get("reactions") or 0),
-            labels=[str(label) for label in (row.get("labels") or [])],
+            comments=_int(row.get("comments")),
+            reactions=_int(row.get("reactions")),
+            # A bare string is one label, never char-split.
+            labels=[labels] if isinstance(labels, str) else
+            [str(label) for label in labels],
             author_association=str(
                 row.get("author_association") or ""),
         )
@@ -435,4 +441,5 @@ def rank_issues(issues: list[IssueInput],
 
     ranked.sort(key=sort_key, reverse=True)
     urgency = float(sum(row.score for row in ranked[:5]))
-    return ranked[:keep], urgency, critical
+    # keep=0 is unlimited (owner call), never one row.
+    return (ranked if keep <= 0 else ranked[:keep]), urgency, critical

@@ -214,6 +214,15 @@ def headline(signals: Signals) -> str:
     return "reviewable"
 
 
+def _clean_bool(value: Any, default: bool = False) -> bool:
+    """Stored bool; the string 'false' is False, never truthy."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "y")
+    return default if value is None else bool(value)
+
+
 @dataclass
 class PrConfig:
     """Tunable thresholds, with the source's defaults."""
@@ -231,9 +240,10 @@ class PrConfig:
                                      HIGH_QUALITY_DEFAULT)),
             frequent_over=int(row.get("frequent_over",
                                       FREQUENT_OVER_DEFAULT)),
-            people_toml_is_core=bool(
-                row.get("people_toml_is_core", True)),
-            sensitive_paths=(tuple(str(p) for p in paths)
+            people_toml_is_core=_clean_bool(
+                row.get("people_toml_is_core"), True),
+            sensitive_paths=((paths,) if isinstance(paths, str)
+                             else tuple(str(p) for p in paths)
                              if paths is not None
                              else SENSITIVE_PATHS_DEFAULT),
         )
@@ -259,10 +269,10 @@ class AuthorFacts:
         return cls(
             login=str(row.get("login") or ""),
             permission=row.get("permission"),
-            listed=bool(row.get("listed")),
+            listed=_clean_bool(row.get("listed")),
             landed_here=int(row.get("landed_here") or 0),
             landed_total=int(row.get("landed_total") or 0),
-            counts_complete=bool(row.get("counts_complete")),
+            counts_complete=_clean_bool(row.get("counts_complete")),
         )
 
 

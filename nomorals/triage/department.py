@@ -984,7 +984,8 @@ def urgency_rank(items: Sequence[dict[str, Any]], *,
         detail=f"{len(inputs)} scored, {critical} critical",
         latency_ms=(time.perf_counter() - started) * 1000)
     return {"ok": True, "department": DEPARTMENT,
-            "ranked": ranked[:max(1, int(keep))],
+            # keep=0 is unlimited (owner call), never one row.
+            "ranked": ranked if int(keep) <= 0 else ranked[:int(keep)],
             "urgency": urgency_total, "critical": critical,
             "scored": len(inputs)}
 
@@ -1108,7 +1109,8 @@ def audit_stale_decisions(store: Any, *,
     for decision in store.decisions(status="open"):
         created = decision.get("created_at")
         stamp: float | None = None
-        if isinstance(created, (int, float)):
+        if isinstance(created, (int, float)) and \
+                not isinstance(created, bool):
             stamp = float(created)
         elif isinstance(created, str) and created:
             try:
