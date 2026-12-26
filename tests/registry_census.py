@@ -202,6 +202,8 @@ NEEDS_BRAIN_UNDECLARED_CEILING = 1167
 #: countdown,chain,traditions}; measured live 2026-12-24).
 #: 1016 after convtxt picker lane (+ /convtxt alias kind,
 #: owner-only; measured live 2026-12-25).
+#: 1019 after places chat door (+ /places, /food, /hotels,
+#: owner-only like /weather; public census unchanged).
 #: Graph declarations ratchet (2026-12-25): per dimension
 #: (inputs/outputs/cost/latency/idempotency/surfaces), how many of
 #: the TOOL_CENSUS tools author-DECLARED the dimension
@@ -260,7 +262,7 @@ GRAPH_UNKNOWN_CEILING = {
     "surfaces": 0,
 }
 
-CONTROL_COMMAND_CENSUS = 1016
+CONTROL_COMMAND_CENSUS = 1019
 
 #: Public (non-owner-only) commands: len(PUBLIC_COMMANDS).
 #: 340 after slices 36-39 (337 after phone-osint).

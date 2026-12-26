@@ -19107,6 +19107,8 @@ class PartnerRuntime(
             return self._control_finance(command.tail or arg, chat_key=chat_key)
         if kind == "weather":
             return self._control_weather(command.tail or arg)
+        if kind in {"places", "food", "hotels"}:
+            return self._control_places(command.tail or arg, kind=kind)
         if kind == "tz":
             return self._control_tz(command.tail or arg)
         if kind == "task":

@@ -81,6 +81,103 @@ class RuntimeLiveMixin:
         return format_weather_query(
             weather_query("now", place=sub, units=units))
 
+    # ── places: food / hotels / places search ─────────────────────────
+    def _control_places(self, tail: str, kind: str = "places") -> str:
+        """/places [status|home] | /places <category> [query]
+        [in <near>] | /places <query> [in <near>] | /food … |
+        /hotels … — search only over the places composition
+        (identical answers to the HTTP/brain/CLI doors).
+
+        Owner-only by scope (not in PUBLIC_COMMANDS, like
+        /weather): the live search spends the owner's
+        federation policy, so a stranger never reaches it.
+        Booking-shaped verbs surface the composition's
+        ``spend_gate`` refusal; policy-off surfaces
+        ``not_configured`` naming the env; garbage flags refuse
+        by name here, range refusal stays composition
+        ``bad_input``. No silent default city: a category with
+        no query and no near refuses in the composition.
+        """
+        from ...tools.places import format_places_query, places_query
+
+        categories = {
+            "food": "food", "restaurant": "food",
+            "restaurants": "food", "cafe": "cafe",
+            "cafes": "cafe", "hotel": "hotel",
+            "hotels": "hotel", "stay": "hotel",
+            "stays": "hotel", "lodging": "hotel",
+            "grocery": "grocery", "groceries": "grocery",
+            "supermarket": "grocery", "pharmacy": "pharmacy",
+            "place": "place", "poi": "place",
+        }
+        usage = ("usage: /places [status|home] | /places "
+                 "food|cafe|hotel|grocery|pharmacy|place "
+                 "[query] [in <near>] [--limit N] "
+                 "[--offset N] | /food [query] [in <near>] | "
+                 "/hotels [query] [in <near>]")
+        words = (tail or "").strip().split()
+        limit, offset = 10, 0
+        rest: list[str] = []
+        i = 0
+        while i < len(words):
+            word = words[i]
+            if word in ("--limit", "--offset"):
+                if i + 1 >= len(words) \
+                        or not words[i + 1].isdigit():
+                    return (f"places: {word} needs a whole "
+                            f"number\n{usage}")
+                if word == "--limit":
+                    limit = int(words[i + 1])
+                else:
+                    offset = int(words[i + 1])
+                i += 2
+            elif word.startswith("--"):
+                return f"places: unknown flag {word!r}\n{usage}"
+            else:
+                rest.append(word)
+                i += 1
+        text = " ".join(rest).strip()
+        verb, _, after = text.partition(" ")
+        verb, after = verb.lower(), after.strip()
+
+        if kind in ("food", "hotels"):
+            action = "food" if kind == "food" else "hotel"
+            body = text
+        elif not text or verb in ("status", "home"):
+            if after:
+                return (f"places: {verb} takes no arguments\n"
+                        f"{usage}")
+            return format_places_query(
+                places_query(verb or "status"))
+        elif verb in ("book", "booking", "reserve",
+                      "reservation", "order", "checkout",
+                      "pay"):
+            return format_places_query(places_query(verb))
+        elif verb == "search":
+            action, body = "search", after
+        elif verb in categories:
+            action, body = categories[verb], after
+        else:
+            # Free-text search: /places Eko Hotel in Lagos
+            action, body = "search", text
+
+        query, near = body, ""
+        for sep in (" in ", " near "):
+            head, found, tail_text = body.rpartition(sep)
+            if found and head.strip() and tail_text.strip():
+                query, near = head.strip(), tail_text.strip()
+                break
+        if action in ("food", "hotel") and query and not near \
+                and kind in ("food", "hotels"):
+            # /food Lekki / /hotels Lagos: the bare tail is the
+            # place to search in, not a dish/hotel name — unless
+            # the caller spelled "in", handled above. A named
+            # search keeps its query: /food suya in Lekki.
+            query, near = "", query
+        return format_places_query(places_query(
+            action, query=query, near=near,
+            limit=limit, offset=offset))
+
     def _control_tz(self, tail: str) -> str:
         """/tz [YYYY-MM-DD HH:MM [from-zone] [to-zone]] — convert time zones."""
         from ..weather import convert_time, owner_tz, tz_note

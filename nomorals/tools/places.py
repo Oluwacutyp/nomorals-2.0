@@ -35,8 +35,9 @@ identically by construction: the HTTP door landed in slice 2
 (``GET /v1/devon/places``), the brain tool registers below
 (``register`` — read-only ``net.out``, declared needs-brain
 False), the CLI door is ``nm places``
-(``nomorals.cmdline.commands.places``), and the chat verb
-remains a follow-on claim.
+(``nomorals.cmdline.commands.places``), and the chat verbs are
+``/places`` / ``/food`` / ``/hotels`` (owner-only, like
+``/weather``).
 """
 
 from __future__ import annotations
