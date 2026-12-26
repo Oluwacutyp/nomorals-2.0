@@ -1114,7 +1114,50 @@ COORDINATES_LOOKUP = {
     "country_code": "NG",
     "map_url": "https://maps.google.com/maps?q=6.45,3.39&z=4"}
 
+SATELLITE_CATALOG_ENTRY = [
+    {"OBJECT_NAME": "ISS (ZARYA)",
+     "OBJECT_ID": "1998-067A", "NORAD_CAT_ID": 25544,
+     "OBJECT_TYPE": "PAY", "OPS_STATUS_CODE": "+",
+     "OWNER": "ISS", "LAUNCH_DATE": "1998-11-20",
+     "LAUNCH_SITE": "TYMSC", "DECAY_DATE": "",
+     "PERIOD": 92.9, "INCLINATION": 51.63,
+     "APOGEE": 421, "PERIGEE": 412, "RCS": 399.0524,
+     "ORBIT_CENTER": "EA", "ORBIT_TYPE": "ORB"},
+    "malformed",
+]
+SOLAR_EDITED_EVENTS = [
+    {"begin_datetime": "2026-12-26T08:37:00",
+     "max_datetime": "2026-12-26T08:45:00",
+     "end_datetime": "2026-12-26T08:51:00",
+     "observatory": "G18", "quality": "5",
+     "type": "XRA", "coded_type": 1, "location": "",
+     "frequency": "1-8A", "particulars1": "C1.2",
+     "particulars2": "9.6E-04", "particulars3": None},
+    {"begin_datetime": "2026-12-26T09:00:00",
+     "max_datetime": None, "end_datetime": None,
+     "observatory": None, "quality": None,
+     "type": "XRA", "coded_type": "x",
+     "location": None, "frequency": None,
+     "particulars1": None, "particulars2": None,
+     "particulars3": None},
+    "malformed",
+]
+SMALL_BODY_QUERY = {
+    "signature": {"source": "NASA/JPL SBDB Query API",
+                  "version": "1.0"},
+    "fields": ["full_name", "pdes", "class"],
+    "data": [["     1 Ceres (A801 AA)", "1", "MBA"],
+             ["     2 Pallas (A802 FA)", "2", "MBA"],
+             ["bad"]],
+    "count": 1608244}
+
 def fetch(url):
+    if "satcat/records.php" in url:
+        return SATELLITE_CATALOG_ENTRY
+    if "edited_events.json" in url:
+        return SOLAR_EDITED_EVENTS
+    if "sbdb_query.api" in url:
+        return SMALL_BODY_QUERY
     if "rtsw_ephemerides_1h" in url:
         return RTSW_EPHEMERIDES
     if url.endswith("/v1/satellites"):
@@ -5263,6 +5306,189 @@ class SpaceObservatorySuccessor26Tests(unittest.TestCase):
         for action in ("rtsw_ephemerides",
                        "tracked_satellites",
                        "coordinates_lookup"):
+            self.assertIn("space." + action,
+                          graph["outputs"])
+            self.assertEqual(
+                captured["action_capabilities"][action],
+                "net_out")
+            self.assertIn(action,
+                          captured["parameters"]["action"])
+
+
+class SpaceObservatorySuccessor27Tests(unittest.TestCase):
+    """SATCAT entry + edited events + SBDB query.
+
+    Fixture shapes mirror the live payloads probed
+    2026-12-26 from celestrak.org/satcat/records.php,
+    services.swpc.noaa.gov/json/edited_events.json and
+    ssd-api.jpl.nasa.gov/sbdb_query.api; injected
+    evidence must read injected_fixture, never live.
+    Same tool, same hosts, no keys, census delta zero.
+    GOES xray 3-day exceeds the sealed 1MB rung cap
+    live and is not claimed; cap not raised. LL2
+    launch_windows intermittent 429 debt named in
+    the PR packet, no UUID guessed.
+    """
+
+    def test_satellite_catalog_entry(self):
+        out = call("satellite_catalog_entry",
+                   norad_id=25544)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_rows"], 1)
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        row = out["rows"][0]
+        self.assertEqual(row["object_name"], "ISS (ZARYA)")
+        self.assertEqual(row["norad_id"], 25544)
+        self.assertIsNone(row["decay_date"])
+        self.assertFalse(row["decayed_derived"])
+        self.assertEqual(row["period_min"], 92.9)
+        self.assertIn("not a live position", out["note"])
+        self.assertEqual(
+            row["provenance"]["evidence"],
+            "injected_fixture")
+
+    def test_solar_edited_events(self):
+        out = call("solar_edited_events", limit=2)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_rows"], 2)
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertEqual(out["type_counts_derived"],
+                         {"XRA": 2})
+        self.assertIsNone(out["rows"][0]["location"])
+        self.assertIsNone(out["rows"][1]["coded_type"])
+        self.assertIn("not a flare forecast",
+                      out["note"])
+        self.assertEqual(
+            out["rows"][0]["provenance"]["evidence"],
+            "injected_fixture")
+
+    def test_small_body_query(self):
+        out = call("small_body_query", limit=2)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_rows"], 1608244)
+        self.assertEqual(out["count"], 2)
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertEqual(out["class_counts_derived"],
+                         {"MBA": 2})
+        self.assertEqual(out["rows"][0]["full_name"],
+                         "1 Ceres (A801 AA)")
+        self.assertIn("not a close-approach", out["note"])
+        self.assertEqual(
+            out["rows"][0]["provenance"]["evidence"],
+            "injected_fixture")
+
+    def test_successor27_caps_guard(self):
+        self.assertFalse(call(
+            "satellite_catalog_entry")["ok"])
+        self.assertFalse(call(
+            "satellite_catalog_entry",
+            norad_id=True)["ok"])
+        self.assertFalse(call(
+            "satellite_catalog_entry",
+            norad_id=1000000)["ok"])
+        self.assertFalse(call(
+            "solar_edited_events", limit=26)["ok"])
+        self.assertFalse(call(
+            "small_body_query", limit=True)["ok"])
+
+    def test_ask_parity_successor27(self):
+        self.assertEqual(
+            parse_ask("satellite catalog entry 25544"),
+            {"action": "satellite_catalog_entry",
+             "norad_id": 25544})
+        self.assertEqual(
+            parse_ask("solar edited events 5 rows"),
+            {"action": "solar_edited_events",
+             "limit": 5})
+        self.assertEqual(
+            parse_ask("small body query"),
+            {"action": "small_body_query", "limit": 10})
+        # Predecessor routes unshadowed.
+        self.assertEqual(
+            parse_ask("satellite 25544")["action"],
+            "satellite")
+        self.assertEqual(
+            parse_ask("satellite search goes")["action"],
+            "satellite_search")
+        self.assertEqual(
+            parse_ask("rtsw ephemerides")["action"],
+            "rtsw_ephemerides")
+        self.assertEqual(
+            parse_ask("tracked satellites")["action"],
+            "tracked_satellites")
+        out = call("ask", text="solar edited events")
+        self.assertTrue(out["ok"], out)
+
+    def test_sky_brief_includes_successor27_lanes(self):
+        out = call("sky_brief", latitude=6.45,
+                   longitude=3.39)
+        self.assertTrue(out["ok"], out)
+        for lane in ("satellite_catalog_entry",
+                     "solar_edited_events",
+                     "small_body_query",
+                     "rtsw_ephemerides",
+                     "coordinates_lookup"):
+            self.assertTrue(out[lane]["ok"], lane)
+            self.assertNotIn(lane, out["rungs_failed"])
+
+    def test_status_sources_register_graph_surface(self):
+        status = call("status")
+        for action in ("satellite_catalog_entry",
+                       "solar_edited_events",
+                       "small_body_query"):
+            self.assertIn(action, status["actions"])
+            self.assertIn(action, ACTIONS)
+            self.assertIn(action + "_page_cap",
+                          status["caps"])
+        sources = call("sources")
+        for action in ("satellite_catalog_entry",
+                       "solar_edited_events",
+                       "small_body_query"):
+            self.assertIn(action, sources["sources"])
+            self.assertIn(action, sources["rungs"])
+        self.assertEqual(
+            sorted(sources["allowed_hosts"]),
+            ["api.wheretheiss.at", "celestrak.org",
+             "exoplanetarchive.ipac.caltech.edu",
+             "ll.thespacedevs.com",
+             "services.swpc.noaa.gov",
+             "ssd-api.jpl.nasa.gov"])
+        from nomorals.tools.space_observatory import register
+        captured = {}
+
+        class FakeRegistry:
+            def register(self, name, **kwargs):
+                captured["name"] = name
+                captured.update(kwargs)
+
+                def deco(fn):
+                    return fn
+                return deco
+
+        core = types.ModuleType("nomorals.core")
+        policy = types.ModuleType("nomorals.core.policy")
+
+        class Capability:
+            NET_OUT = "net_out"
+            MEM_READ = "mem_read"
+
+        policy.Capability = Capability
+        saved = {k: sys.modules.get(k) for k in
+                 ("nomorals.core", "nomorals.core.policy")}
+        sys.modules["nomorals.core"] = core
+        sys.modules["nomorals.core.policy"] = policy
+        try:
+            register(FakeRegistry())
+        finally:
+            for key, value in saved.items():
+                if value is None:
+                    sys.modules.pop(key, None)
+                else:
+                    sys.modules[key] = value
+        graph = captured["metadata"]["graph"]
+        for action in ("satellite_catalog_entry",
+                       "solar_edited_events",
+                       "small_body_query"):
             self.assertIn("space." + action,
                           graph["outputs"])
             self.assertEqual(

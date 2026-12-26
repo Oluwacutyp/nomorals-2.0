@@ -220,7 +220,9 @@ on every row, rung-down named, never invented:
   "secondary differential proton flux 6 hour",
   "secondary xray flux 6 hour",
   "rtsw ephemerides", "tracked satellites",
-  "coordinates lookup 6.45, 3.39".
+  "coordinates lookup 6.45, 3.39",
+  "satellite catalog entry 25544",
+  "solar edited events", "small body query".
 
 Every row carries provenance {source, retrieved_at, rung,
 evidence}; evidence is "live" only when the default network
@@ -300,6 +302,8 @@ ACTIONS = ("status", "sources", "iss", "launches", "neo",
            "xray_flux_secondary_6hour",
            "rtsw_ephemerides", "tracked_satellites",
            "coordinates_lookup",
+           "satellite_catalog_entry",
+           "solar_edited_events", "small_body_query",
            "ask")
 MAX_CONJUNCTION_DAYS = 366
 MAX_COMET_DAYS = 366
@@ -809,6 +813,30 @@ _SOURCES = {
         "published, nulls stay null; hemisphere "
         "derived here, labelled derived; a timezone/"
         "country lookup is not an observing forecast",
+    "satellite_catalog_entry":
+        "CelesTrak SATCAT catalog record by NORAD id "
+        "(keyless): object name/id, type, ops status, "
+        "owner, launch/decay dates and site, period, "
+        "inclination, apogee/perigee and RCS as "
+        "published, empty strings and non-numeric "
+        "fields stay null; decayed flag derived here, "
+        "labelled derived; a catalog record is not a "
+        "live position or pass prediction",
+    "solar_edited_events":
+        "NOAA SWPC edited solar events (keyless): "
+        "begin/max/end datetimes, observatory, type, "
+        "frequency and particulars as published, "
+        "empty strings stay null; type counts derived "
+        "here, labelled derived; an edited event "
+        "report is not a flare forecast",
+    "small_body_query":
+        "NASA/JPL SBDB query (keyless): full name, "
+        "primary designation and orbit class as "
+        "published for the first page, nulls stay "
+        "null; class counts on the page derived here, "
+        "labelled derived, and the published total "
+        "count is not the page size; a catalog query "
+        "page is not a close-approach forecast",
 }
 _RUNGS = {
     "iss": "celestrak.org/NORAD/elements/gp.php?CATNR=25544",
@@ -1002,6 +1030,15 @@ _RUNGS = {
         "api.wheretheiss.at/v1/satellites",
     "coordinates_lookup":
         "api.wheretheiss.at/v1/coordinates/<lat>,<lon>",
+    "satellite_catalog_entry":
+        "celestrak.org/satcat/records.php"
+        "?CATNR=<id>&FORMAT=JSON",
+    "solar_edited_events":
+        "services.swpc.noaa.gov/json/"
+        "edited_events.json",
+    "small_body_query":
+        "ssd-api.jpl.nasa.gov/sbdb_query.api"
+        "?fields=full_name,pdes,class&limit=<n>",
 }
 
 
@@ -9191,6 +9228,200 @@ def _coordinates_lookup(latitude, longitude, fetch, now,
             "coordinates_lookup", now, evidence)}
 
 
+def _satellite_catalog_entry(norad_id, fetch, now, evidence):
+    data = fetch(
+        "https://celestrak.org/satcat/records.php"
+        f"?CATNR={norad_id}&FORMAT=JSON")
+    if not isinstance(data, list) or not data:
+        raise ValueError(
+            "satellite catalog rung returned no record "
+            f"for NORAD id {norad_id}")
+    rows = []
+    skipped_malformed = 0
+    for raw in data:
+        if not isinstance(raw, dict) or not isinstance(
+                raw.get("OBJECT_NAME"), str) \
+                or not raw.get("OBJECT_NAME"):
+            skipped_malformed += 1
+            continue
+        def _s(key):
+            value = raw.get(key)
+            return value if isinstance(value, str) \
+                and value else None
+        cat_id = raw.get("NORAD_CAT_ID")
+        decay = _s("DECAY_DATE")
+        rows.append({
+            "object_name": raw["OBJECT_NAME"],
+            "object_id": _s("OBJECT_ID"),
+            "norad_id": cat_id
+                if isinstance(cat_id, int)
+                and not isinstance(cat_id, bool)
+                else None,
+            "object_type": _s("OBJECT_TYPE"),
+            "ops_status_code": _s("OPS_STATUS_CODE"),
+            "owner": _s("OWNER"),
+            "launch_date": _s("LAUNCH_DATE"),
+            "launch_site": _s("LAUNCH_SITE"),
+            "decay_date": decay,
+            "period_min": _to_float(raw.get("PERIOD")),
+            "inclination_deg": _to_float(
+                raw.get("INCLINATION")),
+            "apogee_km": _to_float(raw.get("APOGEE")),
+            "perigee_km": _to_float(raw.get("PERIGEE")),
+            "rcs_m2": _to_float(raw.get("RCS")),
+            "orbit_center": _s("ORBIT_CENTER"),
+            "orbit_type": _s("ORBIT_TYPE"),
+            "decayed_derived": decay is not None,
+            "provenance": _prov(
+                "satellite_catalog_entry", now, evidence)})
+    if not rows:
+        raise ValueError(
+            "satellite catalog rung returned no record "
+            f"for NORAD id {norad_id}")
+    return {
+        "ok": True, "action": "satellite_catalog_entry",
+        "count": len(rows), "matched_rows": len(rows),
+        "page_cap": 1,
+        "more_named": False,
+        "skipped_malformed_rows": skipped_malformed,
+        "latest": rows[0],
+        "rows": rows,
+        "note": "CelesTrak SATCAT catalog record as "
+                "published; empty strings and "
+                "non-numeric fields stay null; the "
+                "decayed flag is derived here and "
+                "labelled derived; a catalog record "
+                "is not a live position or pass "
+                "prediction",
+        "provenance": _prov(
+            "satellite_catalog_entry", now, evidence)}
+
+
+def _solar_edited_events(limit, fetch, now, evidence):
+    data = fetch(
+        "https://services.swpc.noaa.gov/json/"
+        "edited_events.json")
+    if not isinstance(data, list) or not data:
+        raise ValueError(
+            "solar edited events rung returned no series")
+    rows = []
+    skipped_malformed = 0
+    for raw in data:
+        if not isinstance(raw, dict) or not isinstance(
+                raw.get("begin_datetime"), str):
+            skipped_malformed += 1
+            continue
+        def _s(key):
+            value = raw.get(key)
+            return value if isinstance(value, str) \
+                and value else None
+        coded = raw.get("coded_type")
+        rows.append({
+            "begin_datetime": raw["begin_datetime"],
+            "max_datetime": _s("max_datetime"),
+            "end_datetime": _s("end_datetime"),
+            "observatory": _s("observatory"),
+            "quality": _s("quality"),
+            "type": _s("type"),
+            "coded_type": coded
+                if isinstance(coded, int)
+                and not isinstance(coded, bool)
+                else None,
+            "location": _s("location"),
+            "frequency": _s("frequency"),
+            "particulars1": _s("particulars1"),
+            "particulars2": _s("particulars2"),
+            "particulars3": _s("particulars3"),
+            "provenance": _prov(
+                "solar_edited_events", now, evidence)})
+    if not rows:
+        raise ValueError(
+            "solar edited events rung returned no series")
+    rows.sort(key=lambda r: r["begin_datetime"])
+    page = rows[-limit:]
+    type_counts = {}
+    for r in rows:
+        if r["type"]:
+            type_counts[r["type"]] = \
+                type_counts.get(r["type"], 0) + 1
+    return {
+        "ok": True, "action": "solar_edited_events",
+        "count": len(page), "matched_rows": len(rows),
+        "page_cap": limit,
+        "more_named": len(rows) > len(page),
+        "skipped_malformed_rows": skipped_malformed,
+        "latest": page[-1] if page else None,
+        "type_counts_derived": type_counts,
+        "rows": page,
+        "note": "NOAA SWPC edited solar events as "
+                "published; empty strings stay null; "
+                "type counts are derived here and "
+                "labelled derived; an edited event "
+                "report is not a flare forecast",
+        "provenance": _prov(
+            "solar_edited_events", now, evidence)}
+
+
+def _small_body_query(limit, fetch, now, evidence):
+    data = fetch(
+        "https://ssd-api.jpl.nasa.gov/sbdb_query.api"
+        f"?fields=full_name,pdes,class&limit={limit}")
+    if not isinstance(data, dict) \
+            or not isinstance(data.get("data"), list) \
+            or not data["data"]:
+        raise ValueError(
+            "small body query rung returned no rows")
+    rows = []
+    skipped_malformed = 0
+    for raw in data["data"]:
+        if not isinstance(raw, (list, tuple)) \
+                or len(raw) < 3:
+            skipped_malformed += 1
+            continue
+        def _s(value):
+            return value.strip() \
+                if isinstance(value, str) \
+                and value.strip() else None
+        rows.append({
+            "full_name": _s(raw[0]),
+            "primary_designation": _s(raw[1]),
+            "orbit_class": _s(raw[2]),
+            "provenance": _prov(
+                "small_body_query", now, evidence)})
+    if not rows:
+        raise ValueError(
+            "small body query rung returned no rows")
+    total = data.get("count")
+    class_counts = {}
+    for r in rows:
+        if r["orbit_class"]:
+            class_counts[r["orbit_class"]] = \
+                class_counts.get(r["orbit_class"], 0) + 1
+    return {
+        "ok": True, "action": "small_body_query",
+        "count": len(rows),
+        "matched_rows": total
+            if isinstance(total, int)
+            and not isinstance(total, bool) else None,
+        "page_cap": limit,
+        "more_named": isinstance(total, int)
+            and not isinstance(total, bool)
+            and total > len(rows),
+        "skipped_malformed_rows": skipped_malformed,
+        "latest": rows[-1] if rows else None,
+        "class_counts_derived": class_counts,
+        "rows": rows,
+        "note": "NASA/JPL SBDB query page as "
+                "published; empty fields stay null; "
+                "class counts on the page are derived "
+                "here and labelled derived, and the "
+                "published total count is not the "
+                "page size; a catalog query page is "
+                "not a close-approach forecast",
+        "provenance": _prov(
+            "small_body_query", now, evidence)}
+
+
 def parse_ask(text: str) -> dict[str, Any]:
     t = " ".join((text or "").strip().split())
     if not t:
@@ -9264,6 +9495,28 @@ def parse_ask(text: str) -> dict[str, Any]:
         return {"action": "close_approach_detail",
                 "query": m.group(1).strip(), "days": 366,
                 "max_dist_au": 0.5}
+    m = re.search(
+        r"\b(satellite catalog entry|satcat entry|"
+        r"satcat)\s+(\d+)\b", low)
+    if m:
+        return {"action": "satellite_catalog_entry",
+                "norad_id": int(m.group(2))}
+    if re.search(r"\b(solar edited events|edited solar "
+                 r"events|edited events)\b", low):
+        out = {"action": "solar_edited_events",
+               "limit": 10}
+        m = re.search(r"(\d+)\s+rows?", low)
+        if m:
+            out["limit"] = int(m.group(1))
+        return out
+    if re.search(r"\b(small body query|sbdb query|"
+                 r"small bodies query)\b", low):
+        out = {"action": "small_body_query",
+               "limit": 10}
+        m = re.search(r"(\d+)\s+rows?", low)
+        if m:
+            out["limit"] = int(m.group(1))
+        return out
     if re.search(r"\b(rtsw ephemerides|real time solar "
                  r"wind ephemerides|solar wind "
                  r"ephemerides)\b", low):
@@ -10148,6 +10401,12 @@ def space_observatory(
                          "tracked_satellites_page_cap":
                              MAX_LIMIT,
                          "coordinates_lookup_page_cap": 1,
+                         "satellite_catalog_entry_page_cap":
+                             1,
+                         "solar_edited_events_page_cap":
+                             MAX_LIMIT,
+                         "small_body_query_page_cap":
+                             MAX_LIMIT,
                          "observing_plan_kinds":
                              list(_PLAN_KINDS),
                          "pass_hours": f"1..{MAX_PASS_HOURS}",
@@ -10744,6 +11003,23 @@ def space_observatory(
                 return point
             return _coordinates_lookup(
                 point[0], point[1], fetch, now, evidence)
+        if action == "satellite_catalog_entry":
+            if norad_id is None:
+                return _bad(
+                    "satellite_catalog_entry needs "
+                    "norad_id")
+            norad_v = _int("norad_id", norad_id, 1,
+                           MAX_NORAD_ID)
+            if isinstance(norad_v, dict):
+                return norad_v
+            return _satellite_catalog_entry(
+                norad_v, fetch, now, evidence)
+        if action == "solar_edited_events":
+            return _solar_edited_events(
+                limit_v, fetch, now, evidence)
+        if action == "small_body_query":
+            return _small_body_query(
+                limit_v, fetch, now, evidence)
         if action == "launches":
             return _launches(limit_v, fetch, now, evidence)
         if action == "neo":
@@ -10960,6 +11236,12 @@ def space_observatory(
                 ("tracked_satellites",
                  lambda: _tracked_satellites(
                      5, fetch, now, evidence)),
+                ("solar_edited_events",
+                 lambda: _solar_edited_events(
+                     5, fetch, now, evidence)),
+                ("small_body_query",
+                 lambda: _small_body_query(
+                     5, fetch, now, evidence)),
             )
             for name, lane in lanes:
                 try:
@@ -10981,6 +11263,14 @@ def space_observatory(
                     brief["rungs_failed"][
                         "coordinates_lookup"] = \
                         str(exc)[:300]
+            try:
+                brief["satellite_catalog_entry"] = \
+                    _satellite_catalog_entry(
+                        25544, fetch, now, evidence)
+            except Exception as exc:  # noqa: BLE001
+                brief["rungs_failed"][
+                    "satellite_catalog_entry"] = \
+                    str(exc)[:300]
             # Local lanes: computed, never a rung; labelled
             # local_computed inside their own provenance.
             brief["moon"] = _moon(point[0], point[1], now)
@@ -11144,7 +11434,10 @@ def register(registry: Any) -> None:
             "differential electron/proton flux and "
             "xray flux series as published "
             "NOAA SWPC RTSW ephemerides, wheretheiss "
-            "tracked satellites and "
+            "tracked satellites, CelesTrak SATCAT "
+            "catalog entry, NOAA SWPC edited solar "
+            "events, NASA/JPL SBDB small-body query "
+            "and "
             "coordinates timezone/country lookup "
             "(keyless), "
             "all with observer alt-az where a point is given, "
@@ -11222,6 +11515,9 @@ def register(registry: Any) -> None:
             "'rtsw ephemerides', "
             "'tracked satellites', "
             "'coordinates lookup 6.45, 3.39', "
+            "'satellite catalog entry 25544', "
+            "'solar edited events', "
+            "'small body query', "
             "'asteroids near earth', 'space weather', "
             "'exoplanets for TRAPPIST-1'. Actions: status|"
             "sources|iss|launches|neo|solar|exoplanet|sky_brief|"
@@ -11273,6 +11569,8 @@ def register(registry: Any) -> None:
             "xray_flux_secondary_6hour|"
             "rtsw_ephemerides|tracked_satellites|"
             "coordinates_lookup|"
+            "satellite_catalog_entry|"
+            "solar_edited_events|small_body_query|"
             "ask."),
         capability=Capability.NET_OUT,
         action_capabilities={
@@ -11363,6 +11661,10 @@ def register(registry: Any) -> None:
             "rtsw_ephemerides": Capability.NET_OUT,
             "tracked_satellites": Capability.NET_OUT,
             "coordinates_lookup": Capability.NET_OUT,
+            "satellite_catalog_entry":
+                Capability.NET_OUT,
+            "solar_edited_events": Capability.NET_OUT,
+            "small_body_query": Capability.NET_OUT,
             "ask": Capability.NET_OUT,
         },
         needs_brain=False,
@@ -11444,7 +11746,10 @@ def register(registry: Any) -> None:
                         "space.xray_flux_secondary_6hour",
                         "space.rtsw_ephemerides",
                         "space.tracked_satellites",
-                        "space.coordinates_lookup"],
+                        "space.coordinates_lookup",
+                        "space.satellite_catalog_entry",
+                        "space.solar_edited_events",
+                        "space.small_body_query"],
             "cost": ["network", "local"],
             "latency": ["network", "local"],
             "idempotency": "true",
@@ -11506,7 +11811,10 @@ def register(registry: Any) -> None:
                       "xray_flux_secondary_6hour|"
                       "rtsw_ephemerides|"
                       "tracked_satellites|"
-                      "coordinates_lookup|ask",
+                      "coordinates_lookup|"
+                      "satellite_catalog_entry|"
+                      "solar_edited_events|"
+                      "small_body_query|ask",
             "query": "str — exoplanet host/planet search, "
                      "satellite alias, planet name, eclipse "
                      "kind solar|lunar, star/constellation/"
