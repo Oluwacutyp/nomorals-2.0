@@ -160,6 +160,8 @@ SPECIALISTS: dict[str, dict[str, str]] = {
                     "responsibility": "health/status, recovery "
                                       "supervision, QA, standalone "
                                       "proof, doctor CLI, docs"},
+    "parity-query": {"module": "nomorals.archives.query",
+                "responsibility": "one validated parity surface: catalog/scoped reads + writes, endpoint/CLI/brain/plain-words delegation"},
 }
 
 #: Archive-index store schema. v0 was a bare {path: entry} dict.

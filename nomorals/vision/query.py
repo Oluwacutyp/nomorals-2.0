@@ -471,8 +471,10 @@ def vision_query(action: Any = "status", *,
         if verb in simple and not rest:
             act = verb
         elif verb in ("specialists", "capabilities",
-                      "backends") and rest:
-            act, contains = verb, rest
+                      "backends"):
+            act = verb
+            if rest:
+                contains = rest
         elif verb == "classify" and rest:
             act, ocr_text = verb, rest
         elif verb == "sizing" and rest:
