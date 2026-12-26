@@ -6164,6 +6164,116 @@ class TeamOSTests(unittest.TestCase):
         self.assertIn("delivery_ack_remediation_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify", endpoint)
 
 
+
+    def _succ598_audit(self, path, delivered, **kw):
+        kw.setdefault("now", self.now + 4001000)
+        return team_os(
+            action="delivery_ack_remediation_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit", audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery=delivered,
+            path=path, **kw)
+
+    def _succ598_delivered(self, path, sender=None, **kw):
+        first, delivered = self._succ577_setup(path)
+        if sender is not None:
+            kw["delivery_sender"] = {"file": sender}
+        result = self._succ577_deliver(
+            path, first, delivered, **kw)
+        self.assertTrue(result["ok"], result)
+        return result
+
+    def test_ack_succ598_audit_fixture_named(self):
+        path, _envelope = self._dead_letter_board()
+        result = self._succ598_delivered(
+            path, sender=lambda p: {
+                "accepted": True, "receipt_id": "fx-succ-a"})
+        self.assertEqual(result["outcomes"][0]["outcome"],
+                         "handed_off_fixture", result)
+        audit = self._succ598_audit(path, result)
+        self.assertTrue(audit["ok"], audit)
+        kinds = [f["kind"] for f in audit["findings"]]
+        self.assertIn("fixture_handed_off_not_live", kinds)
+        self.assertNotIn("fixture_as_live", kinds)
+        self.assertFalse(audit["fixed_claimed"])
+        self.assertFalse(
+            team_module.team_os_is_write("delivery_ack_remediation_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit"))
+        self.assertFalse(
+            team_module.team_os_is_write("delivery_ack_remediation_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch"))
+
+    def test_ack_succ598_audit_critical_claims(self):
+        path, _envelope = self._dead_letter_board()
+        result = self._succ598_delivered(
+            path, sender=lambda p: {
+                "accepted": True, "receipt_id": "fx-succ-a"})
+        forged = json.loads(json.dumps(result))
+        forged["fixed_claimed"] = True
+        forged["outcomes"][0]["outcome"] = "handed_off_live"
+        forged["payload"]["records"] = [{"raw": 1}]
+        pass
+        audit = self._succ598_audit(path, forged)
+        self.assertTrue(audit["ok"], audit)
+        critical = [f["kind"] for f in audit["findings"]
+                    if f.get("severity") == "critical"]
+        self.assertIn("fixed_claimed_mismatch", critical)
+        self.assertIn("payload_raw_leak", critical)
+        self.assertIn("fixture_as_live", critical)
+        pass
+        self.assertFalse(audit["fixed_claimed"])
+
+    def test_ack_succ598_audit_watch_diff(self):
+        path, _envelope = self._dead_letter_board()
+        none_sent = self._succ598_delivered(path)
+        first = self._succ598_audit(path, none_sent)
+        self.assertTrue(first["ok"], first)
+        self.assertIn("sender_not_injected_named",
+                      [f["kind"] for f in first["findings"]])
+        delivered = self._succ598_delivered(
+            path, sender=lambda p: {
+                "accepted": True, "receipt_id": "fx-succ-a"})
+        watch = team_os(
+            action="delivery_ack_remediation_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch", audit=first,
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery=delivered, path=path,
+            now=self.now + 4002000)
+        self.assertTrue(watch["ok"], watch)
+        events = [e["event"] for e in watch["events"]]
+        self.assertIn("finding_cleared_named", events)
+        self.assertIn("handed_off_increased", events)
+        self.assertFalse(watch["fixed_claimed"])
+        forged = {**first, "verdict": "forged_verdict"}
+        bad = team_os(
+            action="delivery_ack_remediation_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch", audit=forged,
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery=delivered, path=path,
+            now=self.now + 4003000)
+        self.assertFalse(bad["ok"], bad)
+
+    def test_ack_succ598_audit_secret_cap_plain(self):
+        path, _envelope = self._dead_letter_board()
+        delivered = self._succ598_delivered(
+            path, sender=lambda p: {
+                "accepted": True, "receipt_id": "fx-succ-a"})
+        secret = json.loads(json.dumps(delivered))
+        secret["payload"]["note"] = "api_key=" + "sk-" + "live-" + "x" * 24
+        result = self._succ598_audit(path, secret)
+        self.assertFalse(result["ok"], result)
+        self.assertNotIn("sk-live", json.dumps(result))
+        capped = json.loads(json.dumps(delivered))
+        capped["outcomes"] = capped["outcomes"] * 600
+        result = self._succ598_audit(path, capped)
+        self.assertFalse(result["ok"], result)
+        self.assertIn("512", json.dumps(result))
+        plain = team_os(
+            action="plain",
+            query=("audit sync ack remediation watch"
+                   + " delivery audit watch" * 10
+                   + " delivery"),
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery=delivered, path=path,
+            now=self.now + 4004000)
+        self.assertTrue(plain["ok"], plain)
+        import pathlib
+        endpoint = pathlib.Path(
+            "nomorals/api/devon_endpoints.py").read_text()
+        self.assertIn("delivery_ack_remediation_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit", endpoint)
+        self.assertIn("delivery_ack_remediation_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch", endpoint)
+
+
 class TeamOSBreakerRegressionTests(unittest.TestCase):
     """Striker BROKEN findings 1-10 on a2bb4cc, each test-pinned."""
 
