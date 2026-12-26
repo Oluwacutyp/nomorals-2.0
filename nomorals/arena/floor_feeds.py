@@ -38,7 +38,8 @@ from pathlib import Path as _Path
 from typing import Any
 
 __all__ = ["default_feed", "FEED_KINDS", "provision_tool",
-           "provision_status", "tools_dir"]
+           "provision_status", "provision_rehearsal",
+           "tools_dir"]
 
 FEED_KINDS = ("livescore", "music", "image", "youtube",
               "threads", "apk", "mod", "define", "urban", "ip",
@@ -48,10 +49,10 @@ _UA = {"User-Agent": "devon-arena/1.0 (+septorch-floor)"}
 _MAX_BYTES = 2_000_000
 
 
-def _http_get(url: str) -> bytes:
+def _http_get(url: str, max_bytes: int = _MAX_BYTES) -> bytes:
     req = urllib.request.Request(url, headers=_UA)
-    with urllib.request.urlopen(req, timeout=10) as resp:
-        return resp.read(_MAX_BYTES)
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        return resp.read(max_bytes)
 
 
 def _json(opener, url):
@@ -451,7 +452,8 @@ def provision_tool(name: str, dest=None, *, opener=None,
                 "error": "yt-dlp unavailable on this profile — "
                          "needs python3, not present"}
     dest = _Path(dest) if dest else tools_dir()
-    open_url = opener or _http_get
+    open_url = opener or (lambda url: _http_get(
+        url, max_bytes=64_000_000))
     try:
         payload = open_url(meta["url"])
         expected = None
@@ -486,3 +488,45 @@ def provision_tool(name: str, dest=None, *, opener=None,
             "size": len(payload), "sha256": digest,
             "verified": bool(expected),
             "source": meta["url"]}
+
+
+def provision_rehearsal(dest=None, *, opener=None,
+                        which=None) -> dict[str, Any]:
+    """First-download rehearsal (wave9): empty tools dir ->
+    download both tools (mocked network in tests, real HTTPS
+    live), checksum-verify, then actually run yt-dlp
+    --version so 'installed' means executable, not just bytes
+    on disk.  A dead source installs nothing and names why;
+    apktool without java is a named unavailable step, not a
+    rehearsal failure of the whole rung."""
+    dest = _Path(dest) if dest else tools_dir()
+    steps = []
+    for name in ("yt-dlp", "apktool"):
+        out = provision_tool(name, dest, opener=opener,
+                             which=which)
+        step = {"tool": name, "ok": bool(out.get("ok")),
+                "verified": bool(out.get("verified")),
+                "size": out.get("size"),
+                "error": out.get("error")}
+        if name == "yt-dlp" and out.get("ok"):
+            try:
+                run = subprocess.run(
+                    [str(dest / "yt-dlp"), "--version"],
+                    capture_output=True, text=True, timeout=20)
+                step["version"] = (run.stdout or "").strip()
+                step["ok"] = run.returncode == 0 and \
+                    bool(step["version"])
+                if not step["ok"]:
+                    step["error"] = (
+                        "yt-dlp installed but --version "
+                        f"failed rc={run.returncode}: "
+                        f"{(run.stderr or '')[:200]}")
+            except Exception as exc:  # noqa: BLE001
+                step["ok"] = False
+                step["error"] = (f"yt-dlp --version "
+                                 f"{type(exc).__name__}: {exc}")
+        steps.append(step)
+    hard = [s for s in steps if s["tool"] == "yt-dlp"]
+    return {"ok": all(s["ok"] for s in hard),
+            "steps": steps, "dest": str(dest),
+            "status": provision_status(dest, which=which)}

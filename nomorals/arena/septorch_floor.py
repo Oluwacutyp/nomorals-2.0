@@ -37,6 +37,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import threading
 import time
 import urllib.request
@@ -434,8 +435,18 @@ WAVE7_COMMANDS = (
 WAVE8_COMMANDS = (
     "dashboard", "landmap", "bridgedrain", "provision",
 )
+WAVE9_COMMANDS = ("buybot", "redeem", "webdashboard")
 FLOOR_COMMANDS = (FLOOR_COMMANDS + WAVE6_COMMANDS
-                  + WAVE7_COMMANDS + WAVE8_COMMANDS)
+                  + WAVE7_COMMANDS + WAVE8_COMMANDS
+                  + WAVE9_COMMANDS)
+BOT_PLANS = {
+    "starter": {"price": 500_000, "days": 30, "vip": False,
+                "blurb": "Arena bot for your group, 30 days"},
+    "pro": {"price": 2_000_000, "days": 30, "vip": True,
+            "blurb": "Arena bot + VIP benefits, 30 days"},
+    "omega": {"price": 5_000_000, "days": 90, "vip": True,
+              "blurb": "Arena bot + VIP benefits, 90 days"},
+}
 
 
 # ── wave5 census data ────────────────────────────────────────
@@ -637,7 +648,13 @@ _HELP_CATS["land"] = _HELP_CATS["land"][0], (
     _HELP_CATS["land"][1] + ("landmap",))
 _HELP_CATS["admin"] = _HELP_CATS["admin"][0], (
     _HELP_CATS["admin"][1] + ("bridgedrain", "provision"))
+_HELP_CATS["economy"] = _HELP_CATS["economy"][0], (
+    _HELP_CATS["economy"][1] + (
+        "buybot", "redeem", "webdashboard"))
 _HELP_DESC.update({
+    "buybot": "Buy a bot plan, get a redeem code",
+    "redeem": "Redeem a bot plan code in this group",
+    "webdashboard": "Web dashboard page (real state)",
     "dashboard": "Citizen dashboard: money/land/tier/benefits",
     "landmap": "Land map by district + country",
     "bridgedrain": "Execute bridge queue via bridge (admin)",
@@ -1027,8 +1044,16 @@ def parse_floor_text(text: Any) -> tuple[str, list[str]] | None:
         return "daily", []
     if low in ("show help", "help menu", "commands"):
         return "help", []
+    if re.search(r"\b(web|online)\s+dashboard\b", low):
+        return "webdashboard", []
     if re.search(r"\b(my\s+)?dashboard\b", low):
         return "dashboard", []
+    m = re.search(r"\bbuy\s+(?:a\s+)?bot\s*(\w+)?", low)
+    if m:
+        return "buybot", [m.group(1)] if m.group(1) else []
+    m = re.search(r"\bredeem\s+(\S+)", raw)
+    if m:
+        return "redeem", [m.group(1)]
     if re.search(r"\bland\s*map\b|\bmap\s+my\s+land\b", low):
         return "landmap", []
     m = re.search(r"\bprovision\s+(yt-?dlp|apktool)\b", low)
@@ -1171,6 +1196,7 @@ class Floor:
                     data.setdefault("federal_tax_rate", 0.05)
                     data.setdefault("tax_votes", {})
                     data.setdefault("president", None)
+                    data.setdefault("bot_entitlement", {})
                     return data
             except (OSError, ValueError):
                 pass
@@ -1187,7 +1213,7 @@ class Floor:
                 "bridge_queue": [], "anti": {},
                 "council_ledger": [], "council_proposals": [],
                 "federal_tax_rate": 0.05, "tax_votes": {},
-                "president": None}
+                "president": None, "bot_entitlement": {}}
 
     def _save(self, tenant: str, state: dict[str, Any]) -> None:
         path = self._path(tenant)
@@ -1369,7 +1395,8 @@ class Floor:
     # ── admin / wallet ───────────────────────────────────────
     def _cmd_grant(self, state, player, member, args, *, role,
                    now):
-        if role not in ("group_owner", "admin", "owner"):
+        if role not in ("group_owner", "group_admin",
+                        "admin", "owner"):
             return self._no("grant", "admin only")
         amount = _amount(args[0]) if args else None
         if not amount or amount <= 0:
@@ -3759,7 +3786,9 @@ class Floor:
                 [{"id": "floor:notes", "label": "📝 Add a note"}]))
 
     def _admin_only(self, command, role):
-        if role not in ("admin", "group_owner", "owner"):
+        # binding role vocabulary: group_admin is an admin
+        if role not in ("admin", "group_admin",
+                        "group_owner", "owner"):
             return self._no(command, "admin only")
         return None
 
@@ -3929,10 +3958,14 @@ class Floor:
         if denied:
             return denied
         target = self._target_name(args)
+        qid = self._bridge_enqueue(
+            state, "remove", {"member": target}, member, now)
         return self._ok("remove",
                         f"🚪 Removal of @{target} queued "
-                        "(bridge executes, audit-logged)",
-                        {"member": target, "queued": True})
+                        f"(receipt {qid}, bridge executes, "
+                        "audit-logged)",
+                        {"member": target, "queued": True,
+                         "queue_id": qid})
 
     # ── media / tools ────────────────────────────────────────
     def _cmd_logo(self, state, player, member, args, *, role,
@@ -6937,8 +6970,25 @@ class Floor:
     # ── wave8: provisioning surface ──────────────────────────
     def _cmd_provision(self, state, player, member, args, *,
                        role, now):
-        from .floor_feeds import provision_status, provision_tool
+        from .floor_feeds import provision_rehearsal, provision_status, provision_tool
         verb = args[0].lower() if args else "status"
+        if verb == "rehearsal":
+            denied = self._admin_only("provision", role)
+            if denied:
+                return denied
+            out = provision_rehearsal(self.data_dir / "tools")
+            lines = ["🧰 First-download rehearsal"]
+            for step in out["steps"]:
+                lines.append(
+                    f"• {step['tool']}: "
+                    + ("✅ " + str(step.get("version")
+                                   or "installed")
+                       if step["ok"] else
+                       "❌ " + str(step.get("error"))))
+            return (self._ok if out["ok"] else self._no)(
+                "provision", "\n".join(lines), out) \
+                if out["ok"] else self._no(
+                    "provision", "\n".join(lines))
         if verb == "status":
             status = provision_status(
                 self.data_dir / "tools")
@@ -6971,3 +7021,163 @@ class Floor:
                else "source publishes no checksum — hash "
                     "recorded"),
             out)
+
+    # ── wave9: buybot/redeem commerce + web dashboard ───────
+    def _redeem_store(self) -> dict[str, Any]:
+        path = self.data_dir / "redeem_codes.json"
+        try:
+            data = json.loads(path.read_text("utf-8"))
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def _redeem_save(self, store: dict[str, Any]) -> None:
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        path = self.data_dir / "redeem_codes.json"
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(store), encoding="utf-8")
+        os.replace(tmp, path)
+
+    def _cmd_buybot(self, state, player, member, args, *,
+                    role, now):
+        """Owner commerce composed: buy a bot plan with arena
+        coins -> one-shot redeem code (hash stored, code shown
+        once) -> .redeem activates it in any group.  Nothing
+        gated: every citizen can buy, plans stack VIP."""
+        verb = args[0].lower() if args else ""
+        if verb == "status":
+            ent = state.get("bot_entitlement") or {}
+            active = float(ent.get("expires_at") or 0) > now
+            return self._ok(
+                "buybot",
+                "🤖 Bot plan: "
+                + (f"{ent.get('plan')} active, "
+                   f"{int((ent['expires_at'] - now) // 86400)}"
+                   " day(s) left" if active else
+                   "none active (.buybot pro)"),
+                {"active": active,
+                 "plan": ent.get("plan") if active else None,
+                 "expires_at": ent.get("expires_at")})
+        if verb not in BOT_PLANS:
+            lines = ["🤖 Buy Devon Arena bot for your group"]
+            for name, plan in BOT_PLANS.items():
+                lines.append(
+                    f"• {name}: ₦{plan['price']:,} · "
+                    f"{plan['days']} days · {plan['blurb']}")
+            lines.append(".buybot <plan> pays from wallet+bank "
+                         "and issues a redeem code")
+            return self._ok(
+                "buybot", "\n".join(lines),
+                {"plans": {k: dict(v)
+                           for k, v in BOT_PLANS.items()}},
+                menu=_menu("Buy bot", [
+                    {"id": f"floor:buybot:{name}",
+                     "label": f"🤖 {name.title()} "
+                              f"₦{plan['price']:,}"}
+                    for name, plan in BOT_PLANS.items()]))
+        plan = BOT_PLANS[verb]
+        price = int(plan["price"])
+        if player["wallet"] + player["bank"] < price:
+            return self._no(
+                "buybot",
+                f"🤖 {verb} is ₦{price:,}; wallet+bank "
+                f"₦{player['wallet'] + player['bank']:,} — "
+                "short by "
+                f"₦{price - player['wallet'] - player['bank']:,}")
+        paid_wallet = min(player["wallet"], price)
+        player["wallet"] -= paid_wallet
+        player["bank"] -= price - paid_wallet
+        code = "DEVON-" + "-".join(
+            "".join(secrets.choice(
+                "ABCDEFGHJKMNPQRSTUVWXYZ23456789")
+                for _ in range(4)) for _ in range(2))
+        store = self._redeem_store()
+        store[hashlib.sha256(code.encode()).hexdigest()] = {
+            "plan": verb, "buyer": member,
+            "issued_at": now,
+            "expires_at": now + int(plan["days"]) * 86400,
+            "redeemed_at": None, "redeemed_in": None}
+        self._redeem_save(store)
+        return self._ok(
+            "buybot",
+            f"🤖 {verb.title()} bot plan bought for "
+            f"₦{price:,}\n🎟️ Redeem code (shown once): "
+            f"{code}\nRun .redeem {code} in the group to "
+            f"activate {plan['days']} days.",
+            {"plan": verb, "price": price, "code": code,
+             "wallet": player["wallet"],
+             "bank": player["bank"],
+             "expires_at": now + int(plan["days"]) * 86400})
+
+    def _cmd_redeem(self, state, player, member, args, *,
+                    role, now):
+        if not args:
+            return self._no("redeem",
+                            "usage: .redeem DEVON-XXXX-XXXX")
+        code = args[0].strip().upper()
+        store = self._redeem_store()
+        row = store.get(
+            hashlib.sha256(code.encode()).hexdigest())
+        if row is None:
+            return self._no(
+                "redeem",
+                "🎟️ Unknown redeem code — check the code "
+                "from .buybot (codes are shown once)")
+        if row.get("redeemed_at"):
+            return self._no(
+                "redeem",
+                "🎟️ That code was already redeemed"
+                + (f" in {row['redeemed_in']}"
+                   if row.get("redeemed_in") else "")
+                + " — codes are one-shot")
+        if float(row.get("expires_at") or 0) <= now:
+            return self._no(
+                "redeem",
+                "🎟️ That code expired before redemption — "
+                ".buybot issues a fresh plan")
+        plan = BOT_PLANS[row["plan"]]
+        row["redeemed_at"] = now
+        row["redeemed_in"] = member
+        self._redeem_save(store)
+        state["bot_entitlement"] = {
+            "plan": row["plan"], "buyer": row["buyer"],
+            "activated_by": member, "activated_at": now,
+            "expires_at": now + int(plan["days"]) * 86400}
+        if plan["vip"]:
+            player["vip"] = True
+        return self._ok(
+            "redeem",
+            f"🤖 {row['plan'].title()} bot plan active in "
+            f"this group for {plan['days']} days"
+            + (" · 👑 VIP benefits on" if plan["vip"] else ""),
+            {"plan": row["plan"], "active": True,
+             "expires_at": state["bot_entitlement"]
+             ["expires_at"]})
+
+    def _cmd_webdashboard(self, state, player, member, args, *,
+                          role, now):
+        from .floor_dashboard import dashboard_data, render_dashboard_html
+        self._ensure_plots(state, player, now)
+        data = dashboard_data(self, "", member, now=now,
+                              state=state)
+        page = render_dashboard_html(data)
+        out_dir = self.data_dir / "dashboard"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        stem = hashlib.sha256(
+            f"{member}:{now}".encode()).hexdigest()[:16]
+        path = out_dir / f"{stem}.html"
+        path.write_text(page, encoding="utf-8")
+        return self._ok(
+            "webdashboard",
+            f"📊 Web dashboard ready: {path} "
+            f"({len(page):,} bytes, real state — wallet "
+            f"₦{data['wallet']:,}, {data['plots']} plot(s), "
+            f"{data['tier']})",
+            {"path": str(path), "bytes": len(page),
+             "wallet": data["wallet"], "plots": data["plots"],
+             "tier": data["tier"]},
+            menu=_menu("Dashboard", [
+                {"id": "floor:dashboard",
+                 "label": "📊 Chat dashboard"},
+                {"id": "floor:landmap",
+                 "label": "🗺️ Land map"}]))

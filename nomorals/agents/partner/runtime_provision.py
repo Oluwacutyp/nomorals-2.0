@@ -2974,6 +2974,40 @@ class RuntimeProvisionMixin:
             "kinds": result["kinds"]}
         return result
 
+    def _floor_bridge_route(self, message: Any, platform: str,
+                            chat_key: str, svc: dict) -> Any:
+        """Wave9 live intake: call_offer/channel/status/group
+        events into the Septorch floor's anti handlers, bound
+        to the WhatsApp adapter.  Sticky owner stop (registry)
+        and degraded brain (brain_gate) make it observe-only
+        inside route_bridge_event.  Failure-isolated: a floor
+        error never breaks personal intake."""
+        if platform != "whatsapp":
+            return None
+        try:
+            adapter = self._adapter_for("whatsapp")
+            if adapter is None:
+                return None
+            from ...arena.binding import resolve_arena
+            from ...arena.floor_bridge import bind_runtime_bridge
+            from ...arena.septorch_floor import Floor
+            engine = resolve_arena(self.context)
+            floor = Floor(engine.data_dir)
+            gate = (getattr(self.context, "extras", None)
+                    or {}).get("brain_gate")
+            router = bind_runtime_bridge(
+                floor, adapter,
+                owner_stopped=lambda _p: bool(
+                    svc["registry"].owner_stopped("whatsapp")),
+                brain_ok=lambda: not bool(
+                    getattr(gate, "degraded_now", False)))
+            return router(chat_key or "whatsapp:status",
+                          message)
+        except Exception as exc:  # noqa: BLE001
+            record_failure(
+                "runtime_provision.floor_bridge_route", exc)
+            return None
+
     def _personal_surface_turn(self, message: Any) -> bool:
         """Observe one inbound message for the §15 personal surfaces.
 
@@ -3037,15 +3071,23 @@ class RuntimeProvisionMixin:
             # anticall toggle is on (and stays completely silent
             # under a standing owner stop).  Consumed either way —
             # a call offer is never conversation.
-            personal.observe_call(
-                platform,
-                from_id=str(getattr(message, "sender_id", "")
-                            or counterpart),
-                from_name=str(getattr(message, "sender", "") or ""),
-                call_id=str(meta.get("call_id") or ""),
-                ts=ts)
+            _floor_out = self._floor_bridge_route(
+                message, platform, chat_key, svc)
+            if not (_floor_out and _floor_out.get("ok")
+                    and _floor_out.get("action")
+                    == "reject_call"):
+                personal.observe_call(
+                    platform,
+                    from_id=str(getattr(message, "sender_id", "")
+                                or counterpart),
+                    from_name=str(getattr(message, "sender", "")
+                                  or ""),
+                    call_id=str(meta.get("call_id") or ""),
+                    ts=ts)
             return True
         if service == "status_post":
+            self._floor_bridge_route(
+                message, platform, chat_key, svc)
             personal.observe_status_post(
                 platform, poster_id=str(
                     getattr(message, "sender_id", "") or counterpart),
@@ -3096,6 +3138,8 @@ class RuntimeProvisionMixin:
             # conversation pipeline untouched.
             self._antitag_observe(message, personal, platform,
                                   chat_key=chat_key, ts=ts)
+            self._floor_bridge_route(
+                message, platform, chat_key, svc)
             # A view-once in a group is captured like a DM's:
             # the bridge already downloaded it, the vault is
             # the same store — the old shape dropped it here
