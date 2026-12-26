@@ -49,7 +49,9 @@ from datetime import datetime, timezone
 from collections import Counter
 from typing import Any
 
-__all__ = ["execute_learned_recovery_audit_watch_delivery",
+__all__ = ["audit_learned_recovery_audit_watch_delivery",
+           "verify_learned_recovery_audit_watch_delivery_audit",
+           "execute_learned_recovery_audit_watch_delivery",
            "verify_learned_recovery_audit_watch_delivery_receipt",
            "plan_learned_recovery_audit_watch_delivery",
            "verify_learned_recovery_audit_watch_delivery",
@@ -6266,3 +6268,179 @@ def verify_learned_recovery_audit_watch_delivery_receipt(
             "status": "verified" if not reasons else "refused",
             "reasons": sorted(set(reasons)),
             "receipt_id": receipt.get("receipt_id")}
+
+
+_WATCH_DELIVERY_AUDIT_FINDINGS = frozenset({
+    "receipt_tampered", "fixture_claimed_live",
+    "partial_delivery_present", "failed_delivery_present",
+    "duplicate_receipt_id", "multiple_host_attempts",
+    "no_host_acknowledged_delivery",
+    "only_fixture_delivery"})
+_WATCH_DELIVERY_AUDIT_RECEIPTS_MAX = 64
+_WATCH_DELIVERY_AUDIT_CORE_KEYS = (
+    "delivery_id", "watch_id", "watch_status", "alert_count",
+    "channel", "recipient_hash", "receipts", "verified",
+    "tampered", "by_status", "by_sender_kind",
+    "host_acknowledged", "fixture_delivered", "findings",
+    "meaning", "delivery", "external_send_performed",
+    "proof_level", "fixed", "resolved")
+
+
+def _watch_delivery_audit_refuse(error_kind):
+    return {"ok": False, "status": "refused",
+            "error_kind": error_kind,
+            "delivery": "audit_only_no_external_send",
+            "external_send_performed": False,
+            "proof_level": "encoded", "fixed": False,
+            "resolved": False}
+
+
+def audit_learned_recovery_audit_watch_delivery(
+        receipts, plan, watch_receipt):
+    """Audit execution receipts against their plan and watch.
+
+    Read-only; sends nothing and re-sends nothing. Every
+    receipt is re-verified against the verified plan --
+    tamper, unknown keys (secret-shaped or not, never
+    echoed), fixture receipts claiming live proof, softened
+    alert counts, or forged fixed/resolved become closed
+    findings, never silent passes. Findings are a closed
+    vocabulary: ``receipt_tampered``,
+    ``fixture_claimed_live``, ``partial_delivery_present``,
+    ``failed_delivery_present``, ``duplicate_receipt_id``,
+    ``multiple_host_attempts``,
+    ``no_host_acknowledged_delivery`` and
+    ``only_fixture_delivery``. Status is ``clean`` only when
+    at least one host receipt verified as
+    ``sender_acknowledged`` with no findings, else
+    ``attention``. Counts and hashes only -- no recipient
+    ref, chunk text, ack ref or raw error enters the audit.
+    ``audit_id`` is an unkeyed sha256 over the canonical
+    core: consistency, not authenticity. Audit is not
+    fixed: a clean audit proves sender ack at most, never
+    recipient receipt, and the store/alert state is
+    unchanged.
+    """
+    if not isinstance(receipts, (list, tuple)):
+        return _watch_delivery_audit_refuse(
+            "receipts_not_a_list")
+    if len(receipts) > _WATCH_DELIVERY_AUDIT_RECEIPTS_MAX:
+        return _watch_delivery_audit_refuse(
+            "receipt_count_cap_exceeded")
+    checked = verify_learned_recovery_audit_watch_delivery(
+        plan, watch_receipt)
+    if not checked["ok"]:
+        return _watch_delivery_audit_refuse("plan_tampered")
+    findings = []
+    by_status = {}
+    by_sender_kind = {}
+    verified = 0
+    tampered = 0
+    host_acknowledged = 0
+    fixture_delivered = 0
+    host_attempts = 0
+    receipt_ids = []
+    for receipt in receipts:
+        result = \
+            verify_learned_recovery_audit_watch_delivery_receipt(
+                receipt, plan, watch_receipt)
+        if isinstance(receipt, dict) and isinstance(
+                receipt.get("receipt_id"), str):
+            receipt_ids.append(receipt["receipt_id"])
+        if not result["ok"]:
+            tampered += 1
+            if "receipt_tampered" not in findings:
+                findings.append("receipt_tampered")
+            if isinstance(receipt, dict) and \
+                    receipt.get("sender_kind") == "fixture" \
+                    and (receipt.get("proof_level")
+                         == "sender_acknowledged"
+                         or receipt.get(
+                             "external_send_performed")
+                         is True) and \
+                    "fixture_claimed_live" not in findings:
+                findings.append("fixture_claimed_live")
+            continue
+        verified += 1
+        by_status[receipt["status"]] = \
+            by_status.get(receipt["status"], 0) + 1
+        by_sender_kind[receipt["sender_kind"]] = \
+            by_sender_kind.get(receipt["sender_kind"], 0) + 1
+        if receipt["sender_kind"] == "host":
+            host_attempts += 1
+            if receipt["status"] == "sender_acknowledged":
+                host_acknowledged += 1
+            elif receipt["status"] == "partial" and \
+                    "partial_delivery_present" not in findings:
+                findings.append("partial_delivery_present")
+            elif receipt["status"] == "failed" and \
+                    "failed_delivery_present" not in findings:
+                findings.append("failed_delivery_present")
+        elif receipt["status"] == "fixture_delivered":
+            fixture_delivered += 1
+    if len(receipt_ids) != len(set(receipt_ids)):
+        findings.append("duplicate_receipt_id")
+    if host_attempts > 1:
+        findings.append("multiple_host_attempts")
+    if host_acknowledged == 0:
+        findings.append("no_host_acknowledged_delivery")
+        if fixture_delivered:
+            findings.append("only_fixture_delivery")
+    findings = sorted(set(findings))
+    assert set(findings) <= _WATCH_DELIVERY_AUDIT_FINDINGS
+    status = "clean" if not findings else "attention"
+    core = {
+        "delivery_id": plan["delivery_id"],
+        "watch_id": plan["watch_id"],
+        "watch_status": plan["watch_status"],
+        "alert_count": plan["alert_count"],
+        "channel": plan["channel"],
+        "recipient_hash": plan["recipient_hash"],
+        "receipts": len(receipts),
+        "verified": verified,
+        "tampered": tampered,
+        "by_status": dict(sorted(by_status.items())),
+        "by_sender_kind": dict(sorted(by_sender_kind.items())),
+        "host_acknowledged": host_acknowledged,
+        "fixture_delivered": fixture_delivered,
+        "findings": findings,
+        "meaning": "watch_delivery_audit_not_fixed",
+        "delivery": "audit_only_no_external_send",
+        "external_send_performed": False,
+        "proof_level": "encoded",
+        "fixed": False, "resolved": False,
+    }
+    audit_id = hashlib.sha256(json.dumps(
+        core, sort_keys=True,
+        separators=(",", ":")).encode("utf-8")).hexdigest()
+    return {"ok": status == "clean", "status": status,
+            "audit_id": audit_id, **core}
+
+
+def verify_learned_recovery_audit_watch_delivery_audit(
+        audit, receipts, plan, watch_receipt):
+    """Re-derive a delivery audit and compare exactly.
+
+    Softened findings, a forged clean status, claimed
+    fixed/resolved/external-send, unknown keys, or receipts
+    that moved since the audit refuse by name. Verification
+    proves the audit matches these receipts under this
+    plan -- not that a recipient received anything.
+    """
+    if not isinstance(audit, dict):
+        return {"ok": False, "status": "refused",
+                "reasons": ["audit_not_mapping"]}
+    fresh = audit_learned_recovery_audit_watch_delivery(
+        receipts, plan, watch_receipt)
+    if fresh.get("status") == "refused":
+        return {"ok": False, "status": "refused",
+                "reasons": [fresh["error_kind"]]}
+    reasons = []
+    if set(audit) != set(fresh):
+        reasons.append("audit_keys_mismatch")
+    for key in sorted(set(fresh) & set(audit)):
+        if audit[key] != fresh[key]:
+            reasons.append(f"{key}_mismatch")
+    return {"ok": not reasons,
+            "status": "verified" if not reasons else "refused",
+            "reasons": reasons, "audit_id": fresh["audit_id"]}
