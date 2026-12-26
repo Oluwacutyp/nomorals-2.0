@@ -107,7 +107,7 @@ EXPECTED_ALIAS_LIKE_METADATA = {}
 # to the main pin 94cad078...) plus verify_fabric, 1191 names.
 # Needs-brain hash unchanged (declared False).
 EXPECTED_TOOL_NAMES_SHA256 = (
-    "166e9b85e0c41ed81b46aa1d9713a5c9bf24e872f5903cc47931ead65009f03b")
+    "ea2c561a3d293ae6a24ebc08155d77ab6fa3227a8a611e4b819a389ad3582c47")
 EXPECTED_NEEDS_BRAIN_NAMES_SHA256 = (
     "0137970ade59cb2c64d1e56c3f39aa03b8318802522a8df1d7a95f3af4a92498")
 

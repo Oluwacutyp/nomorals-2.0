@@ -657,6 +657,7 @@ MODULE_PINS: dict[str, int] = {
     "nomorals.tools.plain_word": 5,  # plain-word intent compiler over registry/graph declarations
     "nomorals.tools.search_everything": 5,  # federated search Devon surface over search/retrieval organs
     "nomorals.tools.verification_fabric": 5,  # proof harness over registry tools; lazy registry/policy imports downward
+    "nomorals.tools.team_os": 5,       # agent-society claims/roles/debate/merge-train over local store
     "nomorals.tools.card_arena": 5,    # card-game surface over AniList catalog rung + local store
     "nomorals.tools.septorch": 5,      # Septorch game surface over market rungs + local store
     "nomorals.tools.workspace": 5,     # tool surface over workspace/goals/projects
