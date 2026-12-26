@@ -72,13 +72,34 @@ class FaceTake:
     source: str = ""
 
     def __post_init__(self) -> None:
-        if not self.frames:
+        # Wave 208: garbage types are refused at construction,
+        # not discovered as crashes mid-drive (bool fps is 1,
+        # NaN fps passes every <= check, a dict frame has no
+        # blendshapes to drive).
+        if not isinstance(self.name, str) \
+                or not self.name.strip():
             raise FaceMocapError(
-                "a face take needs at least one frame",
+                "a face take needs a name", kind="bad_take")
+        if not isinstance(self.frames, (list, tuple)) \
+                or not self.frames \
+                or not all(isinstance(f, FaceFrame)
+                           for f in self.frames):
+            raise FaceMocapError(
+                "a face take needs at least one FaceFrame",
                 kind="bad_take")
-        if self.fps <= 0:
+        if isinstance(self.fps, bool) \
+                or not isinstance(self.fps, (int, float)) \
+                or self.fps != self.fps \
+                or self.fps in (float("inf"), float("-inf")) \
+                or self.fps <= 0:
             raise FaceMocapError(
                 f"face take fps must be positive, got {self.fps}",
+                kind="bad_take")
+        if not isinstance(self.morph_names, (list, tuple)) \
+                or not all(isinstance(m, str)
+                           for m in self.morph_names):
+            raise FaceMocapError(
+                "a face take morph_names must be names",
                 kind="bad_take")
 
     @property

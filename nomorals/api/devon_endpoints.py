@@ -553,6 +553,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/photo-editor", "devon_photo_editor"),
     ("GET", "/v1/devon/optimize", "devon_optimize"),
     ("POST", "/v1/devon/optimize", "devon_optimize"),
+    ("GET", "/v1/devon/facemesh", "devon_facemesh"),
+    ("POST", "/v1/devon/facemesh", "devon_facemesh"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -778,6 +780,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/photo-editor": "Photo editor open/edit/layer/undo/redo/save/render/page/delete + reads (JSON {action, query, doc_id, path, op, params, out, layer, visible, opacity, title, limit, offset}; open/edit/layer/undo/redo/save/render/page/delete POST-only so PSD paths and edit params never ride a query string, edits checkpoint so undo/redo survive reload, no photo/PSD/layer 404, damaged PSD/symlinked store or folder 403, corrupt/unwritable store 503, organ failure 502)",
     "GET /v1/devon/optimize": "Optimize status/home/actions/targets/target/codecs/codec/rungs/outputs/latest reads paged (?action=targets&limit=2&offset=2 | ?action=target&target=whatsapp | ?action=codec&codec=webp; catalogue reads touch nothing, output reads create nothing, symlinked outputs named damaged, no optimised photo/latest 404, provenance the owner's own photos and the codec ladder's measured trials)",
     "POST /v1/devon/optimize": "Optimize measure/optimize + reads (JSON {action, query, target, codec, path, out, max_bytes, codecs, psnr_floor_db, limit, offset}; measure/optimize POST-only so photo paths never ride a query string, max_bytes omitted = target budget and 0 = no cap, optimised file plus Studio document written under generations, no photo 404, damaged photo/no trial fits/symlinked or source-overwriting output 403, unwritable output/no encoder 503, organ failure 502)",
+    "GET /v1/devon/facemesh": "Facemesh status/home/actions/model/blendshapes/takes/take/frames/latest reads paged (?action=takes&limit=2&offset=2 | ?action=frames&name=<take> | ?action=blendshapes; registry/catalogue reads create and install nothing, damaged takes named in the listing, no take/latest 404, provenance the owner's own recordings and the 52-shape mapping)",
+    "POST /v1/devon/facemesh": "Facemesh capture/landmarks/camera/drop + reads (JSON {action, query, name, path, max_frames, device, width, height, limit, offset}; capture/landmarks/camera/drop POST-only so a recording path never rides a query string, capture registers the take for facemcap, device 0 is the first camera, no recording/take 404, no face/damaged recording 403, mediapipe/model/camera unavailable 503, organ failure 502)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -8739,6 +8743,96 @@ class DevonEndpoints:
                                 or "optimize_failed"),
                             str(out.get("error")
                                 or "optimize failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_facemesh(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 208: composed facemesh query; GET reads only
+        # (status/home/actions/model/blendshapes/takes/take/
+        # frames/latest), capture/landmarks/camera/drop
+        # POST-only so a recording path never rides a query
+        # string. Home = NM_HOME or ~/.nomorals, the same
+        # model folder chat and the brain tool use. Validation
+        # runs before any file/camera/install is touched.
+        from types import SimpleNamespace
+        from nomorals.tools.facemesh import (
+            facemesh_is_write, facemesh_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = {"action", "query", "name", "path",
+                   "max_frames", "device", "width", "height",
+                   "limit", "offset"}
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(
+                400, "bad_input",
+                f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None \
+                and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input",
+                            "action must be a string")
+        action = str(raw_action or "status").strip().lower() \
+            .replace("-", "_")
+        if not is_post and facemesh_is_write(action):
+            raise HttpError(
+                400, "bad_input",
+                f"facemesh {action} is POST-only")
+        if not is_post:
+            content = sorted(set(src) - {"action", "query",
+                                         "name", "limit",
+                                         "offset"})
+            if content:
+                raise HttpError(
+                    400, "bad_input",
+                    f"{', '.join(content)} is POST-only and never "
+                    "rides a query string")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0),
+                               ("max_frames", None),
+                               ("device", None), ("width", None),
+                               ("height", None)):
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                fields[name_] = default
+                continue
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                fields[name_] = int(raw)
+            except (TypeError, ValueError):
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name_} must be an integer") from None
+            if isinstance(raw, str) and str(
+                    fields[name_]) != raw.strip().lstrip("+"):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+        for name_ in ("query", "name"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            fields[name_] = raw or ""
+        home = os.path.expanduser(
+            os.environ.get("NM_HOME") or "~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(
+            home_path=home))
+        out = facemesh_query(
+            action=action, path=src.get("path"),
+            context=context, **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "unavailable": 503,
+                      "upstream": 502}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "facemesh_failed"),
+                            str(out.get("error")
+                                or "facemesh failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_hashcrack(self, request: Request) -> tuple[int, str, bytes]:

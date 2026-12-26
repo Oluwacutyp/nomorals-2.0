@@ -29,6 +29,17 @@ __all__ = [
 _TAKES: dict[str, FaceTake] = {}
 
 
+def _clean_name(name, *, default: str = "") -> str:
+    """A take name is a non-empty string or a refusal — a
+    garbage type never crashes the registry (wave 208)."""
+    if name is None and default:
+        return default
+    if not isinstance(name, str) or not name.strip():
+        raise FaceMocapError("take name must not be empty",
+                             kind="bad_take")
+    return name.strip()
+
+
 def load_take(name: str, path: str | Path, *,
               mapping: Any = None, root_name: str | None = None,
               fps: float | None = None) -> FaceTake:
@@ -37,9 +48,10 @@ def load_take(name: str, path: str | Path, *,
     file (``.csv``). A ``.json`` file is a manifest when it
     carries a ``csv`` key and a face take when it carries
     ``frames`` — anything else is refused by name."""
-    name = (name or "").strip()
-    if not name:
-        raise FaceMocapError("take name must not be empty",
+    name = _clean_name(name)
+    if not isinstance(path, (str, Path)) \
+            or not str(path).strip():
+        raise FaceMocapError("face take path must be a path",
                              kind="bad_take")
     target = Path(path).expanduser()
     suffix = target.suffix.lower()
@@ -77,10 +89,11 @@ def register_take(name: str, take: FaceTake) -> FaceTake:
     store a file load lands in, for takes built by another
     organ (facemesh captures from a camera, not a CSV).
     Loading the same name twice replaces it, here too."""
-    name = (name or "").strip()
-    if not name:
-        raise FaceMocapError("take name must not be empty",
-                             kind="bad_take")
+    name = _clean_name(name)
+    if not isinstance(take, FaceTake):
+        raise FaceMocapError(
+            "only a FaceTake can be registered as a take",
+            kind="bad_take")
     take.name = name
     _TAKES[name] = take
     return take
@@ -88,7 +101,9 @@ def register_take(name: str, take: FaceTake) -> FaceTake:
 
 def get_take(name: str = "default") -> FaceTake:
     """The named take. An unknown name is refused by name."""
-    name = (name or "").strip() or "default"
+    if isinstance(name, str) and not name.strip():
+        name = "default"
+    name = _clean_name(name, default="default")
     take = _TAKES.get(name)
     if take is None:
         raise FaceMocapError(
@@ -99,8 +114,22 @@ def get_take(name: str = "default") -> FaceTake:
 
 
 def list_takes() -> list[dict[str, Any]]:
-    """Every loaded take, in load order."""
-    return [take.to_dict() for take in _TAKES.values()]
+    """Every loaded take, in load order. A damaged registry
+    entry is named damaged, never a crash that hides every
+    healthy take beside it (wave 208)."""
+    rows: list[dict[str, Any]] = []
+    for name, take in list(_TAKES.items()):
+        try:
+            row = take.to_dict()
+            if not isinstance(row, dict):
+                raise TypeError("take summary is not an object")
+        except Exception as exc:  # noqa: BLE001 - named damaged
+            rows.append({"name": name, "damaged": True,
+                         "error": "damaged take in the registry "
+                                  f"({type(exc).__name__})"})
+            continue
+        rows.append(row)
+    return rows
 
 
 def drop_take(name: str) -> dict[str, Any]:

@@ -44,16 +44,18 @@ def landmarks_to_take(
     ``tongueOut`` reads 0 on every frame — no tongue
     landmark exists, and the mapping says so rather than
     faking one."""
-    name = (name or "").strip()
-    if not name:
+    if not isinstance(name, str) or not name.strip():
         raise FaceMeshError("a face take needs a name",
                             kind="bad_landmarks")
-    if not frames:
+    name = name.strip()
+    if not isinstance(frames, (list, tuple)) or not frames:
         raise FaceMeshError(
             "no landmark frames — a face take needs at least "
             "one frame with a face",
             kind="no_face")
-    if fps <= 0:
+    if isinstance(fps, bool) \
+            or not isinstance(fps, (int, float)) \
+            or fps != fps or fps in (float("inf"),) or fps <= 0:
         raise FaceMeshError(f"face take fps must be positive, "
                             f"got {fps}",
                             kind="bad_landmarks")

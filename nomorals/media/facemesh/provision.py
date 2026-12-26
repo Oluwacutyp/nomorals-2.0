@@ -51,16 +51,40 @@ INSTALL_TIMEOUT_S = 600
 DOWNLOAD_TIMEOUT_S = 300
 
 
-def facemesh_home() -> Path:
-    """``{NM_HOME or ~/.nomorals}/media/facemesh``."""
-    home = os.path.expanduser(
-        os.environ.get("NM_HOME", "~/.nomorals"))
-    return Path(home) / "media" / "facemesh"
+def facemesh_home(home=None) -> Path:
+    """``{home or NM_HOME or ~/.nomorals}/media/facemesh``.
+
+    Wave 208: an explicit home (the context's, threaded by the
+    composed query) wins over the process-global ``NM_HOME``;
+    a blank ``NM_HOME`` is unset, never a relative ``media/``
+    folder under whatever directory the process happens to be
+    in; a garbage-typed home is refused by name."""
+    if home is not None:
+        if not isinstance(home, (str, os.PathLike)) \
+                or not str(home).strip():
+            raise FaceMeshError(
+                "facemesh home must be a path string",
+                kind="bad_home")
+        base = os.path.expanduser(os.fspath(home))
+    else:
+        raw = (os.environ.get("NM_HOME") or "").strip()
+        base = os.path.expanduser(raw or "~/.nomorals")
+    return Path(base) / "media" / "facemesh"
 
 
-def model_path() -> Path:
+def model_path(home=None) -> Path:
     """Where the face-landmarker model file lives."""
-    return facemesh_home() / "models" / MODEL_FILE_NAME
+    return facemesh_home(home) / "models" / MODEL_FILE_NAME
+
+
+def _strict_bool(name: str, value) -> bool:
+    """A provision flag is a real bool or a refusal — the
+    string ``"false"`` must never install or download."""
+    if not isinstance(value, bool):
+        raise FaceMeshError(
+            f"{name} must be true or false",
+            kind="bad_input")
+    return value
 
 
 def ensure_mediapipe(*, install: bool = True):
@@ -70,6 +94,7 @@ def ensure_mediapipe(*, install: bool = True):
     Raises FaceMeshError (kind ``missing_mediapipe`` when
     installs are refused, ``provision_failed`` when the
     install itself fails)."""
+    install = _strict_bool("install", install)
     try:
         import mediapipe  # noqa: PLC0415
     except ImportError:
@@ -104,13 +129,21 @@ def ensure_mediapipe(*, install: bool = True):
     return mediapipe
 
 
-def ensure_model(*, download: bool = True) -> Path:
+def ensure_model(*, download: bool = True, home=None) -> Path:
     """Return the face-landmarker model path, downloading it
     first when it is missing and downloads are allowed.
 
     Raises FaceMeshError (kind ``missing_model`` when
-    downloads are refused or the download is bad)."""
-    path = model_path()
+    downloads are refused or the download is bad). A symlinked
+    model file, models folder or download temp is refused —
+    never followed, never written through."""
+    download = _strict_bool("download", download)
+    path = model_path(home)
+    if path.is_symlink() or path.parent.is_symlink():
+        raise FaceMeshError(
+            "the face-landmarker model path is a symlink — "
+            "refusing to load or write through it",
+            kind="model_unavailable")
     if path.is_file() and path.stat().st_size >= MODEL_MIN_BYTES:
         return path
     if not download:
@@ -119,13 +152,24 @@ def ensure_model(*, download: bool = True) -> Path:
             "downloads are refused — run `nm facemesh status`",
             kind="missing_model")
     path.parent.mkdir(parents=True, exist_ok=True)
+    if path.parent.is_symlink():
+        raise FaceMeshError(
+            "the face-landmarker models folder is a symlink — "
+            "refusing to write through it",
+            kind="model_unavailable")
     tmp = path.with_suffix(".task.tmp")
+    if tmp.is_symlink():
+        raise FaceMeshError(
+            "the face-landmarker download temp is a symlink — "
+            "refusing to write through it",
+            kind="model_unavailable")
     try:
         with urllib.request.urlopen(
                 MODEL_URL, timeout=DOWNLOAD_TIMEOUT_S) as resp, \
                 open(tmp, "wb") as fh:
             shutil.copyfileobj(resp, fh)
     except OSError as exc:
+        tmp.unlink(missing_ok=True)
         raise FaceMeshError(
             f"face-landmarker model download failed: {exc}",
             kind="missing_model") from exc
@@ -140,7 +184,7 @@ def ensure_model(*, download: bool = True) -> Path:
     return path
 
 
-def mediapipe_status() -> dict[str, object]:
+def mediapipe_status(home=None) -> dict[str, object]:
     """Availability, without installing or downloading
     anything: mediapipe importable + version, model present +
     size, ffmpeg present."""
@@ -150,15 +194,18 @@ def mediapipe_status() -> dict[str, object]:
                                     "unknown")
     except ImportError:
         mediapipe_version = None
-    path = model_path()
+    path = model_path(home)
+    symlinked = path.is_symlink() or path.parent.is_symlink()
+    present = path.is_file() and not symlinked
+    size = path.stat().st_size if present else 0
     return {
         "mediapipe": mediapipe_version is not None,
         "mediapipe_version": mediapipe_version,
-        "model": path.is_file(),
+        "model": present,
         "model_path": str(path),
-        "model_bytes": (path.stat().st_size
-                        if path.is_file() else 0),
-        "model_ok": (path.is_file()
-                     and path.stat().st_size >= MODEL_MIN_BYTES),
+        "model_bytes": size,
+        "model_ok": present and size >= MODEL_MIN_BYTES,
+        "model_symlink": symlinked,
+        "home": str(facemesh_home(home)),
         "ffmpeg": shutil.which("ffmpeg") is not None,
     }

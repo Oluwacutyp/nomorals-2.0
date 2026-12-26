@@ -15,6 +15,10 @@ Kinds:
   bad_frame           a frame is not an RGB image of the stated size
   camera_unavailable  no live camera path exists on this machine
                       (live capture is the next rung, not built)
+  bad_input           a garbage-typed argument (name, count,
+                      flag, path) refused before anything ran
+  bad_home            a garbage-typed home path
+  bad_image           a file that could not be read as an image
 """
 
 from __future__ import annotations

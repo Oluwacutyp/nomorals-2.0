@@ -68,6 +68,46 @@ def _ffprobe_bin() -> str | None:
     return shutil.which("ffprobe")
 
 
+def _path_of(path, what: str) -> Path:
+    """A capture source is a path string or a refusal — a
+    garbage type never reaches Path()/ffmpeg as a crash."""
+    if not isinstance(path, (str, Path)) or not str(path).strip() \
+            or "\x00" in str(path):
+        raise FaceMeshError(
+            f"{what} needs a plain file path", kind="bad_input")
+    return Path(path).expanduser()
+
+
+def _name_of(name, fallback: str) -> str:
+    if name is None:
+        return fallback
+    if not isinstance(name, str) or not name.strip():
+        raise FaceMeshError(
+            "a face take name must be a non-empty string",
+            kind="bad_input")
+    return name.strip()
+
+
+def _count_of(name: str, value, *, minimum: int = 1):
+    """Strict int-or-None: bool/float/string/zero are refused
+    by name, never laundered to a default (wave 208)."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) \
+            or value < minimum:
+        raise FaceMeshError(
+            f"{name} must be an integer >= {minimum}",
+            kind="bad_input")
+    return value
+
+
+def _flag_of(name: str, value) -> bool:
+    if not isinstance(value, bool):
+        raise FaceMeshError(
+            f"{name} must be true or false", kind="bad_input")
+    return value
+
+
 @dataclass
 class VideoInfo:
     """What ffprobe says about a video."""
@@ -79,7 +119,11 @@ class VideoInfo:
 
 def probe_video(path: str | Path) -> VideoInfo:
     """Width, height, fps for a video file."""
-    target = Path(path).expanduser()
+    target = _path_of(path, "probe_video")
+    if target.is_dir():
+        raise FaceMeshError(
+            "that path is a directory, not a video file",
+            kind="bad_video")
     if not target.is_file():
         raise FaceMeshError(f"no video file at {target}",
                             kind="missing_video")
@@ -118,7 +162,8 @@ def iter_video_frames(path: str | Path, *, max_width: int | None = None):
     RGB frames through an ffmpeg pipe, scaled to at most
     ``max_width`` wide. The fps comes from ffprobe; the time
     is the frame index over it."""
-    target = Path(path).expanduser()
+    target = _path_of(path, "iter_video_frames")
+    max_width = _count_of("max_width", max_width)
     if not target.is_file():
         raise FaceMeshError(f"no video file at {target}",
                             kind="missing_video")
@@ -254,7 +299,9 @@ class FrameFaceDetector:
     """
 
     def __init__(self, *, install: bool = True,
-                 download: bool = True) -> None:
+                 download: bool = True, home=None) -> None:
+        install = _flag_of("install", install)
+        download = _flag_of("download", download)
         # Lazy: the blendshape math is only needed when a detector
         # actually runs, not at import.
         from .landmarks import landmarks_to_blendshapes, matrix_to_euler_zxy  # noqa: PLC0415
@@ -264,7 +311,7 @@ class FrameFaceDetector:
         # mediapipe first: when it is absent the refusal names it,
         # instead of the model check below blaming a missing file.
         ensure_mediapipe(install=install)
-        model = ensure_model(download=download)
+        model = ensure_model(download=download, home=home)
         self._landmarker = _landmarker(
             model_path=str(model), mode="IMAGE", install=install)
         self._closed = False
@@ -283,6 +330,15 @@ class FrameFaceDetector:
         if self._closed:
             raise FaceMeshError("face detector is closed",
                                 kind="missing_model")
+        if not isinstance(rgb, (bytes, bytearray)) \
+                or isinstance(width, bool) \
+                or isinstance(height, bool) \
+                or not isinstance(width, int) \
+                or not isinstance(height, int) \
+                or width < 1 or height < 1:
+            raise FaceMeshError(
+                "a frame is RGB24 bytes with integer "
+                "width/height >= 1", kind="bad_landmarks")
         if len(rgb) != width * height * 3:
             raise FaceMeshError(
                 f"frame is {len(rgb)} bytes for a {width}x{height} "
@@ -340,15 +396,21 @@ def capture_video(path: str | Path, *, name: str | None = None,
                   max_frames: int | None = None,
                   max_width: int | None = None,
                   install: bool = True,
-                  download: bool = True) -> CaptureResult:
+                  download: bool = True,
+                  home=None) -> CaptureResult:
     """A video file to a face take: decode, detect every
     frame, map the landmarks, register nothing — the caller
     names the take and keeps it. Frames with no face are
     skipped and counted; a video with no face at all is
     refused."""
-    target = Path(path).expanduser()
+    target = _path_of(path, "capture_video")
+    max_frames = _count_of("max_frames", max_frames)
+    max_width = _count_of("max_width", max_width)
+    install = _flag_of("install", install)
+    download = _flag_of("download", download)
+    take_name = _name_of(name, target.stem or "take")
     info = probe_video(target)
-    model = ensure_model(download=download)
+    model = ensure_model(download=download, home=home)
     landmarker = _landmarker(model_path=str(model), mode="VIDEO",
                             install=install)
     frames: list[tuple[float, Landmarks]] = []
@@ -380,7 +442,7 @@ def capture_video(path: str | Path, *, name: str | None = None,
             f"{target} — nothing to capture",
             kind="no_face")
     take = landmarks_to_take(
-        name or target.stem, frames, matrices,
+        take_name, frames, matrices,
         fps=info.fps, source=str(target))
     return CaptureResult(take=take, frames_read=read,
                          frames_with_face=len(frames),
@@ -390,22 +452,37 @@ def capture_video(path: str | Path, *, name: str | None = None,
 
 def capture_image(path: str | Path, *, name: str | None = None,
                   install: bool = True,
-                  download: bool = True) -> CaptureResult:
+                  download: bool = True,
+                  home=None) -> CaptureResult:
     """One still image to a one-frame face take (IMAGE mode).
     The rest baseline is the population default — a single
     frame has no video to calibrate from."""
-    target = Path(path).expanduser()
+    target = _path_of(path, "capture_image")
+    install = _flag_of("install", install)
+    download = _flag_of("download", download)
+    take_name = _name_of(name, target.stem or "take")
+    if target.is_dir():
+        raise FaceMeshError(
+            "that path is a directory, not an image file",
+            kind="bad_image")
     if not target.is_file():
         raise FaceMeshError(f"no image file at {target}",
                             kind="missing_video")
     from PIL import Image as PilImage  # noqa: PLC0415
-    model = ensure_model(download=download)
+    # Decode before provisioning: a corrupt image is refused
+    # by name without an install/download attempt first.
+    try:
+        with PilImage.open(target) as pil:
+            rgb = pil.convert("RGB")
+            w, h = rgb.size
+            raw = rgb.tobytes()
+    except Exception as exc:  # noqa: BLE001 - named, not raised
+        raise FaceMeshError(
+            "that file could not be read as an image",
+            kind="bad_image") from exc
+    model = ensure_model(download=download, home=home)
     landmarker = _landmarker(model_path=str(model), mode="IMAGE",
                             install=install)
-    with PilImage.open(target) as pil:
-        rgb = pil.convert("RGB")
-        w, h = rgb.size
-        raw = rgb.tobytes()
     try:
         result = landmarker.detect(_mp_image(raw, w, h))
     finally:
@@ -415,7 +492,7 @@ def capture_image(path: str | Path, *, name: str | None = None,
         raise FaceMeshError(f"no face found in {target}",
                             kind="no_face")
     take = landmarks_to_take(
-        name or target.stem, [(0.0, lm)],
+        take_name, [(0.0, lm)],
         [_matrix_of(result)], fps=1.0, source=str(target))
     return CaptureResult(take=take, frames_read=1,
                          frames_with_face=1, frames_skipped=0,
@@ -436,10 +513,26 @@ def capture_camera(*args, **kwargs):
 
     from ...os.host_access import capture_camera_image
 
-    name = kwargs.pop("name", None) or "camera"
-    device = int(kwargs.pop("device", 0) or 0)
-    width = int(kwargs.pop("width", 1280) or 1280)
-    height = int(kwargs.pop("height", 720) or 720)
+    if args:
+        raise FaceMeshError(
+            "capture_camera takes name/device/width/height/"
+            "home by keyword", kind="bad_input")
+    unknown = sorted(set(kwargs) - {"name", "device", "width",
+                                     "height", "home",
+                                     "install", "download"})
+    if unknown:
+        raise FaceMeshError(
+            f"unknown capture_camera option(s): "
+            f"{', '.join(unknown)}", kind="bad_input")
+    name = _name_of(kwargs.pop("name", None), "camera")
+    device = _count_of("device", kwargs.pop("device", 0),
+                       minimum=0)
+    width = _count_of("width", kwargs.pop("width", 1280))
+    height = _count_of("height", kwargs.pop("height", 720))
+    home = kwargs.pop("home", None)
+    install = _flag_of("install", kwargs.pop("install", True))
+    download = _flag_of("download",
+                        kwargs.pop("download", True))
     grabbed = capture_camera_image(
         Path(tempfile.mkdtemp(prefix="devon-camera-")) / "frame.jpg",
         device=device, width=width, height=height)
@@ -449,7 +542,9 @@ def capture_camera(*args, **kwargs):
             f"{grabbed.get('reason') or grabbed.get('error')}",
             kind="camera_unavailable")
     try:
-        return capture_image(grabbed["path"], name=name)
+        return capture_image(grabbed["path"], name=name,
+                             install=install,
+                             download=download, home=home)
     finally:
         with contextlib.suppress(OSError):
             Path(grabbed["path"]).unlink()
