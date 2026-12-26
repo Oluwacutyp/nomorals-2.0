@@ -4017,6 +4017,7 @@ class ToolRegistry:
             "federated_search",  # federated search + retrieval spine brain tools
             "search_everything",  # federated search Devon plain-word surface, provenance per hit
             "septorch",  # Septorch WhatsApp economy game: NGN wallet/bank/safe, markets 5x, nuke/insurance/bunker/ICU, land
+            "verification_fabric",  # contract/property/fuzz/mutation proof harness over registry tools
             "webgames",  # autonomous web-game farming — Life Sim runner (craft-webgames round)
             "webnav",  # non-visual DOM driver (browser-nav slice C)
             "security",
