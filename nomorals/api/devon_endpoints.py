@@ -637,6 +637,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/audiosticker", "devon_audiosticker"),
     ("GET", "/v1/devon/compat", "devon_compat"),
     ("POST", "/v1/devon/compat", "devon_compat"),
+    ("GET", "/v1/devon/organs_bus", "devon_organs_bus"),
+    ("POST", "/v1/devon/organs_bus", "devon_organs_bus"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -890,6 +892,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/audiosticker": "Audiosticker arm/cancel/set_pack/submit_photo/submit_audio/submit_video/command/stamp_pack + session/sessions/pack/parse/preview/waveform/exif_read scoped reads (JSON {action, text, tenant_id, user_id, chat_id, pack_name, pack_author, image_b64, audio_b64, video_b64, webp_b64, ogg_b64, pcm_b64, seconds, animated, platform, state_filter, session_id, emojis, limit, offset}; tenant/user/chat/media content POST-only never a query string, tenant scoping fail-closed, garbage/false/bare-string types named, real ffmpeg conversion or honest unavailable, fake transport labelled sent-unverified, symlinked/damaged store refused/unavailable never emptied)",
     "GET /v1/devon/compat": "Compat status/home/actions/help/features/binaries/specialists reads paged (?action=features&limit=2; catalog reads create nothing, reply/items stripped on GET, provenance compat organ, no path echoed)",
     "POST /v1/devon/compat": "Compat capture/prune/refresh/register_feature/register_binary/unregister_feature/unregister_binary/load/qa/command + feature/binary/report/environment/readiness/plan/history/diff/metrics/learning/health reads (JSON {action, text, name, binary, module, purpose, install, fallback, dist_name, min_version, label, present, present_only, missing_only, versions, binary_versions, allow_import, extra_env, keep, workers, old_index, new_index, limit, offset}; name/label/filter content POST-only never a query string, garbage/false/bare-string types named, env values never echoed, symlinked/damaged snapshot store refused/unavailable never emptied)",
+    "GET /v1/devon/organs_bus": "Organs bus status/home/actions/help/specialists/topics reads paged (?action=topics&limit=2; catalog reads create nothing, reply/items stripped on GET, provenance organs_bus organ, no path echoed)",
+    "POST /v1/devon/organs_bus": "Organs bus publish/publish_many/drain/dispatch/dead_letter/replay/compact/release/qa/command + pending/dead/event/audit/triage/retention/replay_plan/metrics/learning/targets/capabilities/health reads (JSON {action, text, kind, kinds, src, dst, topic, payload, event, events, event_id, reason, priority, owner, workers, max_pending, limit, offset}; payload/event content POST-only never a query string, garbage/false/bare-string types named, falsy-zero kept, symlinked/damaged bus store refused/unavailable never emptied)",
     "GET /v1/devon/paper-reader": "Paper-reader status/home/actions/styles/list/show/findings/questions/cite reads paged (?action=list&limit=2&offset=2 | ?action=findings&reading_id=<id> | ?action=cite&reading_id=<id>&style=bibtex; stored readings only, reads create nothing and check no scholarly source, every finding quoted verbatim from the paper, unknown reading 404, provenance named)",
     "POST /v1/devon/paper-reader": "Paper-reader read/explain/ask/paraphrase/explain_span + reads (JSON {action, query, reading_id, question, text, style, limit, offset}; content actions POST-only so pasted text, a question or a span never rides a query string, read/explain ingest from the open-access or arXiv PDF, the abstract, pasted text or a local file and store the reading, ask logs the question, style apa|mla|chicago|bibtex, no paper/reading/span 404, question the paper does not cover 403, unwritable store 503, dead paper source 502)",
     "GET /v1/devon/paper-record": "Paper-record status/home/actions/intents/list/show/influential/feeds reads paged (?action=list&limit=2&offset=2 | ?action=influential&record_id=<id> | ?action=intents; stored records and watched topics only, reads create nothing and check no scholarly source, TLDR is Semantic Scholar's own or generated locally and stored, unknown record 404, provenance named)",
@@ -12323,6 +12327,60 @@ class DevonEndpoints:
             raise HttpError(status, str(out.get("error_kind") or "compat_failed"), str(out.get("error") or "compat failed")[:400])
         return 200, "application/json", _json_bytes(_compat_public(out, include_content=is_post))
 
+    def h_devon_organs_bus(self, request: Request) -> tuple[int, str, bytes]:
+        from types import SimpleNamespace
+        from nomorals.organs_bus.query import (GET_READS, organs_bus_is_write, organs_bus_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = {"action","text","args","kind","kinds","src","dst","topic","payload","event","events","event_id","id","reason","priority","owner","workers","max_pending","limit","offset"}
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(400, "bad_input", f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input", "action must be a string")
+        action = str(raw_action or "status").strip().lower().replace("-", "_")
+        if not is_post:
+            for name_ in allowed - {"action","limit","offset"}:
+                if name_ in src:
+                    raise HttpError(400, "bad_input", f"{name_} is POST-only and never rides a query string")
+            if organs_bus_is_write(action) or action not in GET_READS:
+                raise HttpError(400, "bad_input", f"organs_bus {action} is POST-only")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0), ("workers", None), ("max_pending", None)):
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                if default is not None: fields[name_] = default
+                continue
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer")
+            try: fields[name_] = int(raw)
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer") from None
+            if isinstance(raw, str) and str(fields[name_]) != raw.strip().lstrip("+"):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer")
+        raw_priority = src.get("priority")
+        if raw_priority is not None and raw_priority != "":
+            if isinstance(raw_priority, bool):
+                raise HttpError(400, "bad_input", "priority must be a finite number")
+            try: fields["priority"] = float(raw_priority)
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input", "priority must be a finite number") from None
+            if fields["priority"] != fields["priority"] or abs(fields["priority"]) == float("inf"):
+                raise HttpError(400, "bad_input", "priority must be a finite number")
+        for name_ in allowed - {"action","limit","offset","workers","max_pending","priority"}:
+            if name_ in src: fields[name_] = src.get(name_)
+        home = os.path.expanduser((os.environ.get("NM_HOME") or "").strip() or (os.environ.get("NOMORALS_HOME") or "").strip() or "~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(home_path=home),
+                                  actor="owner")
+        out = organs_bus_query(action=action, context=context, **fields)
+        if not out.get("ok"):
+            status = {"bad_input":400,"not_found":404,"refused":403,"unavailable":503,"upstream":502}.get(str(out.get("error_kind")),502)
+            raise HttpError(status, str(out.get("error_kind") or "organs_bus_failed"), str(out.get("error") or "organs_bus failed")[:400])
+        return 200, "application/json", _json_bytes(_organs_bus_public(out, include_content=is_post))
+
     def h_devon_family(self, request: Request) -> tuple[int, str, bytes]:
         # Wave 234: composed family query; GET reads only, add/revoke/role/item_add/item_share/item_delete/check/safety_set/export POST-only so a name, body, check text, term or export never rides a query string. Owner-context roster authority; root <home>/family (NM_FAMILY_ROOT honoured); reads create nothing; paths/terms never leave on GET.
         from types import SimpleNamespace
@@ -13331,6 +13389,24 @@ def _compat_public(value: Any, *, include_content: bool) -> Any:
         return out
     if isinstance(value, list):
         return [_compat_public(item, include_content=include_content) for item in value]
+    return value
+
+def _organs_bus_public(value: Any, *, include_content: bool) -> Any:
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            if key in ("path", "store_path", "store", "home", "root"):
+                continue
+            if not include_content and key in ("reply", "items",
+                    "event", "events", "dead_letter", "health",
+                    "metrics", "learning", "audit", "triage",
+                    "retention", "replay_plan", "capabilities",
+                    "qa", "dispatch", "compact"):
+                continue
+            out[key] = _organs_bus_public(item, include_content=include_content)
+        return out
+    if isinstance(value, list):
+        return [_organs_bus_public(item, include_content=include_content) for item in value]
     return value
 
 def _family_public(value: Any, *, include_content: bool) -> Any:

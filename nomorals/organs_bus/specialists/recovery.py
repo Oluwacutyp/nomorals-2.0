@@ -42,6 +42,8 @@ def triage_dead_letters(bus: Any) -> dict[str, Any]:
 
 def replay_plan(bus: Any, *, limit: int = 0) -> dict[str, Any]:
     """What a replay would re-drive (read-only evidence)."""
+    if isinstance(limit, bool) or not isinstance(limit, int):
+        raise TypeError("limit must be an integer")
     triage = triage_dead_letters(bus)
     total = triage["dead_lettered"]
     return {**triage,
@@ -56,6 +58,11 @@ def recover(bus: Any, *, handler: Callable | None = None,
             limit: int = 0, workers: int | None = None,
             ) -> dict[str, Any]:
     """Replay dead letters, optionally dispatching them at once."""
+    if handler is not None and not callable(handler):
+        raise TypeError("handler must be callable")
+    if workers is not None and (isinstance(workers, bool)
+                                or not isinstance(workers, int)):
+        raise TypeError("workers must be an integer")
     plan = replay_plan(bus, limit=limit)
     replayed = bus.replay_dead_letters(limit=limit)
     result: dict[str, Any] = {"plan": plan, **replayed}

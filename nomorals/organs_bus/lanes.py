@@ -50,6 +50,12 @@ def resolve_lane_workers(workers: int | None = None, *,
     profile-aware sizing hook > CPU count.  ``0``/negative from the
     owner means unlimited, sized to the work.  Capability never
     shrinks with the profile; only width adapts."""
+    if workers is not None and (isinstance(workers, bool)
+                                or not isinstance(workers, int)):
+        raise TypeError("workers must be an integer")
+    if items is not None and (isinstance(items, bool)
+                              or not isinstance(items, int)):
+        raise TypeError("items must be an integer")
     chosen: int | None = workers
     if chosen is None:
         raw = (os.environ.get(env_var) or "").strip()
@@ -119,6 +125,18 @@ class TopicLaneExecutor:
                  aging_boost: float = 1.0,
                  sizing_hook: Callable[[], int | None] | None = None,
                  name: str = "organs-bus-lane") -> None:
+        for _name, _value in (("owner_reserve", owner_reserve),
+                              ("max_pending", max_pending)):
+            if isinstance(_value, bool) or not isinstance(_value, int):
+                raise TypeError(f"{_name} must be an integer")
+        for _name, _value in (("aging_interval_s", aging_interval_s),
+                              ("aging_boost", aging_boost)):
+            if isinstance(_value, bool) or not isinstance(
+                    _value, (int, float)) or not math.isfinite(
+                    float(_value)):
+                raise TypeError(f"{_name} must be a finite number")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("name must be a non-blank string")
         self.workers = resolve_lane_workers(workers,
                                             sizing_hook=sizing_hook)
         self.owner_reserve = max(0, int(owner_reserve))
@@ -166,6 +184,18 @@ class TopicLaneExecutor:
         """Queue ``fn(*args, **kwargs)`` on topic ``key``'s lane."""
         if not callable(fn):
             raise TypeError("fn must be callable")
+        if not isinstance(key, str) or not key.strip():
+            raise ValueError("key must be a non-blank string")
+        if not isinstance(owner, bool):
+            raise TypeError("owner must be a boolean")
+        if isinstance(priority, bool) or not isinstance(
+                priority, (int, float)):
+            raise TypeError("priority must be a finite number")
+        if block_timeout is not None and (
+                isinstance(block_timeout, bool)
+                or not isinstance(block_timeout, (int, float))
+                or not math.isfinite(float(block_timeout))):
+            raise TypeError("block_timeout must be a finite number")
         if not math.isfinite(float(priority)):
             # NaN/inf priority breaks rank comparisons and can
             # starve every other topic silently.
@@ -232,6 +262,10 @@ class TopicLaneExecutor:
                   ) -> list[Any]:
         """Run ``fn`` over ``items`` on per-key lanes; results in
         input order.  The first failure in input order raises."""
+        if isinstance(items, (str, bytes, dict)) or items is None:
+            raise TypeError("items must be a list")
+        if not callable(key_fn) or not callable(fn):
+            raise TypeError("key_fn and fn must be callable")
         seq = list(items)
         futures = [
             self.submit(key_fn(item), fn, item,
@@ -359,6 +393,8 @@ class TopicLaneExecutor:
         }
 
     def shutdown(self, wait: bool = True) -> None:
+        if not isinstance(wait, bool):
+            raise TypeError("wait must be a boolean")
         """Stop accepting work; optionally drain queued jobs first.
         Recovery posture: queued jobs are never silently dropped
         when ``wait`` is true."""

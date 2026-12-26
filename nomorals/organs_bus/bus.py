@@ -177,6 +177,23 @@ class PersistedBus:
         owner_reserve: int = 1,
         retry_backoff_s: float = 0.05,
     ) -> None:
+        if not isinstance(path, (str, Path)) or not str(path).strip():
+            raise ValueError("path must be a non-blank path string")
+        for _name, _value in (("max_attempts", max_attempts),
+                              ("max_pending", max_pending),
+                              ("workers", workers),
+                              ("owner_reserve", owner_reserve)):
+            if _value is not None and (isinstance(_value, bool)
+                                       or not isinstance(_value, int)):
+                raise TypeError(f"{_name} must be an integer")
+        if dead_letter_path is not None and (
+                not isinstance(dead_letter_path, (str, Path))
+                or not str(dead_letter_path).strip()):
+            raise ValueError(
+                "dead_letter_path must be a non-blank path string")
+        if isinstance(retry_backoff_s, bool) or not isinstance(
+                retry_backoff_s, (int, float)) or retry_backoff_s != retry_backoff_s or abs(retry_backoff_s) == float("inf"):
+            raise TypeError("retry_backoff_s must be a finite number")
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.state_path = self.path.with_suffix(
@@ -290,7 +307,13 @@ class PersistedBus:
         """
         if self._closed:
             raise RuntimeError("PersistedBus is closed")
-        batch = [dict(e) for e in events]
+        if isinstance(events, (str, bytes, dict)) or events is None:
+            raise TypeError("events must be a list of event objects")
+        batch = []
+        for _event in events:
+            if not isinstance(_event, dict):
+                raise TypeError("events must be a list of event objects")
+            batch.append(dict(_event))
         if not batch:
             return []
         started = time.perf_counter()
@@ -452,6 +475,14 @@ class PersistedBus:
         """
         if self._closed:
             raise RuntimeError("PersistedBus is closed")
+        if isinstance(limit, bool) or not isinstance(limit, int):
+            raise TypeError("limit must be an integer")
+        if dst is not None and not isinstance(dst, str):
+            raise TypeError("dst must be a string")
+        if kinds is not None and (isinstance(kinds, (str, bytes))
+                or not isinstance(kinds, (list, tuple))
+                or any(not isinstance(k, str) for k in kinds)):
+            raise TypeError("kinds must be a list of strings")
         if limit <= 0:
             return []
         started = time.perf_counter()
@@ -497,6 +528,10 @@ class PersistedBus:
             raise RuntimeError("PersistedBus is closed")
         if not callable(handler):
             raise TypeError("handler must be callable")
+        if isinstance(limit, bool) or not isinstance(limit, int):
+            raise TypeError("limit must be an integer")
+        if dst is not None and not isinstance(dst, str):
+            raise TypeError("dst must be a string")
         with self._lock:
             state = self._load_state()
             pending = self._pending(dst, state)[:max(0, limit)]
@@ -600,6 +635,17 @@ class PersistedBus:
             raise RuntimeError("PersistedBus is closed")
         if handler is not None and not callable(handler):
             raise TypeError("handler must be callable")
+        for _name, _value in (("limit", limit), ("workers", workers),
+                              ("max_pending", max_pending)):
+            if _value is not None and (isinstance(_value, bool)
+                                       or not isinstance(_value, int)):
+                raise TypeError(f"{_name} must be an integer")
+        if dst is not None and not isinstance(dst, str):
+            raise TypeError("dst must be a string")
+        if kinds is not None and (isinstance(kinds, (str, bytes))
+                or not isinstance(kinds, (list, tuple))
+                or any(not isinstance(k, str) for k in kinds)):
+            raise TypeError("kinds must be a list of strings")
         started = time.perf_counter()
         with self._lock:
             state = self._load_state()
@@ -738,6 +784,10 @@ class PersistedBus:
         """
         if self._closed:
             raise RuntimeError("PersistedBus is closed")
+        if not isinstance(event, dict):
+            raise TypeError("event must be an object")
+        if not isinstance(reason, str):
+            raise TypeError("reason must be a string")
         with self._lock:
             if any(d.get("event", {}).get("id") == event.get("id")
                    for d in self._read_dead()):
@@ -798,6 +848,8 @@ class PersistedBus:
         """
         if self._closed:
             raise RuntimeError("PersistedBus is closed")
+        if isinstance(limit, bool) or not isinstance(limit, int):
+            raise TypeError("limit must be an integer")
         with self._lock:
             dead = self._read_dead()
             state = self._load_state()

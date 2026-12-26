@@ -26,6 +26,8 @@ __all__ = ["TopicRouter", "route_keys"]
 
 def route_keys(event: dict[str, Any]) -> tuple[str, ...]:
     """Subscription keys that match ``event``, precedence order."""
+    if not isinstance(event, dict):
+        raise TypeError("event must be an object")
     dst = str(event.get("dst") or "broadcast")
     kind = str(event.get("kind") or "event")
     return (f"{dst}:{kind}", f"{dst}:*", "*:*", f"*:{kind}")
@@ -46,6 +48,11 @@ class TopicRouter:
         only one ``kind``.  Returns an unsubscribe callable."""
         if not callable(handler):
             raise TypeError("handler must be callable")
+        if not isinstance(dst, str) or not dst.strip():
+            raise ValueError("dst must be a non-blank string")
+        if kind is not None and (not isinstance(kind, str)
+                                 or not kind.strip()):
+            raise ValueError("kind must be a non-blank string")
         key = f"{dst}:{kind or '*'}"
         with self._lock:
             self._subscribers.setdefault(key, []).append(handler)

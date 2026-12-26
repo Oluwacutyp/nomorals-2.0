@@ -7,6 +7,9 @@ plus the department corporation (specialists, metrics, health,
 learning/evolution, QA, standalone proof) from ``department.py``
 and the lane specialist from ``lanes.py``.  Run standalone:
 ``python -m nomorals.organs_bus [demo|doctor|health|json]``.
+Wave 250 adds the parity query (``query.py``): one validated
+composition for CLI, brain tool and ``GET/POST
+/v1/devon/organs_bus``.
 """
 
 from .bus import BusFull, PersistedBus, promotion_active, register_promotion
@@ -36,6 +39,12 @@ from .department import (
     speed_proof,
 )
 from .lanes import LaneFull, TopicLaneExecutor
+from .query import (
+    ORGANS_BUS_QUERY_ACTIONS,
+    format_organs_bus_query,
+    organs_bus_is_write,
+    organs_bus_query,
+)
 
 __all__ = [
     "DEPARTMENT",
@@ -67,4 +76,8 @@ __all__ = [
     "run_organs_bus_department",
     "specialist_registry",
     "speed_proof",
+    "ORGANS_BUS_QUERY_ACTIONS",
+    "format_organs_bus_query",
+    "organs_bus_is_write",
+    "organs_bus_query",
 ]

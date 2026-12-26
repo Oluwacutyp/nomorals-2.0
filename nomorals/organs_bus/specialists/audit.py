@@ -25,6 +25,8 @@ __all__ = ["audit_bus", "audit_files"]
 
 def audit_files(path: str | Path) -> dict[str, Any]:
     """Audit one bus log + sidecars by path (read-only)."""
+    if not isinstance(path, (str, Path)) or not str(path).strip():
+        raise ValueError("path must be a non-blank path string")
     log_path = Path(path)
     state_path = log_path.with_suffix(log_path.suffix + ".state.json")
     dead_path = log_path.with_suffix(log_path.suffix + ".dead.jsonl")

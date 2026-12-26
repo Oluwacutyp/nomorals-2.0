@@ -204,6 +204,9 @@ def register_learning_hooks(
     ``core.department_learning.record_outcome`` signature, ``stats``
     its ``department_learning_stats``, ``targets`` its
     ``evolution_targets``.  Pass a hook as ``None`` to leave it."""
+    for _hook in (record, stats, targets):
+        if _hook is not None and not callable(_hook):
+            raise TypeError("learning hooks must be callable")
     with _lock:
         if record is not None:
             _learning_hooks["record"] = record
@@ -220,6 +223,8 @@ def register_sizing_hook(
         hook: Callable[[], int | None] | None) -> None:
     """Inject profile-aware lane sizing (runtime tune) without an
     upward import.  Capability is invariant; only width adapts."""
+    if hook is not None and not callable(hook):
+        raise TypeError("sizing hook must be callable")
     global _sizing_hook
     _sizing_hook = hook
 
@@ -252,6 +257,15 @@ def record_outcome(department: str, action: str, success: bool, *,
     as incompetence or success; a stale pending event is failure).
     Fail-open — learning never breaks delivery.
     """
+    if not isinstance(department, str) or not department.strip():
+        raise ValueError("department must be a non-blank string")
+    if not isinstance(action, str) or not action.strip():
+        raise ValueError("action must be a non-blank string")
+    if not isinstance(success, bool):
+        raise TypeError("success must be a boolean")
+    if latency_ms is not None and (isinstance(latency_ms, bool)
+            or not isinstance(latency_ms, (int, float))):
+        raise TypeError("latency_ms must be a number")
     _count(action, success, latency_ms,
            error="" if success else detail)
     if _suppressed.get():
@@ -304,6 +318,8 @@ def evolution_targets(limit: int = 10) -> list[dict[str, Any]]:
     """Ranked evolution targets for this department: the shared
     contract's targets when wired, else derived honestly from the
     local ledger's failing actions (never invented evidence)."""
+    if isinstance(limit, bool) or not isinstance(limit, int):
+        raise TypeError("limit must be an integer")
     hook = _learning_hooks.get("targets")
     if hook is not None:
         try:
@@ -688,6 +704,10 @@ def speed_proof() -> dict[str, Any]:
 def run_organs_bus_department(action: str = "health",
                               **kwargs: Any) -> dict[str, Any]:
     """One dispatcher for the department tool surface."""
+    if action is not None and not isinstance(action, str):
+        return {"ok": False, "error": "action must be a string",
+                "error_kind": "bad_input",
+                "actions": list(TOOL_SPEC["actions"])}
     verb = (action or "health").strip().lower().replace("_", "-")
     if verb in ("health", "status"):
         return {"ok": True, "health": health()}
@@ -696,8 +716,11 @@ def run_organs_bus_department(action: str = "health",
     if verb == "learning":
         return {"ok": True, "learning": learning_stats()}
     if verb == "targets":
-        return {"ok": True,
-                "targets": evolution_targets(int(kwargs.get("limit", 10)))}
+        _limit = kwargs.get("limit", 10)
+        if isinstance(_limit, bool) or not isinstance(_limit, int):
+            return {"ok": False, "error": "limit must be an integer",
+                    "error_kind": "bad_input"}
+        return {"ok": True, "targets": evolution_targets(_limit)}
     if verb == "capabilities":
         return {"ok": True, "capabilities": capability_matrix()}
     if verb == "specialists":
@@ -728,7 +751,8 @@ def run_organs_bus_department(action: str = "health",
             return {"ok": True, "retention": bus.retention_plan()}
         finally:
             bus.close()
-    return {"ok": False, "error": f"unknown action {action!r}",
+    return {"ok": False, "error": "unknown action",
+            "error_kind": "bad_input",
             "actions": list(TOOL_SPEC["actions"])}
 
 

@@ -29,8 +29,20 @@ class RetentionPolicy:
     min_ratio: float = 0.5
     keep_all: bool = False
 
+    def __post_init__(self) -> None:
+        if isinstance(self.min_removed, bool) or not isinstance(
+                self.min_removed, int):
+            raise TypeError("min_removed must be an integer")
+        if isinstance(self.min_ratio, bool) or not isinstance(
+                self.min_ratio, (int, float)):
+            raise TypeError("min_ratio must be a number")
+        if not isinstance(self.keep_all, bool):
+            raise TypeError("keep_all must be a boolean")
+
     def should_compact(self, plan: dict[str, Any]) -> bool:
         """True when the plan clears both thresholds."""
+        if not isinstance(plan, dict):
+            raise TypeError("plan must be an object")
         if self.keep_all:
             return False
         removed = int(plan.get("removed") or 0)
@@ -58,6 +70,10 @@ def apply_retention(bus: Any, policy: RetentionPolicy | None = None,
                     *, force: bool = False) -> dict[str, Any]:
     """Apply the retention policy: compact only when the plan
     clears it (or ``force`` — the owner's explicit word)."""
+    if policy is not None and not isinstance(policy, RetentionPolicy):
+        raise TypeError("policy must be a RetentionPolicy")
+    if not isinstance(force, bool):
+        raise TypeError("force must be a boolean")
     policy = policy or RetentionPolicy()
     plan = plan_compaction(bus)
     if not force and not policy.should_compact(plan):
