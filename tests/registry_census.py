@@ -1015,6 +1015,33 @@ GRAPH_UNKNOWN_CEILING = {
 #: sha256 consistency not authenticity. Recount
 #: delta-derived CI-unproven; baseline 16/171
 #: unchanged.
+#: Delivery-of-audit-watch + verify successor
+#: (stacked on PR #747): the exact delegated pin is
+#: still owed from a CI artifact, so delegated
+#: ceiling stays None (never blind-pinned, never
+#: raised), census 1187, baseline 16/171 unchanged.
+#: What lands is summary-only delivery to a caller-
+#: injected sender under strict-bool authorize over
+#: hash-verified PR #747 audit-watch receipts:
+#: external_send_claimed=false, fixed_claimed=false,
+#: plan-only named (CLI plan/verify, no send flag),
+#: dirty advisory carried named never a gate, sealed
+#: spec caps refuse named, masked recipients only,
+#: dedupe/cooldown suppression visible, bounded
+#: retry/dead-letter, proof encoded<handed_off<
+#: received<acked distinct, verify re-derives and
+#: refuses rehashed forgery, inline detail and
+#: sent-without-sender-hash, every delta including
+#: count-total-delta-delta-delta-delta-delta naming
+#: int-or-null never zero-filled and bounded by
+#: receipts, fixture never live, ack/watch/audit/
+#: delivery never fixed, secret refusal no echo.
+#: PR #728 +26 carried 24/26 with two named
+#: failures, not claimed fixed. Census never
+#: written, ceilings down only/untouched; unkeyed
+#: sha256 consistency not authenticity. Recount
+#: delta-derived CI-unproven; baseline 16/171
+#: unchanged.
 SCHEMA_DELEGATED_BASELINE_TOOLS = 16
 SCHEMA_DELEGATED_BASELINE_PARAMS = 171
 SCHEMA_HANDLER_CEILING = {
