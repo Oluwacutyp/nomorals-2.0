@@ -8,7 +8,6 @@ import pytest
 from nomorals.health.form import (
     CHECKPOINTS,
     FIXES,
-    FORM_DISCLAIMER,
     GAIT_RISKS,
     MOVEMENTS,
     FormAnalysis,
@@ -19,7 +18,7 @@ from nomorals.health.form import (
     control_form,
     mobility_for,
 )
-from nomorals.health.training import TrainingCoach, generate_plan
+from nomorals.health.training import TrainingCoach
 
 
 def _img(suffix=".jpg"):

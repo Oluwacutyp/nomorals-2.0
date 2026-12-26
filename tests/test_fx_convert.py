@@ -17,10 +17,9 @@ import urllib.error
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
-from tests.registry_census import (CONTROL_COMMAND_CENSUS,
-                                   PUBLIC_COMMAND_CENSUS, TOOL_CENSUS)
 from nomorals.finance import fx_rates as fx
 from nomorals.finance.commands import control_fx
+from tests.registry_census import TOOL_CENSUS
 
 # Fixture dates are relative to "now" (UTC), not hardcoded: the primary
 # tables must read as today's rates (fresh, not approximate) and the
@@ -392,10 +391,13 @@ class TestBrainToolAndRegistry(unittest.TestCase):
 
     def test_command_registry_holds_fx(self):
         from nomorals.social.chat.control import (
-            CONTROL_COMMANDS, LIST_ONELINERS, PUBLIC_COMMANDS,
-            detailed_help, list_catalog)
-        from tests.registry_census import (CONTROL_COMMAND_CENSUS,
-                                           PUBLIC_COMMAND_CENSUS)
+            CONTROL_COMMANDS,
+            LIST_ONELINERS,
+            PUBLIC_COMMANDS,
+            detailed_help,
+            list_catalog,
+        )
+        from tests.registry_census import CONTROL_COMMAND_CENSUS, PUBLIC_COMMAND_CENSUS
 
         self.assertIn("fx", CONTROL_COMMANDS)
         self.assertIn("fx", PUBLIC_COMMANDS)
@@ -426,6 +428,7 @@ class TestCliFx(_TempCache):
 
     def test_nm_fx_convert(self):
         import argparse
+
         from nomorals.cmdline.commands.fx import _cmd_fx
 
         args = argparse.Namespace(task=["100", "USD", "to", "NGN"],
@@ -436,6 +439,7 @@ class TestCliFx(_TempCache):
 
     def test_nm_fx_list(self):
         import argparse
+
         from nomorals.cmdline.commands.fx import _cmd_fx
 
         args = argparse.Namespace(task=["list"], json=False)
@@ -445,6 +449,7 @@ class TestCliFx(_TempCache):
 
     def test_nm_fx_usage_error(self):
         import argparse
+
         from nomorals.cmdline.commands.fx import _cmd_fx
 
         args = argparse.Namespace(task=[], json=False)

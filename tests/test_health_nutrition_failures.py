@@ -16,8 +16,10 @@ from nomorals.health.nutrition import (
     DayCard,
     NutritionStore,
     daily_totals,
-    log_water as module_log_water,
     repeat_meal,
+)
+from nomorals.health.nutrition import (
+    log_water as module_log_water,
 )
 
 

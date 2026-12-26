@@ -547,8 +547,8 @@ def test_platform_availability_is_honest():
 
 # ── runtime rig: warnings, degradation, autonomy authority ─────
 
-from nomorals.social.chat.base import ChatKind
 from nomorals.agents.partner.runtime_group import RuntimeGroupMixin
+from nomorals.social.chat.base import ChatKind
 
 
 class _Chat:
@@ -618,8 +618,7 @@ class _Runtime(RuntimeGroupMixin):
         self._operator = operator
         self.context = SimpleNamespace(settings=SimpleNamespace(
             workspace_dir=str(tmp_path)))
-        from nomorals.social.chat.group_surface import \
-            default_surface
+        from nomorals.social.chat.group_surface import default_surface
 
         self._group_surface_obj = default_surface(str(tmp_path))
 

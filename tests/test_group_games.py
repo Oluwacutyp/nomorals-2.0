@@ -13,19 +13,36 @@ from pathlib import Path
 
 from nomorals.agents.partner.runtime_games import RuntimeGamesMixin
 from nomorals.games.daily_quiz import (
-    QUIZ_POINTS_CORRECT, QUIZ_POINTS_FIRST_BONUS, DailyQuizStore,
-    QuizRound, answer_round, close_round, deal_quiz_question,
-    ensure_daily_quiz_job, quiz_root, run_daily_quiz_tick_once,
+    QUIZ_POINTS_CORRECT,
+    QUIZ_POINTS_FIRST_BONUS,
+    DailyQuizStore,
+    QuizRound,
+    answer_round,
+    close_round,
+    deal_quiz_question,
+    ensure_daily_quiz_job,
+    quiz_root,
+    run_daily_quiz_tick_once,
 )
 from nomorals.games.players import Player
 from nomorals.games.tournaments import (
-    Tournament, list_tournaments, load_tournament, new_tournament,
+    list_tournaments,
+    load_tournament,
+    new_tournament,
 )
 from nomorals.games.tournaments_seasons import (
-    ElectionGame, MurderMysteryGame, ScavengerHuntGame,
-    active_async_game, async_settle_results, async_store,
-    current_all_time, current_season, record_season_results,
-    rehydrate_async_game, run_season_tick_once, save_async_game,
+    ElectionGame,
+    MurderMysteryGame,
+    ScavengerHuntGame,
+    active_async_game,
+    async_settle_results,
+    async_store,
+    current_all_time,
+    current_season,
+    record_season_results,
+    rehydrate_async_game,
+    run_season_tick_once,
+    save_async_game,
 )
 from nomorals.social.chat.base import ChatKind
 
@@ -893,7 +910,8 @@ class AsyncSeasonPayoutTests(unittest.TestCase):
         # The winner's member id reached the season store through
         # the game alone — Ada never played an engine game.
         from nomorals.games.tournaments_seasons import (
-            SeasonStore, seasons_root,
+            SeasonStore,
+            seasons_root,
         )
 
         data = SeasonStore(seasons_root(h.context)).load(G1)

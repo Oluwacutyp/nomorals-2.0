@@ -471,8 +471,7 @@ def test_property_card_buttons_cover_every_tier(tmp_path):
     # its Buy button — a tap on one the wallet cannot cover yet
     # answers the shortfall (pinned by the buyproperty funds
     # tests) instead of the id being typed.
-    from nomorals.community.group_real_estate import (
-        DISTRICTS, TIERS)
+    from nomorals.community.group_real_estate import DISTRICTS, TIERS
 
     rt, surface = _rig(tmp_path)
     surface.handle_message(KEY, "55", username="bola", name="Bola",
@@ -500,8 +499,7 @@ def test_quests_empty_list_carries_my_balance_only(tmp_path):
     assert not isinstance(out, str), out
     # wave 63: claim/balance actions carry the group scope
     # token so they also claim from DM/ephemeral cards
-    from nomorals.social.chat.notification_ledger import (
-        group_scope_token)
+    from nomorals.social.chat.notification_ledger import group_scope_token
 
     token = group_scope_token(KEY)
     assert _cmds(out) == [

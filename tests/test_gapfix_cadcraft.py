@@ -42,6 +42,7 @@ from types import SimpleNamespace
 import pytest
 from PIL import Image
 
+from nomorals.core.policy import CapabilitySet
 from nomorals.media.cad import (
     Arc,
     CadDocument,
@@ -80,7 +81,6 @@ from nomorals.media.cad.solver import (
     solve,
     validate_constraint,
 )
-from nomorals.core.policy import CapabilitySet
 from nomorals.tools.registry import ToolRegistry
 from tests.registry_census import TOOL_CENSUS
 

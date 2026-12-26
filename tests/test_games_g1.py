@@ -37,7 +37,6 @@ from nomorals.social.chat.control import (
 )
 from nomorals.storage.db import Database
 
-
 COMMANDS = ("20q", "digits", "rps")
 ADA = Player.from_sender("telegram", "456", "Ada")
 

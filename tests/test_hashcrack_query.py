@@ -490,7 +490,7 @@ def test_endpoint_reads_writes_and_brain_parity(tmp_path,
     assert exc.value.status == 404
     assert hashcrack_is_write("crack")
     assert not hashcrack_is_write("corpus")
-    from nomorals.api.devon_endpoints import ROUTES, ROUTE_DOCS
+    from nomorals.api.devon_endpoints import ROUTE_DOCS, ROUTES
     assert ("GET", "/v1/devon/hashcrack",
             "devon_hashcrack") in ROUTES
     assert ("POST", "/v1/devon/hashcrack",

@@ -533,12 +533,12 @@ def test_fed_ban_record_survives_reload(tmp_path):
 
 def test_fedsync_is_registered():
     from nomorals.social.chat.control import (
+        _HELP_GROUPS,
         COMMAND_DETAILS,
         CONTROL_COMMANDS,
         LIST_GROUPS,
         LIST_ONELINERS,
         PUBLIC_COMMANDS,
-        _HELP_GROUPS,
     )
 
     for registry in (PUBLIC_COMMANDS, CONTROL_COMMANDS,

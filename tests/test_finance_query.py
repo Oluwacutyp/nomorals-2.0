@@ -1,6 +1,7 @@
 """Wave-117 finance_query composition over fake rungs."""
 from nomorals.tools.finance import finance_query, format_finance_query
 
+
 class _MD:
     def quote(self, symbol, market="crypto"):
         return {"symbol": symbol, "price": 100.0, "currency": "USDT",

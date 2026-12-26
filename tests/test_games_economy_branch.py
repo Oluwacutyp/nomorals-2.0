@@ -377,6 +377,7 @@ def test_math_upvote_cap_opt_in():
 
 def test_party_activity_pays_event_host(tmp_path):
     import time
+
     from nomorals.community.group_economy import GroupEconomy
     from nomorals.community.parties import PartyManager, PartyStore
     econ = GroupEconomy(data_dir=str(tmp_path / "econ"))
@@ -420,7 +421,6 @@ def test_tournament_record_match_advances(tmp_path):
 
 
 def test_tournament_pay_pot_uses_real_profiles(tmp_path):
-    from nomorals.games.players import PlayerStore
     from nomorals.games.tournaments import MatchResult
     db, engine, _ = _ctx(tmp_path)
     store = engine.store
@@ -452,9 +452,9 @@ def test_tournament_pay_pot_uses_real_profiles(tmp_path):
 def test_season_tick_closes_sparks_season(tmp_path):
     import time
     from types import SimpleNamespace
+
     from nomorals.community.group_economy import GroupEconomy
-    from nomorals.games.tournaments_seasons import (
-        record_season_results, run_season_tick_once)
+    from nomorals.games.tournaments_seasons import record_season_results, run_season_tick_once
     # the tick's prize economy lives at <workspace>/data/social/
     # group_economy — point the context at the tmp workspace.
     ctx = SimpleNamespace(
@@ -489,6 +489,7 @@ def _solve_seed(want: str) -> int:
 
 def test_game_win_records_ledger_source(tmp_path):
     import random
+
     from nomorals.games.economy import economy_health
     db, engine, _ = _ctx(tmp_path)
     ada = Player.from_sender("telegram", "111", "Ada")
@@ -520,7 +521,6 @@ def _stop_ticker(engine):
 
 
 def test_fast_pass_jumps_matchmaking_queue(tmp_path):
-    import time
 
     db, engine, sent = _ctx(tmp_path)
     _stop_ticker(engine)
@@ -648,7 +648,6 @@ def test_time_freeze_pauses_turn_clock(tmp_path):
 
 
 def test_time_freeze_ends_when_the_player_moves(tmp_path):
-    import time
 
     db, engine, _ = _ctx(tmp_path)
     _stop_ticker(engine)
@@ -665,7 +664,6 @@ def test_time_freeze_ends_when_the_player_moves(tmp_path):
 
 
 def test_time_freeze_refuses_off_turn_clockless_and_broke(tmp_path):
-    import time
 
     db, engine, _ = _ctx(tmp_path)
     _stop_ticker(engine)
@@ -798,12 +796,10 @@ def _gshop_rig(tmp_path, *, gate=True):
     from pathlib import Path
     from types import SimpleNamespace
 
-    from nomorals.agents.partner.runtime_expression import (
-        RuntimeExpressionMixin)
+    from nomorals.agents.partner.runtime_expression import RuntimeExpressionMixin
     from nomorals.agents.partner.runtime_group import RuntimeGroupMixin
     from nomorals.social.chat.expression import ExpressionLibrary
-    from nomorals.social.chat.group_surface import (
-        GroupStore, GroupSurface)
+    from nomorals.social.chat.group_surface import GroupStore, GroupSurface
 
     sent_media = []
 

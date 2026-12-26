@@ -395,7 +395,10 @@ def test_undo_reverses_mute_and_strike_and_edits(tmp_path):
 
 def test_notice_text_fallback_on_buttonless_platform(tmp_path):
     from nomorals.social.chat.group_notices import (
-        notice_keyboard, notice_text, platform_has_buttons)
+        notice_keyboard,
+        notice_text,
+        platform_has_buttons,
+    )
 
     record = {"id": "n1-0", "text": "⛔ Ada [7] — warned.",
               "undone": False, "extra": {}}

@@ -16,7 +16,6 @@
 from __future__ import annotations
 
 import os
-import random
 import tempfile
 import time
 import unittest
@@ -24,21 +23,21 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from nomorals.games import tournaments_seasons as ts
-from nomorals.games.deepening import clicker_load
-from nomorals.games.engine import GameEngine, game_modes
-from nomorals.games.games.arcade import (
-    CLICKER_UPGRADES, ClickerGame, clicker_upgrade_cost,
-)
-from nomorals.games.games.cards import UnoGame, uno_points_target
-from nomorals.games.games.easy import (
-    GUESS_SONG_BATTLE_POOL, GUESS_SONG_BATTLE_VOTE_POINTS,
-    GuessSongGame, install_guesssong_party_bridge,
-)
 from nomorals.games import ghosts as ghosts_mod
 from nomorals.games import invent as invent_mod
 from nomorals.games import tournaments as tourn_mod
 from nomorals.games import tournaments_seasons as seasons_mod
+from nomorals.games import tournaments_seasons as ts
+from nomorals.games.deepening import clicker_load
+from nomorals.games.engine import GameEngine, game_modes
+from nomorals.games.games.arcade import (
+    ClickerGame,
+)
+from nomorals.games.games.cards import uno_points_target
+from nomorals.games.games.easy import (
+    GUESS_SONG_BATTLE_VOTE_POINTS,
+    install_guesssong_party_bridge,
+)
 from nomorals.games.players import Player
 from nomorals.storage.db import Database
 
@@ -735,8 +734,7 @@ def _text47(out):
 
 class ScavengerAttachmentTests(_EngineCase):
     def _harness(self):
-        from nomorals.agents.partner.runtime_games import (
-            RuntimeGamesMixin)
+        from nomorals.agents.partner.runtime_games import RuntimeGamesMixin
 
         class H(RuntimeGamesMixin):
             def __init__(self, tmp):
@@ -755,8 +753,7 @@ class ScavengerAttachmentTests(_EngineCase):
         return H(self.tmp)
 
     def _photo_message(self, text, png_path, file_id):
-        from nomorals.social.chat.base import (
-            ChatMessage, ChatRef, MediaRef)
+        from nomorals.social.chat.base import ChatMessage, ChatRef, MediaRef
         return ChatMessage(
             chat=ChatRef(platform="telegram", chat_id="-1001",
                          kind="group"),
@@ -787,7 +784,10 @@ class ScavengerAttachmentTests(_EngineCase):
 
     def _load_hunt(self, chat="telegram:-1001"):
         from nomorals.games.tournaments_seasons import (
-            active_async_game, async_store, rehydrate_async_game)
+            active_async_game,
+            async_store,
+            rehydrate_async_game,
+        )
         store = async_store(SimpleNamespace(
             settings=SimpleNamespace(community_dir=str(self.tmp))))
         state = active_async_game(store, chat, "scavenger_hunt")
@@ -883,8 +883,7 @@ class ScavengerAttachmentTests(_EngineCase):
         # carry media, and the dedup still holds.
         h = self._harness()
         ada, bob = self._start_hunt(h)
-        from nomorals.social.chat.base import (
-            ChatMessage, ChatRef, MediaRef)
+        from nomorals.social.chat.base import ChatMessage, ChatRef, MediaRef
         msg = ChatMessage(
             chat=ChatRef(platform="telegram", chat_id="-1001",
                          kind="group"),

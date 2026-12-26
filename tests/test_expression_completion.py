@@ -548,8 +548,7 @@ def test_media_headed_menu_home_and_pages_fit_the_caption_cap():
     adapter). A media-headed home must compose caption-sized
     for BOTH audiences, its category pages must page at
     caption size, and the text home keeps the full card."""
-    from nomorals.social.chat.control import (
-        menu_caption_budget, menu_session_render)
+    from nomorals.social.chat.control import menu_caption_budget, menu_session_render
 
     budget = menu_caption_budget("telegram-bot")
     assert budget is not None and budget < 1024

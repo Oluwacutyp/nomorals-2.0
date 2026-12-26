@@ -7,8 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from nomorals.api.devon_endpoints import DevonEndpoints, HttpError
-from nomorals.tools.gridcraft import (
-    format_gridcraft_query, gridcraft_query)
+from nomorals.tools.gridcraft import format_gridcraft_query, gridcraft_query
 
 
 def _home(tmp_path):

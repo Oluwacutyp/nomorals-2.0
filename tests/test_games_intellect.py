@@ -8,14 +8,18 @@ import random
 import unittest
 
 from nomorals.games.combat import (
-    new_fighter, strike, skill_power_mult,
-)
-from nomorals.social.chat.design import number as styled_number
-from nomorals.games.stats import (
-    StatBlock, apply_stats_to_fighter, describe_stats,
+    new_fighter,
+    skill_power_mult,
+    strike,
 )
 from nomorals.games.games.ambitious import BattleArenaGame
 from nomorals.games.games.pvp import _ArenaCombat
+from nomorals.games.stats import (
+    StatBlock,
+    apply_stats_to_fighter,
+    describe_stats,
+)
+from nomorals.social.chat.design import number as styled_number
 
 
 def _seeded_rng(seed=7):
@@ -90,6 +94,7 @@ class ArenaIntelligenceWiringTests(unittest.TestCase):
     def test_skill_mult_wired(self):
         # sanity: the arena module's cast path references the helper
         import inspect
+
         from nomorals.games.games import ambitious
         src = inspect.getsource(ambitious.BattleArenaGame._cast_skill)
         self.assertIn("skill_power_mult", src)
@@ -101,7 +106,7 @@ class ArenaIntelligenceWiringTests(unittest.TestCase):
         game = BattleArenaGame()
         me = new_fighter(atk=10)
         apply_stats_to_fighter(me, StatBlock(intelligence=20))
-        from nomorals.games.skills import resolve_skill, effective_def
+        from nomorals.games.skills import effective_def, resolve_skill
         defn = effective_def(resolve_skill("dragon_punch"), 1)
         base = float(defn.mult or 1.0)
         scaled = base * skill_power_mult(me)
@@ -123,6 +128,7 @@ class DescribeStateVitalityTests(unittest.TestCase):
 
     def test_duel_describe_state_shows_mana(self):
         import inspect
+
         from nomorals.games.games.pvp import DuelGame
         src = inspect.getsource(DuelGame.describe_state)
         self.assertIn("mana", src)

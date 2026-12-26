@@ -1,6 +1,5 @@
 """Failure-learning surface: digest real stores, rank evolution targets."""
 import json
-import time
 import uuid
 
 from nomorals.cognition.failure_digest import (
@@ -13,7 +12,6 @@ from nomorals.cognition.failure_digest import (
 )
 from nomorals.cognition.living_learning import extract_lessons
 from nomorals.storage.db import Database
-
 from tests.frozen_clock import MIDDAY_TS
 
 NOW = MIDDAY_TS  # frozen ruler; production judged via now=NOW

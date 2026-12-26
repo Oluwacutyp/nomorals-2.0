@@ -318,8 +318,7 @@ class TurnExtrasPollutionTest(unittest.TestCase):
         # not leave ABSENT markers on the thread shadowing the
         # next reader's shared extras (the open document went
         # invisible for every later test in the chunk).
-        from nomorals.core.turn_extras import (
-            end_turn, snapshot_turn_extras, turn_extra)
+        from nomorals.core.turn_extras import end_turn, snapshot_turn_extras, turn_extra
 
         end_turn()
         snapshot_turn_extras(SimpleNamespace(extras={}))

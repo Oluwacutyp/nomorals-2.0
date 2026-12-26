@@ -31,11 +31,21 @@ import tempfile
 import unittest
 from types import SimpleNamespace
 
-from nomorals.social.chat.base import ChatAdapter, ChatRef, SendResult
+from nomorals.social.chat.base import ChatAdapter, SendResult
 from nomorals.social.chat.gateway import ChatGateway
 from nomorals.social.chat.present import (
-    Doc, Field, KV, Section, actions_rows, body_text, chunks, from_dict,
-    humanize_key, render, render_text)
+    KV,
+    Doc,
+    Field,
+    Section,
+    actions_rows,
+    body_text,
+    chunks,
+    from_dict,
+    humanize_key,
+    render,
+    render_text,
+)
 from nomorals.social.chat.typography import STAMP_HTML
 from nomorals.social.format_conformance import check_message, max_text_for
 
@@ -396,7 +406,6 @@ class NotifierDocTests(unittest.TestCase):
 
     def test_string_publish_byte_identical(self):
         from nomorals.agents.notifier import Notifier
-        from nomorals.agents.render import banner
 
         gw = _DocFakeGateway()
         ctx = _make_ctx(self, gw, owner_chats="telegram:111")

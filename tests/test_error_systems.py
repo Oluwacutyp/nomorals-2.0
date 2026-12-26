@@ -34,7 +34,6 @@ from nomorals.core.ratelimit import (
 )
 from nomorals.core.retry import (
     BackoffPolicy,
-    CircuitBreaker,
     FallbackPolicy,
     HedgingPolicy,
     JitterStyle,
@@ -46,7 +45,6 @@ from nomorals.core.retry import (
 from nomorals.core.self_heal import (
     FIX_STRATEGIES,
     FixStrategy,
-    heal_all,
     heal_one,
     heal_probe,
     register_fix_strategy,

@@ -38,7 +38,6 @@ from nomorals.media.motion_studio.project import (
     explainer_project,
 )
 from nomorals.media.motion_studio.studio import make_explainer
-
 from tests.edit_engine_golden import diff_stats, frame_stats
 
 NEEDS_FFMPEG = pytest.mark.skipif(

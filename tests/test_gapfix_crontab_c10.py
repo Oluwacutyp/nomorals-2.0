@@ -26,6 +26,7 @@ from nomorals.agents.partner.runtime_schedule import RuntimeScheduleMixin
 from nomorals.agents.scheduler import Scheduler
 from nomorals.scheduler.recurrence import (
     CronNeverMatchesError,
+    CronParser,
     CronTimezoneError,
     describe_cron,
     inspect_cron,
@@ -35,7 +36,6 @@ from nomorals.scheduler.recurrence import (
     parse_cron_preview_args,
     render_cron_preview,
 )
-from nomorals.scheduler.recurrence import CronParser
 from nomorals.storage.db import Database
 from tests.registry_census import TOOL_CENSUS
 

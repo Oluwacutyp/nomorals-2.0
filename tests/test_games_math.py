@@ -10,24 +10,38 @@ Invariants:
     100 seeded problems, and every problem is solvable by its exact answer.
 """
 import random
-import re
 import unittest
 from pathlib import Path
 
 from nomorals.games.math_class import (
-    ATTEMPT_CAPS, COOLDOWN_SECONDS, TIERS, MathClass, check_answer,
+    ATTEMPT_CAPS,
+    COOLDOWN_SECONDS,
+    TIERS,
+    MathClass,
+    check_answer,
 )
 from nomorals.games.math_commands import (
-    MathCommandHandler, daily_math_pulse, daily_math_quest,
-    digest_top_solvers, math_party_duel, math_season,
+    MathCommandHandler,
+    daily_math_pulse,
+    daily_math_quest,
+    digest_top_solvers,
+    math_party_duel,
+    math_season,
     math_tournament_payouts,
 )
 from nomorals.games.math_economy import (
-    MATH_COINS_DISCLAIMER, MATH_EARN_CAPS, MathEconomy,
+    MATH_COINS_DISCLAIMER,
+    MATH_EARN_CAPS,
+    MathEconomy,
 )
 from nomorals.games.reward_ladder import (
-    FIRST_CLEAR_CHEST, REWARD_TABLE, decay_factor, pool_split,
-    reward_for, reward_for_game, streak_bonus,
+    FIRST_CLEAR_CHEST,
+    REWARD_TABLE,
+    decay_factor,
+    pool_split,
+    reward_for,
+    reward_for_game,
+    streak_bonus,
 )
 
 NEW_FILES = [

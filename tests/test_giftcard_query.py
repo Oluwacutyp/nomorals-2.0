@@ -1,6 +1,5 @@
 """Wave 154: giftcard parity composition."""
-from nomorals.tools.giftcard import (
-    GIFTCARD_QUERY_ACTIONS, format_giftcard_query, giftcard_query)
+from nomorals.tools.giftcard import GIFTCARD_QUERY_ACTIONS, format_giftcard_query, giftcard_query
 
 
 def test_home_catalogue_paged():

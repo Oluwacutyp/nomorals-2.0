@@ -8,8 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from nomorals.api.devon_endpoints import DevonEndpoints, HttpError
-from nomorals.tools.figcraft import (
-    format_figcraft_query, figcraft_query)
+from nomorals.tools.figcraft import figcraft_query, format_figcraft_query
 
 
 def _home(tmp_path):

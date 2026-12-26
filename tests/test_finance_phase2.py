@@ -8,7 +8,6 @@ Money movement is never exercised against real rails here.
 
 from __future__ import annotations
 
-import json
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,7 +21,7 @@ from nomorals.finance.alerts import (
 )
 from nomorals.finance.goals import GoalStore, create_goal, goal_progress
 from nomorals.finance.insights import compute_insights, detect_recurring
-from nomorals.finance.ledger import Ledger, parse_amount
+from nomorals.finance.ledger import Ledger
 from nomorals.finance.overview import (
     MoneyOverview,
     RailBalance,
@@ -474,8 +473,8 @@ def test_control_mandate(tmp_path, monkeypatch):
 
 
 def test_control_alert(tmp_path, monkeypatch):
-    from nomorals.finance import commands as cmds
     from nomorals.finance import alerts as alerts_mod
+    from nomorals.finance import commands as cmds
 
     monkeypatch.setattr(alerts_mod.AlertStore, "__init__",
                         lambda self, path=None: setattr(

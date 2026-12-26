@@ -5,8 +5,7 @@ import pytest
 
 from nomorals.api.devon_endpoints import DevonEndpoints, HttpError
 from nomorals.social.chat.helpdesk import HelpLedger
-from nomorals.tools.helpdesk import (format_helpdesk_query,
-                                     helpdesk_query)
+from nomorals.tools.helpdesk import format_helpdesk_query, helpdesk_query
 
 
 def test_status_home_groups_catalogue_paging():

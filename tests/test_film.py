@@ -6,10 +6,10 @@ import tempfile
 import pytest
 
 from nomorals.games.film import (
+    GAMES,
     FilmBreakdown,
     FilmStore,
     FingerprintStore,
-    GAMES,
     PlayNote,
     _coaching_summary,
     _normalize,

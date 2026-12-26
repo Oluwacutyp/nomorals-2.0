@@ -24,12 +24,15 @@ from nomorals.games import tournaments_seasons as seasons_mod
 from nomorals.games.economy import GameEconomy
 from nomorals.games.engine import GameEngine, game_modes
 from nomorals.games.game_quests import (
-    quest_status_text, quests_for, record_game_finish,
+    quests_for,
+    record_game_finish,
 )
 from nomorals.games.players import Player
 from nomorals.games.tournaments_seasons import ScavengerHuntGame
 from nomorals.social.chat.control import (
-    COMMAND_DETAILS, GAME_ALIASES, GAME_COMMANDS,
+    COMMAND_DETAILS,
+    GAME_ALIASES,
+    GAME_COMMANDS,
 )
 from nomorals.storage.db import Database
 

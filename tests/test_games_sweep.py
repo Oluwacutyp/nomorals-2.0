@@ -13,18 +13,28 @@ from nomorals.games import gamemaster as GM
 from nomorals.games import gear as G
 from nomorals.games import matchmaking as M
 from nomorals.games import trivia_forge as TF
-from nomorals.games.ai import (AdaptiveBrain, MCTSEngine, _C4Adapter,
-                               connect4_mcts_move)
-from nomorals.games.daily import (bump_streak, get_streak, grant_freeze,
-                                  hunt_date, repair_streak, streak_calendar,
-                                  _yesterday)
+from nomorals.games.ai import AdaptiveBrain, MCTSEngine, _C4Adapter, connect4_mcts_move
+from nomorals.games.daily import (
+    _yesterday,
+    bump_streak,
+    get_streak,
+    grant_freeze,
+    hunt_date,
+    repair_streak,
+    streak_calendar,
+)
 from nomorals.games.engine import render_game_over_card
 from nomorals.games.players import Player
-from nomorals.games.tournaments import (Tournament, buchholz,
-                                        elimination_bracket, new_tournament,
-                                        round_robin_schedule,
-                                        sonneborn_berger, swiss_pairings,
-                                        tiebreak_standings)
+from nomorals.games.tournaments import (
+    Tournament,
+    buchholz,
+    elimination_bracket,
+    new_tournament,
+    round_robin_schedule,
+    sonneborn_berger,
+    swiss_pairings,
+    tiebreak_standings,
+)
 from nomorals.storage.db import Database
 
 

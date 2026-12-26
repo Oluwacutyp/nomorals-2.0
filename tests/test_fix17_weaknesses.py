@@ -14,16 +14,21 @@ from types import SimpleNamespace
 import pytest
 
 from nomorals.agency.adapters import (
-    AgencyAuthority, DealsAdapter, LeadsAdapter, SocialAdapter,
-    WeatherAdapter, build_adapters,
+    AgencyAuthority,
+    DealsAdapter,
+    LeadsAdapter,
+    SocialAdapter,
+    WeatherAdapter,
+    build_adapters,
 )
 from nomorals.agency.initiatives import Initiative, InitiativeStore
 from nomorals.agency.systems import ActiveSystems
 from nomorals.core.policy import (
-    CapabilitySet, PermissionGradient, Policy,
+    CapabilitySet,
+    PermissionGradient,
+    Policy,
 )
 from nomorals.storage.db import Database
-
 
 # ── shared fakes ───────────────────────────────────────────────────
 
@@ -135,7 +140,9 @@ class FakeLeadsStore:
 
 def _mandate_auth(tmp_path, *, allow_purchase=False):
     from nomorals.finance.mandate import (
-        MandateStore, check_mandate, issue_mandate,
+        MandateStore,
+        check_mandate,
+        issue_mandate,
     )
 
     store_m = MandateStore(path=str(tmp_path / "mandates.json"))
@@ -1125,9 +1132,10 @@ def test_9_boomplay_clean_empty_search_stays_no_result(
 def test_10_expansion_run_cycle_calls_sourcehealth():
     from nomorals.agency.expansion import ExpansionSystems
     from nomorals.agency.sourcehealth import (
-        FetchResult, SourceHealth, SourceSpec,
+        FetchResult,
+        SourceHealth,
+        SourceSpec,
     )
-    from nomorals.agency.sources_registry import collect as collect_sources
 
     db = Database(":memory:")
     health = SourceHealth(db)
@@ -1278,7 +1286,7 @@ def test_13_process_isolation_child_mutations_do_not_leak():
 
 
 def test_13_tool_loop_kills_isolated_tool():
-    from nomorals.agents.partner.tool_loop import ToolCallingLoop, ToolCall
+    from nomorals.agents.partner.tool_loop import ToolCall, ToolCallingLoop
     from nomorals.tools.registry import ToolRegistry
 
     reg = ToolRegistry(enforce=False)
@@ -1356,7 +1364,9 @@ def test_14_replay_restores_types_across_restart():
 
 def test_15_unstructured_tail_never_silently_discarded():
     from nomorals.partner.style import (
-        StyleMeasurement, StyleProfile, format_reply_detailed,
+        StyleMeasurement,
+        StyleProfile,
+        format_reply_detailed,
     )
 
     profile = StyleProfile(
@@ -1380,7 +1390,9 @@ def test_15_reformatted_head_does_not_duplicate_overflow():
     returned the ENTIRE original as overflow (everything duplicated).
     The fallback must subtract what the preview already contains."""
     from nomorals.partner.style import (
-        StyleMeasurement, StyleProfile, format_reply_detailed,
+        StyleMeasurement,
+        StyleProfile,
+        format_reply_detailed,
     )
 
     profile = StyleProfile(
@@ -1402,7 +1414,9 @@ def test_15_reformatted_head_does_not_duplicate_overflow():
 
 def test_15_fallback_is_deterministic_not_lcp():
     from nomorals.partner.style import (
-        StyleMeasurement, StyleProfile, format_reply_detailed,
+        StyleMeasurement,
+        StyleProfile,
+        format_reply_detailed,
     )
 
     profile = StyleProfile(

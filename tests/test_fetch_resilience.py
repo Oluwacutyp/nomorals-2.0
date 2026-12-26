@@ -204,8 +204,7 @@ class ResearchAgentResilienceTests(unittest.TestCase):
 
 class PipelineIntakeTests(unittest.TestCase):
     def test_run_job_unwraps_tracker_results(self):
-        from nomorals.research.pipeline import (
-            ResearchContext, ResearchJob, run_job)
+        from nomorals.research.pipeline import ResearchContext, ResearchJob, run_job
 
         class _Reg:
             def call(self, name, *, actor="system", **kwargs):
@@ -362,8 +361,7 @@ class BrowserCookieExportTests(unittest.TestCase):
         self.assertTrue(got.endswith("browser-cookies.txt"))
 
     def test_no_sessions_no_cookies(self):
-        from nomorals.media.cookies import (
-            cookies_file_for, export_browser_cookies)
+        from nomorals.media.cookies import cookies_file_for, export_browser_cookies
         empty = Path(self.tmp) / "empty"
         empty.mkdir()
         self.assertIsNone(export_browser_cookies(str(empty)))
@@ -551,8 +549,7 @@ class LegReportingTests(unittest.TestCase):
 
     def test_chat_rendering_shows_notes_not_bare_failed(self):
         from nomorals.agents.partner.runtime_media import RuntimeMediaMixin
-        from nomorals.media.downloader import (
-            DownloadReport, FailureKind, StageLog)
+        from nomorals.media.downloader import DownloadReport, FailureKind, StageLog
         report = DownloadReport(
             url="https://vt.tiktok.com/ZZZ/",
             stages=[

@@ -22,9 +22,9 @@ import unittest
 from unittest import mock
 
 from nomorals.agents.partner.runtime_system import RuntimeSystemMixin
+from nomorals.core.policy import CapabilitySet
 from nomorals.tools import proxy_rotation as PR
 from nomorals.tools.proxy_rotation import ProxyHealth, RotationPool
-from nomorals.core.policy import CapabilitySet
 from nomorals.tools.registry import ToolRegistry
 
 _FAST = "http://198.51.100.7:3128"

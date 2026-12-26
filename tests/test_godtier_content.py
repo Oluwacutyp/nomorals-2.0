@@ -114,8 +114,7 @@ class TestMusicPools:
 
 class NewsFeedTests(unittest.TestCase):
     def test_categories(self):
-        from nomorals.agents.news import (DEFAULT_FEEDS, FEED_CATEGORIES,
-                                          feeds_for)
+        from nomorals.agents.news import DEFAULT_FEEDS, FEED_CATEGORIES
         self.assertGreaterEqual(len(FEED_CATEGORIES), 5)
         total = sum(len(v) for v in FEED_CATEGORIES.values())
         self.assertGreaterEqual(total, 24)
@@ -222,8 +221,7 @@ class FallbackLineTests(unittest.TestCase):
 
 class SwarmPerspectiveTests(unittest.TestCase):
     def test_pool_and_rotation(self):
-        from nomorals.agents.swarm import (_PERSPECTIVES,
-                                           _rotate_perspectives)
+        from nomorals.agents.swarm import _PERSPECTIVES, _rotate_perspectives
         self.assertGreaterEqual(len(_PERSPECTIVES), 8)
         a = _rotate_perspectives("build a trading bot", 3)
         self.assertEqual(a, _rotate_perspectives("build a trading bot", 3))

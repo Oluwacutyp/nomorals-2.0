@@ -32,6 +32,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from nomorals.core.policy import CapabilitySet
 from nomorals.os.launcher.screenshots import (
     IDEAL_MAX_BYTES,
     MAX_SCREENSHOT_BYTES,
@@ -58,7 +59,6 @@ from nomorals.os.launcher.screenshots import (
     terms_for,
     write_atomic,
 )
-from nomorals.core.policy import CapabilitySet
 from nomorals.tools.registry import ToolRegistry
 from tests.registry_census import TOOL_CENSUS
 

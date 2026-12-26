@@ -502,8 +502,7 @@ def _full_runtime(tmp_path: Path):
 
 
 def test_daily_and_approve_keep_dm_meanings(tmp_path):
-    from nomorals.social.chat.base import (
-        ChatKind, ChatMessage, ChatRef)
+    from nomorals.social.chat.base import ChatKind, ChatMessage, ChatRef
     from nomorals.social.chat.control import parse_control
 
     rt, context = _full_runtime(tmp_path)

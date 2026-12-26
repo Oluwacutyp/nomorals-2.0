@@ -705,9 +705,14 @@ def test_boot_sequence_constructs_supervisor_watcher_and_job():
     import nomorals.agents.partner.runtime  # noqa: F401 - must import
     import nomorals.agents.partner.runtime_system  # noqa: F401
     from nomorals.agents.goldenswing_watch import (
-        GoldenSwingBundleWatcher, ensure_goldenswing_watch_job)
+        GoldenSwingBundleWatcher,
+        ensure_goldenswing_watch_job,
+    )
     from nomorals.connectors.mt5_bridge import (
-        GoldenSwingConfig, GoldenSwingSupervisor, notifier_sink)
+        GoldenSwingConfig,
+        GoldenSwingSupervisor,
+        notifier_sink,
+    )
 
     class FakeScheduler:
         def __init__(self):
