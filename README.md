@@ -10,7 +10,7 @@ browser-takeover frame server, Go for the WhatsApp bridge. No forced Python.
 
 ```
 python3 -m nomorals doctor     # what can this machine actually do?
-python3 -m nomorals tools      # 1187 tools, each capability-gated (census 2026-12-22 wave-14M final reconciler on god-tier/wave-1-proof-and-learning; pinned in tests/registry_census.py, proven live by tests/test_audit_fix_policy.py, doc numbers derived by tests/test_stale_numbers.py — requires the optional deps numpy/Pillow, see docs/SUITE_RUNTIME.md)
+python3 -m nomorals tools      # 1188 tools, each capability-gated (1187 at wave-14M + personal_calendar brain tool; pinned in tests/registry_census.py, proven live by tests/test_audit_fix_policy.py, doc numbers derived by tests/test_stale_numbers.py — requires the optional deps numpy/Pillow, see docs/SUITE_RUNTIME.md)
 python3 -m nomorals ask "hi"   # chat with the active model
 python3 -m nomorals run "research X and write a report"
 python3 -m nomorals missions --start "long goal" --budget-wall 3600
@@ -117,7 +117,7 @@ through one gate (`agents/partner/brain_dispatch.py`, in front of the
 554-branch dispatch chain in `agents/partner/runtime.py`) that classifies the
 command from the live code — a handler needs the brain when it makes a direct
 model call, uses a model-backed organ, or invokes a needs-brain tool
-(83 of 1187 tools). The gate never consults a pasted table; the classification
+(83 of 1188 tools). The gate never consults a pasted table; the classification
 is derived from the dispatch chain's own source and the live implementation.
 
 Agents are the `Agent` shape (`agents/base.py`): plan → run tools → persist

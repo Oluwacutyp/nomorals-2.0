@@ -94,6 +94,13 @@ EXPECTED_ALIAS_LIKE_METADATA = {}
 # from the measured 1186-name list (run 51821261828 on
 # f214d89, artifact 17862791323; base list re-hashes to
 # fa26ce54...) plus that one name, 1187 names.
+# 6b calendar slice 3 adds exactly personal_calendar: hash
+# recompute from the measured 1187-name artifact list is owed
+# at retarget (helper cannot fetch the artifact zip; inventing
+# a hash would fake the identity pin).  Owed before merge:
+# run measurement, diff (only addition personal_calendar),
+# update from the measured 1188 list.  Needs-brain hash
+# unchanged (declared False).
 EXPECTED_TOOL_NAMES_SHA256 = (
     "d5a0fe2013d172904d83777d23ad1a78734e4025d7d71c1a055178ab5e412173")
 EXPECTED_NEEDS_BRAIN_NAMES_SHA256 = (

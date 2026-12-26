@@ -7,9 +7,9 @@ stack (``integrations/calendar_integration.py``) re-implements
 Google with its own token/sync store; the household shared
 calendar is a separate member-visible list; and chat
 ``/calendar`` is the *content* calendar, not personal events.
-There is no brain tool, CLI, or HTTP door for the personal
-calendar — plain-word "what's on my calendar tomorrow" only
-works if the brain discovers the generic service bridge.
+The brain tool and HTTP door delegate here; there is still no
+CLI or chat delegation — plain-word "what's on my calendar
+tomorrow" reaches this composition, not the generic bridge.
 
 First slice, mirroring the places/weather parity compositions:
 ONE composed, read-only query surface over the canonical
@@ -50,7 +50,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 __all__ = ["calendar_query", "format_calendar_query", "ACTIONS",
-           "STACKS"]
+           "STACKS", "register"]
 
 ACTIONS = ("status", "home", "agenda", "search", "calendars",
            "get")
@@ -66,7 +66,8 @@ STACKS = (
      "what": "owner's Google Calendar via OAuth connector; "
              "confirm-gated writes",
      "doors": ("chat /gcal", "service bridge service_call",
-                   "HTTP GET /v1/devon/calendar")},
+                   "HTTP GET /v1/devon/calendar",
+                   "brain tool personal_calendar")},
     {"id": "integrations.calendar_integration",
      "canonical": False,
      "what": "second async Google stack, own token/sync store; "
@@ -170,10 +171,11 @@ def _status(action: str) -> dict[str, Any]:
         "actions": list(ACTIONS),
         "writes": "write_gate — create/update/delete need the "
                   "connector confirm/checkpoint claim",
-        "doors": "HTTP GET /v1/devon/calendar wired; brain "
-                 "tool, CLI and chat delegation are follow-on "
-                 "claims; chat /gcal and the generic service "
-                 "bridge also reach the personal calendar",
+        "doors": "HTTP GET /v1/devon/calendar and brain tool "
+                 "personal_calendar wired; CLI and chat "
+                 "delegation are follow-on claims; chat /gcal "
+                 "and the generic service bridge also reach "
+                 "the personal calendar",
     }
 
 
@@ -351,3 +353,97 @@ def format_calendar_query(result: dict[str, Any]) -> str:
     if result.get("has_more"):
         lines.append("… more events beyond this page")
     return "\n".join(lines)
+
+
+def register(registry: Any) -> None:
+    """Brain door: one read-only ``personal_calendar`` tool.
+
+    Capability is ``sched.read`` — the narrow personal-schedule
+    rung (owner/orchestrator/critic/readonly presets), NOT
+    ``net.out``: this reads the owner's events, and dispatch
+    must not widen to every net.out role.  There is no audience
+    field in the registry; visibility rides the capability
+    grant.  The per-call ``registry.context`` is read inside
+    the handler (never captured at registration), so the vault
+    resolves for the calling turn exactly as the service
+    bridge resolves it.  Write-shaped actions stay on this
+    rung so the composition's ``write_gate`` refusal surfaces
+    identically instead of a capability denial masking it —
+    no write path exists here.
+    """
+    from ..core.policy import Capability
+
+    @registry.register(
+        "personal_calendar",
+        description=(
+            "Owner's personal Google Calendar, read-only. "
+            "Plain words: 'what's on my calendar tomorrow', "
+            "'my agenda this week', 'search my calendar for "
+            "dentist', 'which calendars do I have'. Actions: "
+            "status/home (names every calendar stack; touches "
+            "nothing), agenda (days 1-31 window), search "
+            "(query required), calendars, get (event_id). "
+            "Canonical stack is gcalendar only: the household "
+            "shared calendar and chat /calendar (the CONTENT "
+            "calendar) are separate and never merged in. "
+            "Attendee addresses are never echoed (count "
+            "only). Not connected answers not_configured and "
+            "provider failure provider_unavailable — never an "
+            "empty agenda dressed as nothing on. Writes "
+            "(add/create/update/delete) refuse write_gate: "
+            "the connector confirm/checkpoint flow is a "
+            "separate claim."
+        ),
+        capability=Capability.SCHED_READ,
+        needs_brain=False,
+        read_only=True,
+        annotations={"idempotent": True, "open_world": True},
+        metadata={"graph": {"outputs": "calendar.event",
+                            "cost": "external",
+                            "latency": "network"}},
+        parameters={
+            "action": "str — status|home|agenda|search|"
+                      "calendars|get (default status); "
+                      "add|create|update|delete refuse "
+                      "write_gate",
+            "days": "int — agenda/search window 1-31 "
+                    "(default 7)",
+            "limit": "int — page size 1-50 (default 20)",
+            "offset": "int — paging offset (default 0)",
+            "query": "str — search text (search only)",
+            "calendar_id": "str — calendar id "
+                           "(default primary)",
+            "event_id": "str — event id (get only)",
+        },
+        examples=["what's on my calendar tomorrow",
+                  "my agenda this week",
+                  "search my calendar for dentist",
+                  "which calendars do I have"],
+    )
+    def personal_calendar_tool(
+            action: str = "status", days: Any = None,
+            limit: Any = None, offset: Any = None,
+            query: Any = None, calendar_id: Any = None,
+            event_id: Any = None,
+            **unknown: Any) -> dict[str, Any]:
+        # Unknown arguments refuse by name, mirroring
+        # calendar_query — and connector/context/now in
+        # particular are never brain-suppliable: an injected
+        # connector would bypass the vault, an injected now
+        # would fake the window.  Only provided parameters
+        # pass through, so status+args still refuses in the
+        # composition instead of defaults laundering it.
+        if unknown:
+            name = action.strip().lower() \
+                if isinstance(action, str) and action.strip() \
+                else "status"
+            return _bad(name, "unknown argument(s): "
+                        + ", ".join(sorted(unknown)))
+        kw = {k: v for k, v in (
+            ("days", days), ("limit", limit),
+            ("offset", offset), ("query", query),
+            ("calendar_id", calendar_id),
+            ("event_id", event_id)) if v is not None}
+        return calendar_query(
+            action, context=getattr(registry, "context", None),
+            **kw)
