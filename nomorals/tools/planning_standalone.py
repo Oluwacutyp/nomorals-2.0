@@ -26,7 +26,16 @@ __all__ = ["register", "planning_tool", "ACTIONS"]
 ACTIONS = ("status", "alerts", "graph", "route", "eta", "congestion",
            "whatif", "logistics", "montecarlo", "pert", "calibration",
            "failures", "health", "qa", "speed", "demo", "learning",
-           "capabilities", "help")
+           "capabilities", "help",
+           # Wave 297 parity verbs delegate to planning.query.
+           "home", "actions", "specialists", "catalog", "modules",
+           "caps", "department", "metrics", "doctor", "sizing",
+           "store", "verdict", "outcome_record", "proof",
+           "command", "dispatch")
+_PARITY = ("home", "actions", "specialists", "catalog", "modules",
+           "caps", "department", "metrics", "doctor", "sizing",
+           "store", "verdict", "outcome_record", "proof",
+           "command", "dispatch")
 
 
 def _home_of(context: Any, params: dict) -> Path | None:
@@ -61,9 +70,23 @@ def planning_tool(action: str = "status",
     steps (list of {optimistic, most_likely, pessimistic} dicts),
     iterations, seed, optimistic, most_likely, pessimistic, limit.
     """
+    if action is not None and not isinstance(action, str):
+        return {"ok": False, "error_kind": "bad_input",
+                "error": "action must be a string"}
     p = dict(params or {})
     p.update({k: v for k, v in kw.items() if v not in (None, "")})
-    action = (action or "status").strip().lower()
+    action = (action or "status").strip().lower().replace("-", "_")
+    if action in _PARITY:
+        from ..planning.query import planning_query
+        fields = {k: v for k, v in p.items()
+                  if k not in ("root", "tail")}
+        fields.setdefault("tenant_id", "local-tool")
+        fields.setdefault("owner_id", "owner")
+        if "home" not in fields:
+            home = _home_of(context, p)
+            if home is not None:
+                fields["home"] = str(home)
+        return planning_query(action, context=context, **fields)
     if action not in ACTIONS:
         raise ValueError(f"unknown planning action {action!r}; "
                          f"use one of {', '.join(ACTIONS)}")

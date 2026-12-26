@@ -33,7 +33,8 @@ __all__ = [
     "TOOL_SPEC", "specialist_registry", "capability_matrix",
     "record_planning_outcome", "learning_stats",
     "department_status", "health", "qa_self_check", "speed_proof",
-    "demo", "main",
+    "demo", "main", "metrics", "doctor", "planning_sizing",
+    "run_planning_department",
 ]
 
 DEPARTMENT = "planning"
@@ -41,14 +42,15 @@ SCHEMA = "planning-department/1"
 MODULES = ("__init__", "caps", "commerce_logistics",
            "commitment_sync", "config", "congestion",
            "counterfactual", "estimates", "failures", "graph",
-           "graph_missions", "route", "service", "verdict", "department")
+           "graph_missions", "route", "service", "verdict", "department",
+           "query", "__main__")
 CAPABILITIES = (
     "world_graph", "disruption_alerts", "routing", "eta_estimates",
     "pert", "monte_carlo", "calibration", "congestion",
     "counterfactual", "logistics", "commitment_sync",
     "graph_missions", "plan_verdict", "taskgraph_execution",
     "caps", "failures", "service_surface",
-    "learning", "health_qa", "speed_proof",
+    "learning", "health_qa", "speed_proof", "parity_query",
 )
 
 SPECIALISTS = (
@@ -112,6 +114,10 @@ SPECIALISTS = (
      "capabilities": ("service_surface",),
      "entrypoint": "nomorals.planning.service.PlanningService",
      "description": "One service for chat/CLI/brain tool."},
+    {"name": "parity-query", "unit": "query",
+     "capabilities": ("parity_query",),
+     "entrypoint": "nomorals.planning.query.planning_query",
+     "description": "One validated parity surface: catalog counts create nothing, caller steps tenant+owner scoped, corrupt/symlinked store refused never emptied."},
     {"name": "department", "unit": "department",
      "capabilities": ("learning", "health_qa", "speed_proof"),
      "entrypoint": "nomorals.planning.department.health",
@@ -152,6 +158,21 @@ def record_planning_outcome(action: str, success: bool, *,
     cap the owner set) — never incompetence, never success;
     ``errored`` = the organ failed.  Learning never breaks planning.
     """
+    if not isinstance(action, str) or not action.strip():
+        raise ValueError("action must be a non-empty string")
+    if not isinstance(success, bool):
+        raise ValueError("success must be a boolean")
+    if detail is not None and not isinstance(detail, str):
+        raise ValueError("detail must be a string")
+    if latency_ms is not None and (
+            isinstance(latency_ms, bool)
+            or not isinstance(latency_ms, (int, float))
+            or latency_ms != latency_ms
+            or latency_ms in (float("inf"), float("-inf"))
+            or latency_ms < 0):
+        raise ValueError("latency_ms must be a number >= 0")
+    if status is not None and not isinstance(status, str):
+        raise ValueError("status must be a string")
     try:
         from ..core.department_learning import record_outcome
         return record_outcome(DEPARTMENT, action, success,
@@ -240,7 +261,7 @@ def qa_self_check() -> dict[str, Any]:
           str(matrix["uncovered"]))
     check("every module covered",
           {s["unit"] for s in SPECIALISTS} >= set(MODULES)
-          - {"__init__"}, "")
+          - {"__init__", "__main__"}, "")
     ok_all = all(c["ok"] for c in checks)
     record_planning_outcome(
         "department_qa", ok_all,
@@ -288,6 +309,73 @@ def health() -> dict[str, Any]:
     return {"ok": qa["ok"], "department": DEPARTMENT,
             "checks_failed": [c["name"] for c in qa["checks"]
                               if not c["ok"]]}
+
+
+def metrics() -> dict[str, Any]:
+    stats = learning_stats()
+    return {"department": DEPARTMENT, "learning": stats.get("stats", {}),
+            "evolution_targets": len(stats.get("evolution_targets", []))}
+
+
+def planning_sizing(profile_kind: str = "") -> dict[str, Any]:
+    """Lane widths adapt; capabilities never do. Owner pins win and
+    are unlimited: ``NM_PLANNING_WORKERS`` accepts any width."""
+    if profile_kind is not None and not isinstance(profile_kind, str):
+        raise ValueError("profile_kind must be a string")
+    import os
+    raw = (os.environ.get("NM_PLANNING_WORKERS") or "").strip()
+    workers = None
+    if raw:
+        try:
+            workers = int(raw)
+        except ValueError:
+            workers = None
+    if workers is None or workers < 1:
+        workers = max(1, (os.cpu_count() or 2))
+    return {"workers": workers, "owner_reserve": 1,
+            "capability_invariant": True}
+
+
+def doctor() -> dict[str, Any]:
+    matrix = capability_matrix()
+    ok = not matrix["uncovered"]
+    return {"ok": ok, "department": DEPARTMENT,
+            "uncovered_capabilities": matrix["uncovered"],
+            "specialists": len(SPECIALISTS),
+            "modules": len(MODULES)}
+
+
+def run_planning_department(action: str, args: str = "",
+                            **kwargs: Any) -> dict[str, Any]:
+    """Dispatch one department action (tool/CLI surface)."""
+    if action is not None and not isinstance(action, str):
+        return {"department": DEPARTMENT, "ok": False,
+                "error_kind": "bad_input",
+                "error": "action must be a string"}
+    if args is not None and not isinstance(args, str):
+        return {"department": DEPARTMENT, "ok": False,
+                "error_kind": "bad_input",
+                "error": "args must be a string"}
+    _act = (action or "health").strip().lower().replace("-", "_")
+    legacy = {"health": health, "qa": qa_self_check,
+              "speed": speed_proof, "speed_proof": speed_proof,
+              "demo": demo, "learning": learning_stats,
+              "status": department_status,
+              "capabilities": capability_matrix,
+              "metrics": metrics, "doctor": doctor}
+    if _act not in legacy or kwargs:
+        from .query import PLANNING_QUERY_ACTIONS, planning_query
+        if _act in PLANNING_QUERY_ACTIONS:
+            kwargs.setdefault("tenant_id", "local-tool")
+            kwargs.setdefault("owner_id", "owner")
+            if args and "text" not in kwargs:
+                kwargs["text"] = args
+            return planning_query(_act, **kwargs)
+    if _act in legacy:
+        return {"ok": True, **legacy[_act]()}
+    return {"department": DEPARTMENT, "ok": False,
+            "error_kind": "bad_input",
+            "error": "unknown planning action"}
 
 
 def main(argv: list[str] | None = None) -> int:
