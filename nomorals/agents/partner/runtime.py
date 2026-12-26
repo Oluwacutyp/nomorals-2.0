@@ -16009,6 +16009,16 @@ class PartnerRuntime(
         if kind == "ping":
             return self._control_ping(message)
 
+        if kind == "plain":
+            # Plain-word intent compiler (PR50 successor): owner-only
+            # like /registry — the plan names registry tools. One
+            # handler for telegram/whatsapp; surface from chat_key.
+            if message is not None and not self._is_operator(message):
+                return "that one's just for the owner."
+            from ...social.chat.plain_word_handler import (
+                handle_plain_command)
+            return handle_plain_command(command.tail or "", chat_key)
+
         if kind == "sudo":
             return self._control_sudo(command.tail, message)
 

@@ -203,7 +203,7 @@ class PlainWordTests(unittest.TestCase):
         self.assertTrue(out["parity_identical"])
         self.assertEqual(len(set(out["surface_plan_hashes"].values())),
                          1)
-        self.assertIn("unproven", out["handler_wiring"])
+        self.assertIn("/plain", out["handler_wiring"])
 
     def test_f5_graph_error_named(self):
         bad = spec("bad_tool", "bad tool things")

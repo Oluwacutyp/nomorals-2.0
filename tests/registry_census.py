@@ -253,7 +253,7 @@ GRAPH_UNKNOWN_CEILING = {
     "surfaces": 0,
 }
 
-CONTROL_COMMAND_CENSUS = 1016
+CONTROL_COMMAND_CENSUS = 1017
 
 #: Public (non-owner-only) commands: len(PUBLIC_COMMANDS).
 #: 340 after slices 36-39 (337 after phone-osint).

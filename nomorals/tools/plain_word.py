@@ -31,9 +31,9 @@ Honesty rules, enforced in code:
   the same words independently for plain/telegram/whatsapp/http/
   brain and compares canonical plan hashes (steps, parameters,
   entities, questions, unknowns, redactions, edges). Telegram/
-  WhatsApp are render formats here; no chat handler wiring is
-  claimed until a handler lane proves it, so declared graph
-  surfaces are brain/http only.
+  WhatsApp handler wiring is the ``/plain`` control command
+  (``social.chat.plain_word_handler``) both adapters feed;
+  declared graph surfaces are brain/http/telegram/whatsapp.
 """
 
 from __future__ import annotations
@@ -656,11 +656,10 @@ def plain_word(action: str = "status", text: str = "",
                       "surface; canonical plan hashes compared "
                       "(steps/parameters/entities/questions/"
                       "unknowns/redactions/edges). Telegram/"
-                      "WhatsApp are render formats; chat handler "
-                      "wiring is not claimed by this organ.",
-            "handler_wiring": "brain/http declared; telegram/"
-                              "whatsapp handler wiring unproven, "
-                              "named not claimed",
+                      "WhatsApp handler wiring is /plain in the "
+                      "shared control dispatch.",
+            "handler_wiring": "brain/http plus /plain control "
+                              "command on telegram/whatsapp",
             "questions": plan["questions"],
             "unknowns": plan["unknowns"]}
 
@@ -699,7 +698,7 @@ def register(registry: Any) -> None:
             "cost": ["local"],
             "latency": ["local"],
             "idempotency": "true",
-            "surfaces": ["brain", "http"],
+            "surfaces": ["brain", "http", "telegram", "whatsapp"],
         }},
         parameters={
             "action": "str — status|compile|render|parity",
