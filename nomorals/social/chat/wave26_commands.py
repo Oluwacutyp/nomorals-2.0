@@ -619,8 +619,17 @@ def _dispatch_birthdays(kind: str, tail: str, ctx: CommandContext,
             actions=(DeclaredAction("🎂 /birthdays", "/birthdays"),
                      _help_action(kind)))
 
+    # Wave 235: delegate to the one birthdays_query (endpoint/chat
+    # parity); legacy reply shapes kept here.
+    from ...birthdays.query import birthdays_query
+    trusted = bool(ctx.is_owner or ctx.is_group_admin)
+    def _q(qaction, **kw):
+        return birthdays_query(qaction, tenant_id=tenant,
+                               actor_id=me or "anonymous",
+                               service=svc, trusted_admin=trusted,
+                               limit=100, **kw)
     try:
-        if action == "birthday.manage":  # bare /birthday = help shape
+        if action == "birthday.manage":
             return _result(
                 kind, action,
                 "🎂 Birthdays, per tenant and consent-first: "
@@ -630,167 +639,130 @@ def _dispatch_birthdays(kind: str, tail: str, ctx: CommandContext,
                 "show|opt-in|opt-out|forget <id> · /birthday wish "
                 "<id> <message…> schedules a wish · /birthdays "
                 "lists what's coming up.",
-                actions=(DeclaredAction("🎂 /birthdays",
-                                        "/birthdays"),))
-
+                actions=(DeclaredAction("🎂 /birthdays", "/birthdays"),))
         if action == "birthday.add":
-            contact_id = args["contact_id"]
-            self_add = bool(me) and contact_id == me
-            contact = svc.add_contact(
-                tenant, contact_id, args["display_name"], args["date"],
-                consent=(ConsentState.OPTED_IN if self_add
-                         else ConsentState.PENDING),
-                share_in_groups="--groups" in flags,
-                show_age="--age" in flags,
-                receive_wishes=self_add or "--wishes" in flags,
-                recorded_by=me or contact_id)
-            state = ("opted in" if contact.consent
-                     is ConsentState.OPTED_IN else
-                     "pending — invisible until they opt in "
-                     f"(/birthday opt-in {contact_id})")
-            return _result(
-                kind, action,
-                f"🎂 recorded {contact.display_name}: "
+            out = _q("add", contact_id=args["contact_id"],
+                     name=args["display_name"], date=args["date"],
+                     share_in_groups="--groups" in flags,
+                     show_age="--age" in flags,
+                     receive_wishes="--wishes" in flags)
+            if not out.get("ok"):
+                return _result(kind, action, f"⛔ {out.get('error')}",
+                               ok=False, actions=(_help_action(kind),))
+            contact = out["contact"]
+            state = ("opted in" if contact["consent"] == "opted_in"
+                     else "pending — invisible until they opt in "
+                     f"(/birthday opt-in {args['contact_id']})")
+            return _result(kind, action,
+                f"🎂 recorded {contact['display_name']}: "
                 f"{args['date']} ({state}) in this tenant.",
-                data={"contact_id": contact_id,
-                      "consent": contact.consent.value,
+                data={"contact_id": args["contact_id"],
+                      "consent": contact["consent"],
                       "tenant_id": tenant})
-
         if action == "birthday.show":
-            contact = svc.get_contact(tenant, args["contact_id"])
-            if contact is None:
+            out = _q("show", contact_id=args["contact_id"])
+            if not out.get("ok"):
                 return _result(kind, action,
-                               f"no birthday recorded for "
-                               f"{args['contact_id']!r} in this "
-                               "tenant.", ok=False)
-            visible = (contact.opted_in or args["contact_id"] == me
-                       or ctx.is_owner or ctx.is_group_admin)
-            if not visible:
-                return _result(
-                    kind, action,
-                    f"{contact.display_name} hasn't opted in to "
-                    "sharing their birthday in this tenant, so it "
-                    "stays private.", ok=False)
-            b = contact.birthday
-            when = (f"{b.year:04d}-{b.month:02d}-{b.day:02d}"
-                    if b.year else f"--{b.month:02d}-{b.day:02d}")
-            return _result(
-                kind, action,
-                f"🎂 {contact.display_name}: {when} "
-                f"(consent: {contact.consent.value}"
-                f"{', groups' if contact.share_in_groups else ''}"
-                f"{', age shown' if contact.show_age else ''}"
-                f"{', wishes on' if contact.receive_wishes else ''})",
-                data={"contact_id": contact.contact_id,
-                      "consent": contact.consent.value})
-
+                               f"⛔ {out.get('error')}", ok=False)
+            contact = out["contact"]
+            return _result(kind, action,
+                f"🎂 {contact['display_name']}: "
+                f"{contact.get('birthday', '')} "
+                f"(consent: {contact['consent']}"
+                f"{', groups' if contact['share_in_groups'] else ''}"
+                f"{', age shown' if contact['show_age'] else ''}"
+                f"{', wishes on' if contact['receive_wishes'] else ''})",
+                data={"contact_id": contact["contact_id"],
+                      "consent": contact["consent"]})
         if action == "birthday.consent":
-            contact_id = args["contact_id"]
             opt_in = args.get("action") == "opt-in"
-            if contact_id != me and not (ctx.is_owner
-                                         or ctx.is_group_admin):
-                return _result(
-                    kind, action,
-                    "Consent is personal: only "
-                    f"{contact_id} themselves (or a group admin) "
-                    "can change it. Nothing changed.", ok=False)
-            contact = svc.set_consent(
-                tenant, contact_id,
-                ConsentState.OPTED_IN if opt_in
-                else ConsentState.OPTED_OUT,
-                share_in_groups=bool(args.get("share_in_groups"))
-                or "--groups" in flags if opt_in else None,
-                show_age=bool(args.get("show_age"))
-                or "--age" in flags if opt_in else None,
-                receive_wishes=bool(args.get("receive_wishes"))
-                or "--wishes" in flags if opt_in else None,
-                updated_by=me or contact_id)
-            return _result(
-                kind, action,
-                f"🎂 {contact.display_name} is now "
-                f"{'opted in' if opt_in else 'opted out'} in this "
-                "tenant.",
-                data={"contact_id": contact_id,
-                      "consent": contact.consent.value})
-
+            out = _q("consent", contact_id=args["contact_id"],
+                     consent="opted_in" if opt_in else "opted_out",
+                     share_in_groups=(bool(args.get("share_in_groups"))
+                                      or "--groups" in flags)
+                     if opt_in else None,
+                     show_age=(bool(args.get("show_age"))
+                               or "--age" in flags) if opt_in else None,
+                     receive_wishes=(bool(args.get("receive_wishes"))
+                                     or "--wishes" in flags)
+                     if opt_in else None)
+            if not out.get("ok"):
+                reply = out.get("error", "consent refused")
+                if "personal" in reply:
+                    reply = ("Consent is personal: only "
+                             f"{args['contact_id']} themselves (or a "
+                             "group admin) can change it. "
+                             "Nothing changed.")
+                return _result(kind, action, reply, ok=False)
+            contact = out["contact"]
+            return _result(kind, action,
+                f"🎂 {contact['display_name']} is now "
+                f"{'opted in' if opt_in else 'opted out'} in this tenant.",
+                data={"contact_id": args["contact_id"],
+                      "consent": contact["consent"]})
         if action == "birthday.forget":
-            contact_id = args["contact_id"]
-            if contact_id != me and not (ctx.is_owner
-                                         or ctx.is_group_admin):
-                return _result(
-                    kind, action,
+            out = _q("forget", contact_id=args["contact_id"],
+                     confirm=True)
+            if not out.get("ok"):
+                return _result(kind, action,
                     "Only the person themselves (or a group admin) "
-                    "can erase a birthday record. Nothing changed.",
-                    ok=False)
-            gone = svc.forget_contact(tenant, contact_id)
-            return _result(
-                kind, action,
-                f"🗑 erased {contact_id}'s birthday record in this "
-                "tenant." if gone else
-                f"no birthday recorded for {contact_id!r} in this "
-                "tenant.",
-                ok=gone)
-
+                    "can erase a birthday record. Nothing changed."
+                    if out.get("error_kind") == "refused"
+                    else f"⛔ {out.get('error')}", ok=False)
+            return _result(kind, action,
+                f"🗑 erased {args['contact_id']}'s birthday record "
+                "in this tenant.", ok=True)
         if action == "birthday.wish":
-            wish, created = svc.schedule_wish_for_next_birthday(
-                tenant, args["contact_id"], me or "anonymous",
-                message=args["message"])
-            return _result(
-                kind, action,
-                "🎂 wish " + ("scheduled" if created
+            out = _q("wish", contact_id=args["contact_id"],
+                     message=args["message"])
+            if not out.get("ok"):
+                return _result(kind, action, f"⛔ {out.get('error')}",
+                               ok=False, actions=(_help_action(kind),))
+            wish = out["wish"]
+            return _result(kind, action,
+                "🎂 wish " + ("scheduled" if out.get("created")
                               else "already scheduled")
                 + f" for {args['contact_id']} on "
-                f"{wish.occurrence.isoformat()} — it sends only if "
-                "their wish consent still stands then.",
-                data={"wish_id": wish.wish_id,
-                      "occurrence": wish.occurrence.isoformat(),
-                      "created": created})
-
+                f"{wish['occurrence']} — it sends only if their "
+                "wish consent still stands then.",
+                data={"wish_id": wish["wish_id"],
+                      "occurrence": wish["occurrence"],
+                      "created": out.get("created")})
         if action in ("birthday.list", "birthday.today",
                       "birthday.banner"):
             in_group = ctx.chat_kind in ("group", "channel")
             if action == "birthday.banner" and in_group:
-                members = ctx.member_ids or (
-                    (me,) if me else ())
-                banner = svc.group_banner(
-                    tenant, ctx.chat_id, members, upcoming_days=7)
-                intents = svc.banner_intents(banner)
-                reply = banner.text() or (
+                members = ctx.member_ids or ((me,) if me else ())
+                out = _q("banner", group_id=ctx.chat_id,
+                         member_ids=list(members), within_days=7)
+                entries = out.get("items", [])
+                reply = "\n".join(e["text"] for e in entries) or (
                     "🎂 no opted-in birthdays today or in the next "
                     "7 days in this group.")
                 return _result(kind, action, reply, data={
-                    "entries": len(banner.entries),
-                    "intents": intents, "tenant_id": tenant})
+                    "entries": len(entries),
+                    "intents": out.get("intents", []),
+                    "tenant_id": tenant})
             days = 0 if action == "birthday.today" else int(
                 args.get("within_days", 30))
-            entries = svc.upcoming(
-                tenant, within_days=days,
-                group_visible_only=in_group)
+            out = _q("upcoming", within_days=days,
+                     group_visible_only=in_group)
+            entries = out.get("items", [])
             if not entries:
-                return _result(
-                    kind, action,
+                return _result(kind, action,
                     "🎂 no opted-in birthdays "
                     + ("today" if days == 0
                        else f"in the next {days} days")
                     + " in this tenant. Add yours: "
-                    f"/birthday add {me or '<id>'} <YYYY-MM-DD> "
-                    "--groups")
-            return _result(
-                kind, action,
-                "\n".join(e.text() for e in entries),
-                data={"entries": [
-                    {"contact_id": e.contact_id,
-                     "display_name": e.display_name,
-                     "occurrence": e.occurrence.isoformat(),
-                     "days_until": e.days_until,
-                     "is_today": e.is_today}
-                    for e in entries], "tenant_id": tenant})
+                    f"/birthday add {me or '<id>'} <YYYY-MM-DD> --groups")
+            return _result(kind, action,
+                "\n".join(e["text"] for e in entries),
+                data={"entries": entries, "tenant_id": tenant})
     except (KeyError, ValueError) as exc:
         return _result(kind, action, f"⛔ {exc}", ok=False,
                        actions=(_help_action(kind),))
     return _result(kind, action, f"⛔ unhandled birthday action "
                    f"{action}", ok=False)  # pragma: no cover
-
 
 # ── richmsg ──────────────────────────────────────────────────────────
 

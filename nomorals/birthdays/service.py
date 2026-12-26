@@ -41,13 +41,17 @@ from .transport import BirthdayTransport, FakeTransport, OutboundMessage
 
 
 def _tz(name: str) -> ZoneInfo:
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("timezone must be non-blank")
     try:
-        return ZoneInfo(name or "UTC")
+        return ZoneInfo(name.strip())
     except (ZoneInfoNotFoundError, ValueError) as exc:
-        raise ValueError(f"unknown timezone: {name!r}") from exc
+        raise ValueError("unknown timezone") from exc
 
 
 def _aware(now: datetime | None) -> datetime:
+    if now is not None and not isinstance(now, datetime):
+        raise ValueError("datetimes must be timezone-aware")
     now = now or datetime.now(UTC)
     if now.tzinfo is None:
         raise ValueError("datetimes must be timezone-aware")
@@ -83,6 +87,17 @@ class BirthdayService:
         :meth:`set_consent` is called explicitly.
         """
         _tz(timezone)
+        for _name, _value in (("share_in_groups", share_in_groups),
+                              ("show_age", show_age),
+                              ("receive_wishes", receive_wishes)):
+            if not isinstance(_value, bool):
+                raise ValueError(f"{_name} must be a boolean")
+        try:
+            consent = ConsentState(consent)
+            source = BirthdaySource(source)
+            leap_day_policy = LeapDayPolicy(leap_day_policy)
+        except (TypeError, ValueError):
+            raise ValueError("invalid birthday enum value") from None
         if isinstance(birthday, str):
             birthday = BirthdayDate.parse(birthday)
         now = _aware(now)
@@ -124,10 +139,19 @@ class BirthdayService:
         receive_wishes: bool | None = None, updated_by: str = "",
         now: datetime | None = None,
     ) -> BirthdayContact:
+        for _name, _value in (("share_in_groups", share_in_groups),
+                              ("show_age", show_age),
+                              ("receive_wishes", receive_wishes)):
+            if _value is not None and not isinstance(_value, bool):
+                raise ValueError(f"{_name} must be a boolean")
+        try:
+            consent = ConsentState(consent)
+        except (TypeError, ValueError):
+            raise ValueError("invalid consent value") from None
         contact = self.store.get_contact(tenant_id, contact_id)
         if contact is None:
-            raise KeyError(f"no birthday contact {contact_id!r} in tenant {tenant_id!r}")
-        contact.consent = ConsentState(consent)
+            raise KeyError("no birthday contact in tenant")
+        contact.consent = consent
         if share_in_groups is not None:
             contact.share_in_groups = share_in_groups
         if show_age is not None:
@@ -153,8 +177,18 @@ class BirthdayService:
                  member_ids: Iterable[str] | None = None,
                  group_visible_only: bool = False) -> list[BannerEntry]:
         """Opted-in birthdays in the next ``within_days`` (inclusive)."""
+        if isinstance(within_days, bool) or not isinstance(within_days, int) or not 0 <= within_days <= 3660:
+            raise ValueError("within_days must be an integer in 0..3660")
+        if from_date is not None and (not isinstance(from_date, date) or isinstance(from_date, datetime)):
+            raise ValueError("from_date must be a date")
+        if not isinstance(group_visible_only, bool):
+            raise ValueError("group_visible_only must be a boolean")
+        if isinstance(member_ids, (str, bytes)):
+            raise ValueError("member_ids must be a list of strings")
         start = from_date or datetime.now(UTC).date()
         members = set(member_ids) if member_ids is not None else None
+        if members is not None and any(not isinstance(m, str) for m in members):
+            raise ValueError("member_ids must be strings")
         entries: list[BannerEntry] = []
         for c in self.list_contacts(tenant_id, opted_in_only=True):
             if members is not None and c.contact_id not in members:
@@ -186,10 +220,16 @@ class BirthdayService:
         age appears only with age consent. ``upcoming_days`` optionally
         widens the banner beyond today (e.g. 7 for a weekly digest).
         """
+        if isinstance(member_ids, (str, bytes)):
+            raise ValueError("member_ids must be a list of strings")
+        if isinstance(upcoming_days, bool) or not isinstance(upcoming_days, int) or not 0 <= upcoming_days <= 3660:
+            raise ValueError("upcoming_days must be an integer in 0..3660")
         members = list(member_ids)
+        if any(not isinstance(m, str) for m in members):
+            raise ValueError("member_ids must be strings")
         today = on_date or datetime.now(UTC).date()
         entries = self.upcoming(
-            tenant_id, within_days=max(0, upcoming_days), from_date=today,
+            tenant_id, within_days=upcoming_days, from_date=today,
             member_ids=members, group_visible_only=True,
         )
         return GroupBanner(tenant_id=tenant_id, group_id=group_id,
@@ -217,6 +257,10 @@ class BirthdayService:
         enabled: bool = True,
     ) -> ReminderPreference:
         _tz(timezone)
+        if not isinstance(enabled, bool):
+            raise ValueError("enabled must be a boolean")
+        if isinstance(advance_days, (str, bytes)):
+            raise ValueError("advance_days must be a list of integers")
         return self.store.upsert_preference(ReminderPreference(
             tenant_id=tenant_id, subscriber_id=subscriber_id, timezone=timezone,
             advance_days=tuple(advance_days), at_time=at_time, enabled=enabled,
@@ -232,6 +276,8 @@ class BirthdayService:
         each due reminder is ledger-claimed exactly once -- calling again
         (even after a restart) returns nothing already claimed.
         """
+        if not isinstance(claim, bool):
+            raise ValueError("claim must be a boolean")
         now = _aware(now)
         contacts = self.list_contacts(tenant_id, opted_in_only=True)
         due: list[Reminder] = []
@@ -302,13 +348,15 @@ class BirthdayService:
         """
         contact = self.store.get_contact(tenant_id, contact_id)
         if contact is None:
-            raise KeyError(f"no birthday contact {contact_id!r} in tenant {tenant_id!r}")
+            raise KeyError("no birthday contact in tenant")
         if not (contact.opted_in and contact.receive_wishes):
-            raise ValueError(
-                f"{contact_id!r} has not opted in to birthday wishes "
-                f"(consent={contact.consent.value}, "
-                f"receive_wishes={contact.receive_wishes})"
-            )
+            raise ValueError("contact has not opted in to birthday wishes")
+        if not isinstance(message, str) or not message.strip():
+            raise ValueError("message must be non-blank")
+        if not isinstance(channel, str) or not channel.strip():
+            raise ValueError("channel must be non-blank")
+        if not isinstance(include_cake_sticker, bool):
+            raise ValueError("include_cake_sticker must be a boolean")
         send_at = _aware(send_at)
         if occurrence is None:
             local_day = send_at.astimezone(_tz(contact.timezone)).date()
@@ -319,7 +367,7 @@ class BirthdayService:
         wish = ScheduledWish(
             wish_id=uuid.uuid4().hex, tenant_id=tenant_id,
             contact_id=contact_id, sender_id=sender_id, occurrence=occurrence,
-            send_at=send_at, message=str(message), channel=channel,
+            send_at=send_at, message=message, channel=channel,
             include_cake_sticker=include_cake_sticker,
             created_at=_aware(now),
         )
@@ -334,7 +382,7 @@ class BirthdayService:
         """Schedule for the next occurrence at ``at_time`` in *their* tz."""
         contact = self.store.get_contact(tenant_id, contact_id)
         if contact is None:
-            raise KeyError(f"no birthday contact {contact_id!r} in tenant {tenant_id!r}")
+            raise KeyError("no birthday contact in tenant")
         now = _aware(now)
         tz = _tz(contact.timezone)
         today_local = now.astimezone(tz).date()
@@ -357,6 +405,8 @@ class BirthdayService:
                             limit: int = 100) -> list[ScheduledWish]:
         """Send due wishes exactly once. Consent is re-checked at send time:
         a wish scheduled before someone opted out is cancelled, not sent."""
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            raise ValueError("limit must be a positive integer")
         transport = transport or FakeTransport()
         now = _aware(now)
         sent: list[ScheduledWish] = []
@@ -408,7 +458,7 @@ class BirthdayService:
     def export_vcard_dict(self, tenant_id: str, contact_id: str) -> dict[str, Any]:
         c = self.store.get_contact(tenant_id, contact_id)
         if c is None:
-            raise KeyError(f"no birthday contact {contact_id!r} in tenant {tenant_id!r}")
+            raise KeyError("no birthday contact in tenant")
         return {
             "FN": c.display_name,
             "UID": c.contact_id,
@@ -443,10 +493,19 @@ class BirthdayService:
         a prior opt-out/revocation in this tenant is never overridden.
         Bad cards are reported, never silently dropped or half-imported.
         """
+        if isinstance(cards, (str, bytes, dict)):
+            raise ValueError("cards must be a list of objects")
+        if not isinstance(trust_consent_assertions, bool):
+            raise ValueError("trust_consent_assertions must be a boolean")
         imported: list[str] = []
         errors: list[dict[str, str]] = []
         for card in cards:
             try:
+                if not isinstance(card, dict):
+                    raise ValueError("card must be an object")
+                for _key, _value in card.items():
+                    if not isinstance(_key, str) or not isinstance(_value, str):
+                        raise ValueError("card fields must be strings")
                 contact_id = str(card.get("UID") or card.get("FN") or "").strip()
                 if not contact_id:
                     raise ValueError("card has neither UID nor FN")
@@ -473,7 +532,8 @@ class BirthdayService:
                     recorded_by=recorded_by, evidence_ref=evidence_ref, now=now,
                 )
                 imported.append(contact_id)
-            except (ValueError, KeyError) as exc:
-                errors.append({"card": str(card.get("UID") or card.get("FN") or "?"),
+            except (ValueError, KeyError, AttributeError, TypeError) as exc:
+                _uid = card.get("UID") if isinstance(card, dict) else None
+                errors.append({"card": _uid if isinstance(_uid, str) else "?",
                                "error": str(exc)})
         return {"imported": imported, "errors": errors}

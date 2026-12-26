@@ -110,7 +110,9 @@ def parse_command(text: str) -> BirthdayIntent | None:
       birthday forget <contact_id>
       birthdays [upcoming [days]] | today | banner
     """
-    raw = str(text or "").strip()
+    if not isinstance(text, str):
+        return None
+    raw = text.strip()
     if not raw:
         return None
     try:
@@ -136,11 +138,13 @@ def parse_command(text: str) -> BirthdayIntent | None:
         days = 30
         if sub == "upcoming" and len(rest) > 1:
             try:
-                days = max(0, min(366, int(rest[1])))
+                days = int(rest[1])
+                if not 0 <= days <= 366:
+                    raise ValueError
             except ValueError:
-                return BirthdayIntent("birthday.list", {"error": f"bad day count: {rest[1]}"}, raw)
+                return BirthdayIntent("birthday.list", {"error": "bad day count"}, raw)
         elif sub != "upcoming":
-            return BirthdayIntent("birthday.list", {"error": f"unknown subcommand: {sub}"}, raw)
+            return BirthdayIntent("birthday.list", {"error": "unknown subcommand"}, raw)
         return BirthdayIntent("birthday.list", {"within_days": days}, raw)
 
     # birthday ...
@@ -166,6 +170,9 @@ def parse_command(text: str) -> BirthdayIntent | None:
             args["error"] = f"usage: birthday {action} <contact_id>"
         else:
             flags = {t.lower() for t in rest[2:]}
+            if flags - {"--age", "--groups", "--wishes"}:
+                args["error"] = "unknown consent flag"
+                return BirthdayIntent("birthday.consent", args, raw)
             args.update(
                 contact_id=rest[1],
                 show_age="--age" in flags,
@@ -179,7 +186,7 @@ def parse_command(text: str) -> BirthdayIntent | None:
         else:
             args.update(contact_id=rest[1], message=" ".join(rest[2:]))
         return BirthdayIntent("birthday.wish", args, raw)
-    args["error"] = f"unknown subcommand: {action}"
+    args["error"] = "unknown subcommand"
     return BirthdayIntent("birthday.manage", args, raw)
 
 

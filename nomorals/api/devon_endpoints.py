@@ -607,6 +607,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/hub", "devon_hub"),
     ("GET", "/v1/devon/family", "devon_family"),
     ("POST", "/v1/devon/family", "devon_family"),
+    ("GET", "/v1/devon/birthdays", "devon_birthdays"),
+    ("POST", "/v1/devon/birthdays", "devon_birthdays"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -830,6 +832,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/hub": "Hub route/gateway_call/openapi_import/openapi_unregister/call_openapi/serve_skill/serve/stop + reads (JSON {action, query, kind, name, goal, server, tool, args, doc, execute, host, port, token, confirm, max_body_bytes, pull_max_limit, limit, offset}; writes POST-only so a goal, args, doc or token never rides a query string, stop needs confirm=true, port 0 ephemeral real while limit 0 refused, garbage types, bare-string args/doc and fields that do not belong named, symlinked home/db 403, corrupt shared db 503 never quarantined, organ failure 502)",
     "GET /v1/devon/family": "Family status/home/actions/list/search/show/items/item_show/board/audit/policy/safety/locales/digests/capabilities/doctor/health/metrics/learning/lanes/department/qa reads paged (?action=list&limit=2&offset=2 | ?action=show&person_id=<id> | ?action=search&query=<words>; private household distinct from household layer, roster authority, reads create nothing, missing root empty not-ready, unknown member 404, private items owner/self only, provenance the family organ, no path echoed)",
     "POST /v1/devon/family": "Family add/revoke/role/item_add/item_share/item_delete/check/safety_set/export + reads (JSON {action, query, person_id, name, role, locale, reason, item_id, kind, title, body, visibility, text, scope, actor_id, include_revoked, confirm, enabled, child_mode, teen_mode, extra_terms, removed_terms, add_terms, remove_terms, limit, offset}; writes/check/export POST-only, revoke/delete need confirm=true, safety is household owner config only disable-able, limit 0 refused, garbage types, bare-string term lists and fields that do not belong named, symlinked root/roster 403, corrupt roster 503 never quarantined, organ failure 502)",
+    "GET /v1/devon/birthdays": "Birthdays status/home/actions/list/search/show/upcoming/today/banner/wishes/preferences/reminders/radar/commands/capabilities/doctor/health reads paged (?action=upcoming&within_days=14&tenant_id=<tenant> | ?action=show&contact_id=<id>; consent-first tenant-isolated, pending/private invisible, reads create nothing, provenance the birthdays organ, no path echoed)",
+    "POST /v1/devon/birthdays": "Birthdays add/consent/forget/wish/wish_cancel/preference_set/reminders_claim/dispatch/export/import + reads (JSON {action, tenant_id, actor_id, contact_id, name, date, consent, share_in_groups, show_age, receive_wishes, timezone, leap_day_policy, source, within_days, group_id, member_ids, subscriber_id, advance_days, at_time, enabled, message, send_at, channel, wish_id, cards, confirm, limit, offset}; writes/export/import/dispatch POST-only, forget/dispatch need confirm=true, consent personal, garbage/bare-string/false types named, symlinked db 403, corrupt db 503)",
     "GET /v1/devon/paper-reader": "Paper-reader status/home/actions/styles/list/show/findings/questions/cite reads paged (?action=list&limit=2&offset=2 | ?action=findings&reading_id=<id> | ?action=cite&reading_id=<id>&style=bibtex; stored readings only, reads create nothing and check no scholarly source, every finding quoted verbatim from the paper, unknown reading 404, provenance named)",
     "POST /v1/devon/paper-reader": "Paper-reader read/explain/ask/paraphrase/explain_span + reads (JSON {action, query, reading_id, question, text, style, limit, offset}; content actions POST-only so pasted text, a question or a span never rides a query string, read/explain ingest from the open-access or arXiv PDF, the abstract, pasted text or a local file and store the reading, ask logs the question, style apa|mla|chicago|bibtex, no paper/reading/span 404, question the paper does not cover 403, unwritable store 503, dead paper source 502)",
     "GET /v1/devon/paper-record": "Paper-record status/home/actions/intents/list/show/influential/feeds reads paged (?action=list&limit=2&offset=2 | ?action=influential&record_id=<id> | ?action=intents; stored records and watched topics only, reads create nothing and check no scholarly source, TLDR is Semantic Scholar's own or generated locally and stored, unknown record 404, provenance named)",
@@ -11526,6 +11530,58 @@ class DevonEndpoints:
         return 200, "application/json", _json_bytes(
             _hub_public(out, include_content=is_post))
 
+    def h_devon_birthdays(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 235: composed birthdays query; GET reads only,
+        # writes/export/import/dispatch POST-only so a name, date,
+        # message or card never rides a query string. Owner-context;
+        # db <home>/birthdays.db; reads create nothing.
+        from types import SimpleNamespace
+        from nomorals.birthdays.query import (
+            birthdays_is_write, birthdays_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = {"action", "query", "tenant_id", "actor_id", "contact_id", "name", "date", "consent", "share_in_groups", "show_age", "receive_wishes", "timezone", "leap_day_policy", "source", "source_detail", "evidence_ref", "within_days", "from_date", "group_id", "member_ids", "group_visible_only", "subscriber_id", "advance_days", "at_time", "enabled", "message", "send_at", "occurrence", "channel", "include_cake_sticker", "wish_id", "status_filter", "cards", "trust_consent_assertions", "confirm", "limit", "offset"}
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(400, "bad_input", f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input", "action must be a string")
+        action = str(raw_action or "status").strip().lower().replace("-", "_")
+        if not is_post:
+            for name_ in ("name", "date", "consent", "share_in_groups", "show_age", "receive_wishes", "source_detail", "evidence_ref", "advance_days", "at_time", "enabled", "message", "send_at", "occurrence", "channel", "include_cake_sticker", "cards", "trust_consent_assertions", "confirm"):
+                if name_ in src:
+                    raise HttpError(400, "bad_input", f"{name_} is POST-only and never rides a query string")
+            if birthdays_is_write(action):
+                raise HttpError(400, "bad_input", f"birthdays {action} is POST-only")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0), ("within_days", None)):
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                if default is not None:
+                    fields[name_] = default
+                continue
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer")
+            try:
+                fields[name_] = int(raw)
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer") from None
+            if isinstance(raw, str) and str(fields[name_]) != raw.strip().lstrip("+"):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer")
+        for name_ in allowed - {"action", "limit", "offset", "within_days"}:
+            if name_ in src:
+                fields[name_] = src.get(name_)
+        home = os.path.expanduser((os.environ.get("NM_HOME") or "").strip() or (os.environ.get("NOMORALS_HOME") or "").strip() or "~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(home_path=home))
+        out = birthdays_query(action=action, context=context, actor="owner", **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404, "refused": 403, "unavailable": 503, "upstream": 502}.get(str(out.get("error_kind")), 502)
+            raise HttpError(status, str(out.get("error_kind") or "birthdays_failed"), str(out.get("error") or "birthdays failed")[:400])
+        return 200, "application/json", _json_bytes(_birthdays_public(out, include_content=is_post))
+
     def h_devon_family(self, request: Request) -> tuple[int, str, bytes]:
         # Wave 234: composed family query; GET reads only, add/revoke/role/item_add/item_share/item_delete/check/safety_set/export POST-only so a name, body, check text, term or export never rides a query string. Owner-context roster authority; root <home>/family (NM_FAMILY_ROOT honoured); reads create nothing; paths/terms never leave on GET.
         from types import SimpleNamespace
@@ -12325,6 +12381,23 @@ def _hub_public(value: Any, *, include_content: bool) -> Any:
         return [_hub_public(item,
                                 include_content=include_content)
                 for item in value]
+    return value
+
+
+def _birthdays_public(value: Any, *, include_content: bool) -> Any:
+    """Endpoint view: paths never leave; on GET message/export/
+    reply content stays off the query surface."""
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            if key in ("home", "path", "token", "password", "secret", "api_key", "authorization"):
+                continue
+            if not include_content and key in ("reply", "message", "cards", "source_detail", "evidence_ref"):
+                continue
+            out[key] = _birthdays_public(item, include_content=include_content)
+        return out
+    if isinstance(value, list):
+        return [_birthdays_public(item, include_content=include_content) for item in value]
     return value
 
 

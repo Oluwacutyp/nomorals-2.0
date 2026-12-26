@@ -92,8 +92,9 @@ CREATE INDEX IF NOT EXISTS idx_birthday_contacts_tenant
 
 def default_db_path() -> Path:
     """``$NM_HOME/birthdays.db`` (NM_HOME defaults to ~/.nomorals)."""
-    home = os.environ.get("NM_HOME") or str(Path.home() / ".nomorals")
-    return Path(home) / "birthdays.db"
+    home = (os.environ.get("NM_HOME") or "").strip() or str(
+        Path.home() / ".nomorals")
+    return Path(os.path.expanduser(home)) / "birthdays.db"
 
 
 def _dt(value: datetime | None) -> str | None:
@@ -101,16 +102,37 @@ def _dt(value: datetime | None) -> str | None:
 
 
 def _parse_dt(value: str | None) -> datetime | None:
-    return datetime.fromisoformat(value) if value else None
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("corrupt birthday timestamp")
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is None:
+        raise ValueError("corrupt birthday timestamp")
+    return parsed
+
+
+def _stored_bool(value: object, name: str) -> bool:
+    if value not in (0, 1):
+        raise ValueError(f"corrupt birthday {name}")
+    return bool(value)
 
 
 class BirthdayStore:
     """Thread-safe sqlite store. ``path=':memory:'`` for tests/ephemeral."""
 
     def __init__(self, path: str | Path | None = None) -> None:
-        self.path = str(path) if path is not None else str(default_db_path())
+        if path is not None and (not isinstance(path, (str, Path))
+                                 or not str(path).strip()
+                                 or "\x00" in str(path)):
+            raise ValueError("birthday db path must be non-blank")
+        self.path = str(path).strip() if path is not None else str(default_db_path())
         if self.path != ":memory:":
-            Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+            _path = Path(os.path.expanduser(self.path))
+            if _path.is_symlink() or _path.parent.is_symlink():
+                raise ValueError("birthday db path is a symlink — refused")
+            self.path = str(_path)
+            _path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(self.path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
@@ -165,9 +187,9 @@ class BirthdayStore:
             birthday=BirthdayDate(month=row["month"], day=row["day"],
                                   year=row["birth_year"]),
             consent=ConsentState(row["consent"]),
-            share_in_groups=bool(row["share_in_groups"]),
-            show_age=bool(row["show_age"]),
-            receive_wishes=bool(row["receive_wishes"]),
+            share_in_groups=_stored_bool(row["share_in_groups"], "share_in_groups"),
+            show_age=_stored_bool(row["show_age"], "show_age"),
+            receive_wishes=_stored_bool(row["receive_wishes"], "receive_wishes"),
             timezone=row["timezone"],
             leap_day_policy=LeapDayPolicy(row["leap_day_policy"]),
             source=BirthdaySource(row["source"]),
@@ -235,14 +257,16 @@ class BirthdayStore:
             ).fetchone()
         if row is None:
             return None
-        hh, mm = row["at_time"].split(":")
+        try:
+            hh, mm = row["at_time"].split(":")
+            _advance = tuple(int(d) for d in row["advance_days"].split(",") if d != "")
+        except (AttributeError, TypeError, ValueError):
+            raise ValueError("corrupt birthday reminder preference") from None
         return ReminderPreference(
             tenant_id=row["tenant_id"], subscriber_id=row["subscriber_id"],
             timezone=row["timezone"],
-            advance_days=tuple(
-                int(d) for d in row["advance_days"].split(",") if d != ""
-            ),
-            at_time=time(int(hh), int(mm)), enabled=bool(row["enabled"]),
+            advance_days=_advance,
+            at_time=time(int(hh), int(mm)), enabled=_stored_bool(row["enabled"], "enabled"),
         )
 
     def list_preferences(self, tenant_id: str) -> list[ReminderPreference]:
@@ -250,6 +274,15 @@ class BirthdayStore:
             rows = self._conn.execute(
                 "SELECT subscriber_id FROM birthday_reminder_prefs "
                 "WHERE tenant_id=? AND enabled=1 ORDER BY subscriber_id",
+                (tenant_id,),
+            ).fetchall()
+        return [self.get_preference(tenant_id, r["subscriber_id"]) for r in rows]
+
+    def list_all_preferences(self, tenant_id: str) -> list[ReminderPreference]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT subscriber_id FROM birthday_reminder_prefs "
+                "WHERE tenant_id=? ORDER BY subscriber_id",
                 (tenant_id,),
             ).fetchall()
         return [self.get_preference(tenant_id, r["subscriber_id"]) for r in rows]
@@ -277,7 +310,7 @@ class BirthdayStore:
             occurrence=date.fromisoformat(row["occurrence"]),
             send_at=_parse_dt(row["send_at"]), message=row["message"],
             channel=row["channel"],
-            include_cake_sticker=bool(row["include_cake_sticker"]),
+            include_cake_sticker=_stored_bool(row["include_cake_sticker"], "include_cake_sticker"),
             status=WishStatus(row["status"]), attempts=row["attempts"],
             created_at=_parse_dt(row["created_at"]),
             sent_at=_parse_dt(row["sent_at"]), last_error=row["last_error"],
@@ -331,6 +364,8 @@ class BirthdayStore:
         return [self._wish(r) for r in rows]
 
     def due_wishes(self, now: datetime, limit: int = 100) -> list[ScheduledWish]:
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            raise ValueError("limit must be a positive integer")
         with self._lock:
             rows = self._conn.execute(
                 "SELECT * FROM birthday_wishes WHERE status='pending' "

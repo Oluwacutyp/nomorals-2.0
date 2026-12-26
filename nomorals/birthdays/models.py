@@ -61,9 +61,14 @@ class WishStatus(StrEnum):
 
 
 def _require_id(value: str, name: str) -> str:
-    value = str(value or "").strip()
-    if not value:
+    if not isinstance(value, str) or not value.strip() or "\x00" in value:
         raise ValueError(f"{name} must be a non-empty string")
+    return value.strip()
+
+
+def _require_bool(value: object, name: str) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError(f"{name} must be a boolean")
     return value
 
 
@@ -76,6 +81,11 @@ class BirthdayDate:
     year: int | None = None
 
     def __post_init__(self) -> None:
+        for _name, _value in (("month", self.month), ("day", self.day),
+                              ("year", self.year)):
+            if _value is not None and (isinstance(_value, bool)
+                                       or not isinstance(_value, int)):
+                raise ValueError(f"{_name} must be an integer")
         if not 1 <= self.month <= 12:
             raise ValueError(f"month out of range: {self.month}")
         # 2024 is a leap year, so Feb 29 validates; Apr 31 does not.
@@ -132,7 +142,9 @@ class BirthdayDate:
     @classmethod
     def parse(cls, text: str) -> BirthdayDate:
         """Parse ``YYYY-MM-DD``, ``--MM-DD`` or ``MM-DD`` (vCard BDAY forms)."""
-        raw = str(text or "").strip()
+        if not isinstance(text, str):
+            raise ValueError("birthday date must be a string")
+        raw = text.strip()
         parts = [p for p in raw.split("-") if p != ""]
         try:
             if raw.startswith("--") and len(parts) == 2:
@@ -143,7 +155,7 @@ class BirthdayDate:
                 return cls(month=int(parts[0]), day=int(parts[1]))
         except ValueError:
             raise
-        raise ValueError(f"unparseable birthday date: {text!r}")
+        raise ValueError("unparseable birthday date")
 
 
 @dataclass
@@ -172,13 +184,33 @@ class BirthdayContact:
     def __post_init__(self) -> None:
         self.tenant_id = _require_id(self.tenant_id, "tenant_id")
         self.contact_id = _require_id(self.contact_id, "contact_id")
-        self.display_name = str(self.display_name or "").strip() or self.contact_id
-        if not isinstance(self.consent, ConsentState):
-            self.consent = ConsentState(self.consent)
-        if not isinstance(self.source, BirthdaySource):
-            self.source = BirthdaySource(self.source)
-        if not isinstance(self.leap_day_policy, LeapDayPolicy):
-            self.leap_day_policy = LeapDayPolicy(self.leap_day_policy)
+        if not isinstance(self.display_name, str):
+            raise ValueError("display_name must be a string")
+        self.display_name = self.display_name.strip() or self.contact_id
+        if not isinstance(self.birthday, BirthdayDate):
+            raise ValueError("birthday must be a BirthdayDate")
+        for _name in ("share_in_groups", "show_age", "receive_wishes"):
+            _require_bool(getattr(self, _name), _name)
+        for _name in ("timezone", "source_detail", "recorded_by",
+                      "evidence_ref", "consent_updated_by"):
+            if not isinstance(getattr(self, _name), str):
+                raise ValueError(f"{_name} must be a string")
+        if not self.timezone.strip():
+            raise ValueError("timezone must be non-blank")
+        for _name in ("recorded_at", "consent_updated_at"):
+            _value = getattr(self, _name)
+            if _value is not None and (not isinstance(_value, datetime)
+                                       or _value.tzinfo is None):
+                raise ValueError(f"{_name} must be timezone-aware")
+        try:
+            if not isinstance(self.consent, ConsentState):
+                self.consent = ConsentState(self.consent)
+            if not isinstance(self.source, BirthdaySource):
+                self.source = BirthdaySource(self.source)
+            if not isinstance(self.leap_day_policy, LeapDayPolicy):
+                self.leap_day_policy = LeapDayPolicy(self.leap_day_policy)
+        except (TypeError, ValueError):
+            raise ValueError("invalid birthday enum value") from None
 
     @property
     def opted_in(self) -> bool:
@@ -209,7 +241,18 @@ class ReminderPreference:
     def __post_init__(self) -> None:
         self.tenant_id = _require_id(self.tenant_id, "tenant_id")
         self.subscriber_id = _require_id(self.subscriber_id, "subscriber_id")
-        days = sorted({int(d) for d in self.advance_days}, reverse=True)
+        if isinstance(self.advance_days, (str, bytes)) or not isinstance(
+                self.advance_days, (tuple, list, set, frozenset)):
+            raise ValueError("advance_days must be a list of integers")
+        if any(isinstance(d, bool) or not isinstance(d, int)
+               for d in self.advance_days):
+            raise ValueError("advance_days must be integers")
+        if not isinstance(self.timezone, str) or not self.timezone.strip():
+            raise ValueError("timezone must be non-blank")
+        if not isinstance(self.at_time, time) or self.at_time.tzinfo is not None:
+            raise ValueError("at_time must be a naive wall-clock time")
+        _require_bool(self.enabled, "enabled")
+        days = sorted(set(self.advance_days), reverse=True)
         if any(d < 0 or d > 366 for d in days):
             raise ValueError("advance_days must be within 0..366")
         self.advance_days = tuple(days)
@@ -299,6 +342,29 @@ class ScheduledWish:
     created_at: datetime | None = None
     sent_at: datetime | None = None
     last_error: str = ""
+
+    def __post_init__(self) -> None:
+        for _name in ("wish_id", "tenant_id", "contact_id", "sender_id",
+                      "message", "channel", "last_error"):
+            if not isinstance(getattr(self, _name), str):
+                raise ValueError(f"{_name} must be a string")
+        for _name in ("wish_id", "tenant_id", "contact_id", "sender_id",
+                      "channel"):
+            if not getattr(self, _name).strip():
+                raise ValueError(f"{_name} must be non-blank")
+        if not isinstance(self.occurrence, date) or isinstance(
+                self.occurrence, datetime):
+            raise ValueError("occurrence must be a date")
+        if not isinstance(self.send_at, datetime) or self.send_at.tzinfo is None:
+            raise ValueError("send_at must be timezone-aware")
+        _require_bool(self.include_cake_sticker, "include_cake_sticker")
+        if isinstance(self.attempts, bool) or not isinstance(self.attempts, int) or self.attempts < 0:
+            raise ValueError("attempts must be a non-negative integer")
+        try:
+            if not isinstance(self.status, WishStatus):
+                self.status = WishStatus(self.status)
+        except (TypeError, ValueError):
+            raise ValueError("invalid wish status") from None
 
     @property
     def idempotency_key(self) -> str:
