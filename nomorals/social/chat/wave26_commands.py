@@ -271,7 +271,6 @@ class Wave26Services:
                 from ...audiosticker.service import AudioStickerService
                 from ...audiosticker.session import SessionStore
                 root = self.home / "audiosticker"
-                root.mkdir(parents=True, exist_ok=True)
                 self._audiosticker = AudioStickerService(
                     SessionStore(root / "sessions.db"),
                     MediaPipeline(),
@@ -564,6 +563,23 @@ def _dispatch_audiosticker(kind: str, tail: str, ctx: CommandContext,
     principal = Principal(tenant_id=ctx.tenant,
                           user_id=ctx.sender_id or ctx.chat_id,
                           chat_id=ctx.chat_id or ctx.sender_id)
+    if action in ("status", "cancel") and services._audiosticker is None:
+        # Read/cancel on an absent store creates nothing (parity query).
+        from ...audiosticker.query import audiosticker_query
+        out = audiosticker_query(
+            "session" if action == "status" else "cancel",
+            root=str(services.home), tenant_id=ctx.tenant,
+            user_id=principal.user_id, chat_id=principal.chat_id)
+        if action == "status":
+            reply = (f"Audio sticker: {out['session']['state']}"
+                     if out.get("ok") else
+                     "No active audio-sticker session.")
+        else:
+            reply = out.get("reply") or \
+                "No active audio-sticker session to cancel."
+        return _result(kind, action, reply, data={
+            "tenant_id": ctx.tenant,
+            "transport": "live" if services.live else "fake"})
     try:
         reply = services.audiosticker.handle_command(
             principal, text, has_video_attachment=has_video,

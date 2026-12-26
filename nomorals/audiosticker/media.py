@@ -94,16 +94,28 @@ def probe_media(path: str | Path, probe: FfmpegProbe,
     res = runner([probe.ffprobe, "-v", "quiet", "-print_format", "json",
                    "-show_format", "-show_streams", str(path)])
     if res.returncode != 0:
-        raise MediaError(f"ffprobe failed: {res.stderr.decode('utf-8','replace')[:300]}")
+        raise MediaError("ffprobe failed")
     return parse_ffprobe_json(res.stdout)
 
 
 def parse_ffprobe_json(data: bytes) -> MediaInfo:
-    obj = json.loads(data.decode("utf-8"))
+    if not isinstance(data, (bytes, bytearray)):
+        raise MediaError("ffprobe output must be bytes")
+    try:
+        obj = json.loads(bytes(data).decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        raise MediaError("ffprobe output is damaged") from None
+    if not isinstance(obj, dict):
+        raise MediaError("ffprobe output is damaged")
     fmt = obj.get("format") or {}
     info = dict(duration_s=float(fmt.get("duration") or 0),
                 format_name=str(fmt.get("format_name") or ""))
-    for s in obj.get("streams") or []:
+    streams = obj.get("streams") or []
+    if not isinstance(streams, list):
+        raise MediaError("ffprobe output is damaged")
+    for s in streams:
+        if not isinstance(s, dict):
+            continue
         if s.get("codec_type") == "video":
             info.update(has_video=True, width=int(s.get("width") or 0),
                         height=int(s.get("height") or 0))
@@ -139,6 +151,8 @@ BUDGET_LADDER: tuple[WebPAttempt, ...] = (
 
 def webp_argv(ffmpeg: str, src: str | Path, dst: str | Path,
               attempt: WebPAttempt, animated: bool = True) -> list[str]:
+    if not isinstance(animated, bool):
+        raise MediaError("animated must be a boolean")
     vf = (f"fps={attempt.fps},"
           f"scale={STICKER_SIZE}:{STICKER_SIZE}:force_original_aspect_ratio=decrease,"
           f"pad={STICKER_SIZE}:{STICKER_SIZE}:(ow-iw)/2:(oh-ih)/2:color=0x00000000")
@@ -153,6 +167,10 @@ def webp_argv(ffmpeg: str, src: str | Path, dst: str | Path,
 
 def audio_argv(ffmpeg: str, src: str | Path, dst: str | Path,
                max_seconds: float = MAX_AUDIO_SECONDS) -> list[str]:
+    if isinstance(max_seconds, bool) \
+            or not isinstance(max_seconds, (int, float)) \
+            or not math.isfinite(max_seconds) or max_seconds <= 0:
+        raise MediaError("max_seconds must be a positive number")
     return [ffmpeg, "-y", "-i", str(src), "-t", str(max_seconds), "-vn",
             "-c:a", "libopus", "-b:a", "32k", "-ar", "16000", "-ac", "1",
             "-application", "voip", "-f", "ogg", str(dst)]
@@ -168,6 +186,12 @@ def pcm_argv(ffmpeg: str, src: str | Path) -> list[str]:
 
 def waveform_from_pcm_s16le(pcm: bytes, buckets: int = WAVEFORM_BUCKETS) -> bytes:
     """64-byte 0..100 peak waveform, WhatsApp voice-note style."""
+    if not isinstance(pcm, (bytes, bytearray)):
+        raise MediaError("pcm must be bytes")
+    if isinstance(buckets, bool) or not isinstance(buckets, int) \
+            or buckets < 1 or buckets > 1024:
+        raise MediaError("buckets must be a positive integer")
+    pcm = bytes(pcm)
     n = len(pcm) // 2
     if n == 0:
         return bytes(buckets)
@@ -177,6 +201,13 @@ def waveform_from_pcm_s16le(pcm: bytes, buckets: int = WAVEFORM_BUCKETS) -> byte
 
 def waveform_from_samples(samples: Sequence[int],
                           buckets: int = WAVEFORM_BUCKETS) -> bytes:
+    if isinstance(samples, (str, bytes)) or samples is None:
+        raise MediaError("samples must be a sequence of integers")
+    if isinstance(buckets, bool) or not isinstance(buckets, int) \
+            or buckets < 1 or buckets > 1024:
+        raise MediaError("buckets must be a positive integer")
+    if any(isinstance(s, bool) or not isinstance(s, int) for s in samples):
+        raise MediaError("samples must be a sequence of integers")
     if not samples:
         return bytes(buckets)
     per = max(1, math.ceil(len(samples) / buckets))
@@ -199,6 +230,11 @@ class StickerValidation:
 def validate_webp(data: bytes, canvas: tuple[int, int] | None,
                   animated_expected: bool = False,
                   animated_actual: bool = False) -> StickerValidation:
+    if not isinstance(data, (bytes, bytearray)):
+        raise MediaError("webp data must be bytes")
+    for flag in (animated_expected, animated_actual):
+        if not isinstance(flag, bool):
+            raise MediaError("animated flags must be booleans")
     problems = []
     if len(data) > MAX_WEBP_BYTES:
         problems.append(f"webp {len(data)}B exceeds {MAX_WEBP_BYTES}B budget")
@@ -210,6 +246,11 @@ def validate_webp(data: bytes, canvas: tuple[int, int] | None,
 
 
 def validate_audio(seconds: float, size: int) -> StickerValidation:
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) \
+            or not math.isfinite(seconds):
+        return StickerValidation(False, ("audio duration unknown/zero",))
+    if isinstance(size, bool) or not isinstance(size, int):
+        return StickerValidation(False, ("audio file empty",))
     problems = []
     if seconds <= 0:
         problems.append("audio duration unknown/zero")
@@ -261,8 +302,7 @@ class MediaPipeline:
         for i, attempt in enumerate(BUDGET_LADDER, 1):
             res = self.runner(webp_argv(ffmpeg, src, dst, attempt, animated))
             if res.returncode != 0 or not dst.exists():
-                raise MediaError("ffmpeg webp conversion failed: "
-                                 + res.stderr.decode("utf-8", "replace")[:300])
+                raise MediaError("ffmpeg webp conversion failed")
             data = dst.read_bytes()
             last_size = len(data)
             if len(data) <= MAX_WEBP_BYTES:
@@ -273,12 +313,16 @@ class MediaPipeline:
 
     def convert_audio(self, src: str | Path, dst: str | Path,
                       duration_hint_s: float = 0.0) -> ConvertedAudio:
+        if isinstance(duration_hint_s, bool) \
+                or not isinstance(duration_hint_s, (int, float)) \
+                or not math.isfinite(duration_hint_s) \
+                or duration_hint_s < 0:
+            raise MediaError("duration hint must be a number >= 0")
         ffmpeg = self._require()
         dst = Path(dst)
         res = self.runner(audio_argv(ffmpeg, src, dst))
         if res.returncode != 0 or not dst.exists():
-            raise MediaError("ffmpeg opus conversion failed: "
-                             + res.stderr.decode("utf-8", "replace")[:300])
+            raise MediaError("ffmpeg opus conversion failed")
         pcm = self.runner(pcm_argv(ffmpeg, src))
         waveform = waveform_from_pcm_s16le(pcm.stdout) \
             if pcm.returncode == 0 else bytes(WAVEFORM_BUCKETS)

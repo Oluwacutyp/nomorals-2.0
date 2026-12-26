@@ -37,6 +37,9 @@ class BuildResult:
 class AudioStickerService:
     def __init__(self, store: SessionStore, pipeline: MediaPipeline,
                  transport: Transport, workdir: str | Path):
+        if not isinstance(workdir, (str, Path)) \
+                or not str(workdir).strip():
+            raise ValueError("workdir must be a non-empty path")
         self.store = store
         self.pipeline = pipeline
         self.transport = transport
@@ -47,6 +50,10 @@ class AudioStickerService:
     def handle_command(self, principal: Principal, text: str,
                        has_video_attachment: bool = False,
                        video_ref: str = "") -> str | None:
+        if not isinstance(has_video_attachment, bool):
+            raise ValueError("has_video_attachment must be a boolean")
+        if not isinstance(video_ref, str):
+            raise ValueError("video_ref must be a string")
         intent = parse_command(text, has_video_attachment=has_video_attachment)
         if intent is None:
             return None
@@ -83,7 +90,7 @@ class AudioStickerService:
     # -- build -----------------------------------------------------------------
     def build(self, session: Session) -> BuildResult:
         if session.state is not SessionState.READY:
-            raise ValueError(f"cannot build session in state {session.state}")
+            raise ValueError("cannot build session in its current state")
         try:
             sticker_src = session.video_ref or session.image_ref
             audio_src = session.video_ref or session.audio_ref
@@ -119,5 +126,7 @@ class AudioStickerService:
             done = self.store.complete(session.id, ref)
             return BuildResult(done, proto, webp, audio.data, ref)
         except Exception as exc:
-            self.store.fail(session.id, f"{type(exc).__name__}: {exc}")
+            # Record the failure class only: exception text can carry
+            # local paths/refs that must not persist into replies.
+            self.store.fail(session.id, type(exc).__name__)
             raise

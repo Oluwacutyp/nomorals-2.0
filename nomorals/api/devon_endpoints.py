@@ -633,6 +633,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/richmsg", "devon_richmsg"),
     ("GET", "/v1/devon/stickers", "devon_stickers"),
     ("POST", "/v1/devon/stickers", "devon_stickers"),
+    ("GET", "/v1/devon/audiosticker", "devon_audiosticker"),
+    ("POST", "/v1/devon/audiosticker", "devon_audiosticker"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -882,6 +884,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/richmsg": "Richmsg draft/request_confirmation/confirm_send/send_direct/command + entry/occasion/contrast/variants/animation/build/card/occasion_card/preview/parity/intent/audit/verify reads (JSON {action, text, kind, name, occasion, palette, animation, seed, count, width, fields, spec, design, personal, tenant_id, chat_id, to, sender_id, sender_name, chat_kind, mode, relation, consent_context, owner_override, intent_id, idempotency_key, confirm_token, category, devon_status, currency, request_from, note, amount_minor, headline, limit, offset}; content/tenant/token POST-only never a query string, tenant scoping fail-closed, garbage/false/bare-string types named, fake transport labelled never delivered, commerce confirms first, symlinked/damaged ledger refused/unavailable never emptied)",
     "GET /v1/devon/stickers": "Stickers library status/home/actions/help/formats reads paged (?action=formats&limit=2; catalog reads create nothing, reply stripped on GET, provenance stickers organ, no path/id echoed; distinct from singular POST /v1/devon/sticker maker)",
     "POST /v1/devon/stickers": "Stickers save/delete/react/emoji_react/cancel_sequence/command + list/search/packs/show/usage/audit/sequences/sequence/parse/sniff scoped reads (JSON {action, text, query, name, pack, tag, tags, ref, principal_kind, principal_id, actor_id, actor_role, is_system_owner, animated, data_b64, emoji, emojis, count, target, target_key, idempotency_key, sequence_id, event, limit, offset}; principal/actor/data/target content POST-only never a query string, tenant scoping fail-closed, ambiguous refs named, garbage/false/bare-string types named, fake transport labelled sent-unverified, symlinked/damaged store refused/unavailable never emptied)",
+    "GET /v1/devon/audiosticker": "Audiosticker status/home/actions/help/claims/parity/limits reads paged (?action=claims&limit=2; catalog reads create nothing, reply stripped on GET, proto field claims labelled unverified, provenance audiosticker organ, no path/id echoed)",
+    "POST /v1/devon/audiosticker": "Audiosticker arm/cancel/set_pack/submit_photo/submit_audio/submit_video/command/stamp_pack + session/sessions/pack/parse/preview/waveform/exif_read scoped reads (JSON {action, text, tenant_id, user_id, chat_id, pack_name, pack_author, image_b64, audio_b64, video_b64, webp_b64, ogg_b64, pcm_b64, seconds, animated, platform, state_filter, session_id, emojis, limit, offset}; tenant/user/chat/media content POST-only never a query string, tenant scoping fail-closed, garbage/false/bare-string types named, real ffmpeg conversion or honest unavailable, fake transport labelled sent-unverified, symlinked/damaged store refused/unavailable never emptied)",
     "GET /v1/devon/paper-reader": "Paper-reader status/home/actions/styles/list/show/findings/questions/cite reads paged (?action=list&limit=2&offset=2 | ?action=findings&reading_id=<id> | ?action=cite&reading_id=<id>&style=bibtex; stored readings only, reads create nothing and check no scholarly source, every finding quoted verbatim from the paper, unknown reading 404, provenance named)",
     "POST /v1/devon/paper-reader": "Paper-reader read/explain/ask/paraphrase/explain_span + reads (JSON {action, query, reading_id, question, text, style, limit, offset}; content actions POST-only so pasted text, a question or a span never rides a query string, read/explain ingest from the open-access or arXiv PDF, the abstract, pasted text or a local file and store the reading, ask logs the question, style apa|mla|chicago|bibtex, no paper/reading/span 404, question the paper does not cover 403, unwritable store 503, dead paper source 502)",
     "GET /v1/devon/paper-record": "Paper-record status/home/actions/intents/list/show/influential/feeds reads paged (?action=list&limit=2&offset=2 | ?action=influential&record_id=<id> | ?action=intents; stored records and watched topics only, reads create nothing and check no scholarly source, TLDR is Semantic Scholar's own or generated locally and stored, unknown record 404, provenance named)",
@@ -12216,6 +12220,60 @@ class DevonEndpoints:
             raise HttpError(status, str(out.get("error_kind") or "stickers_failed"), str(out.get("error") or "stickers failed")[:400])
         return 200, "application/json", _json_bytes(_stickers_public(out, include_content=is_post))
 
+    def h_devon_audiosticker(self, request: Request) -> tuple[int, str, bytes]:
+        from types import SimpleNamespace
+        from nomorals.audiosticker.query import GET_READS, audiosticker_is_write, audiosticker_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = {"action","text","args","tenant_id","user_id","actor_id","chat_id","pack_name","pack_author","name","author","image_b64","audio_b64","video_b64","webp_b64","ogg_b64","pcm_b64","seconds","animated","platform","state_filter","session_id","emojis","limit","offset"}
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(400, "bad_input", f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input", "action must be a string")
+        action = str(raw_action or "status").strip().lower().replace("-", "_")
+        if not is_post:
+            for name_ in allowed - {"action","limit","offset"}:
+                if name_ in src:
+                    raise HttpError(400, "bad_input", f"{name_} is POST-only and never rides a query string")
+            if audiosticker_is_write(action) or action not in GET_READS:
+                raise HttpError(400, "bad_input", f"audiosticker {action} is POST-only")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0)):
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                fields[name_] = default
+                continue
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer")
+            try: fields[name_] = int(raw)
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer") from None
+            if isinstance(raw, str) and str(fields[name_]) != raw.strip().lstrip("+"):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer")
+        raw_seconds = src.get("seconds")
+        if raw_seconds is not None and raw_seconds != "":
+            if isinstance(raw_seconds, bool):
+                raise HttpError(400, "bad_input", "seconds must be a number")
+            try: fields["seconds"] = float(raw_seconds)
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input", "seconds must be a number") from None
+            if isinstance(raw_seconds, str) and raw_seconds.strip().lower() in ("nan","inf","+inf","-inf","infinity"):
+                raise HttpError(400, "bad_input", "seconds must be a number")
+        for name_ in allowed - {"action","limit","offset","seconds"}:
+            if name_ in src: fields[name_] = src.get(name_)
+        home = os.path.expanduser((os.environ.get("NM_HOME") or "").strip() or (os.environ.get("NOMORALS_HOME") or "").strip() or "~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(home_path=home),
+                                  actor="owner")
+        out = audiosticker_query(action=action, context=context, **fields)
+        if not out.get("ok"):
+            status = {"bad_input":400,"not_found":404,"refused":403,"unavailable":503,"upstream":502}.get(str(out.get("error_kind")),502)
+            raise HttpError(status, str(out.get("error_kind") or "audiosticker_failed"), str(out.get("error") or "audiosticker failed")[:400])
+        return 200, "application/json", _json_bytes(_audiosticker_public(out, include_content=is_post))
+
     def h_devon_family(self, request: Request) -> tuple[int, str, bytes]:
         # Wave 234: composed family query; GET reads only, add/revoke/role/item_add/item_share/item_delete/check/safety_set/export POST-only so a name, body, check text, term or export never rides a query string. Owner-context roster authority; root <home>/family (NM_FAMILY_ROOT honoured); reads create nothing; paths/terms never leave on GET.
         from types import SimpleNamespace
@@ -13189,6 +13247,23 @@ def _stickers_public(value: Any, *, include_content: bool) -> Any:
         return out
     if isinstance(value, list):
         return [_stickers_public(item, include_content=include_content) for item in value]
+    return value
+
+def _audiosticker_public(value: Any, *, include_content: bool) -> Any:
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            if key in ("path", "store_path", "db_path", "home", "tenant_id",
+                       "user_id", "chat_id", "image_ref", "audio_ref",
+                       "video_ref", "result_ref", "media_key"):
+                continue
+            if not include_content and key in ("reply", "items", "session",
+                    "pack", "intent", "webp_b64", "waveform"):
+                continue
+            out[key] = _audiosticker_public(item, include_content=include_content)
+        return out
+    if isinstance(value, list):
+        return [_audiosticker_public(item, include_content=include_content) for item in value]
     return value
 
 def _family_public(value: Any, *, include_content: bool) -> Any:

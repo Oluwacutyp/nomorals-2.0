@@ -100,6 +100,8 @@ class WireError(ValueError):
 # --- Generic wire primitives --------------------------------------------------
 
 def encode_varint(value: int) -> bytes:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise WireError("varint value must be an integer")
     if value < 0:
         value &= (1 << 64) - 1  # proto int64 two's-complement form
     out = bytearray()
@@ -114,6 +116,11 @@ def encode_varint(value: int) -> bytes:
 
 
 def decode_varint(data: bytes, pos: int = 0) -> tuple[int, int]:
+    if not isinstance(data, (bytes, bytearray)):
+        raise WireError("wire data must be bytes")
+    if isinstance(pos, bool) or not isinstance(pos, int) or pos < 0:
+        raise WireError("wire offset is not valid")
+    data = bytes(data)
     result = shift = 0
     while True:
         if pos >= len(data):
@@ -129,12 +136,18 @@ def decode_varint(data: bytes, pos: int = 0) -> tuple[int, int]:
 
 
 def encode_tag(field_number: int, wire_type: int) -> bytes:
-    if field_number <= 0:
+    if isinstance(field_number, bool) \
+            or not isinstance(field_number, int) or field_number <= 0:
         raise WireError("field number must be positive")
+    if wire_type not in (WIRE_VARINT, WIRE_64BIT, WIRE_LENGTH, WIRE_32BIT):
+        raise WireError("wire type is not valid")
     return encode_varint((field_number << 3) | wire_type)
 
 
 def encode_length_field(field_number: int, payload: bytes) -> bytes:
+    if not isinstance(payload, (bytes, bytearray)):
+        raise WireError("length field payload must be bytes")
+    payload = bytes(payload)
     return encode_tag(field_number, WIRE_LENGTH) + encode_varint(len(payload)) + payload
 
 
@@ -143,6 +156,8 @@ def encode_varint_field(field_number: int, value: int) -> bytes:
 
 
 def encode_string_field(field_number: int, text: str) -> bytes:
+    if not isinstance(text, str):
+        raise WireError("string field value must be a string")
     return encode_length_field(field_number, text.encode("utf-8"))
 
 
@@ -161,6 +176,9 @@ class RawField:
 
 
 def decode_fields(data: bytes) -> list[RawField]:
+    if not isinstance(data, (bytes, bytearray)):
+        raise WireError("wire data must be bytes")
+    data = bytes(data)
     fields, pos = [], 0
     while pos < len(data):
         tag, pos = decode_varint(data, pos)
@@ -195,6 +213,36 @@ def _get(fields: Iterable[RawField], number: int) -> RawField | None:
     return None
 
 
+
+def _text_field(fields, number):
+    f = _get(fields, number)
+    if f is None:
+        return ""
+    if f.wire_type != WIRE_LENGTH or not isinstance(f.value, bytes):
+        raise WireError("string field has the wrong wire type")
+    try:
+        return f.value.decode("utf-8")
+    except UnicodeDecodeError:
+        raise WireError("string field is not valid utf-8") from None
+
+
+def _bytes_field(fields, number):
+    f = _get(fields, number)
+    if f is None:
+        return b""
+    if f.wire_type != WIRE_LENGTH or not isinstance(f.value, bytes):
+        raise WireError("bytes field has the wrong wire type")
+    return f.value
+
+
+def _int_field(fields, number):
+    f = _get(fields, number)
+    if f is None:
+        return 0
+    if f.wire_type != WIRE_VARINT or not isinstance(f.value, int):
+        raise WireError("integer field has the wrong wire type")
+    return f.value
+
 # --- Typed media submessages --------------------------------------------------
 # Sub-field numbers follow the conventional Baileys StickerMessage /
 # AudioMessage layout from memory.  ASSUMED_UNVERIFIED as a whole; unknown
@@ -217,6 +265,8 @@ class StickerMedia:
     unknown: tuple[RawField, ...] = ()
 
     def encode(self) -> bytes:
+        if not isinstance(self.is_animated, bool):
+            raise WireError("is_animated must be a boolean")
         out = bytearray()
         if self.url:
             out += encode_string_field(1, self.url)
@@ -250,17 +300,14 @@ class StickerMedia:
         fs = decode_fields(data)
         g = lambda n: _get(fs, n)
         return cls(
-            url=g(1).value.decode() if g(1) else "",
-            mimetype=g(2).value.decode() if g(2) else "",
-            file_sha256=g(3).value if g(3) else b"",
-            file_length=g(4).value if g(4) else 0,
-            height=g(5).value if g(5) else 0,
-            width=g(6).value if g(6) else 0,
-            media_key=g(7).value if g(7) else b"",
-            file_enc_sha256=g(8).value if g(8) else b"",
-            direct_path=g(9).value.decode() if g(9) else "",
-            media_key_timestamp=g(10).value if g(10) else 0,
-            is_animated=bool(g(13).value) if g(13) else False,
+            url=_text_field(fs, 1), mimetype=_text_field(fs, 2),
+            file_sha256=_bytes_field(fs, 3),
+            file_length=_int_field(fs, 4), height=_int_field(fs, 5),
+            width=_int_field(fs, 6), media_key=_bytes_field(fs, 7),
+            file_enc_sha256=_bytes_field(fs, 8),
+            direct_path=_text_field(fs, 9),
+            media_key_timestamp=_int_field(fs, 10),
+            is_animated=bool(_int_field(fs, 13)),
             unknown=tuple(f for f in fs if f.number not in known))
 
 
@@ -280,6 +327,8 @@ class AudioMedia:
     unknown: tuple[RawField, ...] = ()
 
     def encode(self) -> bytes:
+        if not isinstance(self.ptt, bool):
+            raise WireError("ptt must be a boolean")
         out = bytearray()
         if self.url:
             out += encode_string_field(1, self.url)
@@ -313,17 +362,14 @@ class AudioMedia:
         fs = decode_fields(data)
         g = lambda n: _get(fs, n)
         return cls(
-            url=g(1).value.decode() if g(1) else "",
-            mimetype=g(2).value.decode() if g(2) else "",
-            file_sha256=g(3).value if g(3) else b"",
-            file_length=g(4).value if g(4) else 0,
-            seconds=g(5).value if g(5) else 0,
-            ptt=bool(g(6).value) if g(6) else False,
-            media_key=g(7).value if g(7) else b"",
-            file_enc_sha256=g(8).value if g(8) else b"",
-            direct_path=g(9).value.decode() if g(9) else "",
-            media_key_timestamp=g(10).value if g(10) else 0,
-            waveform=g(19).value if g(19) else b"",
+            url=_text_field(fs, 1), mimetype=_text_field(fs, 2),
+            file_sha256=_bytes_field(fs, 3),
+            file_length=_int_field(fs, 4), seconds=_int_field(fs, 5),
+            ptt=bool(_int_field(fs, 6)), media_key=_bytes_field(fs, 7),
+            file_enc_sha256=_bytes_field(fs, 8),
+            direct_path=_text_field(fs, 9),
+            media_key_timestamp=_int_field(fs, 10),
+            waveform=_bytes_field(fs, 19),
             unknown=tuple(f for f in fs if f.number not in known))
 
 
@@ -348,6 +394,10 @@ class AudioStickerMessage:
         s = _get(fs, AUDIO_STICKER_STICKER_FIELD.number)
         a = _get(fs, AUDIO_STICKER_AUDIO_FIELD.number)
         known = {AUDIO_STICKER_STICKER_FIELD.number, AUDIO_STICKER_AUDIO_FIELD.number}
+        for sub in (s, a):
+            if sub is not None and (sub.wire_type != WIRE_LENGTH
+                    or not isinstance(sub.value, bytes)):
+                raise WireError("submessage has the wrong wire type")
         return cls(
             sticker=StickerMedia.decode(s.value) if s else StickerMedia(),
             audio=AudioMedia.decode(a.value) if a else AudioMedia(),
@@ -361,6 +411,9 @@ def encode_future_proof(msg: AudioStickerMessage) -> bytes:
 
 def decode_future_proof(data: bytes) -> AudioStickerMessage:
     f = _get(decode_fields(data), FUTURE_PROOF_AUDIO_STICKER_FIELD.number)
+    if f is not None and (f.wire_type != WIRE_LENGTH
+            or not isinstance(f.value, bytes)):
+        raise WireError("audioStickerMessage has the wrong wire type")
     if f is None:
         raise WireError("no audioStickerMessage field "
                         f"{FUTURE_PROOF_AUDIO_STICKER_FIELD.number} present")

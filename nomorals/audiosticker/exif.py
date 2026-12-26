@@ -40,6 +40,16 @@ class PackMetadata:
     android_app_link: str = ""
     ios_app_link: str = ""
 
+    def __post_init__(self) -> None:
+        for name in ("pack_id", "pack_name", "publisher",
+                     "android_app_link", "ios_app_link"):
+            if not isinstance(getattr(self, name), str):
+                raise WebPError(f"{name} must be a string")
+        if isinstance(self.emojis, (str, bytes)) \
+                or not isinstance(self.emojis, (list, tuple)) \
+                or any(not isinstance(e, str) for e in self.emojis):
+            raise WebPError("emojis must be a list of strings")
+
     def to_json_bytes(self) -> bytes:
         obj = {
             "sticker-pack-id": self.pack_id,
@@ -56,14 +66,32 @@ class PackMetadata:
 
     @classmethod
     def from_json_bytes(cls, data: bytes) -> "PackMetadata":
-        obj = json.loads(data.decode("utf-8"))
+        if not isinstance(data, (bytes, bytearray)):
+            raise WebPError("pack metadata must be bytes")
+        try:
+            obj = json.loads(bytes(data).decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            raise WebPError("pack metadata is damaged") from None
+        if not isinstance(obj, dict):
+            raise WebPError("pack metadata is damaged")
+        for key in ("sticker-pack-id", "sticker-pack-name",
+                    "sticker-pack-publisher", "android-app-store-link",
+                    "ios-app-store-link"):
+            if obj.get(key) is not None \
+                    and not isinstance(obj.get(key), str):
+                raise WebPError("pack metadata is damaged")
+        emojis = obj.get("emojis") or ()
+        if isinstance(emojis, (str, bytes)) \
+                or not isinstance(emojis, (list, tuple)) \
+                or any(not isinstance(e, str) for e in emojis):
+            raise WebPError("pack metadata is damaged")
         return cls(
-            pack_id=str(obj.get("sticker-pack-id", "")),
-            pack_name=str(obj.get("sticker-pack-name", "")),
-            publisher=str(obj.get("sticker-pack-publisher", "")),
-            emojis=tuple(obj.get("emojis") or ()),
-            android_app_link=str(obj.get("android-app-store-link", "")),
-            ios_app_link=str(obj.get("ios-app-store-link", "")))
+            pack_id=obj.get("sticker-pack-id") or "",
+            pack_name=obj.get("sticker-pack-name") or "",
+            publisher=obj.get("sticker-pack-publisher") or "",
+            emojis=tuple(emojis),
+            android_app_link=obj.get("android-app-store-link") or "",
+            ios_app_link=obj.get("ios-app-store-link") or "")
 
 
 def build_exif_payload(meta: PackMetadata) -> bytes:
@@ -83,11 +111,16 @@ def build_exif_payload(meta: PackMetadata) -> bytes:
 
 
 def parse_exif_payload(data: bytes) -> PackMetadata:
+    if not isinstance(data, (bytes, bytearray)):
+        raise WebPError("EXIF payload must be bytes")
+    data = bytes(data)
     """Parse our TIFF layout; fall back to locating a bare JSON object."""
     # tag 0x5741 little-endian on disk is bytes 41 57 ("AW" in file order)
     if len(data) >= 22 and data[:2] == b"II" and data[10:12] in (b"AW", b"WA"):
         count = struct.unpack_from("<I", data, 14)[0]
         offset = struct.unpack_from("<I", data, 18)[0]
+        if offset > len(data) or count > len(data):
+            raise WebPError("EXIF payload is damaged")
         blob = data[offset:offset + count]
         if blob:
             return PackMetadata.from_json_bytes(blob)
@@ -108,6 +141,9 @@ class Chunk:
 
 
 def parse_webp(data: bytes) -> list[Chunk]:
+    if not isinstance(data, (bytes, bytearray)):
+        raise WebPError("WebP data must be bytes")
+    data = bytes(data)
     if len(data) < 12 or data[:4] != b"RIFF" or data[8:12] != b"WEBP":
         raise WebPError("not a WebP (RIFF/WEBP) file")
     chunks, pos = [], 12
@@ -116,7 +152,7 @@ def parse_webp(data: bytes) -> list[Chunk]:
         size = struct.unpack_from("<I", data, pos + 4)[0]
         start = pos + 8
         if start + size > len(data):
-            raise WebPError(f"truncated chunk {fourcc!r}")
+            raise WebPError("truncated WebP chunk")
         chunks.append(Chunk(fourcc, data[start:start + size]))
         pos = start + size + (size % 2)
     return chunks
@@ -153,6 +189,13 @@ def is_animated(chunks: list[Chunk]) -> bool:
 def write_pack_metadata(webp: bytes, meta: PackMetadata,
                         fallback_canvas: tuple[int, int] = (512, 512)) -> bytes:
     """Return new WebP bytes with EXIF pack metadata (insert or replace)."""
+    if not isinstance(meta, PackMetadata):
+        raise WebPError("pack metadata is required")
+    if not isinstance(fallback_canvas, (list, tuple)) \
+            or len(fallback_canvas) != 2 or any(
+                isinstance(v, bool) or not isinstance(v, int)
+                or v < 1 or v > 16384 for v in fallback_canvas):
+        raise WebPError("fallback canvas is not valid")
     chunks = [c for c in parse_webp(webp) if c.fourcc != b"EXIF"]
     exif = Chunk(b"EXIF", build_exif_payload(meta))
     vp8x = next((c for c in chunks if c.fourcc == b"VP8X"), None)

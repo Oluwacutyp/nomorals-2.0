@@ -47,7 +47,12 @@ _CMD = re.compile(r"^[./!#]?(?P<cmd>audiosticker|saudio|audio-sticker)\b"
 def parse_command(text: str, *, has_video_attachment: bool = False,
                   has_photo_attachment: bool = False) -> DeclaredIntent | None:
     """None if the text is not one of our commands at all."""
-    m = _CMD.match((text or "").strip())
+    if not isinstance(text, str):
+        return None
+    for flag in (has_video_attachment, has_photo_attachment):
+        if not isinstance(flag, bool):
+            raise ValueError("attachment flags must be booleans")
+    m = _CMD.match(text.strip())
     if not m:
         return None
     rest = (m.group("rest") or "").strip()
@@ -106,7 +111,11 @@ class ParityPlan:
 
 
 def parity_plan(platform: str) -> ParityPlan:
-    p = platform.lower()
+    if not isinstance(platform, str) or not platform.strip():
+        raise ValueError("platform must be a non-empty string")
+    p = platform.strip().lower()
+    if p not in ("whatsapp", "wa", "telegram", "tg"):
+        p = "other"  # never echo a caller-supplied platform name
     if p in ("whatsapp", "wa"):
         return ParityPlan(p, "webp 512 animated <=500KB + EXIF pack metadata",
                           "ogg/opus ptt <=25s inside audioStickerMessage "

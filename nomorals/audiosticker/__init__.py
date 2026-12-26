@@ -10,6 +10,9 @@ from .commands import (ALIASES, DeclaredIntent, IntentKind, ParityPlan,
 from .exif import PackMetadata, read_pack_metadata, write_pack_metadata
 from .media import (MAX_AUDIO_SECONDS, MAX_WEBP_BYTES, STICKER_SIZE,
                     MediaPipeline, probe_ffmpeg, waveform_from_pcm_s16le)
+from .query import (AUDIOSTICKER_QUERY_ACTIONS,
+                    audiosticker_is_write, audiosticker_query,
+                    format_audiosticker_query)
 from .protocol import (ALL_CLAIMS, AudioMedia, AudioStickerMessage,
                        FieldClaim, Provenance, ProtoExtensionPlan,
                        StickerMedia, decode_future_proof, encode_future_proof)
@@ -17,12 +20,15 @@ from .service import AudioStickerService, BuildResult
 from .session import Principal, Session, SessionState, SessionStore
 
 __all__ = [
-    "ALIASES", "ALL_CLAIMS", "AudioMedia", "AudioStickerMessage",
+    "ALIASES", "ALL_CLAIMS", "AUDIOSTICKER_QUERY_ACTIONS",
+    "AudioMedia", "AudioStickerMessage",
     "AudioStickerService", "BuildResult", "DeclaredIntent", "FieldClaim",
     "IntentKind", "MAX_AUDIO_SECONDS", "MAX_WEBP_BYTES", "MediaPipeline",
     "PackMetadata", "ParityPlan", "Principal", "Provenance",
     "ProtoExtensionPlan", "STICKER_SIZE", "Session", "SessionState",
     "SessionStore", "StickerMedia", "decode_future_proof",
-    "encode_future_proof", "parity_plan", "parse_command", "probe_ffmpeg",
-    "read_pack_metadata", "waveform_from_pcm_s16le", "write_pack_metadata",
+    "audiosticker_is_write", "audiosticker_query", "encode_future_proof",
+    "format_audiosticker_query", "parity_plan", "parse_command",
+    "probe_ffmpeg", "read_pack_metadata", "waveform_from_pcm_s16le",
+    "write_pack_metadata",
 ]

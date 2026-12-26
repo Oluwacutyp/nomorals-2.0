@@ -47,6 +47,14 @@ class Principal:
     user_id: str
     chat_id: str
 
+    def __post_init__(self) -> None:
+        for name in ("tenant_id", "user_id", "chat_id"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip() \
+                    or len(value) > 256 or any(
+                        c in value for c in "\x00/\\ \t\r\n"):
+                raise SessionError(f"{name} is not valid")
+
     def key(self) -> tuple[str, str, str]:
         return (self.tenant_id, self.user_id, self.chat_id)
 
@@ -94,6 +102,11 @@ CREATE TABLE IF NOT EXISTS audiosticker_pack_config (
 class SessionStore:
     def __init__(self, db_path: str | Path,
                  clock: Callable[[], float] = time.time):
+        if not isinstance(db_path, (str, Path)) \
+                or not str(db_path).strip():
+            raise SessionError("db_path must be a non-empty path")
+        if not callable(clock):
+            raise SessionError("clock must be callable")
         self.clock = clock
         self.db_path = str(db_path)
         if self.db_path != ":memory:":
@@ -109,6 +122,13 @@ class SessionStore:
     # -- pack config, per tenant -------------------------------------------
     def set_pack_config(self, tenant_id: str, pack_name: str,
                         pack_author: str) -> None:
+        if not isinstance(tenant_id, str) or not tenant_id.strip() \
+                or len(tenant_id) > 256:
+            raise SessionError("tenant_id is not valid")
+        if not isinstance(pack_name, str) \
+                or not isinstance(pack_author, str) \
+                or len(pack_name) > 128 or len(pack_author) > 128:
+            raise SessionError("pack name and author must be strings")
         if not pack_name.strip() or not pack_author.strip():
             raise SessionError("pack name and author must be non-empty")
         with self._db:
@@ -121,6 +141,8 @@ class SessionStore:
     def pack_config(self, tenant_id: str,
                     default_name: str = "Audio Stickers",
                     default_author: str = "Devon") -> tuple[str, str]:
+        if not isinstance(tenant_id, str) or not tenant_id.strip():
+            raise SessionError("tenant_id is not valid")
         row = self._db.execute(
             "SELECT pack_name, pack_author FROM audiosticker_pack_config "
             "WHERE tenant_id=?", (tenant_id,)).fetchone()
@@ -129,6 +151,11 @@ class SessionStore:
 
     # -- lifecycle -----------------------------------------------------------
     def _row_to_session(self, row: sqlite3.Row) -> AudioStickerSession:
+        try:
+            SessionState(row["state"])
+        except ValueError:
+            raise SessionError(
+                "audiosticker session record is damaged") from None
         return AudioStickerSession(
             id=row["id"],
             principal=Principal(row["tenant_id"], row["user_id"], row["chat_id"]),
@@ -147,6 +174,8 @@ class SessionStore:
         return self._row_to_session(row) if row else None
 
     def get(self, session_id: str) -> AudioStickerSession | None:
+        if not isinstance(session_id, str) or not session_id.strip():
+            raise SessionError("session_id is not valid")
         row = self._db.execute("SELECT * FROM audiosticker_sessions WHERE id=?",
                                (session_id,)).fetchone()
         return self._row_to_session(row) if row else None
@@ -154,6 +183,10 @@ class SessionStore:
     def arm(self, principal: Principal, pack_name: str = "",
             pack_author: str = "") -> AudioStickerSession:
         """Start (or restart) a session; any prior active one is cancelled."""
+        if not isinstance(pack_name, str) \
+                or not isinstance(pack_author, str) \
+                or len(pack_name) > 128 or len(pack_author) > 128:
+            raise SessionError("pack name and author must be strings")
         now = self.clock()
         name, author = (pack_name, pack_author) if pack_name else \
             self.pack_config(principal.tenant_id)
@@ -192,6 +225,9 @@ class SessionStore:
         return self.get(session_id)
 
     def submit_photo(self, principal: Principal, image_ref: str) -> AudioStickerSession:
+        if not isinstance(image_ref, str) or not image_ref.strip() \
+                or len(image_ref) > 4096:
+            raise SessionError("image_ref is not valid")
         session = self.active(principal)
         if session is None or session.state is not SessionState.ARMED:
             raise SessionError("no armed audio-sticker session for this "
@@ -205,6 +241,9 @@ class SessionStore:
 
     def submit_audio(self, principal: Principal, audio_ref: str) -> AudioStickerSession:
         """Photo->audio completion claim.  Exactly one caller gets READY."""
+        if not isinstance(audio_ref, str) or not audio_ref.strip() \
+                or len(audio_ref) > 4096:
+            raise SessionError("audio_ref is not valid")
         session = self.active(principal)
         if session is None:
             raise SessionError("no active audio-sticker session (expired, "
@@ -224,6 +263,9 @@ class SessionStore:
 
     def submit_video(self, principal: Principal, video_ref: str) -> AudioStickerSession:
         """Video auto path: one input, straight to READY (build claimed)."""
+        if not isinstance(video_ref, str) or not video_ref.strip() \
+                or len(video_ref) > 4096:
+            raise SessionError("video_ref is not valid")
         session = self.active(principal)
         if session is None:
             session = self.arm(principal)  # `audiosticker` caption on video
@@ -235,6 +277,8 @@ class SessionStore:
         return updated
 
     def complete(self, session_id: str, result_ref: str) -> AudioStickerSession:
+        if not isinstance(result_ref, str) or len(result_ref) > 512:
+            raise SessionError("result_ref is not valid")
         updated = self._transition(session_id, (SessionState.READY,),
                                    SessionState.COMPLETED,
                                    result_ref=result_ref)
@@ -243,6 +287,8 @@ class SessionStore:
         return updated
 
     def fail(self, session_id: str, error: str) -> AudioStickerSession | None:
+        if not isinstance(error, str):
+            error = type(error).__name__
         return self._transition(
             session_id,
             (SessionState.ARMED, SessionState.AWAITING_AUDIO, SessionState.READY),
