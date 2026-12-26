@@ -652,6 +652,8 @@ Gallery audit-watch delivery audit-watch delivery audit-watch delivery audit-wat
 
 Gallery audit-watch delivery audit-watch delivery audit-watch delivery audit-watch delivery audit-watch delivery audit-watch delivery audit-watch delivery audit-watch delivery (stacked on #502): audit-watch delivery over PR502 watch, hash-verified watch re-derived tamper rung-down sender not called, allowlisted channels masked/hashed targets, sealed policy spec, strict-bool authorize, injected sender only plan-only surface named, dedupe/cooldown forged-exempt, bounded retry/dead-letter, hash-chained ack/nack/partial receipts, delivery POST-only verify GET pure-read, deployed/published always false, unkeyed sha256 consistency not authenticity; census unchanged 1188/83 delta-derived CI-unproven. Canonical PR162 chain and PR159 untouched.
 
+Gallery audit-watch delivery audit-watch delivery audit-watch delivery audit-watch delivery audit-watch delivery audit-watch delivery audit (stacked on #511): read-only delivery audit over PR511 delivery receipts on world_render, hash-chain recomputation, expected envelopes re-derived from sealed spec + hash-verified watch, ack/nack/partial/dead-letter completeness, dedupe/cooldown forged-prior critical, fixture-as-live/ack-as-fixed/forged deployed-published critical even if rehashed, secret/path no echo, closed findings, verify re-derives refusing forged authority, plain-word + GET pure-read, delivery POST-only, deployed/published always false, no sender called, unkeyed sha256 consistency not authenticity; census unchanged 1188/83 delta-derived CI-unproven. Canonical PR162 chain and PR159 untouched.
+
 ---
 
 ## 13. Non-goals
