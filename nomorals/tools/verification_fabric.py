@@ -1,0 +1,2533 @@
+"""Verification fabric: contract/property/fuzz/mutation proof
+harness over registry tools.
+
+Distinct from its neighbours by design: graph-declaration census
+derives dimensions, schema-vs-handler census checks agreement,
+and verification_matrix records what humans claim was verified.
+This organ *runs* proof: deterministic schema-generated cases,
+property runs, argument fuzzing expecting typed refusal, contract
+mutation scoring of the harness itself, failure minimization, and
+hash-chained receipts.
+
+Proof provenance is derived internally, never caller-supplied:
+``fixture`` for an injected spec/runner, ``live`` only for a tool
+resolved from the live registry and executed through
+``ToolRegistry.call`` with an explicit read-only grant, and
+``unknown`` for static checks and refused execution. Receipts bind
+the spec, implementation identity, requested bounds, cases and
+result digests; a chain is internally consistent and tamper-
+detecting only against an externally anchored chain head — anyone
+can recompute a bare hash, so no stronger claim is made.
+
+Execution is earned, never assumed from declarations alone. A tool
+must declare read-only, a local read capability rung on every
+action, no confirmation, ``needs_brain=False``, no mutating
+effects, and not be deprecated or this organ itself. Live
+execution additionally requires an explicit allowlist entry or an
+author opt-in (``metadata["verification"]["execute"] is True``).
+Bounds are total, not per-case: one wall-clock budget per action,
+execution stops after the first timeout (at most one abandoned
+worker thread), and result size is bounded during encoding.
+"""
+
+from __future__ import annotations
+
+import base64
+import copy
+import hashlib
+import inspect
+import json
+import math
+import random
+import re
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
+from datetime import datetime, timezone
+from decimal import Decimal
+from typing import Any, Callable
+
+MAX_CASES = 64
+MAX_DEADLINE_S = 30
+MAX_TOTAL_BUDGET_S = 60
+DEFAULT_TOTAL_BUDGET_S = 30
+MAX_RESULT_BYTES = 262_144
+MAX_STRING = 512
+RECEIPT_VERSION = 2
+
+#: Local read rungs only. Network egress (net.out, social.read,
+#: stream.read, anime.lookup) is not inherently safe to fuzz with
+#: generated arguments, and verify.run is this organ's own rung.
+READ_CAPABILITIES = frozenset({
+    "none", "agent.plan", "mem.read", "fs.read", "db.read",
+    "sched.read",
+})
+# Backwards-compatible name; the set is the narrowed read set.
+SAFE_CAPABILITIES = READ_CAPABILITIES
+
+#: Live tools that may execute without an author opt-in: the two
+#: capability-less public catalog reads (registry allowlist).
+EXECUTION_ALLOWLIST = frozenset({"help", "tools_list"})
+SELF_NAMES = frozenset({"verify_fabric", "verification_fabric"})
+
+KNOWN_TYPES = frozenset({
+    "string", "integer", "number", "boolean", "array", "object",
+    "null", "any",
+})
+PROOF_LEVELS = ("fixture", "live", "unknown")
+GRAPH_DIMENSIONS = (
+    "inputs", "outputs", "cost", "latency", "idempotency",
+    "surfaces",
+)
+ANNOTATION_KEYS = frozenset({
+    "read_only", "destructive", "idempotent", "open_world",
+})
+RESULT_PROTOCOLS = frozenset({"", "dict_ok", "raw"})
+
+# Effects bitmask (nomorals.agents.craftanything.effects layout).
+_EFFECT_IDEMPOTENT = 1 << 9
+_EFFECT_CARRIES_CONTENT = 1 << 10
+_EFFECT_KNOWN_MASK = (1 << 13) - 1
+_EFFECT_ALLOWED = _EFFECT_IDEMPOTENT | _EFFECT_CARRIES_CONTENT
+
+#: Capability vocabulary snapshot, used only when the policy module
+#: cannot be imported (standalone fixture use). In-tree, the live
+#: Capability.ALL is authoritative.
+_FALLBACK_CAPABILITIES = frozenset({
+    "fs.read", "fs.write", "fs.delete", "exec.shell", "exec.code",
+    "exec.install", "net.out", "net.download", "net.browser",
+    "model.call", "model.download", "train.run", "train.gpu",
+    "mem.read", "mem.write", "db.read", "db.write", "db.admin",
+    "agent.spawn", "agent.plan", "agent.subagents",
+    "mission.start", "social.post", "social.read", "social.dm",
+    "social.bulk", "social.play", "sys.config", "sys.backup",
+    "sys.shutdown", "sched.read", "sched.write", "media.gen",
+    "research.advanced", "anime.lookup", "builders.proxy",
+    "characters.manage", "community.miniapp", "community.fun",
+    "finance", "location.manage", "publicface.manage",
+    "pulses.manage", "shopping.deals", "shows.manage",
+    "stream.read", "training.export", "travel.manage",
+    "travel.whitelabel", "verify.run", "none",
+})
+
+_SCHEMA_KEYWORDS = frozenset({
+    "type", "enum", "const", "default", "description", "title",
+    "examples", "deprecated", "readOnly", "writeOnly",
+    "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum",
+    "multipleOf", "minLength", "maxLength", "pattern", "format",
+    "items", "prefixItems", "minItems", "maxItems", "uniqueItems",
+    "properties", "required", "additionalProperties", "minProperties",
+    "maxProperties", "anyOf", "oneOf", "allOf",
+})
+_SUPPORTED_FORMATS = frozenset({
+    "email", "date", "date-time", "uuid", "uri", "url",
+    "hostname", "ipv4",
+})
+_GRACEFUL_ERROR_KINDS = frozenset({
+    "bad_input", "validation", "validation.failed", "invalid",
+    "invalid_argument", "invalid_arguments", "parse.error",
+    "not_found", "tool.not_found", "storage.not_found",
+    "unsupported", "unsupported_operation", "unknown_tool",
+    "unknown_action", "missing_argument", "out_of_bounds",
+})
+_NON_GRACEFUL_PREFIXES = (
+    "policy.", "auth.", "budget.", "storage.", "network.",
+    "unhandled.", "tool.timeout", "task.", "model.", "quota.",
+    "payment.", "dependency.", "config.",
+)
+
+
+def _known_capabilities(extra: Any = None) -> frozenset:
+    try:
+        from ..core.policy import Capability
+        known = set(Capability.ALL) | {"none"}
+    except Exception:  # noqa: BLE001 - standalone fixture fallback
+        known = set(_FALLBACK_CAPABILITIES)
+    if extra:
+        known.update(str(c) for c in extra)
+    return frozenset(known)
+
+
+def _err(message: str, kind: str = "bad_input") -> dict[str, Any]:
+    return {"ok": False, "error": message, "error_kind": kind,
+            "organ": "verification_fabric"}
+
+
+# ------------------------------------------------------------------
+# Type-faithful, bounded canonical encoding
+# ------------------------------------------------------------------
+
+class _TooLarge(Exception):
+    pass
+
+
+def _encode(value: Any, out: list[str], budget: list[int],
+            depth: int, seen: set[int]) -> None:
+    if depth > 32:
+        raise ValueError("value nested deeper than 32 levels")
+
+    def emit(text: str) -> None:
+        budget[0] -= len(text.encode("utf-8"))
+        if budget[0] < 0:
+            raise _TooLarge
+        out.append(text)
+
+    if value is None:
+        emit('{"t":"null"}')
+    elif isinstance(value, bool):
+        emit('{"t":"bool","v":true}' if value
+             else '{"t":"bool","v":false}')
+    elif isinstance(value, int):
+        emit(json.dumps({"t": "int", "v": str(value)}))
+    elif isinstance(value, float):
+        if math.isnan(value):
+            token = "nan"
+        elif math.isinf(value):
+            token = "inf" if value > 0 else "-inf"
+        else:
+            token = repr(value)
+        emit(json.dumps({"t": "float", "v": token}))
+    elif isinstance(value, Decimal):
+        emit(json.dumps({"t": "decimal", "v": str(value)}))
+    elif isinstance(value, str):
+        emit(json.dumps({"t": "str", "v": value},
+                        ensure_ascii=False))
+    elif isinstance(value, (bytes, bytearray)):
+        emit(json.dumps({
+            "t": "bytes",
+            "v": base64.b64encode(bytes(value)).decode("ascii"),
+        }))
+    elif isinstance(value, (list, tuple)):
+        if id(value) in seen:
+            raise ValueError("cyclic value cannot be canonicalized")
+        seen.add(id(value))
+        emit('{"t":"%s","v":['
+             % ("list" if isinstance(value, list) else "tuple"))
+        for index, item in enumerate(value):
+            if index:
+                emit(",")
+            _encode(item, out, budget, depth + 1, seen)
+        emit("]}")
+        seen.discard(id(value))
+    elif isinstance(value, (set, frozenset)):
+        parts = sorted(_canonical(item) for item in value)
+        emit('{"t":"set","v":[' + ",".join(parts) + "]}")
+    elif isinstance(value, dict):
+        if id(value) in seen:
+            raise ValueError("cyclic value cannot be canonicalized")
+        seen.add(id(value))
+        entries = sorted(
+            (_canonical(key), item) for key, item in value.items())
+        emit('{"t":"dict","v":[')
+        for index, (key_text, item) in enumerate(entries):
+            if index:
+                emit(",")
+            emit("[" + key_text + ",")
+            _encode(item, out, budget, depth + 1, seen)
+            emit("]")
+        emit("]}")
+        seen.discard(id(value))
+    elif isinstance(value, datetime):
+        emit(json.dumps({"t": "datetime", "v": value.isoformat()}))
+    else:
+        raise ValueError(
+            f"value of type {type(value).__name__} is not "
+            "canonicalizable")
+
+
+def _canonical(value: Any, limit: int = MAX_RESULT_BYTES) -> str:
+    """Type-faithful canonical form; raises _TooLarge past limit.
+
+    Distinct values never collide across types: b"x" vs "b'x'",
+    {1: "a"} vs {"1": "a"}, 1 vs 1.0 vs True all encode apart.
+    Encoding aborts as soon as the byte budget is spent, so an
+    oversized result is never fully copied to measure it.
+    """
+    out: list[str] = []
+    _encode(value, out, [limit], 0, set())
+    return "".join(out)
+
+
+def _sha(value: Any) -> str:
+    return hashlib.sha256(
+        _canonical(value, limit=4 * MAX_RESULT_BYTES)
+        .encode("utf-8")).hexdigest()
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _bounded_int(value: Any, name: str, low: int, high: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{name} must be an integer, got {value!r}")
+    if not low <= value <= high:
+        raise ValueError(
+            f"{name} must be {low}..{high}, got {value}; "
+            "refused, never clamped")
+    return value
+
+
+def _validate_bounds(count: Any, deadline_s: Any,
+                     total_budget_s: Any) -> tuple[int, int, int]:
+    count = _bounded_int(count, "count", 1, MAX_CASES)
+    deadline_s = _bounded_int(deadline_s, "deadline_s", 1,
+                              MAX_DEADLINE_S)
+    total_budget_s = _bounded_int(
+        total_budget_s, "total_budget_s", 1, MAX_TOTAL_BUDGET_S)
+    return count, deadline_s, total_budget_s
+
+
+# ------------------------------------------------------------------
+# Spec normalization: live ToolSpec (flat parameter map), JSON-schema
+# dict, or fixture dict. Both parameter shapes, per-property
+# required, type "any", resolved annotations, and every field the
+# safety gate reads. Malformed shapes are preserved as flags for
+# contract_check / safety_class, never crashed on or dropped.
+# ------------------------------------------------------------------
+
+_TYPE_WORDS = {
+    "str": "string", "string": "string", "int": "integer",
+    "integer": "integer", "bool": "boolean", "boolean": "boolean",
+    "float": "number", "number": "number", "list": "array",
+    "array": "array", "dict": "object", "object": "object",
+    "bytes": "string", "any": "any",
+}
+
+
+def _parse_string_schema(text: str) -> dict[str, Any]:
+    match = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\b(.*)$",
+                     text.strip(), re.S)
+    if not match or match.group(1).lower() not in _TYPE_WORDS:
+        return {"type": "any", "description": text} if text \
+            else {"type": "any"}
+    entry: dict[str, Any] = {
+        "type": _TYPE_WORDS[match.group(1).lower()]}
+    rest = match.group(2).strip().lstrip("—-:| ").strip()
+    if rest:
+        entry["description"] = rest
+    return entry
+
+
+def normalize_spec(spec: Any) -> dict[str, Any]:
+    if isinstance(spec, dict) and spec.get("_normalized"):
+        return spec
+    malformed: list[str] = []
+    if isinstance(spec, dict):
+        raw = dict(spec)
+        resolved = None
+    else:
+        raw = {key: getattr(spec, key, None) for key in (
+            "name", "description", "capability",
+            "action_capabilities", "parameters", "confirm", "kind",
+            "metadata", "annotations", "needs_brain", "fn",
+            "output_schema", "result_protocol", "effects",
+            "deprecated", "version", "replaced_by", "lease_needs",
+            "cancellation")}
+        resolved = None
+        resolver = getattr(spec, "resolved_annotations", None)
+        if callable(resolver):
+            try:
+                resolved = resolver()
+            except Exception:  # noqa: BLE001 - named, not hidden
+                malformed.append("resolved_annotations() raised")
+    params = raw.get("parameters")
+    if params is None:
+        params = {}
+    if not isinstance(params, dict):
+        malformed.append(
+            f"parameters is {type(params).__name__}, not an object")
+        params = {}
+    props: dict[str, Any] = {}
+    required: list[str] = []
+    json_schema_shape = (
+        params.get("type") == "object"
+        and isinstance(params.get("properties"), dict)
+        and set(params) <= {
+            "type", "properties", "required",
+            "additionalProperties", "description", "$schema",
+            "title"})
+    if json_schema_shape:
+        props = dict(params["properties"])
+        raw_required = params.get("required") or []
+        if isinstance(raw_required, (list, tuple)):
+            required = [str(r) for r in raw_required]
+        else:
+            malformed.append("parameters.required is not a list")
+    else:
+        # Live flat map: {name: {type, required: true, default}}.
+        for name, entry in params.items():
+            if name in ("type", "required", "additionalProperties") \
+                    and not isinstance(entry, (dict, str)):
+                continue
+            props[str(name)] = entry
+    clean_props: dict[str, Any] = {}
+    for name, entry in props.items():
+        if isinstance(entry, str):
+            entry = _parse_string_schema(entry)
+        if isinstance(entry, dict):
+            entry = dict(entry)
+            # Flat-map marker is a bool; a list is a nested
+            # object schema's own required declaration.
+            if isinstance(entry.get("required"), bool):
+                if entry.pop("required") is True \
+                        and name not in required:
+                    required.append(name)
+            ptype = entry.get("type")
+            if isinstance(ptype, str) and ptype in _TYPE_WORDS:
+                entry["type"] = _TYPE_WORDS[ptype]
+        clean_props[name] = entry
+    annotations = raw.get("annotations")
+    if annotations is None:
+        annotations = {}
+    if not isinstance(annotations, dict):
+        malformed.append(
+            f"annotations is {type(annotations).__name__}, "
+            "not an object")
+        annotations = {}
+    if resolved is None:
+        resolved = raw.get("resolved_annotations")
+    if not isinstance(resolved, dict):
+        resolved = dict(annotations)
+    metadata = raw.get("metadata")
+    if metadata is None:
+        metadata = {}
+    if not isinstance(metadata, dict):
+        malformed.append(
+            f"metadata is {type(metadata).__name__}, not an object")
+        metadata = {"_malformed_metadata": True}
+    action_caps = raw.get("action_capabilities") or {}
+    if not isinstance(action_caps, dict):
+        malformed.append("action_capabilities is not an object")
+        action_caps = {}
+    output_schema = raw.get("output_schema") or {}
+    if not isinstance(output_schema, dict):
+        malformed.append("output_schema is not an object")
+        output_schema = {}
+    return {
+        "_normalized": True,
+        "name": str(raw.get("name") or ""),
+        "description": str(raw.get("description") or ""),
+        "capability": str(raw.get("capability") or "").strip(),
+        "action_capabilities": {
+            str(k).strip().lower(): str(v).strip()
+            for k, v in action_caps.items()},
+        "properties": clean_props,
+        "required": sorted(required),
+        "confirm": raw.get("confirm", False),
+        "kind": str(raw.get("kind") or "io"),
+        "annotations": dict(annotations),
+        "resolved_annotations": dict(resolved),
+        "metadata": metadata,
+        "needs_brain": raw.get("needs_brain"),
+        "output_schema": output_schema,
+        "result_protocol": str(raw.get("result_protocol") or ""),
+        "effects": raw.get("effects"),
+        "deprecated": bool(raw.get("deprecated")),
+        "version": str(raw.get("version") or ""),
+        "replaced_by": str(raw.get("replaced_by") or ""),
+        "lease_needs": raw.get("lease_needs"),
+        "cancellation": str(raw.get("cancellation") or ""),
+        "malformed": malformed,
+        "fn": raw.get("fn"),
+    }
+
+
+def _graph_findings(metadata: dict[str, Any]) -> list[dict[str, str]]:
+    findings: list[dict[str, str]] = []
+
+    def flag(code: str, detail: str) -> None:
+        findings.append({"code": code, "detail": detail})
+
+    if metadata.get("_malformed_metadata"):
+        flag("metadata_not_object", "metadata is not an object")
+        return findings
+    graph = metadata.get("graph")
+    if graph is None:
+        return findings
+    if not isinstance(graph, dict):
+        flag("graph_not_object",
+             f"metadata.graph is {type(graph).__name__}, "
+             "not an object")
+        return findings
+    for dimension, value in sorted(graph.items()):
+        if dimension not in GRAPH_DIMENSIONS:
+            flag("graph_unknown_dimension",
+                 f"metadata.graph declares unknown dimension "
+                 f"{dimension!r}")
+            continue
+        if dimension == "idempotency" and isinstance(value, bool):
+            continue
+        values = (value,) if isinstance(value, str) else value
+        if not isinstance(values, (list, tuple)) or not values:
+            flag("graph_value_malformed",
+                 f"metadata.graph[{dimension!r}] must be a "
+                 "non-blank string or list of strings")
+            continue
+        for item in values:
+            if dimension == "idempotency" \
+                    and isinstance(item, bool):
+                continue
+            if not isinstance(item, str) or not item.strip():
+                flag("graph_value_malformed",
+                     f"metadata.graph[{dimension!r}] values must "
+                     f"be non-blank strings, got {item!r}")
+            elif dimension == "idempotency" \
+                    and item.strip().lower() not in ("true", "false"):
+                flag("graph_value_malformed",
+                     "metadata.graph['idempotency'] must declare "
+                     "'true' or 'false'")
+        if dimension == "idempotency" and len(values) != 1:
+            flag("graph_value_malformed",
+                 "metadata.graph['idempotency'] must declare "
+                 "exactly one value")
+    return findings
+
+
+def _declared_idempotent(s: dict[str, Any]) -> bool | None:
+    graph = s["metadata"].get("graph")
+    if isinstance(graph, dict) and "idempotency" in graph:
+        value = graph["idempotency"]
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, (list, tuple)) and len(value) == 1:
+            value = value[0]
+        if isinstance(value, str):
+            if value.strip().lower() == "true":
+                return True
+            if value.strip().lower() == "false":
+                return False
+    annotation = s["annotations"].get("idempotent")
+    if isinstance(annotation, bool):
+        return annotation
+    return None
+
+
+def _opted_in(s: dict[str, Any]) -> bool:
+    verification = s["metadata"].get("verification")
+    return isinstance(verification, dict) \
+        and verification.get("execute") is True
+
+
+def safety_class(spec: Any) -> dict[str, Any]:
+    """Execution is earned, never assumed. Every blocker is named.
+
+    ``safe_to_execute`` is the classification gate (fixture and
+    live alike). ``live_execution_allowed`` additionally requires
+    the allowlist or an author opt-in, because declarations alone
+    do not make repeated generated/fuzzed execution safe.
+    """
+    s = normalize_spec(spec)
+    blockers: list[str] = []
+    if s["name"] in SELF_NAMES:
+        blockers.append(
+            "verify_fabric never executes itself (recursion)")
+    if s["malformed"]:
+        blockers.append("malformed spec: " + "; ".join(s["malformed"]))
+    graph_bad = _graph_findings(s["metadata"])
+    if graph_bad:
+        blockers.append(
+            "malformed graph declaration: "
+            + "; ".join(f["code"] for f in graph_bad))
+    resolved = s["resolved_annotations"]
+    if resolved.get("read_only") is not True:
+        blockers.append("read_only annotation is not declared True")
+    if s["annotations"].get("read_only") is True \
+            and s["annotations"].get("destructive") is True:
+        blockers.append(
+            "annotations contradict: read_only and destructive")
+    if resolved.get("destructive") is True:
+        blockers.append("declared destructive")
+    if s["capability"] not in READ_CAPABILITIES:
+        blockers.append(
+            f"capability {s['capability']!r} is not a local "
+            "read rung")
+    for action, cap in sorted(s["action_capabilities"].items()):
+        if cap not in READ_CAPABILITIES:
+            blockers.append(
+                f"action {action!r} rung {cap!r} is not a local "
+                "read rung")
+    if s["confirm"]:
+        blockers.append("tool requires confirmation")
+    if s["needs_brain"] is not False:
+        blockers.append(
+            "needs_brain is not declared False "
+            f"(got {s['needs_brain']!r}); brain tools are "
+            "never executed by the fabric")
+    if s["deprecated"]:
+        blockers.append(
+            "tool is deprecated"
+            + (f" (replaced_by {s['replaced_by']!r})"
+               if s["replaced_by"] else ""))
+    effects = s["effects"]
+    if effects is not None:
+        if not isinstance(effects, int) \
+                or isinstance(effects, bool) or effects < 0:
+            blockers.append(f"effects {effects!r} is not a bitmask")
+        elif effects & ~_EFFECT_KNOWN_MASK:
+            blockers.append(
+                f"effects {effects:#x} declares unknown bits")
+        elif effects & ~_EFFECT_ALLOWED:
+            blockers.append(
+                f"effects {effects:#x} declares mutating or "
+                "network effects beyond idempotent/content")
+    live_blockers = list(blockers)
+    if s["name"] not in EXECUTION_ALLOWLIST and not _opted_in(s):
+        live_blockers.append(
+            "live execution requires an allowlist entry or author "
+            "opt-in metadata['verification']['execute']=True; "
+            "declarations alone do not earn repeated execution")
+    return {
+        "safe_to_execute": not blockers,
+        "blockers": blockers,
+        "live_execution_allowed": not live_blockers,
+        "live_blockers": live_blockers,
+    }
+
+
+# ------------------------------------------------------------------
+# Schema validation (the subset the generator honours). Unsupported
+# keywords are named, never silently ignored.
+# ------------------------------------------------------------------
+
+def _schema_problems(schema: Any, path: str = "$") -> list[str]:
+    """Static problems with a schema itself (unsupported/invalid)."""
+    problems: list[str] = []
+    if isinstance(schema, bool):
+        return problems
+    if not isinstance(schema, dict):
+        return [f"{path}: schema is not an object"]
+    for keyword in sorted(set(schema) - _SCHEMA_KEYWORDS):
+        problems.append(
+            f"{path}: unsupported schema keyword {keyword!r}")
+    ptype = schema.get("type")
+    types = ptype if isinstance(ptype, list) else [ptype]
+    for item in types:
+        if item is not None and item not in KNOWN_TYPES:
+            problems.append(f"{path}: unknown type {item!r}")
+    fmt = schema.get("format")
+    if fmt is not None and fmt not in _SUPPORTED_FORMATS:
+        problems.append(f"{path}: unsupported format {fmt!r}")
+    pattern = schema.get("pattern")
+    if pattern is not None:
+        try:
+            re.compile(str(pattern))
+        except re.error:
+            problems.append(f"{path}: pattern does not compile")
+    lo, hi = schema.get("minimum"), schema.get("maximum")
+    if isinstance(lo, (int, float)) and isinstance(hi, (int, float)) \
+            and lo > hi:
+        problems.append(f"{path}: minimum {lo} > maximum {hi}")
+    min_len, max_len = schema.get("minLength"), schema.get("maxLength")
+    if isinstance(min_len, int) and isinstance(max_len, int) \
+            and min_len > max_len:
+        problems.append(
+            f"{path}: minLength {min_len} > maxLength {max_len}")
+    for key in ("minLength", "maxLength", "minItems", "maxItems",
+                "minProperties", "maxProperties"):
+        value = schema.get(key)
+        if value is not None and (not isinstance(value, int)
+                                  or isinstance(value, bool)
+                                  or value < 0):
+            problems.append(f"{path}: {key} {value!r} is invalid")
+    min_items, max_items = schema.get("minItems"), \
+        schema.get("maxItems")
+    if isinstance(min_items, int) and isinstance(max_items, int) \
+            and min_items > max_items:
+        problems.append(
+            f"{path}: minItems {min_items} > maxItems {max_items}")
+    enum = schema.get("enum")
+    if enum is not None and (not isinstance(enum, list) or not enum):
+        problems.append(f"{path}: enum must be non-empty")
+    props = schema.get("properties")
+    if isinstance(props, dict):
+        for name, sub in sorted(props.items()):
+            problems.extend(_schema_problems(sub, f"{path}.{name}"))
+    if isinstance(schema.get("items"), dict):
+        problems.extend(_schema_problems(schema["items"],
+                                         f"{path}[]"))
+    for branch in ("anyOf", "oneOf", "allOf"):
+        options = schema.get(branch)
+        if options is not None:
+            if not isinstance(options, list) or not options:
+                problems.append(f"{path}: {branch} must be non-empty")
+            else:
+                for index, sub in enumerate(options):
+                    problems.extend(_schema_problems(
+                        sub, f"{path}.{branch}[{index}]"))
+    return problems
+
+
+def _type_ok(value: Any, ptype: str) -> bool:
+    return {
+        "any": True,
+        "string": isinstance(value, str),
+        "integer": isinstance(value, int)
+        and not isinstance(value, bool),
+        "number": isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and not (isinstance(value, float)
+                 and (math.isnan(value) or math.isinf(value))),
+        "boolean": isinstance(value, bool),
+        "array": isinstance(value, list),
+        "object": isinstance(value, dict),
+        "null": value is None,
+    }.get(ptype, False)
+
+
+def _validate_value(value: Any, schema: Any,
+                    path: str = "$") -> list[str]:
+    """Validate a value against the supported schema subset."""
+    problems: list[str] = []
+    if schema is True or schema == {}:
+        return problems
+    if schema is False:
+        return [f"{path}: value not allowed"]
+    if not isinstance(schema, dict):
+        return [f"{path}: schema is not an object"]
+    if "const" in schema and value != schema["const"]:
+        problems.append(f"{path}: does not equal const")
+    enum = schema.get("enum")
+    if isinstance(enum, list) and enum and value not in enum:
+        problems.append(f"{path}: not in enum")
+    for branch in ("anyOf", "oneOf"):
+        options = schema.get(branch)
+        if isinstance(options, list) and options:
+            matches = sum(
+                1 for option in options
+                if not _validate_value(value, option, path))
+            if branch == "anyOf" and matches == 0:
+                problems.append(f"{path}: matches no anyOf branch")
+            if branch == "oneOf" and matches != 1:
+                problems.append(
+                    f"{path}: matches {matches} oneOf branches")
+    all_of = schema.get("allOf")
+    if isinstance(all_of, list):
+        for option in all_of:
+            problems.extend(_validate_value(value, option, path))
+    ptype = schema.get("type")
+    types = ptype if isinstance(ptype, list) else \
+        [ptype] if ptype else []
+    if types and not any(_type_ok(value, str(t)) for t in types):
+        problems.append(
+            f"{path}: type {type(value).__name__} not in {types}")
+        return problems
+    if isinstance(value, (int, float)) \
+            and not isinstance(value, bool):
+        lo, hi = schema.get("minimum"), schema.get("maximum")
+        if isinstance(lo, (int, float)) and value < lo:
+            problems.append(f"{path}: {value} < minimum {lo}")
+        if isinstance(hi, (int, float)) and value > hi:
+            problems.append(f"{path}: {value} > maximum {hi}")
+        excl_lo = schema.get("exclusiveMinimum")
+        if isinstance(excl_lo, (int, float)) \
+                and not isinstance(excl_lo, bool) and value <= excl_lo:
+            problems.append(
+                f"{path}: {value} <= exclusiveMinimum {excl_lo}")
+        elif excl_lo is True and isinstance(lo, (int, float)) \
+                and value <= lo:
+            problems.append(f"{path}: {value} <= minimum {lo} "
+                            "(exclusive)")
+        excl_hi = schema.get("exclusiveMaximum")
+        if isinstance(excl_hi, (int, float)) \
+                and not isinstance(excl_hi, bool) and value >= excl_hi:
+            problems.append(
+                f"{path}: {value} >= exclusiveMaximum {excl_hi}")
+        elif excl_hi is True and isinstance(hi, (int, float)) \
+                and value >= hi:
+            problems.append(f"{path}: {value} >= maximum {hi} "
+                            "(exclusive)")
+        multiple = schema.get("multipleOf")
+        if isinstance(multiple, (int, float)) and multiple:
+            quotient = value / multiple
+            if abs(quotient - round(quotient)) > 1e-9:
+                problems.append(
+                    f"{path}: {value} not multipleOf {multiple}")
+    if isinstance(value, str):
+        min_len, max_len = schema.get("minLength"), \
+            schema.get("maxLength")
+        if isinstance(min_len, int) and len(value) < min_len:
+            problems.append(
+                f"{path}: length {len(value)} < minLength {min_len}")
+        if isinstance(max_len, int) and len(value) > max_len:
+            problems.append(
+                f"{path}: length {len(value)} > maxLength {max_len}")
+        pattern = schema.get("pattern")
+        if pattern is not None:
+            try:
+                if not re.search(str(pattern), value):
+                    problems.append(f"{path}: does not match pattern")
+            except re.error:
+                problems.append(f"{path}: pattern does not compile")
+    if isinstance(value, list):
+        min_items, max_items = schema.get("minItems"), \
+            schema.get("maxItems")
+        if isinstance(min_items, int) and len(value) < min_items:
+            problems.append(
+                f"{path}: {len(value)} items < minItems {min_items}")
+        if isinstance(max_items, int) and len(value) > max_items:
+            problems.append(
+                f"{path}: {len(value)} items > maxItems {max_items}")
+        if schema.get("uniqueItems"):
+            encoded = [_canonical(item) for item in value]
+            if len(set(encoded)) != len(encoded):
+                problems.append(f"{path}: items are not unique")
+        prefix = schema.get("prefixItems")
+        if isinstance(prefix, list):
+            for index, sub in enumerate(prefix):
+                if index < len(value):
+                    problems.extend(_validate_value(
+                        value[index], sub, f"{path}[{index}]"))
+        items = schema.get("items")
+        if isinstance(items, dict):
+            start = len(prefix) if isinstance(prefix, list) else 0
+            for index in range(start, len(value)):
+                problems.extend(_validate_value(
+                    value[index], items, f"{path}[{index}]"))
+    if isinstance(value, dict):
+        for req in schema.get("required") or []:
+            if req not in value:
+                problems.append(f"{path}: missing required {req!r}")
+        props = schema.get("properties") or {}
+        if isinstance(props, dict):
+            for name, sub in props.items():
+                if name in value:
+                    problems.extend(_validate_value(
+                        value[name], sub, f"{path}.{name}"))
+            if schema.get("additionalProperties") is False:
+                for name in sorted(set(value) - set(props)):
+                    problems.append(
+                        f"{path}: additional property {name!r}")
+        min_props = schema.get("minProperties")
+        max_props = schema.get("maxProperties")
+        if isinstance(min_props, int) and len(value) < min_props:
+            problems.append(f"{path}: too few properties")
+        if isinstance(max_props, int) and len(value) > max_props:
+            problems.append(f"{path}: too many properties")
+    return problems
+
+
+def _input_schema(s: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "type": "object",
+        "properties": s["properties"],
+        "required": list(s["required"]),
+        "additionalProperties": False,
+    }
+
+
+# ------------------------------------------------------------------
+# Contract checks (static; no execution, proof stays unknown)
+# ------------------------------------------------------------------
+
+def contract_check(spec: Any,
+                   known_capabilities: Any = None) -> dict[str, Any]:
+    s = normalize_spec(spec)
+    findings: list[dict[str, str]] = []
+
+    def flag(code: str, detail: str) -> None:
+        findings.append({"code": code, "detail": detail})
+
+    known = _known_capabilities(known_capabilities)
+    for problem in s["malformed"]:
+        flag("malformed_spec", problem)
+    if not s["name"]:
+        flag("unnamed_tool", "spec has no name")
+    if not s["capability"]:
+        flag("missing_capability", "no capability declared")
+    elif s["capability"] not in known:
+        flag("unknown_capability",
+             f"capability {s['capability']!r} is not in the "
+             "capability vocabulary")
+    for action, cap in sorted(s["action_capabilities"].items()):
+        if not cap:
+            flag("missing_capability",
+                 f"action {action!r} declares no capability")
+        elif cap not in known:
+            flag("unknown_capability",
+                 f"action {action!r} capability {cap!r} is not "
+                 "in the capability vocabulary")
+    if not s["description"].strip():
+        flag("missing_description", "no description declared")
+    if s["result_protocol"] not in RESULT_PROTOCOLS:
+        flag("unknown_result_protocol",
+             f"result_protocol {s['result_protocol']!r} unknown")
+    if s["confirm"] not in (False, True, "biometric"):
+        flag("malformed_confirm",
+             f"confirm {s['confirm']!r} is not False/True/"
+             "'biometric'")
+    if s["deprecated"]:
+        flag("deprecated_tool",
+             "tool is deprecated"
+             + (f" (replaced_by {s['replaced_by']!r})"
+                if s["replaced_by"] else ""))
+    effects = s["effects"]
+    if effects is not None:
+        if not isinstance(effects, int) \
+                or isinstance(effects, bool) or effects < 0:
+            flag("malformed_effects",
+                 f"effects {effects!r} is not a bitmask")
+        elif effects & ~_EFFECT_KNOWN_MASK:
+            flag("unknown_effects_bits",
+                 f"effects {effects:#x} declares unknown bits")
+    annotations = s["annotations"]
+    for key, value in sorted(annotations.items()):
+        if key not in ANNOTATION_KEYS:
+            flag("unknown_annotation",
+                 f"annotation {key!r} is not a known annotation")
+        elif not isinstance(value, bool):
+            flag("malformed_annotation",
+                 f"annotation {key!r} is {value!r}, not a bool")
+    if annotations.get("read_only") is True \
+            and annotations.get("destructive") is True:
+        flag("annotation_contradiction",
+             "read_only and destructive are both True")
+    findings.extend(_graph_findings(s["metadata"]))
+    for req in s["required"]:
+        if req not in s["properties"]:
+            flag("required_undeclared",
+                 f"required parameter {req!r} has no schema")
+    for pname, schema in sorted(s["properties"].items()):
+        if not isinstance(schema, dict):
+            flag("schema_not_object", f"{pname}: schema is not a dict")
+            continue
+        for problem in _schema_problems(schema, pname):
+            code = "unknown_type" if "unknown type" in problem \
+                else "unsupported_schema" \
+                if "unsupported" in problem else "invalid_schema"
+            flag(code, problem)
+    if s["output_schema"]:
+        for problem in _schema_problems(s["output_schema"],
+                                        "output_schema"):
+            code = "unsupported_output_schema" \
+                if "unsupported" in problem else "invalid_schema"
+            flag(code, problem)
+    fn = s["fn"]
+    if callable(fn):
+        try:
+            sig = inspect.signature(fn)
+        except (TypeError, ValueError):
+            sig = None
+        if sig is not None:
+            params = sig.parameters
+            variadic = any(
+                p.kind is inspect.Parameter.VAR_KEYWORD
+                for p in params.values())
+            if not variadic:
+                for pname in s["properties"]:
+                    if pname not in params:
+                        flag("declared_not_accepted",
+                             f"schema declares {pname!r} but the "
+                             "handler does not accept it")
+                for pname, param in params.items():
+                    if param.default is inspect.Parameter.empty \
+                            and param.kind in (
+                                inspect.Parameter.POSITIONAL_ONLY,
+                                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                                inspect.Parameter.KEYWORD_ONLY) \
+                            and pname not in s["required"]:
+                        flag("accepted_required_undeclared",
+                             f"handler requires {pname!r} but the "
+                             "schema does not list it required")
+    graph = s["metadata"].get("graph")
+    declared_dims = sorted(
+        dim for dim in graph if dim in GRAPH_DIMENSIONS) \
+        if isinstance(graph, dict) else []
+    return {
+        "ok": True, "tool": s["name"],
+        "contract_clean": not findings, "findings": findings,
+        "capability": s["capability"],
+        "action_capabilities": dict(s["action_capabilities"]),
+        "parameters": sorted(s["properties"]),
+        "required": s["required"],
+        "graph_declared_dimensions": declared_dims,
+        "safety": safety_class(s),
+        "proof_level": "unknown",
+        "proof_note": "contract check is static; execution proof "
+                      "requires run/fuzz on an allowlisted or "
+                      "opted-in safe tool",
+    }
+
+
+# ------------------------------------------------------------------
+# Deterministic case generation honouring declared constraints.
+# Unsupported constraints refuse by name; generated cases are
+# validated against the input schema before they are returned.
+# ------------------------------------------------------------------
+
+class _UnsupportedSchema(Exception):
+    pass
+
+
+def _pattern_value(pattern: str, rng: random.Random,
+                   min_length: int = 0) -> str:
+    """Generate a string for a simple anchored pattern subset."""
+    text = pattern
+    if text.startswith("^"):
+        text = text[1:]
+    if text.endswith("$") and not text.endswith("\\$"):
+        text = text[:-1]
+    out: list[str] = []
+    index = 0
+
+    def atom() -> str:
+        nonlocal index
+        if index >= len(text):
+            raise _UnsupportedSchema(
+                f"pattern {pattern!r} ends mid-atom")
+        char = text[index]
+        if char == "(":
+            depth, start = 1, index + 1
+            index += 1
+            while index < len(text) and depth:
+                if text[index] == "(":
+                    depth += 1
+                elif text[index] == ")":
+                    depth -= 1
+                index += 1
+            if depth:
+                raise _UnsupportedSchema(
+                    f"pattern {pattern!r} has unbalanced group")
+            inner = text[start:index - 1]
+            if inner.startswith("?:"):
+                inner = inner[2:]
+            elif inner.startswith("?"):
+                raise _UnsupportedSchema(
+                    f"pattern {pattern!r} uses a group construct "
+                    "the generator does not honour")
+            choices = inner.split("|")
+            return _pattern_value(
+                "^" + rng.choice(choices) + "$", rng, min_length)
+        if char == "[":
+            end = text.find("]", index)
+            if end < 0:
+                raise _UnsupportedSchema(
+                    f"pattern {pattern!r} has unbalanced class")
+            body = text[index + 1:end]
+            index = end + 1
+            if body.startswith("^"):
+                raise _UnsupportedSchema(
+                    f"pattern {pattern!r} uses a negated class "
+                    "the generator does not honour")
+            chars: list[str] = []
+            pos = 0
+            while pos < len(body):
+                if body[pos] == "\\" and pos + 1 < len(body):
+                    esc = body[pos + 1]
+                    chars.extend({"d": "0123456789",
+                                  "w": "abcXYZ_09",
+                                  "s": " "}.get(esc, esc))
+                    pos += 2
+                elif pos + 2 < len(body) and body[pos + 1] == "-":
+                    lo, hi = ord(body[pos]), ord(body[pos + 2])
+                    if hi - lo > 64:
+                        raise _UnsupportedSchema(
+                            f"pattern {pattern!r} class range "
+                            "too wide")
+                    chars.extend(chr(c) for c in range(lo, hi + 1))
+                    pos += 3
+                else:
+                    chars.append(body[pos])
+                    pos += 1
+            if not chars:
+                raise _UnsupportedSchema(
+                    f"pattern {pattern!r} has an empty class")
+            return rng.choice(chars)
+        if char == "\\":
+            if index + 1 >= len(text):
+                raise _UnsupportedSchema(
+                    f"pattern {pattern!r} ends with an escape")
+            esc = text[index + 1]
+            index += 2
+            return rng.choice({"d": "0123456789",
+                               "w": "abcXYZ_09",
+                               "s": " "}.get(esc, esc))
+        if char in ".|*+?{}":
+            raise _UnsupportedSchema(
+                f"pattern {pattern!r} uses {char!r} the "
+                "generator does not honour")
+        index += 1
+        return char
+
+    while index < len(text):
+        piece = atom()
+        repeat = 1
+        if index < len(text) and text[index] in "*+?":
+            quantifier = text[index]
+            index += 1
+            wide = max(3, min_length)
+            repeat = {"*": rng.randint(0, wide),
+                      "+": rng.randint(1, wide),
+                      "?": rng.randint(0, 1)}[quantifier]
+        elif index < len(text) and text[index] == "{":
+            end = text.find("}", index)
+            if end < 0:
+                raise _UnsupportedSchema(
+                    f"pattern {pattern!r} has unbalanced braces")
+            body = text[index + 1:end]
+            index = end + 1
+            match = re.fullmatch(r"(\d+)(?:,(\d*))?", body)
+            if not match:
+                raise _UnsupportedSchema(
+                    f"pattern {pattern!r} quantifier {body!r} "
+                    "not honoured")
+            low = int(match.group(1))
+            high = int(match.group(2)) if match.group(2) \
+                else low if "," not in body else low + 3
+            if high < low or high > 512:
+                raise _UnsupportedSchema(
+                    f"pattern {pattern!r} quantifier out of range")
+            repeat = rng.randint(low, high)
+        if index < len(text) and text[index] == "?":
+            index += 1  # lazy marker; count already chosen
+        out.append(piece * repeat)
+    value = "".join(out)
+    if not re.search(pattern, value):
+        raise _UnsupportedSchema(
+            f"pattern {pattern!r} could not be generated")
+    return value
+
+
+def _format_value(fmt: str, rng: random.Random) -> str:
+    return {
+        "email": f"verify{rng.randint(1, 9999)}@example.com",
+        "date": "2026-01-15",
+        "date-time": "2026-01-15T12:00:00Z",
+        "uuid": "123e4567-e89b-12d3-a456-426614174000",
+        "uri": "https://example.com/verify",
+        "url": "https://example.com/verify",
+        "hostname": "example.com",
+        "ipv4": "192.0.2.1",
+    }[fmt]
+
+
+def _numeric_bounds(schema: dict[str, Any]) -> tuple[float, float]:
+    lo = schema.get("minimum", 0)
+    hi = schema.get("maximum", 100)
+    if not isinstance(lo, (int, float)) or isinstance(lo, bool):
+        lo = 0
+    if not isinstance(hi, (int, float)) or isinstance(hi, bool):
+        hi = lo + 100
+    excl_lo = schema.get("exclusiveMinimum")
+    if isinstance(excl_lo, (int, float)) \
+            and not isinstance(excl_lo, bool):
+        lo = max(lo, excl_lo)
+    excl_hi = schema.get("exclusiveMaximum")
+    if isinstance(excl_hi, (int, float)) \
+            and not isinstance(excl_hi, bool):
+        hi = min(hi, excl_hi)
+    if hi < lo:
+        raise _UnsupportedSchema(
+            f"numeric bounds {lo}..{hi} are empty")
+    return float(lo), float(hi)
+
+
+def _gen_value(schema: dict[str, Any], rng: random.Random,
+               depth: int = 0) -> Any:
+    if depth > 6:
+        raise _UnsupportedSchema("schema nested deeper than 6")
+    if not isinstance(schema, dict):
+        raise _UnsupportedSchema("schema is not an object")
+    problems = _schema_problems(schema)
+    if problems:
+        raise _UnsupportedSchema("; ".join(problems))
+    if "const" in schema:
+        return copy.deepcopy(schema["const"])
+    enum = schema.get("enum")
+    if isinstance(enum, list) and enum:
+        return copy.deepcopy(rng.choice(enum))
+    for branch in ("anyOf", "oneOf"):
+        options = schema.get(branch)
+        if isinstance(options, list) and options:
+            errors = []
+            for option in rng.sample(options, len(options)):
+                try:
+                    value = _gen_value(option, rng, depth + 1)
+                except _UnsupportedSchema as exc:
+                    errors.append(str(exc))
+                    continue
+                if not _validate_value(value, schema):
+                    return value
+            raise _UnsupportedSchema(
+                f"{branch} branches could not be generated: "
+                + "; ".join(errors))
+    all_of = schema.get("allOf")
+    if isinstance(all_of, list) and all_of:
+        merged: dict[str, Any] = {
+            k: v for k, v in schema.items() if k != "allOf"}
+        for option in all_of:
+            if not isinstance(option, dict):
+                raise _UnsupportedSchema("allOf branch not object")
+            for key, value in option.items():
+                if key == "properties" and isinstance(value, dict):
+                    props = dict(merged.get("properties") or {})
+                    props.update(value)
+                    merged["properties"] = props
+                elif key == "required":
+                    merged["required"] = sorted(
+                        set(merged.get("required") or [])
+                        | set(value or []))
+                elif key not in merged:
+                    merged[key] = value
+                elif merged[key] != value:
+                    raise _UnsupportedSchema(
+                        f"allOf branches conflict on {key!r}")
+        return _gen_value(merged, rng, depth + 1)
+    ptype = schema.get("type", "string")
+    if isinstance(ptype, list):
+        choices = [t for t in ptype if t != "null"] or list(ptype)
+        ptype = rng.choice(choices)
+    if ptype == "any":
+        return rng.choice(["alpha", 7, True, None, "verify"])
+    if ptype == "boolean":
+        return rng.choice([True, False])
+    if ptype in ("integer", "number"):
+        lo, hi = _numeric_bounds(schema)
+        excl_lo = schema.get("exclusiveMinimum")
+        excl_hi = schema.get("exclusiveMaximum")
+        strict_lo = excl_lo is True or isinstance(
+            excl_lo, (int, float))
+        strict_hi = excl_hi is True or isinstance(
+            excl_hi, (int, float))
+        if ptype == "integer":
+            low_int = math.floor(lo) + 1 if strict_lo \
+                and lo == math.floor(lo) else math.ceil(lo)
+            high_int = math.ceil(hi) - 1 if strict_hi \
+                and hi == math.ceil(hi) else math.floor(hi)
+            if high_int < low_int:
+                raise _UnsupportedSchema(
+                    "no integer satisfies the declared bounds")
+            picks = [low_int, high_int,
+                     (low_int + high_int) // 2,
+                     rng.randint(low_int, high_int)]
+            value: float = rng.choice(picks)
+        else:
+            span = hi - lo
+            picks = [lo, hi, lo + span / 2, rng.uniform(lo, hi)]
+            if strict_lo:
+                picks = [p if p > lo else lo + span / 4
+                         for p in picks]
+            if strict_hi:
+                picks = [p if p < hi else hi - span / 4
+                         for p in picks]
+            value = round(rng.choice(picks), 4)
+            if strict_lo and value <= lo:
+                value = lo + span / 4
+            if strict_hi and value >= hi:
+                value = hi - span / 4
+        multiple = schema.get("multipleOf")
+        if isinstance(multiple, (int, float)) and multiple:
+            value = round(value / multiple) * multiple
+            if value < lo or value > hi \
+                    or (strict_lo and value <= lo) \
+                    or (strict_hi and value >= hi):
+                value = math.ceil(lo / multiple) * multiple
+                if strict_lo and value <= lo:
+                    value += multiple
+            if value > hi or (strict_hi and value >= hi):
+                raise _UnsupportedSchema(
+                    "no multipleOf value satisfies the bounds")
+        return int(value) if ptype == "integer" else float(value)
+    if ptype == "array":
+        min_items = schema.get("minItems", 0)
+        max_items = schema.get("maxItems", min_items + 3)
+        if not isinstance(min_items, int):
+            min_items = 0
+        if not isinstance(max_items, int):
+            max_items = min_items + 3
+        count = rng.randint(min_items,
+                            min(max_items, min_items + 3))
+        prefix = schema.get("prefixItems") or []
+        item_schema = schema.get("items") or {"type": "string"}
+        items = []
+        for index in range(count):
+            sub = prefix[index] if index < len(prefix) \
+                else item_schema
+            items.append(_gen_value(sub, rng, depth + 1))
+        if schema.get("uniqueItems"):
+            encoded = [_canonical(item) for item in items]
+            if len(set(encoded)) != len(encoded):
+                raise _UnsupportedSchema(
+                    "uniqueItems could not be generated")
+        return items
+    if ptype == "object":
+        props = schema.get("properties") or {}
+        required = set(schema.get("required") or [])
+        result: dict[str, Any] = {}
+        for name in sorted(required):
+            result[name] = _gen_value(
+                props.get(name) or {}, rng, depth + 1)
+        for name, sub in sorted(props.items()):
+            if name not in result and rng.random() < 0.5:
+                result[name] = _gen_value(
+                    sub if isinstance(sub, dict) else {},
+                    rng, depth + 1)
+        min_props = schema.get("minProperties", 0)
+        if isinstance(min_props, int) and len(result) < min_props:
+            for name, sub in sorted(props.items()):
+                if name not in result:
+                    result[name] = _gen_value(
+                        sub if isinstance(sub, dict) else {},
+                        rng, depth + 1)
+                if len(result) >= min_props:
+                    break
+            if len(result) < min_props:
+                raise _UnsupportedSchema(
+                    "minProperties exceeds declared properties")
+        return result
+    if ptype == "null":
+        return None
+    # string
+    fmt = schema.get("format")
+    min_len_pre = schema.get("minLength", 0)
+    max_len_pre = schema.get("maxLength", MAX_STRING)
+    if fmt in _SUPPORTED_FORMATS:
+        value = _format_value(str(fmt), rng)
+    elif schema.get("pattern"):
+        value = ""
+        for _attempt in range(32):
+            candidate = _pattern_value(
+                str(schema["pattern"]), rng,
+                min_len_pre if isinstance(min_len_pre, int)
+                else 0)
+            if isinstance(min_len_pre, int) \
+                    and len(candidate) < min_len_pre:
+                continue
+            if isinstance(max_len_pre, int) \
+                    and len(candidate) > max_len_pre:
+                continue
+            value = candidate
+            break
+        if not value:
+            raise _UnsupportedSchema(
+                "pattern cannot satisfy minLength/maxLength")
+    else:
+        value = rng.choice(["alpha", "tide", "verify", "x",
+                            "hello world", "Ünïcode", "a" * 64])
+    min_len = schema.get("minLength", 0)
+    max_len = schema.get("maxLength", MAX_STRING)
+    if not isinstance(min_len, int):
+        min_len = 0
+    if not isinstance(max_len, int):
+        max_len = MAX_STRING
+    if len(value) > max_len:
+        value = value[:max_len]
+    if len(value) < min_len:
+        if schema.get("pattern") or fmt:
+            raise _UnsupportedSchema(
+                "generated string shorter than minLength and "
+                "padding would break pattern/format")
+        value = value + "a" * (min_len - len(value))
+    if len(value) > MAX_STRING:
+        raise _UnsupportedSchema(
+            f"string minLength {len(value)} exceeds harness "
+            f"cap {MAX_STRING}")
+    return value
+
+
+def generate_cases(spec: Any, *, seed: int = 1,
+                   count: int = 8) -> dict[str, Any]:
+    s = normalize_spec(spec)
+    count = _bounded_int(count, "count", 1, MAX_CASES)
+    if isinstance(seed, bool) or not isinstance(seed, int):
+        raise ValueError(f"seed must be an integer, got {seed!r}")
+    input_schema = _input_schema(s)
+    problems = _schema_problems(input_schema)
+    if problems:
+        return {**_err("unsupported input schema: "
+                       + "; ".join(problems),
+                       "unsupported_schema"),
+                "tool": s["name"], "seed": seed,
+                "requested_count": count, "case_count": 0,
+                "shortfall": count, "cases": [],
+                "proof_level": "unknown"}
+    rng = random.Random(f"verify-fabric:{s['name']}:{seed}")
+    cases: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    attempts = 0
+    generation_failures = 0
+    while len(cases) < count and attempts < count * 16:
+        attempts += 1
+        try:
+            case = _gen_value(input_schema, rng)
+        except _UnsupportedSchema as exc:
+            return {**_err(f"unsupported input schema: {exc}",
+                           "unsupported_schema"),
+                    "tool": s["name"], "seed": seed,
+                    "requested_count": count, "case_count": 0,
+                    "shortfall": count, "cases": [],
+                    "proof_level": "unknown"}
+        if _validate_value(case, input_schema):
+            generation_failures += 1
+            continue
+        key = _canonical(case)
+        if key in seen:
+            continue
+        seen.add(key)
+        cases.append(case)
+    shortfall = count - len(cases)
+    return {
+        "ok": True, "tool": s["name"], "seed": seed,
+        "cases": cases, "case_count": len(cases),
+        "requested_count": count, "shortfall": shortfall,
+        "attempts": attempts,
+        "generation_failures": generation_failures,
+        "deterministic": True,
+        "note": "same tool+seed always regenerates these cases"
+                + (f"; shortfall {shortfall}: fewer distinct "
+                   "valid cases exist than requested"
+                   if shortfall else ""),
+    }
+
+
+# ------------------------------------------------------------------
+# Bounded execution. One total wall-clock budget per action, stop
+# after the first timeout, exception text never echoed, result
+# digests never published per-row (confirmation oracle).
+# ------------------------------------------------------------------
+
+def _call_bounded(fn: Callable[..., Any], args: dict[str, Any],
+                  deadline_s: float) -> dict[str, Any]:
+    started = time.monotonic()
+    pool = ThreadPoolExecutor(max_workers=1)
+    future = pool.submit(fn, **copy.deepcopy(args))
+    try:
+        result = future.result(timeout=max(0.01, deadline_s))
+    except FutureTimeout:
+        pool.shutdown(wait=False)
+        return {"outcome": "timeout",
+                "elapsed_ms": int(
+                    (time.monotonic() - started) * 1000),
+                "detail": "deadline exceeded; worker thread "
+                          "abandoned, not killed; execution stops"}
+    except Exception as exc:  # noqa: BLE001 - harness records it
+        pool.shutdown(wait=False)
+        return {"outcome": "raised",
+                "error_type": type(exc).__name__,
+                "error_code": str(getattr(exc, "code", "") or ""),
+                "signature_refusal": isinstance(exc, TypeError)
+                and ("unexpected keyword argument" in str(exc)
+                     or ("missing" in str(exc)
+                         and "required" in str(exc))),
+                "elapsed_ms": int(
+                    (time.monotonic() - started) * 1000)}
+    pool.shutdown(wait=False)
+    elapsed = int((time.monotonic() - started) * 1000)
+    try:
+        encoded = _canonical(result)
+    except _TooLarge:
+        return {"outcome": "oversized_result",
+                "detail": f"result exceeds {MAX_RESULT_BYTES} "
+                          "bytes (encoding aborted at the cap)",
+                "elapsed_ms": elapsed}
+    except (TypeError, ValueError) as exc:
+        return {"outcome": "unserializable",
+                "error_type": type(exc).__name__,
+                "elapsed_ms": elapsed}
+    return {"outcome": "returned", "result": result,
+            "_result_digest": hashlib.sha256(
+                encoded.encode("utf-8")).hexdigest(),
+            "result_bytes": len(encoded.encode("utf-8")),
+            "elapsed_ms": elapsed}
+
+
+def _result_problems(s: dict[str, Any], result: Any) -> list[str]:
+    """A valid case must succeed and honour the declared protocol."""
+    problems: list[str] = []
+    if s["output_schema"]:
+        problems.extend(
+            "output_schema: " + problem for problem in
+            _validate_value(result, s["output_schema"], "result"))
+    if s["result_protocol"] == "raw":
+        return problems
+    # "" is the registry default: dict_ok behaviour.
+    if not isinstance(result, dict):
+        problems.append(
+            f"result is {type(result).__name__}, not a dict_ok "
+            "result object")
+    elif result.get("ok") is not True:
+        kind = result.get("error_kind") or result.get("code") or ""
+        problems.append(
+            "valid case did not succeed"
+            + (f" (error_kind {kind!r})" if kind else
+               " (ok is not True)"))
+    return problems
+
+
+def _refusal_kind(result: Any) -> str | None:
+    """Typed refusal kind for a returned value, else None."""
+    if not isinstance(result, dict) or result.get("ok") is not False:
+        return None
+    kind = str(result.get("error_kind") or result.get("code")
+               or "").strip()
+    if not kind:
+        return None
+    if kind.startswith(_NON_GRACEFUL_PREFIXES):
+        return None
+    if kind in _GRACEFUL_ERROR_KINDS or kind.endswith(
+            (".failed", "_failed", ".invalid", "_invalid")):
+        return kind
+    return None
+
+
+def _spec_digest(s: dict[str, Any]) -> str:
+    return _sha({
+        key: s[key] for key in (
+            "name", "description", "capability",
+            "action_capabilities", "properties", "required",
+            "confirm", "kind", "annotations", "metadata",
+            "needs_brain", "output_schema", "result_protocol",
+            "effects", "deprecated", "version")})
+
+
+def _implementation_identity(fn: Any, s: dict[str, Any]) -> dict:
+    identity: dict[str, Any] = {
+        "tool_version": s["version"],
+        "module": getattr(fn, "__module__", "") or "",
+        "qualname": getattr(fn, "__qualname__", "") or "",
+    }
+    code_hash = ""
+    try:
+        source = inspect.getsource(fn)
+        code_hash = hashlib.sha256(
+            source.encode("utf-8")).hexdigest()
+    except (OSError, TypeError):
+        code = getattr(fn, "__code__", None)
+        if code is not None:
+            code_hash = hashlib.sha256(
+                code.co_code + repr(code.co_consts).encode()
+            ).hexdigest()
+    identity["code_sha256"] = code_hash
+    return identity
+
+
+def _receipt(s: dict[str, Any], action: str, seed: int,
+             rows: list, findings: list, proof_level: str, *,
+             bounds: dict[str, Any], requested: int,
+             shortfall: int, implementation: dict,
+             safety: dict[str, Any]) -> dict[str, Any]:
+    body = {
+        "receipt_version": RECEIPT_VERSION,
+        "tool": s["name"], "action": action, "seed": seed,
+        "bounds": bounds,
+        "requested": requested, "rows": len(rows),
+        "shortfall": shortfall,
+        "findings": len(findings),
+        "finding_codes": sorted({f["code"] for f in findings}),
+        "passed": not findings,
+        "proof_level": proof_level,
+        "spec_sha256": _spec_digest(s),
+        "implementation": implementation,
+        "safety": {
+            "safe_to_execute": safety["safe_to_execute"],
+            "live_execution_allowed":
+                safety["live_execution_allowed"],
+        },
+        # Aggregate digest over args/outcomes/result digests.
+        # Per-row result digests are not published, so the receipt
+        # is not a per-result confirmation oracle.
+        "rows_sha256": _sha([
+            {key: row.get(key) for key in (
+                "case", "kind", "args", "outcome", "graceful",
+                "deterministic", "_result_digest")}
+            for row in rows]),
+        "at": _now(),
+        "organ": "verification_fabric",
+        "claim": "internally consistent hash chain; "
+                 "tamper-detecting only against an externally "
+                 "anchored chain head",
+    }
+    body["receipt_sha256"] = _sha(body)
+    return body
+
+
+def _public_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [{key: value for key, value in row.items()
+             if not key.startswith("_")} for row in rows]
+
+
+class _Budget:
+    def __init__(self, total_budget_s: int) -> None:
+        self.deadline = time.monotonic() + total_budget_s
+        self.total = total_budget_s
+
+    def remaining(self) -> float:
+        return self.deadline - time.monotonic()
+
+    def call(self, fn: Callable[..., Any], args: dict[str, Any],
+             deadline_s: int) -> dict[str, Any] | None:
+        remaining = self.remaining()
+        if remaining <= 0:
+            return None
+        return _call_bounded(fn, args, min(deadline_s, remaining))
+
+
+def _execute_run(s: dict[str, Any], runner: Callable[..., Any],
+                 proof_level: str, *, seed: int, count: int,
+                 deadline_s: int, total_budget_s: int,
+                 implementation: dict) -> dict[str, Any]:
+    safety = safety_class(s)
+    generated = generate_cases(s, seed=seed, count=count)
+    if not generated.get("ok"):
+        return {**generated, "proof_level": "unknown",
+                "passed": False, "safety": safety}
+    bounds = {"count": count, "deadline_s": deadline_s,
+              "total_budget_s": total_budget_s,
+              "max_result_bytes": MAX_RESULT_BYTES}
+    budget = _Budget(total_budget_s)
+    idempotent = _declared_idempotent(s)
+    rows: list[dict[str, Any]] = []
+    findings: list[dict[str, Any]] = []
+    if generated["shortfall"]:
+        findings.append({
+            "code": "case_shortfall",
+            "detail": f"requested {count} distinct valid cases, "
+                      f"only {generated['case_count']} exist/"
+                      "were generated; proof covers fewer cases "
+                      "than requested"})
+    stopped = ""
+    for index, case in enumerate(generated["cases"]):
+        first = budget.call(runner, case, deadline_s)
+        if first is None:
+            stopped = "total_budget_exhausted"
+            findings.append({
+                "case": index, "code": stopped,
+                "detail": f"total budget {total_budget_s}s "
+                          "exhausted; remaining cases not run"})
+            break
+        row: dict[str, Any] = {
+            "case": index, "args": case,
+            "outcome": first["outcome"],
+            "elapsed_ms": first["elapsed_ms"],
+            "_result_digest": first.get("_result_digest", ""),
+        }
+        if first["outcome"] != "returned":
+            findings.append({
+                "case": index, "code": first["outcome"],
+                "detail": first.get("detail")
+                or first.get("error_type") or ""})
+            rows.append(row)
+            if first["outcome"] == "timeout":
+                stopped = "timeout_stop"
+                break
+            continue
+        problems = _result_problems(s, first["result"])
+        for problem in problems:
+            findings.append({"case": index,
+                             "code": "valid_case_failed",
+                             "detail": problem})
+        if problems:
+            rows.append(row)
+            continue
+        second = budget.call(runner, case, deadline_s)
+        if second is None:
+            findings.append({
+                "case": index, "code": "total_budget_exhausted",
+                "detail": "no budget left for the determinism "
+                          "rerun"})
+            rows.append(row)
+            stopped = "total_budget_exhausted"
+            break
+        if second["outcome"] != "returned":
+            findings.append({
+                "case": index,
+                "code": "second_run_" + second["outcome"],
+                "detail": second.get("detail")
+                or second.get("error_type") or ""})
+            if second["outcome"] == "timeout":
+                stopped = "timeout_stop"
+        elif second["_result_digest"] != first["_result_digest"]:
+            row["deterministic"] = False
+            if idempotent is True:
+                findings.append({
+                    "case": index,
+                    "code": "idempotency_violation",
+                    "detail": "declared idempotent but same args "
+                              "gave a different result on rerun"})
+            else:
+                row["determinism_note"] = (
+                    "result varied on rerun; idempotency not "
+                    "declared True, so this is recorded, not a "
+                    "finding")
+        else:
+            row["deterministic"] = True
+        rows.append(row)
+        if stopped:
+            break
+    shortfall = count - len(rows)
+    receipt = _receipt(
+        s, "run", seed, rows, findings, proof_level,
+        bounds=bounds, requested=count, shortfall=shortfall,
+        implementation=implementation, safety=safety)
+    return {
+        "ok": True, "tool": s["name"], "seed": seed,
+        "cases_requested": count, "cases_run": len(rows),
+        "shortfall": shortfall, "stopped": stopped,
+        "findings": findings, "rows": _public_rows(rows),
+        "receipt": receipt, "proof_level": proof_level,
+        "passed": not findings, "safety": safety,
+        "bounds": bounds,
+    }
+
+
+def run_cases(spec: Any, fn: Callable[..., Any] | None = None, *,
+              seed: int = 1, count: int = 8, deadline_s: int = 5,
+              total_budget_s: int = DEFAULT_TOTAL_BUDGET_S,
+              ) -> dict[str, Any]:
+    """Fixture property run. Proof level is derived: always
+    ``fixture`` here, whatever the spec claims. Live proof is
+    minted only by the registry-dispatch path in
+    :func:`verification_fabric`."""
+    s = normalize_spec(spec)
+    count, deadline_s, total_budget_s = _validate_bounds(
+        count, deadline_s, total_budget_s)
+    safety = safety_class(s)
+    runner = fn if fn is not None else s["fn"]
+    if not callable(runner):
+        return {**_err(f"tool {s['name']!r} has no callable to "
+                       "run; proof stays unknown", "no_runner"),
+                "tool": s["name"], "proof_level": "unknown",
+                "passed": False, "safety": safety}
+    if not safety["safe_to_execute"]:
+        return {"ok": False, "error_kind": "unsafe_to_execute",
+                "error": "execution refused: "
+                         + "; ".join(safety["blockers"]),
+                "tool": s["name"], "safety": safety,
+                "proof_level": "unknown", "passed": False,
+                "organ": "verification_fabric"}
+    return _execute_run(
+        s, runner, "fixture", seed=seed, count=count,
+        deadline_s=deadline_s, total_budget_s=total_budget_s,
+        implementation=_implementation_identity(runner, s))
+
+
+# ------------------------------------------------------------------
+# Fuzz: contract-violating shapes must refuse with a typed refusal.
+# Variants are generated only where they actually violate the
+# declared contract; skipped shapes are named with the reason.
+# ------------------------------------------------------------------
+
+def _fuzz_variants(s: dict[str, Any], base: dict[str, Any],
+                   ) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+    variants: list[dict[str, Any]] = []
+    skipped: list[dict[str, str]] = []
+    verification = s["metadata"].get("verification")
+    coercion = set()
+    if isinstance(verification, dict):
+        raw_coercion = verification.get("coercion") or []
+        if isinstance(raw_coercion, (list, tuple)):
+            coercion = {str(item) for item in raw_coercion}
+    for req in s["required"]:
+        variants.append({
+            "kind": f"drop_required:{req}",
+            "args": {k: v for k, v in base.items() if k != req}})
+    variants.append({
+        "kind": "unknown_argument",
+        "args": {**base, "__verify_fabric_unknown__": True},
+        "expected_accept": bool(
+            isinstance(verification, dict)
+            and verification.get("allow_unknown_args") is True),
+    })
+    wrong_by_type = {
+        "string": 12345, "integer": "not-a-number",
+        "number": "not-a-number", "boolean": "maybe",
+        "array": "not-a-list", "object": [1, 2], "null": "x",
+    }
+    for pname, schema in sorted(s["properties"].items()):
+        if not isinstance(schema, dict):
+            continue
+        ptype = schema.get("type")
+        types = ptype if isinstance(ptype, list) else [ptype]
+        concrete = [t for t in types if t in wrong_by_type]
+        if concrete and "any" not in types:
+            wrong = wrong_by_type[concrete[0]]
+            if not any(_type_ok(wrong, str(t)) for t in types):
+                kind = f"wrong_type:{pname}"
+                variants.append({
+                    "kind": kind, "args": {**base, pname: wrong},
+                    "expected_accept": kind in coercion})
+        else:
+            skipped.append({
+                "kind": f"wrong_type:{pname}",
+                "reason": "type is any/undeclared, so no wrong "
+                          "type exists"})
+        if "string" in types:
+            max_len = schema.get("maxLength")
+            if isinstance(max_len, int) and max_len >= 0:
+                kind = f"oversized_string:{pname}"
+                variants.append({
+                    "kind": kind,
+                    "args": {**base,
+                             pname: "z" * (max_len + 64)},
+                    "expected_accept": kind in coercion})
+            else:
+                skipped.append({
+                    "kind": f"oversized_string:{pname}",
+                    "reason": "no maxLength declared, so a long "
+                              "string violates nothing"})
+            min_len = schema.get("minLength")
+            if isinstance(min_len, int) and min_len > 0:
+                kind = f"undersized_string:{pname}"
+                variants.append({
+                    "kind": kind,
+                    "args": {**base, pname: "z" * (min_len - 1)},
+                    "expected_accept": kind in coercion})
+        if set(types) & {"integer", "number"}:
+            lo, hi = schema.get("minimum"), schema.get("maximum")
+            excl_lo = schema.get("exclusiveMinimum")
+            excl_hi = schema.get("exclusiveMaximum")
+            made = False
+            if isinstance(lo, (int, float)):
+                kind = f"below_minimum:{pname}"
+                variants.append({
+                    "kind": kind, "args": {**base, pname: lo - 1},
+                    "expected_accept": kind in coercion})
+                made = True
+            elif isinstance(excl_lo, (int, float)):
+                kind = f"below_minimum:{pname}"
+                variants.append({
+                    "kind": kind,
+                    "args": {**base, pname: excl_lo},
+                    "expected_accept": kind in coercion})
+                made = True
+            if isinstance(hi, (int, float)):
+                kind = f"above_maximum:{pname}"
+                variants.append({
+                    "kind": kind, "args": {**base, pname: hi + 1},
+                    "expected_accept": kind in coercion})
+                made = True
+            elif isinstance(excl_hi, (int, float)):
+                kind = f"above_maximum:{pname}"
+                variants.append({
+                    "kind": kind,
+                    "args": {**base, pname: excl_hi},
+                    "expected_accept": kind in coercion})
+                made = True
+            if not made:
+                skipped.append({
+                    "kind": f"extreme_number:{pname}",
+                    "reason": "no numeric bounds declared, so an "
+                              "extreme number violates nothing"})
+        enum = schema.get("enum")
+        if isinstance(enum, list) and enum:
+            kind = f"outside_enum:{pname}"
+            variants.append({
+                "kind": kind,
+                "args": {**base,
+                         pname: "__verify_fabric_outside_enum__"},
+                "expected_accept": kind in coercion})
+    return variants, skipped
+
+
+def _execute_fuzz(s: dict[str, Any], runner: Callable[..., Any],
+                  proof_level: str, *, seed: int, count: int,
+                  deadline_s: int, total_budget_s: int,
+                  implementation: dict) -> dict[str, Any]:
+    safety = safety_class(s)
+    generated = generate_cases(s, seed=seed, count=1)
+    if not generated.get("ok") or not generated["cases"]:
+        return {**generated, "proof_level": "unknown",
+                "passed": False, "safety": safety}
+    base = generated["cases"][0]
+    # The base case itself must succeed, or fuzz refusals prove
+    # nothing (a tool that refuses everything would pass).
+    budget = _Budget(total_budget_s)
+    bounds = {"count": count, "deadline_s": deadline_s,
+              "total_budget_s": total_budget_s,
+              "max_result_bytes": MAX_RESULT_BYTES}
+    rows: list[dict[str, Any]] = []
+    findings: list[dict[str, Any]] = []
+    base_outcome = budget.call(runner, base, deadline_s)
+    if base_outcome is None:
+        findings.append({"code": "total_budget_exhausted",
+                         "detail": "no budget for the base case"})
+        variants, skipped, truncated = [], [], []
+    elif base_outcome["outcome"] != "returned" \
+            or _result_problems(s, base_outcome["result"]):
+        findings.append({
+            "code": "fuzz_base_case_failed",
+            "detail": "the valid base case did not succeed, so "
+                      "fuzz refusals would prove nothing"})
+        variants, skipped, truncated = [], [], []
+    else:
+        all_variants, skipped = _fuzz_variants(s, base)
+        variants = all_variants[:count]
+        truncated = [v["kind"] for v in all_variants[count:]]
+        if truncated:
+            findings.append({
+                "code": "fuzz_truncated",
+                "detail": f"{len(truncated)} variants not run "
+                          f"(count cap {count}): "
+                          + ", ".join(truncated)})
+    stopped = ""
+    for variant in variants:
+        outcome = budget.call(runner, variant["args"], deadline_s)
+        if outcome is None:
+            stopped = "total_budget_exhausted"
+            findings.append({
+                "code": stopped, "kind": variant["kind"],
+                "detail": f"total budget {total_budget_s}s "
+                          "exhausted; remaining variants not run"})
+            break
+        graceful = False
+        refusal_kind = ""
+        if outcome["outcome"] == "raised" \
+                and outcome.get("signature_refusal"):
+            graceful, refusal_kind = True, "signature_typeerror"
+        elif outcome["outcome"] == "returned":
+            kind = _refusal_kind(outcome["result"])
+            if kind:
+                graceful, refusal_kind = True, kind
+        expected_accept = bool(variant.get("expected_accept"))
+        row = {
+            "kind": variant["kind"], "args": variant["args"],
+            "outcome": outcome["outcome"], "graceful": graceful,
+            "refusal_kind": refusal_kind,
+            "expected_accept": expected_accept,
+            "elapsed_ms": outcome["elapsed_ms"],
+            "_result_digest": outcome.get("_result_digest", ""),
+        }
+        rows.append(row)
+        if expected_accept:
+            if not graceful and outcome["outcome"] != "returned":
+                findings.append({
+                    "code": "fuzz_coerced_variant_crashed",
+                    "kind": variant["kind"],
+                    "detail": outcome.get("error_type")
+                    or outcome.get("detail") or ""})
+        elif not graceful:
+            code = "fuzz_accepted" \
+                if outcome["outcome"] == "returned" \
+                else "fuzz_" + outcome["outcome"]
+            findings.append({
+                "code": code, "kind": variant["kind"],
+                "detail": "contract-violating args were not "
+                          "refused with a typed refusal"
+                          if code == "fuzz_accepted" else
+                          outcome.get("error_type")
+                          or outcome.get("detail") or "",
+                "args": variant["args"]})
+        if outcome["outcome"] == "timeout":
+            stopped = "timeout_stop"
+            break
+    requested = len(rows) + len(truncated) \
+        if 'truncated' in locals() else len(rows)
+    shortfall = requested - len(rows)
+    receipt = _receipt(
+        s, "fuzz", seed, rows, findings, proof_level,
+        bounds=bounds, requested=requested, shortfall=shortfall,
+        implementation=implementation, safety=safety)
+    return {
+        "ok": True, "tool": s["name"], "seed": seed,
+        "variants_requested": requested,
+        "variants_run": len(rows), "shortfall": shortfall,
+        "truncated": truncated if 'truncated' in locals() else [],
+        "skipped": skipped, "stopped": stopped,
+        "findings": findings, "rows": _public_rows(rows),
+        "receipt": receipt, "proof_level": proof_level,
+        "passed": not findings, "safety": safety,
+        "bounds": bounds,
+    }
+
+
+def fuzz_tool(spec: Any, fn: Callable[..., Any] | None = None, *,
+              seed: int = 1, count: int = MAX_CASES,
+              deadline_s: int = 5,
+              total_budget_s: int = DEFAULT_TOTAL_BUDGET_S,
+              ) -> dict[str, Any]:
+    """Fixture fuzz run; proof level derived as ``fixture``."""
+    s = normalize_spec(spec)
+    count, deadline_s, total_budget_s = _validate_bounds(
+        count, deadline_s, total_budget_s)
+    safety = safety_class(s)
+    runner = fn if fn is not None else s["fn"]
+    if not callable(runner):
+        return {**_err(f"tool {s['name']!r} has no callable to "
+                       "fuzz; proof stays unknown", "no_runner"),
+                "tool": s["name"], "proof_level": "unknown",
+                "passed": False, "safety": safety}
+    if not safety["safe_to_execute"]:
+        return {"ok": False, "error_kind": "unsafe_to_execute",
+                "error": "fuzz execution refused: "
+                         + "; ".join(safety["blockers"]),
+                "tool": s["name"], "safety": safety,
+                "proof_level": "unknown", "passed": False,
+                "organ": "verification_fabric"}
+    return _execute_fuzz(
+        s, runner, "fixture", seed=seed, count=count,
+        deadline_s=deadline_s, total_budget_s=total_budget_s,
+        implementation=_implementation_identity(runner, s))
+
+
+# ------------------------------------------------------------------
+# Mutation: score the harness against mutated contracts. Only a
+# clean baseline can be scored, and a kill credits only the new,
+# mutant-specific finding — never pre-existing dirt.
+# ------------------------------------------------------------------
+
+def _spec_as_dict(s: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "name": s["name"], "description": s["description"],
+        "capability": s["capability"],
+        "action_capabilities": dict(s["action_capabilities"]),
+        "parameters": {"type": "object",
+                       "properties": copy.deepcopy(s["properties"]),
+                       "required": list(s["required"])},
+        "annotations": dict(s["annotations"]),
+        "metadata": copy.deepcopy(s["metadata"]),
+        "needs_brain": s["needs_brain"], "confirm": s["confirm"],
+        "kind": s["kind"], "output_schema": copy.deepcopy(
+            s["output_schema"]),
+        "result_protocol": s["result_protocol"],
+        "effects": s["effects"], "deprecated": s["deprecated"],
+        "version": s["version"], "fn": s["fn"],
+    }
+
+
+def mutate_contracts(spec: Any) -> dict[str, Any]:
+    s = normalize_spec(spec)
+    baseline = contract_check(s)
+    baseline_codes = {f["code"] for f in baseline["findings"]}
+    base = _spec_as_dict(s)
+    mutants: list[tuple[str, str, dict[str, Any]]] = []
+
+    def mutant(kind: str, expected: str, mutate: Callable) -> None:
+        candidate = copy.deepcopy(base)
+        # deepcopy drops fn identity semantics; restore it.
+        candidate["fn"] = base["fn"]
+        mutate(candidate)
+        mutants.append((kind, expected, candidate))
+
+    mutant("ghost_required", "required_undeclared",
+           lambda m: m["parameters"].__setitem__(
+               "required", list(s["required"])
+               + ["__ghost_required__"]))
+    if s["properties"]:
+        first = sorted(s["properties"])[0]
+        mutant("unknown_type", "unknown_type",
+               lambda m, f=first: m["parameters"]["properties"]
+               .__setitem__(f, {"type": "frobnicate"}))
+        mutant("inverted_bounds", "invalid_schema",
+               lambda m, f=first: m["parameters"]["properties"]
+               .__setitem__(f, {"type": "integer", "minimum": 10,
+                                 "maximum": 1}))
+        mutant("unsupported_schema_keyword", "unsupported_schema",
+               lambda m, f=first: m["parameters"]["properties"]
+               .__setitem__(f, {"type": "string",
+                                 "$ref": "#/defs/x"}))
+    mutant("missing_capability", "missing_capability",
+           lambda m: m.__setitem__("capability", ""))
+    mutant("unknown_capability", "unknown_capability",
+           lambda m: m.__setitem__("capability", "admin.root"))
+    mutant("missing_description", "missing_description",
+           lambda m: m.__setitem__("description", ""))
+    mutant("annotation_contradiction", "annotation_contradiction",
+           lambda m: m.__setitem__(
+               "annotations", {"read_only": True,
+                               "destructive": True}))
+    mutant("graph_garbage", "graph_unknown_dimension",
+           lambda m: m.__setitem__(
+               "metadata", {"graph": {"inputs": 123,
+                                      "bogus": True}}))
+    mutant("action_capability_unknown", "unknown_capability",
+           lambda m: m.__setitem__(
+               "action_capabilities", {"run": "admin.root"}))
+    mutant("deprecated_tool", "deprecated_tool",
+           lambda m: m.__setitem__("deprecated", True))
+    mutant("unknown_result_protocol", "unknown_result_protocol",
+           lambda m: m.__setitem__("result_protocol", "whatever"))
+    mutant("unknown_effects_bits", "unknown_effects_bits",
+           lambda m: m.__setitem__("effects", 1 << 20))
+    mutant("unsupported_output_schema",
+           "unsupported_output_schema",
+           lambda m: m.__setitem__(
+               "output_schema", {"type": "object",
+                                 "propertyNames": {"type": "string"}}))
+    rows = []
+    for kind, expected, candidate in mutants:
+        verdict = contract_check(candidate)
+        codes = {f["code"] for f in verdict["findings"]}
+        new_codes = sorted(codes - baseline_codes)
+        rows.append({
+            "mutant": kind, "expected_code": expected,
+            "killed": expected in new_codes,
+            "new_findings": new_codes,
+            "findings": sorted(codes),
+        })
+    killed = sum(1 for row in rows if row["killed"])
+    clean = baseline["contract_clean"]
+    return {
+        "ok": True, "tool": s["name"], "mutants": rows,
+        "mutants_total": len(rows), "mutants_killed": killed,
+        "baseline_clean": clean,
+        "baseline_findings": baseline["findings"],
+        "mutation_score": (killed / len(rows))
+        if clean and rows else None,
+        "proof_level": "fixture",
+        "note": "mutation score grades the harness, not the tool; "
+                "a dirty baseline is not scored (pre-existing "
+                "findings never credit a kill)",
+    }
+
+
+# ------------------------------------------------------------------
+# Failure minimization
+# ------------------------------------------------------------------
+
+def minimize_case(args: dict[str, Any],
+                  still_fails: Callable[[dict[str, Any]], bool],
+                  *, max_probes: int = 64) -> dict[str, Any]:
+    if not isinstance(args, dict):
+        raise ValueError("args must be an object")
+    max_probes = _bounded_int(max_probes, "max_probes", 1, 256)
+    probes = 0
+
+    def probe(candidate: dict[str, Any]) -> bool:
+        nonlocal probes
+        if probes >= max_probes:
+            return False
+        probes += 1
+        try:
+            return bool(still_fails(copy.deepcopy(candidate)))
+        except Exception:  # noqa: BLE001 - predicate crash = no
+            return False
+
+    if not probe(args):
+        return {"ok": True, "minimized": None, "probes": probes,
+                "note": "original case does not reproduce; "
+                        "nothing to minimize"}
+    current = copy.deepcopy(args)
+    changed = True
+    while changed and probes < max_probes:
+        changed = False
+        for key in list(current):
+            candidate = {k: v for k, v in current.items()
+                         if k != key}
+            if probe(candidate):
+                current, changed = candidate, True
+        for key, value in list(current.items()):
+            shrunk = _shrink(value)
+            if _canonical(shrunk) != _canonical(value):
+                candidate = dict(current)
+                candidate[key] = shrunk
+                if probe(candidate):
+                    current, changed = candidate, True
+    return {"ok": True, "minimized": current, "probes": probes,
+            "original_keys": sorted(args),
+            "minimized_keys": sorted(current)}
+
+
+def _shrink(value: Any) -> Any:
+    if isinstance(value, str) and len(value) > 1:
+        return value[: max(1, len(value) // 2)]
+    if isinstance(value, list) and value:
+        return value[: len(value) // 2]
+    if isinstance(value, dict) and value:
+        keys = sorted(value, key=str)
+        return {k: value[k] for k in keys[: len(keys) // 2]}
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, float) and value not in (0.0,):
+        return value / 2
+    if isinstance(value, int) and value not in (0,):
+        return int(value / 2)
+    return value
+
+
+# ------------------------------------------------------------------
+# Receipts: hash-chained, recomputed on verify. Internally
+# consistent; tamper-detecting only against an anchored head.
+# ------------------------------------------------------------------
+
+def _receipt_body(entry: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in entry.items()
+            if key not in ("receipt_sha256", "previous_sha256",
+                           "chain_sha256")}
+
+
+def _receipt_valid(entry: Any) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    if entry.get("receipt_version") != RECEIPT_VERSION:
+        return False
+    if entry.get("proof_level") not in PROOF_LEVELS:
+        return False
+    if entry.get("organ") != "verification_fabric":
+        return False
+    for key in ("tool", "action", "seed", "bounds", "requested",
+                "rows", "shortfall", "findings", "finding_codes",
+                "passed", "spec_sha256", "implementation",
+                "rows_sha256", "at"):
+        if key not in entry:
+            return False
+    try:
+        return entry.get("receipt_sha256") == _sha(
+            _receipt_body(entry))
+    except (TypeError, ValueError, _TooLarge):
+        return False
+
+
+def chain_receipts(receipts: list[dict[str, Any]]) -> dict[str, Any]:
+    previous = "genesis"
+    chained = []
+    for index, receipt in enumerate(receipts):
+        if not _receipt_valid(receipt):
+            return {**_err(
+                f"receipt {index} does not recompute from its "
+                "body; refusing to chain an unverifiable receipt",
+                "invalid_receipt"),
+                "chain_valid": False, "broken_at": index}
+        entry = dict(receipt)
+        entry["previous_sha256"] = previous
+        entry["chain_sha256"] = _sha(
+            {"previous": previous,
+             "receipt": receipt["receipt_sha256"]})
+        previous = entry["chain_sha256"]
+        chained.append(entry)
+    return {"ok": True, "receipts": chained,
+            "chain_head": previous, "count": len(chained),
+            "claim": "internally consistent; anchor chain_head "
+                     "externally for tamper evidence"}
+
+
+def verify_chain(chained: list[dict[str, Any]]) -> dict[str, Any]:
+    previous = "genesis"
+    for index, entry in enumerate(chained):
+        if not _receipt_valid(entry):
+            return {"ok": True, "chain_valid": False,
+                    "broken_at": index,
+                    "reason": "receipt body does not recompute "
+                              "to receipt_sha256"}
+        expected = _sha({"previous": previous,
+                         "receipt": entry["receipt_sha256"]})
+        if entry.get("previous_sha256") != previous \
+                or entry.get("chain_sha256") != expected:
+            return {"ok": True, "chain_valid": False,
+                    "broken_at": index,
+                    "reason": "chain link mismatch"}
+        previous = expected
+    return {"ok": True, "chain_valid": True,
+            "chain_head": previous, "count": len(chained),
+            "claim": "internally consistent; tamper-detecting "
+                     "only against an externally anchored "
+                     "chain head"}
+
+
+# ------------------------------------------------------------------
+# Live registry adapter (cached; dispatch, never direct fn calls)
+# ------------------------------------------------------------------
+
+_REGISTRY_CACHE: dict[str, Any] = {}
+_REGISTRY_LOCK = threading.Lock()
+
+
+def _live_registry() -> Any:
+    with _REGISTRY_LOCK:
+        registry = _REGISTRY_CACHE.get("registry")
+        if registry is None:
+            from .registry import ToolRegistry
+            registry = ToolRegistry()
+            registry.register_builtins()
+            _REGISTRY_CACHE["registry"] = registry
+            _REGISTRY_CACHE["built_at"] = _now()
+        return registry
+
+
+def _reset_live_registry_cache() -> None:
+    with _REGISTRY_LOCK:
+        _REGISTRY_CACHE.clear()
+
+
+def _live_runner(registry: Any, s: dict[str, Any],
+                 ) -> Callable[..., Any]:
+    """Dispatch through ToolRegistry.call with an explicit grant
+    of exactly the declared local read rungs. Capability,
+    confirmation, audit, validation, lease and result-cap gates
+    all apply; the raw fn is never called."""
+    from ..core.policy import CapabilitySet
+    grants = {s["capability"]} | set(
+        s["action_capabilities"].values())
+    grants.discard("none")
+    capabilities = CapabilitySet.of(*sorted(grants))
+
+    def runner(**kwargs: Any) -> Any:
+        outcome = registry.call(
+            s["name"], actor="verification_fabric",
+            capabilities=capabilities, **kwargs)
+        if getattr(outcome, "ok", False):
+            return outcome.value
+        error = getattr(outcome, "error", None)
+        code = str(getattr(error, "code", "") or "tool.error")
+        return {"ok": False, "error_kind": code,
+                "error": code}
+
+    return runner
+
+
+def parse_plain(text: str) -> dict[str, Any] | None:
+    cleaned = " ".join(str(text or "").strip().lower().split())
+    if not cleaned:
+        return None
+    if cleaned in ("verification fabric status", "proof status",
+                   "verify status"):
+        return {"action": "status"}
+    match = re.search(
+        r"\b(verify|fuzz|contract(?: check)?|mutate|test)\s+"
+        r"(?:tool\s+)?([a-z0-9_]+)", cleaned)
+    if match:
+        verb, tool = match.group(1), match.group(2)
+        action = {"verify": "run", "test": "run", "fuzz": "fuzz",
+                  "mutate": "mutate"}.get(verb, "contract")
+        seed_match = re.search(r"seed\s+(\d+)", cleaned)
+        return {"action": action, "tool": tool,
+                "seed": int(seed_match.group(1))
+                if seed_match else 1}
+    return None
+
+
+ACTIONS = ("status", "contract", "generate", "run", "fuzz",
+           "mutate", "ask")
+EXECUTING_ACTIONS = frozenset({"run", "fuzz"})
+
+
+def resolve_action(action: str = "status", text: str = "",
+                   tool: str = "", seed: int = 1,
+                   ) -> dict[str, Any]:
+    """Resolve the effective action before any method gate.
+
+    Plain words may not silently override an explicit conflicting
+    action; ``ask`` requires plain words and dispatches them.
+    """
+    normalized = str(action or "status").strip().lower() \
+        .replace("-", "_")
+    if normalized not in ACTIONS:
+        return _err(f"unknown action {action!r}")
+    if text and str(text).strip():
+        parsed = parse_plain(text)
+        if parsed is None:
+            return _err(
+                "could not parse plain words; try 'verify tool "
+                "<name> seed 7', 'fuzz <name>', 'contract check "
+                "<name>', or 'proof status'")
+        if normalized not in ("ask", "status") \
+                and parsed["action"] != normalized:
+            return _err(
+                f"action {normalized!r} conflicts with plain "
+                f"words resolving to {parsed['action']!r}; "
+                "send one or the other")
+        return {"ok": True, "action": parsed["action"],
+                "tool": parsed.get("tool", tool),
+                "seed": parsed.get("seed", seed)}
+    if normalized == "ask":
+        return _err(
+            "action 'ask' requires plain words in text, e.g. "
+            "text='verify tool <name> seed 7'")
+    return {"ok": True, "action": normalized, "tool": tool,
+            "seed": seed}
+
+
+def method_gate(method: str, action: str = "status",
+                text: str = "") -> dict[str, Any]:
+    """GET never executes and never carries plain words.
+
+    Returns the resolved action dict, or an error dict with
+    ``http_status`` for the endpoint layer.
+    """
+    if str(method or "").strip().upper() != "POST":
+        if text and str(text).strip():
+            return {**_err(
+                "plain words (text) are POST-only; GET carries "
+                "no executing verbs", "method_not_allowed"),
+                "http_status": 405}
+        normalized = str(action or "status").strip().lower() \
+            .replace("-", "_")
+        if normalized in EXECUTING_ACTIONS:
+            return {**_err(
+                f"action {normalized!r} executes tools; "
+                "POST only", "method_not_allowed"),
+                "http_status": 405}
+    resolved = resolve_action(action, text)
+    if not resolved.get("ok"):
+        return {**resolved, "http_status": 400}
+    return resolved
+
+
+def verification_fabric(action: str = "status", *, tool: str = "",
+                        text: str = "", seed: int = 1,
+                        count: int = 8, deadline_s: int = 5,
+                        total_budget_s: int = DEFAULT_TOTAL_BUDGET_S,
+                        spec: Any = None,
+                        fn: Callable[..., Any] | None = None,
+                        ) -> dict[str, Any]:
+    """Verification fabric surface.
+
+    No proof_level parameter exists: provenance is derived from
+    how the tool was resolved and executed. An injected spec/fn
+    is fixture proof; a named live tool executed through registry
+    dispatch is live proof; everything else is unknown.
+    """
+    try:
+        resolved = resolve_action(action, text, tool, seed)
+        if not resolved.get("ok"):
+            return resolved
+        action = resolved["action"]
+        tool = resolved.get("tool", tool)
+        seed = resolved.get("seed", seed)
+        if action == "status":
+            return {
+                "ok": True, "organ": "verification_fabric",
+                "actions": list(ACTIONS),
+                "proof_levels": list(PROOF_LEVELS),
+                "proof_provenance": (
+                    "derived internally: fixture for injected "
+                    "spec/runner, live only for registry-"
+                    "dispatched execution, unknown otherwise; "
+                    "never caller-supplied"),
+                "read_capabilities": sorted(READ_CAPABILITIES),
+                "execution_allowlist": sorted(EXECUTION_ALLOWLIST),
+                "live_execution": (
+                    "allowlist or author opt-in "
+                    "metadata['verification']['execute']=True, "
+                    "through ToolRegistry.call with an explicit "
+                    "read grant; raw fn never called"),
+                "bounds": {
+                    "max_cases": MAX_CASES,
+                    "max_deadline_s": MAX_DEADLINE_S,
+                    "max_total_budget_s": MAX_TOTAL_BUDGET_S,
+                    "default_total_budget_s":
+                        DEFAULT_TOTAL_BUDGET_S,
+                    "max_result_bytes": MAX_RESULT_BYTES},
+                "registry_cached": "registry" in _REGISTRY_CACHE,
+                "honesty": (
+                    "unsafe/unallowlisted tools contract-only, "
+                    "proof unknown; fixture proof never "
+                    "relabeled live; receipts internally "
+                    "consistent, tamper-detecting only against "
+                    "an anchored chain head"),
+            }
+        count, deadline_s, total_budget_s = _validate_bounds(
+            count, deadline_s, total_budget_s)
+        if spec is not None or fn is not None:
+            if spec is None:
+                return _err("an injected fn requires its spec; "
+                            "proof would be unbound")
+            s = normalize_spec(spec)
+            if action == "contract":
+                return contract_check(s)
+            if action == "generate":
+                return generate_cases(s, seed=seed, count=count)
+            if action == "mutate":
+                return mutate_contracts(s)
+            if action == "run":
+                return run_cases(
+                    s, fn, seed=seed, count=count,
+                    deadline_s=deadline_s,
+                    total_budget_s=total_budget_s)
+            if action == "fuzz":
+                return fuzz_tool(
+                    s, fn, seed=seed, count=count,
+                    deadline_s=deadline_s,
+                    total_budget_s=total_budget_s)
+            return _err(f"unknown action {action!r}")
+        if not tool:
+            return _err("tool name is required")
+        if tool in SELF_NAMES:
+            return {"ok": False,
+                    "error_kind": "unsafe_to_execute",
+                    "error": "verify_fabric never executes "
+                             "itself (recursion)",
+                    "tool": tool, "proof_level": "unknown",
+                    "passed": False,
+                    "organ": "verification_fabric"}
+        registry = _live_registry()
+        live_spec = registry._tools.get(tool)
+        if live_spec is None:
+            return _err(f"no registered tool named {tool!r}",
+                        "unknown_tool")
+        s = normalize_spec(live_spec)
+        known = getattr(registry, "_capability_extensions", set())
+        if action == "contract":
+            return contract_check(s, known_capabilities=known)
+        if action == "generate":
+            return generate_cases(s, seed=seed, count=count)
+        if action == "mutate":
+            return mutate_contracts(s)
+        safety = safety_class(s)
+        if not safety["live_execution_allowed"]:
+            return {"ok": False,
+                    "error_kind": "unsafe_to_execute",
+                    "error": "live execution refused: "
+                             + "; ".join(safety["live_blockers"]),
+                    "tool": tool, "safety": safety,
+                    "proof_level": "unknown", "passed": False,
+                    "organ": "verification_fabric"}
+        runner = _live_runner(registry, s)
+        implementation = _implementation_identity(live_spec.fn, s)
+        implementation["dispatch"] = "ToolRegistry.call"
+        implementation["registry_tools"] = len(registry._tools)
+        if action == "run":
+            return _execute_run(
+                s, runner, "live", seed=seed, count=count,
+                deadline_s=deadline_s,
+                total_budget_s=total_budget_s,
+                implementation=implementation)
+        if action == "fuzz":
+            return _execute_fuzz(
+                s, runner, "live", seed=seed, count=count,
+                deadline_s=deadline_s,
+                total_budget_s=total_budget_s,
+                implementation=implementation)
+        return _err(f"unknown action {action!r}")
+    except ValueError as exc:
+        return _err(str(exc))
+
+
+def register(registry: Any) -> None:
+    from ..core.policy import Capability
+
+    @registry.register(
+        "verify_fabric",
+        description=(
+            "Verification fabric over registry tools: contract "
+            "checks, deterministic schema-generated cases, bounded "
+            "property runs (valid cases must succeed; declared "
+            "idempotency, output-schema and result-protocol "
+            "honoured), argument fuzzing expecting typed refusal, "
+            "contract-mutation scoring of the harness itself, "
+            "failure minimization, and hash-chained proof receipts "
+            "labelled fixture, live, or unknown by derived "
+            "provenance (never caller-supplied). Live execution "
+            "only for allowlisted or author-opted-in read-only, "
+            "local-read-rung, no-confirmation, declared "
+            "needs_brain=False tools, dispatched through "
+            "ToolRegistry.call with an explicit read grant under "
+            "one total wall-clock budget; every other tool is "
+            "contract-checked only with execution refused by name "
+            "and proof unknown. action=<status|contract|generate|"
+            "run|fuzz|mutate|ask>; plain words via text='verify "
+            "tool <name> seed 7' or 'fuzz <name>'. Caps refuse, "
+            "never clamp."),
+        capability=Capability.VERIFY_RUN,
+        annotations={"read_only": False, "destructive": False,
+                     "idempotent": False, "open_world": True},
+        needs_brain=False,
+        result_protocol="dict_ok",
+        effects=_EFFECT_CARRIES_CONTENT,
+        metadata={"graph": {
+            "inputs": ["text.query", "tool.name"],
+            "outputs": ["proof.receipt"],
+            "cost": "local",
+            "latency": "bounded",
+            "idempotency": "false",
+            "surfaces": ["brain", "http"],
+        }},
+    )
+    def verify_fabric(action: str = "status", *, tool: str = "",
+                      text: str = "", seed: int = 1,
+                      count: int = 8, deadline_s: int = 5,
+                      total_budget_s: int = DEFAULT_TOTAL_BUDGET_S,
+                      ) -> dict[str, Any]:
+        return verification_fabric(
+            action, tool=tool, text=text, seed=seed, count=count,
+            deadline_s=deadline_s, total_budget_s=total_budget_s)

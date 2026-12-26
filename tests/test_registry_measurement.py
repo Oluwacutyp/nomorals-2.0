@@ -94,8 +94,11 @@ EXPECTED_ALIAS_LIKE_METADATA = {}
 # from the measured 1186-name list (run 51821261828 on
 # f214d89, artifact 17862791323; base list re-hashes to
 # fa26ce54...) plus that one name, 1187 names.
+# Verification fabric adds exactly verify_fabric: hash recomputed
+# from the measured 1187-name list (base re-hashes to d5a0fe20...)
+# plus that one name, 1188 names.
 EXPECTED_TOOL_NAMES_SHA256 = (
-    "d5a0fe2013d172904d83777d23ad1a78734e4025d7d71c1a055178ab5e412173")
+    "84173df883e46ea0d81977e825eda49cb306991b999a11542c5dca10ef44da14")
 EXPECTED_NEEDS_BRAIN_NAMES_SHA256 = (
     "0137970ade59cb2c64d1e56c3f39aa03b8318802522a8df1d7a95f3af4a92498")
 

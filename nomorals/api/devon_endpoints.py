@@ -367,6 +367,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("GET", "/v1/devon/radio", "devon_radio"),
     ("GET", "/v1/devon/card-arena", "devon_card_arena"),
     ("POST", "/v1/devon/card-arena", "devon_card_arena"),
+    ("GET", "/v1/devon/verify-fabric", "devon_verify_fabric"),
+    ("POST", "/v1/devon/verify-fabric", "devon_verify_fabric"),
     ("POST", "/v1/devon/translate", "devon_translate"),
     ("GET", "/v1/devon/anime", "devon_anime"),
     ("GET", "/v1/devon/shows", "devon_shows"),
@@ -586,6 +588,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/news": "News headlines/search/trending/sources composed from live RSS + topic rung (?category=tech | ?action=search&q=Dangote | ?action=trending | ?action=sources)",
     "GET /v1/devon/radio": "Live radio stations by place/genre/name (?place=Lagos | ?action=search&q=afrobeats | ?action=genres | ?action=places | ?action=near&lat=6.5&lon=3.4 | ?action=station&q=<name>)",
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
+    "GET /v1/devon/verify-fabric": "Verification fabric status/contract/generate/mutate reads only (?action=contract&tool=card_arena | ?action=generate&tool=card_arena&seed=7; text/plain words and run/fuzz execution are POST-only in every casing, proof labelled fixture/live/unknown by derived provenance)",
+    "POST /v1/devon/verify-fabric": "Verification fabric run/fuzz/ask POST-only (JSON {action, tool, text, seed, count, deadline_s, total_budget_s}; only allowlisted or author-opted-in safe tools execute through registry dispatch under one total budget, unsafe refused by name)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
@@ -2435,6 +2439,82 @@ class DevonEndpoints:
             raise HttpError(status, code,
                             str(out.get("error")
                                 or "radio failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_verify_fabric(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import verification_fabric as fabric
+
+        # GET reads only (status/contract/generate/mutate). The
+        # effective action is resolved before the method gate:
+        # casing, whitespace and plain words (text=) can never
+        # smuggle run/fuzz execution onto a GET.
+        method = str(request.handler.command or "").strip().upper()
+        is_post = method == "POST"
+        src = request.json() if is_post else dict(request.query)
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = {"action", "tool", "text", "seed", "count",
+                   "deadline_s", "total_budget_s"}
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(
+                400, "bad_input",
+                f"unknown field(s): {', '.join(unknown)}")
+        for name in ("action", "tool", "text"):
+            if src.get(name) is not None \
+                    and not isinstance(src.get(name), str):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be a string")
+        gate = fabric.method_gate(
+            method, str(src.get("action") or "status"),
+            str(src.get("text") or ""))
+        if not gate.get("ok"):
+            raise HttpError(
+                int(gate.get("http_status") or 400),
+                str(gate.get("error_kind") or "bad_input"),
+                str(gate.get("error") or "bad request")[:400])
+        numbers: dict[str, int] = {}
+        for name, default in (("seed", 1), ("count", 8),
+                              ("deadline_s", 5),
+                              ("total_budget_s", 30)):
+            raw = src.get(name)
+            if raw in (None, ""):
+                numbers[name] = default
+            elif isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name} must be an integer, got {raw!r}")
+            else:
+                try:
+                    numbers[name] = int(raw)
+                except (TypeError, ValueError):
+                    raise HttpError(
+                        400, "bad_input",
+                        f"{name} must be an integer, "
+                        f"got {raw!r}") from None
+                if isinstance(raw, str) and raw.strip() not in (
+                        str(numbers[name]),
+                        f"+{numbers[name]}"):
+                    raise HttpError(
+                        400, "bad_input",
+                        f"{name} must be an integer, got {raw!r}")
+        out = fabric.verification_fabric(
+            gate["action"],
+            tool=str(src.get("tool") or "").strip(),
+            text=str(src.get("text") or "").strip() if is_post else "",
+            seed=numbers["seed"], count=numbers["count"],
+            deadline_s=numbers["deadline_s"],
+            total_budget_s=numbers["total_budget_s"])
+        if not out.get("ok"):
+            status = {"bad_input": 400, "unknown_tool": 404,
+                      "unsafe_to_execute": 403,
+                      "unsupported_schema": 422,
+                      "no_runner": 422}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(
+                status,
+                str(out.get("error_kind") or "verify_fabric_failed"),
+                str(out.get("error") or "verification failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_card_arena(self, request: Request) -> tuple[int, str, bytes]:

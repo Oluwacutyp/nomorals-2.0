@@ -4015,6 +4015,7 @@ class ToolRegistry:
             "sports",  # football/cricket live scores, fixtures, tables (Wave-1 parity)
             "card_arena",  # native anime card game: packs/collection/trades/profile (Wave-1 shoob parity)
             "federated_search",  # federated search + retrieval spine brain tools
+            "verification_fabric",  # contract/property/fuzz/mutation proof harness over registry tools
             "webgames",  # autonomous web-game farming — Life Sim runner (craft-webgames round)
             "webnav",  # non-visual DOM driver (browser-nav slice C)
             "security",
