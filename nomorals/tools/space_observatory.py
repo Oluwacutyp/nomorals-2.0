@@ -212,7 +212,10 @@ on every row, rung-down named, never invented:
   "proton flux 6 hour", "magnetometer 6 hour",
   "electron flux 6 hour",
   "differential electron flux 6 hour",
-  "differential proton flux 6 hour".
+  "differential proton flux 6 hour",
+  "secondary electron flux 6 hour",
+  "secondary proton flux 6 hour",
+  "secondary magnetometer 6 hour".
 
 Every row carries provenance {source, retrieved_at, rung,
 evidence}; evidence is "live" only when the default network
@@ -284,6 +287,9 @@ ACTIONS = ("status", "sources", "iss", "launches", "neo",
            "electron_flux_6hour",
            "differential_electron_flux_6hour",
            "differential_proton_flux_6hour",
+           "electron_flux_secondary_6hour",
+           "proton_flux_secondary_6hour",
+           "magnetometer_secondary_6hour",
            "ask")
 MAX_CONJUNCTION_DAYS = 366
 MAX_COMET_DAYS = 366
@@ -722,6 +728,30 @@ _SOURCES = {
         "and energy/channel lists derived here, "
         "labelled derived; differential flux is "
         "not integral flux",
+    "electron_flux_secondary_6hour":
+        "NOAA SWPC GOES secondary integral-electrons "
+        "6-hour product (keyless): flux by energy "
+        "channel as published, null flux stays "
+        "null; maximum and >=1000 pfu row count "
+        "derived here, labelled derived; secondary "
+        "satellite cross-check, not primary, and "
+        "charging risk is not assessed here",
+    "proton_flux_secondary_6hour":
+        "NOAA SWPC GOES secondary integral-protons "
+        "6-hour product (keyless): flux by energy "
+        "channel as published, nulls stay null; "
+        "maximum, energy list and >=10 MeV >=10 pfu "
+        "S1-threshold row count derived here, "
+        "labelled derived; secondary cross-check, "
+        "not primary, and an S-scale event is not "
+        "declared here",
+    "magnetometer_secondary_6hour":
+        "NOAA SWPC GOES secondary magnetometers "
+        "6-hour product (keyless): He/Hp/Hn/total "
+        "and arcjet flag as published, nulls stay "
+        "null; maximum/mean total and arcjet row "
+        "count derived here, labelled derived; "
+        "secondary cross-check, not primary",
 }
 _RUNGS = {
     "iss": "celestrak.org/NORAD/elements/gp.php?CATNR=25544",
@@ -890,6 +920,15 @@ _RUNGS = {
     "differential_proton_flux_6hour":
         "services.swpc.noaa.gov/json/goes/primary/"
         "differential-protons-6-hour.json",
+    "electron_flux_secondary_6hour":
+        "services.swpc.noaa.gov/json/goes/secondary/"
+        "integral-electrons-6-hour.json",
+    "proton_flux_secondary_6hour":
+        "services.swpc.noaa.gov/json/goes/secondary/"
+        "integral-protons-6-hour.json",
+    "magnetometer_secondary_6hour":
+        "services.swpc.noaa.gov/json/goes/secondary/"
+        "magnetometers-6-hour.json",
 }
 
 
@@ -8536,6 +8575,188 @@ def _differential_proton_flux_6hour(
             "differential_proton_flux_6hour",
             now, evidence)}
 
+def _electron_flux_secondary_6hour(limit, fetch, now, evidence):
+    data = fetch(
+        "https://services.swpc.noaa.gov/json/goes/secondary/"
+        "integral-electrons-6-hour.json")
+    if not isinstance(data, list) or not data:
+        raise ValueError(
+            "electron flux 6hour secondary rung returned no series")
+    rows = []
+    skipped_malformed = 0
+    for raw in data:
+        if not isinstance(raw, dict) or not isinstance(
+                raw.get("time_tag"), str):
+            skipped_malformed += 1
+            continue
+        satellite = raw.get("satellite")
+        rows.append({
+            "time_tag": raw["time_tag"],
+            "satellite": satellite
+                if isinstance(satellite, int)
+                and not isinstance(satellite, bool)
+                else None,
+            "energy": raw.get("energy")
+                if isinstance(raw.get("energy"), str)
+                else None,
+            "flux": _to_float(raw.get("flux")),
+            "provenance": _prov(
+                "electron_flux_secondary_6hour", now, evidence)})
+    if not rows:
+        raise ValueError(
+            "electron flux 6hour secondary rung returned no series")
+    rows.sort(key=lambda r: r["time_tag"])
+    page = rows[-limit:]
+    fluxes = [r["flux"] for r in rows
+              if r["flux"] is not None]
+    return {
+        "ok": True, "action": "electron_flux_secondary_6hour",
+        "count": len(page), "matched_rows": len(rows),
+        "page_cap": limit,
+        "more_named": len(rows) > len(page),
+        "skipped_malformed_rows": skipped_malformed,
+        "latest": page[-1] if page else None,
+        "max_flux_derived": max(fluxes) if fluxes else None,
+        "rows_ge_1000_pfu_derived": sum(
+            1 for f in fluxes if f >= 1000),
+        "rows": page,
+        "note": "GOES secondary integral electron flux "
+                "(>=2 MeV) 6-hour series as published by "
+                "SWPC; a null flux stays null; maximum "
+                "and >=1000 pfu count are derived here "
+                "and labelled derived; charging risk "
+                "is not assessed here",
+        "provenance": _prov(
+            "electron_flux_secondary_6hour", now, evidence)}
+
+
+def _proton_flux_secondary_6hour(limit, fetch, now, evidence):
+    data = fetch(
+        "https://services.swpc.noaa.gov/json/goes/secondary/"
+        "integral-protons-6-hour.json")
+    if not isinstance(data, list) or not data:
+        raise ValueError(
+            "proton flux 6hour secondary rung returned no series")
+    rows = []
+    skipped_malformed = 0
+    for raw in data:
+        if not isinstance(raw, dict) or not isinstance(
+                raw.get("time_tag"), str):
+            skipped_malformed += 1
+            continue
+        satellite = raw.get("satellite")
+        rows.append({
+            "time_tag": raw["time_tag"],
+            "satellite": satellite
+                if isinstance(satellite, int)
+                and not isinstance(satellite, bool)
+                else None,
+            "energy": raw.get("energy")
+                if isinstance(raw.get("energy"), str)
+                else None,
+            "flux": _to_float(raw.get("flux")),
+            "provenance": _prov(
+                "proton_flux_secondary_6hour", now, evidence)})
+    if not rows:
+        raise ValueError(
+            "proton flux 6hour secondary rung returned no series")
+    rows.sort(key=lambda r: (r["time_tag"],
+                             r["energy"] or ""))
+    page = rows[-limit:]
+    fluxes = [r["flux"] for r in rows
+              if r["flux"] is not None]
+    return {
+        "ok": True, "action": "proton_flux_secondary_6hour",
+        "count": len(page), "matched_rows": len(rows),
+        "page_cap": limit,
+        "more_named": len(rows) > len(page),
+        "skipped_malformed_rows": skipped_malformed,
+        "latest": page[-1] if page else None,
+        "energies_derived": sorted({
+            r["energy"] for r in rows if r["energy"]}),
+        "max_flux_derived": max(fluxes) if fluxes else None,
+        "s1_threshold_rows_derived": sum(
+            1 for r in rows
+            if r["energy"] == ">=10 MeV"
+            and r["flux"] is not None and r["flux"] >= 10),
+        "rows": page,
+        "note": "GOES secondary integral proton flux by "
+                "energy channel, 6-hour series as "
+                "published by SWPC; a null flux and a "
+                "non-int satellite stay null; maximum, "
+                "energy list and the >=10 MeV >=10 pfu "
+                "S1-threshold row count are derived "
+                "here and labelled derived; an S-scale "
+                "event is not declared here",
+        "provenance": _prov(
+            "proton_flux_secondary_6hour", now, evidence)}
+
+
+def _magnetometer_secondary_6hour(limit, fetch, now, evidence):
+    data = fetch(
+        "https://services.swpc.noaa.gov/json/goes/"
+        "secondary/magnetometers-6-hour.json")
+    if not isinstance(data, list) or not data:
+        raise ValueError(
+            "magnetometer 6hour secondary rung returned "
+            "no series")
+    rows = []
+    skipped_malformed = 0
+    for raw in data:
+        if not isinstance(raw, dict) or not isinstance(
+                raw.get("time_tag"), str):
+            skipped_malformed += 1
+            continue
+        satellite = raw.get("satellite")
+        arcjet = raw.get("arcjet_flag")
+        rows.append({
+            "time_tag": raw["time_tag"],
+            "satellite": satellite
+                if isinstance(satellite, int)
+                and not isinstance(satellite, bool)
+                else None,
+            "he": _to_float(raw.get("He")),
+            "hp": _to_float(raw.get("Hp")),
+            "hn": _to_float(raw.get("Hn")),
+            "total": _to_float(raw.get("total")),
+            "arcjet_flag": arcjet
+                if isinstance(arcjet, bool) else None,
+            "provenance": _prov(
+                "magnetometer_secondary_6hour", now, evidence)})
+    if not rows:
+        raise ValueError(
+            "magnetometer 6hour secondary rung returned "
+            "no series")
+    rows.sort(key=lambda r: r["time_tag"])
+    page = rows[-limit:]
+    totals = [r["total"] for r in rows
+              if r["total"] is not None]
+    return {
+        "ok": True, "action": "magnetometer_secondary_6hour",
+        "count": len(page), "matched_rows": len(rows),
+        "page_cap": limit,
+        "more_named": len(rows) > len(page),
+        "skipped_malformed_rows": skipped_malformed,
+        "latest": page[-1] if page else None,
+        "max_total_derived":
+            max(totals) if totals else None,
+        "mean_total_derived": (
+            sum(totals) / len(totals)
+            if totals else None),
+        "arcjet_rows_derived": sum(
+            1 for r in rows if r["arcjet_flag"] is True),
+        "rows": page,
+        "note": "GOES secondary magnetometer field "
+                "(He/Hp/Hn/total) 6-hour series as "
+                "published by SWPC; null field values, "
+                "a non-int satellite and a non-bool "
+                "arcjet_flag stay null; maximum/mean "
+                "total and arcjet-flag row count are "
+                "derived here and labelled derived",
+        "provenance": _prov(
+            "magnetometer_secondary_6hour", now, evidence)}
+
+
 def parse_ask(text: str) -> dict[str, Any]:
     t = " ".join((text or "").strip().split())
     if not t:
@@ -8609,6 +8830,36 @@ def parse_ask(text: str) -> dict[str, Any]:
         return {"action": "close_approach_detail",
                 "query": m.group(1).strip(), "days": 366,
                 "max_dist_au": 0.5}
+    if re.search(r"\b(secondary electron flux 6 hour|"
+                 r"secondary integral electrons 6 hour)\b",
+                 low):
+        out = {"action":
+               "electron_flux_secondary_6hour",
+               "limit": 10}
+        m = re.search(r"(\d+)\s+rows?", low)
+        if m:
+            out["limit"] = int(m.group(1))
+        return out
+    if re.search(r"\b(secondary proton flux 6 hour|"
+                 r"secondary integral protons 6 hour)\b",
+                 low):
+        out = {"action":
+               "proton_flux_secondary_6hour",
+               "limit": 10}
+        m = re.search(r"(\d+)\s+rows?", low)
+        if m:
+            out["limit"] = int(m.group(1))
+        return out
+    if re.search(r"\b(secondary magnetometer 6 hour|"
+                 r"secondary magnetometers 6 hour)\b",
+                 low):
+        out = {"action":
+               "magnetometer_secondary_6hour",
+               "limit": 10}
+        m = re.search(r"(\d+)\s+rows?", low)
+        if m:
+            out["limit"] = int(m.group(1))
+        return out
     if re.search(r"\b(differential electron flux 6 hour|"
                  r"differential electrons 6 hour)\b", low):
         out = {"action":
@@ -9396,6 +9647,12 @@ def space_observatory(
                              MAX_LIMIT,
                          "differential_proton_flux_6hour_page_cap":
                              MAX_LIMIT,
+                         "electron_flux_secondary_6hour_page_cap":
+                             MAX_LIMIT,
+                         "proton_flux_secondary_6hour_page_cap":
+                             MAX_LIMIT,
+                         "magnetometer_secondary_6hour_page_cap":
+                             MAX_LIMIT,
                          "observing_plan_kinds":
                              list(_PLAN_KINDS),
                          "pass_hours": f"1..{MAX_PASS_HOURS}",
@@ -9959,6 +10216,15 @@ def space_observatory(
         if action == "differential_proton_flux_6hour":
             return _differential_proton_flux_6hour(
                 limit_v, fetch, now, evidence)
+        if action == "electron_flux_secondary_6hour":
+            return _electron_flux_secondary_6hour(
+                limit_v, fetch, now, evidence)
+        if action == "proton_flux_secondary_6hour":
+            return _proton_flux_secondary_6hour(
+                limit_v, fetch, now, evidence)
+        if action == "magnetometer_secondary_6hour":
+            return _magnetometer_secondary_6hour(
+                limit_v, fetch, now, evidence)
         if action == "launches":
             return _launches(limit_v, fetch, now, evidence)
         if action == "neo":
@@ -10149,6 +10415,15 @@ def space_observatory(
                 ("differential_proton_flux_6hour",
                  lambda: _differential_proton_flux_6hour(
                      5, fetch, now, evidence)),
+                ("electron_flux_secondary_6hour",
+                 lambda: _electron_flux_secondary_6hour(
+                     5, fetch, now, evidence)),
+                ("proton_flux_secondary_6hour",
+                 lambda: _proton_flux_secondary_6hour(
+                     5, fetch, now, evidence)),
+                ("magnetometer_secondary_6hour",
+                 lambda: _magnetometer_secondary_6hour(
+                     5, fetch, now, evidence)),
             )
             for name, lane in lanes:
                 try:
@@ -10316,6 +10591,9 @@ def register(registry: Any) -> None:
             "(NOAA SWPC), GOES primary 6-hour "
             "integral electron flux and differential "
             "electron/proton flux series as published "
+            "(NOAA SWPC), GOES secondary 6-hour "
+            "integral electron/proton flux and "
+            "magnetometer series as published "
             "(NOAA SWPC), "
             "all with observer alt-az where a point is given, "
             "composed sky briefs, "
@@ -10383,6 +10661,9 @@ def register(registry: Any) -> None:
             "'electron flux 6 hour', "
             "'differential electron flux 6 hour', "
             "'differential proton flux 6 hour', "
+            "'secondary electron flux 6 hour', "
+            "'secondary proton flux 6 hour', "
+            "'secondary magnetometer 6 hour', "
             "'asteroids near earth', 'space weather', "
             "'exoplanets for TRAPPIST-1'. Actions: status|"
             "sources|iss|launches|neo|solar|exoplanet|sky_brief|"
@@ -10426,6 +10707,9 @@ def register(registry: Any) -> None:
             "electron_flux_6hour|"
             "differential_electron_flux_6hour|"
             "differential_proton_flux_6hour|"
+            "electron_flux_secondary_6hour|"
+            "proton_flux_secondary_6hour|"
+            "magnetometer_secondary_6hour|"
             "ask."),
         capability=Capability.NET_OUT,
         action_capabilities={
@@ -10507,6 +10791,9 @@ def register(registry: Any) -> None:
             "electron_flux_6hour": Capability.NET_OUT,
             "differential_electron_flux_6hour": Capability.NET_OUT,
             "differential_proton_flux_6hour": Capability.NET_OUT,
+            "electron_flux_secondary_6hour": Capability.NET_OUT,
+            "proton_flux_secondary_6hour": Capability.NET_OUT,
+            "magnetometer_secondary_6hour": Capability.NET_OUT,
             "ask": Capability.NET_OUT,
         },
         needs_brain=False,
@@ -10579,7 +10866,10 @@ def register(registry: Any) -> None:
                         "space.magnetometer_6hour",
                         "space.electron_flux_6hour",
                         "space.differential_electron_flux_6hour",
-                        "space.differential_proton_flux_6hour"],
+                        "space.differential_proton_flux_6hour",
+                        "space.electron_flux_secondary_6hour",
+                        "space.proton_flux_secondary_6hour",
+                        "space.magnetometer_secondary_6hour"],
             "cost": ["network", "local"],
             "latency": ["network", "local"],
             "idempotency": "true",
@@ -10632,7 +10922,10 @@ def register(registry: Any) -> None:
                       "magnetometer_6hour|"
                       "electron_flux_6hour|"
                       "differential_electron_flux_6hour|"
-                      "differential_proton_flux_6hour|ask",
+                      "differential_proton_flux_6hour|"
+                      "electron_flux_secondary_6hour|"
+                      "proton_flux_secondary_6hour|"
+                      "magnetometer_secondary_6hour|ask",
             "query": "str — exoplanet host/planet search, "
                      "satellite alias, planet name, eclipse "
                      "kind solar|lunar, star/constellation/"

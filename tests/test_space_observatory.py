@@ -1021,7 +1021,44 @@ DIFFERENTIAL_PROTON_6HOUR = [
     "malformed",
 ]
 
+ELECTRON_FLUX_SECONDARY_6HOUR = [
+    {"time_tag": "2026-12-26T04:00:00Z", "satellite": 18,
+     "flux": 2466.5, "energy": ">=2 MeV"},
+    {"time_tag": "2026-12-26T04:05:00Z", "satellite": 18,
+     "flux": 850.0, "energy": ">=2 MeV"},
+    {"time_tag": "2026-12-26T04:10:00Z", "satellite": "x",
+     "flux": None, "energy": None},
+    "malformed",
+]
+PROTON_FLUX_SECONDARY_6HOUR = [
+    {"time_tag": "2026-12-26T04:00:00Z", "satellite": 19,
+     "flux": 12.5, "energy": ">=10 MeV"},
+    {"time_tag": "2026-12-26T04:05:00Z", "satellite": 19,
+     "flux": 1.1447, "energy": ">=1 MeV"},
+    {"time_tag": "2026-12-26T04:10:00Z", "satellite": None,
+     "flux": None, "energy": None},
+    "malformed",
+]
+MAGNETOMETER_SECONDARY_6HOUR = [
+    {"time_tag": "2026-12-26T04:00:00Z", "satellite": 18,
+     "He": 9.9222, "Hp": 87.0119, "Hn": 18.3194,
+     "total": 89.4714, "arcjet_flag": False},
+    {"time_tag": "2026-12-26T04:01:00Z", "satellite": 18,
+     "He": 10.0, "Hp": 80.0, "Hn": 20.0,
+     "total": 100.0, "arcjet_flag": True},
+    {"time_tag": "2026-12-26T04:02:00Z", "satellite": "x",
+     "He": None, "Hp": None, "Hn": None,
+     "total": None, "arcjet_flag": "yes"},
+    "malformed",
+]
+
 def fetch(url):
+    if "secondary/integral-electrons-6-hour" in url:
+        return ELECTRON_FLUX_SECONDARY_6HOUR
+    if "secondary/integral-protons-6-hour" in url:
+        return PROTON_FLUX_SECONDARY_6HOUR
+    if "secondary/magnetometers-6-hour" in url:
+        return MAGNETOMETER_SECONDARY_6HOUR
     if "primary/integral-electrons-6-hour" in url:
         return ELECTRON_FLUX_6HOUR
     if "primary/differential-electrons-6-hour" in url:
@@ -3198,6 +3235,163 @@ class SpaceObservatorySuccessor13Tests(unittest.TestCase):
                        "solar_cycle_predicted"):
             self.assertIn(action, sources["sources"])
             self.assertIn("services.swpc.noaa.gov",
+                          sources["rungs"][action])
+        self.assertEqual(
+            sorted(sources["allowed_hosts"]),
+            ["api.wheretheiss.at", "celestrak.org",
+             "exoplanetarchive.ipac.caltech.edu",
+             "ll.thespacedevs.com",
+             "services.swpc.noaa.gov",
+             "ssd-api.jpl.nasa.gov"])
+
+
+class SpaceObservatorySuccessor24Tests(unittest.TestCase):
+    """Secondary electron/proton/magnetometer 6-hour.
+
+    Fixture shapes mirror the live payloads probed
+    2026-12-26 from services.swpc.noaa.gov/json/
+    goes/secondary/integral-electrons-6-hour.json,
+    integral-protons-6-hour.json and
+    magnetometers-6-hour.json; injected evidence
+    must read injected_fixture, never live. Same
+    tool, same hosts, no keys, census delta zero.
+    RTSW wind/mag 1m and NHATS exceed the sealed
+    1MB rung cap live and are not claimed; cap not
+    raised. LL2 launch_windows intermittent 429
+    debt named in the PR packet, no UUID guessed.
+    """
+
+    def test_electron_flux_secondary_6hour(self):
+        out = call("electron_flux_secondary_6hour",
+                   limit=2)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_rows"], 3)
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertEqual(out["max_flux_derived"], 2466.5)
+        self.assertEqual(
+            out["rows_ge_1000_pfu_derived"], 1)
+        self.assertIn("not assessed", out["note"])
+        self.assertIn("secondary", out["note"])
+        self.assertEqual(
+            out["rows"][0]["provenance"]["evidence"],
+            "injected_fixture")
+        full = call("electron_flux_secondary_6hour",
+                    limit=3)
+        self.assertIsNone(full["rows"][2]["flux"])
+        self.assertIsNone(full["rows"][2]["satellite"])
+
+    def test_proton_flux_secondary_6hour(self):
+        out = call("proton_flux_secondary_6hour", limit=2)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_rows"], 3)
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertEqual(out["max_flux_derived"], 12.5)
+        self.assertEqual(out["energies_derived"],
+                         [">=1 MeV", ">=10 MeV"])
+        self.assertEqual(
+            out["s1_threshold_rows_derived"], 1)
+        self.assertIn("not declared", out["note"])
+        self.assertEqual(
+            out["rows"][0]["provenance"]["evidence"],
+            "injected_fixture")
+        full = call("proton_flux_secondary_6hour",
+                    limit=3)
+        self.assertIsNone(full["rows"][2]["flux"])
+
+    def test_magnetometer_secondary_6hour(self):
+        out = call("magnetometer_secondary_6hour",
+                   limit=2)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_rows"], 3)
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertEqual(out["max_total_derived"], 100.0)
+        self.assertEqual(out["arcjet_rows_derived"], 1)
+        self.assertIn("secondary", out["note"])
+        self.assertEqual(
+            out["rows"][0]["provenance"]["evidence"],
+            "injected_fixture")
+        full = call("magnetometer_secondary_6hour",
+                    limit=3)
+        self.assertIsNone(full["rows"][2]["total"])
+        self.assertIsNone(full["rows"][2]["arcjet_flag"])
+
+    def test_successor24_caps_guard(self):
+        self.assertFalse(call(
+            "electron_flux_secondary_6hour",
+            limit=26)["ok"])
+        self.assertFalse(call(
+            "proton_flux_secondary_6hour", limit=0)["ok"])
+        self.assertFalse(call(
+            "magnetometer_secondary_6hour",
+            limit=True)["ok"])
+
+    def test_ask_parity_successor24(self):
+        self.assertEqual(
+            parse_ask(
+                "secondary electron flux 6 hour 5 rows"),
+            {"action": "electron_flux_secondary_6hour",
+             "limit": 5})
+        self.assertEqual(
+            parse_ask("secondary proton flux 6 hour"),
+            {"action": "proton_flux_secondary_6hour",
+             "limit": 10})
+        self.assertEqual(
+            parse_ask("secondary magnetometer 6 hour"),
+            {"action": "magnetometer_secondary_6hour",
+             "limit": 10})
+        # Predecessor routes unshadowed.
+        self.assertEqual(
+            parse_ask("electron flux 6 hour")["action"],
+            "electron_flux_6hour")
+        self.assertEqual(
+            parse_ask("proton flux 6 hour")["action"],
+            "proton_flux_6hour")
+        self.assertEqual(
+            parse_ask("magnetometer 6 hour")["action"],
+            "magnetometer_6hour")
+        self.assertEqual(
+            parse_ask("secondary electron flux")["action"],
+            "electron_flux_secondary")
+        self.assertEqual(
+            parse_ask("secondary proton flux")["action"],
+            "proton_flux_secondary")
+        self.assertEqual(
+            parse_ask("secondary magnetometer")["action"],
+            "magnetometer_secondary")
+        out = call(
+            "ask", text="secondary electron flux 6 hour")
+        self.assertTrue(out["ok"], out)
+
+    def test_sky_brief_includes_successor24_lanes(self):
+        out = call("sky_brief", latitude=6.45,
+                   longitude=3.39)
+        self.assertTrue(out["ok"], out)
+        for lane in ("electron_flux_secondary_6hour",
+                     "proton_flux_secondary_6hour",
+                     "magnetometer_secondary_6hour",
+                     "differential_proton_flux_6hour"):
+            self.assertTrue(out[lane]["ok"], lane)
+            self.assertNotIn(lane, out["rungs_failed"])
+
+    def test_status_sources_register_graph_surface(self):
+        status = call("status")
+        for action in ("electron_flux_secondary_6hour",
+                       "proton_flux_secondary_6hour",
+                       "magnetometer_secondary_6hour"):
+            self.assertIn(action, status["actions"])
+            self.assertIn(action, ACTIONS)
+        self.assertEqual(
+            status["caps"][
+                "electron_flux_secondary_6hour_page_cap"],
+            25)
+        sources = call("sources")
+        for action in ("electron_flux_secondary_6hour",
+                       "proton_flux_secondary_6hour",
+                       "magnetometer_secondary_6hour"):
+            self.assertIn(action, sources["sources"])
+            self.assertIn("services.swpc.noaa.gov",
+                          sources["rungs"][action])
+            self.assertIn("secondary",
                           sources["rungs"][action])
         self.assertEqual(
             sorted(sources["allowed_hosts"]),
