@@ -282,7 +282,37 @@ def _is_ssrf_refusal(error_text: str) -> bool:
     never proves a link dead and never condemns the URL in the
     failure memory (wave 31 cobalt)."""
     text = (error_text or "").lower()
-    return "ssrf block" in text or "private address" in text
+    return ("ssrf block" in text or "ssrf_block" in text
+            or "private address" in text)
+
+
+def _is_size_cap_refusal(error_text: str) -> bool:
+    """True when a stage error is a during-transfer cap abort
+    (kit/swarm ``size_cap``, yt-dlp ``max-filesize``, core
+    HttpClient's body-cap error).
+
+    Like an SSRF refusal, that is this box's policy speaking,
+    never evidence about the link: it must not prove the link
+    dead or condemn the URL in the failure memory — the same
+    URL under a larger/no cap is a different fetch."""
+    text = (error_text or "").lower()
+    return any(marker in text for marker in (
+        "size_cap", "max-filesize", "max_filesize",
+        "exceeds cap", "exceeds the cap", "body exceeds",
+        "larger than max", "over the cap"))
+
+
+def _cap_kwargs(max_bytes: int | None) -> dict[str, int]:
+    """``{"max_bytes": cap}`` iff a positive cap was named.
+
+    The iff is the contract: no cap named (None/0 — H-22
+    unlimited) means kit/swarm/direct calls keep their exact
+    historical shape, injected doubles included."""
+    try:
+        cap = int(max_bytes) if max_bytes else 0
+    except (TypeError, ValueError):
+        return {}
+    return {"max_bytes": cap} if cap > 0 else {}
 
 
 #: A connector-classified SoundCloud block, as journaled on a stage
@@ -1181,7 +1211,8 @@ class MediaDownloader:
     def _auth_retry_after_login_block(
             self, report: DownloadReport, url: str, target_dir: Path,
             audio_only: bool, format_spec: str, timeout: float,
-            budget: dict[str, float]) -> bool:
+            budget: dict[str, float],
+            max_bytes: int | None = None) -> bool:
         """The login-block retry (B5): the connector stage just
         reported a classified ``login`` block — the site itself
         says this content needs a signed-in account.  Resolve the
@@ -1215,7 +1246,8 @@ class MediaDownloader:
             self._login_block_note(report, desc, auth)
             return False
         return self._stage_direct(report, url, target_dir, audio_only,
-                                  format_spec, timeout, budget)
+                                  format_spec, timeout, budget,
+                                  **_cap_kwargs(max_bytes))
 
     # ── source growth: outcomes + discovery (Pass #86) ────────────────
 
@@ -1502,7 +1534,8 @@ class MediaDownloader:
             for entry in report.stages[since:]:
                 if entry.error_class != FailureKind.SITE_ERROR.value:
                     continue
-                if _is_ssrf_refusal(entry.error or ""):
+                if _is_ssrf_refusal(entry.error or "") \
+                        or _is_size_cap_refusal(entry.error or ""):
                     continue
                 text = (entry.error or "").lower()
                 if any(m in text for m in _DEAD_LINK_MARKERS):
@@ -1517,7 +1550,8 @@ class MediaDownloader:
                        budget: dict[str, float],
                        page_url: str = "",
                        swarm: bool = False,
-                       swarm_min_bytes: int | None = None) -> bool:
+                       swarm_min_bytes: int | None = None,
+                       max_bytes: int | None = None) -> bool:
         """Dispatch one chain stage by name (the chain's real stage
         vocabulary).  Used for the canonical order and for the
         learned-path-first attempt (Pass #87).  ``swarm`` /
@@ -1545,22 +1579,25 @@ class MediaDownloader:
             # pre-swarm signature (fixed args, no **kwargs) still
             # works — the swarm must never break a download that
             # never asked for it.
-            if swarm or swarm_min_bytes is not None:
+            if swarm or swarm_min_bytes is not None or max_bytes:
                 return self._stage_direct(
                     report, url, target_dir, audio_only, format_spec,
                     timeout, budget, swarm=swarm,
-                    swarm_min_bytes=swarm_min_bytes)
+                    swarm_min_bytes=swarm_min_bytes,
+                    **_cap_kwargs(max_bytes))
             return self._stage_direct(report, url, target_dir,
                                       audio_only, format_spec, timeout,
                                       budget)
         if stage == "kit":
             return self._stage_kit(report, url, target_dir, audio_only,
                                    budget, swarm=swarm,
-                                   swarm_min_bytes=swarm_min_bytes)
+                                   swarm_min_bytes=swarm_min_bytes,
+                                   **_cap_kwargs(max_bytes))
         if stage == "connector":
             if self._stage_connector(report, url, target_dir,
                                      audio_only, budget,
-                                     page_url=page_url):
+                                     page_url=page_url,
+                                     **_cap_kwargs(max_bytes)):
                 return True
             # A classified login block from the connector is the
             # site itself saying this content needs a signed-in
@@ -1569,10 +1606,16 @@ class MediaDownloader:
             # the LOGIN failure and stops the chain.
             return self._auth_retry_after_login_block(
                 report, url, target_dir, audio_only, format_spec,
-                timeout, budget)
+                timeout, budget, **_cap_kwargs(max_bytes))
         if stage == "proxy":
             return self._stage_proxy(report, url, target_dir, audio_only,
-                                     format_spec, timeout, budget)
+                                     format_spec, timeout, budget,
+                                     **_cap_kwargs(max_bytes))
+        # Residual, named: rendered/browser capture fetches through
+        # a tab session and takes no during-transfer cap in this
+        # slice — a cap named by the caller is backstopped
+        # post-download by the service size policy, not enforced
+        # mid-capture here.
         if stage == "rendered":
             return self._stage_rendered(report, url, target_dir,
                                         audio_only, page_url or url,
@@ -1809,7 +1852,8 @@ class MediaDownloader:
                  page_url: str = "", timeout: float = 1800.0,
                  title_hint: str = "",
                  swarm: bool = False,
-                 swarm_min_bytes: int | None = None) -> DownloadReport:
+                 swarm_min_bytes: int | None = None,
+                 max_bytes: int | None = None) -> DownloadReport:
         """Run the fallback chain.  Never raises — returns a report.
 
         ``swarm`` opts into the parallel segmented fetch for direct
@@ -1821,6 +1865,15 @@ class MediaDownloader:
         same chunking, same journaling — falling through to yt-dlp's
         own download when there is nothing to swarm (a playlist,
         merged streams, a segmented playlist) or the swarm refuses.
+
+        ``max_bytes`` (iff a positive cap is named) is threaded
+        during-transfer to the kit, swarm and direct (yt-dlp /
+        direct-HTTP) rungs, connector kit/HLS and the proxy rung.
+        Residuals, named: rendered/browser capture takes no
+        mid-capture cap (service post-check backstops), and
+        yt-dlp extractor-internal fetches are bounded only by
+        its advisory max-filesize.  No cap named = unlimited,
+        exactly as before (H-22).
         """
         started = time.perf_counter()
         report = DownloadReport(url=url or "")
@@ -2093,7 +2146,8 @@ class MediaDownloader:
                             target_dir, audio_only, format_spec,
                             timeout, budget, page_url,
                             swarm=swarm,
-                            swarm_min_bytes=swarm_min_bytes):
+                            swarm_min_bytes=swarm_min_bytes,
+                            **_cap_kwargs(max_bytes)):
                         return self._succeed(report, started,
                                              format_facts,
                                              audio_only=audio_only)
@@ -2163,7 +2217,8 @@ class MediaDownloader:
                         stage_name, report, work_url, target_dir,
                         audio_only, format_spec, timeout, budget,
                         page_url, swarm=swarm,
-                        swarm_min_bytes=swarm_min_bytes):
+                        swarm_min_bytes=swarm_min_bytes,
+                        **_cap_kwargs(max_bytes)):
                     return self._succeed(report, started, format_facts,
                                          audio_only=audio_only)
                 if self._stage_proved_dead_link(
@@ -2221,7 +2276,8 @@ class MediaDownloader:
         # either — those return before this point.
         stage_kinds = [s.error_class for s in report.stages
                        if s.error_class
-                       and not _is_ssrf_refusal(s.error or "")]
+                       and not _is_ssrf_refusal(s.error or "")
+                       and not _is_size_cap_refusal(s.error or "")]
         recordable = [k for k in stage_kinds
                       if k not in (FailureKind.LOCAL_WRITE_ERROR.value,
                                    FailureKind.DEPENDENCY_MISSING.value)]
@@ -2260,7 +2316,8 @@ class MediaDownloader:
                       format_spec: str, timeout: float,
                       budget: dict[str, float], *,
                       swarm: bool = False,
-                      swarm_min_bytes: int | None = None) -> bool:
+                      swarm_min_bytes: int | None = None,
+                      max_bytes: int | None = None) -> bool:
         """Current behavior, with retry + backoff on network failures.
 
         When ``swarm`` is opted in, an extractor URL tries the
@@ -2274,7 +2331,7 @@ class MediaDownloader:
 
         if swarm and self._attempt_swarm_extracted(
                 report, url, target_dir, audio_only, format_spec,
-                budget, swarm_min_bytes):
+                budget, swarm_min_bytes, **_cap_kwargs(max_bytes)):
             return True
 
         tracker = self._tracker()
@@ -2292,6 +2349,7 @@ class MediaDownloader:
                     audio_only=audio_only, timeout=timeout,
                     cookies_file=self._cookies_file(url),
                     progress=self._job_progress("direct"),
+                    **_cap_kwargs(max_bytes),
                     **self._progress_kwargs(tracker))
             except Exception as exc:  # noqa: BLE001
                 kind = classify_failure(exc)
@@ -2357,7 +2415,8 @@ class MediaDownloader:
                    target_dir: Path, audio_only: bool,
                    budget: dict[str, float], *,
                    swarm: bool = False,
-                   swarm_min_bytes: int | None = None) -> bool:
+                   swarm_min_bytes: int | None = None,
+                   max_bytes: int | None = None) -> bool:
         """The download kit's resumable fetch, in the chain.
 
         Engages only when the matched source descriptor says the URL
@@ -2385,7 +2444,8 @@ class MediaDownloader:
         if swarm:
             swarm_attempted = True
             if self._attempt_swarm(report, url, dest, budget,
-                                   swarm_min_bytes):
+                                   swarm_min_bytes,
+                                   **_cap_kwargs(max_bytes)):
                 return True
         t0 = time.perf_counter()
         try:
@@ -2395,9 +2455,11 @@ class MediaDownloader:
                 result = kit.download(
                     url, dest,
                     progress=lambda received, expected:
-                        tracker.report_bytes(received, expected))
+                        tracker.report_bytes(received, expected),
+                    **_cap_kwargs(max_bytes))
             else:
-                result = kit.download(url, dest)
+                result = kit.download(url, dest,
+                                      **_cap_kwargs(max_bytes))
         except Exception as exc:  # noqa: BLE001 - a stage reports, never raises
             result = None
             error = _err_text(exc)
@@ -2450,7 +2512,8 @@ class MediaDownloader:
                                  url: str, target_dir: Path,
                                  audio_only: bool, format_spec: str,
                                  budget: dict[str, float],
-                                 swarm_min_bytes: int | None) -> bool:
+                                 swarm_min_bytes: int | None,
+                                 max_bytes: int | None = None) -> bool:
         """Try the swarm for an extractor URL.
 
         The page URL resolves to its single direct file URL through
@@ -2499,12 +2562,14 @@ class MediaDownloader:
         dest = target_dir / _safe_name(file_url, audio_only)
         return self._attempt_swarm(
             report, file_url, dest, budget, swarm_min_bytes,
-            title=str((resolved or {}).get("title") or ""))
+            title=str((resolved or {}).get("title") or ""),
+            **_cap_kwargs(max_bytes))
 
     def _attempt_swarm(self, report: DownloadReport, url: str,
                        dest: Path, budget: dict[str, float],
                        swarm_min_bytes: int | None, *,
-                       title: str = "") -> bool:
+                       title: str = "",
+                       max_bytes: int | None = None) -> bool:
         """Try the parallel segmented fetch for a direct file URL.
 
         True only when the swarm landed the file.  A refusal (the
@@ -2527,7 +2592,7 @@ class MediaDownloader:
                 min_swarm_bytes=(swarm_min_bytes
                                  if swarm_min_bytes is not None
                                  else DEFAULT_MIN_SWARM_BYTES),
-                tracker=tracker)
+                tracker=tracker, **_cap_kwargs(max_bytes))
         except Exception as exc:  # noqa: BLE001 — a stage reports
             lat = time.perf_counter() - t0
             kind = classify_failure(exc)
@@ -2714,7 +2779,8 @@ class MediaDownloader:
     def _stage_connector(self, report: DownloadReport, url: str,
                          target_dir: Path, audio_only: bool,
                          budget: dict[str, float],
-                         page_url: str = "") -> bool:
+                         page_url: str = "",
+                         max_bytes: int | None = None) -> bool:
         """The connector's own resolved stream as a download rung.
 
         Engages only when the matched site descriptor declares a
@@ -2797,7 +2863,8 @@ class MediaDownloader:
             return False
         if protocol == "hls":
             return self._connector_hls(report, final, target_dir,
-                                       title, t0, budget, desc)
+                                       title, t0, budget, desc,
+                                       **_cap_kwargs(max_bytes))
         dest = target_dir / _safe_name(
             str(track.get("permalink_url") or act_url), audio_only=True)
         try:
@@ -2807,9 +2874,11 @@ class MediaDownloader:
                 result = kit.download(
                     final, dest,
                     progress=lambda received, expected:
-                        tracker.report_bytes(received, expected))
+                        tracker.report_bytes(received, expected),
+                    **_cap_kwargs(max_bytes))
             else:
-                result = kit.download(final, dest)
+                result = kit.download(final, dest,
+                                      **_cap_kwargs(max_bytes))
         except Exception as exc:  # noqa: BLE001 - a stage reports
             result = None
             error = _err_text(exc)
@@ -2854,7 +2923,8 @@ class MediaDownloader:
 
     def _connector_hls(self, report: DownloadReport, playlist_url: str,
                        target_dir: Path, title: str, t0: float,
-                       budget: dict[str, float], desc: Any) -> bool:
+                       budget: dict[str, float], desc: Any,
+                       max_bytes: int | None = None) -> bool:
         """An HLS stream URL from the connector, fetched through the
         direct backend (yt-dlp/ffmpeg speak HLS natively)."""
         from ..tools.media import download as direct_download
@@ -2867,6 +2937,7 @@ class MediaDownloader:
                 audio_only=True, timeout=self.stage_timeout,
                 cookies_file="",
                 progress=self._job_progress("connector"),
+                **_cap_kwargs(max_bytes),
                 **self._progress_kwargs(self._tracker()))
         except Exception as exc:  # noqa: BLE001 — a stage reports
             lat = time.perf_counter() - t0
@@ -3074,7 +3145,8 @@ class MediaDownloader:
     def _stage_proxy(self, report: DownloadReport, url: str,
                      target_dir: Path, audio_only: bool,
                      format_spec: str, timeout: float,
-                     budget: dict[str, float]) -> bool:
+                     budget: dict[str, float],
+                     max_bytes: int | None = None) -> bool:
         """Retry through the proxy lab.  A failing proxy is demoted;
         the download moves on to the next one."""
         from ..tools.media import download as direct_download
@@ -3153,7 +3225,7 @@ class MediaDownloader:
                     audio_only=audio_only, timeout=timeout,
                     cookies_file=self._cookies_file(url),
                     progress=self._job_progress("proxy"),
-                    proxy=proxy_url,
+                    proxy=proxy_url, **_cap_kwargs(max_bytes),
                     **self._progress_kwargs(self._tracker()))
             except Exception as exc:  # noqa: BLE001 — demote, don't die
                 kind = classify_failure(exc)
@@ -4549,7 +4621,8 @@ def _fetch_gif(source_path: str, dest_dir: Path, *,
 
 
 def _fetch_youtube_thumbnail(url: str, dl: MediaDownloader,
-                             dest_dir: Path, timeout: float
+                             dest_dir: Path, timeout: float,
+                             max_bytes: int | None = None
                              ) -> tuple[str, str]:
     """A YouTube link's poster image, via the video organ's oEmbed
     lookup — the link's own thumbnail, never a guessed URL.
@@ -4580,7 +4653,8 @@ def _fetch_youtube_thumbnail(url: str, dl: MediaDownloader,
                 record_failure("_fetch_youtube_thumbnail.probe", e)
         if not thumb:
             return "", "no thumbnail on the video record"
-        report = dl.download(thumb, dest_dir=dest_dir, timeout=timeout)
+        report = dl.download(thumb, dest_dir=dest_dir, timeout=timeout,
+                             **_cap_kwargs(max_bytes))
         if not report.ok or not report.path:
             return "", report.likely_cause or "thumbnail did not land"
         if _fetch_kind_of_path(report.path) != "image":
@@ -4601,7 +4675,8 @@ def fetch_media(url: str, want: str = "video", quality: str = "best",
                 swarm: bool = False,
                 swarm_min_bytes: int | None = None,
                 format_spec: str = "",
-                page_url: str = "") -> FetchMediaResult:
+                page_url: str = "",
+                max_bytes: int | None = None) -> FetchMediaResult:
     """Fetch one pasted link as the requested format.  Never raises.
 
     The wrapper below is the guarantee: any unexpected failure
@@ -4615,7 +4690,7 @@ def fetch_media(url: str, want: str = "video", quality: str = "best",
             downloader=downloader, dest_dir=dest_dir, timeout=timeout,
             gif_seconds=gif_seconds, gif_width=gif_width, swarm=swarm,
             swarm_min_bytes=swarm_min_bytes, format_spec=format_spec,
-            page_url=page_url)
+            page_url=page_url, **_cap_kwargs(max_bytes))
     except Exception as e:  # noqa: BLE001
         record_failure("fetch_media", e)
         result = FetchMediaResult(url=url or "", want=want or "video",
@@ -4638,7 +4713,8 @@ def _fetch_media_inner(url: str, want: str = "video",
                        swarm: bool = False,
                        swarm_min_bytes: int | None = None,
                        format_spec: str = "",
-                       page_url: str = ""
+                       page_url: str = "",
+                       max_bytes: int | None = None
                        ) -> FetchMediaResult:
     """The fetch itself — see :func:`fetch_media` for the contract.
 
@@ -4734,7 +4810,7 @@ def _fetch_media_inner(url: str, want: str = "video",
         "music.youtube.com", "youtu.be", "www.youtu.be")
     if result.want == "image" and _is_youtube:
         thumb_path, _reason = _fetch_youtube_thumbnail(
-            url, dl, target_dir, timeout)
+            url, dl, target_dir, timeout, **_cap_kwargs(max_bytes))
         if _reason:
             result.stages.append(f"youtube-thumbnail — {_reason}")
         if thumb_path:
@@ -4767,7 +4843,8 @@ def _fetch_media_inner(url: str, want: str = "video",
     report = dl.download(
         url, dest_dir=dest_dir, audio_only=(result.want == "audio"),
         format_spec=applied_spec, timeout=timeout, swarm=swarm,
-        swarm_min_bytes=swarm_min_bytes, page_url=page_url)
+        swarm_min_bytes=swarm_min_bytes, page_url=page_url,
+        **_cap_kwargs(max_bytes))
     # Defensive report mapping: the chain returns a DownloadReport,
     # but callers (and their fakes) may hand back a thinner shape —
     # a missing attribute is never a crash, it is an unknown field.

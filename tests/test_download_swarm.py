@@ -589,3 +589,165 @@ def test_download_swarm_flag_reaches_downloader(tmp_path):
     job = shared_registry().collect(snaps[-1]["id"], timeout=10)
     assert job is not None and job.done()
     assert job.result["delivered"] is True
+
+
+# ── slice 5: guarded transport, cap, segment overrun abort ───────────
+
+
+def test_slice5_swarm_cap_refused_at_head_no_bytes_fetched(tmp_path):
+    server = FakeRangeServer(DATA)
+    dest = tmp_path / "big.mp4"
+    report = _swarm(server).download(
+        URL, dest, workers=4, min_swarm_bytes=1 << 20,
+        max_bytes=len(DATA) - 1)
+    assert report.ok is False
+    assert report.error_code == "size_cap"
+    assert "size_cap" in report.refused_reason
+    assert server.fetched == []  # no segment byte fetched
+    assert not dest.exists()
+    assert not Path(str(dest) + ".swarm.json").exists()
+    assert list(tmp_path.glob("*.part-*")) == []
+
+
+def test_slice5_swarm_cap_at_total_still_downloads(tmp_path):
+    data = os.urandom(2 << 20)
+    server = FakeRangeServer(data)
+    dest = tmp_path / "big.mp4"
+    report = _swarm(server).download(
+        URL, dest, workers=2, min_swarm_bytes=1 << 20,
+        max_bytes=len(data))
+    assert report.ok, report.error or report.refused_reason
+    assert dest.read_bytes() == data
+    assert list(tmp_path.glob("*.swarm.part")) == []
+
+
+def test_slice5_swarm_ssrf_refused_before_head(tmp_path):
+    head_calls = []
+    server = FakeRangeServer(DATA)
+
+    def head(url):
+        head_calls.append(url)
+        return server.head(url)
+
+    swarm = ds.SwarmDownloader(
+        head=head, get_range_stream=server.get_range_stream)
+    report = swarm.download("http://127.0.0.1/big.mp4",
+                            tmp_path / "big.mp4",
+                            min_swarm_bytes=1 << 20)
+    assert report.ok is False
+    assert report.error_code == "ssrf_block"
+    assert head_calls == []
+
+
+def test_slice5_segment_overrun_aborts_during_transfer(tmp_path):
+    data = os.urandom(2 << 20)
+    pulled_past = []
+
+    def overrunning_stream(url, start, end, headers=None):
+        # One chunk already overruns the segment; a transport that
+        # kept pulling would ask for the next piece too.
+        yield data[start:end + 1] + b"X"
+        pulled_past.append((start, end))
+        yield b"more"
+
+    server = FakeRangeServer(data)
+    swarm = ds.SwarmDownloader(head=server.head,
+                               get_range_stream=overrunning_stream)
+    dest = tmp_path / "big.mp4"
+    report = swarm.download(URL, dest, workers=2,
+                            min_swarm_bytes=1 << 20)
+    assert report.ok is False
+    assert report.error_code == "range_refused"
+    assert "overran" in report.refused_reason
+    assert pulled_past == []  # aborted during, never pulled further
+    assert not dest.exists()
+    assert list(tmp_path.glob("*.part-*")) == []
+
+
+def test_slice5_swarm_status_and_content_range_discipline(tmp_path):
+    from contextlib import contextmanager
+
+    data = os.urandom(2 << 20)
+    server = FakeRangeServer(data)
+
+    @contextmanager
+    def whole_file_200(url, start, end):
+        yield 200, {}, iter([data[start:end + 1]])
+
+    swarm = ds.SwarmDownloader(head=server.head,
+                               open_range=whole_file_200)
+    dest = tmp_path / "big.mp4"
+    report = swarm.download(URL, dest, workers=2,
+                            min_swarm_bytes=1 << 20)
+    assert report.ok is False
+    assert report.error_code == "range_refused"
+    assert "206" in report.refused_reason
+    assert not dest.exists()
+
+    @contextmanager
+    def lying_range(url, start, end):
+        yield (206,
+               {"content-range": f"bytes 0-{end}/{len(data)}"},
+               iter([data[start:end + 1]]))
+
+    swarm2 = ds.SwarmDownloader(head=server.head,
+                                open_range=lying_range)
+    report2 = swarm2.download(URL, dest, workers=2,
+                              min_swarm_bytes=1 << 20)
+    assert report2.ok is False
+    assert report2.error_code == "range_refused"
+    assert not dest.exists()
+
+
+def test_slice5_swarm_default_transport_rides_guarded_client(tmp_path):
+    data = os.urandom(2 << 20)
+    seen = []
+    lock = threading.Lock()
+
+    class FakeStream:
+        def __init__(self, start, end):
+            self.status = 206
+            self.headers = {
+                "content-range": f"bytes {start}-{end}/{len(data)}"}
+            self._chunks = [data[start:end + 1]]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def __iter__(self):
+            return iter(self._chunks)
+
+    class FakeClient:
+        def head(self, url, headers=None, timeout=None):
+            return SimpleNamespace(
+                status=200, url=url,
+                headers={"content-length": str(len(data)),
+                         "etag": "etag-1",
+                         "last-modified":
+                         "Mon, 01 Jan 2024 00:00:00 GMT",
+                         "accept-ranges": "bytes"})
+
+        def open_stream(self, method, url, headers=None,
+                        timeout=None, max_bytes=0, chunk_bytes=0):
+            range_hdr = (headers or {}).get("Range", "")
+            start_s, end_s = range_hdr.split("=")[1].split("-")
+            start, end = int(start_s), int(end_s)
+            with lock:
+                seen.append((range_hdr, max_bytes))
+            return FakeStream(start, end)
+
+    swarm = ds.SwarmDownloader(http_client=FakeClient())
+    dest = tmp_path / "big.mp4"
+    report = swarm.download(URL, dest, workers=2,
+                            min_swarm_bytes=1 << 20,
+                            max_bytes=len(data))
+    assert report.ok, report.error or report.refused_reason
+    assert dest.read_bytes() == data
+    # Every segment fetch carried its Range and its segment-size cap.
+    assert sorted(seen) == sorted([
+        (f"bytes={s}-{e}", e - s + 1)
+        for s, e in ds.plan_segments(len(data), 2)])
+    assert list(tmp_path.glob("*.swarm.part")) == []

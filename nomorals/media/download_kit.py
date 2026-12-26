@@ -40,13 +40,13 @@ import re
 import shutil
 import tempfile
 import time
-import urllib.parse
-import urllib.request
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import Any, Callable
 
+from ..core.http import HttpClient, validate_public_url
 from ..core.logging_setup import get_logger
 from .source_registry import DEFAULT_REGISTRY, Licence, SourceRegistry
 from .download_kit_failures import record_failure
@@ -432,6 +432,53 @@ class ResumeReport:
     validators: dict[str, str] = field(default_factory=dict)
     error: str = ""
     sha256: str = ""
+    #: Machine-readable refusal/failure name: "size_cap",
+    #: "ssrf_block", "truncated", "total_mismatch", "range_mismatch",
+    #: "head_failed", "fetch_failed", ... ("" on success).
+    error_code: str = ""
+    #: Known total size (0 = the server never named one).
+    total_bytes: int = 0
+    #: True when success rests on measured bytes only — no total was
+    #: ever named to check against.  Named, never hidden.
+    total_unknown: bool = False
+    #: The ``<dest>.part`` partial kept for resume ("" when none).
+    part_path: str = ""
+
+
+#: A ``.part`` with no resume meta (or a meta with no ``.part`` and no
+#: legacy dest) older than this is an orphan and is cleaned up at the
+#: next download of that dest.  Recent orphans are NEVER deleted by
+#: cleanup — they may belong to an active download; only an explicit
+#: download of that same dest may discard its own partial.
+ORPHAN_PART_MAX_AGE_S = 24 * 3600.0
+
+_CONTENT_RANGE_RE = re.compile(
+    r"^bytes\s+(\d+)-(\d+)/(\d+|\*)$", re.IGNORECASE)
+
+
+def _parse_content_range(
+        value: str) -> tuple[int, int, int | None] | None:
+    """``bytes start-end/total`` → (start, end, total|None)."""
+    match = _CONTENT_RANGE_RE.match(str(value or "").strip())
+    if not match:
+        return None
+    total = None if match.group(3) == "*" else int(match.group(3))
+    return int(match.group(1)), int(match.group(2)), total
+
+
+def _header(headers: dict[str, Any] | None, name: str) -> str:
+    for key, value in (headers or {}).items():
+        if str(key).lower() == name.lower():
+            return str(value)
+    return ""
+
+
+class _SizeCapAbort(Exception):
+    """The named cap was crossed during transfer (kit-internal)."""
+
+
+class _RangeMismatch(Exception):
+    """Status/Content-Range did not honour the requested range."""
 
 
 def _call_progress(progress: Callable[[int, int | None], None],
@@ -443,6 +490,55 @@ def _call_progress(progress: Callable[[int, int | None], None],
         record_failure("ResumeDownloader.progress", e)
 
 
+def _hash_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _cleanup_stale_orphans(dest_p: Path, part_p: Path, meta_p: Path,
+                           max_age_s: float | None) -> list[str]:
+    """Remove a STALE orphan ``.part``/meta for *dest_p*; return paths.
+
+    Orphan means exactly one half of the resume pair exists: a
+    ``.part`` with no meta (unprovable bytes), or a meta with neither
+    a ``.part`` nor a legacy dest partial to bind.  Both halves
+    present is a resume candidate whatever its age (validators, not
+    age, decide trust) and is never cleaned here.  A recent orphan
+    is never deleted either — it may be an active download's; only
+    orphans older than *max_age_s* go.  Best-effort: failures are
+    recorded in the failure ledger, never raised.
+    """
+    if max_age_s is None or max_age_s < 0:
+        return []
+    part_exists = part_p.is_file()
+    meta_exists = meta_p.is_file()
+    if part_exists and meta_exists:
+        return []
+    if meta_exists and not part_exists and dest_p.is_file():
+        return []  # meta may bind a legacy partial at dest itself
+    orphan = part_p if part_exists else meta_p if meta_exists else None
+    if orphan is None:
+        return []
+    try:
+        age = time.time() - orphan.stat().st_mtime
+    except OSError as e:
+        record_failure("ResumeDownloader.download:orphan_stat", e)
+        return []
+    if age <= max_age_s:
+        return []  # recent/active — cleanup never deletes it
+    try:
+        orphan.unlink()
+    except OSError as e:
+        record_failure("ResumeDownloader.download:orphan_cleanup", e)
+        return []
+    _log.info("resume: removed stale orphan %s (age %.0fs)",
+              orphan.name, age)
+    return [str(orphan)]
+
+
 class ResumeDownloader:
     """Resume with ETag / Last-Modified verification.
 
@@ -451,194 +547,520 @@ class ResumeDownloader:
     byte 0 — never splice.  A splice across a changed file is silent
     corruption; this class would rather re-download than corrupt.
 
-    Transports are injectable (``head`` / ``get_range``) so tests can
-    drive the validator logic without a network."""
+    Slice 5 fetch hardening: the default transports ride core's
+    guarded :class:`~nomorals.core.http.HttpClient` (SSRF per hop,
+    manual redirects, proxy chain, checked-IP dialing) — never bare
+    urllib.  Bytes land in ``<dest>.part`` in the SAME directory as
+    dest (same filesystem) and are atomically renamed onto dest only
+    after the total checks out, so dest never holds a partial.  The
+    resume meta is URL- and total-bound; a meta without a URL (the
+    pre-slice-5 shape) is unprovable and restarts.  A resume answered
+    200 instead of 206 truncates and restarts from that very body —
+    never appends.  A named ``max_bytes`` cap is refused at HEAD and
+    enforced during transfer; no cap named means no cap imposed.
+
+    Transports are injectable (``head`` / ``get_range`` /
+    ``get_range_stream`` / ``open_range``) so tests can drive the
+    validator logic without a network.  ``open_range(url, start,
+    end)`` returns a context manager yielding ``(status, headers,
+    chunks)`` — the seam that can surface 206/Content-Range; the
+    legacy chunk-only seams carry no status and are trusted for
+    range honesty (total/cap truth still applies)."""
 
     def __init__(self, *,
                  head: Callable[[str], dict[str, Any]] | None = None,
                  get_range: Callable[..., bytes] | None = None,
-                 get_range_stream: Callable[..., Any] | None = None) -> None:
+                 get_range_stream: Callable[..., Any] | None = None,
+                 open_range: Callable[..., Any] | None = None,
+                 http_client: Any | None = None,
+                 allow_private_ips: bool = False) -> None:
         self._head = head or self._default_head
         self._get_range = get_range or self._default_get_range
         # Streaming transport (Play & Downloads P1): yields the body in
         # pieces so progress reports bytes AS THEY LAND.  An explicitly
         # injected stream wins; a caller who injected only the legacy
         # one-shot ``get_range`` keeps that exact behaviour (its bytes
-        # arrive as a single piece); everyone else gets the streaming
-        # urllib default below.
+        # arrive as a single piece); everyone else gets the guarded
+        # streaming default below.
         self._get_range_stream = get_range_stream
+        self._open_range_injected = open_range
+        self._http_client = http_client
+        self._allow_private_ips = allow_private_ips
         self._legacy_range_only = get_range is not None \
-            and get_range_stream is None
+            and get_range_stream is None and open_range is None
 
-    # ── default transports (urllib) ──
-    @staticmethod
-    def _default_head(url: str) -> dict[str, Any]:
-        req = urllib.request.Request(url, method="HEAD",
-                                     headers={"User-Agent": "DevonBot/1.0"})
-        with urllib.request.urlopen(req, timeout=20.0) as resp:
-            return {"status": resp.status,
-                    "etag": resp.headers.get("ETag", ""),
-                    "last_modified": resp.headers.get("Last-Modified", ""),
-                    "content_length": resp.headers.get("Content-Length", ""),
-                    "accept_ranges": resp.headers.get("Accept-Ranges", "")}
+    # ── default transports (guarded core HttpClient) ──
+    def _client(self, timeout: float) -> Any:
+        if self._http_client is not None:
+            return self._http_client
+        return HttpClient(timeout=timeout, user_agent="DevonBot/1.0",
+                          allow_private_ips=self._allow_private_ips)
 
-    @staticmethod
-    def _default_get_range(url: str, start: int, end: int | None,
-                           headers: dict[str, str] | None = None) -> bytes:
-        hdrs = {"User-Agent": "DevonBot/1.0"}
+    def _default_head(self, url: str) -> dict[str, Any]:
+        resp = self._client(20.0).head(
+            url, headers={"Accept-Encoding": "identity"}, timeout=20.0)
+        headers = {str(k).lower(): str(v)
+                   for k, v in (resp.headers or {}).items()}
+        return {"status": resp.status,
+                "etag": headers.get("etag", ""),
+                "last_modified": headers.get("last-modified", ""),
+                "content_length": headers.get("content-length", ""),
+                "accept_ranges": headers.get("accept-ranges", ""),
+                "final_url": getattr(resp, "url", "") or url,
+                "headers": headers}
+
+    @contextmanager
+    def _default_open_range(self, url: str, start: int,
+                            end: int | None, *,
+                            max_bytes: int = 0,
+                            chunk_size: int = 1 << 18):
+        """Guarded range stream: yields (status, headers, chunks)
+        with the status visible BEFORE any body byte is written."""
+        hdrs: dict[str, str] = {}
         if start or end is not None:
-            if end is None:
-                hdrs["Range"] = f"bytes={start}-"
-            else:
-                hdrs["Range"] = f"bytes={start}-{end}"
-        hdrs.update(headers or {})
-        req = urllib.request.Request(url, headers=hdrs)
-        with urllib.request.urlopen(req, timeout=60.0) as resp:
-            return resp.read()
+            hdrs["Range"] = (f"bytes={start}-" if end is None
+                             else f"bytes={start}-{end}")
+        with self._client(120.0).open_stream(
+                "GET", url, headers=hdrs, timeout=120.0,
+                max_bytes=max_bytes, chunk_bytes=chunk_size) as stream:
+            yield stream.status, stream.headers, iter(stream)
 
-    @staticmethod
-    def _default_get_range_stream(url: str, start: int, end: int | None,
+    def _default_get_range_stream(self, url: str, start: int,
+                                  end: int | None,
                                   headers: dict[str, str] | None = None):
-        """Streaming sibling of :meth:`_default_get_range`: same Range
-        contract, but the body is yielded in bounded pieces as it
-        arrives instead of one whole-body ``read()`` at the end — the
-        difference between measured progress and none."""
-        hdrs = {"User-Agent": "DevonBot/1.0"}
-        if start or end is not None:
-            if end is None:
-                hdrs["Range"] = f"bytes={start}-"
-            else:
-                hdrs["Range"] = f"bytes={start}-{end}"
-        hdrs.update(headers or {})
-        req = urllib.request.Request(url, headers=hdrs)
-        with urllib.request.urlopen(req, timeout=120.0) as resp:
-            while True:
-                chunk = resp.read(1 << 18)
-                if not chunk:
-                    break
-                yield chunk
+        """Chunk-only compat shim over the guarded transport.  A
+        non-206 answer to a ranged request raises instead of
+        yielding the wrong bytes (the old bare-urllib shape)."""
+        with self._default_open_range(url, start, end) as (
+                status, _headers, chunks):
+            if (start or end is not None) and status != 206:
+                raise _RangeMismatch(
+                    f"server answered a range request with HTTP "
+                    f"{status} instead of 206 — byte ranges are not "
+                    "honoured")
+            yield from chunks
 
-    def _iter_range(self, url: str, start: int):
-        """Yield the body from *start* in pieces, via the streaming
-        transport when one is in play, else the legacy one-shot."""
+    #: The unpatched chunk-shim implementation, so _open_range can
+    #: tell an explicitly patched legacy seam (tests patch
+    #: _default_get_range_stream on the class) from the guarded
+    #: default.  A patched seam is an injected transport like any
+    #: other: SSRF validation, cap and total truth still apply, only
+    #: status visibility is lost.
+    _default_get_range_stream_impl = _default_get_range_stream
+
+    def _default_get_range(self, url: str, start: int, end: int | None,
+                           headers: dict[str, str] | None = None) -> bytes:
+        return b"".join(
+            self._default_get_range_stream(url, start, end, headers))
+
+    @contextmanager
+    def _open_range(self, url: str, start: int, end: int | None, *,
+                    max_bytes: int = 0, chunk_size: int = 1 << 18):
+        """Yield (status|None, headers, chunk-iterator) for a range.
+
+        Status is None only for the legacy chunk-only injected
+        seams, which cannot surface it."""
+        if self._open_range_injected is not None:
+            result = self._open_range_injected(url, start, end)
+            if hasattr(result, "__enter__"):
+                with result as opened:
+                    status, headers, chunks = opened
+                    yield status, headers or {}, iter(chunks)
+            else:
+                status, headers, chunks = result
+                yield status, headers or {}, iter(chunks)
+            return
         if self._get_range_stream is not None:
-            yield from self._get_range_stream(url, start, None)
-        elif self._legacy_range_only:
-            data = self._get_range(url, start, None)
-            if data:
-                yield data
-        else:
-            yield from self._default_get_range_stream(url, start, None)
+            result = self._get_range_stream(url, start, end)
+            if hasattr(result, "__enter__"):
+                with result as opened:
+                    if isinstance(opened, tuple):
+                        status, headers, chunks = opened
+                        yield status, headers or {}, iter(chunks)
+                    else:
+                        yield (getattr(opened, "status", None),
+                               getattr(opened, "headers", {}) or {},
+                               iter(opened))
+            elif hasattr(result, "status"):
+                yield (result.status,
+                       getattr(result, "headers", {}) or {},
+                       iter(result))
+            else:
+                yield None, {}, iter(result)
+            return
+        if self._legacy_range_only:
+            data = self._get_range(url, start, end)
+            yield None, {}, iter([data] if data else [])
+            return
+        if type(self)._default_get_range_stream is not \
+                ResumeDownloader._default_get_range_stream_impl:
+            yield None, {}, iter(
+                self._default_get_range_stream(url, start, end))
+            return
+        with self._default_open_range(
+                url, start, end, max_bytes=max_bytes,
+                chunk_size=min(chunk_size, 1 << 18)) as opened:
+            yield opened
 
     # ── main path ──
     def download(self, url: str, dest: str | Path,
                  *, chunk_size: int = 1 << 20,
-                 progress: Callable[[int, int | None], None] | None = None
+                 progress: Callable[[int, int | None], None] | None = None,
+                 max_bytes: int | None = None,
+                 orphan_max_age_s: float | None = ORPHAN_PART_MAX_AGE_S
                  ) -> ResumeReport:
         """Fetch *url* to *dest*, resuming a validated partial.
 
-        ``progress`` (Play & Downloads P1) is called as each piece
-        lands with ``(bytes_on_disk, expected_total_or_None)`` — the
-        on-disk count includes any resumed prefix, so a percentage
-        derived from it describes the whole file, honestly.  The
-        validator contract is unchanged: a changed validator (or a
-        partial with no saved validators) discards the partial and
-        restarts from byte 0 — never a splice."""
+        ``progress`` is called as each piece lands with
+        ``(bytes_on_disk, expected_total_or_None)`` — the on-disk
+        count includes any resumed prefix.  ``max_bytes`` is the
+        caller's named cap (None = no cap imposed, policy preserved;
+        0 = a real zero cap): a HEAD total over the cap is refused
+        before the body, and the transfer aborts the chunk that
+        crosses it, keeping the ``.part`` + meta so a later attempt
+        with a raised cap can resume.  Dest appears only complete:
+        bytes land in ``<dest>.part`` beside dest and rename
+        atomically after the total checks out."""
         try:
-            dest_p = Path(dest)
-            dest_p.parent.mkdir(parents=True, exist_ok=True)
-            meta_p = dest_p.with_suffix(dest_p.suffix + ".resume.json")
+            return self._download(url, Path(dest), chunk_size=chunk_size,
+                                  progress=progress, max_bytes=max_bytes,
+                                  orphan_max_age_s=orphan_max_age_s)
+        except Exception as exc:  # noqa: BLE001 — never raises
+            return ResumeReport(
+                error=f"resume download failed: {exc}",
+                error_code="download_failed")
+
+    def _download(self, url: str, dest_p: Path, *, chunk_size: int,
+                  progress: Callable[[int, int | None], None] | None,
+                  max_bytes: int | None,
+                  orphan_max_age_s: float | None) -> ResumeReport:
+        dest_p.parent.mkdir(parents=True, exist_ok=True)
+        part_p = dest_p.parent / (dest_p.name + ".part")
+        meta_p = dest_p.with_suffix(dest_p.suffix + ".resume.json")
+        _cleanup_stale_orphans(dest_p, part_p, meta_p, orphan_max_age_s)
+
+        def _part_size() -> int:
+            return part_p.stat().st_size if part_p.is_file() else 0
+
+        def _report(**kw: Any) -> ResumeReport:
+            kw.setdefault("part_path",
+                          str(part_p) if part_p.is_file() else "")
+            return ResumeReport(**kw)
+
+        if max_bytes is not None:
             try:
-                head = self._head(url)
-            except Exception as exc:  # noqa: BLE001
-                return ResumeReport(error=f"HEAD failed: {exc}")
-            validators = {"etag": str(head.get("etag") or ""),
-                          "last_modified": str(head.get("last_modified") or "")}
-            total = 0
-            try:
-                total = int(head.get("content_length") or 0)
+                max_bytes = int(max_bytes)
             except (TypeError, ValueError):
-                total = 0
-            expected = total or None
-            partial_size = dest_p.stat().st_size if dest_p.is_file() else 0
-            saved: dict[str, Any] = {}
-            if meta_p.is_file():
-                try:
-                    saved = json.loads(meta_p.read_text(encoding="utf-8"))
-                except Exception as e:
-                    record_failure("ResumeDownloader.download:meta_read", e)
-                    saved = {}
-            validators_changed = bool(partial_size) and bool(saved) and (
-                saved.get("etag") != validators["etag"]
-                or saved.get("last_modified") != validators["last_modified"])
-            # No saved validators + a partial = cannot prove the partial
-            # matches the current file → restart (never splice blind).
-            if partial_size and not saved:
-                validators_changed = True
-            report = ResumeReport(validators=validators)
-            if validators_changed:
-                _log.info("resume: validators changed for %s — restarting, "
-                          "not splicing", url[:80])
-                partial_size = 0
-                report.restarted = True
-            start = partial_size
-            if total and start >= total and partial_size:
-                # Already complete — hash what is on disk.
-                digest = hashlib.sha256()
-                with dest_p.open("rb") as fh:
-                    for block in iter(lambda: fh.read(1 << 20), b""):
-                        digest.update(block)
-                if progress is not None:
-                    _call_progress(progress, partial_size, expected)
-                return ResumeReport(ok=True, path=str(dest_p),
-                                    size_bytes=partial_size, resumed=False,
-                                    validators=validators,
-                                    sha256=digest.hexdigest())
-            digest = hashlib.sha256()
-            if start:
-                # Seed the digest with the validated prefix so the
-                # final hash covers the whole file, not just the tail.
-                with dest_p.open("rb") as fh:
-                    for block in iter(lambda: fh.read(1 << 20), b""):
-                        digest.update(block)
-            on_disk = start
+                return _report(error=f"invalid max_bytes {max_bytes!r}",
+                               error_code="invalid_cap")
+            if max_bytes < 0:
+                return _report(error=f"invalid max_bytes {max_bytes}",
+                               error_code="invalid_cap")
+        # SSRF first, before HEAD — even with injected transports, a
+        # private/loopback URL never reaches a fetcher by default.
+        try:
+            validate_public_url(
+                url, allow_private_ips=self._allow_private_ips)
+        except Exception as exc:  # noqa: BLE001 — named refusal
+            return _report(error=f"ssrf_block: {exc}",
+                           error_code="ssrf_block",
+                           size_bytes=_part_size())
+        try:
+            head = self._head(url)
+        except Exception as exc:  # noqa: BLE001
+            if "SSRF block" in str(exc) or (
+                    (getattr(exc, "details", {}) or {})
+                    .get("error_code") == "ssrf_block"):
+                return _report(error=f"ssrf_block: {exc}",
+                               error_code="ssrf_block",
+                               size_bytes=_part_size())
+            return _report(error=f"HEAD failed: {exc}",
+                           error_code="head_failed",
+                           size_bytes=_part_size())
+        validators = {"etag": str(head.get("etag") or ""),
+                      "last_modified": str(head.get("last_modified") or "")}
+        try:
+            total = int(head.get("content_length") or 0)
+        except (TypeError, ValueError):
+            total = 0
+        if total < 0:
+            total = 0
+        saved: dict[str, Any] = {}
+        if meta_p.is_file():
             try:
-                with dest_p.open("ab" if start else "wb") as fh:
-                    for chunk in self._iter_range(url, start):
-                        if not chunk:
-                            continue
-                        fh.write(chunk)
-                        digest.update(chunk)
-                        on_disk += len(chunk)
-                        if progress is not None:
-                            _call_progress(progress, on_disk, expected)
-            except Exception as exc:  # noqa: BLE001
-                # The bytes already on disk ARE the partial now — they
-                # stay, with the validators, so the NEXT attempt can
-                # resume honestly from exactly this point.  A failure
-                # to persist that resume state is recorded, never
-                # swallowed (the partial without its validators would
-                # be discarded as unprovable on the next attempt).
-                try:
-                    meta_p.write_bytes(
-                        json.dumps(validators).encode("utf-8"))
-                except OSError as e:
-                    record_failure("ResumeDownloader.download:partial_save", e)
-                return ResumeReport(error=f"fetch failed: {exc}",
-                                    validators=validators,
-                                    size_bytes=on_disk)
+                loaded = json.loads(meta_p.read_text(encoding="utf-8"))
+                if not isinstance(loaded, dict):
+                    raise ValueError("resume meta is not an object")
+                saved = loaded
+            except Exception as e:  # noqa: BLE001 — corrupt meta restarts
+                record_failure("ResumeDownloader.download:meta_read", e)
+                saved = {}
+        # Meta is URL- and validator-bound; a pre-slice-5 meta with
+        # no URL is unprovable and never matches.
+        meta_matches = bool(saved) and saved.get("url") == url and (
+            saved.get("etag") == validators["etag"]
+            and saved.get("last_modified") == validators["last_modified"])
+        try:
+            saved_total = int(saved.get("total") or 0)
+        except (TypeError, ValueError):
+            saved_total = 0
+        if meta_matches and saved_total and total \
+                and saved_total != total:
+            meta_matches = False  # total moved: not the same file
+        if meta_matches and not total and saved_total > 0:
+            total = saved_total  # HEAD hid it; the bound meta named it
+        if max_bytes is not None and total and total > max_bytes:
+            return _report(
+                error=(f"size_cap: file is {total} bytes, exceeds "
+                       f"{max_bytes}-byte cap — refused before "
+                       "fetching the body"),
+                error_code="size_cap", validators=validators,
+                size_bytes=_part_size(), total_bytes=total)
+        # ── resume candidate: .part first, legacy dest partial next ──
+        part_size = _part_size()
+        dest_size = dest_p.stat().st_size if dest_p.is_file() else 0
+        candidate: Path | None = None
+        candidate_size = 0
+        if part_p.is_file():
+            candidate, candidate_size = part_p, part_size
+        elif dest_p.is_file():
+            # A dest with no .part is either a legacy partial (meta
+            # may or may not prove it) or a complete file; the
+            # checks below tell them apart.  An unprovable dest
+            # partial restarts — never splices blind.
+            candidate, candidate_size = dest_p, dest_size
+        restarted = False
+        start = 0
+        if candidate is not None and candidate_size:
+            if meta_matches and (not total or candidate_size <= total):
+                start = candidate_size
+            else:
+                # Validators/URL/total moved, meta unprovable, or the
+                # partial is longer than the file: discard, restart.
+                _log.info("resume: partial for %s is not provably the "
+                          "current file — restarting, not splicing",
+                          url[:80])
+                restarted = True
+        # Already complete at dest (legacy) or in .part: verify by
+        # hash, land it, drop the meta.  Cap already checked above.
+        if total and start == total and candidate is not None:
+            digest = _hash_file(candidate)
+            if candidate != dest_p:
+                os.replace(candidate, dest_p)  # same dir: atomic
             try:
                 meta_p.unlink(missing_ok=True)
             except OSError as e:
                 record_failure("ResumeDownloader.download:meta_unlink", e)
-            return ResumeReport(ok=True, path=str(dest_p),
-                                size_bytes=on_disk,
-                                resumed=start > 0 and not report.restarted,
-                                restarted=report.restarted,
-                                validators=validators,
-                                sha256=digest.hexdigest())
-        except Exception as exc:  # noqa: BLE001 — never raises
-            return ResumeReport(error=f"resume download failed: {exc}")
+            if progress is not None:
+                _call_progress(progress, total, total)
+            return ResumeReport(
+                ok=True, path=str(dest_p), size_bytes=total,
+                resumed=candidate == part_p, restarted=restarted,
+                validators=validators, sha256=digest,
+                total_bytes=total)
+        if total and not part_p.is_file() and dest_size == total \
+                and not saved:
+            # A complete file already at dest, no resume state: the
+            # pre-slice-5 already-complete shortcut, kept.
+            if progress is not None:
+                _call_progress(progress, total, total)
+            return ResumeReport(
+                ok=True, path=str(dest_p), size_bytes=total,
+                validators=validators, sha256=_hash_file(dest_p),
+                total_bytes=total)
+        if start and candidate == dest_p:
+            # Migrate a validated legacy partial beside dest so dest
+            # itself never holds partial bytes again.
+            try:
+                os.replace(dest_p, part_p)
+            except OSError as e:
+                record_failure("ResumeDownloader.download:partial_save", e)
+                start = 0
+                restarted = True
+        if max_bytes is not None and start > max_bytes:
+            return _report(
+                error=(f"size_cap: partial is already {start} bytes, "
+                       f"over the {max_bytes}-byte cap"),
+                error_code="size_cap", validators=validators,
+                size_bytes=start, total_bytes=total,
+                total_unknown=not total, restarted=restarted)
+        # Bind the meta BEFORE streaming: a crash mid-transfer leaves
+        # a .part whose URL/validators/total are provable.
+        meta_obj = {"url": url, "total": total,
+                    "etag": validators["etag"],
+                    "last_modified": validators["last_modified"],
+                    "part": part_p.name, "updated_ts": time.time()}
+        try:
+            meta_p.write_bytes(json.dumps(meta_obj).encode("utf-8"))
+        except OSError as e:
+            record_failure("ResumeDownloader.download:partial_save", e)
+        on_disk = start
+        digest = hashlib.sha256()
+        attempt = 0
+        while True:
+            attempt += 1
+            on_disk = start
+            digest = hashlib.sha256()
+            if start:
+                with part_p.open("rb") as fh:
+                    for block in iter(lambda: fh.read(1 << 20), b""):
+                        digest.update(block)
+            remaining_cap = (max_bytes - start
+                             if max_bytes is not None else 0)
+            try:
+                with self._open_range(
+                        url, start, None,
+                        max_bytes=max(0, remaining_cap),
+                        chunk_size=chunk_size) as (status, resp_headers,
+                                                   chunks):
+                    write_start = start
+                    if status is not None:
+                        cr = _parse_content_range(
+                            _header(resp_headers, "content-range"))
+                        if start and status == 200:
+                            # Range ignored: this body IS the whole
+                            # file.  Truncate and restart from it —
+                            # never append it to the partial.
+                            _log.info("resume: 200 answer to a Range "
+                                      "resume for %s — restarting "
+                                      "from byte 0, not splicing",
+                                      url[:80])
+                            restarted = True
+                            write_start = 0
+                            on_disk = 0
+                            digest = hashlib.sha256()
+                        elif status == 206:
+                            if cr is None or cr[0] != start \
+                                    or cr[1] < cr[0]:
+                                raise _RangeMismatch(
+                                    f"206 Content-Range "
+                                    f"{_header(resp_headers, 'content-range')!r} "
+                                    f"does not start at {start}")
+                            if cr[2] is not None and total \
+                                    and cr[2] != total:
+                                raise _RangeMismatch(
+                                    f"Content-Range total {cr[2]} "
+                                    f"!= HEAD total {total}")
+                            if cr[2] is not None and not total:
+                                total = cr[2]
+                                if max_bytes is not None \
+                                        and total > max_bytes:
+                                    raise _SizeCapAbort(
+                                        f"size_cap: file is {total} "
+                                        f"bytes, exceeds "
+                                        f"{max_bytes}-byte cap")
+                        elif status == 200 and not start:
+                            pass
+                        else:
+                            raise _RangeMismatch(
+                                f"unexpected HTTP {status} for a "
+                                f"{'resume' if start else 'fresh'} "
+                                "fetch")
+                    mode = "ab" if write_start else "wb"
+                    with part_p.open(mode) as fh:
+                        for chunk in chunks:
+                            if not chunk:
+                                continue
+                            if max_bytes is not None and \
+                                    on_disk + len(chunk) > max_bytes:
+                                keep = max_bytes - on_disk
+                                if keep > 0:
+                                    piece = chunk[:keep]
+                                    fh.write(piece)
+                                    digest.update(piece)
+                                    on_disk += len(piece)
+                                    if progress is not None:
+                                        _call_progress(
+                                            progress, on_disk,
+                                            total or None)
+                                raise _SizeCapAbort(
+                                    f"size_cap: file exceeds "
+                                    f"{max_bytes}-byte cap — aborted "
+                                    "during transfer, partial kept "
+                                    "for a raised-cap resume")
+                            fh.write(chunk)
+                            digest.update(chunk)
+                            on_disk += len(chunk)
+                            if progress is not None:
+                                _call_progress(progress, on_disk,
+                                               total or None)
+                break
+            except _RangeMismatch as exc:
+                if attempt == 1 and start:
+                    # The partial cannot be continued honestly:
+                    # discard it and fetch fresh, once.
+                    restarted = True
+                    start = 0
+                    continue
+                return _report(
+                    error=f"range_mismatch: {exc}",
+                    error_code="range_mismatch", validators=validators,
+                    size_bytes=_part_size(), total_bytes=total,
+                    total_unknown=not total, restarted=restarted)
+            except _SizeCapAbort as exc:
+                return _report(
+                    error=str(exc), error_code="size_cap",
+                    validators=validators, size_bytes=on_disk,
+                    total_bytes=total, total_unknown=not total,
+                    resumed=start > 0 and not restarted,
+                    restarted=restarted)
+            except Exception as exc:  # noqa: BLE001 — report, never raise
+                details = getattr(exc, "details", {}) or {}
+                if details.get("error_code") == "size_cap":
+                    return _report(
+                        error=(f"size_cap: {exc} — aborted during "
+                               "transfer, partial kept for a "
+                               "raised-cap resume"),
+                        error_code="size_cap", validators=validators,
+                        size_bytes=on_disk, total_bytes=total,
+                        total_unknown=not total,
+                        resumed=start > 0 and not restarted,
+                        restarted=restarted)
+                if details.get("error_code") == "ssrf_block" or \
+                        "SSRF block" in str(exc):
+                    return _report(
+                        error=f"ssrf_block: {exc}",
+                        error_code="ssrf_block", validators=validators,
+                        size_bytes=on_disk, total_bytes=total,
+                        total_unknown=not total, restarted=restarted)
+                # Bytes on disk ARE the partial now (.part + the meta
+                # written before streaming) — the next attempt
+                # resumes honestly from exactly this point.
+                return _report(
+                    error=f"fetch failed: {exc}",
+                    error_code="fetch_failed", validators=validators,
+                    size_bytes=on_disk, total_bytes=total,
+                    total_unknown=not total,
+                    resumed=start > 0 and not restarted,
+                    restarted=restarted)
+        # ── completion truth ──
+        if total and on_disk != total:
+            code = "truncated" if on_disk < total else "total_mismatch"
+            return _report(
+                error=(f"{code}: received {on_disk} of {total} bytes "
+                       f"— partial kept at {part_p.name} for resume, "
+                       "dest not landed"),
+                error_code=code, validators=validators,
+                size_bytes=on_disk, total_bytes=total,
+                resumed=start > 0 and not restarted,
+                restarted=restarted)
+        try:
+            os.replace(part_p, dest_p)  # same directory: atomic
+        except OSError as exc:
+            return _report(
+                error=f"rename failed: {exc}",
+                error_code="rename_failed", validators=validators,
+                size_bytes=on_disk, total_bytes=total,
+                total_unknown=not total, restarted=restarted)
+        try:
+            meta_p.unlink(missing_ok=True)
+        except OSError as e:
+            record_failure("ResumeDownloader.download:meta_unlink", e)
+        return ResumeReport(
+            ok=True, path=str(dest_p), size_bytes=on_disk,
+            resumed=start > 0 and not restarted, restarted=restarted,
+            validators=validators, sha256=digest.hexdigest(),
+            total_bytes=total, total_unknown=not total)
 
 
 # ── integrity ledger ──────────────────────────────────────────────────
