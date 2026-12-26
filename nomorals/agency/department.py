@@ -84,8 +84,7 @@ MODULES = (
     "digestion", "domains", "expansion", "failures", "followthrough",
     "initiatives", "knowledge", "proactive", "rotation",
     "sourcehealth", "sources_registry", "supervision", "systems",
-    "views", "wiring", "department",
-)
+    "views", "wiring", "department", 'query', '__main__')
 
 CAPABILITIES = (
     "initiatives", "deliberation", "standing_authority",
@@ -95,8 +94,7 @@ CAPABILITIES = (
     "supervision_recovery", "owner_views", "composition_wiring",
     "mission_launch",
     "failure_ledger", "parallel_pipeline", "learning", "metrics",
-    "doctor",
-)
+    "doctor", 'parity_query')
 
 PROFILE_KINDS = ("embedded", "termux", "mobile", "vps", "pc",
                  "workstation")
@@ -210,6 +208,8 @@ SPECIALISTS: tuple[Specialist, ...] = (
     _spec("package-surface", "__init__", ("composition_wiring",),
           "nomorals.agency",
           "Package exports: the agency surface in one place."),
+    _spec('parity-query', 'query', ('parity_query',), 'nomorals.agency.query.agency_query',
+          'One validated parity surface: catalog counts create nothing, caller content tenant+owner scoped, corrupt/symlinked store refused never emptied.'),
     _spec("department-pipeline", "department",
           ("parallel_pipeline", "learning", "metrics", "doctor"),
           "nomorals.agency.department.AgencyPipeline",
@@ -244,12 +244,16 @@ def specialist_registry() -> dict[str, Any]:
         "capability_owners": owners,
         "unowned_capabilities": [c for c in CAPABILITIES if c not in owners],
         "modules": list(MODULES),
-        "uncovered_modules": [m for m in MODULES if m not in units],
+        "uncovered_modules": [m for m in MODULES
+                              if m not in units
+                              and m != "__main__"],
     }
 
 
 def agency_sizing(profile_kind: str = "") -> dict[str, Any]:
     """Lane widths adapt; capabilities never do. Owner pins unlimited."""
+    if profile_kind is not None and not isinstance(profile_kind, str):
+        raise ValueError("profile_kind must be a string")
     kind = (profile_kind or "").strip().lower()
     workers = _PROFILE_WORKERS.get(kind, 8)
     source = f"profile:{kind}" if kind in _PROFILE_WORKERS else "default"
@@ -351,6 +355,21 @@ def record_agency_outcome(action: str, success: bool, *,
                           latency_ms: float | None = None,
                           status: str | None = None) -> dict[str, Any]:
     """Record one agency outcome, success AND failure, true label."""
+    if not isinstance(action, str) or not action.strip():
+        raise ValueError("action must be a non-empty string")
+    if not isinstance(success, bool):
+        raise ValueError("success must be a boolean")
+    if detail is not None and not isinstance(detail, str):
+        raise ValueError("detail must be a string")
+    if latency_ms is not None and (
+            isinstance(latency_ms, bool)
+            or not isinstance(latency_ms, (int, float))
+            or latency_ms != latency_ms
+            or latency_ms in (float("inf"), float("-inf"))
+            or latency_ms < 0):
+        raise ValueError("latency_ms must be a number >= 0")
+    if status is not None and not isinstance(status, str):
+        raise ValueError("status must be a string")
     label = status or ("success" if success else "failure")
     _METRICS.record(action, success, latency_ms=latency_ms, label=label)
     if not _learning_enabled():
@@ -849,6 +868,17 @@ def self_test() -> dict[str, Any]:
 def speed_proof(initiatives: int = 24, *, workers: int = 8,
                 handler_s: float = 0.05) -> dict[str, Any]:
     """Measured parallel execution + owner-lane wait under saturation."""
+    if isinstance(initiatives, bool) \
+            or not isinstance(initiatives, int) or initiatives < 1:
+        raise ValueError(
+            "initiatives must be a whole number >= 1 (0 is "
+            "named, never defaulted)")
+    if isinstance(workers, bool) or not isinstance(workers, int) \
+            or workers < 1:
+        raise ValueError("workers must be a whole number >= 1")
+    if isinstance(handler_s, bool) or not isinstance(
+            handler_s, (int, float)) or handler_s < 0:
+        raise ValueError("handler_s must be a number >= 0")
     from .initiatives import Initiative
     now = time.time()
     store = _memory_store()
@@ -935,6 +965,23 @@ def demo() -> dict[str, Any]:
 
 def run_agency_department(action: str, args: str = "",
                           **kwargs: Any) -> dict[str, Any]:
+    if action is not None and not isinstance(action, str):
+        return {"department": DEPARTMENT, "ok": False,
+                "error_kind": "bad_input",
+                "error": "action must be a string"}
+    if args is not None and not isinstance(args, str):
+        return {"department": DEPARTMENT, "ok": False,
+                "error_kind": "bad_input",
+                "error": "args must be a string"}
+    _act = (action or "status").strip().lower().replace("-", "_")
+    if _act not in ('status', 'health', 'doctor', 'metrics', 'learning', 'qa', 'demo', 'specialists', 'capabilities', 'fairness', 'self_test', 'speed_proof'):
+        from .query import AGENCY_QUERY_ACTIONS, agency_query
+        if _act in AGENCY_QUERY_ACTIONS:
+            kwargs.setdefault("tenant_id", "local-tool")
+            kwargs.setdefault("owner_id", "owner")
+            if args and "text" not in kwargs:
+                kwargs["text"] = args
+            return agency_query(_act, **kwargs)
     actions = {
         "health": health, "metrics": metrics,
         "learning": learning_stats, "qa": qa_self_check,

@@ -53,6 +53,8 @@ LEAD_TRANSITIONS: dict[str, frozenset[str]] = {
 
 
 def advance_lead(current: str, nxt: str) -> str:
+    if not isinstance(current, str) or not isinstance(nxt, str):
+        raise ValueError("lead states must be strings")
     allowed = LEAD_TRANSITIONS.get(current)
     if allowed is None:
         raise ValueError(f"unknown lead state {current!r}")
@@ -81,6 +83,16 @@ def score_gig(*, advertised_payout: float, win_probability: float,
     reject — never pay to unlock promised earnings.
     """
     import math as _math
+    if any(isinstance(v, bool) or not isinstance(v, (int, float))
+           for v in (advertised_payout, win_probability, costs,
+                     hours, time_to_payment_days)) \
+            or isinstance(competing_commitments, bool) \
+            or not isinstance(competing_commitments, int) \
+            or isinstance(scam_indicators, (str, bytes)):
+        raise ValueError(
+            "gig economics must be numbers (a bare string is "
+            "never an indicator list; \"false\" is never a "
+            "number)")
     if not all(_math.isfinite(float(v)) for v in
                (advertised_payout, win_probability, costs, hours)):
         return {"expected_net": float("-inf"),
@@ -119,6 +131,16 @@ def evaluate_deal(*, needed: bool, discount_pct: float, price: float,
     60% off an unnecessary item is NOT savings. A real saving needs:
     needed + exact variant + fresh listing + landed < historical low.
     """
+    if not isinstance(needed, bool) \
+            or not isinstance(fresh, bool) \
+            or not isinstance(variant_matches, bool) \
+            or any(isinstance(v, bool)
+                   or not isinstance(v, (int, float))
+                   for v in (discount_pct, price, landed_price,
+                             historical_low)):
+        raise ValueError(
+            "deal verdicts must be booleans and prices "
+            "numbers (\"false\" is never a verdict or a price)")
     if not needed:
         return {"is_saving": False, "action": "skip",
                 "reason": "discount on an unnecessary item is not savings"}
@@ -200,6 +222,13 @@ def social_next_action(*, unanswered: int, promised_replies: int,
                        milestones: int, stop_signal: bool = False,
                        cadence_ok: bool = True) -> str:
     """Relationship stewardship: silence can be the best social action."""
+    if any(isinstance(v, bool) or not isinstance(v, int)
+           for v in (unanswered, promised_replies, milestones)) \
+            or not isinstance(stop_signal, bool) \
+            or not isinstance(cadence_ok, bool):
+        raise ValueError(
+            "social counts must be whole numbers and signals "
+            "booleans (\"false\" is never a signal)")
     if stop_signal:
         return "stop: honour opt-out / stop signal, no further contact"
     if not cadence_ok:

@@ -1,4 +1,9 @@
-"""agency department tool surface (wave 8). Corporation: nomorals.agency.department."""
+"""agency_department tool surface (parity wave 293).
+
+Corporation: nomorals.agency.department. Legacy department
+verbs preserved; parity verbs delegate to
+nomorals.agency.query via run_agency_department.
+"""
 from __future__ import annotations
 from typing import Any
 __all__ = ["register"]
@@ -7,10 +12,10 @@ __all__ = ["register"]
 def register(registry: Any) -> Any:
     @registry.register(
         "agency_department",
-        description="agency department: health, metrics, learning, QA, fairness/speed proofs. Complete corporation, standalone-proven, learns success and failure.",
+        description="agency department: health, metrics, learning, QA, proofs + parity query (status, specialists, capabilities, modules, lead_states, gig, deal, social, sizing, store, proof). Complete corporation, standalone-proven, learns success and failure.",
         capability="fs.read",
-        parameters={"action": "str — health|metrics|learning|qa|status|capabilities|demo|speed_proof|fairness"})
-    def _tool(action: str = "health") -> dict[str, Any]:
-        from ..agency import department as _d
-        return _d.run_agency_department(action)
+        parameters={"action": "str — legacy department verbs|parity verbs"})
+    def _tool(action: str = "health", **kwargs: Any) -> dict[str, Any]:
+        from ..agency.department import run_agency_department
+        return run_agency_department(action, **kwargs)
     return _tool
