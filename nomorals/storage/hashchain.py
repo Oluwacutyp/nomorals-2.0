@@ -82,6 +82,8 @@ _INSERT_RE = re.compile(
 
 def canonical(record: dict[str, Any]) -> bytes:
     """Canonical bytes for a record: sorted keys, tight separators."""
+    if not isinstance(record, dict):
+        raise TypeError("record must be a mapping")
     return json.dumps(record, sort_keys=True, separators=(",", ":"),
                       ensure_ascii=False).encode()
 
@@ -92,11 +94,17 @@ def chain_digest(record: dict[str, Any], prev: str) -> str:
     The record itself carries ``prev`` as a field, so the digest commits
     to it twice: once in the payload, once as the appended salt.
     """
+    if not isinstance(prev, str):
+        raise TypeError("prev must be a string digest")
     return hashlib.sha256(canonical(record) + prev.encode()).hexdigest()
 
 
 def row_digest(table: str, fields: dict[str, Any]) -> str:
     """Digest for one chained-table row: the fixed covered set + ``prev``."""
+    if not isinstance(table, str) or not table.strip():
+        raise TypeError("table must be a non-empty string")
+    if not isinstance(fields, dict):
+        raise TypeError("fields must be a mapping")
     payload = {k: fields[k] for k in _COVERED.get(table, ()) if k in fields}
     payload["prev"] = fields.get("prev", "")
     return chain_digest(payload, fields.get("prev", ""))

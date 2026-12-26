@@ -100,6 +100,11 @@ def record_failure(site: str, exc: BaseException) -> None:
 
 def recent_failures(limit: int = 20) -> list[Failure]:
     """Newest-first slice of the ledger (oldest drops off at the cap)."""
+    if isinstance(limit, bool) or not isinstance(limit, int) \
+            or limit < 0:
+        raise ValueError(
+            "limit must be a whole number >= 0 (0 is named, "
+            "never defaulted)")
     with _lock:
         _ensure_loaded()
         items = list(_ledger)

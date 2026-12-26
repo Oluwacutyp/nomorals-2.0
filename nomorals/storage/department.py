@@ -79,6 +79,7 @@ MODULES = (
     "parity", "queue", "replication", "repository",
     "router_telemetry", "rowstore", "s3blob", "schedule_claim",
     "schema", "share", "sidecars", "vectors", "department",
+    "query", "__main__",
 )
 
 CAPABILITIES = (
@@ -88,6 +89,7 @@ CAPABILITIES = (
     "vectors", "analytics", "backups", "replication", "parity_carry",
     "health_housekeeping", "durability_recovery", "failure_ledger",
     "parallel_pipeline", "learning", "metrics", "doctor",
+    "parity_query",
 )
 
 PROFILE_KINDS = ("embedded", "termux", "mobile", "vps", "pc",
@@ -220,6 +222,8 @@ SPECIALISTS: tuple[Specialist, ...] = (
     _spec("package-surface", "__init__", ("doctor",),
           "nomorals.storage",
           "Package exports: Database, WorkQueue, KV, blobs, vectors."),
+    _spec('parity-query', 'query', ('parity_query',), 'nomorals.storage.query.storage_query',
+          'One validated parity surface: catalog counts create nothing, caller content tenant+owner scoped, corrupt/symlinked store refused never emptied.'),
     _spec("department", "department",
           ("parallel_pipeline", "learning", "metrics", "doctor"),
           "nomorals.storage.department.run_storage_department",
@@ -254,12 +258,16 @@ def specialist_registry() -> dict[str, Any]:
         "unowned_capabilities": [c for c in CAPABILITIES
                                  if c not in owners],
         "modules": list(MODULES),
-        "uncovered_modules": [m for m in MODULES if m not in units],
+        "uncovered_modules": [m for m in MODULES
+                              if m not in units
+                              and m != "__main__"],
     }
 
 
 def storage_sizing(profile_kind: str = "") -> dict[str, Any]:
     """Lane widths adapt; capabilities never do. Owner pins unlimited."""
+    if profile_kind is not None and not isinstance(profile_kind, str):
+        raise ValueError("profile_kind must be a string")
     kind = (profile_kind or "").strip().lower()
     workers = _PROFILE_WORKERS.get(kind, 8)
     source = f"profile:{kind}" if kind in _PROFILE_WORKERS else "default"
@@ -363,6 +371,21 @@ def record_storage_outcome(action: str, success: bool, *,
                            latency_ms: float | None = None,
                            status: str | None = None) -> dict[str, Any]:
     """Record one storage outcome, success AND failure, true label."""
+    if not isinstance(action, str) or not action.strip():
+        raise ValueError("action must be a non-empty string")
+    if not isinstance(success, bool):
+        raise ValueError("success must be a boolean")
+    if detail is not None and not isinstance(detail, str):
+        raise ValueError("detail must be a string")
+    if latency_ms is not None and (
+            isinstance(latency_ms, bool)
+            or not isinstance(latency_ms, (int, float))
+            or latency_ms != latency_ms
+            or latency_ms in (float("inf"), float("-inf"))
+            or latency_ms < 0):
+        raise ValueError("latency_ms must be a number >= 0")
+    if status is not None and not isinstance(status, str):
+        raise ValueError("status must be a string")
     label = status or ("success" if success else "failure")
     _METRICS.record(action, success, latency_ms=latency_ms, label=label)
     if not _learning_enabled():
@@ -547,6 +570,17 @@ def demo() -> dict[str, Any]:
 def speed_proof(jobs: int = 240, *, workers: int = 8,
                 handler_sleep_s: float = 0.01) -> dict[str, Any]:
     """Parallel consumer + batch paths vs the serial shape."""
+    if isinstance(jobs, bool) or not isinstance(jobs, int) \
+            or jobs < 1:
+        raise ValueError(
+            "jobs must be a whole number >= 1 (0 is named, "
+            "never defaulted)")
+    if isinstance(workers, bool) or not isinstance(workers, int) \
+            or workers < 1:
+        raise ValueError("workers must be a whole number >= 1")
+    if isinstance(handler_sleep_s, bool) or not isinstance(
+            handler_sleep_s, (int, float)) or handler_sleep_s < 0:
+        raise ValueError("handler_sleep_s must be a number >= 0")
     import tempfile
     with tempfile.TemporaryDirectory(prefix="nm-storage-speed-") as tmp:
         db, queue = _temp_queue(tmp)
@@ -603,6 +637,23 @@ def self_test() -> dict[str, Any]:
 
 def run_storage_department(action: str, args: str = "",
                            **kwargs: Any) -> dict[str, Any]:
+    if action is not None and not isinstance(action, str):
+        return {"department": DEPARTMENT, "ok": False,
+                "error_kind": "bad_input",
+                "error": "action must be a string"}
+    if args is not None and not isinstance(args, str):
+        return {"department": DEPARTMENT, "ok": False,
+                "error_kind": "bad_input",
+                "error": "args must be a string"}
+    _act = (action or "health").strip().lower().replace("-", "_")
+    if _act not in ('health', 'status', 'metrics', 'learning', 'capabilities', 'qa', 'doctor', 'demo', 'speed_proof', 'self_test'):
+        from .query import STORAGE_QUERY_ACTIONS, storage_query
+        if _act in STORAGE_QUERY_ACTIONS:
+            kwargs.setdefault("tenant_id", "local-tool")
+            kwargs.setdefault("owner_id", "owner")
+            if args and "text" not in kwargs:
+                kwargs["text"] = args
+            return storage_query(_act, **kwargs)
     action = (action or "health").strip().lower().replace("-", "_")
     if action == "health":
         return health()
