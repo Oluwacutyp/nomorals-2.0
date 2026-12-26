@@ -41,9 +41,11 @@ rungs, never the search legs.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import html
 import json
+import math
 import re
 import shutil
 import subprocess
@@ -69,6 +71,7 @@ __all__ = [
     "format_brief_reply",
     "format_ts",
     "parse_video_ref",
+    "open_video_brief_store",
     "parse_vtt",
     "section_words",
 ]
@@ -113,10 +116,57 @@ _LANG_NAMES = {
 }
 
 
-def _default_home(home: str | Path | None) -> Path:
-    if home:
-        return Path(home)
-    return Path("~/.nomorals").expanduser()
+def _s(value: Any) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def _finite(value: Any, default: float = 0.0) -> float:
+    """A real finite number; bools/garbage/NaN/inf are not numbers.
+    0 is a real value and stays 0."""
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, (int, float)) and math.isfinite(float(value)):
+        return float(value)
+    if isinstance(value, str):
+        try:
+            out = float(value.strip())
+        except ValueError:
+            return default
+        return out if math.isfinite(out) else default
+    return default
+
+
+def _strs(value: Any) -> list[str]:
+    """A list of strings; a bare string is ONE item, never
+    char-split into points/limits."""
+    if isinstance(value, str):
+        return [value] if value.strip() else []
+    if not isinstance(value, (list, tuple)):
+        return []
+    return [v for v in value if isinstance(v, str) and v.strip()]
+
+
+def _rows(value: Any) -> list[dict[str, Any]]:
+    if not isinstance(value, (list, tuple)):
+        return []
+    return [r for r in value if isinstance(r, dict)]
+
+
+def _flag(value: Any) -> bool:
+    return value is True
+
+
+def _default_home(home: str | Path | None = None) -> Path:
+    """Explicit home > NM_HOME > ~/.nomorals. A blank home is no
+    home named — never a directory literally named "  "."""
+    from ..core.paths import nm_home
+    if home is None:
+        return nm_home()
+    if not isinstance(home, (str, Path)):
+        raise TypeError("home must be a string path")
+    if not str(home).strip():
+        return nm_home()
+    return Path(str(home).strip()).expanduser()
 
 
 def _ts_to_seconds(hours: str | None, minutes: str, seconds: str,
@@ -129,7 +179,7 @@ def _ts_to_seconds(hours: str | None, minutes: str, seconds: str,
 
 def format_ts(seconds: float) -> str:
     """Seconds -> MM:SS (or H:MM:SS past the hour)."""
-    total = max(0, int(seconds))
+    total = max(0, int(_finite(seconds)))
     hours, rem = divmod(total, 3600)
     minutes, secs = divmod(rem, 60)
     if hours:
@@ -139,8 +189,11 @@ def format_ts(seconds: float) -> str:
 
 def deep_link(video_id: str, start: float) -> str:
     """YouTube deep link to a section's moment."""
+    vid = _s(video_id).strip()
+    if not vid:
+        return ""
     return ("https://www.youtube.com/watch?v="
-            f"{video_id}&t={int(start)}")
+            f"{vid}&t={max(0, int(_finite(start)))}")
 
 
 def parse_video_ref(ref: str) -> dict[str, Any]:
@@ -150,7 +203,7 @@ def parse_video_ref(ref: str) -> dict[str, Any]:
     bare 11-char id), ``local`` (a path to a video file) or ``unknown``.
     Never raises.
     """
-    text = (ref or "").strip()
+    text = _s(ref).strip()
     if not text:
         return {"kind": "unknown", "video_id": "", "url": "", "path": ""}
     match = _YT_ID_RE.search(text)
@@ -177,15 +230,25 @@ def parse_video_ref(ref: str) -> dict[str, Any]:
 def _norm_words(words: Any) -> list[Word]:
     """Word list or dicts -> [Word]. Never raises."""
     out: list[Word] = []
-    for item in words or []:
+    if not isinstance(words, (list, tuple)):
+        return out  # a bare string/dict is never char/key-split
+    for item in words:
         try:
             if isinstance(item, Word):
-                out.append(item)
+                word = Word(start=_finite(item.start),
+                            end=_finite(item.end),
+                            text=_s(item.text))
             elif isinstance(item, dict):
-                out.append(Word.from_dict(item))
+                word = Word(start=_finite(item.get("start")),
+                            end=_finite(item.get("end")),
+                            text=_s(item.get("text")))
+            else:
+                continue
         except (TypeError, ValueError, KeyError):
             continue
-    return [w for w in out if w.text.strip()]
+        if word.text.strip() and word.end >= word.start >= 0:
+            out.append(word)
+    return out
 
 
 def parse_vtt(text: str) -> list[Word]:
@@ -198,7 +261,7 @@ def parse_vtt(text: str) -> list[Word]:
     raises.
     """
     words: list[Word] = []
-    if not text:
+    if not isinstance(text, str) or not text:
         return words
     lines = text.splitlines()
     i = 0
@@ -253,7 +316,8 @@ def section_words(
     timed = _norm_words(words)
     if not timed:
         return []
-    window = max(60.0, float(window_s or WINDOW_S))
+    window = _finite(window_s, WINDOW_S)
+    window = max(60.0, window) if window > 0 else WINDOW_S
     buckets: dict[int, list[Word]] = {}
     for word in timed:
         buckets.setdefault(int(word.start // window), []).append(word)
@@ -285,6 +349,14 @@ class BriefSection:
     key_points: list[str] = field(default_factory=list)
     deep_link: str = ""
 
+    def __post_init__(self) -> None:
+        self.start = max(0.0, _finite(self.start))
+        self.end = max(self.start, _finite(self.end))
+        self.heading = _s(self.heading)
+        self.summary = _s(self.summary)
+        self.key_points = _strs(self.key_points)
+        self.deep_link = _s(self.deep_link)
+
     def to_dict(self) -> dict[str, Any]:
         return {"start": self.start, "end": self.end,
                 "heading": self.heading, "summary": self.summary,
@@ -292,14 +364,15 @@ class BriefSection:
                 "deep_link": self.deep_link}
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> BriefSection:
+    def from_dict(cls, data: Any) -> BriefSection:
+        if not isinstance(data, dict):
+            return cls()
         return cls(
-            start=float(data.get("start", 0.0) or 0.0),
-            end=float(data.get("end", 0.0) or 0.0),
-            heading=str(data.get("heading", "") or ""),
-            summary=str(data.get("summary", "") or ""),
-            key_points=[str(p) for p in (data.get("key_points") or [])],
-            deep_link=str(data.get("deep_link", "") or ""))
+            start=data.get("start", 0.0), end=data.get("end", 0.0),
+            heading=data.get("heading", ""),
+            summary=data.get("summary", ""),
+            key_points=data.get("key_points"),
+            deep_link=data.get("deep_link", ""))
 
 
 @dataclass
@@ -326,6 +399,40 @@ class VideoBrief:
     #: brief was not built and nothing was saved; ``reason`` names
     #: the stage reached and what had already been obtained.
     cancelled: bool = False
+    #: Honest failure kind for surfaces: bad_input / not_found /
+    #: refused / unavailable / upstream ("" when ok).
+    error_kind: str = ""
+    #: True only when the brief actually landed in the store —
+    #: a save failure is named, never silently swallowed.
+    saved: bool = False
+
+    def __post_init__(self) -> None:
+        self.ok = _flag(self.ok)
+        self.brief_id = _s(self.brief_id).strip()
+        self.video_ref = _s(self.video_ref)
+        self.video_id = _s(self.video_id).strip()
+        self.title = _s(self.title)
+        self.duration = max(0.0, _finite(self.duration))
+        self.language = _s(self.language).strip().lower() or "en"
+        self.transcript_source = _s(
+            self.transcript_source).strip().lower()
+        self.transcript_language = _s(
+            self.transcript_language).strip().lower()
+        self.translated = _flag(self.translated)
+        self.sections = [
+            s if isinstance(s, BriefSection)
+            else BriefSection.from_dict(s)
+            for s in self.sections] \
+            if isinstance(self.sections, (list, tuple)) else []
+        self.overall_tldr = _s(self.overall_tldr)
+        self.summary_rung = _s(self.summary_rung).strip() \
+            or "extractive"
+        self.limits = _strs(self.limits)
+        self.reason = _s(self.reason)
+        self.created_at = max(0.0, _finite(self.created_at))
+        self.cancelled = _flag(self.cancelled)
+        self.error_kind = _s(self.error_kind).strip().lower()
+        self.saved = _flag(self.saved)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -342,31 +449,35 @@ class VideoBrief:
             "limits": list(self.limits), "reason": self.reason,
             "created_at": self.created_at,
             "cancelled": self.cancelled,
+            "error_kind": self.error_kind,
+            "saved": self.saved,
         }
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> VideoBrief:
+    def from_dict(cls, data: Any) -> VideoBrief:
+        if not isinstance(data, dict):
+            return cls(reason="stored brief is not an object",
+                       error_kind="refused")
         return cls(
-            ok=bool(data.get("ok", False)),
-            brief_id=str(data.get("brief_id", "") or ""),
-            video_ref=str(data.get("video_ref", "") or ""),
-            video_id=str(data.get("video_id", "") or ""),
-            title=str(data.get("title", "") or ""),
-            duration=float(data.get("duration", 0.0) or 0.0),
-            language=str(data.get("language", "en") or "en"),
-            transcript_source=str(data.get("transcript_source", "") or ""),
-            transcript_language=str(
-                data.get("transcript_language", "") or ""),
-            translated=bool(data.get("translated", False)),
-            sections=[BriefSection.from_dict(s)
-                      for s in (data.get("sections") or [])],
-            overall_tldr=str(data.get("overall_tldr", "") or ""),
-            summary_rung=str(data.get("summary_rung", "extractive")
-                             or "extractive"),
-            limits=[str(item) for item in (data.get("limits") or [])],
-            reason=str(data.get("reason", "") or ""),
-            created_at=float(data.get("created_at", 0.0) or 0.0),
-            cancelled=bool(data.get("cancelled", False)))
+            ok=data.get("ok", False),
+            brief_id=data.get("brief_id", ""),
+            video_ref=data.get("video_ref", ""),
+            video_id=data.get("video_id", ""),
+            title=data.get("title", ""),
+            duration=data.get("duration", 0.0),
+            language=data.get("language", "en"),
+            transcript_source=data.get("transcript_source", ""),
+            transcript_language=data.get("transcript_language", ""),
+            translated=data.get("translated", False),
+            sections=data.get("sections"),
+            overall_tldr=data.get("overall_tldr", ""),
+            summary_rung=data.get("summary_rung", "extractive"),
+            limits=data.get("limits"),
+            reason=data.get("reason", ""),
+            created_at=data.get("created_at", 0.0),
+            cancelled=data.get("cancelled", False),
+            error_kind=data.get("error_kind", ""),
+            saved=data.get("saved", False))
 
 
 # ── summarising ─────────────────────────────────────────────────────────
@@ -387,9 +498,13 @@ def _summarize_section(text: str, *, sentences: int = SECTION_SENTENCES,
     ``abstractive_fn`` the summary is rewritten by the brain and the
     rung says so; a failed abstractive call falls back to extractive.
     """
+    text = _s(text)
+    if isinstance(sentences, bool) or not isinstance(sentences, int) \
+            or sentences < 1:
+        sentences = SECTION_SENTENCES
     if abstractive_fn is not None:
         try:
-            rewritten = str(abstractive_fn(text, max_words=120) or "").strip()
+            rewritten = _s(abstractive_fn(text, max_words=120)).strip()
         except Exception:  # noqa: BLE001 — a dead rung sheds
             rewritten = ""
         if rewritten:
@@ -414,6 +529,9 @@ def _summarize_section(text: str, *, sentences: int = SECTION_SENTENCES,
 
 def _heading_for(text: str, index: int, start: float, end: float) -> str:
     """A section heading from the section's own keyphrases — never invented."""
+    text = _s(text)
+    if isinstance(index, bool) or not isinstance(index, int) or index < 0:
+        index = 0
     try:
         phrases = keyphrases(text, top_n=2, max_words=3)
     except DocumentError:
@@ -426,7 +544,8 @@ def _heading_for(text: str, index: int, start: float, end: float) -> str:
 
 
 def _lang_name(code: str) -> str:
-    return _LANG_NAMES.get((code or "").lower(), (code or "").upper())
+    code = _s(code).strip().lower()
+    return _LANG_NAMES.get(code, code.upper())
 
 
 def _translate_text(text: str, *, source: str, translate_fn: Any) -> str | None:
@@ -437,10 +556,10 @@ def _translate_text(text: str, *, source: str, translate_fn: Any) -> str | None:
         return None
     if isinstance(out, str):
         return out.strip() or None
-    translated = getattr(out, "translated", False)
-    result = getattr(out, "text", "") or ""
-    if translated and str(result).strip():
-        return str(result).strip()
+    translated = getattr(out, "translated", False) is True
+    result = _s(getattr(out, "text", ""))
+    if translated and result.strip():
+        return result.strip()
     return None
 
 
@@ -469,6 +588,10 @@ def build_brief(
     no translator the brief stays in the transcript's language and says
     so. Never raises for empty input — it returns ``ok: False``.
     """
+    video_ref = _s(video_ref).strip()
+    title = _s(title)
+    transcript_source = _s(transcript_source).strip().lower() \
+        or "captions"
     ref = parse_video_ref(video_ref)
     video_id = ref["video_id"]
     brief_id = video_id or hashlib.sha1(
@@ -480,11 +603,11 @@ def build_brief(
             video_id=video_id, title=title,
             reason="no transcript words to brief — the video gave no "
                    "caption track and no transcribable audio",
-            created_at=time.time())
-    lang = (language or "en").lower()
+            error_kind="not_found", created_at=time.time())
+    lang = _s(language).strip().lower() or "en"
     windows = section_words(timed, window_s=window_s, min_tail_s=min_tail_s)
     full_text = " ".join(w.text for w in timed)
-    use_abstractive = bool(abstractive)
+    use_abstractive = abstractive is True
     abstractive_fn_resolved: Any = abstractive_fn
     if use_abstractive and abstractive_fn_resolved is None:
         try:
@@ -549,7 +672,9 @@ def build_brief(
     return VideoBrief(
         ok=True, brief_id=brief_id, video_ref=video_ref,
         video_id=video_id, title=title or video_ref,
-        duration=float(duration or max(w.end for w in timed)),
+        duration=(_finite(duration)
+                  if _finite(duration) > 0
+                  else max(w.end for w in timed)),
         language="en" if translated else lang,
         transcript_source=transcript_source,
         transcript_language=lang,
@@ -573,6 +698,18 @@ def _default_caption_fetcher(video_id: str, *,
     raises — a missing yt-dlp or a captionless video is a reason, not
     an exception.
     """
+    video_id = _s(video_id).strip()
+    if not video_id:
+        return {"words": None, "language": "",
+                "reason": "no video id to fetch captions for"}
+    if isinstance(languages, str):
+        languages = (languages,) if languages.strip() else ("en",)
+    elif isinstance(languages, (list, tuple)):
+        languages = tuple(
+            lang.strip() for lang in languages
+            if isinstance(lang, str) and lang.strip()) or ("en",)
+    else:
+        languages = ("en",)
     url = f"https://www.youtube.com/watch?v={video_id}"
     try:
         import yt_dlp
@@ -634,8 +771,9 @@ def _default_caption_fetcher(video_id: str, *,
 def _default_download_fn(ref: str, context: Any) -> str:
     """Download a URL through the media pipeline -> local path."""
     from ..media.video import VideoFinder
-    out = VideoFinder(context).download(ref, audio_only=False)
-    path = str(out.get("path") or out)
+    out = VideoFinder(context).download(_s(ref), audio_only=False)
+    path = _s(out.get("path")).strip() if isinstance(out, dict) \
+        else _s(out).strip()
     if not path:
         raise ValueError("download returned no path")
     return path
@@ -687,12 +825,13 @@ def brief_video(
     ``cancelled: True`` and the reason naming the stage reached and
     what had already been obtained. Nothing is saved on cancel.
     """
+    ref = _s(ref).strip()
     parsed = parse_video_ref(ref)
     if parsed["kind"] == "unknown":
         return VideoBrief(
             ok=False, video_ref=ref,
-            reason=f"not a YouTube link or video file: {ref}",
-            created_at=time.time())
+            reason="not a YouTube link or video file",
+            error_kind="bad_input", created_at=time.time())
 
     def _note(note: str) -> None:
         if progress is not None:
@@ -710,6 +849,7 @@ def brief_video(
     def _cancelled(stage: str, obtained: str) -> VideoBrief:
         return VideoBrief(
             ok=False, video_ref=ref, cancelled=True,
+            error_kind="refused",
             reason=(f"stopped by request after {stage}"
                     + (f" — {obtained}" if obtained else "")
                     + " — no brief was built or saved"),
@@ -728,16 +868,18 @@ def brief_video(
             got = fetcher(parsed["video_id"])
         except Exception as exc:  # noqa: BLE001 — captions never raise
             got = {"words": None, "reason": f"caption fetch failed: {exc}"}
-        fetched = _norm_words((got or {}).get("words"))
+        got = got if isinstance(got, dict) else {}
+        fetched = _norm_words(got.get("words"))
         if fetched:
             words = fetched
             source = "captions"
-            language = str((got or {}).get("language") or "en")
-            title = str((got or {}).get("title") or "")
-            caption_manual = bool((got or {}).get("manual"))
+            language = _s(got.get("language")).strip() or "en"
+            title = _s(got.get("title"))
+            caption_manual = got.get("manual") is True
         else:
-            failures.append("captions: " + str(
-                (got or {}).get("reason") or "no captions on this video"))
+            failures.append("captions: " + (
+                _s(got.get("reason")).strip()
+                or "no captions on this video"))
     if not words:
         # ASR fallback: download (YouTube) or transcribe the file as-is.
         if _stop_requested():
@@ -749,7 +891,9 @@ def brief_video(
             if parsed["kind"] == "youtube":
                 _note("brief: no captions — downloading the video…")
                 if download_fn is not None:
-                    path = str(download_fn(ref))
+                    path = _s(download_fn(ref)).strip()
+                    if not path:
+                        raise ValueError("download returned no path")
                 elif context is not None:
                     path = _default_download_fn(ref, context)
                 else:
@@ -770,7 +914,7 @@ def brief_video(
             words = _norm_words(got_words)
             if words:
                 source = "asr"
-                language = str(asr_lang or "")
+                language = _s(asr_lang).strip()
             else:
                 failures.append("transcription: the audio transcribed "
                                 "to nothing")
@@ -781,7 +925,7 @@ def brief_video(
             ok=False, video_ref=ref,
             reason="no transcript to brief from — "
                    + "; ".join(failures),
-            created_at=time.time())
+            error_kind="not_found", created_at=time.time())
     if _stop_requested():
         return _cancelled("transcribe" if source == "asr" else "captions",
                           f"{len(words)} transcript words ready")
@@ -810,8 +954,13 @@ def brief_video(
         target_store = store or VideoBriefStore(home)
         try:
             target_store.save(brief)
-        except Exception:  # noqa: BLE001 — a dead store never kills a brief
-            _log.warning("video_brief: store save failed", exc_info=True)
+            brief.saved = True
+        except Exception as exc:  # noqa: BLE001 — named, not swallowed
+            _log.warning("video_brief: store save failed",
+                         exc_info=True)
+            brief.error_kind = "unavailable"
+            brief.limits.append(
+                f"this brief could not be saved to the store: {exc}")
     return brief
 
 
@@ -821,57 +970,129 @@ def brief_video(
 class VideoBriefStore:
     """Durable video briefs: <home>/data/video_briefs.json.
 
-    Atomic writes (temp file + replace). A brief holds the ref, the
-    title, the transcript source and language, the sections with their
-    summaries and deep links, and the TLDR — so a brief can be re-read
-    and re-shown across restarts without re-briefing the video.
+    Atomic writes (unique temp file + replace). A brief holds the
+    ref, the title, the transcript source and language, the
+    sections with their summaries and deep links, and the TLDR —
+    so a brief can be re-read and re-shown across restarts without
+    re-briefing the video. A corrupt store is quarantined aside
+    (``<path>.corrupt-<epoch>``) and re-seeded, never silently
+    emptied or overwritten; ``quarantined`` names the aside path.
+    Garbage rows inside a valid shape are dropped on load.
     """
 
     def __init__(self, path: str | Path | None = None,
                  home: str | Path | None = None) -> None:
-        if path is not None:
-            self.path = str(path)
+        if path is not None and not isinstance(path, (str, Path)):
+            raise TypeError("video-brief store path must be a "
+                            "string path")
+        if path is not None and str(path).strip():
+            self.path = str(Path(str(path).strip()).expanduser())
         else:
-            self.path = str(_default_home(home) / "data" / BRIEF_FILENAME)
+            self.path = str(_default_home(home) / "data"
+                            / BRIEF_FILENAME)
         self._data: dict[str, Any] = {"briefs": {}}
+        self.quarantined = ""
         self._load()
 
     def _load(self) -> None:
+        if not Path(self.path).exists():
+            return
+        if Path(self.path).is_dir():
+            raise OSError(
+                f"video-brief store path is a directory: {self.path}")
         try:
             raw = Path(self.path).read_text(encoding="utf-8")
             data = json.loads(raw)
-            if isinstance(data, dict) and isinstance(
+            if not isinstance(data, dict) or not isinstance(
                     data.get("briefs"), dict):
-                self._data = data
-        except (OSError, ValueError):
+                raise ValueError("video-brief store shape is corrupt")
+            self._data = {"briefs": {
+                k: v for k, v in data["briefs"].items()
+                if isinstance(k, str) and k.strip()
+                and isinstance(v, dict)}}
+        except (OSError, ValueError, TypeError) as exc:
+            _log.warning("video-brief store corrupt at %s: %s — "
+                         "quarantining and re-seeding",
+                         self.path, exc)
+            try:
+                aside = Path(self.path).with_name(
+                    f"{Path(self.path).name}.corrupt-"
+                    f"{int(time.time())}")
+                Path(self.path).replace(aside)
+                self.quarantined = str(aside)
+            except OSError:
+                _log.debug("could not quarantine corrupt store",
+                           exc_info=True)
             self._data = {"briefs": {}}
 
     def _save(self) -> None:
+        import os
+        import threading
         path = Path(self.path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self._data, indent=2), encoding="utf-8")
+        tmp = path.with_name(
+            f".{path.name}.{os.getpid()}."
+            f"{threading.get_ident()}.tmp")
+        tmp.write_text(json.dumps(self._data, indent=2),
+                       encoding="utf-8")
         tmp.replace(path)
 
     def save(self, brief: VideoBrief) -> None:
-        self._data["briefs"][brief.brief_id] = brief.to_dict()
-        self._save()
+        if not isinstance(brief, VideoBrief) \
+                or not brief.brief_id.strip():
+            raise ValueError("a video brief needs a brief_id")
+        brief.saved = True
+        previous = self._data["briefs"].get(brief.brief_id)
+        self._data["briefs"][brief.brief_id] = copy.deepcopy(
+            brief.to_dict())
+        try:
+            self._save()
+        except OSError:
+            brief.saved = False
+            if previous is None:
+                del self._data["briefs"][brief.brief_id]
+            else:
+                self._data["briefs"][brief.brief_id] = previous
+            raise
 
     def get(self, brief_id: str) -> dict[str, Any] | None:
-        return self._data["briefs"].get(brief_id)
+        if not isinstance(brief_id, str):
+            return None
+        found = self._data["briefs"].get(brief_id.strip())
+        return copy.deepcopy(found) if isinstance(found, dict) \
+            else None
 
     def list(self) -> list[dict[str, Any]]:
         """Brief metadata, newest first."""
-        out = [{
-            "id": item.get("brief_id", ""), "title": item.get("title", ""),
-            "video_ref": item.get("video_ref", ""),
-            "created_at": item.get("created_at", 0.0),
-            "sections": len(item.get("sections") or []),
-            "duration": item.get("duration", 0.0),
-            "transcript_source": item.get("transcript_source", ""),
-        } for item in self._data["briefs"].values()]
-        out.sort(key=lambda row: row["created_at"], reverse=True)
+        out = []
+        for key, item in self._data["briefs"].items():
+            if not isinstance(item, dict):
+                continue
+            out.append({
+                "id": _s(item.get("brief_id")).strip() or str(key),
+                "title": _s(item.get("title")),
+                "video_ref": _s(item.get("video_ref")),
+                "created_at": max(0.0, _finite(
+                    item.get("created_at"))),
+                "sections": len(_rows(item.get("sections"))),
+                "duration": max(0.0, _finite(item.get("duration"))),
+                "transcript_source": _s(
+                    item.get("transcript_source")).strip().lower(),
+            })
+        out.sort(key=lambda row: (row["created_at"], row["id"]),
+                 reverse=True)
         return out
+
+    def latest(self) -> dict[str, Any] | None:
+        listed = self.list()
+        return self.get(listed[0]["id"]) if listed else None
+
+
+def open_video_brief_store(
+        home: str | Path | None = None) -> VideoBriefStore:
+    """Open the durable brief store under ``home`` (explicit >
+    NM_HOME > ~/.nomorals). Reads create nothing."""
+    return VideoBriefStore(home=home)
 
 
 # ── rendering ───────────────────────────────────────────────────────────
@@ -882,6 +1103,8 @@ def format_brief_reply(brief: VideoBrief) -> str:
     with timestamps and deep links, key points, and the transcript
     source line. An unavailable brief renders its reason, never a
     fabricated summary."""
+    if not isinstance(brief, VideoBrief):
+        brief = VideoBrief.from_dict(brief)
     if not brief.ok:
         return ("no brief for that video — "
                 + (brief.reason or "no transcript available"))

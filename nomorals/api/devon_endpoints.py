@@ -541,6 +541,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/voicestudio", "devon_voicestudio"),
     ("GET", "/v1/devon/consensus", "devon_consensus"),
     ("POST", "/v1/devon/consensus", "devon_consensus"),
+    ("GET", "/v1/devon/video-brief", "devon_video_brief"),
+    ("POST", "/v1/devon/video-brief", "devon_video_brief"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -754,6 +756,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/voicestudio": "VoiceStudio speak/transcribe/clone/design/dub/narrate + reads (JSON {action, query, text, voice, model, response_format, audio, video, language, name, description, sample_text, out, job_id, timeout, limit, offset}; content actions POST-only so text, a description, a sample or a file path never rides a query string, base URL environment-only, missing file 404, auth/unexposed operation 403, down backend/unwritable store 503, backend failure 502)",
     "GET /v1/devon/consensus": "Consensus status/home/actions/stances/depths/list/latest/show/meter/verdicts/papers/dissent reads paged (?action=list&limit=2&offset=2 | ?action=verdicts&review_id=<id>&stance=no | ?action=stances; stored reviews only, reads create nothing and check no scholarly source, every verdict quotes its paper, unknown review 404, non-yes/no review meter 403, provenance named)",
     "POST /v1/devon/consensus": "Consensus ask + reads (JSON {action, query, question, review_id, depth, stance, limit, offset}; ask POST-only so a research question never rides a query string, ask retrieves from OpenAlex/Semantic Scholar/arXiv keyless, classifies and weighs each paper and stores the review, depth quick|deep, no papers/review 404, unwritable store 503, dead scholarly source 502)",
+    "GET /v1/devon/video-brief": "Video-brief status/home/actions/sources/ref_kinds/list/latest/show/sections/key_points/limits reads paged (?action=list&limit=2&offset=2 | ?action=sections&brief_id=<id> | ?action=sources; stored briefs only, reads create nothing and fetch no transcript, every brief names its transcript source, unknown brief 404, stored non-brief 403, provenance named)",
+    "POST /v1/devon/video-brief": "Video-brief parse/brief + reads (JSON {action, query, ref, brief_id, source, window_s, abstractive, limit, offset}; parse/brief POST-only so a YouTube link or local path never rides a query string, brief takes captions first with ASR fallback, sections aligned to transcript timestamps and stores the brief, source captions|asr, no file/brief/transcript 404, non-file path 403, unwritable store 503, dead acquisition rung 502)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -8196,6 +8200,90 @@ class DevonEndpoints:
                                 or "consensus_failed"),
                             str(out.get("error")
                                 or "consensus failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_video_brief(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 202: composed video-brief query; GET reads only
+        # (status/home/actions/sources/ref_kinds/list/latest/
+        # show/sections/key_points/limits), parse/brief POST-only
+        # so a YouTube link or local path never rides a query
+        # string. Validation runs before the store, any file or
+        # any network rung is touched.
+        from nomorals.tools.video_brief import (
+            video_brief_is_write, video_brief_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = {"action", "query", "ref", "brief_id", "source",
+                   "window_s", "abstractive", "limit", "offset"}
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(
+                400, "bad_input",
+                f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None \
+                and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input",
+                            "action must be a string")
+        action = str(raw_action or "status").strip().lower() \
+            .replace("-", "_")
+        if not is_post and video_brief_is_write(action):
+            raise HttpError(
+                400, "bad_input",
+                f"video-brief {action} is POST-only")
+        if not is_post:
+            content = sorted(set(src) - {"action", "query",
+                                         "brief_id", "source",
+                                         "limit", "offset"})
+            if content:
+                raise HttpError(
+                    400, "bad_input",
+                    f"{', '.join(content)} is POST-only and never "
+                    "rides a query string")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0)):
+            raw = src.get(name_)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                fields[name_] = int(raw) \
+                    if raw not in (None, "") else default
+            except (TypeError, ValueError):
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name_} must be an integer") from None
+        for name_ in ("query", "ref", "brief_id", "source"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            fields[name_] = raw or ""
+        raw_window = src.get("window_s")
+        if raw_window is not None and (
+                isinstance(raw_window, bool)
+                or not isinstance(raw_window, (int, float))):
+            raise HttpError(400, "bad_input",
+                            "window_s must be a number")
+        fields["window_s"] = raw_window
+        raw_abstractive = src.get("abstractive", False)
+        if not isinstance(raw_abstractive, bool):
+            raise HttpError(400, "bad_input",
+                            "abstractive must be a boolean")
+        fields["abstractive"] = raw_abstractive
+        out = video_brief_query(action=action, **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "unavailable": 503,
+                      "upstream": 502}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "video_brief_failed"),
+                            str(out.get("error")
+                                or "video brief failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_hashcrack(self, request: Request) -> tuple[int, str, bytes]:
