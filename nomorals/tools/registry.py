@@ -6739,6 +6739,16 @@ def _infer_parameters(fn: Callable[..., Any]) -> dict[str, Any]:
     for name, param in signature.parameters.items():
         if name in {"self", "cls"}:
             continue
+        # Variadic and positional-only parameters are not keyword
+        # surface: dispatch is fn(**kwargs), so advertising *args /
+        # **kwargs as required "args"/"kwargs" parameters (or a
+        # positional-only name dispatch rejects as a keyword) makes
+        # the schema lie. The schema-handler guard censuses the
+        # declared-parameter version of the same defect.
+        if param.kind in (inspect.Parameter.VAR_POSITIONAL,
+                          inspect.Parameter.VAR_KEYWORD,
+                          inspect.Parameter.POSITIONAL_ONLY):
+            continue
         entry: dict[str, Any] = {"type": _type_name(hints.get(name, ""))}
         if param.default is inspect.Parameter.empty:
             entry["required"] = True
