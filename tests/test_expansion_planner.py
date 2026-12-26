@@ -975,3 +975,299 @@ class ExpansionAuditWatchTests(unittest.TestCase):
         for act in ("watch_audit_delivery",
                     "verify_audit_watch", "ack_audit_watch"):
             self.assertIn(act, status["actions"])
+
+
+class ExpansionAuditEscalationTests(unittest.TestCase):
+    def _watch(self, owed=False, acked=False, now=100000,
+               fixture=False):
+        plan = expansion_planner(
+            action="plan", goal="g", domains=["legal"],
+            existing_departments=["music"])
+        if owed:
+            plan = dict(plan, silent_skips=3)
+            import hashlib as _h
+            body = {k: v for k, v in plan.items()
+                    if k not in ("ok", "action", "receipt_hash")}
+            plan["receipt_hash"] = _h.sha256(json.dumps(
+                body, sort_keys=True,
+                separators=(",", ":")).encode()).hexdigest()
+        disp = expansion_planner(
+            action="dispatch_audit", receipt=plan,
+            recipient="ops@example.com", fixture=fixture)
+        delivery = expansion_planner(
+            action="deliver_audit", packet=disp["packet"],
+            now=1000, fixture=fixture,
+            sender=None if fixture else (lambda env: True))
+        acks = []
+        if acked:
+            acks = [expansion_planner(
+                action="ack_delivery",
+                delivery_receipt=delivery, acknowledged=True,
+                acknowledged_by="lead@example.com")]
+        return expansion_planner(
+            action="watch_audit_delivery",
+            deliveries=[delivery], delivery_acks=acks, now=now,
+            ack_sla_seconds=3600, fixture=fixture)
+
+    def _escalate(self, watch, **kw):
+        kw.setdefault("recipient", "oncall@example.com")
+        return expansion_planner(
+            action="escalate_audit_watch", watch_receipt=watch,
+            **kw)
+
+    def test_escalate_no_sender_receipt_only_masked(self):
+        watch = self._watch()
+        self.assertEqual(watch["verdict"], "escalate")
+        out = self._escalate(watch, now=100100)
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["status"],
+                         "sealed_not_escalated_no_sender")
+        self.assertFalse(out["escalated"])
+        self.assertFalse(out["sent"])
+        self.assertEqual(out["recipient_masked"],
+                         "o***@example.com")
+        self.assertNotIn("oncall@", json.dumps(out))
+        self.assertEqual(out["counts"]["accounted"],
+                         out["counts"]["total"])
+        self.assertEqual(out["silent_skips"], 0)
+        self.assertFalse(out["escalation_is_fix"])
+        self.assertFalse(out["plan_is_bytes"])
+
+    def test_escalate_injected_sender_strict_accept(self):
+        watch = self._watch()
+        seen = []
+        out = self._escalate(
+            watch, now=100100,
+            sender=lambda env: seen.append(env) or True)
+        self.assertTrue(out["escalated"])
+        self.assertEqual(out["status"],
+                         "escalated_sender_accepted")
+        self.assertEqual(out["escalated_at"], 100100)
+        self.assertEqual(seen[0]["recipient_masked"],
+                         "o***@example.com")
+        self.assertNotIn("oncall@", json.dumps(seen))
+        for weak in ("yes", 1, {"accepted": "true"}, {}):
+            out = self._escalate(watch, now=100100,
+                                 sender=lambda env, w=weak: w)
+            self.assertFalse(out["escalated"], weak)
+            self.assertEqual(out["status"],
+                             "sender_did_not_accept")
+
+    def test_escalate_sender_failure_named_not_escalated(self):
+        watch = self._watch()
+
+        def boom(env):
+            raise RuntimeError("down")
+
+        out = self._escalate(watch, now=100100, sender=boom)
+        self.assertFalse(out["escalated"])
+        self.assertEqual(out["sender_error"], "RuntimeError")
+        self.assertNotIn('"down"', json.dumps(out))
+
+    def test_escalate_clear_watch_calls_no_sender(self):
+        watch = self._watch(acked=True, now=2000)
+        self.assertEqual(watch["escalation_count"], 0)
+        calls = []
+        out = self._escalate(
+            watch, now=2100,
+            sender=lambda env: calls.append(env) or True)
+        self.assertEqual(out["status"], "no_escalation_owed")
+        self.assertFalse(out["escalated"])
+        self.assertEqual(calls, [])
+        verdict = expansion_planner(
+            action="verify_escalation", escalation_receipt=out)
+        self.assertTrue(verdict["valid"])
+
+    def test_escalate_tampered_watch_refused(self):
+        watch = self._watch()
+        forged = dict(watch, verdict="clear")
+        out = self._escalate(forged, sender=lambda env: True)
+        self.assertFalse(out["ok"])
+        self.assertIn("watch receipt invalid", out["error"])
+
+    def test_escalate_watch_ack_never_cancels(self):
+        watch = self._watch(owed=True)
+        wack = expansion_planner(
+            action="ack_audit_watch", watch_receipt=watch,
+            acknowledged=True,
+            acknowledged_by="lead@example.com")
+        out = self._escalate(watch, now=100100,
+                             watch_ack_receipt=wack,
+                             sender=lambda env: True)
+        self.assertTrue(out["escalated"])
+        self.assertTrue(out["watch_acknowledged"])
+        self.assertTrue(out["remediation_still_owed"])
+        self.assertFalse(out["ack_is_fix"])
+        other = self._watch(now=200000)
+        bad_ack = expansion_planner(
+            action="ack_audit_watch", watch_receipt=other,
+            acknowledged=True)
+        out = self._escalate(watch, watch_ack_receipt=bad_ack)
+        self.assertFalse(out["ok"])
+        self.assertIn("watch_ack_names_a_different_watch",
+                      out["error"])
+
+    def test_escalate_dedupe_cooldown(self):
+        watch = self._watch()
+        first = self._escalate(watch, now=100100,
+                               sender=lambda env: True)
+        prior = [{"escalation_key": first["escalation_key"],
+                  "escalated": True, "escalated_at": 100100}]
+        calls = []
+        out = self._escalate(
+            watch, now=100200, prior_escalations=prior,
+            cooldown_seconds=3600,
+            sender=lambda env: calls.append(env) or True)
+        self.assertEqual(out["status"], "suppressed_duplicate")
+        self.assertEqual(out["suppressed_reason"],
+                         "duplicate_within_cooldown")
+        self.assertEqual(calls, [])
+        out = self._escalate(watch, prior_escalations=prior,
+                             sender=lambda env: True)
+        self.assertEqual(out["suppressed_reason"],
+                         "duplicate_without_clock_evidence")
+        out = self._escalate(
+            watch, now=200000, prior_escalations=prior,
+            cooldown_seconds=3600, sender=lambda env: True)
+        self.assertTrue(out["escalated"])
+        bad = [dict(prior[0], escalated="yes")]
+        out = self._escalate(watch, now=100200,
+                             prior_escalations=bad)
+        self.assertFalse(out["ok"])
+
+    def test_escalate_fixture_never_live(self):
+        watch = self._watch()
+        calls = []
+        out = self._escalate(
+            watch, now=100100, fixture=True,
+            sender=lambda env: calls.append(env) or True)
+        self.assertEqual(out["status"],
+                         "fixture_sealed_not_escalated")
+        self.assertFalse(out["escalated"])
+        self.assertEqual(calls, [])
+        fx_watch = self._watch(fixture=True)
+        out = self._escalate(fx_watch, sender=lambda env: True)
+        self.assertFalse(out["ok"])  # fixture watch as live
+        out = self._escalate(watch, fixture="true")
+        self.assertFalse(out["ok"])
+
+    def test_escalate_recipient_and_secret_refused(self):
+        watch = self._watch()
+        out = expansion_planner(
+            action="escalate_audit_watch", watch_receipt=watch)
+        self.assertFalse(out["ok"])  # recipient required
+        secret = "api_key=supersecretvalue123"
+        out = self._escalate(watch, recipient=secret)
+        self.assertFalse(out["ok"])
+        self.assertNotIn("supersecretvalue123", json.dumps(out))
+        forged = dict(watch, note=secret)
+        out = self._escalate(forged)
+        self.assertFalse(out["ok"])
+        self.assertNotIn("supersecretvalue123", json.dumps(out))
+
+    def test_escalate_unmasked_plan_recipient_withheld(self):
+        watch = self._watch()
+        import hashlib as _h
+        forged = json.loads(json.dumps(watch))
+        forged["escalations"][0]["recipient_masked"] = \
+            "ops@example.com"
+        body = {k: v for k, v in forged.items()
+                if k not in ("ok", "action", "receipt_hash")}
+        forged["receipt_hash"] = _h.sha256(json.dumps(
+            body, sort_keys=True,
+            separators=(",", ":")).encode()).hexdigest()
+        out = self._escalate(forged, now=100100)
+        self.assertTrue(out["ok"])
+        self.assertEqual(
+            out["envelope"]["escalations"][0]
+            ["recipient_masked"], "***")
+        self.assertNotIn("ops@example.com", json.dumps(out))
+
+    def test_verify_escalation_tamper_and_claims(self):
+        watch = self._watch()
+        out = self._escalate(watch, now=100100,
+                             sender=lambda env: True)
+        verdict = expansion_planner(
+            action="verify_escalation", escalation_receipt=out)
+        self.assertTrue(verdict["valid"])
+        for forged, code in (
+                (dict(out, fixed=True),
+                 "escalation_claims_fixed"),
+                (dict(out, escalation_is_fix=True),
+                 "escalation_claimed_as_fix"),
+                (dict(out, fixture=True),
+                 "fixture_claimed_escalated_live"),
+                (dict(out, silent_skips=2),
+                 "silent_skips_nonzero"),
+                (dict(out, status="sealed_not_escalated_no_sender"),
+                 "escalated_without_sender_acceptance")):
+            verdict = expansion_planner(
+                action="verify_escalation",
+                escalation_receipt=forged)
+            self.assertFalse(verdict["valid"])
+            self.assertIn(code, verdict["critical"])
+            self.assertIn("receipt_hash_mismatch",
+                          verdict["critical"])
+
+    def test_ack_escalation_is_not_a_fix(self):
+        watch = self._watch(owed=True)
+        esc = self._escalate(watch, now=100100,
+                             sender=lambda env: True)
+        ack = expansion_planner(
+            action="ack_escalation", escalation_receipt=esc,
+            acknowledged=True,
+            acknowledged_by="lead@example.com")
+        self.assertTrue(ack["ok"])
+        self.assertTrue(ack["acknowledged"])
+        self.assertTrue(ack["escalated"])
+        self.assertFalse(ack["fixed"])
+        self.assertFalse(ack["escalation_is_fix"])
+        self.assertIn("ack_overdue",
+                      ack["escalations_still_owed"])
+        self.assertTrue(ack["remediation_still_owed"])
+        self.assertEqual(ack["acknowledged_by_masked"],
+                         "l***@example.com")
+        self.assertNotIn("lead@", json.dumps(ack))
+
+    def test_ack_escalation_strict_bool_and_tamper(self):
+        watch = self._watch()
+        esc = self._escalate(watch, now=100100)
+        bad = expansion_planner(
+            action="ack_escalation", escalation_receipt=esc,
+            acknowledged="yes")
+        self.assertFalse(bad["ok"])
+        forged = dict(esc, escalated=True)
+        bad = expansion_planner(
+            action="ack_escalation", escalation_receipt=forged,
+            acknowledged=True)
+        self.assertFalse(bad["ok"])
+
+    def test_escalate_cooldown_caps_never_clamped(self):
+        watch = self._watch()
+        for bad in (True, -1, 86401, "soon"):
+            out = self._escalate(watch, cooldown_seconds=bad)
+            self.assertFalse(out["ok"], bad)
+        out = self._escalate(watch, sender="not-callable")
+        self.assertFalse(out["ok"])
+
+    def test_escalation_plain_words_and_status(self):
+        watch = self._watch()
+        out = expansion_planner(
+            query="escalate the expansion audit watch",
+            watch_receipt=watch,
+            recipient="oncall@example.com", now=100100)
+        self.assertEqual(out["action"], "escalate_audit_watch")
+        self.assertFalse(out["escalated"])  # no sender injected
+        esc = out
+        out = expansion_planner(
+            query="verify the escalation",
+            escalation_receipt=esc)
+        self.assertEqual(out["action"], "verify_escalation")
+        out = expansion_planner(
+            query="acknowledge the escalation",
+            escalation_receipt=esc, acknowledged=True)
+        self.assertEqual(out["action"], "ack_escalation")
+        status = expansion_planner()
+        for act in ("escalate_audit_watch", "verify_escalation",
+                    "ack_escalation"):
+            self.assertIn(act, status["actions"])

@@ -33,7 +33,8 @@ __all__ = ["register", "expansion_planner", "gap_scan",
            "dispatch_audit", "ack_audit", "verify_audit_packet",
            "deliver_audit", "verify_delivery", "ack_delivery",
            "watch_audit_delivery", "verify_audit_watch",
-           "ack_audit_watch"]
+           "ack_audit_watch", "escalate_audit_watch",
+           "verify_escalation", "ack_escalation"]
 
 MAX_DOMAINS = 200
 MAX_DEPARTMENTS = 200
@@ -1726,12 +1727,373 @@ def ack_audit_watch(watch_receipt: Any = None,
         "receipt_only": True})
 
 
+
+# --- Expansion audit-escalation layer (successor on watch): turn a
+# --- verified watch receipt's escalation *plan* into bytes only
+# --- through an injected sender. The watcher itself sent nothing;
+# --- this layer is the sender-owning step, and it is still not a
+# --- fix: escalated != fixed, ack != fixed, watch != fixed,
+# --- delivery != fixed, fixture != live, plan != bytes. A clear
+# --- watch escalates nothing and calls no sender; no sender, a
+# --- suppressed duplicate, or a sender that does not strictly
+# --- accept means escalated=False on the receipt, named.
+
+def _watch_ack_critical(rec: Any, watch_hash: Any) -> list[str]:
+    """Critical codes for one watch-ack receipt, [] if sound."""
+    if not isinstance(rec, dict) or not rec:
+        return ["watch_ack_not_an_object"]
+    critical = []
+    if rec.get("kind") != "expansion_audit_delivery_watch_ack":
+        critical.append("not_a_watch_ack_receipt")
+    if not _receipt_hash_ok(rec):
+        critical.append("watch_ack_receipt_hash_mismatch")
+    if rec.get("watch_receipt_hash") != watch_hash:
+        critical.append("watch_ack_names_a_different_watch")
+    for flag in ("acknowledged", "fixed", "ack_is_fix",
+                 "delivery_is_fix", "watch_is_fix", "escalated",
+                 "sent", "live", "built", "plan_is_bytes"):
+        if type(rec.get(flag)) is not bool:
+            critical.append(f"watch_ack_{flag}_not_strict_bool")
+    if rec.get("fixed") is True:
+        critical.append("watch_ack_claims_fixed")
+    if rec.get("ack_is_fix") is True or \
+            rec.get("watch_is_fix") is True:
+        critical.append("watch_ack_claimed_as_fix")
+    if rec.get("escalated") is True or rec.get("sent") is True:
+        critical.append("watch_ack_claims_it_escalated")
+    if rec.get("silent_skips") != 0:
+        critical.append("watch_ack_silent_skips_nonzero")
+    return critical
+
+
+def escalate_audit_watch(watch_receipt: Any = None,
+                         recipient: Any = None,
+                         sender: Any = None,
+                         prior_escalations: Any = None,
+                         cooldown_seconds: Any = 3600,
+                         now: Any = None, fixture: Any = False,
+                         watch_ack_receipt: Any = None
+                         ) -> dict[str, Any]:
+    """Escalate a verified watch plan via the injected sender only.
+
+    The watch receipt is hash-verified before anything is sent; a
+    tampered watch, a fixture watch presented as live, or a watch
+    ack naming a different watch are refused named. A watch ack
+    never cancels the escalation (ack != fix). The raw recipient
+    never enters the envelope or receipt -- the sender sees the
+    masked label and owns routing. Strict acceptance only:
+    ``True``, ``{"accepted": True}``, ``{"escalated": True}`` or
+    ``{"delivered": True}``; truthy strings/ints are not bytes.
+    Every escalation in the plan is accounted in the envelope
+    (accounted == total, silent_skips=0); unmasked recipients
+    forged into a plan are withheld as ``***``, never echoed.
+    """
+    fx = _strict_bool(fixture, "fixture")
+    if isinstance(fx, dict):
+        return fx
+    verdict = verify_audit_watch(watch_receipt)
+    if not verdict.get("ok"):
+        return verdict
+    if not verdict["valid"]:
+        return _err("refused",
+                    "escalation refused: watch receipt invalid: "
+                    + ",".join(verdict["critical"]))
+    rec = _parse(watch_receipt, {})
+    if rec.get("fixture") is True and fx is not True:
+        return _err("refused",
+                    "fixture watch cannot be escalated as live; "
+                    "fixture != live")
+    if rec.get("fixture") not in (True, False):
+        return _err("refused",
+                    "watch fixture flag is not a strict boolean")
+    masked = _mask_recipient(recipient)
+    if isinstance(masked, dict):
+        return masked
+    watch_acknowledged = None
+    if watch_ack_receipt not in (None, ""):
+        try:
+            wack = _parse(watch_ack_receipt, {})
+        except (ValueError, TypeError):
+            return _err("bad_input",
+                        "watch_ack_receipt must be a JSON object")
+        if _secret_scan(wack):
+            return _err("refused",
+                        "secret-bearing watch ack refused, "
+                        "not echoed")
+        crit = _watch_ack_critical(wack, rec.get("receipt_hash"))
+        if crit:
+            return _err("refused",
+                        "escalation refused: watch ack invalid: "
+                        + ",".join(crit))
+        # Recorded, never obeyed as a cancellation: ack != fix.
+        watch_acknowledged = wack["acknowledged"]
+    cooldown = _cooldown(cooldown_seconds)
+    if isinstance(cooldown, dict):
+        return cooldown
+    moment = _moment(now)
+    if isinstance(moment, dict):
+        return moment
+    priors = _rows(prior_escalations, MAX_PRIOR,
+                   "prior_escalations")
+    if isinstance(priors, dict):
+        return priors
+    plan = rec.get("escalations") or []
+    if not isinstance(plan, list):
+        return _err("refused", "watch escalations is not a list")
+    escalations: list[dict[str, Any]] = []
+    reasons: dict[str, int] = {}
+    for item in plan:
+        if not isinstance(item, dict):
+            escalations.append({
+                "delivery_key": None, "recipient_masked": "***",
+                "reason": "escalation_plan_entry_malformed",
+                "age_seconds": None, "remediation_owed": []})
+            reasons["escalation_plan_entry_malformed"] = \
+                reasons.get("escalation_plan_entry_malformed", 0) + 1
+            continue
+        emasked = item.get("recipient_masked")
+        if not isinstance(emasked, str) or "***" not in emasked:
+            emasked = "***"  # forged raw value withheld, not echoed
+        reason = str(item.get("reason") or "unknown")[:120]
+        reasons[reason] = reasons.get(reason, 0) + 1
+        owed_i = [str(c)[:120] for c in
+                  (item.get("remediation_owed") or [])][:50] \
+            if isinstance(item.get("remediation_owed"), list) \
+            else []
+        age = item.get("age_seconds")
+        escalations.append({
+            "delivery_key": item.get("delivery_key")
+            if isinstance(item.get("delivery_key"), str) else None,
+            "recipient_masked": emasked, "reason": reason,
+            "age_seconds": age if isinstance(age, (int, float))
+            and not isinstance(age, bool) else None,
+            "remediation_owed": owed_i})
+    owed = sorted({code for e in rec.get("entries") or []
+                   if isinstance(e, dict)
+                   for code in e.get("remediation_owed") or []})
+    escalation_key = _hash({
+        "watch_receipt_hash": rec.get("receipt_hash"),
+        "recipient_masked": masked,
+        "reasons": sorted(reasons),
+        "kind": "expansion_audit_escalation"})
+    suppressed = None
+    for prior in priors:
+        if not isinstance(prior, dict):
+            return _err("bad_input",
+                        "prior_escalations entries must be objects")
+        if prior.get("escalation_key") != escalation_key:
+            continue
+        if type(prior.get("escalated")) is not bool:
+            return _err("refused",
+                        "prior escalated flag is not a strict "
+                        "boolean; dedupe evidence unusable")
+        if prior["escalated"] is not True:
+            continue
+        sent_at = prior.get("escalated_at")
+        if moment is None or not isinstance(
+                sent_at, (int, float)) or isinstance(sent_at, bool):
+            suppressed = "duplicate_without_clock_evidence"
+            break
+        if 0 <= moment - float(sent_at) < cooldown:
+            suppressed = "duplicate_within_cooldown"
+            break
+    envelope = {"kind": "expansion_audit_escalation_envelope",
+                "recipient_masked": masked,
+                "escalation_key": escalation_key,
+                "watch_receipt_hash": rec.get("receipt_hash"),
+                "verdict": rec.get("verdict"),
+                "escalations": escalations,
+                "escalation_count": len(escalations),
+                "remediation_owed": owed,
+                "fixture": fx or rec.get("fixture") is True,
+                "live": False, "built": False, "fixed": False,
+                "ack_is_fix": False, "watch_is_fix": False,
+                "delivery_is_fix": False,
+                "escalation_is_fix": False,
+                "plan_is_bytes": False, "silent_skips": 0}
+    envelope["envelope_hash"] = _hash(envelope)
+    escalated, sender_error = False, None
+    if not escalations:
+        # A clear/attention watch with no plan escalates nothing;
+        # calling a sender would invent bytes the watch never owed.
+        status = "no_escalation_owed"
+    elif suppressed:
+        status = "suppressed_duplicate"
+    elif sender is None:
+        status = "sealed_not_escalated_no_sender"
+    elif not callable(sender):
+        return _err("bad_input", "sender must be callable or None")
+    elif fx or rec.get("fixture") is True:
+        # Fixture escalation exercises seal/dedupe only; the
+        # sender is not called, so fixture can never pose as a
+        # live escalation.
+        status = "fixture_sealed_not_escalated"
+    else:
+        try:
+            result = sender(envelope)
+        except Exception as exc:  # sender failure named, not sent
+            result, sender_error = None, type(exc).__name__
+        accepted = result is True or (
+            isinstance(result, dict) and (
+                result.get("accepted") is True
+                or result.get("escalated") is True
+                or result.get("delivered") is True))
+        escalated = bool(accepted)
+        status = "escalated_sender_accepted" if escalated else \
+            "sender_did_not_accept"
+    return _receipt("escalate_audit_watch", {
+        "kind": "expansion_audit_escalation",
+        "status": status, "escalated": escalated,
+        "sent": escalated, "delivered": escalated,
+        "sender_error": sender_error,
+        "suppressed_reason": suppressed,
+        "recipient_masked": masked,
+        "watch_receipt_hash": rec.get("receipt_hash"),
+        "verdict": rec.get("verdict"),
+        "escalation_key": escalation_key,
+        "envelope_hash": envelope["envelope_hash"],
+        "envelope": envelope,
+        "escalation_count": len(escalations),
+        "counts": {"total": len(plan),
+                   "accounted": len(escalations),
+                   "reasons": reasons},
+        "watch_acknowledged": watch_acknowledged,
+        "escalated_at": moment if escalated else None,
+        "cooldown_seconds": cooldown,
+        "remediation_owed": owed,
+        "remediation_still_owed": bool(owed),
+        "fixture": fx or rec.get("fixture") is True,
+        "fixed": False, "ack_is_fix": False,
+        "watch_is_fix": False, "delivery_is_fix": False,
+        "escalation_is_fix": False,
+        "receipt_only": True,
+        "next": "remediation receipts still owed; escalation "
+                "is transport, not repair" if owed else
+                "escalation recorded; ack/remediation state "
+                "unchanged by transport"})
+
+
+def verify_escalation(receipt: Any = None) -> dict[str, Any]:
+    """Recompute an escalation receipt hash; inflation fails."""
+    try:
+        rec = _parse(receipt, {})
+    except (ValueError, TypeError):
+        return _err("bad_input", "receipt must be a JSON object")
+    if not isinstance(rec, dict) or not rec:
+        return _err("bad_input", "escalation receipt object required")
+    if _secret_scan(rec):
+        return _err("refused",
+                    "secret-bearing receipt refused, not echoed")
+    critical = []
+    if rec.get("kind") != "expansion_audit_escalation":
+        critical.append("not_an_escalation_receipt")
+    if not _receipt_hash_ok(rec):
+        critical.append("receipt_hash_mismatch")
+    for flag in ("escalated", "sent", "delivered", "fixture",
+                 "fixed", "ack_is_fix", "watch_is_fix",
+                 "delivery_is_fix", "escalation_is_fix", "live",
+                 "built", "plan_is_bytes"):
+        if type(rec.get(flag)) is not bool:
+            critical.append(f"{flag}_not_strict_bool")
+    if rec.get("fixed") is True:
+        critical.append("escalation_claims_fixed")
+    if rec.get("escalation_is_fix") is True:
+        critical.append("escalation_claimed_as_fix")
+    if rec.get("ack_is_fix") is True:
+        critical.append("ack_claimed_as_fix")
+    if rec.get("watch_is_fix") is True:
+        critical.append("watch_claimed_as_fix")
+    if rec.get("delivery_is_fix") is True:
+        critical.append("delivery_claimed_as_fix")
+    if rec.get("live") is True or rec.get("built") is True:
+        critical.append("escalation_claims_live_or_built")
+    if rec.get("fixture") is True and rec.get("escalated") is True:
+        critical.append("fixture_claimed_escalated_live")
+    if rec.get("escalated") is True and rec.get("status") != \
+            "escalated_sender_accepted":
+        critical.append("escalated_without_sender_acceptance")
+    if rec.get("status") == "no_escalation_owed" and \
+            rec.get("escalation_count") not in (0, None):
+        critical.append("no_escalation_owed_with_plan_entries")
+    if rec.get("escalated") is not rec.get("sent") or \
+            rec.get("escalated") is not rec.get("delivered"):
+        critical.append("escalated_sent_delivered_disagree")
+    if rec.get("silent_skips") != 0:
+        critical.append("silent_skips_nonzero")
+    counts = rec.get("counts") or {}
+    envelope = rec.get("envelope") or {}
+    if counts.get("accounted") != counts.get("total") or \
+            counts.get("accounted") != rec.get("escalation_count") \
+            or rec.get("escalation_count") != len(
+                envelope.get("escalations") or []):
+        critical.append("escalation_accounting_inconsistent")
+    if not isinstance(rec.get("watch_receipt_hash"), str) or \
+            not re.fullmatch(r"[0-9a-f]{64}",
+                             rec.get("watch_receipt_hash") or ""):
+        critical.append("watch_receipt_hash_missing_or_malformed")
+    return {"ok": True, "action": "verify_escalation",
+            "valid": not critical, "critical": critical,
+            "status": rec.get("status"),
+            "escalated": rec.get("escalated") is True,
+            "escalation_count": rec.get("escalation_count"),
+            "live": False, "fixture": False,
+            "plan_is_bytes": False, "built": False,
+            "fixed": False, "ack_is_fix": False,
+            "watch_is_fix": False, "delivery_is_fix": False,
+            "escalation_is_fix": False, "silent_skips": 0}
+
+
+def ack_escalation(escalation_receipt: Any = None,
+                   acknowledged: Any = None,
+                   acknowledged_by: Any = None) -> dict[str, Any]:
+    """Ack a verified escalation. Ack is not a fix, ever."""
+    ack = _strict_bool(acknowledged, "acknowledged")
+    if isinstance(ack, dict):
+        return ack
+    verdict = verify_escalation(escalation_receipt)
+    if not verdict.get("ok"):
+        return verdict
+    if not verdict["valid"]:
+        return _err("refused",
+                    "ack refused: escalation receipt invalid: "
+                    + ",".join(verdict["critical"]))
+    rec = _parse(escalation_receipt, {})
+    masked = _mask_recipient(acknowledged_by) \
+        if acknowledged_by else "***"
+    if isinstance(masked, dict):
+        return masked
+    owed = list(rec.get("remediation_owed") or [])
+    reasons = [e.get("reason") for e in
+               (rec.get("envelope") or {}).get("escalations") or []
+               if isinstance(e, dict)]
+    return _receipt("ack_escalation", {
+        "kind": "expansion_audit_escalation_ack",
+        "escalation_key": rec.get("escalation_key"),
+        "watch_receipt_hash": rec.get("watch_receipt_hash"),
+        "escalated": rec.get("escalated") is True,
+        "acknowledged": ack,
+        "acknowledged_by_masked": masked,
+        "escalations_still_owed": reasons,
+        "escalation_count": rec.get("escalation_count"),
+        "fixed": False, "ack_is_fix": False,
+        "watch_is_fix": False, "delivery_is_fix": False,
+        "escalation_is_fix": False,
+        "remediation_owed": owed,
+        "remediation_still_owed": bool(owed),
+        "next": "remediation receipts owed; escalation and ack "
+                "close nothing" if owed else
+                "no critical remediation owed; ack recorded",
+        "receipt_only": True})
+
+
 _ACTIONS = ("status", "gap_scan", "departments", "primitives",
             "waves", "plan", "sequence", "risk", "coverage",
             "verify", "audit", "dispatch_audit", "ack_audit",
             "verify_packet", "deliver_audit", "verify_delivery",
             "ack_delivery", "watch_audit_delivery",
-            "verify_audit_watch", "ack_audit_watch")
+            "verify_audit_watch", "ack_audit_watch",
+            "escalate_audit_watch", "verify_escalation",
+            "ack_escalation")
 
 
 def expansion_planner(action: str = "status", query: str = "",
@@ -1759,7 +2121,10 @@ def expansion_planner(action: str = "status", query: str = "",
                       delivery_acks: Any = None,
                       ack_sla_seconds: Any = 86400,
                       remediation_sla_seconds: Any = 604800,
-                      watch_receipt: Any = None
+                      watch_receipt: Any = None,
+                      prior_escalations: Any = None,
+                      escalation_receipt: Any = None,
+                      watch_ack_receipt: Any = None
                       ) -> dict[str, Any]:
     act = (action or "status").strip().lower().replace("-", "_")
     q = (query or "").strip().lower()
@@ -1778,6 +2143,14 @@ def expansion_planner(action: str = "status", query: str = "",
             act = "sequence"
         elif "risk" in q:
             act = "risk"
+        elif "escalat" in q and \
+                (" ack" in q or "acknowledg" in q):
+            act = "ack_escalation"
+        elif "escalat" in q and "verify" in q:
+            act = "verify_escalation"
+        elif "escalat" in q and ("audit" in q or "watch" in q
+                                 or "expansion" in q):
+            act = "escalate_audit_watch"
         elif "watch" in q and ("audit" in q or "deliver" in q) \
                 and (" ack" in q or "acknowledg" in q):
             act = "ack_audit_watch"
@@ -1861,6 +2234,15 @@ def expansion_planner(action: str = "status", query: str = "",
     if act == "ack_audit_watch":
         return ack_audit_watch(watch_receipt, acknowledged,
                                acknowledged_by)
+    if act == "escalate_audit_watch":
+        return escalate_audit_watch(
+            watch_receipt, recipient, sender, prior_escalations,
+            cooldown_seconds, now, fixture, watch_ack_receipt)
+    if act == "verify_escalation":
+        return verify_escalation(escalation_receipt)
+    if act == "ack_escalation":
+        return ack_escalation(escalation_receipt, acknowledged,
+                              acknowledged_by)
     if act == "plan":
         gap = gap_scan(domains, existing_departments,
                        existing_tools, goals)
@@ -1960,7 +2342,15 @@ def register(registry: Any) -> None:
             "escalations are a plan not bytes; "
             "verify_audit_watch recomputes the watch hash, "
             "ack_audit_watch acks a verified watch and is still "
-            "never a fix."),
+            "never a fix, plus the audit-escalation layer over "
+            "watch: escalate_audit_watch turns a verified watch "
+            "plan into bytes only through an injected sender "
+            "(masked, dedupe/cooldown, strict acceptance, clear "
+            "watch escalates nothing, fixture never live, a "
+            "watch ack never cancels), verify_escalation "
+            "recomputes the escalation hash, ack_escalation "
+            "acks a verified escalation and is still never a "
+            "fix."),
         capability=Capability.VERIFY_RUN,
         action_capabilities={name: Capability.VERIFY_RUN
                              for name in _ACTIONS},
@@ -1979,7 +2369,8 @@ def register(registry: Any) -> None:
                       "audit|dispatch_audit|ack_audit|verify_packet|"
                       "deliver_audit|verify_delivery|ack_delivery|"
                       "watch_audit_delivery|verify_audit_watch|"
-                      "ack_audit_watch",
+                      "ack_audit_watch|escalate_audit_watch|"
+                      "verify_escalation|ack_escalation",
             "receipt": "JSON expansion receipt to audit",
             "recipient": "str — masked in every packet/receipt",
             "expected_sha": "str — must prefix receipt_hash",
@@ -1995,7 +2386,14 @@ def register(registry: Any) -> None:
             "ack_sla_seconds": "int seconds, cap 2592000",
             "remediation_sla_seconds": "int seconds, cap "
                                        "2592000",
-            "watch_receipt": "JSON watch receipt to verify/ack",
+            "watch_receipt": "JSON watch receipt to verify/ack/"
+                             "escalate",
+            "prior_escalations": "JSON list [{escalation_key, "
+                                 "escalated, escalated_at}]",
+            "escalation_receipt": "JSON escalation receipt to "
+                                  "verify/ack",
+            "watch_ack_receipt": "JSON watch ack receipt; never "
+                                 "cancels escalation",
             "query": "str — plain words",
             "goal": "str",
             "domains": "JSON list of wanted domains",
@@ -2031,11 +2429,15 @@ def register(registry: Any) -> None:
                                fixture: Any = False,
                                ack_sla_seconds: Any = 86400,
                                remediation_sla_seconds: Any = 604800,
-                               watch_receipt: str = ""
+                               watch_receipt: str = "",
+                               prior_escalations: str = "",
+                               escalation_receipt: str = "",
+                               watch_ack_receipt: str = ""
                                ) -> dict[str, Any]:
-        # No sender on the registry surface: dispatch_audit and
-        # deliver_audit here seal and receipt only, sent/delivered
-        # False, by construction.
+        # No sender on the registry surface: dispatch_audit,
+        # deliver_audit and escalate_audit_watch here seal and
+        # receipt only, sent/delivered/escalated False, by
+        # construction.
         return expansion_planner(
             action=action, query=query, goal=goal, domains=domains,
             existing_departments=existing_departments,
@@ -2052,4 +2454,7 @@ def register(registry: Any) -> None:
             delivery_acks=delivery_acks, now=now,
             fixture=fixture, ack_sla_seconds=ack_sla_seconds,
             remediation_sla_seconds=remediation_sla_seconds,
-            watch_receipt=watch_receipt)
+            watch_receipt=watch_receipt,
+            prior_escalations=prior_escalations,
+            escalation_receipt=escalation_receipt,
+            watch_ack_receipt=watch_ack_receipt)

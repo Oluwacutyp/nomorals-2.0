@@ -722,8 +722,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
     "GET /v1/devon/search-everything": "Federated search status/sources/search/retrieve/ask paged (?action=search&q=tide&sources=memory,books&fusion=rrf&limit=5&offset=5 | ?action=ask&text=search+everything+for+tide; provenance per hit, searched/skipped named, caps refused not clamped; private sources only with the bearer token, loopback/no-token is public-only audience_restricted)",
     "POST /v1/devon/search-everything": "Federated search (JSON {action, q, text, sources, types, fusion, mode, limit, offset, since, before, parallel, diversify, deadline_s}; private sources only with the bearer token, loopback/no-token public-only)",
-    "GET /v1/devon/expansion-planner": "Universal expansion planner status/gap_scan/departments/primitives/waves/plan/sequence/risk/coverage/verify/audit/verify_packet/deliver_audit/verify_delivery/ack_delivery/watch_audit_delivery/verify_audit_watch/ack_audit_watch, originates departments beyond existing, silent_skips=0, plan is not bytes (?action=plan)",
-    "POST /v1/devon/expansion-planner": "Universal expansion planner + audit layer (JSON {action, goal, domains, existing_departments, existing_tools, candidates, scenarios, tasks, risks, receipt, recipient, expected_sha, packet, acknowledged}; dispatch/delivery over HTTP is receipt-only sealed_not_sent_no_sender/sealed_not_delivered_no_sender, ack is not a fix, delivery is not a fix, fixture never live)",
+    "GET /v1/devon/expansion-planner": "Universal expansion planner status/gap_scan/departments/primitives/waves/plan/sequence/risk/coverage/verify/audit/verify_packet/deliver_audit/verify_delivery/ack_delivery/watch_audit_delivery/verify_audit_watch/ack_audit_watch/escalate_audit_watch/verify_escalation/ack_escalation, originates departments beyond existing, silent_skips=0, plan is not bytes (?action=plan)",
+    "POST /v1/devon/expansion-planner": "Universal expansion planner + audit layer (JSON {action, goal, domains, existing_departments, existing_tools, candidates, scenarios, tasks, risks, receipt, recipient, expected_sha, packet, acknowledged}; dispatch/delivery/escalation over HTTP is receipt-only sealed_not_sent_no_sender/sealed_not_delivered_no_sender/sealed_not_escalated_no_sender, ack is not a fix, delivery/escalation/watch is not a fix, fixture never live)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
@@ -2784,6 +2784,10 @@ class DevonEndpoints:
         # audit-watch over delivery has no sender either: it
         # verifies receipts against the caller's clock/SLAs and
         # names overdue entries, sending and fixing nothing.
+        # Escalation over watch likewise gets no sender over
+        # HTTP: it seals the envelope and receipts
+        # escalated=False; only an injected sender elsewhere
+        # turns the watch plan into bytes, never a fix.
         # Caps and secret refusals live in the organ, never clamped
         # or echoed here. A plan receipt is not built bytes.
         params = dict(request.query)
@@ -2832,7 +2836,13 @@ class DevonEndpoints:
                 "remediation_sla_seconds")
             if params.get("remediation_sla_seconds")
             not in (None, "") else 604800,
-            watch_receipt=params.get("watch_receipt") or "")
+            watch_receipt=params.get("watch_receipt") or "",
+            prior_escalations=params.get("prior_escalations")
+            or "",
+            escalation_receipt=params.get("escalation_receipt")
+            or "",
+            watch_ack_receipt=params.get("watch_ack_receipt")
+            or "")
         if not out.get("ok"):
             status = {"bad_input": 400,
                       "refused": 400}.get(
