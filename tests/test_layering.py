@@ -655,6 +655,7 @@ MODULE_PINS: dict[str, int] = {
     "nomorals.tools.temp_comms": 5,    # tempmail/tempnumber surface over mail rungs + accounts.temp_sms
     "nomorals.tools.sports": 5,        # sports surface over ESPN/TheSportsDB rungs
     "nomorals.tools.card_arena": 5,    # card-game surface over AniList catalog rung + local store
+    "nomorals.tools.route_place_chem": 5,    # routing/places/chemistry surface over OSM/OSRM/PubChem rungs + local tables
     "nomorals.tools.workspace": 5,     # tool surface over workspace/goals/projects
     # Slice 116: tools.stream is a tool surface over the L5 stream
     # organ — it IS the production caller for both stream clients

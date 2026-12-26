@@ -123,7 +123,10 @@ from __future__ import annotations
 #: tempnumber, sports tools, all declared needs_brain=False).
 #: 1187 after Wave-1 shoob parity (+ card_arena tool, declared
 #: needs_brain=False, graph dimensions author-declared).
-TOOL_CENSUS = 1187
+#: 1188 after universal routing/places/chemistry expansion
+#: (+ route_place_chem tool, declared needs_brain=False, graph
+#: dimensions author-declared).
+TOOL_CENSUS = 1188
 
 #: Tools whose derived needs-brain flag is set, same registry.
 #: Slice 42 fixed the voice_status derivation (it used to raise
@@ -171,8 +174,10 @@ NEEDS_BRAIN_CENSUS = 83
 #: undeclared ceiling unchanged (1186 - 8 - 11 = 1167).
 #: Card-arena parity: +1 declared-False (11 -> 12), undeclared
 #: ceiling unchanged (1187 - 8 - 12 = 1167).
+#: Routing/places/chemistry expansion: +1 declared-False
+#: (12 -> 13), undeclared ceiling unchanged (1188 - 8 - 13 = 1167).
 NEEDS_BRAIN_DECLARED_TRUE = 8
-NEEDS_BRAIN_DECLARED_FALSE = 12
+NEEDS_BRAIN_DECLARED_FALSE = 13
 NEEDS_BRAIN_DERIVED_TRUE_CEILING = 75
 NEEDS_BRAIN_UNDECLARED_CEILING = 1167
 
@@ -229,13 +234,17 @@ NEEDS_BRAIN_UNDECLARED_CEILING = 1167
 #: declared count +1 (idempotency 13 -> 14) and every unknown
 #: ceiling unchanged; surfaces declared 1 + derived 1186
 #: (1105 brain + 81 internal).
+#: Routing/places/chemistry expansion (1188 tools):
+#: route_place_chem author-declares every graph dimension, so
+#: each declared count +1 (idempotency 14 -> 15), every unknown
+#: ceiling unchanged.
 GRAPH_DECLARED = {
-    "inputs": 1,
-    "outputs": 1,
-    "cost": 1,
-    "latency": 1,
-    "idempotency": 14,
-    "surfaces": 1,
+    "inputs": 2,
+    "outputs": 2,
+    "cost": 2,
+    "latency": 2,
+    "idempotency": 15,
+    "surfaces": 2,
 }
 GRAPH_UNKNOWN_CEILING = {
     "inputs": 129,
