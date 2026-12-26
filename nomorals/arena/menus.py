@@ -5,7 +5,8 @@ Devon's is declared actions rendered per platform from ONE model:
 
 * WhatsApp: reply buttons (max 3) or a list message (max 10 rows);
 * Telegram: inline keyboard rows, callback ``arena:<action>``
-  inside the 64-byte callback budget;
+  inside the 47-byte signed callback budget (Telegram's 64-byte
+  callback_data minus the adapter's 17-byte HMAC stamp);
 * every render ALSO carries a numbered text fallback, and a bare
   ``"2"`` reply resolves against the member's live menu session —
   so a route with no buttons (or a member who just types) loses
@@ -26,11 +27,17 @@ __all__ = [
     "build_menu", "render_whatsapp", "render_telegram",
     "render_numbered", "parse_reply", "declared_commands",
     "menu_interactive_spec", "bind_menu",
+    "truncated_action_ids", "TG_CALLBACK_MAX", "WA_LIST_MAX",
 ]
 
 WA_BUTTON_MAX = 3
 WA_LIST_MAX = 10
-TG_CALLBACK_MAX = 64
+#: Signed-payload budget: Telegram's 64-byte callback_data minus
+#: the adapter's 17-byte HMAC stamp (interactive
+#: CALLBACK_PAYLOAD_LIMIT).  Checking 64 here emitted 48-64 byte
+#: payloads the signature then bust, sinking the whole keyboard
+#: (census residual R1).
+TG_CALLBACK_MAX = 47
 
 
 @dataclass(frozen=True)
@@ -360,6 +367,17 @@ def render_numbered(menu: Menu) -> str:
     return "\n".join(lines)
 
 
+def truncated_action_ids(menu: Menu,
+                         limit: int = WA_LIST_MAX) -> list[str]:
+    """Action ids past the bound-spec cap, named — never silently
+    dropped.  The interactive spec is capped at WA_LIST_MAX rows,
+    so actions past it are not registered, cannot ride bound
+    wire-id indirection, and must be omitted by name from bound
+    renders (census residual R2); the numbered fallback still
+    carries them."""
+    return [a.id for a in menu.actions[limit:]]
+
+
 def menu_interactive_spec(menu: Menu):
     """The menu as a native interactive spec (wave 28): <=3
     actions = NativeFlow quick_reply buttons, wider = a
@@ -375,7 +393,7 @@ def menu_interactive_spec(menu: Menu):
                       command=f"arena:{a.id}",
                       description=a.hint)
             for a in menu.actions])
-    return ix.single_select_message(body, [{
+    spec = ix.single_select_message(body, [{
         "title": menu.title[:24],
         "rows": [ix.Action(id=a.id, label=a.label,
                            command=f"arena:{a.id}",
@@ -383,6 +401,15 @@ def menu_interactive_spec(menu: Menu):
                            kind=ix.ButtonKind.SINGLE_SELECT)
                  for a in menu.actions[:WA_LIST_MAX]],
     }], button_text="Open menu")
+    truncated = truncated_action_ids(menu)
+    if truncated:
+        from dataclasses import replace
+        spec = replace(spec, meta={
+            **dict(spec.meta),
+            "truncated_action_ids": tuple(truncated),
+            "truncation_reason": f"bound_spec_cap_{WA_LIST_MAX}",
+        })
+    return spec
 
 
 def bind_menu(menu: Menu, *, tenant: str, room: str, member: str,
@@ -413,12 +440,17 @@ def render_whatsapp(menu: Menu, bound=None) -> dict[str, Any]:
     native = ix.choose_render(target, "wa-whatsmeow",
                               allow_unverified=True)
     bridge = ix.bridge_buttons(target)
+    omitted = truncated_action_ids(menu)
+    gaps = [f"action {action_id}: past bound-spec cap "
+            f"{WA_LIST_MAX}, numbered fallback only"
+            for action_id in omitted]
     if len(menu.actions) <= WA_BUTTON_MAX:
         return {"kind": "buttons", "text": text,
                 "buttons": [{"id": f"arena:{a.id}",
                              "title": a.label[:20]}
                             for a in menu.actions],
                 "interactive": native, "bridge_buttons": bridge,
+                "omitted": [], "gaps": [],
                 "bound": bound is not None}
     return {"kind": "list", "text": text,
             "button_text": "Open menu",
@@ -426,12 +458,14 @@ def render_whatsapp(menu: Menu, bound=None) -> dict[str, Any]:
                       "description": a.hint[:72]}
                      for a in menu.actions[:WA_LIST_MAX]],
             "interactive": native, "bridge_buttons": bridge,
+            "omitted": omitted, "gaps": gaps,
             "bound": bound is not None}
 
 
 def render_telegram(menu: Menu, bound=None) -> dict[str, Any]:
     """Telegram inline keyboard, 2 per row, callback budget checked
-    (an over-budget button is omitted, never truncated).  With a
+    (an over-budget button is omitted by name in ``omitted`` /
+    ``gaps``, never truncated or silently dropped).  With a
     bound menu the callback_data is the bound wire id
     (``ix:<token>:<action>``, or ``ix:<token>:~<index>`` by
     indirection when the action id would bust the 47-byte signed
@@ -441,10 +475,36 @@ def render_telegram(menu: Menu, bound=None) -> dict[str, Any]:
     every bound button fits the signed budget by construction."""
     rows: list[list[dict[str, str]]] = []
     row: list[dict[str, str]] = []
+    omitted: list[str] = []
+    omitted_details: list[dict[str, Any]] = []
+    gaps: list[str] = []
+    registered = ({a.id for a in bound.spec.all_actions()}
+                  if bound is not None else None)
     for action in menu.actions:
+        if registered is not None and action.id not in registered:
+            # Past the bound-spec cap (WA_LIST_MAX): not
+            # registered, so no indirection and no tap authority
+            # — omit by name even if a short id would fit.
+            omitted.append(action.id)
+            omitted_details.append({
+                "id": action.id,
+                "reason": f"past_bound_spec_cap_{WA_LIST_MAX}"})
+            gaps.append(
+                f"action {action.id}: past bound-spec cap "
+                f"{WA_LIST_MAX}, numbered fallback only")
+            continue
         data = bound.wire_id(action.id) if bound is not None \
             else f"arena:{action.id}"
-        if len(data.encode()) > TG_CALLBACK_MAX:
+        size = len(data.encode())
+        if size > TG_CALLBACK_MAX:
+            omitted.append(action.id)
+            omitted_details.append({
+                "id": action.id, "reason": "over_signed_budget",
+                "bytes": size, "budget": TG_CALLBACK_MAX})
+            gaps.append(
+                f"action {action.id}: callback {size} bytes over "
+                f"{TG_CALLBACK_MAX}-byte signed budget, "
+                "numbered fallback only")
             continue
         row.append({"text": action.label, "callback_data": data})
         if len(row) == 2:
@@ -452,7 +512,9 @@ def render_telegram(menu: Menu, bound=None) -> dict[str, Any]:
     if row:
         rows.append(row)
     return {"kind": "inline_keyboard", "text": render_numbered(menu),
-            "keyboard": rows, "bound": bound is not None}
+            "keyboard": rows, "omitted": omitted,
+            "omitted_details": omitted_details, "gaps": gaps,
+            "bound": bound is not None}
 
 
 def parse_reply(text: Any, menu: Menu) -> str | None:

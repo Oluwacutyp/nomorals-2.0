@@ -19,7 +19,16 @@ Generated live from the control registry
 the matrix the moment it is registered — a catalog kind with no
 parity verdict is structurally impossible.
 
-Current declared matrix (wave-26 tree):
+Live matrix size (wave-224 census): the matrix is generated
+from the live catalog, so it is **1016 commands x 13 surfaces =
+13,208 cells** (`CONTROL_COMMAND_CENSUS` in
+`tests/registry_census.py`); the verdict breakdown is whatever
+`parity.build_matrix()` reports at runtime, not a number pinned
+in this doc.
+
+Historical snapshot (wave-26 tree, superseded — kept only as a
+record of that tree; the gap analysis below describes this
+snapshot, not the live matrix):
 
 ```
 805 commands x 13 surfaces = 10465 cells:

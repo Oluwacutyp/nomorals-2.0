@@ -916,6 +916,12 @@ def render_telegram(spec_or_bound) -> dict[str, Any]:
     spec = _spec_of(spec_or_bound)
     rows: list[list[dict[str, Any]]] = []
     gaps: list[str] = []
+    # Bound wire ids must fit the 47-byte signed budget, not
+    # Telegram's raw 64: the adapter HMAC stamp takes 17 bytes
+    # and an over-budget payload sinks the whole keyboard.
+    budget = (CALLBACK_PAYLOAD_LIMIT
+              if isinstance(spec_or_bound, BoundInteractive)
+              else TG_CALLBACK_MAX)
     actions = spec.all_actions()
     if spec.form in ("list", "single_select", "multi_select"):
         if spec.form == "multi_select":
@@ -923,8 +929,9 @@ def render_telegram(spec_or_bound) -> dict[str, Any]:
                         "Done on TG (adapter pattern owed)")
         for a in actions:
             data = _wire(spec_or_bound, a.id)
-            if len(data.encode()) > TG_CALLBACK_MAX:
-                gaps.append(f"action {a.id}: callback over budget, "
+            if len(data.encode()) > budget:
+                gaps.append(f"action {a.id}: callback over "
+                            f"{budget}-byte budget, "
                             "numbered fallback only")
                 continue
             rows.append([{"text": a.label, "callback_data": data}])
@@ -940,9 +947,10 @@ def render_telegram(spec_or_bound) -> dict[str, Any]:
                             "partial on this adapter")
             elif a.kind is ButtonKind.QUICK_REPLY:
                 data = _wire(spec_or_bound, a.id)
-                if len(data.encode()) > TG_CALLBACK_MAX:
+                if len(data.encode()) > budget:
                     gaps.append(f"action {a.id}: callback over "
-                                "budget, numbered fallback only")
+                                f"{budget}-byte budget, "
+                                "numbered fallback only")
                     continue
                 row.append({"text": a.label, "callback_data": data})
             else:
