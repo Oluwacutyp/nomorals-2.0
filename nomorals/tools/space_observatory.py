@@ -317,6 +317,9 @@ ACTIONS = ("status", "sources", "iss", "launches", "neo",
            "temperate_planets",
            "multiplanet_systems",
            "small_body_group",
+           "hot_jupiters",
+           "binary_star_hosts",
+           "small_body_kind",
            "ask")
 MAX_CONJUNCTION_DAYS = 366
 MAX_COMET_DAYS = 366
@@ -944,6 +947,44 @@ _SOURCES = {
         "group catalog page is not a "
         "close-approach forecast and pha "
         "membership is not an impact prediction",
+    "hot_jupiters":
+        "NASA Exoplanet Archive pscomppars TAP "
+        "(keyless) planets with orbital period under "
+        "10 days and radius at least 8 Earth radii: "
+        "planet/host names, orbital period, radius, "
+        "mass, distance and discovery year as "
+        "published, nulls stay null; rows are sorted "
+        "by orbital period here because TAP top-N "
+        "ordering is not trusted, light-year distance "
+        "and shortest-period planet derived here, "
+        "labelled derived; the period/radius cuts are "
+        "a named selection, not a physical class "
+        "boundary, and a hot-jupiter page is not a "
+        "planet census",
+    "binary_star_hosts":
+        "NASA Exoplanet Archive stellarhosts TAP "
+        "(keyless) hosts in systems with at least 2 "
+        "stars: hostname, star count, planet count "
+        "and distance as published, nulls stay null; "
+        "rows are sorted by distance here because "
+        "TAP top-N ordering is not trusted, maximum "
+        "star count and light-year distance derived "
+        "here, labelled derived; a star count is a "
+        "catalog tally, not proof the companion is "
+        "bound, and a binary-host page is not a "
+        "system census",
+    "small_body_kind":
+        "NASA/JPL SBDB query by small-body kind "
+        "(keyless, closed kind allowlist a/c only, "
+        "other kinds are not claimed): full name, "
+        "primary designation, orbit class and "
+        "diameter as published, empty fields stay "
+        "null; class counts on the page derived "
+        "here, labelled derived, and the published "
+        "total count is not the page size; a kind "
+        "catalog page is not a close-approach "
+        "forecast and kind membership is not an "
+        "impact prediction",
 }
 _RUNGS = {
     "iss": "celestrak.org/NORAD/elements/gp.php?CATNR=25544",
@@ -1175,6 +1216,16 @@ _RUNGS = {
         "ssd-api.jpl.nasa.gov/sbdb_query.api"
         "?fields=full_name,pdes,class,diameter"
         "&sb-group=<neo|pha>&limit=<n>",
+    "hot_jupiters":
+        "exoplanetarchive.ipac.caltech.edu/TAP/sync"
+        "?query=pscomppars+pl_orbper<10+pl_rade>=8",
+    "binary_star_hosts":
+        "exoplanetarchive.ipac.caltech.edu/TAP/sync"
+        "?query=stellarhosts+sy_snum>=2",
+    "small_body_kind":
+        "ssd-api.jpl.nasa.gov/sbdb_query.api"
+        "?fields=full_name,pdes,class,diameter"
+        "&sb-kind=<a|c>&limit=<n>",
 }
 
 
@@ -10207,6 +10258,235 @@ def _small_body_group(query, limit, fetch, now, evidence):
             "small_body_group", now, evidence)}
 
 
+_SMALL_BODY_KINDS = frozenset({"a", "c"})
+
+
+def _hot_jupiters(limit, fetch, now, evidence):
+    columns = ("pl_name,hostname,pl_orbper,pl_rade,"
+               "pl_bmasse,sy_dist,disc_year")
+    adql = (f"select {columns} from pscomppars "
+            "where pl_orbper < 10 and pl_rade >= 8")
+    qs = urllib.parse.urlencode(
+        {"query": adql, "format": "json"})
+    data = fetch(
+        "https://exoplanetarchive.ipac.caltech.edu/"
+        f"TAP/sync?{qs}")
+    if not isinstance(data, list) or not data:
+        raise ValueError(
+            "hot jupiters rung returned no rows")
+    rows = []
+    skipped_malformed = 0
+    for raw in data:
+        if not isinstance(raw, dict) or not isinstance(
+                raw.get("pl_name"), str) \
+                or not raw.get("pl_name"):
+            skipped_malformed += 1
+            continue
+        year = raw.get("disc_year")
+        dist_pc = _to_float(raw.get("sy_dist"))
+        rows.append({
+            "planet_name": raw["pl_name"],
+            "hostname": raw.get("hostname")
+                if isinstance(raw.get("hostname"), str)
+                and raw.get("hostname") else None,
+            "orbital_period_days":
+                _to_float(raw.get("pl_orbper")),
+            "radius_earth": _to_float(raw.get("pl_rade")),
+            "mass_earth": _to_float(raw.get("pl_bmasse")),
+            "distance_pc": dist_pc,
+            "distance_ly_derived": (
+                round(dist_pc * PC_LY, 2)
+                if dist_pc is not None else None),
+            "discovery_year": year
+                if isinstance(year, int)
+                and not isinstance(year, bool) else None,
+            "provenance": _prov(
+                "hot_jupiters", now, evidence)})
+    if not rows:
+        raise ValueError(
+            "hot jupiters rung returned no rows")
+    rows.sort(key=lambda r: (
+        r["orbital_period_days"] is None,
+        r["orbital_period_days"] or 0.0,
+        r["planet_name"]))
+    page = rows[:limit]
+    return {
+        "ok": True, "action": "hot_jupiters",
+        "count": len(page), "matched_rows": len(rows),
+        "page_cap": limit,
+        "more_named": len(rows) > len(page),
+        "skipped_malformed_rows": skipped_malformed,
+        "latest": page[-1] if page else None,
+        "shortest_period_derived": rows[0]["planet_name"],
+        "rows": page,
+        "note": "NASA Exoplanet Archive pscomppars "
+                "planets with orbital period under "
+                "10 days and radius at least 8 Earth "
+                "radii as published; nulls stay "
+                "null; rows are sorted by orbital "
+                "period here because TAP top-N "
+                "ordering is not trusted, and "
+                "light-year distance and "
+                "shortest-period planet are derived "
+                "here and labelled derived; the "
+                "period/radius cuts are a named "
+                "selection, not a physical class "
+                "boundary, and a hot-jupiter page "
+                "is not a planet census",
+        "provenance": _prov(
+            "hot_jupiters", now, evidence)}
+
+
+def _binary_star_hosts(limit, fetch, now, evidence):
+    columns = "hostname,sy_snum,sy_pnum,sy_dist"
+    adql = (f"select {columns} from stellarhosts "
+            "where sy_snum >= 2")
+    qs = urllib.parse.urlencode(
+        {"query": adql, "format": "json"})
+    data = fetch(
+        "https://exoplanetarchive.ipac.caltech.edu/"
+        f"TAP/sync?{qs}")
+    if not isinstance(data, list) or not data:
+        raise ValueError(
+            "binary star hosts rung returned no rows")
+    rows = []
+    skipped_malformed = 0
+    for raw in data:
+        if not isinstance(raw, dict) or not isinstance(
+                raw.get("hostname"), str) \
+                or not raw.get("hostname"):
+            skipped_malformed += 1
+            continue
+        snum = raw.get("sy_snum")
+        pnum = raw.get("sy_pnum")
+        dist_pc = _to_float(raw.get("sy_dist"))
+        rows.append({
+            "hostname": raw["hostname"],
+            "star_count": snum
+                if isinstance(snum, int)
+                and not isinstance(snum, bool) else None,
+            "planet_count": pnum
+                if isinstance(pnum, int)
+                and not isinstance(pnum, bool) else None,
+            "distance_pc": dist_pc,
+            "distance_ly_derived": (
+                round(dist_pc * PC_LY, 2)
+                if dist_pc is not None else None),
+            "provenance": _prov(
+                "binary_star_hosts", now, evidence)})
+    if not rows:
+        raise ValueError(
+            "binary star hosts rung returned no rows")
+    rows.sort(key=lambda r: (
+        r["distance_pc"] is None,
+        r["distance_pc"] or 0.0, r["hostname"]))
+    page = rows[:limit]
+    counts = [r["star_count"] for r in rows
+              if r["star_count"] is not None]
+    return {
+        "ok": True, "action": "binary_star_hosts",
+        "count": len(page), "matched_rows": len(rows),
+        "page_cap": limit,
+        "more_named": len(rows) > len(page),
+        "skipped_malformed_rows": skipped_malformed,
+        "latest": page[-1] if page else None,
+        "max_star_count_derived":
+            max(counts) if counts else None,
+        "nearest_derived": rows[0]["hostname"],
+        "rows": page,
+        "note": "NASA Exoplanet Archive stellarhosts "
+                "hosts in systems with at least 2 "
+                "stars as published; nulls stay "
+                "null; rows are sorted by distance "
+                "here because TAP top-N ordering "
+                "is not trusted, and maximum star "
+                "count, nearest host and light-year "
+                "distance are derived here and "
+                "labelled derived; a star count is "
+                "a catalog tally, not proof the "
+                "companion is bound, and a "
+                "binary-host page is not a system "
+                "census",
+        "provenance": _prov(
+            "binary_star_hosts", now, evidence)}
+
+
+def _small_body_kind(query, limit, fetch, now, evidence):
+    kind = (query or "c").strip().lower()
+    if kind not in _SMALL_BODY_KINDS:
+        return _bad(
+            "small_body_kind query must be one of "
+            f"{sorted(_SMALL_BODY_KINDS)}, got "
+            f"{query!r}")
+    qs = urllib.parse.urlencode({
+        "fields": "full_name,pdes,class,diameter",
+        "sb-kind": kind, "limit": limit})
+    data = fetch(
+        "https://ssd-api.jpl.nasa.gov/"
+        f"sbdb_query.api?{qs}")
+    if not isinstance(data, dict) \
+            or not isinstance(data.get("data"), list) \
+            or not data["data"]:
+        raise ValueError(
+            "small body kind rung returned no rows")
+    rows = []
+    skipped_malformed = 0
+    for raw in data["data"]:
+        if not isinstance(raw, (list, tuple)) \
+                or len(raw) < 4:
+            skipped_malformed += 1
+            continue
+        def _s(value):
+            return value.strip() \
+                if isinstance(value, str) \
+                and value.strip() else None
+        rows.append({
+            "full_name": _s(raw[0]),
+            "primary_designation": _s(raw[1]),
+            "orbit_class": _s(raw[2]),
+            "diameter_km": _to_float(raw[3]),
+            "provenance": _prov(
+                "small_body_kind", now, evidence)})
+    if not rows:
+        raise ValueError(
+            "small body kind rung returned no rows")
+    total = data.get("count")
+    class_counts = {}
+    for r in rows:
+        if r["orbit_class"]:
+            class_counts[r["orbit_class"]] = \
+                class_counts.get(r["orbit_class"], 0) + 1
+    return {
+        "ok": True, "action": "small_body_kind",
+        "kind": kind,
+        "count": len(rows),
+        "matched_rows": total
+            if isinstance(total, int)
+            and not isinstance(total, bool) else None,
+        "page_cap": limit,
+        "more_named": isinstance(total, int)
+            and not isinstance(total, bool)
+            and total > len(rows),
+        "skipped_malformed_rows": skipped_malformed,
+        "latest": rows[-1] if rows else None,
+        "class_counts_derived": class_counts,
+        "rows": rows,
+        "note": "NASA/JPL SBDB small-body kind "
+                "query page as published (closed "
+                "a/c allowlist; other kinds are "
+                "not claimed); empty fields stay "
+                "null; class counts on the page "
+                "are derived here and labelled "
+                "derived, and the published total "
+                "count is not the page size; a "
+                "kind catalog page is not a "
+                "close-approach forecast and kind "
+                "membership is not an impact "
+                "prediction",
+        "provenance": _prov(
+            "small_body_kind", now, evidence)}
+
+
 def parse_ask(text: str) -> dict[str, Any]:
     t = " ".join((text or "").strip().split())
     if not t:
@@ -10350,6 +10630,34 @@ def parse_ask(text: str) -> dict[str, Any]:
     if m:
         out = {"action": "small_body_group",
                "query": (m.group(2) or "pha").lower(),
+               "limit": 10}
+        mm = re.search(r"(\d+)\s+rows?", low)
+        if mm:
+            out["limit"] = int(mm.group(1))
+        return out
+    if re.search(r"\b(hot jupiters|"
+                 r"hot jupiter planets)\b", low):
+        out = {"action": "hot_jupiters",
+               "limit": 10}
+        m = re.search(r"(\d+)\s+rows?", low)
+        if m:
+            out["limit"] = int(m.group(1))
+        return out
+    if re.search(r"\b(binary star hosts|"
+                 r"binary hosts|"
+                 r"multiple star hosts)\b", low):
+        out = {"action": "binary_star_hosts",
+               "limit": 10}
+        m = re.search(r"(\d+)\s+rows?", low)
+        if m:
+            out["limit"] = int(m.group(1))
+        return out
+    m = re.search(
+        r"\b(small body kind|sbdb kind)"
+        r"(?:\s+(a|c))?\b", low)
+    if m:
+        out = {"action": "small_body_kind",
+               "query": (m.group(2) or "c").lower(),
                "limit": 10}
         mm = re.search(r"(\d+)\s+rows?", low)
         if mm:
@@ -11286,6 +11594,12 @@ def space_observatory(
                              MAX_LIMIT,
                          "small_body_group_page_cap":
                              MAX_LIMIT,
+                         "hot_jupiters_page_cap":
+                             MAX_LIMIT,
+                         "binary_star_hosts_page_cap":
+                             MAX_LIMIT,
+                         "small_body_kind_page_cap":
+                             MAX_LIMIT,
                          "observing_plan_kinds":
                              list(_PLAN_KINDS),
                          "pass_hours": f"1..{MAX_PASS_HOURS}",
@@ -11934,6 +12248,15 @@ def space_observatory(
         if action == "small_body_group":
             return _small_body_group(
                 query, limit_v, fetch, now, evidence)
+        if action == "hot_jupiters":
+            return _hot_jupiters(
+                limit_v, fetch, now, evidence)
+        if action == "binary_star_hosts":
+            return _binary_star_hosts(
+                limit_v, fetch, now, evidence)
+        if action == "small_body_kind":
+            return _small_body_kind(
+                query, limit_v, fetch, now, evidence)
         if action == "launches":
             return _launches(limit_v, fetch, now, evidence)
         if action == "neo":
@@ -12181,6 +12504,15 @@ def space_observatory(
                 ("small_body_group",
                  lambda: _small_body_group(
                      "pha", 5, fetch, now, evidence)),
+                ("hot_jupiters",
+                 lambda: _hot_jupiters(
+                     5, fetch, now, evidence)),
+                ("binary_star_hosts",
+                 lambda: _binary_star_hosts(
+                     5, fetch, now, evidence)),
+                ("small_body_kind",
+                 lambda: _small_body_kind(
+                     "c", 5, fetch, now, evidence)),
             )
             for name, lane in lanes:
                 try:
@@ -12539,7 +12871,8 @@ def register(registry: Any) -> None:
             "xray_flux_1day|nearest_planets|"
             "small_body_class|temperate_planets|"
             "multiplanet_systems|small_body_group|"
-            "ask."),
+            "hot_jupiters|binary_star_hosts|"
+            "small_body_kind|ask."),
         capability=Capability.NET_OUT,
         action_capabilities={
             "status": Capability.MEM_READ,
@@ -12643,6 +12976,9 @@ def register(registry: Any) -> None:
             "temperate_planets": Capability.NET_OUT,
             "multiplanet_systems": Capability.NET_OUT,
             "small_body_group": Capability.NET_OUT,
+            "hot_jupiters": Capability.NET_OUT,
+            "binary_star_hosts": Capability.NET_OUT,
+            "small_body_kind": Capability.NET_OUT,
             "ask": Capability.NET_OUT,
         },
         needs_brain=False,
@@ -12736,7 +13072,10 @@ def register(registry: Any) -> None:
                         "space.small_body_class",
                         "space.temperate_planets",
                         "space.multiplanet_systems",
-                        "space.small_body_group"],
+                        "space.small_body_group",
+                        "space.hot_jupiters",
+                        "space.binary_star_hosts",
+                        "space.small_body_kind"],
             "cost": ["network", "local"],
             "latency": ["network", "local"],
             "idempotency": "true",
@@ -12809,7 +13148,9 @@ def register(registry: Any) -> None:
                       "small_body_class|"
                       "temperate_planets|"
                       "multiplanet_systems|"
-                      "small_body_group|ask",
+                      "small_body_group|"
+                      "hot_jupiters|binary_star_hosts|"
+                      "small_body_kind|ask",
             "query": "str — exoplanet host/planet search, "
                      "satellite alias, planet name, eclipse "
                      "kind solar|lunar, star/constellation/"

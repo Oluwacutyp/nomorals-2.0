@@ -1267,7 +1267,47 @@ SMALL_BODY_GROUP = {
              ["bad"]],
     "count": 2557}
 
+HOT_JUPITERS = [
+    {"pl_name": "TOI-1268 b", "hostname": "TOI-1268",
+     "pl_orbper": 8.1577094, "pl_rade": 9.1,
+     "pl_bmasse": 96.4, "sy_dist": 109.557,
+     "disc_year": 2022},
+    {"pl_name": "HD 63454 b", "hostname": "HD 63454",
+     "pl_orbper": 2.81805, "pl_rade": 12.31,
+     "pl_bmasse": None, "sy_dist": 37.6894,
+     "disc_year": 2005},
+    {"pl_name": "WASP-12b", "hostname": "WASP-12",
+     "pl_orbper": 1.09142, "pl_rade": 18.0,
+     "pl_bmasse": 448.0, "sy_dist": 427.0,
+     "disc_year": 2009},
+    "malformed",
+]
+BINARY_STAR_HOSTS = [
+    {"hostname": "NGTS-3 A", "sy_snum": 2,
+     "sy_pnum": 1, "sy_dist": 743.972},
+    {"hostname": "Kepler-444", "sy_snum": 3,
+     "sy_pnum": 5, "sy_dist": 36.4396},
+    {"hostname": "Alpha Cen A", "sy_snum": 2,
+     "sy_pnum": 1, "sy_dist": None},
+    "malformed",
+]
+SMALL_BODY_KIND = {
+    "signature": {"source": "NASA/JPL SBDB Query API",
+                  "version": "1.0"},
+    "fields": ["full_name", "pdes", "class", "diameter"],
+    "data": [["     1P/Halley", "1P", "HTC", "11.0"],
+             ["     2P/Encke", "2P", "ETc", None],
+             ["bad"]],
+    "count": 4099}
+
+
 def fetch(url):
+    if "pl_orbper+%3C" in url:
+        return HOT_JUPITERS
+    if "sy_snum+%3E" in url:
+        return BINARY_STAR_HOSTS
+    if "sbdb_query.api" in url and "sb-kind" in url:
+        return SMALL_BODY_KIND
     if "pl_eqt" in url:
         return TEMPERATE_PLANETS
     if "sy_pnum" in url and "%3E" in url:
@@ -6187,6 +6227,191 @@ class SpaceObservatorySuccessor30Tests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SpaceObservatorySuccessor31Tests(unittest.TestCase):
+    """Hot jupiters + binary hosts + SBDB kind.
+
+    Fixture shapes mirror the live payloads probed
+    2026-12-26 from exoplanetarchive pscomppars
+    pl_orbper<10/pl_rade>=8 (769 rows), stellarhosts
+    sy_snum>=2 (4660 rows, 367393 bytes, inside the
+    sealed 1MB rung cap, cap not raised) and ssd-api
+    sbdb_query sb-kind=c (count 4099) / a (1604145);
+    injected evidence must read injected_fixture,
+    never live. Same tool, same hosts, no keys,
+    census delta zero. LL2 launch upcoming returned
+    HTTP 429 again on probe; intermittent anonymous
+    debt named, not claimed, no UUID guessed. TAP
+    top-N ordering is not trusted: hot jupiters are
+    sorted by period and binary hosts by distance
+    here. Period/radius cuts are a named selection,
+    not a class boundary; a star count is not proof
+    of a bound companion; kind membership is not an
+    impact prediction.
+    """
+
+    def test_hot_jupiters(self):
+        out = call("hot_jupiters", limit=2)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_rows"], 3)
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertEqual(out["shortest_period_derived"],
+                         "WASP-12b")
+        self.assertEqual(out["rows"][0]["planet_name"],
+                         "WASP-12b")
+        self.assertIsNone(out["rows"][1]["mass_earth"])
+        self.assertIn("not a physical class",
+                      out["note"])
+        self.assertEqual(
+            out["rows"][0]["provenance"]["evidence"],
+            "injected_fixture")
+
+    def test_binary_star_hosts(self):
+        out = call("binary_star_hosts", limit=2)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_rows"], 3)
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertEqual(out["max_star_count_derived"], 3)
+        self.assertEqual(out["nearest_derived"],
+                         "Kepler-444")
+        self.assertEqual(out["rows"][0]["hostname"],
+                         "Kepler-444")
+        self.assertIn("not proof", out["note"])
+        self.assertEqual(
+            out["rows"][0]["provenance"]["evidence"],
+            "injected_fixture")
+
+    def test_small_body_kind(self):
+        out = call("small_body_kind", query="C", limit=2)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["kind"], "c")
+        self.assertEqual(out["matched_rows"], 4099)
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertEqual(out["class_counts_derived"],
+                         {"HTC": 1, "ETc": 1})
+        self.assertEqual(out["rows"][0]["diameter_km"],
+                         11.0)
+        self.assertIn("not an impact prediction",
+                      out["note"])
+        self.assertEqual(
+            out["rows"][0]["provenance"]["evidence"],
+            "injected_fixture")
+
+    def test_successor31_caps_guard(self):
+        self.assertFalse(call(
+            "hot_jupiters", limit=26)["ok"])
+        self.assertFalse(call(
+            "binary_star_hosts", limit=True)["ok"])
+        self.assertFalse(call(
+            "small_body_kind", query="x")["ok"])
+        self.assertFalse(call(
+            "small_body_kind", query="c",
+            limit=26)["ok"])
+
+    def test_ask_parity_successor31(self):
+        self.assertEqual(
+            parse_ask("hot jupiters 5 rows"),
+            {"action": "hot_jupiters", "limit": 5})
+        self.assertEqual(
+            parse_ask("binary star hosts 5 rows"),
+            {"action": "binary_star_hosts",
+             "limit": 5})
+        self.assertEqual(
+            parse_ask("small body kind a"),
+            {"action": "small_body_kind",
+             "query": "a", "limit": 10})
+        # Predecessor routes unshadowed.
+        self.assertEqual(
+            parse_ask("temperate planets")["action"],
+            "temperate_planets")
+        self.assertEqual(
+            parse_ask("small body group pha")["action"],
+            "small_body_group")
+        self.assertEqual(
+            parse_ask("stellar hosts")["action"],
+            "stellar_hosts")
+        out = call("ask", text="hot jupiters")
+        self.assertTrue(out["ok"], out)
+
+    def test_sky_brief_includes_successor31_lanes(self):
+        out = call("sky_brief", latitude=6.45,
+                   longitude=3.39)
+        self.assertTrue(out["ok"], out)
+        for lane in ("hot_jupiters",
+                     "binary_star_hosts",
+                     "small_body_kind",
+                     "temperate_planets",
+                     "multiplanet_systems",
+                     "small_body_group"):
+            self.assertTrue(out[lane]["ok"], lane)
+            self.assertNotIn(lane, out["rungs_failed"])
+
+    def test_status_sources_register_graph_surface(self):
+        status = call("status")
+        for action in ("hot_jupiters",
+                       "binary_star_hosts",
+                       "small_body_kind"):
+            self.assertIn(action, status["actions"])
+            self.assertIn(action, ACTIONS)
+            self.assertIn(action + "_page_cap",
+                          status["caps"])
+        sources = call("sources")
+        for action in ("hot_jupiters",
+                       "binary_star_hosts",
+                       "small_body_kind"):
+            self.assertIn(action, sources["sources"])
+            self.assertIn(action, sources["rungs"])
+        self.assertEqual(
+            sorted(sources["allowed_hosts"]),
+            ["api.wheretheiss.at", "celestrak.org",
+             "exoplanetarchive.ipac.caltech.edu",
+             "ll.thespacedevs.com",
+             "services.swpc.noaa.gov",
+             "ssd-api.jpl.nasa.gov"])
+        from nomorals.tools.space_observatory import register
+        captured = {}
+
+        class FakeRegistry:
+            def register(self, name, **kwargs):
+                captured["name"] = name
+                captured.update(kwargs)
+
+                def deco(fn):
+                    return fn
+                return deco
+
+        core = types.ModuleType("nomorals.core")
+        policy = types.ModuleType("nomorals.core.policy")
+
+        class Capability:
+            NET_OUT = "net_out"
+            MEM_READ = "mem_read"
+
+        policy.Capability = Capability
+        saved = {k: sys.modules.get(k) for k in
+                 ("nomorals.core", "nomorals.core.policy")}
+        sys.modules["nomorals.core"] = core
+        sys.modules["nomorals.core.policy"] = policy
+        try:
+            register(FakeRegistry())
+        finally:
+            for key, value in saved.items():
+                if value is None:
+                    sys.modules.pop(key, None)
+                else:
+                    sys.modules[key] = value
+        graph = captured["metadata"]["graph"]
+        for action in ("hot_jupiters",
+                       "binary_star_hosts",
+                       "small_body_kind"):
+            self.assertIn("space." + action,
+                          graph["outputs"])
+            self.assertEqual(
+                captured["action_capabilities"][action],
+                "net_out")
+            self.assertIn(action,
+                          captured["parameters"]["action"])
 
 
 class SpaceObservatoryPeopleStationsConjunctionsPlanTests(
