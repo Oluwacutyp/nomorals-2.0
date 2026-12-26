@@ -22,7 +22,7 @@ from nomorals.agents.coremind import (
     CoreMind,
     _game_intent,
 )
-from nomorals.games.engine import IDLE_ROOM_TTL, GameEngine
+from nomorals.games.engine import GameEngine
 from nomorals.games.games.inbox import (
     INBOX_GAMES,
     _ck_all_moves,
@@ -534,8 +534,7 @@ class QuitClearsEveryGameTests(unittest.TestCase):
             # — quit coverage below iterates this same registry,
             # so every registered game is quit-tested by
             # construction, new games included.
-            from nomorals.games.games.ambitious import (
-                AMBITIOUS_GAMES)
+            from nomorals.games.games.ambitious import AMBITIOUS_GAMES
             from nomorals.games.games.arcade import ARCADE_GAMES
             from nomorals.games.games.cards import CARDS_GAMES
             from nomorals.games.games.casino import CASINO_GAMES

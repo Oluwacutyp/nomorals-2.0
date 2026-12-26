@@ -46,6 +46,7 @@ from nomorals.media_edit.generate import (
     contract_error_kind,
 )
 
+
 def _img(size=(16, 16), color=(10, 20, 30)):
     return Image.new("RGB", size, color)
 

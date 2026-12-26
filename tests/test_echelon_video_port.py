@@ -45,8 +45,7 @@ from nomorals.media.edit_engine.text import (
     karaoke_layer,
 )
 from nomorals.media_edit.videos import MediaEditError, run_ffmpeg, video_probe
-
-from tests.edit_engine_golden import color_source, frame_stats
+from tests.edit_engine_golden import frame_stats
 
 NEEDS_FFMPEG = pytest.mark.skipif(
     os.system("ffmpeg -hide_banner -version > /dev/null 2>&1") != 0,

@@ -17,6 +17,7 @@ from tests.registry_census import TOOL_CENSUS
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from nomorals.core.policy import CapabilitySet  # noqa: E402
 from nomorals.media.material import (  # noqa: E402
     attribution as mat_attribution,
 )
@@ -43,7 +44,6 @@ from nomorals.media.material.model import (  # noqa: E402
 )
 from nomorals.media.material.noise import perlin  # noqa: E402
 from nomorals.media.material.parity import run_parity  # noqa: E402
-from nomorals.core.policy import CapabilitySet  # noqa: E402
 from nomorals.tools.registry import ToolRegistry  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "materialcraft"

@@ -7,8 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from nomorals.api.devon_endpoints import DevonEndpoints, HttpError
-from nomorals.tools.filmcraft import (
-    format_filmcraft_query, filmcraft_query)
+from nomorals.tools.filmcraft import filmcraft_query, format_filmcraft_query
 
 
 def _home(tmp_path):

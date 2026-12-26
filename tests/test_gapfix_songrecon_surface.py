@@ -28,8 +28,8 @@ from typing import Any
 from unittest import mock
 
 from nomorals.audio.edit import control_audio
-from nomorals.core.policy import CapabilitySet
 from nomorals.audio.fingerprint import FingerprintDB
+from nomorals.core.policy import CapabilitySet
 from nomorals.social.chat.control import (
     COMMAND_DETAILS,
     CONTROL_COMMANDS,

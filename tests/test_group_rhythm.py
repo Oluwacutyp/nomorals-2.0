@@ -30,8 +30,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-from nomorals.social.chat.group_rhythm import (
-    in_window, parse_offset, score_contribution)
+from nomorals.social.chat.group_rhythm import in_window, parse_offset, score_contribution
 from nomorals.social.chat.group_surface import GroupStore, GroupSurface
 
 KEY = "telegram-bot:-1001234567"

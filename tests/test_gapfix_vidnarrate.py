@@ -17,10 +17,10 @@ from __future__ import annotations
 
 import math
 import os
-
-import pytest
 import struct
 import wave
+
+import pytest
 
 from nomorals.media.videogen import generate
 from nomorals.media.videogen.codegen import render_code_scene

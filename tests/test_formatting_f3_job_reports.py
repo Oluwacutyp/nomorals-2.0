@@ -30,8 +30,7 @@ from types import SimpleNamespace
 
 from nomorals.agents.job_reports import failure_doc, job_report_doc
 from nomorals.agents.scheduler import Scheduler
-from nomorals.social.chat.present import (Doc, Field, body_text,
-                                          from_dict, render)
+from nomorals.social.chat.present import Doc, Field, body_text, from_dict, render
 from nomorals.storage.db import Database
 
 #: The owner's screenshot, verbatim (Pass #75's recorded shape of a

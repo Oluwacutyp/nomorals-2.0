@@ -14,6 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from nomorals.core.policy import CapabilitySet
 from nomorals.media.edit_engine.scene3d import (
     AnimKey,
     AnimTrack,
@@ -36,7 +37,6 @@ from nomorals.media.edit_engine.spawn import (
     spawn_into_file,
     tick_file,
 )
-from nomorals.core.policy import CapabilitySet
 from nomorals.tools.registry import ToolRegistry
 from tests.registry_census import TOOL_CENSUS
 

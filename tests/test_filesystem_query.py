@@ -3,8 +3,10 @@ import hashlib
 from types import SimpleNamespace
 
 from nomorals.tools.filesystem import (
-    FILESYSTEM_QUERY_ACTIONS, filesystem_query,
-    format_filesystem_query)
+    FILESYSTEM_QUERY_ACTIONS,
+    filesystem_query,
+    format_filesystem_query,
+)
 
 
 def _ctx(tmp_path):

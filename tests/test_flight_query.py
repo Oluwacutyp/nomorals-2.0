@@ -2,6 +2,7 @@
 from nomorals.tools.flight_track import flight_query, format_flight_query
 from nomorals.travel.tracking import AircraftState
 
+
 class _Feed:
     def __init__(self, states=(), error=""):
         self.states, self.error = list(states), error

@@ -458,7 +458,7 @@ def test_endpoint_reads_writes_and_brain_parity(tmp_path,
         svc.h_devon_evidence(req(
             {"action": "review", "review_id": "ghost"}))
     assert exc.value.status == 404
-    from nomorals.api.devon_endpoints import ROUTES, ROUTE_DOCS
+    from nomorals.api.devon_endpoints import ROUTE_DOCS, ROUTES
     assert ("GET", "/v1/devon/evidence", "devon_evidence") in ROUTES
     assert ("POST", "/v1/devon/evidence",
             "devon_evidence") in ROUTES

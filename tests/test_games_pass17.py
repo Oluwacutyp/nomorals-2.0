@@ -5,14 +5,14 @@ Bug: ``game_rooms.players`` persisted only the player KEYS, and
 (``name=k.split(":",1)[-1]``). After a restart every player became
 their raw sender id ("Ada" -> "456").
 """
-import sys
 import os
+import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from nomorals.storage.db import Database
 from nomorals.games.engine import GameEngine
 from nomorals.games.players import Player
+from nomorals.storage.db import Database
 
 
 class Ctx:
@@ -73,8 +73,9 @@ def test_tool_engine_cache_does_not_leak_or_resurrect():
     """
     import gc
     import threading
-    from nomorals.tools.registry import ToolRegistry
+
     from nomorals.tools import games as games_tool
+    from nomorals.tools.registry import ToolRegistry
 
     def sched_threads():
         return [t for t in threading.enumerate()

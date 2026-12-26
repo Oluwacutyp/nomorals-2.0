@@ -21,6 +21,7 @@ from types import SimpleNamespace
 from nomorals.social.chat.base import ChatKind
 from nomorals.social.chat.group_surface import GroupStore, GroupSurface
 
+
 def _fold(text):
     """NFKC-fold decorative-script card names back to plain text
     (the wave-49 decorative-heading class): the dossier styles the

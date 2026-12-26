@@ -23,9 +23,18 @@ import pytest
 
 from nomorals.media.edit_engine import formats as F
 from nomorals.media.edit_engine.formats import (
-    FormatError, FormatSpec, apply_format, formats_data, get_format,
-    list_formats, load_format_file, pack_for_format, register_format,
-    resolve_format, scaffold_format, validate_format,
+    FormatError,
+    FormatSpec,
+    apply_format,
+    formats_data,
+    get_format,
+    list_formats,
+    load_format_file,
+    pack_for_format,
+    register_format,
+    resolve_format,
+    scaffold_format,
+    validate_format,
 )
 from nomorals.media.edit_engine.pure_render import apply_pack
 from nomorals.media.edit_engine.spec import EditSpec
@@ -416,8 +425,8 @@ class TestStylesConsumption:
 class TestSceneBoundary:
     def test_scenes_inherit_format(self, workdir):
         from PIL import Image
-        from nomorals.media.edit_engine.scene import (
-            Scene, scenes_to_edit_spec)
+
+        from nomorals.media.edit_engine.scene import Scene, scenes_to_edit_spec
 
         img = workdir / "still.png"
         Image.new("RGB", (64, 64), (10, 20, 30)).save(img)
@@ -646,8 +655,7 @@ class TestCliSurface:
     def test_project_format_flag_steers_canvas(self, workdir, capsys,
                                                monkeypatch):
         from nomorals.cmdline.dispatch import main
-        from nomorals.media.motion_studio.project import (
-            MotionProject, MotionSegment)
+        from nomorals.media.motion_studio.project import MotionProject, MotionSegment
 
         captured = {}
 

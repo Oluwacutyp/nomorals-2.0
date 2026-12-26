@@ -966,8 +966,8 @@ def _mocap_call(**kwargs):
     mocap-state tests do. Returns the outcome (ok / value / error)."""
     from types import SimpleNamespace
 
-    from nomorals.tools.registry import ToolRegistry
     from nomorals.core.policy import CapabilitySet
+    from nomorals.tools.registry import ToolRegistry
     registry = ToolRegistry(SimpleNamespace())
     registry.register_builtins()
     # Owner surface: explicit grant (wave-26 craftfonts pattern);

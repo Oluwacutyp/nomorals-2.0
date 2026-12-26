@@ -23,7 +23,6 @@ from nomorals.media.edit_engine.keyframes import (
 from nomorals.media.edit_engine.render import render_timeline
 from nomorals.media.edit_engine.timeline import Clip, OverlayTrack, Timeline, Track
 from nomorals.media_edit.videos import run_ffmpeg
-
 from tests.edit_engine_golden import (
     color_source,
     diff_stats,

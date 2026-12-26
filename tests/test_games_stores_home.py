@@ -58,14 +58,24 @@ from nomorals.games.game_jam import JamStore, jams_root
 from nomorals.games.invent import load_designs, save_design
 from nomorals.games.leagues import LeagueStore, leagues_root
 from nomorals.games.tournament_predictions import (
-    PredictionBook, load_book, prediction_dir, save_book,
+    PredictionBook,
+    load_book,
+    prediction_dir,
+    save_book,
 )
 from nomorals.games.tournaments import (
-    list_tournaments, load_tournament, new_tournament, tournament_dir,
+    list_tournaments,
+    load_tournament,
+    new_tournament,
+    tournament_dir,
 )
 from nomorals.games.tournaments_seasons import (
-    AsyncGameStore, MurderMysteryGame, SeasonStore, async_store,
-    record_season_results, seasons_root,
+    AsyncGameStore,
+    MurderMysteryGame,
+    SeasonStore,
+    async_store,
+    record_season_results,
+    seasons_root,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]

@@ -31,7 +31,10 @@ from unittest import mock
 from nomorals.games import ghosts as ghosts_mod
 from nomorals.games.engine import GameEngine
 from nomorals.games.ghosts import (
-    GhostRun, ghost_dir, load_ghost_runs, record_ghost_run,
+    GhostRun,
+    ghost_dir,
+    load_ghost_runs,
+    record_ghost_run,
 )
 from nomorals.games.players import Player
 from nomorals.storage.db import Database

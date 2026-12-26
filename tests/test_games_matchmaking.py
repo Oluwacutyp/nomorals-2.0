@@ -8,7 +8,6 @@ from nomorals.games import matchmaking
 from nomorals.games.engine import GameEngine
 from nomorals.games.matchmaking import (
     QUEUE_GAMES,
-    Matchmaker,
     get_rating,
     match_status,
     record_elo,

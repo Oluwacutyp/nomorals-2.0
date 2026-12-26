@@ -13,8 +13,6 @@ import os
 import sys
 import textwrap
 
-import pytest
-
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from nomorals.core.self_heal import (
@@ -25,7 +23,6 @@ from nomorals.core.self_heal import (
     heal_one,
     heal_probe,
 )
-
 
 # ---------------------------------------------------------------------------
 # helpers: synthetic broken modules in tmp_path
@@ -296,8 +293,7 @@ class TestHealOneUnbound:
 
 class TestRegistration:
     def test_heal_registered(self):
-        from nomorals.social.chat.control import (
-            CONTROL_COMMANDS, COMMAND_DETAILS, parse_control)
+        from nomorals.social.chat.control import COMMAND_DETAILS, CONTROL_COMMANDS, parse_control
         assert "heal" in CONTROL_COMMANDS
         assert "heal" in COMMAND_DETAILS
         cmd = parse_control("/heal --dry")

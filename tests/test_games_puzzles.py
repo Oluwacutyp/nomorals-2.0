@@ -231,6 +231,7 @@ class CryptogramTests(unittest.TestCase):
 
     def test_derangement_has_no_fixed_points(self):
         import random
+
         from nomorals.games.games.puzzles import _derangement
         for seed in range(20):
             cipher = _derangement(random.Random(seed))

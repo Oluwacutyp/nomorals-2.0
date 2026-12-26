@@ -17,7 +17,6 @@ from unittest.mock import MagicMock
 import pytest
 
 from nomorals.core.error_system import (
-    ErrorSystem,
     build_error_system,
     get_error_system,
     heartbeat,
@@ -92,7 +91,6 @@ def test_health_snapshot():
 
 
 def test_supervisor_watchdog_restarts_dead_thread():
-    import threading
     import time
 
     es = build_error_system(None)
@@ -171,7 +169,6 @@ def test_ladders_use_injected_factories():
     """T1.6 kernel: the ladders take kv/message factories, never imports."""
     from types import SimpleNamespace
 
-    from nomorals.core.degradation import LadderExhausted
     from nomorals.core.error_system import register_default_ladders
 
     stored: dict[str, Any] = {}

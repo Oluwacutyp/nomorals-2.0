@@ -11,18 +11,17 @@ from pathlib import Path
 import pytest
 
 from nomorals.finance.alerts import (
+    KIND_BILL_DUE,
+    KIND_PRICE_ABOVE,
     AlertStore,
     add_alert,
     evaluate_alerts,
     sync_bill_alerts,
-    KIND_BILL_DUE,
-    KIND_PRICE_ABOVE,
 )
 from nomorals.finance.budgets import (
     BudgetStatus,
     BudgetStore,
     budget_pace,
-    budget_status,
     fifty_thirty_twenty,
     month_key,
     render_budget_grid,
@@ -45,7 +44,6 @@ from nomorals.finance.guard import (
     risk_score,
 )
 from nomorals.finance.insights import (
-    compute_insights,
     detect_recurring,
     forecast_month_end,
     safe_to_spend,
@@ -55,7 +53,6 @@ from nomorals.finance.insights import (
 from nomorals.finance.ledger import (
     Ledger,
     MerchantMemory,
-    Transaction,
     categorize,
     extract_merchant,
     parse_amount,
@@ -88,7 +85,6 @@ from nomorals.finance.trading_desk import (
     expected_value_r,
     size_position,
 )
-
 
 # ── helpers ──────────────────────────────────────────────────────────
 

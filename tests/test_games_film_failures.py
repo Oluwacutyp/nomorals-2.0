@@ -30,7 +30,6 @@ census sites.
 import sys
 import tempfile
 from pathlib import Path
-from types import SimpleNamespace
 
 from nomorals.agents import failures as ag_fail
 from nomorals.games import film as F

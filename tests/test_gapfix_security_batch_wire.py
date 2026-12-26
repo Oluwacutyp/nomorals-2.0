@@ -52,6 +52,7 @@ import nomorals.security.social_enum as enum_mod
 import nomorals.security.subbrute as subbrute_mod
 from nomorals.agents.partner.runtime_system import RuntimeSystemMixin
 from nomorals.core.errors import ToolError
+from nomorals.core.policy import CapabilitySet
 from nomorals.security import (
     EvidenceChain,
     Finding,
@@ -79,7 +80,6 @@ from nomorals.social.chat.control import (
     LIST_ONELINERS,
     PUBLIC_COMMANDS,
 )
-from nomorals.core.policy import CapabilitySet
 from nomorals.tools.registry import ToolRegistry
 
 # importlib, not `import ... as`: the security package's bare `recon`

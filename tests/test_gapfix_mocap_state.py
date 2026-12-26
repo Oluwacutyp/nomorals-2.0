@@ -28,6 +28,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
+from nomorals.core.policy import CapabilitySet
 from nomorals.hardware.kinect import parse_raw_calibration
 from nomorals.media.mocap import (
     BvhExporter,
@@ -52,7 +53,6 @@ from nomorals.media.mocap.errors import (
     MocapError,
     StaleChannelError,
 )
-from nomorals.core.policy import CapabilitySet
 from nomorals.tools.registry import ToolRegistry
 from tests.registry_census import TOOL_CENSUS
 

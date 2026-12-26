@@ -433,8 +433,7 @@ class _Adapter:
 
 
 def _rt(tmp_path: Path, engine, *, admins=("99",)):
-    from nomorals.agents.partner.runtime_group import \
-        RuntimeGroupMixin
+    from nomorals.agents.partner.runtime_group import RuntimeGroupMixin
 
     class _RT(RuntimeGroupMixin):
         def _group_adapter(self, platform):
@@ -563,8 +562,7 @@ def test_gsettings_exchange_grammar(tmp_path):
 
 
 def test_currency_tail_guard_keeps_media_meaning():
-    from nomorals.agents.partner.runtime_group import \
-        RuntimeGroupMixin
+    from nomorals.agents.partner.runtime_group import RuntimeGroupMixin
 
     guard = RuntimeGroupMixin._convert_tail_is_currency
     assert guard("") and guard("1000") and guard("sparks 50")

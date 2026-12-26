@@ -16,6 +16,7 @@ import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
+from nomorals.core.policy import CapabilitySet
 from nomorals.documents.sheets import (
     CellError,
     SheetEditor,
@@ -31,7 +32,6 @@ from nomorals.documents.sheets.formula import (
     parse_formula,
 )
 from nomorals.documents.sheets.fuzz import run_fuzzer
-from nomorals.core.policy import CapabilitySet
 from nomorals.tools.registry import ToolRegistry
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "gridcraft"
@@ -514,8 +514,7 @@ class AttributionTests(unittest.TestCase):
         self.assertTrue(len(data["assets"]) >= 12)
 
     def test_attribution_verifies_against_clone(self) -> None:
-        from nomorals.documents.sheets.attribution import (
-            DEFAULT_CLONE_ROOT, load_attribution)
+        from nomorals.documents.sheets.attribution import DEFAULT_CLONE_ROOT, load_attribution
 
         result = verify_gridcraft_attribution()
         self.assertEqual(result["failed"], [])

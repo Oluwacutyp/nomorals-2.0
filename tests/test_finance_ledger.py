@@ -13,7 +13,6 @@ from pathlib import Path
 import pytest
 
 from nomorals.finance.budgets import (
-    BudgetStatus,
     BudgetStore,
     budget_status,
     month_key,

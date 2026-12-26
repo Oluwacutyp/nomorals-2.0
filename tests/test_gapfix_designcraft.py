@@ -33,6 +33,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from nomorals.core.policy import CapabilitySet
 from nomorals.media.layout import (
     Columns,
     FlexAlign,
@@ -60,7 +61,6 @@ from nomorals.media.layout.model import (
     ParaFormat,
     Story,
 )
-from nomorals.core.policy import CapabilitySet
 from nomorals.tools.registry import ToolRegistry
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "layout"
@@ -552,8 +552,7 @@ class TestAttribution:
         # Upstream clone absent on this box: pins skip by name
         # (materialcraft sibling shape), never a silent pass and
         # never a false failure for absence.
-        from nomorals.media.layout.attribution import (
-            DEFAULT_CLONE_ROOT)
+        from nomorals.media.layout.attribution import DEFAULT_CLONE_ROOT
         result = verify_attribution()
         assert result["failed"] == []
         if not DEFAULT_CLONE_ROOT.is_dir():

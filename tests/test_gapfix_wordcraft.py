@@ -20,6 +20,7 @@ import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
+from nomorals.core.policy import CapabilitySet
 from nomorals.documents import DocumentError
 from nomorals.documents.word import (
     WordDocument,
@@ -30,7 +31,6 @@ from nomorals.documents.word import (
     run_parity,
     verify_attribution,
 )
-from nomorals.core.policy import CapabilitySet
 from nomorals.tools.registry import ToolRegistry
 
 FIXTURES = Path(__file__).parent / "fixtures" / "wordcraft"

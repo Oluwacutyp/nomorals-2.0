@@ -653,8 +653,7 @@ class ParityAndAttributionTest(unittest.TestCase):
     def test_attribution_verifies_upstream(self):
         # Upstream clone absent on this box: pins skip by name
         # (designcraft/materialcraft sibling shape).
-        from nomorals.agents.craftanything.attribution import (
-            DEFAULT_CLONE_ROOT)
+        from nomorals.agents.craftanything.attribution import DEFAULT_CLONE_ROOT
         result = verify_attribution()
         self.assertEqual(result["failed"], [], result)
         if not DEFAULT_CLONE_ROOT.is_dir():

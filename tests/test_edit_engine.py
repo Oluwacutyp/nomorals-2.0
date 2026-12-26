@@ -16,16 +16,16 @@ from pathlib import Path
 import pytest
 
 from nomorals.media.edit_engine import (
+    EFFECTS,
     AudioLayer,
     AudioMix,
     Clip,
     EditSpec,
     Effect,
     TextLayer,
-    Transition,
     Timeline,
     Track,
-    EFFECTS,
+    Transition,
     apply_effect,
     assemble_segments,
     build_captions,
@@ -374,8 +374,7 @@ class TestAudio:
 
 class TestPresets:
     def test_all_styles_build_valid_specs(self):
-        from nomorals.media.contentops.styles import (
-            get_style, list_styles)
+        from nomorals.media.contentops.styles import get_style, list_styles
         assert set(list_styles()) >= {
             "phonk", "documentary", "vlog", "minimal"}
         for name in list_styles():

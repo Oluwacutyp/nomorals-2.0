@@ -27,7 +27,6 @@ import urllib.request
 from pathlib import Path
 
 from nomorals.hub import (
-    DEFAULT_RATE_LIMIT,
     MAX_WAIT_SECONDS,
     HubServer,
     serve,

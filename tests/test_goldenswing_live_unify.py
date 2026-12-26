@@ -27,15 +27,19 @@ from unittest.mock import patch
 
 from nomorals.accounts.vault import CredentialVault
 from nomorals.finance.live_unlock import (
-    LIVE_PHRASE, LiveUnlockStore, fold_live_orders, live_status,
+    LIVE_PHRASE,
+    LiveUnlockStore,
+    fold_live_orders,
+    live_status,
 )
 from nomorals.finance.trading_desk import (
-    DeskError, RiskPolicy, TradingDesk,
+    DeskError,
+    RiskPolicy,
+    TradingDesk,
 )
 from nomorals.integrations import sentinel_bridge as bridge
 from nomorals.storage.db import Database
 from nomorals.tools import trading as trading_tool
-
 
 # ── fakes ────────────────────────────────────────────────────────────────
 

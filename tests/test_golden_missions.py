@@ -21,7 +21,6 @@ from nomorals.missions.golden import (
     _audit_configs,
     _remediate,
     _repair_calc,
-    _scaffold,
     _verify_clean,
     _verify_tests,
     list_golden_missions,
@@ -210,7 +209,10 @@ class TestGoldenRepairPaths(unittest.TestCase):
         ctx = GoldenContext(workdir=Path(tmp), long=False)
 
         from nomorals.missions.golden import (
-            _collect, _draft, _repair_draft, _verify_draft,
+            _collect,
+            _draft,
+            _repair_draft,
+            _verify_draft,
         )
         collected = _collect(ctx)
         ctx.params["facts"] = collected["facts"][:-1]  # simulate the lost fact

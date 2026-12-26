@@ -9,7 +9,6 @@ image four, video four, quality gate.
 """
 
 import json
-import math
 import os
 import sys
 import tempfile
@@ -18,32 +17,59 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from nomorals.media.edit_engine import (
-    Document, DocTrack, UndoStack, diff_documents,
-    image_document, audio_document, voiceover_document, transcript_document,
-    RenderQueue, Segment, segments_for_ranges, resolve_render_profile,
-    RenderFailure,
-    EmotionOp, LoudnessSpec, loudness_spec_for, check_loudness,
-    SpatialParams, spatial_filter, stem_mix, StemSet,
-    relight_after_composite, multi_ref_identity, pose_control,
-    reframe, reframe_dims, match_cut_score, tighten_keeps, tighten,
-    QualityGate, quality_gate, auto_fix,
-    Clip, Effect,
-)
-from nomorals.media_edit.intent import (
-    parse_instruction, parse_document_intent, CorrectionStore,
-    INTENT_PRESET_STACKS,
-)
-from nomorals.media.videogen.consistency import (
-    IdentityLock, LookLock, palette_distance, embedding_similarity,
-    continuity_check,
-)
 from nomorals.media.directed.validate import (
-    validate_identity_continuity, validate_look_lock,
     validate_document_continuity,
+    validate_identity_continuity,
+    validate_look_lock,
+)
+from nomorals.media.edit_engine import (
+    Clip,
+    DocTrack,
+    Document,
+    EmotionOp,
+    LoudnessSpec,
+    RenderFailure,
+    RenderQueue,
+    Segment,
+    SpatialParams,
+    StemSet,
+    UndoStack,
+    audio_document,
+    auto_fix,
+    check_loudness,
+    diff_documents,
+    image_document,
+    loudness_spec_for,
+    match_cut_score,
+    multi_ref_identity,
+    pose_control,
+    quality_gate,
+    reframe,
+    reframe_dims,
+    relight_after_composite,
+    resolve_render_profile,
+    segments_for_ranges,
+    spatial_filter,
+    stem_mix,
+    tighten,
+    tighten_keeps,
+    transcript_document,
+    voiceover_document,
 )
 from nomorals.media.library import ClipIndex
-
+from nomorals.media.videogen.consistency import (
+    IdentityLock,
+    LookLock,
+    continuity_check,
+    embedding_similarity,
+    palette_distance,
+)
+from nomorals.media_edit.intent import (
+    INTENT_PRESET_STACKS,
+    CorrectionStore,
+    parse_document_intent,
+    parse_instruction,
+)
 
 WORDS = [
     {"start": 0.0, "end": 1.0, "text": "we"},

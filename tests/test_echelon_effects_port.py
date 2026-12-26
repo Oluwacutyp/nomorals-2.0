@@ -23,8 +23,8 @@ import pytest
 
 from nomorals.media.edit_engine import (
     DEFERRED_EFFECTS,
-    EFFECTS,
     EFFECT_PROPERTIES,
+    EFFECTS,
     Clip,
     DocTrack,
     Document,
@@ -56,7 +56,6 @@ from nomorals.media_edit.videos import (
     run_ffmpeg,
     video_probe,
 )
-
 from tests.edit_engine_golden import (
     color_source,
     diff_stats,

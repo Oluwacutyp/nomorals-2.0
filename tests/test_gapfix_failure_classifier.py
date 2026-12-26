@@ -5,9 +5,8 @@ do not exist yet, and there is no ``nm failures`` command. The tests
 below fail on the un-wired tree and pass once the classifier is loaded
 into the ledger read path and the grading surface exists.
 """
-from types import SimpleNamespace
-
 import importlib.util
+from types import SimpleNamespace
 
 import pytest
 

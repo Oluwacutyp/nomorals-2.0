@@ -14,7 +14,6 @@ from unittest.mock import patch
 
 import pytest
 
-
 # ── AA-39: `nm bench` runs the system benchmark ─────────────────────
 
 
@@ -494,8 +493,7 @@ def test_aa51_single_dispatch_branch_and_handler_gone():
     import inspect
 
     from nomorals.agents.partner import runtime as runtime_mod
-    from nomorals.agents.partner.runtime_memory import (
-        RuntimeMemoryMixin)
+    from nomorals.agents.partner.runtime_memory import RuntimeMemoryMixin
 
     assert not hasattr(RuntimeMemoryMixin, "_control_mandate")
     src = inspect.getsource(runtime_mod)

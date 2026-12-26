@@ -246,9 +246,12 @@ def test_power_tool_status_scheduler_enqueue_poll(_tmp_home):
 
 
 def test_power_tick_job_registers_and_runs(_tmp_home):
-    from nomorals.power.jobs import (POWER_JOB, POWER_TOOL,
-                                     ensure_power_tick_job,
-                                     run_power_tick_once)
+    from nomorals.power.jobs import (
+        POWER_JOB,
+        POWER_TOOL,
+        ensure_power_tick_job,
+        run_power_tick_once,
+    )
 
     class FakeScheduler:
         def __init__(self):
@@ -308,7 +311,7 @@ def test_power_config_env_overrides(monkeypatch):
 # ── devon os ──────────────────────────────────────────────────────────
 
 def test_devon_os_tool_no_live_kernel_is_honest():
-    from nomorals.os.kernel import live_kernel, register_live_kernel
+    from nomorals.os.kernel import live_kernel
     from nomorals.tools.devon_os import devon_os_sync
 
     assert live_kernel() is None
@@ -323,8 +326,7 @@ def test_devon_os_tool_no_live_kernel_is_honest():
 
 
 def test_live_kernel_holder_round_trip():
-    from nomorals.os.kernel import live_kernel, register_live_kernel
-    from nomorals.os.kernel import OSKernel
+    from nomorals.os.kernel import OSKernel, live_kernel, register_live_kernel
 
     kernel = OSKernel()
     try:
@@ -359,8 +361,7 @@ def test_chat_manifest_has_new_commands():
 
 
 def test_chat_mixin_renders(_tmp_home):
-    from nomorals.agents.partner.runtime_hardware_mesh import (
-        RuntimeHardwareMeshMixin)
+    from nomorals.agents.partner.runtime_hardware_mesh import RuntimeHardwareMeshMixin
 
     mixin = RuntimeHardwareMeshMixin()
     assert "kinect" in mixin._control_kinect_help()
@@ -420,9 +421,10 @@ def test_cli_dispatch_has_new_commands():
 
 
 def test_cli_kinect_and_power_scheduler(_tmp_home, capsys):
+    import argparse
+
     from nomorals.cmdline.commands.kinect import _cmd_kinect
     from nomorals.cmdline.commands.power import _cmd_power
-    import argparse
 
     args = argparse.Namespace(kinect_action="status", frames=0, json=False)
     assert _cmd_kinect(args, None) == 0

@@ -22,7 +22,6 @@ from nomorals.games.engine import GameEngine
 from nomorals.games.gear import (
     GEAR_CATALOG,
     LEGACY_GEAR_MAP,
-    SET_BONUSES,
     GearStore,
     detect_set_bonus,
     durability_bar,

@@ -33,6 +33,7 @@ from types import SimpleNamespace
 from nomorals.agents.partner.runtime_mocap import RuntimeMocapMixin
 from nomorals.cmdline.commands.mocap import _cmd_mocap
 from nomorals.cmdline.parser import _parser
+from nomorals.core.policy import CapabilitySet
 from nomorals.media.mocap import BvhExporter, MocapStateStore
 from nomorals.media.mocap.bvh import (
     Joint,
@@ -62,7 +63,6 @@ from nomorals.media.rig.remap import BoneRemap
 from nomorals.media.rig.render import render_pose
 from nomorals.media.rig.rig import Bone
 from nomorals.social.chat.control import parse_control
-from nomorals.core.policy import CapabilitySet
 from nomorals.tools.registry import ToolRegistry
 from nomorals.voice.livekit_call import LiveKitUnavailable, rig_frame_source
 from tests.registry_census import TOOL_CENSUS

@@ -128,8 +128,7 @@ def test_whatsapp_p5_kinds_get_platform_truth(rig_factory):
 
 
 def test_whatsapp_menu_has_no_p5_kinds():
-    from nomorals.social.chat.control import (
-        detailed_help, whatsapp_menu)
+    from nomorals.social.chat.control import detailed_help, whatsapp_menu
 
     menu = whatsapp_menu()
     for kind in ("tag", "bansender", "unbansender",

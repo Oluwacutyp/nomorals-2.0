@@ -459,8 +459,7 @@ class ToolSurfaceTest(unittest.TestCase):
             # No local clone (isolated HOME): attribution honestly
             # reports skipped upstream entries, so the tool surface
             # refuses rather than claiming verified hashes.
-            from nomorals.media.typography.craftfonts import (
-                verify_attribution)
+            from nomorals.media.typography.craftfonts import verify_attribution
             result = verify_attribution()
             self.assertEqual(result["failed"], 0, result)
             self.assertGreater(result["skipped"], 0, result)
@@ -478,13 +477,12 @@ class ParityTest(unittest.TestCase):
 
 class AttributionTest(unittest.TestCase):
     def test_attribution_hashes_match_the_clone(self):
-        from nomorals.media.typography.craftfonts import verify_attribution
-
         # The upstream hash check reads the local craft-fonts clone
         # under ~/workspace/echelon-mining — absent under an isolated
         # HOME (campaign env) every upstream entry honestly skips.
         # Skip by name there; run the full hash check where present.
         from nomorals.media.typography import craftfonts as _cf
+        from nomorals.media.typography.craftfonts import verify_attribution
         if not _cf._CLONE.is_dir():
             self.skipTest(
                 f"craft-fonts clone absent at {_cf._CLONE} "

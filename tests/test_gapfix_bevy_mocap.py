@@ -47,6 +47,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from nomorals.core.policy import CapabilitySet
 from nomorals.media.facemcap import (
     FaceMocapError,
     default_arkit_mapping,
@@ -73,7 +74,6 @@ from nomorals.media.mocap import MocapStateStore
 from nomorals.media.rig import default_remap, default_rig
 from nomorals.media.rig.session import RigSession
 from nomorals.media.show import Show, reset_shows
-from nomorals.core.policy import CapabilitySet
 from nomorals.tools.registry import ToolRegistry
 from tests.registry_census import TOOL_CENSUS
 

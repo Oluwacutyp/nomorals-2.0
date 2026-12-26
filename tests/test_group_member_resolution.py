@@ -139,8 +139,7 @@ def _msg(*, sender_id="admin1", text="", reply_to="",
 
 
 def _rig(tmp_path: Path, *, bot=None, userbot=None):
-    from nomorals.agents.partner.runtime_group import \
-        RuntimeGroupMixin
+    from nomorals.agents.partner.runtime_group import RuntimeGroupMixin
 
     surface = GroupSurface(GroupStore(tmp_path / "g.json").load())
     bot = bot if bot is not None else _BotAdapter()

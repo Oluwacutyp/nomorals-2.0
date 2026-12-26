@@ -14,7 +14,6 @@ import pytest
 
 from nomorals.social.chat import control, helpdesk, packs
 
-
 # ── search fixtures ─────────────────────────────────────────────
 
 FIXTURES = [

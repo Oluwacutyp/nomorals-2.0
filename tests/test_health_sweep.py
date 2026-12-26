@@ -10,15 +10,13 @@ lag patterns, vitals trends, symptom stats, doctor reports).
 All offline. Nothing here shells out or needs mediapipe.
 """
 import time
-from datetime import date, timedelta
+from datetime import date
 
 import pytest
 
-from nomorals.health.timeline import (
-    HealthTimeline,
-    parse_health_note,
-    parse_measurement,
-    sparkline,
+from nomorals.health.challenges import (
+    ChallengeStore,
+    control_challenge,
 )
 from nomorals.health.coach import (
     HealthCoach,
@@ -35,17 +33,6 @@ from nomorals.health.drift import (
     projected_recovery,
     recovery_plan,
 )
-from nomorals.health.training import (
-    Exercise,
-    TrainingCoach,
-    Workout,
-    control_train,
-    muscle_groups_for,
-)
-from nomorals.health.challenges import (
-    ChallengeStore,
-    control_challenge,
-)
 from nomorals.health.form import (
     ANGLE_HOOKS,
     ANGLE_RULES,
@@ -56,14 +43,6 @@ from nomorals.health.form import (
     form_trend,
     joint_angle,
     mediapipe_available,
-)
-from nomorals.health.previsit import (
-    answer_clarifications,
-    clarify_questions,
-    format_route,
-    handover_report,
-    route_with_context,
-    triage_route,
 )
 from nomorals.health.nutrition import (
     NIGERIAN_FOODS,
@@ -84,7 +63,26 @@ from nomorals.health.patterns import (
     mood_map,
     mood_stats,
 )
-
+from nomorals.health.previsit import (
+    answer_clarifications,
+    clarify_questions,
+    format_route,
+    handover_report,
+    route_with_context,
+    triage_route,
+)
+from nomorals.health.timeline import (
+    HealthTimeline,
+    parse_measurement,
+    sparkline,
+)
+from nomorals.health.training import (
+    Exercise,
+    TrainingCoach,
+    Workout,
+    control_train,
+    muscle_groups_for,
+)
 
 # ── fixtures ─────────────────────────────────────────────────────────────
 
@@ -165,8 +163,8 @@ def _coach(source, tmp_path):
     hist_db = str(tmp_path / "coach.db")
 
     def _hdb():
-        import sqlite3
         import os
+        import sqlite3
         os.makedirs(os.path.dirname(hist_db), exist_ok=True)
         db = sqlite3.connect(hist_db)
         db.execute(
@@ -575,7 +573,6 @@ def test_form_trend_needs_two(fs):
 
 
 def test_form_trend_two_points(fs):
-    import json as _json
     from nomorals.health.form import FormAnalysis
     for score in (0.5, 0.75):
         fs.save(FormAnalysis(id=f"f{score}", exercise="squat",

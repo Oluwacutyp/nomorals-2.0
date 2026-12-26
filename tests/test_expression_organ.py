@@ -53,7 +53,6 @@ from nomorals.social.chat.expression import (
 )
 from nomorals.social.chat.group_notices import notice_keyboard
 
-
 # ── the button vocabulary ─────────────────────────────────────
 
 
@@ -489,8 +488,7 @@ def test_telegram_bot_react_uses_set_message_reaction():
 
 def test_telegram_bot_send_media_kinds_and_file_id_capture(
         tmp_path):
-    from nomorals.social.chat.base import (
-        ChatKind, ChatRef, MediaRef)
+    from nomorals.social.chat.base import ChatKind, ChatRef, MediaRef
     from nomorals.social.chat.telegram import TelegramBotAdapter
 
     adapter = TelegramBotAdapter.__new__(TelegramBotAdapter)

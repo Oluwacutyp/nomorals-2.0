@@ -10,9 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from nomorals.api.devon_endpoints import DevonEndpoints, HttpError
-from nomorals.tools.explain_command import (explain_is_write,
-                                            explain_query,
-                                            format_explain_query)
+from nomorals.tools.explain_command import explain_is_write, explain_query, format_explain_query
 
 TAR_ROFF = """\\
 .TH TAR 1

@@ -17,7 +17,6 @@ escalation/console suite.
 """
 from __future__ import annotations
 
-import time
 from pathlib import Path
 from types import SimpleNamespace
 

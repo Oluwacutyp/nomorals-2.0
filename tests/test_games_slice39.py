@@ -11,30 +11,36 @@ import random
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
-from nomorals.games.deepening import (
-    clicker_load, clicker_save, jackpot_pot, rivalry_record,
-)
-from nomorals.games.engine import GameEngine, game_modes
-from nomorals.games.game_quests import quests_for
-from nomorals.games.games.arcade import (
-    CLICKER_UPGRADES, ClickerGame, clicker_upgrade_cost,
-)
-from nomorals.games.games.cards import (
-    UnoGame, build_uno_deck, uno_card_points,
-)
-from nomorals.games.games.easy import (
-    GUESS_SONG_BANK, GuessSongGame, install_guesssong_party_bridge,
-)
 from nomorals.games import ghosts as ghosts_mod
 from nomorals.games import invent as invent_mod
 from nomorals.games import tournaments as tourn_mod
 from nomorals.games import tournaments_seasons as seasons_mod
+from nomorals.games.deepening import (
+    clicker_load,
+    clicker_save,
+    jackpot_pot,
+    rivalry_record,
+)
+from nomorals.games.engine import GameEngine, game_modes
+from nomorals.games.game_quests import quests_for
+from nomorals.games.games.arcade import (
+    CLICKER_UPGRADES,
+    clicker_upgrade_cost,
+)
+from nomorals.games.games.cards import (
+    build_uno_deck,
+    uno_card_points,
+)
+from nomorals.games.games.easy import (
+    install_guesssong_party_bridge,
+)
 from nomorals.games.players import Player
 from nomorals.social.chat.control import (
-    GAME_ALIASES, GAME_COMMANDS, PUBLIC_GAME_COMMANDS,
+    GAME_ALIASES,
+    GAME_COMMANDS,
+    PUBLIC_GAME_COMMANDS,
 )
 from nomorals.storage.db import Database
 

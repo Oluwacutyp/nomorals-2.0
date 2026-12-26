@@ -20,13 +20,12 @@ import random
 import time
 import unittest
 
-from nomorals.games.ai import (battleship_shot, connect4_move,
-                               reversi_move)
+from nomorals.games.ai import battleship_shot, connect4_move, reversi_move
 from nomorals.games.engine import GameEngine
 from nomorals.games.games.inbox import (
     _gomoku_house_move,
-    _reversi_legal,
     _reversi_flips,
+    _reversi_legal,
 )
 from nomorals.games.players import Player
 from nomorals.storage.db import Database

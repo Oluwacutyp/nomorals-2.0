@@ -14,7 +14,6 @@ typography tests).
 """
 from __future__ import annotations
 
-import random
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -611,8 +610,7 @@ def test_corrupt_gems_ledger_raises(tmp_path):
 
 
 def _rig(tmp_path: Path):
-    from nomorals.agents.partner.runtime_group import (
-        RuntimeGroupMixin)
+    from nomorals.agents.partner.runtime_group import RuntimeGroupMixin
 
     class _Adapter:
         def admin_member(self, chat, user_id):

@@ -8,8 +8,8 @@ no network, no Baileys). Telegram side is tested against a stubbed _api
 import pytest
 
 from nomorals.social.chat.base import ChatKind, ChatRef
-from nomorals.social.chat.whatsapp import WhatsAppAdapter
 from nomorals.social.chat.telegram import TelegramBotAdapter
+from nomorals.social.chat.whatsapp import WhatsAppAdapter
 
 
 class FakeBridge:
@@ -193,9 +193,9 @@ class TestTelegramBotAdmin:
 
 class TestToolRegistration:
     def test_all_tools_register(self):
-        from nomorals.tools.registry import ToolRegistry
-        from nomorals.tools import social as soc_mod
         import nomorals.tools.whatsapp as wa_mod
+        from nomorals.tools import social as soc_mod
+        from nomorals.tools.registry import ToolRegistry
 
         reg = ToolRegistry()
         soc_mod.register(reg)

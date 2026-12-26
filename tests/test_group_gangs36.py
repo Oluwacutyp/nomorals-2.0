@@ -31,7 +31,6 @@ from pathlib import Path
 
 from nomorals.community.group_conflict import (
     LIFESTYLES,
-    GroupConflict,
 )
 from nomorals.social.chat.group_surface import (
     GroupStore,

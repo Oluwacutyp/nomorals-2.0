@@ -9,16 +9,12 @@ from datetime import date, timedelta
 import pytest
 
 from nomorals.health.coach import (
-    Answer,
-    COACH_BANNED_PHRASES,
     HealthCoach,
     HealthDataSource,
-    Readiness,
     ReadinessBriefingProvider,
     guard_coaching,
     parse_intent,
 )
-
 
 # ── fakes ────────────────────────────────────────────────────────────────
 
@@ -92,6 +88,7 @@ def _bad_source():
 
 def _coach(source):
     import tempfile
+
     from nomorals.health.timeline import HealthTimeline
     tl = HealthTimeline(db_path=tempfile.mktemp(suffix=".db"))
     return HealthCoach(source=source, timeline=tl)
@@ -186,6 +183,7 @@ def test_readiness_low():
 
 def test_readiness_logs_to_timeline():
     import tempfile
+
     from nomorals.health.timeline import HealthTimeline
     path = tempfile.mktemp(suffix=".db")
     tl = HealthTimeline(db_path=path)

@@ -8,7 +8,6 @@ tests/test_telegram_callbacks.py).
 
 from __future__ import annotations
 
-import json
 import threading
 import time
 import unittest
@@ -42,7 +41,6 @@ from nomorals.social.chat.tgbot_buttons import (
     check_callback_data,
     personal_buttons_for,
 )
-
 
 # ── progress ─────────────────────────────────────────────────────────────
 

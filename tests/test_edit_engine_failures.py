@@ -10,8 +10,11 @@ from nomorals.media.edit_engine import failures
 from nomorals.media.edit_engine.document import Document
 from nomorals.media.edit_engine.quality_gate import _aesthetic_score, auto_fix
 from nomorals.media.edit_engine.render import (
-    RenderReport, _perf_for, render_timeline,
+    RenderReport,
+    _perf_for,
+    render_timeline,
 )
+
 # NB: the package's __init__ binds the name `render` to spec.render (a
 # function), shadowing the submodule attribute — import_module by dotted
 # path returns the real render module for monkeypatching.
@@ -62,8 +65,12 @@ def test_ledger_unprintable_exc():
 
 def test_direct_import_surface_and_all_unchanged():
     from nomorals.media.edit_engine.failures import (
-        Failure, clear_failures, failure_count, format_failures,
-        recent_failures, record_failure,
+        Failure,
+        clear_failures,
+        failure_count,
+        format_failures,
+        recent_failures,
+        record_failure,
     )
     assert callable(record_failure) and callable(recent_failures)
     assert callable(failure_count) and callable(clear_failures)

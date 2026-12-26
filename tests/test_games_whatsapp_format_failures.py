@@ -21,9 +21,9 @@ from pathlib import Path
 
 import pytest
 
+from nomorals.core import failure_store as fs
 from nomorals.games import failures as gf
 from nomorals.games import whatsapp_format as wf
-from nomorals.core import failure_store as fs
 from nomorals.social.chat.platforms import TELEGRAM
 
 ROOT = Path(__file__).resolve().parents[1]

@@ -17,7 +17,6 @@ scanner counts test files too. Where a pin must swallow, it binds
 ``as exc`` + ``assert isinstance(exc, Exception)``. Docstrings avoid
 the literal bare-swallow phrase (#173 lesson).
 """
-import contextlib
 import json
 import os
 import subprocess
@@ -25,9 +24,9 @@ import sys
 import threading
 import types
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
-from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 

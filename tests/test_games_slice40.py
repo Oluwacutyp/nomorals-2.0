@@ -28,11 +28,15 @@ from nomorals.games.leagues import QuestionBank, new_film_league, new_math_leagu
 from nomorals.games.math_commands import MathCommandHandler
 from nomorals.games.players import Player
 from nomorals.games.tournament_predictions import (
-    book_for, place_prediction, predictor_standings, refund_open,
+    book_for,
+    place_prediction,
+    predictor_standings,
+    refund_open,
     resolve_match,
 )
 from nomorals.games.tournaments import (
-    cancel_tournament, new_tournament,
+    cancel_tournament,
+    new_tournament,
 )
 from nomorals.storage.db import Database
 
@@ -240,7 +244,9 @@ class TestMathLeague(_Slice40Case):
 
     def test_persistence_round_trip(self):
         from nomorals.games.leagues import (
-            LeagueStore, load_math_league, save_math_league,
+            LeagueStore,
+            load_math_league,
+            save_math_league,
         )
         store = LeagueStore(self.tmp / "leagues")
         league = new_math_league("group:test", "medium")
@@ -314,7 +320,9 @@ class TestFilmLeague(_Slice40Case):
 
     def test_persistence_round_trip(self):
         from nomorals.games.leagues import (
-            LeagueStore, load_film_league, save_film_league,
+            LeagueStore,
+            load_film_league,
+            save_film_league,
         )
         store = LeagueStore(self.tmp / "leagues")
         league = new_film_league("group:test", weeks=2)
@@ -678,7 +686,8 @@ class TestMathLeagueHandler(_Slice40Case):
         # Play the first fixture through the handler: Ana answers
         # everything right, Bo everything wrong.
         from nomorals.games.leagues import (
-            LeagueStore, load_math_league,
+            LeagueStore,
+            load_math_league,
         )
         league = load_math_league(LeagueStore(self.tmp / "leagues"), room)
         f = league.fixtures[0]

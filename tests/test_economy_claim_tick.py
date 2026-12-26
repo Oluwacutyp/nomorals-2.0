@@ -9,13 +9,10 @@ unclaimed/economy-off groups skip, registrar idempotent.
 from __future__ import annotations
 
 import time
-from types import SimpleNamespace
 
-from nomorals.community.economy_jobs import (
-    ensure_economy_claim_jobs, run_economy_claim_tick_once)
+from nomorals.community.economy_jobs import ensure_economy_claim_jobs, run_economy_claim_tick_once
 from nomorals.community.group_economy import QUESTS
-from nomorals.social.chat.group_surface import (
-    GroupStore, GroupSurface)
+from nomorals.social.chat.group_surface import GroupStore, GroupSurface
 
 # pinned to midday UTC: period boundaries must not flake
 NOW = time.time() - (time.time() % 86400) + 12 * 3600
@@ -73,8 +70,7 @@ def test_quest_auto_claim_and_nudge_card_once(tmp_path):
     assert "/mine" in card["text"]
     actions = [b[1] for row in card["buttons"] for b in row]
     # group-scoped actions: claimable from the DM itself
-    from nomorals.social.chat.notification_ledger import (
-        group_scope_token)
+    from nomorals.social.chat.notification_ledger import group_scope_token
 
     token = group_scope_token(G)
     assert f"daily {token}" in actions

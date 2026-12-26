@@ -23,8 +23,8 @@ from typing import Any
 from unittest import mock
 
 from nomorals.accounts.vault import CredentialVault
-from nomorals.core.policy import CapabilitySet
 from nomorals.connectors import GitHubConnector, GitHubError
+from nomorals.core.policy import CapabilitySet
 from nomorals.storage.db import Database
 from nomorals.tools import services
 from nomorals.tools.registry import ToolRegistry

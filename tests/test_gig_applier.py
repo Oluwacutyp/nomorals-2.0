@@ -5,8 +5,8 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from nomorals.agents import opportunities as O
 from nomorals.agents import gig_applier as G
+from nomorals.agents import opportunities as O
 
 
 def _opp(**kw):

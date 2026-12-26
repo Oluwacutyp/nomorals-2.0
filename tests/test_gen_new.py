@@ -8,7 +8,6 @@ from PIL import Image
 
 from nomorals.media_edit.generate import (
     GenerativeEditError,
-    get_backend,
     op_txt2img,
     op_upscale,
 )
@@ -84,8 +83,7 @@ class BackendGenerateTests(unittest.TestCase):
         # GenerativeEditError (kind="unsupported_op") with a
         # machine-readable code — never a bare NotImplementedError
         # leaking to consumers.
-        from nomorals.media_edit.generate import (
-            GenerativeBackend, GenerativeEditError)
+        from nomorals.media_edit.generate import GenerativeBackend, GenerativeEditError
         be = GenerativeBackend()
         with self.assertRaises(GenerativeEditError) as cm:
             be.generate("test")

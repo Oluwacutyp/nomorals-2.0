@@ -103,7 +103,6 @@ from nomorals.craftlibs.ai.segment import (
     CAPABILITY,
     FOUND_MEDIA_TYPE,
     MASK_MEDIA_TYPE,
-    MAX_NAME_CHARS,
     MAX_POINTS,
     Area,
     Click,

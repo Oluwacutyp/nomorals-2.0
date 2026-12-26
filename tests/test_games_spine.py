@@ -1,15 +1,19 @@
 """Tests for the spine-facing games rebuild: tools, invention, tournaments."""
-import json
 
 import pytest
 
+from nomorals.core.policy import CapabilitySet
 from nomorals.games.invent import (
-    validate_design, InventedGame, save_design, load_designs,
+    InventedGame,
+    load_designs,
+    save_design,
+    validate_design,
 )
 from nomorals.games.tournaments import (
-    new_tournament, load_tournament, list_tournaments, MatchResult,
+    MatchResult,
+    load_tournament,
+    new_tournament,
 )
-from nomorals.core.policy import CapabilitySet
 from nomorals.tools.registry import ToolRegistry
 
 # Bare actor labels mint no grant (deny-closed gate): the owner

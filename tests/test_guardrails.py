@@ -14,7 +14,6 @@ from nomorals.marketing.guardrails import (
     control_guardrails,
     evaluate,
     execute_override,
-    format_fired,
     format_rule,
     parse_naira_kobo,
     parse_rule,

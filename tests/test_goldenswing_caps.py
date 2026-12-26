@@ -27,7 +27,6 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
-import pandas as pd
 import pytest
 
 from nomorals.agents import execution as ex

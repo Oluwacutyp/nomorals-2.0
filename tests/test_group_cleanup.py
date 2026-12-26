@@ -143,8 +143,7 @@ def _msg(key=KEY, platform="telegram", *, sender_id="admin1"):
 
 
 def _rig(tmp_path: Path, adapter, *, key=KEY, designate=True):
-    from nomorals.agents.partner.runtime_group import \
-        RuntimeGroupMixin
+    from nomorals.agents.partner.runtime_group import RuntimeGroupMixin
 
     surface = GroupSurface(GroupStore(tmp_path / "g.json").load())
     if designate:
@@ -692,9 +691,15 @@ def test_bot_profile_probe_shape():
 
 def test_registry_and_platform_surfaces():
     from nomorals.social.chat.control import (
-        COMMAND_DETAILS, CONTROL_COMMANDS, LIST_GROUPS,
-        PUBLIC_COMMANDS, TELEGRAM_CLEANUP_KINDS,
-        WHATSAPP_UNSUPPORTED_KINDS, help_text, whatsapp_menu)
+        COMMAND_DETAILS,
+        CONTROL_COMMANDS,
+        LIST_GROUPS,
+        PUBLIC_COMMANDS,
+        TELEGRAM_CLEANUP_KINDS,
+        WHATSAPP_UNSUPPORTED_KINDS,
+        help_text,
+        whatsapp_menu,
+    )
 
     for kind in ("cleanup", "rmdeleted", "rminactive"):
         assert kind in CONTROL_COMMANDS

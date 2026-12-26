@@ -113,8 +113,9 @@ class EngineDrainTests(unittest.TestCase):
     def test_cooldown_suppresses_spam(self):
         engine, db, sent = make_engine()
         room, _ = engine.start("test:dm2", "arena", ADA, kind="dm")
-        from nomorals.games.gamemaster import feed as push
         import time
+
+        from nomorals.games.gamemaster import feed as push
         push(room, "event one", big=True)
         room.state["_dm_last_narrate"] = time.time()  # just narrated
         out: list[str] = []
