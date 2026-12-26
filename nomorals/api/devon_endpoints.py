@@ -585,8 +585,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/radio": "Live radio stations by place/genre/name (?place=Lagos | ?action=search&q=afrobeats | ?action=genres | ?action=places | ?action=near&lat=6.5&lon=3.4 | ?action=station&q=<name>)",
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
-    "GET /v1/devon/route-place-chem": "Geocode/reverse/places/route/matrix/nearest (OSM/OSRM), periodic table, PubChem compound, molar mass, constants, unit conversion (?action=route&origin=Lagos&destination=Ibadan | ?action=places&category=pharmacy&latitude=6.52&longitude=3.38 | ?action=element&q=iron | ?action=ask&text=convert+5+miles+to+km; provenance per row, rung-down named, caps refused not clamped)",
-    "POST /v1/devon/route-place-chem": "Routing/places/chemistry/constants (JSON {action, q, text, latitude, longitude, category, radius_m, limit, profile, points, origins, destinations, origin, destination, formula, value, from_unit, to_unit, zoom})",
+    "GET /v1/devon/route-place-chem": "Geocode/reverse/places/route/matrix/nearest (OSM/OSRM), transit itineraries/stops/departures (Transitous MOTIS GTFS), isochrone/reachable (sampled-grid local hull over OSRM table), periodic table, PubChem compound, molar mass, constants, unit conversion (?action=route&origin=Lagos&destination=Ibadan | ?action=transit_route&origin=Berlin+Hauptbahnhof&destination=Alexanderplatz&depart_at=2026-12-28T10:00:00Z | ?action=transit_departures&q=Alexanderplatz | ?action=isochrone&latitude=52.52&longitude=13.405&contours=15,30&profile=foot | ?action=reachable&category=pharmacy&latitude=6.52&longitude=3.38&minutes=15&profile=foot | ?action=element&q=iron | ?action=ask&text=convert+5+miles+to+km; provenance per row, rung-down named, caps refused not clamped)",
+    "POST /v1/devon/route-place-chem": "Routing/places/transit/isochrone/chemistry/constants (JSON {action, q, text, latitude, longitude, category, radius_m, limit, profile, points, origins, destinations, origin, destination, formula, value, from_unit, to_unit, zoom, depart_at, stop_id, minutes, contours, modes, grid})",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
     "GET /v1/devon/shows": "Devon shows list/show/episodes/rss/status paged (?action=list&limit=5&offset=5 | ?action=episodes&target=<show_id> | ?action=status)",
@@ -2514,7 +2514,13 @@ class DevonEndpoints:
             value=_num("value", float, None),
             from_unit=(params.get("from_unit") or "").strip(),
             to_unit=(params.get("to_unit") or "").strip(),
-            zoom=_num("zoom", int, 14))
+            zoom=_num("zoom", int, 14),
+            depart_at=(params.get("depart_at") or "").strip(),
+            stop_id=(params.get("stop_id") or "").strip(),
+            minutes=_num("minutes", int, 15),
+            contours=(params.get("contours") or "").strip(),
+            modes=(params.get("modes") or "").strip(),
+            grid=_num("grid", int, 9))
         if not out.get("ok"):
             status = 400 if out.get("error_kind") == "bad_input" else 502
             code = "bad_input" if status == 400 else "route_place_chem_failed"
