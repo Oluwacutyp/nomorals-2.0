@@ -24,6 +24,14 @@ Layering: this organ is L4 (research/). It builds on the evidence
 organ's fetchers (:mod:`nomorals.research.extraction`) and never
 imports the scene organ (L5) — the diagram it hands out is plain
 data; the chat handler renders it.
+
+Wave 197 composes this organ into one validated query surface
+(``nomorals.tools.paper_graph.paper_graph_query``) for endpoint /
+brain / plain-words parity, and root-fixes the garbage-type class:
+non-string titles/ids/DOIs, a bare-string reference list iterated
+char-by-char, corrupt store shapes silently emptied instead of
+quarantined, garbage counts/years crashing ``from_dict`` and the
+ranking math, and an unhashable depth escaping as TypeError.
 """
 
 from __future__ import annotations
@@ -154,29 +162,79 @@ COLOUR_SAME_YEAR = "#9a9a9a"
 
 # ── helpers ───────────────────────────────────────────────────────────────
 
+def _clean_str(value: Any) -> str:
+    """A string field exactly; garbage types become empty, never a
+    crash and never a repr invented as a title/id."""
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _clean_int(value: Any) -> int | None:
+    """An int field exactly: bool is not a count, a numeric string
+    from a stored row still counts, anything else is unknown."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value == value \
+            and value not in (float("inf"), float("-inf")):
+        return int(value)
+    if isinstance(value, str):
+        try:
+            return int(value.strip())
+        except ValueError:
+            return None
+    return None
+
+
+def _clean_count(value: Any) -> int:
+    out = _clean_int(value)
+    return out if out is not None and out > 0 else 0
+
+
+def _str_list(value: Any) -> list[str]:
+    """A list of strings: a bare string is ONE entry (iterating it
+    char-by-char silently corrupted reference lists), a list/tuple
+    keeps its string entries, anything else is empty."""
+    if isinstance(value, str):
+        return [value] if value.strip() else []
+    if isinstance(value, (list, tuple)):
+        return [v for v in value if isinstance(v, str) and v.strip()]
+    return []
+
+
+def _dict_rows(value: Any) -> list[dict[str, Any]]:
+    if isinstance(value, (list, tuple)):
+        return [dict(v) for v in value if isinstance(v, dict)]
+    return []
+
+
 def _short_id(openalex_url: str) -> str:
     """https://openalex.org/W123456 → W123456; anything else passes through."""
-    match = _OPENALEX_ID.search((openalex_url or "").strip())
-    return match.group(1) if match else (openalex_url or "").strip()
+    text = _clean_str(openalex_url)
+    match = _OPENALEX_ID.search(text)
+    return match.group(1) if match else text
 
 
 def _openalex_url(short: str) -> str:
-    return f"https://openalex.org/{short}"
+    return f"https://openalex.org/{_clean_str(short)}"
 
 
 def _looks_like_doi(query: str) -> bool:
-    return bool(_DOI_LIKE.search((query or "").strip()))
+    return bool(_DOI_LIKE.search(_clean_str(query)))
 
 
 def _short_title(title: str, limit: int = 48) -> str:
-    title = " ".join((title or "").split())
+    if isinstance(limit, bool) or not isinstance(limit, int) \
+            or limit < 2:
+        limit = 48
+    title = " ".join(_clean_str(title).split())
     if len(title) <= limit:
         return title or "untitled"
     return title[: limit - 1].rstrip() + "…"
 
 
 def _norm_doi(doi: str) -> str:
-    doi = (doi or "").strip()
+    doi = _clean_str(doi)
     for prefix in ("https://doi.org/", "http://doi.org/", "doi:"):
         if doi.lower().startswith(prefix):
             doi = doi[len(prefix):]
@@ -211,12 +269,16 @@ class PaperNode:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> PaperNode:
-        return cls(paper_id=data.get("paper_id", ""),
-                   title=data.get("title", ""),
-                   year=data.get("year"),
-                   citation_count=data.get("citation_count"),
-                   doi=data.get("doi", ""), url=data.get("url", ""),
-                   source=data.get("source", ""))
+        if not isinstance(data, dict):
+            data = {}
+        return cls(paper_id=_clean_str(data.get("paper_id")),
+                   title=_clean_str(data.get("title")),
+                   year=_clean_int(data.get("year")),
+                   citation_count=_clean_int(
+                       data.get("citation_count")),
+                   doi=_clean_str(data.get("doi")),
+                   url=_clean_str(data.get("url")),
+                   source=_clean_str(data.get("source")))
 
 
 @dataclass
@@ -231,7 +293,8 @@ class SimilarityEdge:
 
     @property
     def raw(self) -> int:
-        return self.co_citation + self.coupling
+        return _clean_count(self.co_citation) \
+            + _clean_count(self.coupling)
 
     def to_dict(self) -> dict[str, Any]:
         return {"a": self.a, "b": self.b,
@@ -240,10 +303,19 @@ class SimilarityEdge:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> SimilarityEdge:
-        return cls(a=data.get("a", ""), b=data.get("b", ""),
-                   co_citation=int(data.get("co_citation", 0)),
-                   coupling=int(data.get("coupling", 0)),
-                   score=float(data.get("score", 0.0)))
+        if not isinstance(data, dict):
+            data = {}
+        score = data.get("score")
+        if isinstance(score, bool) \
+                or not isinstance(score, (int, float)) \
+                or score != score \
+                or score in (float("inf"), float("-inf")):
+            score = 0.0
+        return cls(a=_clean_str(data.get("a")),
+                   b=_clean_str(data.get("b")),
+                   co_citation=_clean_count(data.get("co_citation")),
+                   coupling=_clean_count(data.get("coupling")),
+                   score=float(score))
 
 
 @dataclass
@@ -259,7 +331,7 @@ class GraphCluster:
 
     @property
     def size(self) -> int:
-        return len(self.member_ids)
+        return len(_str_list(self.member_ids))
 
     @property
     def stands_alone(self) -> bool:
@@ -273,11 +345,14 @@ class GraphCluster:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> GraphCluster:
-        return cls(id=data.get("id", ""), name=data.get("name", ""),
-                   member_ids=list(data.get("member_ids") or []),
-                   top_paper_id=data.get("top_paper_id", ""),
-                   year_min=data.get("year_min"),
-                   year_max=data.get("year_max"))
+        if not isinstance(data, dict):
+            data = {}
+        return cls(id=_clean_str(data.get("id")),
+                   name=_clean_str(data.get("name")),
+                   member_ids=_str_list(data.get("member_ids")),
+                   top_paper_id=_clean_str(data.get("top_paper_id")),
+                   year_min=_clean_int(data.get("year_min")),
+                   year_max=_clean_int(data.get("year_max")))
 
 
 @dataclass
@@ -292,8 +367,10 @@ class ReadingStep:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> ReadingStep:
-        return cls(paper_id=data.get("paper_id", ""),
-                   reason=data.get("reason", ""))
+        if not isinstance(data, dict):
+            data = {}
+        return cls(paper_id=_clean_str(data.get("paper_id")),
+                   reason=_clean_str(data.get("reason")))
 
 
 @dataclass
@@ -332,34 +409,44 @@ class PaperGraph:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> PaperGraph:
+        if not isinstance(data, dict):
+            data = {}
         return cls(
-            seed_id=data.get("seed_id", ""),
-            seed_title=data.get("seed_title", ""),
+            seed_id=_clean_str(data.get("seed_id")),
+            seed_title=_clean_str(data.get("seed_title")),
             nodes=[PaperNode.from_dict(n)
-                   for n in data.get("nodes") or []],
+                   for n in _dict_rows(data.get("nodes"))],
             edges=[SimilarityEdge.from_dict(e)
-                   for e in data.get("edges") or []],
-            prior_works=list(data.get("prior_works") or []),
-            derivative_works=list(data.get("derivative_works") or []),
-            pool_size=int(data.get("pool_size", 0)),
+                   for e in _dict_rows(data.get("edges"))],
+            prior_works=_dict_rows(data.get("prior_works")),
+            derivative_works=_dict_rows(data.get("derivative_works")),
+            pool_size=_clean_count(data.get("pool_size")),
             clusters=[GraphCluster.from_dict(c)
-                      for c in data.get("clusters") or []],
+                      for c in _dict_rows(data.get("clusters"))],
             reading=[ReadingStep.from_dict(s)
-                     for s in data.get("reading") or []])
+                     for s in _dict_rows(data.get("reading"))])
 
 
 # ── similarity math (pure counting over reference sets) ───────────────────
 
+def _ref_set(value: Any) -> set[str]:
+    if isinstance(value, (set, frozenset, list, tuple)):
+        return {v for v in value if isinstance(v, str) and v.strip()}
+    return set(_str_list(value))
+
+
 def coupling(refs_a: set[str], refs_b: set[str]) -> int:
     """Bibliographic coupling: how many sources A and B both cite."""
-    return len(refs_a & refs_b)
+    return len(_ref_set(refs_a) & _ref_set(refs_b))
 
 
 def co_citation(a: str, b: str,
                 refsets: dict[str, set[str]]) -> int:
     """Co-citation: how many papers cite A and B together."""
+    if not isinstance(refsets, dict):
+        return 0
     return sum(1 for refs in refsets.values()
-               if a in refs and b in refs)
+               if a in _ref_set(refs) and b in _ref_set(refs))
 
 
 def similarity_edges(ids: list[str],
@@ -370,7 +457,9 @@ def similarity_edges(ids: list[str],
     the normaliser is the graph's own max raw score — the same
     corpus always yields the same edges.
     """
-    ordered = sorted(set(ids))
+    if not isinstance(refsets, dict):
+        refsets = {}
+    ordered = sorted({i for i in _str_list(ids)})
     edges: list[SimilarityEdge] = []
     for i, a in enumerate(ordered):
         for b in ordered[i + 1:]:
@@ -396,6 +485,14 @@ def clusters_of(nodes: list[PaperNode], edges: list[SimilarityEdge],
     member, with its year span. Deterministic: components in
     largest-first order, ties by top citation count.
     """
+    nodes = [n for n in (nodes or [])
+             if isinstance(n, PaperNode) and n.paper_id] \
+        if isinstance(nodes, (list, tuple)) else []
+    edges = [e for e in (edges or [])
+             if isinstance(e, SimilarityEdge)] \
+        if isinstance(edges, (list, tuple)) else []
+    if isinstance(min_raw, bool) or not isinstance(min_raw, int):
+        min_raw = CLUSTER_MIN_RAW
     by_id = {n.paper_id: n for n in nodes}
     parent: dict[str, str] = {n.paper_id: n.paper_id for n in nodes}
 
@@ -420,13 +517,14 @@ def clusters_of(nodes: list[PaperNode], edges: list[SimilarityEdge],
     for index, members in enumerate(sorted(
             groups.values(),
             key=lambda ms: (-len(ms),
-                            -max(by_id[m].citation_count or 0
+                            -max(_clean_count(by_id[m].citation_count)
                                  for m in ms),
                             sorted(ms)[0]))):
         members = sorted(members)
-        top = max(members, key=lambda m: (by_id[m].citation_count or 0,
+        top = max(members, key=lambda m: (_clean_count(by_id[m].citation_count),
                                           by_id[m].title))
-        years = [by_id[m].year for m in members if by_id[m].year]
+        years = [y for m in members
+                 if (y := _clean_int(by_id[m].year)) is not None]
         if len(members) == 1:
             name = f"stands alone — {_short_title(by_id[members[0]].title)}"
         else:
@@ -451,6 +549,12 @@ def reading_order(graph: PaperGraph) -> list[ReadingStep]:
     derivative works (most graph papers cited first). A paper
     already placed keeps its earliest, strongest reason.
     """
+    if not isinstance(graph, PaperGraph):
+        return []
+    graph.nodes = [n for n in graph.nodes
+                   if isinstance(n, PaperNode)]
+    graph.edges = [e for e in graph.edges
+                   if isinstance(e, SimilarityEdge)]
     by_id = {n.paper_id: n for n in graph.nodes}
     seed = graph.node_by_id(graph.seed_id)
     steps: list[ReadingStep] = []
@@ -465,9 +569,9 @@ def reading_order(graph: PaperGraph) -> list[ReadingStep]:
     if seed is not None:
         add(seed.paper_id,
             "start here — the seed paper this map is drawn around")
-    for item in graph.prior_works:
-        pid = str(item.get("paper_id", ""))
-        count = int(item.get("in_graph_citations", 0))
+    for item in _dict_rows(graph.prior_works):
+        pid = _clean_str(item.get("paper_id"))
+        count = _clean_count(item.get("in_graph_citations"))
         add(pid, f"foundation — cited by {count} paper(s) in this graph")
     seed_edges = sorted(
         (e for e in graph.edges
@@ -478,12 +582,13 @@ def reading_order(graph: PaperGraph) -> list[ReadingStep]:
         add(other,
             f"most similar to the seed (co-citation {edge.co_citation}, "
             f"coupling {edge.coupling})")
-    for item in graph.derivative_works:
-        pid = str(item.get("paper_id", ""))
-        count = int(item.get("graph_out_degree", 0))
+    for item in _dict_rows(graph.derivative_works):
+        pid = _clean_str(item.get("paper_id"))
+        count = _clean_count(item.get("graph_out_degree"))
         add(pid, f"where the field went — cites {count} graph paper(s)")
     for node in sorted(graph.nodes,
-                       key=lambda n: (-(n.citation_count or 0), n.title)):
+                       key=lambda n: (-_clean_count(n.citation_count),
+                                      _clean_str(n.title))):
         add(node.paper_id, "in the neighbourhood")
     return steps
 
@@ -494,17 +599,21 @@ def _work_to_paper(work: dict[str, Any]) -> Paper:
     # The paper's id is its OpenAlex id — the reference sets are
     # keyed by OpenAlex URLs, so a DOI id here would never match
     # them and the seed would fall out of its own graph.
+    if not isinstance(work, dict):
+        work = {}
+    abstract_index = work.get("abstract_inverted_index")
     paper = Paper(
-        title=(work.get("title") or "").strip(),
-        year=work.get("publication_year"),
-        doi=_norm_doi(work.get("doi") or ""),
-        url=work.get("doi") or work.get("id") or "",
+        title=_clean_str(work.get("title")),
+        year=_clean_int(work.get("publication_year")),
+        doi=_norm_doi(work.get("doi")),
+        url=_clean_str(work.get("doi")) or _clean_str(work.get("id")),
         source="OpenAlex",
         abstract=_reconstruct_openalex_abstract(
-            work.get("abstract_inverted_index") or {}),
-        citations=work.get("cited_by_count"))
-    if work.get("id"):
-        paper.id = str(work["id"])
+            abstract_index if isinstance(abstract_index, dict)
+            else {}),
+        citations=_clean_int(work.get("cited_by_count")))
+    if _clean_str(work.get("id")):
+        paper.id = _clean_str(work.get("id"))
     return paper
 
 
@@ -518,7 +627,7 @@ def _fetch_openalex_search(query: str, fetch_json: Any) -> list[dict[str, Any]]:
         return []
     if not isinstance(data, dict):
         return []
-    return [w for w in (data.get("results") or []) if isinstance(w, dict)]
+    return [w for w in _dict_rows(data.get("results"))]
 
 
 def _fetch_openalex_work_by_doi(doi: str, fetch_json: Any) -> dict[str, Any] | None:
@@ -536,7 +645,7 @@ def _fetch_openalex_works(ids: list[str],
                           fetch_json: Any) -> list[dict[str, Any]]:
     """Batch-fetch OpenAlex work records, 25 ids per call."""
     out: list[dict[str, Any]] = []
-    shorts = [_short_id(i) for i in ids if _short_id(i)]
+    shorts = [_short_id(i) for i in _str_list(ids) if _short_id(i)]
     for start in range(0, len(shorts), 25):
         chunk = shorts[start:start + 25]
         url = "https://api.openalex.org/works?" + urllib.parse.urlencode(
@@ -547,15 +656,16 @@ def _fetch_openalex_works(ids: list[str],
             _log.warning("openalex batch fetch failed: %s", exc)
             continue
         if isinstance(data, dict):
-            out.extend(w for w in (data.get("results") or [])
-                       if isinstance(w, dict))
+            out.extend(_dict_rows(data.get("results")))
     return out
 
 
 def _fetch_citing(seed_short: str, limit: int,
                   fetch_json: Any) -> list[dict[str, Any]]:
+    if isinstance(limit, bool) or not isinstance(limit, int):
+        limit = 0
     url = ("https://api.openalex.org/works?filter=cites:"
-           + seed_short + "&per-page="
+           + _clean_str(seed_short) + "&per-page="
            + str(max(1, min(limit, 50)) if limit > 0 else 50)
            + "&sort=cited_by_count:desc")
     try:
@@ -565,7 +675,7 @@ def _fetch_citing(seed_short: str, limit: int,
         return []
     if not isinstance(data, dict):
         return []
-    return [w for w in (data.get("results") or []) if isinstance(w, dict)]
+    return [w for w in _dict_rows(data.get("results"))]
 
 
 def _fetch_semantic_scholar_search(query: str,
@@ -582,7 +692,7 @@ def _fetch_semantic_scholar_search(query: str,
         return []
     if not isinstance(data, dict):
         return []
-    return [w for w in (data.get("data") or []) if isinstance(w, dict)]
+    return [w for w in _dict_rows(data.get("data"))]
 
 
 def resolve_seed(query: str, *,
@@ -594,8 +704,9 @@ def resolve_seed(query: str, *,
     one — the graph itself is always built from OpenAlex reference
     lists, one citation source, never a mixed seam.
     """
-    fetch_json = fetch_json or _default_fetch_json
-    query = (query or "").strip()
+    fetch_json = fetch_json if callable(fetch_json) \
+        else _default_fetch_json
+    query = _clean_str(query)
     notes: list[str] = []
     if not query:
         return None, "", ["no seed given — hand me a paper title or DOI"]
@@ -616,8 +727,10 @@ def resolve_seed(query: str, *,
     notes.append("OpenAlex: no paper for that title")
     items = _fetch_semantic_scholar_search(query, fetch_json)
     for item in items:
-        ext = item.get("externalIds") or {}
-        doi = _norm_doi(ext.get("DOI") or "")
+        ext = item.get("externalIds")
+        if not isinstance(ext, dict):
+            ext = {}
+        doi = _norm_doi(ext.get("DOI"))
         if doi:
             work = _fetch_openalex_work_by_doi(doi, fetch_json)
             if work is not None:
@@ -627,13 +740,14 @@ def resolve_seed(query: str, *,
                 return paper, _openalex_url(
                     _short_id(str(work.get("id", "")))), notes
         paper = Paper(
-            title=(item.get("title") or "").strip(),
-            authors=[(a or {}).get("name", "")
-                     for a in (item.get("authors") or [])],
-            year=item.get("year"), doi=doi,
-            url=item.get("url") or "", source="Semantic Scholar",
-            abstract=(item.get("abstract") or "").strip(),
-            citations=item.get("citationCount"))
+            title=_clean_str(item.get("title")),
+            authors=[_clean_str(a.get("name"))
+                     for a in _dict_rows(item.get("authors"))],
+            year=_clean_int(item.get("year")), doi=doi,
+            url=_clean_str(item.get("url")),
+            source="Semantic Scholar",
+            abstract=_clean_str(item.get("abstract")),
+            citations=_clean_int(item.get("citationCount")))
         notes.append("Semantic Scholar: seed found, but it has no "
                      "OpenAlex record — the graph needs OpenAlex "
                      "reference lists")
@@ -650,23 +764,47 @@ class PaperGraphStore:
     Atomic writes (temp file + replace). A graph holds the seed, the
     nodes, the edges, the prior/derivative views, the clusters and
     the reading order — so a graph can be re-read, re-rendered and
-    re-drawn across restarts.
+    re-drawn across restarts. A corrupt store is quarantined aside
+    (``<path>.corrupt-<epoch>``) and re-seeded, never silently
+    emptied; ``quarantined`` names the aside path when it happened.
     """
 
     def __init__(self, path: str | Path = "") -> None:
+        if path and not isinstance(path, (str, Path)):
+            raise ValueError(
+                f"store path must be a string, "
+                f"got {type(path).__name__}")
         self.path = str(path) if path else str(
             _default_home(None) / "data" / GRAPH_FILENAME)
         self._data: dict[str, Any] = {"graphs": {}}
+        self.quarantined = ""
         self._load()
 
     def _load(self) -> None:
+        if not Path(self.path).exists():
+            return
         try:
             raw = Path(self.path).read_text(encoding="utf-8")
             data = json.loads(raw)
-            if isinstance(data, dict) and isinstance(
+            if not isinstance(data, dict) or not isinstance(
                     data.get("graphs"), dict):
-                self._data = data
-        except (OSError, ValueError):
+                raise ValueError("paper-graph store shape is corrupt")
+            self._data = {"graphs": {
+                str(k): v for k, v in data["graphs"].items()
+                if isinstance(v, dict)}}
+        except (OSError, ValueError, TypeError) as exc:
+            _log.warning("paper-graph store corrupt at %s: %s — "
+                         "quarantining and re-seeding",
+                         self.path, exc)
+            try:
+                stamp = int(time.time())
+                aside = Path(self.path).with_name(
+                    f"{Path(self.path).name}.corrupt-{stamp}")
+                Path(self.path).replace(aside)
+                self.quarantined = str(aside)
+            except OSError:
+                _log.debug("could not quarantine corrupt store",
+                           exc_info=True)
             self._data = {"graphs": {}}
 
     def _save(self) -> None:
@@ -678,20 +816,42 @@ class PaperGraphStore:
         tmp.replace(path)
 
     def save(self, review: dict[str, Any]) -> None:
-        self._data["graphs"][review["id"]] = review
+        if not isinstance(review, dict) \
+                or not _clean_str(review.get("id")):
+            raise ValueError("a paper-graph review needs an id")
+        self._data["graphs"][_clean_str(review["id"])] = review
         self._save()
 
     def get(self, review_id: str) -> dict[str, Any] | None:
-        return self._data["graphs"].get(review_id)
+        if not isinstance(review_id, str):
+            return None
+        review = self._data["graphs"].get(review_id.strip())
+        return review if isinstance(review, dict) else None
 
     def list(self) -> list[dict[str, Any]]:
         """Graph metadata, newest first."""
-        out = [{
-            "id": r.get("id", ""), "seed": r.get("seed_title", ""),
-            "created_at": r.get("created_at", 0.0),
-            "nodes": len((r.get("graph") or {}).get("nodes") or []),
-        } for r in self._data["graphs"].values()]
-        out.sort(key=lambda r: r["created_at"], reverse=True)
+        out = []
+        for key, r in self._data["graphs"].items():
+            if not isinstance(r, dict):
+                continue
+            graph = r.get("graph")
+            created = r.get("created_at")
+            if isinstance(created, bool) or not isinstance(
+                    created, (int, float)) or created != created \
+                    or created in (float("inf"), float("-inf")):
+                created = 0.0
+            out.append({
+                "id": _clean_str(r.get("id")) or str(key),
+                "seed": _clean_str(r.get("seed_title")),
+                "seed_query": _clean_str(r.get("seed")),
+                "created_at": float(created),
+                "nodes": len(_dict_rows(graph.get("nodes")))
+                if isinstance(graph, dict) else 0,
+                "ok": isinstance(graph, dict),
+                "error": _clean_str(r.get("error")),
+            })
+        out.sort(key=lambda r: (r["created_at"], r["id"]),
+                 reverse=True)
         return out
 
     def latest(self) -> dict[str, Any] | None:
@@ -718,10 +878,14 @@ def build_graph(home: str | Path | None, seed_query: str, *,
     seed returns ok False with the reason named, and the miss is
     still recorded so it is visible.
     """
-    seed_query = (seed_query or "").strip()
-    if depth not in DEPTH_LIMITS:
+    if seed_query is not None and not isinstance(seed_query, str):
+        raise ValueError("seed_query must be a string")
+    seed_query = _clean_str(seed_query)
+    if not isinstance(depth, str) or depth not in DEPTH_LIMITS:
         raise ValueError(
             f"unknown graph depth “{depth}” — quick|deep")
+    if fetch_json is not None and not callable(fetch_json):
+        raise ValueError("fetch_json must be callable")
     store = store or open_graph_store(home)
     review_id = ("pg" + hashlib.sha1(
         f"{seed_query}|{time.time()}".encode()).hexdigest()[:10])
@@ -760,17 +924,17 @@ def build_graph(home: str | Path | None, seed_query: str, *,
     seed_work_refs: list[str] = []
     fetched = _fetch_openalex_works([seed_id], fetch_json)
     if fetched:
-        seed_work_refs = [str(r) for r in
-                          (fetched[0].get("referenced_works") or [])]
+        seed_work_refs = _str_list(
+            fetched[0].get("referenced_works"))
     ref_ids = take(seed_work_refs, limits["refs"])
     citing = _fetch_citing(seed_short, limits["citing"], fetch_json)
-    citing_ids = [_short_id(str(w.get("id", ""))) for w in citing
-                  if _short_id(str(w.get("id", "")))]
+    citing_ids = [_short_id(w.get("id")) for w in citing
+                  if _short_id(w.get("id"))]
     pool_ids = list(dict.fromkeys(ref_ids + citing_ids))
     pool_records = _fetch_openalex_works(pool_ids, fetch_json)
     by_short: dict[str, dict[str, Any]] = {}
     for work in pool_records:
-        by_short[_short_id(str(work.get("id", "")))] = work
+        by_short[_short_id(work.get("id"))] = work
     # The seed's own record (when fetched) joins the reference sets
     # so co-citation counts the seed as a citer of its references.
     refsets: dict[str, set[str]] = {seed_id: set(ref_ids)}
@@ -783,7 +947,7 @@ def build_graph(home: str | Path | None, seed_query: str, *,
                          "of the graph, never faked")
             continue
         full = _openalex_url(_short_id(pid))
-        refs = {str(r) for r in (work.get("referenced_works") or [])}
+        refs = set(_str_list(work.get("referenced_works")))
         refsets[full] = refs
         if full in seen_nodes:
             continue
@@ -799,7 +963,7 @@ def build_graph(home: str | Path | None, seed_query: str, *,
     seed_node = nodes[0]
     rest = sorted(nodes[1:],
                   key=lambda n: (-seed_rank.get(n.paper_id, 0),
-                                 -(n.citation_count or 0), n.title))
+                                 -_clean_count(n.citation_count), _clean_str(n.title)))
     kept = [seed_node] + (rest[:limits["nodes"] - 1]
                          if limits["nodes"] > 0 else rest)
     kept_ids = {n.paper_id for n in kept}
@@ -835,12 +999,14 @@ def _fill_views(graph: PaperGraph, refsets: dict[str, set[str]],
     graph papers they cite. Both are pure counts over the graph's
     own reference sets — never asserted, always counted.
     """
+    if not isinstance(refsets, dict):
+        refsets = {}
     seed = graph.node_by_id(seed_id)
-    seed_year = seed.year if seed else None
+    seed_year = _clean_int(seed.year) if seed else None
     graph_ids = {n.paper_id for n in graph.nodes}
     in_graph: dict[str, int] = {}
     for node in graph.nodes:
-        for ref in refsets.get(node.paper_id, set()):
+        for ref in _ref_set(refsets.get(node.paper_id)):
             if ref in graph_ids:
                 in_graph[ref] = in_graph.get(ref, 0) + 1
     priors: list[dict[str, Any]] = []
@@ -848,23 +1014,27 @@ def _fill_views(graph: PaperGraph, refsets: dict[str, set[str]],
     for node in graph.nodes:
         if node.paper_id == seed_id:
             continue
-        out_degree = len(refsets.get(node.paper_id, set()) & graph_ids)
-        if seed_year is not None and node.year is not None:
-            if node.year < seed_year and in_graph.get(node.paper_id, 0):
+        out_degree = len(
+            _ref_set(refsets.get(node.paper_id)) & graph_ids)
+        year = _clean_int(node.year)
+        if seed_year is not None and year is not None:
+            if year < seed_year and in_graph.get(node.paper_id, 0):
                 priors.append({"paper_id": node.paper_id,
-                               "title": node.title, "year": node.year,
+                               "title": _clean_str(node.title),
+                               "year": year,
                                "in_graph_citations":
                                    in_graph[node.paper_id]})
-            elif node.year > seed_year and out_degree:
+            elif year > seed_year and out_degree:
                 derivatives.append({"paper_id": node.paper_id,
-                                    "title": node.title,
-                                    "year": node.year,
+                                    "title": _clean_str(node.title),
+                                    "year": year,
                                     "graph_out_degree": out_degree})
-        elif node.year is None and out_degree:
+        elif year is None and out_degree:
             # No year to place it: a newer-looking paper that cites
             # the graph is a follow-up, never a foundation.
             derivatives.append({"paper_id": node.paper_id,
-                                "title": node.title, "year": node.year,
+                                "title": _clean_str(node.title),
+                                "year": None,
                                 "graph_out_degree": out_degree})
     priors.sort(key=lambda p: (-p["in_graph_citations"],
                                p["year"] or 0, p["title"]))
@@ -885,23 +1055,30 @@ def graph_diagram(graph: PaperGraph) -> dict[str, Any]:
     coupling counts. The chat handler renders this through the
     scene organ; the tool and CLI return it as data.
     """
+    if not isinstance(graph, PaperGraph):
+        graph = PaperGraph(seed_id="")
+    graph.nodes = [n for n in graph.nodes
+                   if isinstance(n, PaperNode)]
+    graph.edges = [e for e in graph.edges
+                   if isinstance(e, SimilarityEdge)]
     seed = graph.node_by_id(graph.seed_id)
-    seed_year = seed.year if seed else None
+    seed_year = _clean_int(seed.year) if seed else None
     nodes: list[dict[str, Any]] = []
     for index, node in enumerate(graph.nodes):
+        year = _clean_int(node.year)
         if node.paper_id == graph.seed_id:
             colour, shape = COLOUR_SEED, "box"
-        elif seed_year is not None and node.year is not None \
-                and node.year < seed_year:
+        elif seed_year is not None and year is not None \
+                and year < seed_year:
             colour, shape = COLOUR_PRIOR, "circle"
-        elif seed_year is not None and node.year is not None \
-                and node.year > seed_year:
+        elif seed_year is not None and year is not None \
+                and year > seed_year:
             colour, shape = COLOUR_DERIVATIVE, "circle"
         else:
             colour, shape = COLOUR_SAME_YEAR, "circle"
         label = _short_title(node.title, 30)
-        if node.citation_count:
-            label += f" ({node.citation_count})"
+        if _clean_count(node.citation_count):
+            label += f" ({_clean_count(node.citation_count)})"
         nodes.append({"id": f"p{index}", "label": label,
                       "shape": shape, "color": colour})
     id_map = {node.paper_id: f"p{index}"
@@ -926,12 +1103,23 @@ def _n_papers(n: int) -> str:
 
 def format_graph_reply(answer: dict[str, Any]) -> str:
     """Render a graph answer (or a stored review) as plain chat text."""
+    if not isinstance(answer, dict):
+        return "no answer"
     if not answer.get("ok", True):
-        return answer.get("reply") or answer.get("error") or "no answer"
+        return _clean_str(answer.get("reply")) \
+            or _clean_str(answer.get("error")) or "no answer"
     graph_data = answer.get("graph") or {}
     graph = graph_data if isinstance(graph_data, PaperGraph) \
         else PaperGraph.from_dict(graph_data)
-    sources = answer.get("sources") or []
+    sources = _str_list(answer.get("sources"))
+    graph.nodes = [n for n in graph.nodes
+                   if isinstance(n, PaperNode)]
+    graph.edges = [e for e in graph.edges
+                   if isinstance(e, SimilarityEdge)]
+    graph.clusters = [c for c in graph.clusters
+                      if isinstance(c, GraphCluster)]
+    graph.reading = [r for r in graph.reading
+                     if isinstance(r, ReadingStep)]
     by_id = {n.paper_id: n for n in graph.nodes}
     seed = graph.node_by_id(graph.seed_id)
     lines = [
@@ -945,8 +1133,10 @@ def format_graph_reply(answer: dict[str, Any]) -> str:
         lines.append("Sources: " + "; ".join(sources) + ".")
     if seed is not None:
         lines.append(
-            f"Seed: {seed.title} ({seed.year or 'n.d.'}"
-            + (f", {seed.citation_count} citations" if seed.citation_count
+            f"Seed: {_clean_str(seed.title)} "
+            f"({_clean_int(seed.year) or 'n.d.'}"
+            + (f", {_clean_count(seed.citation_count)} citations"
+               if _clean_count(seed.citation_count)
                else "") + ").")
     seed_edges = sorted(
         (e for e in graph.edges if graph.seed_id in (e.a, e.b)),
@@ -959,8 +1149,8 @@ def format_graph_reply(answer: dict[str, Any]) -> str:
             if other is None:
                 continue
             lines.append(
-                f"  [{edge.score:.2f}] {other.title} "
-                f"({other.year or 'n.d.'}, co-citation "
+                f"  [{edge.score:.2f}] {_clean_str(other.title)} "
+                f"({_clean_int(other.year) or 'n.d.'}, co-citation "
                 f"{edge.co_citation}, coupling {edge.coupling})")
     for cluster in graph.clusters:
         if cluster.stands_alone:
@@ -968,29 +1158,31 @@ def format_graph_reply(answer: dict[str, Any]) -> str:
             continue
         members = ", ".join(
             _short_title((by_id[m].title if m in by_id else m), 24)
-            for m in cluster.member_ids[:5])
+            for m in _str_list(cluster.member_ids)[:5])
         lines.append(f"Cluster: {cluster.name} — {members}.")
     if graph.prior_works:
         lines.append("Prior works (the foundations):")
-        for item in graph.prior_works[:5]:
+        for item in _dict_rows(graph.prior_works)[:5]:
             lines.append(
-                f"  {item.get('title', '')} "
-                f"({item.get('year') or 'n.d.'}) — cited by "
-                f"{item.get('in_graph_citations', 0)} graph paper(s)")
+                f"  {_clean_str(item.get('title'))} "
+                f"({_clean_int(item.get('year')) or 'n.d.'}) — cited by "
+                f"{_clean_count(item.get('in_graph_citations'))} "
+                "graph paper(s)")
     if graph.derivative_works:
         lines.append("Derivative works (where the field went):")
-        for item in graph.derivative_works[:5]:
+        for item in _dict_rows(graph.derivative_works)[:5]:
             lines.append(
-                f"  {item.get('title', '')} "
-                f"({item.get('year') or 'n.d.'}) — cites "
-                f"{item.get('graph_out_degree', 0)} graph paper(s)")
+                f"  {_clean_str(item.get('title'))} "
+                f"({_clean_int(item.get('year')) or 'n.d.'}) — cites "
+                f"{_clean_count(item.get('graph_out_degree'))} "
+                "graph paper(s)")
     if graph.reading:
         lines.append("Read next:")
         for index, step in enumerate(graph.reading[:8], 1):
             node = by_id.get(step.paper_id)
             title = node.title if node else step.paper_id
             lines.append(f"  {index}. {_short_title(title, 44)} — "
-                         f"{step.reason}")
+                         f"{_clean_str(step.reason)}")
     lines.append("Corpus: open citation data only (OpenAlex, with "
                  "Semantic Scholar only to resolve a seed). No paper, "
                  "citation or cluster is invented — a thin pool says "
