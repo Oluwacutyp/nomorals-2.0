@@ -45,7 +45,7 @@ from pathlib import Path
 from typing import Any
 
 __all__ = ["Floor", "parse_floor_text", "FLOOR_COMMANDS",
-           "FLOOR_ALIASES", "WAVE6_COMMANDS",
+           "FLOOR_ALIASES", "WAVE6_COMMANDS", "WAVE7_COMMANDS",
            "SHOP", "COUNTRIES", "ASSETS", "UNITS", "ARSENAL",
            "STRUCTURES", "DISTRICTS", "CATALOG_COUNTS",
            "catalog_rows", "dynamic_help"]
@@ -261,6 +261,9 @@ FLOOR_ALIASES = {
     "p": "pat", "sham": "scamhunt", "scam": "scamhunt",
     "games": "help", "fun": "help", "world": "map",
     "inventory": "wallet", "paytax2": "paytax",
+    "forge": "modmake", "fines": "taxes",
+    "sellland": "sellplot", "transferplot": "giftplot",
+    "buypass": "buypassport",
 }
 LOGO_STYLES = ("blackpink", "devil", "fire", "glitch", "hacker",
                "ice", "impressive", "leaves", "light", "matrix",
@@ -422,7 +425,13 @@ _GAME_COMMANDS = frozenset({
     "forcesurrender",
 })
 
-FLOOR_COMMANDS = FLOOR_COMMANDS + WAVE6_COMMANDS
+WAVE7_COMMANDS = (
+    "heist", "taxes", "apk", "modmake", "travel",
+    "buypassport", "torchpass", "anticall", "antichannel",
+    "antigroupstatus", "antiviewchannel", "sellplot",
+    "giftplot", "upgrade", "bridgequeue", "councilspend",
+)
+FLOOR_COMMANDS = FLOOR_COMMANDS + WAVE6_COMMANDS + WAVE7_COMMANDS
 
 
 # ── wave5 census data ────────────────────────────────────────
@@ -434,14 +443,66 @@ JOBS: dict[str, dict[str, Any]] = {
     "banker": {"name": "Banker", "tier": 3, "pay": 40000},
     "executive": {"name": "Executive", "tier": 4, "pay": 90000},
 }
+# 36 states + FCT (Septorch has 6).  Each state economy differs:
+# sector + work/land/heist multipliers compose with .work,
+# plot rent and .heist.  Capital = heist/travel hub city.
+_STATE_ROWS = (
+    ("abia", "Abia", "Umuahia", "trade", 1.05, 1.0, 1.0),
+    ("adamawa", "Adamawa", "Yola", "agri", 0.95, 0.9, 0.9),
+    ("akwaibom", "Akwa Ibom", "Uyo", "oil", 1.25, 1.2, 1.3),
+    ("anambra", "Anambra", "Awka", "trade", 1.15, 1.1, 1.1),
+    ("bauchi", "Bauchi", "Bauchi", "agri", 0.9, 0.85, 0.85),
+    ("bayelsa", "Bayelsa", "Yenagoa", "oil", 1.3, 1.15, 1.35),
+    ("benue", "Benue", "Makurdi", "agri", 0.95, 0.95, 0.9),
+    ("borno", "Borno", "Maiduguri", "trade", 0.9, 0.8, 0.95),
+    ("crossriver", "Cross River", "Calabar", "tourism", 1.05, 1.1, 1.0),
+    ("delta", "Delta", "Asaba", "oil", 1.3, 1.25, 1.4),
+    ("ebonyi", "Ebonyi", "Abakaliki", "mining", 1.0, 0.9, 0.95),
+    ("edo", "Edo", "Benin City", "trade", 1.05, 1.05, 1.05),
+    ("ekiti", "Ekiti", "Ado Ekiti", "agri", 0.95, 0.9, 0.85),
+    ("enugu", "Enugu", "Enugu", "trade", 1.1, 1.05, 1.05),
+    ("gombe", "Gombe", "Gombe", "agri", 0.9, 0.85, 0.85),
+    ("imo", "Imo", "Owerri", "oil", 1.15, 1.05, 1.15),
+    ("jigawa", "Jigawa", "Dutse", "agri", 0.85, 0.8, 0.8),
+    ("kaduna", "Kaduna", "Kaduna", "industry", 1.1, 1.0, 1.1),
+    ("kano", "Kano", "Kano", "trade", 1.2, 1.05, 1.2),
+    ("katsina", "Katsina", "Katsina", "agri", 0.9, 0.85, 0.9),
+    ("kebbi", "Kebbi", "Birnin Kebbi", "agri", 0.85, 0.8, 0.8),
+    ("kogi", "Kogi", "Lokoja", "mining", 1.05, 0.95, 1.0),
+    ("kwara", "Kwara", "Ilorin", "trade", 1.0, 0.95, 0.95),
+    ("lagos", "Lagos", "Ikeja", "finance", 1.5, 1.6, 1.6),
+    ("nasarawa", "Nasarawa", "Lafia", "mining", 1.0, 0.95, 0.95),
+    ("niger", "Niger", "Minna", "agri", 0.95, 0.9, 0.9),
+    ("ogun", "Ogun", "Abeokuta", "industry", 1.2, 1.15, 1.15),
+    ("ondo", "Ondo", "Akure", "oil", 1.15, 1.05, 1.1),
+    ("osun", "Osun", "Osogbo", "agri", 0.95, 0.9, 0.9),
+    ("oyo", "Oyo", "Ibadan", "trade", 1.15, 1.1, 1.15),
+    ("plateau", "Plateau", "Jos", "mining", 1.05, 1.0, 1.0),
+    ("rivers", "Rivers", "Port Harcourt", "oil", 1.4, 1.35, 1.5),
+    ("sokoto", "Sokoto", "Sokoto", "trade", 0.95, 0.85, 0.95),
+    ("taraba", "Taraba", "Jalingo", "agri", 0.9, 0.85, 0.85),
+    ("yobe", "Yobe", "Damaturu", "agri", 0.85, 0.8, 0.8),
+    ("zamfara", "Zamfara", "Gusau", "mining", 1.0, 0.85, 0.95),
+    ("fct", "FCT Abuja", "Abuja", "finance", 1.35, 1.4, 1.3),
+)
 STATES: dict[str, dict[str, Any]] = {
-    "lagos": {"name": "Lagos", "governor": "elected via .vote"},
-    "abuja": {"name": "Abuja FCT", "governor": "elected via .vote"},
-    "kano": {"name": "Kano", "governor": "elected via .vote"},
-    "rivers": {"name": "Rivers", "governor": "elected via .vote"},
-    "enugu": {"name": "Enugu", "governor": "elected via .vote"},
-    "oyo": {"name": "Oyo", "governor": "elected via .vote"},
+    sid: {"name": name, "capital": capital, "sector": sector,
+          "work_mult": wm, "land_mult": lm, "heist_mult": hm,
+          "governor": "elected via .vote",
+          "hub": f"{capital} {sector} hub"}
+    for sid, name, capital, sector, wm, lm, hm in _STATE_ROWS
 }
+# Heist cities: state capitals + Septorch's named three.
+HEIST_CITIES: dict[str, str] = {}
+for _sid, _st in STATES.items():
+    HEIST_CITIES[_st["capital"].lower().replace(" ", "")] = _sid
+    HEIST_CITIES[_sid] = _sid
+HEIST_CITIES.update({"lagos": "lagos", "ibadan": "oyo",
+                     "ph": "rivers", "portharcourt": "rivers",
+                     "abuja": "fct", "benin": "edo",
+                     "uyo": "akwaibom", "calabar": "crossriver"})
+_COOL_COUNTRIES = {"monaco", "uae", "usa", "uk", "japan",
+                   "canada", "southafrica"}
 FLEET: dict[str, dict[str, Any]] = {
     "gulfstream": {"name": "Gulfstream Jet", "price": 50_000_000},
     "yacht": {"name": "Mega Yacht", "price": 80_000_000},
@@ -552,6 +613,37 @@ _HELP_CATS["games"] = _HELP_CATS["games"][0], (
         "cityheist", "cars", "cf", "hack", "loveserver",
         "spray", "surrender", "forcesurrender", "run", "exit",
         "hospital", "jail", "pardon", "secrets", "move"))
+_HELP_CATS["tools"] = _HELP_CATS["tools"][0], (
+    _HELP_CATS["tools"][1] + ("apk", "modmake"))
+_HELP_CATS["admin"] = _HELP_CATS["admin"][0], (
+    _HELP_CATS["admin"][1] + (
+        "anticall", "antichannel", "antigroupstatus",
+        "antiviewchannel", "bridgequeue"))
+_HELP_CATS["federation"] = _HELP_CATS["federation"][0], (
+    _HELP_CATS["federation"][1] + (
+        "travel", "buypassport", "torchpass", "councilspend"))
+_HELP_CATS["land"] = _HELP_CATS["land"][0], (
+    _HELP_CATS["land"][1] + (
+        "sellplot", "giftplot", "upgrade", "taxes"))
+_HELP_CATS["combat"] = _HELP_CATS["combat"][0], (
+    _HELP_CATS["combat"][1] + ("heist",))
+_HELP_DESC.update({
+    "heist": "City heist, odds/heat before commit",
+    "taxes": "Taxes + fines cleared, split receipt",
+    "apk": "APK / mod search, version+size+hash",
+    "modmake": "Forge a mod from an APK",
+    "travel": "Travel terminal, 36 states + FCT",
+    "buypassport": "E-passport Lvl10+ ₦50,000",
+    "torchpass": "Torch Pass Lvl11+, cool countries",
+    "anticall": "Reject group calls (bridge shape)",
+    "antichannel": "Block channel forwards",
+    "antigroupstatus": "Block group-status posts",
+    "antiviewchannel": "Block view-channel promos",
+    "sellplot": "Resell a plot to the market",
+    "giftplot": "Transfer a plot to a member",
+    "upgrade": "Upgrade plot structure",
+    "bridgequeue": "Bridge execution queue receipts",
+    "councilspend": "Council pool spend governance"})
 _HELP_CATS["economy"] = _HELP_CATS["economy"][0], (
     _HELP_CATS["economy"][1] + (
         "bank", "cashout", "transfer", "givecash", "addcash",
@@ -852,6 +944,8 @@ def parse_floor_text(text: Any) -> tuple[str, list[str]] | None:
     if raw.startswith("."):
         parts = raw[1:].split()
         if parts:
+            if parts[0].lower() == "mod":
+                return "apk", parts[1:] + ["mod"]
             verb = FLOOR_ALIASES.get(parts[0].lower(),
                                      parts[0].lower())
             if verb in FLOOR_COMMANDS:
@@ -918,6 +1012,22 @@ def parse_floor_text(text: Any) -> tuple[str, list[str]] | None:
         return "daily", []
     if low in ("show help", "help menu", "commands"):
         return "help", []
+    if re.search(r"\b(make|forge|create)\b.*\bmod\b", low) \
+            or low in ("modmake", "forge"):
+        parts = raw.split()
+        return "modmake", [p for p in parts
+                           if p.lower().endswith(".apk")]
+    m = re.search(r"\bmod\s+(?:apk\s+)?([\w .+-]+)", low)
+    if low.startswith("mod ") and m:
+        return "apk", m.group(1).split() + ["mod"]
+    m = re.search(r"\bheist\s+(?:in\s+)?(\w+)", low)
+    if m and m.group(1) in HEIST_CITIES:
+        return "heist", [m.group(1)]
+    if re.search(r"\b(pay|clear)\b.*\b(taxes|fines)\b", low):
+        return "taxes", []
+    m = re.search(r"\btravel\s+(?:to\s+)?(\w+)", low)
+    if m and m.group(1) in STATES:
+        return "travel", [m.group(1)]
     if low.startswith("support "):
         return "support", raw.split()[1:]
     if re.search(r"\b(show|open|check)\b.*\b(shop|market|"
@@ -1030,6 +1140,13 @@ class Floor:
                     data.setdefault("jackpot_pool", 1000000)
                     data.setdefault("kingmaker", {})
                     data.setdefault("view_once", {})
+                    data.setdefault("bridge_queue", [])
+                    data.setdefault("anti", {})
+                    data.setdefault("council_ledger", [])
+                    data.setdefault("council_proposals", [])
+                    data.setdefault("federal_tax_rate", 0.05)
+                    data.setdefault("tax_votes", {})
+                    data.setdefault("president", None)
                     return data
             except (OSError, ValueError):
                 pass
@@ -1042,7 +1159,11 @@ class Floor:
                 "antigames": False,
                 "clan": {"shield": False, "heat": 0},
                 "bounty_pool": 0, "jackpot_pool": 1000000,
-                "kingmaker": {}, "view_once": {}}
+                "kingmaker": {}, "view_once": {},
+                "bridge_queue": [], "anti": {},
+                "council_ledger": [], "council_proposals": [],
+                "federal_tax_rate": 0.05, "tax_votes": {},
+                "president": None}
 
     def _save(self, tenant: str, state: dict[str, Any]) -> None:
         path = self._path(tenant)
@@ -1087,6 +1208,9 @@ class Floor:
                 ("children", []), ("bond", 0),
                 ("passport_level", 0), ("visas", []),
                 ("location", "nigeria"), ("fleet", []),
+                ("home_state", None), ("location_state", None),
+                ("torch_pass", False), ("fbi_fines", 0),
+                ("heat", 0),
                 ("shards", 0), ("xp", 0)):
             player.setdefault(key, default)
         return player
@@ -1143,6 +1267,8 @@ class Floor:
         now = time.time() if now is None else float(now)
         args = list(args or [])
         command = str(command or "").strip().lower().lstrip(".")
+        if command == "mod":
+            command, args = "apk", args + ["mod"]
         command = FLOOR_ALIASES.get(command, command)
         with self._lock:
             state = self._load(tenant)
@@ -1589,7 +1715,10 @@ class Floor:
         state["plot_seq"][district] = seq
         plot = {"id": f"{district}-{seq}", "country": country,
                 "district": district, "structure": None,
-                "bought": now}
+                "bought": now,
+                "state": (player.get("location_state")
+                          or player.get("home_state"))
+                if country == "nigeria" else None}
         player["plots"].append(plot)
         return plot
 
@@ -1617,6 +1746,8 @@ class Floor:
         gross = 0.0
         for pl in player["plots"]:
             base = COUNTRIES[pl["country"]]["plot"] * 0.02
+            if pl.get("state") in STATES:
+                base *= STATES[pl["state"]]["land_mult"]
             struct = STRUCTURES.get(pl.get("structure") or "")
             mult = struct["mult"] if struct else 1.0
             if pl["district"] in monopoly:
@@ -2628,8 +2759,52 @@ class Floor:
                 + f"\n{total} matches",
                 {"catalog_counts": CATALOG_COUNTS, "rows": rows,
                  "total": total})
+        low_issue = issue.lower()
+        if low_issue in ("triage", "queue"):
+            queue = [t for t in state["tickets"]
+                     if t.get("status") == "open"]
+            queue.sort(key=lambda t: (
+                t.get("priority", "P3"), t.get("at", 0)))
+            lines = ["🎫 Triage queue (priority, oldest first)"]
+            lines += [
+                f"• {t['id']} {t.get('priority', 'P3')} "
+                f"{t.get('category', 'general')} @{t['member']} "
+                f"SLA {int(t.get('sla_due', 0))}: {t['issue']}"
+                for t in queue] or ["• empty"]
+            return self._ok("support", "\n".join(lines),
+                            {"queue": queue})
+        if low_issue == "sla":
+            open_t = [t for t in state["tickets"]
+                      if t.get("status") == "open"]
+            breached = [t for t in open_t
+                        if float(t.get("sla_due") or 0) < now]
+            return self._ok(
+                "support",
+                f"⏱️ SLA: {len(open_t)} open, "
+                f"{len(breached)} breached"
+                + (": " + ", ".join(t["id"] for t in breached)
+                   if breached else " — all within SLA"),
+                {"open": len(open_t), "breached": breached})
+        if low_issue.startswith("resolve "):
+            if role not in ("admin", "group_owner", "owner",
+                            "warden"):
+                return self._no("support", "resolve is admin")
+            parts = issue.split()
+            tid = parts[1].upper() if len(parts) > 1 else ""
+            ticket = next((t for t in state["tickets"]
+                           if t["id"] == tid), None)
+            if ticket is None:
+                return self._no("support", f"no ticket {tid}")
+            ticket["status"] = "resolved"
+            ticket["resolution"] = " ".join(parts[2:])
+            ticket["resolved_at"] = now
+            return self._ok(
+                "support",
+                f"✅ {tid} resolved: {ticket['resolution']}",
+                {"ticket": tid, "status": "resolved"})
         if not issue:
-            return self._no("support", ".support <issue>")
+            return self._no("support", ".support <issue> | "
+                            "triage | sla | resolve <id> <note>")
         snap = self._state_snapshot(player)
         ticket_id = "SUP-" + hashlib.sha256(
             f"{member}:{now}:{issue}".encode()
@@ -2662,9 +2837,26 @@ class Floor:
                       f"₦{snap['safe']:,}, {snap['land_plots']} "
                       "land plots. If a leg still looks wrong, "
                       "reply with the command and time.")
+        # brain triage: category + priority + SLA from the
+        # issue text and the player's real state
+        if re.search(r"disappeared|gone|stolen|hacked|urgent|"
+                     r"locked|banned", low):
+            priority, sla_hours = "P1", 4
+        elif re.search(r"balance|money|wallet|tax|fine|"
+                       r"heist|land", low):
+            priority, sla_hours = "P2", 24
+        else:
+            priority, sla_hours = "P3", 72
+        category = ("money" if re.search(
+            r"balance|money|wallet|tax|fine", low) else
+            "security" if re.search(r"hacked|stolen|banned", low)
+            else "gameplay" if re.search(
+                r"heist|land|quest|work", low) else "general")
         ticket = {"id": ticket_id, "member": member,
                   "issue": issue, "decision": decision,
                   "reason": reason, "state": snap, "at": now,
+                  "priority": priority, "category": category,
+                  "sla_due": now + sla_hours * 3600,
                   "status": "closed" if decision == "declined"
                   else "open"}
         state["tickets"].append(ticket)
@@ -2674,9 +2866,14 @@ class Floor:
                  f"📊 State: wallet ₦{snap['wallet']:,} · bank "
                  f"₦{snap['bank']:,} · safe ₦{snap['safe']:,} · "
                  f"land {snap['land_plots']} plots · insurance "
-                 f"{snap['insurance_claims']} claims")
+                 f"{snap['insurance_claims']} claims\n"
+                 f"⏱️ {priority} · {category} · SLA "
+                 f"{sla_hours}h")
         return self._ok("support", reply,
                         {"ticket": ticket_id, "decision": decision,
+                         "priority": priority,
+                         "category": category,
+                         "sla_due": ticket["sla_due"],
                          "state": snap},
                         menu=_menu("Support", [
                             {"id": "floor:tickets",
@@ -2720,10 +2917,11 @@ class Floor:
             str(member).encode()).hexdigest()[:4], 16)
             % len(STATES)]
         player["home_state"] = home
+        player["location_state"] = home
         return self._ok("register",
                         "🇳🇬 Citizen registered — welcome bonus ₦2,500. "
-                        f"Placed in {STATES[home]['name']} (1 of 6 "
-                        "Nigerian States). Unlocks work, Monopoly, "
+                        f"Placed in {STATES[home]['name']} (1 of 37 "
+                        "states+FCT). Unlocks work, Monopoly, "
                         "stocks, crypto, clubs, elections. "
                         f"Wallet ₦{player['wallet']:,}. Try .quest, .daily, .jobs",
                         {"welcome_bonus": 2500, "wallet": player["wallet"],
@@ -2816,7 +3014,17 @@ class Floor:
             count = max(1, min(10, _amount(args[0]) or 1))
         elif args:
             count = 5
-        pay = job["pay"] * count * int(player.get("job_level") or 1)
+        state_econ = STATES.get(
+            player.get("location_state")
+            or player.get("home_state") or "lagos", STATES["lagos"])
+        gross = int(job["pay"] * count
+                    * int(player.get("job_level") or 1)
+                    * state_econ["work_mult"])
+        tax_rate = float(state.get("federal_tax_rate") or 0.05)
+        fed_tax = int(gross * tax_rate)
+        pay = gross - fed_tax
+        state["council_pool"] = int(
+            state.get("council_pool") or 0) + fed_tax
         player["wallet"] += pay
         player["xp"] = player.get("xp", 0) + count
         if player["xp"] >= 20 * int(player.get("job_level") or 1):
@@ -2824,7 +3032,11 @@ class Floor:
         return self._ok("work",
                         f"🛠️ {job['name']} x{count} +₦{pay:,} · wallet "
                         f"₦{player['wallet']:,} · level {player['job_level']}",
-                        {"pay": pay, "job": jid, "wallet": player["wallet"]})
+                        {"pay": pay, "gross": gross,
+                         "federal_tax": fed_tax,
+                         "state": state_econ["name"],
+                         "work_mult": state_econ["work_mult"],
+                         "job": jid, "wallet": player["wallet"]})
 
     def _cmd_loan(self, state, player, member, args, *, role, now):
         amount = _amount(args[0]) if args else None
@@ -3018,41 +3230,150 @@ class Floor:
                         {"spouse": None})
 
     def _cmd_states(self, state, player, member, args, *, role, now):
-        lines = ["🇳🇬 Federation — 6 states"]
+        lines = ["🇳🇬 Federation — 36 states + FCT "
+                 "(Septorch has 6)"]
         for sid, st in STATES.items():
-            lines.append(f"• {st['name']} ({sid}) gov: {st['governor']}")
+            lines.append(
+                f"• {st['name']} ({sid}) · {st['capital']} · "
+                f"{st['sector']} work x{st['work_mult']} "
+                f"land x{st['land_mult']} heist "
+                f"x{st['heist_mult']}")
         return self._ok("states", "\n".join(lines),
-                        {"states": list(STATES)})
+                        {"states": list(STATES),
+                         "economies": {k: dict(v) for k, v
+                                       in STATES.items()}},
+                        menu=_menu("States", [
+                            {"id": f"floor:travel:{sid}",
+                             "label": f"✈️ {st['name']}",
+                             "blurb": st["hub"]}
+                            for sid, st in list(STATES.items())[:10]]))
 
     def _cmd_gov(self, state, player, member, args, *, role, now):
         votes = state.get("votes") or {}
-        president = max(votes, key=votes.get) if votes else "vacant — .vote @user"
-        return self._ok("gov",
-                        f"🏛️ President: {president} · council pool "
-                        f"₦{state.get('council_pool', 0):,} · votes {votes}",
-                        {"president": president, "votes": votes,
-                         "council_pool": state.get("council_pool", 0)})
+        president = state.get("president") or (
+            max(votes, key=votes.get) if votes
+            else "vacant — .vote @user")
+        rate = float(state.get("federal_tax_rate") or 0.05)
+        return self._ok(
+            "gov",
+            f"🏛️ Federal President: {president} · federal tax "
+            f"{rate * 100:.0f}% (voted: .vote tax <pct>) · "
+            f"council pool ₦{state.get('council_pool', 0):,} · "
+            f"votes {votes}",
+            {"president": president, "votes": votes,
+             "federal_tax_rate": rate,
+             "tax_votes": dict(state.get("tax_votes") or {}),
+             "council_pool": state.get("council_pool", 0)},
+            menu=_menu("Government", [
+                {"id": "floor:vote", "label": "🗳️ Vote president"},
+                {"id": "floor:councilspend",
+                 "label": "🏛️ Council pool spend"},
+                {"id": "floor:states", "label": "🇳🇬 36 states+FCT"}]))
+
+    @staticmethod
+    def _citizen_level(player) -> int:
+        return 1 + int(player.get("xp") or 0) // 10
 
     def _cmd_passport(self, state, player, member, args, *, role, now):
         level = int(player.get("passport_level") or 0)
-        if level >= 10:
-            return self._ok("passport", "🛂 E-Passport level 10 (max)",
-                            {"level": 10})
-        cost = 20000 * (level + 1)
+        citizen = self._citizen_level(player)
+        if not level:
+            return self._no(
+                "passport",
+                f"🛂 E-passport locked — needs citizen Lvl10+ "
+                f"(you are Lvl{citizen}) + ₦50,000 · .buypassport")
+        if args and args[0].lower() in ("upgrade", "buy"):
+            if level >= 10:
+                return self._ok("passport",
+                                "🛂 E-Passport level 10 (max)",
+                                {"level": 10})
+            cost = 20000 * level
+            if player["wallet"] < cost:
+                return self._no("passport",
+                                f"passport upgrade ₦{cost:,}")
+            player["wallet"] -= cost
+            player["passport_level"] = level + 1
+            return self._ok(
+                "passport",
+                f"🛂 E-Passport level {player['passport_level']}",
+                {"level": player["passport_level"], "cost": cost})
+        return self._ok(
+            "passport",
+            f"🛂 E-Passport level {level} · citizen Lvl{citizen}"
+            + (" · 🔥 Torch Pass" if player.get("torch_pass")
+               else " · Torch Pass at Lvl11+ (.torchpass)"),
+            {"level": level, "citizen_level": citizen,
+             "torch_pass": bool(player.get("torch_pass"))},
+            menu=_menu("Passport", [
+                {"id": "floor:visa:ghana", "label": "🛂 Visa Ghana"},
+                {"id": "floor:torchpass", "label": "🔥 Torch Pass"},
+                {"id": "floor:travel", "label": "✈️ Travel terminal"}]))
+
+    def _cmd_buypassport(self, state, player, member, args, *,
+                         role, now):
+        if int(player.get("passport_level") or 0):
+            return self._no("buypassport",
+                            "e-passport already issued — .passport")
+        citizen = self._citizen_level(player)
+        if citizen < 10:
+            return self._no(
+                "buypassport",
+                f"🛂 E-passport locked Lvl10+ — you are "
+                f"Lvl{citizen}, earn XP (.work/.quest)")
+        cost = 50000
         if player["wallet"] < cost:
-            return self._no("passport", f"passport upgrade ₦{cost:,}")
+            return self._no("buypassport",
+                            f"e-passport ₦{cost:,}, wallet "
+                            f"₦{player['wallet']:,}")
         player["wallet"] -= cost
-        player["passport_level"] = level + 1
-        return self._ok("passport",
-                        f"🛂 E-Passport level {player['passport_level']} — .visa uk",
-                        {"level": player["passport_level"]})
+        player["passport_level"] = 1
+        return self._ok(
+            "buypassport",
+            "🛂 E-Passport issued (level 1) — .visa ghana, "
+            "cool countries need Torch Pass Lvl11+",
+            {"level": 1, "cost": cost,
+             "citizen_level": citizen},
+            menu=_menu("Passport", [
+                {"id": "floor:visa:ghana", "label": "🛂 Visa Ghana"},
+                {"id": "floor:travel", "label": "✈️ Travel"}]))
+
+    def _cmd_torchpass(self, state, player, member, args, *,
+                       role, now):
+        if player.get("torch_pass"):
+            return self._ok("torchpass", "🔥 Torch Pass held",
+                            {"torch_pass": True})
+        citizen = self._citizen_level(player)
+        if citizen < 11:
+            return self._no(
+                "torchpass",
+                f"🔥 Torch Pass locked Lvl11+ — you are "
+                f"Lvl{citizen}")
+        if not player.get("passport_level"):
+            return self._no("torchpass",
+                            "e-passport first — .buypassport")
+        cost = 150000
+        if player["wallet"] < cost:
+            return self._no("torchpass", f"Torch Pass ₦{cost:,}")
+        player["wallet"] -= cost
+        player["torch_pass"] = True
+        return self._ok(
+            "torchpass",
+            "🔥 Torch Pass issued — cool countries unlocked "
+            "(Monaco/UAE/USA/UK/Japan/Canada/South Africa)",
+            {"torch_pass": True, "cost": cost})
 
     def _cmd_visa(self, state, player, member, args, *, role, now):
         dest = (args[0].lower() if args else "")
         if dest not in COUNTRIES:
             return self._no("visa", f"visa where? {', '.join(COUNTRIES)}")
         if not player.get("passport_level"):
-            return self._no("visa", "passport first — .passport")
+            return self._no("visa", "passport first — .buypassport")
+        if dest in _COOL_COUNTRIES and \
+                not player.get("torch_pass"):
+            return self._no(
+                "visa", f"🔥 {COUNTRIES[dest]['name']} is a cool "
+                "country — Torch Pass Lvl11+ required "
+                "(.torchpass)")
         cost = 50000
         if dest not in player.get("visas", []):
             if player["wallet"] < cost:
@@ -3078,12 +3399,42 @@ class Floor:
 
     def _cmd_vote(self, state, player, member, args, *, role, now):
         if not args:
-            return self._no("vote", "usage: .vote @user")
+            return self._no("vote", "usage: .vote @user | "
+                            ".vote tax <pct 0-15>")
+        if args[0].lower() == "tax":
+            pct = _amount(args[1]) if len(args) > 1 else None
+            if pct is None or not 0 <= pct <= 15:
+                return self._no("vote", ".vote tax <pct 0-15>")
+            ballots = state.setdefault("tax_votes", {})
+            ballots[member] = pct
+            tally: dict[int, int] = {}
+            for v in ballots.values():
+                tally[int(v)] = tally.get(int(v), 0) + 1
+            winner = max(tally, key=tally.get)
+            state["federal_tax_rate"] = winner / 100.0
+            return self._ok(
+                "vote",
+                f"🗳️ Tax ballot {pct}% cast — federal tax now "
+                f"{winner}% (tally {tally})",
+                {"tax_votes": dict(ballots),
+                 "federal_tax_rate": state["federal_tax_rate"]})
         target = args[0].lstrip("@")
         votes = state.setdefault("votes", {})
-        votes[target] = int(votes.get(target) or 0) + 1
-        return self._ok("vote", f"🗳️ Vote cast for @{target} ({votes[target]})",
-                        {"votes": dict(votes)})
+        # one citizen, one vote: move ballot
+        ballots = state.setdefault("president_ballots", {})
+        old = ballots.get(member)
+        if old and old != target and votes.get(old):
+            votes[old] -= 1
+        if old != target:
+            votes[target] = int(votes.get(target) or 0) + 1
+            ballots[member] = target
+        state["president"] = max(votes, key=votes.get)
+        return self._ok(
+            "vote",
+            f"🗳️ Vote cast for @{target} ({votes[target]}) · "
+            f"Federal President: {state['president']}",
+            {"votes": dict(votes),
+             "president": state["president"]})
 
     def _cmd_council(self, state, player, member, args, *, role, now):
         sub = args[0].lower() if args else "seats"
@@ -3453,11 +3804,14 @@ class Floor:
         denied = self._admin_only("purge4h", role)
         if denied:
             return denied
+        qid = self._bridge_enqueue(
+            state, "purge", {"window_hours": 4}, member, now)
         return self._ok(
             "purge4h",
             "🧹 Purge window: last 4 hours queued for the "
-            "bridge deleter (admin-confirmed, audit-logged)",
-            {"window_hours": 4, "queued": True})
+            f"bridge deleter (receipt {qid}, audit-logged)",
+            {"window_hours": 4, "queued": True,
+             "queue_id": qid})
 
     def _cmd_tagnotadmin(self, state, player, member, args, *,
                          role, now):
@@ -3475,18 +3829,24 @@ class Floor:
         if denied:
             return denied
         n = _amount(args[0]) if args else 10
+        qid = self._bridge_enqueue(
+            state, "clean", {"count": n}, member, now)
         return self._ok("clean",
-                        f"🧹 Clean queued: last {n} bot messages",
-                        {"count": n, "queued": True})
+                        f"🧹 Clean queued: last {n} bot "
+                        f"messages (receipt {qid})",
+                        {"count": n, "queued": True,
+                         "queue_id": qid})
 
     def _cmd_del(self, state, player, member, args, *, role,
                  now):
         denied = self._admin_only("del", role)
         if denied:
             return denied
+        qid = self._bridge_enqueue(
+            state, "delete", {"target": "quoted"}, member, now)
         return self._ok("del", "🗑️ Delete queued for quoted "
-                        "message (bridge executes)",
-                        {"queued": True})
+                        f"message (receipt {qid})",
+                        {"queued": True, "queue_id": qid})
 
     def _cmd_remove(self, state, player, member, args, *, role,
                     now):
@@ -5034,10 +5394,13 @@ class Floor:
         if not text:
             return self._no("stealthsend",
                             "usage: .stealthsend <text>")
+        qid = self._bridge_enqueue(
+            state, "stealthsend", {"text": text}, member, now)
         return self._ok(
             "stealthsend", "🥷 Stealth send queued "
-            "(bridge delivers, audit-logged)",
-            {"queued": True, "chars": len(text)})
+            f"(receipt {qid}, audit-logged)",
+            {"queued": True, "chars": len(text),
+             "queue_id": qid})
 
     def _cmd_setchannel(self, state, player, member, args, *,
                         role, now):
@@ -5176,6 +5539,13 @@ class Floor:
     # ── scores / settlement ──────────────────────────────────
     def _score(self, match_id):
         if self._score_fn is None:
+            match = next((m for m in MATCHES
+                          if m["id"] == str(match_id).upper()),
+                         None)
+            query = match["home"] if match else str(match_id)
+            got = self._feed("livescore", query)
+            if got and got.get("home") is not None:
+                return got
             return None
         try:
             out = self._score_fn(match_id)
@@ -5189,6 +5559,10 @@ class Floor:
         match = next((m for m in MATCHES if m["id"] == mid),
                      None)
         score = self._score(mid) if mid else None
+        if score is None and args and not match:
+            got = self._feed("livescore", " ".join(args))
+            if got and got.get("home") is not None:
+                score, mid = got, " ".join(args)
         if score is None:
             return self._dead(
                 "livescore", f"Live score {mid or ''} "
@@ -5548,3 +5922,620 @@ class Floor:
                  now):
         return self._reaction(state, player, member, args, now,
                               "wasted")
+
+    # ── wave7: bridge queue / anti shapes ────────────────────
+    def _bridge_enqueue(self, state, action, payload, member,
+                        now):
+        queue = state.setdefault("bridge_queue", [])
+        qid = "BQ-" + hashlib.sha256(
+            f"{action}:{member}:{now}:{len(queue)}".encode()
+        ).hexdigest()[:6].upper()
+        queue.append({"id": qid, "action": action,
+                      "payload": payload, "by": member,
+                      "at": now, "status": "queued"})
+        return qid
+
+    def _cmd_bridgequeue(self, state, player, member, args, *,
+                         role, now):
+        queue = state.setdefault("bridge_queue", [])
+        verb = args[0].lower() if args else "list"
+        if verb in ("ack", "done", "fail") and len(args) > 1:
+            denied = self._admin_only("bridgequeue", role)
+            if denied:
+                return denied
+            row = next((r for r in queue
+                        if r["id"] == args[1].upper()), None)
+            if row is None:
+                return self._no("bridgequeue",
+                                f"no receipt {args[1]}")
+            row["status"] = "done" if verb != "fail" else "failed"
+            row["acked_at"] = now
+            row["acked_by"] = member
+            return self._ok(
+                "bridgequeue",
+                f"🧾 {row['id']} {row['action']} → "
+                f"{row['status']}",
+                {"queue_id": row["id"], "status": row["status"]})
+        pending = [r for r in queue if r["status"] == "queued"]
+        lines = ["🧾 Bridge execution queue "
+                 "(purge/clean/del/stealthsend/remove)"]
+        lines += [f"• {r['id']} {r['action']} by @{r['by']} "
+                  f"{r['status']}" for r in pending] \
+            or ["• empty — bridge caught up"]
+        return self._ok("bridgequeue", "\n".join(lines),
+                        {"queue": pending,
+                         "all": list(queue)})
+
+    _ANTI_SHAPES = {
+        "anticall": "bridge call_offer event "
+                    "{type:call_offer,id,from} -> reject_call "
+                    "{cmd:reject_call,call_id,from}",
+        "antichannel": "chat id *@newsletter (kind=channel) "
+                       "forwards into group deleted + warned",
+        "antigroupstatus": "status@broadcast / group-status "
+                           "posts from members blocked",
+        "antiviewchannel": "view-channel promo links "
+                           "(whatsapp.com/channel/*) deleted",
+    }
+
+    def _anti(self, state, command, args, role):
+        verb = args[0].lower() if args else "status"
+        anti = state.setdefault("anti", {})
+        if verb in ("on", "off"):
+            denied = self._admin_only(command, role)
+            if denied:
+                return denied
+            anti[command] = verb == "on"
+        enabled = bool(anti.get(command))
+        return self._ok(
+            command,
+            f"🛡️ {command} {'ON' if enabled else 'OFF'} — "
+            f"{self._ANTI_SHAPES[command]}",
+            {"enabled": enabled,
+             "shape": self._ANTI_SHAPES[command]})
+
+    def _cmd_anticall(self, state, player, member, args, *,
+                      role, now):
+        return self._anti(state, "anticall", args, role)
+
+    def _cmd_antichannel(self, state, player, member, args, *,
+                         role, now):
+        return self._anti(state, "antichannel", args, role)
+
+    def _cmd_antigroupstatus(self, state, player, member, args,
+                             *, role, now):
+        return self._anti(state, "antigroupstatus", args, role)
+
+    def _cmd_antiviewchannel(self, state, player, member, args,
+                             *, role, now):
+        return self._anti(state, "antiviewchannel", args, role)
+
+    # ── wave7: heist cities / taxes+fines ────────────────────
+    def _heist_terms(self, state, player, sid):
+        econ = STATES[sid]
+        heat = int(player.get("heat") or 0) + int(
+            (state.get("clan") or {}).get("heat") or 0)
+        bust = 0.30 + heat / 500.0
+        if self._patrolling(0) and False:
+            bust += 0.15
+        bust = min(0.85, max(0.05, bust))
+        loot_base = int(250_000 * econ["heist_mult"])
+        return {"state": sid, "city": econ["capital"],
+                "sector": econ["sector"],
+                "heist_mult": econ["heist_mult"],
+                "bust_probability": round(bust, 3),
+                "heat": heat, "loot_base": loot_base}
+
+    def _cmd_heist(self, state, player, member, args, *, role,
+                   now):
+        if not args:
+            rows = [{"id": f"floor:heist:{c}",
+                     "label": f"🏙️ {c.title()}",
+                     "blurb": STATES[sid]["hub"]}
+                    for c, sid in (("lagos", "lagos"),
+                                   ("ibadan", "oyo"),
+                                   ("ph", "rivers"),
+                                   ("abuja", "fct"),
+                                   ("kano", "kano"),
+                                   ("enugu", "enugu"))]
+            return self._ok(
+                "heist",
+                "🏙️ Heist terminal — pick a city (36 state "
+                "capitals + Lagos/Ibadan/PH): .heist lagos\n"
+                "Odds + heat are named before you commit.",
+                {"cities": sorted(HEIST_CITIES)},
+                menu=_menu("Heist cities", rows))
+        city = args[0].lower().replace("-", "").replace("_", "")
+        sid = HEIST_CITIES.get(city)
+        if sid is None:
+            return self._no(
+                "heist",
+                f"unknown city '{args[0]}' — tap one: lagos, "
+                "ibadan, ph, abuja, kano, enugu, or any of the "
+                "36 state capitals (.states)")
+        terms = self._heist_terms(state, player, sid)
+        if self._patrolling(now):
+            terms["bust_probability"] = min(
+                0.85, terms["bust_probability"] + 0.15)
+            terms["patrol"] = True
+        commit = len(args) > 1 and args[1].lower() in (
+            "go", "confirm", "yes", "start")
+        if not commit:
+            return self._ok(
+                "heist",
+                f"🏙️ {terms['city']} ({STATES[sid]['name']}, "
+                f"{terms['sector']} x{terms['heist_mult']}) "
+                f"heist quote — bust odds "
+                f"{terms['bust_probability'] * 100:.0f}%, "
+                f"heat {terms['heat']}, loot base "
+                f"₦{terms['loot_base']:,}. Nothing committed "
+                f"yet — .heist {city} go to run it.",
+                {"quote": True, **terms},
+                menu=_menu("Heist", [
+                    {"id": f"floor:heist:{city}:go",
+                     "label": f"💥 Run {terms['city']} heist"},
+                    {"id": "floor:heist",
+                     "label": "🏙️ Other cities"}]))
+        if player["watchlist_until"] > now:
+            return self._no(
+                "heist", "👁️ FBI watchlist — heists barred, "
+                f"{self._fmt_left(player['watchlist_until'] - now)}"
+                " left")
+        if player["ammo"] <= 0:
+            return self._no("heist",
+                            "need a gun — .buy gun first")
+        player["ammo"] -= 1
+        roll = self._roll("cityheist", member, now, sid,
+                          player["wallet"])
+        clan = state.setdefault("clan", {"heat": 0})
+        if roll >= terms["bust_probability"]:
+            loot = int(terms["loot_base"]
+                       * (1 + self._roll(now, member, sid)))
+            fed_tax = int(loot * float(
+                state.get("federal_tax_rate") or 0.05))
+            player["wallet"] += loot - fed_tax
+            state["council_pool"] = int(
+                state.get("council_pool") or 0) + fed_tax
+            player["heat"] = min(
+                100, int(player.get("heat") or 0) + 8)
+            clan["heat"] = min(
+                100, int(clan.get("heat") or 0) + 5)
+            return self._ok(
+                "heist",
+                f"🏙️ {terms['city']} heist pulled +₦{loot:,} "
+                f"(federal tax -₦{fed_tax:,}, bust odds were "
+                f"{terms['bust_probability'] * 100:.0f}%, "
+                f"heat now {player['heat']})",
+                {"busted": False, "loot": loot,
+                 "federal_tax": fed_tax, **terms})
+        fine = int(terms["loot_base"] * 0.4)
+        player["fbi_fines"] = int(
+            player.get("fbi_fines") or 0) + fine
+        player["heat"] = min(100, int(player.get("heat") or 0)
+                             + 20)
+        clan["heat"] = min(100, int(clan.get("heat") or 0) + 10)
+        player["jailed_until"] = now + 1800
+        player["watchlist_until"] = now + 7 * 86400
+        return self._ok(
+            "heist",
+            f"🚨 {terms['city']} heist busted — FBI fine "
+            f"₦{fine:,} owed (.taxes clears it, heat drops), "
+            f"jail 30m, watchlist 7d, bust odds were "
+            f"{terms['bust_probability'] * 100:.0f}%",
+            {"busted": True, "fine": fine, **terms})
+
+    def _cmd_taxes(self, state, player, member, args, *, role,
+                   now):
+        due = int(player["property_tax_due"])
+        overdue_days = max(
+            0.0, (now - (player["tax_due_since"] or now)) / 86400
+            - _TAX_GRACE_DAYS) if due else 0.0
+        penalty = int(due * min(0.50, 0.02 * int(overdue_days)))
+        fines = int(player.get("fbi_fines") or 0)
+        total = due + penalty + fines
+        if total <= 0:
+            return self._ok(
+                "taxes",
+                "🧾 Taxes + fines: all clear, nothing owed.",
+                {"property_tax": 0, "penalty": 0, "fbi_fines": 0,
+                 "total": 0, "paid_wallet": 0, "paid_bank": 0,
+                 "heat": int(player.get("heat") or 0)})
+        if total > player["wallet"] + player["bank"]:
+            return self._no(
+                "taxes",
+                f"🧾 owed ₦{total:,} (property tax ₦{due:,}"
+                + (f" + penalty ₦{penalty:,}" if penalty else "")
+                + (f" + FBI fines ₦{fines:,}" if fines else "")
+                + f"), wallet+bank "
+                f"₦{player['wallet'] + player['bank']:,}")
+        paid_wallet = min(player["wallet"], total)
+        paid_bank = total - paid_wallet
+        player["wallet"] -= paid_wallet
+        player["bank"] -= paid_bank
+        state["council_pool"] = int(
+            state.get("council_pool") or 0) + total
+        heat_before = int(player.get("heat") or 0)
+        heat_drop = 0
+        if fines:
+            # paying FBI fines really cools heat: -1 per ₦10k,
+            # capped, never below zero
+            heat_drop = min(heat_before,
+                            max(1, fines // 10000))
+            player["heat"] = heat_before - heat_drop
+            clan = state.setdefault("clan", {"heat": 0})
+            clan["heat"] = max(
+                0, int(clan.get("heat") or 0) - heat_drop // 2)
+        player["property_tax_due"] = 0
+        player["tax_due_since"] = 0.0
+        player["fbi_fines"] = 0
+        lines = ["🧾 Taxes + fines cleared"]
+        if due:
+            lines.append(f"🏛️ Property tax ₦{due:,}")
+        if penalty:
+            lines.append(f"⏰ Late penalty ₦{penalty:,}")
+        if fines:
+            lines.append(f"🚨 FBI fines ₦{fines:,}")
+        if paid_wallet:
+            lines.append(f"👛 Wallet -₦{paid_wallet:,}")
+        if paid_bank:
+            lines.append(f"🏦 Bank vault -₦{paid_bank:,}")
+        lines.append(f"💵 Total ₦{total:,} → Council Pool")
+        if heat_drop:
+            lines.append(f"🌡️ Heat -{heat_drop} "
+                         f"(now {player['heat']})")
+        return self._ok(
+            "taxes", "\n".join(lines),
+            {"property_tax": due, "penalty": penalty,
+             "fbi_fines": fines, "total": total,
+             "paid_wallet": paid_wallet, "paid_bank": paid_bank,
+             "heat_drop": heat_drop,
+             "heat": int(player.get("heat") or 0),
+             "council_pool": state["council_pool"]})
+
+    # ── wave7: apk/mod search + mod-forge ────────────────────
+    def _cmd_apk(self, state, player, member, args, *, role,
+                 now):
+        mod = bool(args and args[-1].lower() == "mod")
+        query = " ".join(args[:-1] if mod else args).strip()
+        if not query:
+            return self._no(
+                "apk", "usage: .apk <name> [mod] · .mod <name> "
+                "— e.g. .mod spotify")
+        got = self._feed("mod" if mod else "apk", query)
+        if not got:
+            return self._dead(
+                "apk", f"{'Mod APK' if mod else 'APK'} source "
+                f"for '{query}' — dead/unreachable, not faking "
+                "a link")
+        lines = [f"📦 {got.get('name', query)}"
+                 + (" (MOD)" if got.get("mod") or mod else "")]
+        if got.get("version"):
+            lines.append(f"🔢 Version {got['version']}")
+        if got.get("size"):
+            lines.append(f"💾 Size {got['size']}")
+        lines.append(f"🌐 Source {got.get('source', 'feed')}")
+        if got.get("sha256"):
+            lines.append(f"🔐 sha256 {got['sha256'][:32]}…")
+        elif got.get("hash_note"):
+            lines.append(f"🔐 {got['hash_note']}")
+        if got.get("features"):
+            lines.append("✨ " + ", ".join(got["features"]))
+        if got.get("url"):
+            lines.append(f"⬇️ {got['url']}")
+        lines.append("Or Devon makes the mod: .modmake <apk>")
+        return self._ok("apk", "\n".join(lines),
+                        {"query": query, **got},
+                        menu=_menu("APK", [
+                            {"id": "floor:modmake",
+                             "label": "🛠️ Forge mod instead"}]))
+
+    def _cmd_modmake(self, state, player, member, args, *, role,
+                     now):
+        from .mod_forge import forge_mod
+        if not args:
+            return self._no(
+                "modmake",
+                "usage: .modmake <path-or-url.apk> — Devon "
+                "inspects, patches premium/ads/licence/"
+                "currency where locatable, rebuilds + resigns "
+                "with a generated debug keystore, and names "
+                "what it could not patch")
+        target = args[0]
+        src = Path(target)
+        if target.startswith(("http://", "https://")):
+            import urllib.request
+            dest_dir = self.data_dir / "modforge"
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            src = dest_dir / (hashlib.sha256(
+                target.encode()).hexdigest()[:12] + ".apk")
+            try:
+                req = urllib.request.Request(
+                    target, headers={"User-Agent":
+                                     "devon-arena/1.0"})
+                with urllib.request.urlopen(
+                        req, timeout=60) as resp, \
+                        open(src, "wb") as fh:
+                    while True:
+                        chunk = resp.read(1 << 20)
+                        if not chunk:
+                            break
+                        fh.write(chunk)
+            except Exception as exc:  # noqa: BLE001
+                return self._no(
+                    "modmake",
+                    f"📡 APK fetch failed ({exc}) — named, "
+                    "not faking a mod")
+        if not src.exists():
+            return self._no(
+                "modmake",
+                f"APK not found: {target} — upload it, pass a "
+                "URL, or .mod <name> to fetch a build first")
+        out = src.with_name(src.stem + "-devon-mod.apk")
+        receipt = forge_mod(src, out)
+        if not receipt.get("ok"):
+            return self._no("modmake",
+                            f"🛠️ {receipt.get('error')}")
+        lines = [f"🛠️ Mod forged: {receipt.get('package') or src.name}"
+                 f" v{receipt.get('version_name') or '?'}",
+                 f"💾 {receipt['size']:,} bytes · "
+                 f"sha256 {receipt['sha256'][:32]}…",
+                 f"🔐 Resigned: {receipt['signer']}"]
+        lines += [f"✅ {p}" for p in receipt["patched"]]
+        lines += [f"⚠️ Unpatchable: {u}"
+                  for u in receipt["unpatchable"]]
+        lines.append(f"⬇️ {receipt['path']}")
+        return self._ok("modmake", "\n".join(lines), receipt)
+
+    # ── wave7: travel terminal ───────────────────────────────
+    def _cmd_travel(self, state, player, member, args, *, role,
+                    now):
+        home = player.get("home_state")
+        current = player.get("location_state") or home
+        if not args:
+            rows = [{"id": f"floor:travel:{sid}",
+                     "label": f"✈️ {st['name']}",
+                     "blurb": f"{st['hub']} · "
+                              + ("free (home)" if sid == home
+                                 else "₦2,500")}
+                    for sid, st in list(STATES.items())[:10]]
+            return self._ok(
+                "travel",
+                f"🛫 Travel terminal — you are in "
+                f"{STATES.get(current, {}).get('name', current)}"
+                f" · home {STATES.get(home, {}).get('name', home)}"
+                " · domestic ₦2,500, home free · 36 states+FCT\n"
+                + " · ".join(
+                    f"{sid} ({st['sector']} x{st['work_mult']})"
+                    for sid, st in STATES.items()),
+                {"location_state": current, "home_state": home,
+                 "states": list(STATES)},
+                menu=_menu("Travel", rows))
+        dest = args[0].lower().replace("-", "").replace("_", "")
+        dest = {"abuja": "fct"}.get(dest, dest)
+        if dest not in STATES:
+            return self._no(
+                "travel",
+                f"unknown state '{args[0]}' — .travel lists "
+                "all 36 + FCT")
+        fare = 0 if dest == home else 2500
+        if player["wallet"] < fare:
+            return self._no("travel",
+                            f"domestic fare ₦{fare:,}, wallet "
+                            f"₦{player['wallet']:,}")
+        player["wallet"] -= fare
+        player["location_state"] = dest
+        player["location"] = "nigeria"
+        econ = STATES[dest]
+        return self._ok(
+            "travel",
+            f"🛬 Landed {econ['capital']}, {econ['name']} — "
+            f"{econ['hub']} · work x{econ['work_mult']} land "
+            f"x{econ['land_mult']} heist x{econ['heist_mult']}"
+            + (" · free (home)" if not fare
+               else f" · fare ₦{fare:,}"),
+            {"location_state": dest, "fare": fare,
+             "state_economy": dict(econ)},
+            menu=_menu("Travel", [
+                {"id": "floor:work", "label": "🛠️ Work here"},
+                {"id": f"floor:heist:{dest}",
+                 "label": f"🏙️ Heist {econ['capital']}"},
+                {"id": "floor:visa:ghana",
+                 "label": "🛂 Visa Ghana"}]))
+
+    # ── wave7: council pool spend governance ─────────────────
+    def _cmd_councilspend(self, state, player, member, args, *,
+                          role, now):
+        verb = args[0].lower() if args else "ledger"
+        pool = int(state.get("council_pool") or 0)
+        proposals = state.setdefault("council_proposals", [])
+        ledger = state.setdefault("council_ledger", [])
+        if verb == "propose":
+            amount = _amount(args[1]) if len(args) > 1 else None
+            purpose = " ".join(args[2:]).strip()
+            if not amount or amount <= 0 or not purpose:
+                return self._no(
+                    "councilspend",
+                    ".councilspend propose <amount> <purpose>")
+            if amount > pool:
+                return self._no(
+                    "councilspend",
+                    f"pool ₦{pool:,} cannot cover ₦{amount:,}")
+            pid = "CSP-" + hashlib.sha256(
+                f"{member}:{now}:{amount}:{purpose}".encode()
+            ).hexdigest()[:6].upper()
+            proposals.append({
+                "id": pid, "amount": amount, "purpose": purpose,
+                "by": member, "at": now, "status": "open",
+                "approvals": []})
+            return self._ok(
+                "councilspend",
+                f"🏛️ Proposal {pid}: ₦{amount:,} for {purpose} "
+                f"— needs another citizen: .councilspend "
+                f"approve {pid}",
+                {"proposal": pid, "amount": amount,
+                 "council_pool": pool})
+        if verb == "approve" and len(args) > 1:
+            pid = args[1].upper()
+            prop = next((x for x in proposals
+                         if x["id"] == pid), None)
+            if prop is None or prop["status"] != "open":
+                return self._no("councilspend",
+                                f"no open proposal {pid}")
+            if prop["by"] == member:
+                return self._no(
+                    "councilspend",
+                    "proposer cannot self-approve — another "
+                    "citizen must approve pool spend")
+            if prop["amount"] > pool:
+                return self._no(
+                    "councilspend",
+                    f"pool ₦{pool:,} no longer covers "
+                    f"₦{prop['amount']:,}")
+            prop["approvals"].append(member)
+            prop["status"] = "approved"
+            state["council_pool"] = pool - prop["amount"]
+            ledger.append({
+                "id": pid, "amount": prop["amount"],
+                "purpose": prop["purpose"], "by": prop["by"],
+                "approved_by": member, "at": now,
+                "pool_after": state["council_pool"]})
+            return self._ok(
+                "councilspend",
+                f"🏛️ {pid} approved by @{member}: "
+                f"₦{prop['amount']:,} for {prop['purpose']} · "
+                f"pool ₦{state['council_pool']:,}",
+                {"proposal": pid, "spent": prop["amount"],
+                 "council_pool": state["council_pool"]})
+        if verb == "reject" and len(args) > 1:
+            pid = args[1].upper()
+            prop = next((x for x in proposals
+                         if x["id"] == pid), None)
+            if prop is None or prop["status"] != "open":
+                return self._no("councilspend",
+                                f"no open proposal {pid}")
+            prop["status"] = "rejected"
+            return self._ok("councilspend",
+                            f"🏛️ {pid} rejected",
+                            {"proposal": pid,
+                             "status": "rejected"})
+        open_p = [x for x in proposals if x["status"] == "open"]
+        lines = [f"🏛️ Council pool ₦{pool:,} · spend ledger"]
+        lines += [f"• {e['id']} ₦{e['amount']:,} {e['purpose']} "
+                  f"by @{e['by']} approved @{e['approved_by']}"
+                  for e in ledger[-10:]] or ["• no spends yet"]
+        lines += [f"🗳️ open {x['id']} ₦{x['amount']:,} "
+                  f"{x['purpose']} by @{x['by']}"
+                  for x in open_p]
+        return self._ok("councilspend", "\n".join(lines),
+                        {"council_pool": pool, "ledger": ledger,
+                         "open": open_p})
+
+    # ── wave7: plot resale / transfer / upgrade ──────────────
+    def _find_plot(self, player, plot_id):
+        return next((pl for pl in player["plots"]
+                     if pl["id"] == str(plot_id).upper()), None)
+
+    def _plot_value(self, plot):
+        base = COUNTRIES[plot["country"]]["plot"]
+        struct = STRUCTURES.get(plot.get("structure") or "")
+        value = base + (struct["price"] if struct else 0)
+        if plot.get("state") in STATES:
+            value = int(value * STATES[plot["state"]]
+                        ["land_mult"])
+        return value
+
+    def _cmd_sellplot(self, state, player, member, args, *,
+                      role, now):
+        self._ensure_plots(state, player, now)
+        if not args:
+            return self._no("sellplot", ".sellplot <plot-id>")
+        plot = self._find_plot(player, args[0])
+        if plot is None:
+            return self._no("sellplot",
+                            f"plot {args[0].upper()} not yours")
+        price = int(self._plot_value(plot) * 0.85)
+        player["plots"].remove(plot)
+        player["land"][plot["country"]] = max(
+            0, int(player["land"].get(plot["country"]) or 0) - 1)
+        player["wallet"] += price
+        return self._ok(
+            "sellplot",
+            f"🌍 Sold {plot['id']} to the market for "
+            f"₦{price:,} (85% of ₦{self._plot_value(plot):,} "
+            "value, structure included)",
+            {"plot": plot["id"], "price": price,
+             "wallet": player["wallet"]})
+
+    def _cmd_giftplot(self, state, player, member, args, *,
+                      role, now):
+        self._ensure_plots(state, player, now)
+        if len(args) < 2:
+            return self._no("giftplot",
+                            ".giftplot <plot-id> @user")
+        plot = self._find_plot(player, args[0])
+        if plot is None:
+            return self._no("giftplot",
+                            f"plot {args[0].upper()} not yours")
+        target_name = args[1].lstrip("@")
+        if target_name == member:
+            return self._no("giftplot", "that is already yours")
+        target = self._player(state, target_name)
+        player["plots"].remove(plot)
+        player["land"][plot["country"]] = max(
+            0, int(player["land"].get(plot["country"]) or 0) - 1)
+        target["plots"].append(plot)
+        target["land"][plot["country"]] = int(
+            target["land"].get(plot["country"]) or 0) + 1
+        return self._ok(
+            "giftplot",
+            f"🎁 Plot {plot['id']} transferred to "
+            f"@{target_name} (structure + rent rights move "
+            "with it)",
+            {"plot": plot["id"], "to": target_name})
+
+    _STRUCT_LADDER = ("kiosk", "bungalow", "duplex",
+                      "apartment", "gemmine")
+
+    def _cmd_upgrade(self, state, player, member, args, *, role,
+                     now):
+        self._ensure_plots(state, player, now)
+        if not args:
+            return self._no("upgrade", ".upgrade <plot-id>")
+        plot = self._find_plot(player, args[0])
+        if plot is None:
+            return self._no("upgrade",
+                            f"plot {args[0].upper()} not yours")
+        current = plot.get("structure")
+        if not current:
+            return self._no(
+                "upgrade",
+                f"{plot['id']} is empty — .build bungalow "
+                f"{plot['id']} first")
+        if current not in self._STRUCT_LADDER or \
+                current == self._STRUCT_LADDER[-1]:
+            return self._no(
+                "upgrade",
+                f"{plot['id']} {current} is top of the ladder")
+        nxt = self._STRUCT_LADDER[
+            self._STRUCT_LADDER.index(current) + 1]
+        cost = STRUCTURES[nxt]["price"] - \
+            STRUCTURES[current]["price"]
+        if cost > player["bank"] + player["wallet"]:
+            return self._no(
+                "upgrade",
+                f"upgrade to {STRUCTURES[nxt]['name']} "
+                f"₦{cost:,}, bank+wallet "
+                f"₦{player['bank'] + player['wallet']:,}")
+        paid_bank = min(player["bank"], cost)
+        player["bank"] -= paid_bank
+        player["wallet"] -= cost - paid_bank
+        plot["structure"] = nxt
+        return self._ok(
+            "upgrade",
+            f"🏗️ {plot['id']} upgraded {current} → {nxt} "
+            f"({STRUCTURES[nxt]['mult']}x rent) · cost "
+            f"₦{cost:,}",
+            {"plot": plot["id"], "structure": nxt,
+             "cost": cost, "paid_bank": paid_bank,
+             "paid_wallet": cost - paid_bank,
+             "rent_multiplier": STRUCTURES[nxt]["mult"]})

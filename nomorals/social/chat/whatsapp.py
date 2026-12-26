@@ -833,7 +833,18 @@ def _is_command_text(text: str) -> bool:
     there.  Unknown slashes and plain text are False: they keep
     whatever fate they already had.  A parse failure resolves
     to False — the persist-only side is the safe side."""
-    if not (text or "").strip().startswith("/"):
+    stripped = (text or "").strip()
+    if stripped.startswith("."):
+        # wave7: bare floor dot-commands typed as-him promote
+        # like slash commands (real bridge shape, LID-safe)
+        try:
+            from ...arena.septorch_floor import parse_floor_text
+            return parse_floor_text(stripped) is not None
+        except Exception as exc:  # noqa: BLE001
+            record_failure(
+                "whatsapp.WhatsAppAdapter._is_command_text", exc)
+            return False
+    if not stripped.startswith("/"):
         return False
     try:
         from .control import parse_control

@@ -133,16 +133,25 @@ def test_federation_states_gov_passport_visa_fly_vote(tmp_path):
     f = _f(tmp_path)
     _rich(f)
     states = f.dispatch("g", "ada", "states", [], now=1000.0)
-    assert states["ok"] and len(states["result"]["states"]) == 6
+    assert states["ok"] and len(states["result"]["states"]) == 37
     gov = f.dispatch("g", "ada", "gov", [], now=1001.0)
     assert gov["ok"] and gov["result"]["president"] is not None
-    pp = f.dispatch("g", "ada", "passport", [], now=1002.0,
+    locked = f.dispatch("g", "ada", "buypassport", [],
+                        now=1002.0)
+    assert not locked["ok"]  # Lvl10+ gate wave7
+    for i in range(13):
+        f.dispatch("g", "ada", "work", ["10"],
+                   now=1002.0 + i, op_id=f"wk{i}")
+    pp = f.dispatch("g", "ada", "buypassport", [], now=1020.0,
                     op_id="pp1")
     assert pp["ok"] and pp["result"]["level"] >= 1
-    visa = f.dispatch("g", "ada", "visa", ["uk"], now=1003.0,
+    torch = f.dispatch("g", "ada", "torchpass", [], now=1021.0,
+                       op_id="tp1")
+    assert torch["ok"]  # Lvl11+ cool countries
+    visa = f.dispatch("g", "ada", "visa", ["uk"], now=1022.0,
                       op_id="v1")
     assert visa["ok"] and "uk" in visa["result"]["visas"]
-    fly = f.dispatch("g", "ada", "fly", ["uk"], now=1004.0,
+    fly = f.dispatch("g", "ada", "fly", ["uk"], now=1023.0,
                      op_id="f1")
     assert fly["ok"] and fly["result"]["location"] == "uk"
     vote = f.dispatch("g", "ada", "vote", ["ada"], now=1005.0,

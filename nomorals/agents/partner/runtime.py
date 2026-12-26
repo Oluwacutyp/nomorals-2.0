@@ -18534,6 +18534,22 @@ class PartnerRuntime(
                     "arena_floor_play",
                     "arena_floor_leave",
                     "arena_floor_season",
+                    "arena_floor_heist",
+                    "arena_floor_taxes",
+                    "arena_floor_apk",
+                    "arena_floor_modmake",
+                    "arena_floor_travel",
+                    "arena_floor_buypassport",
+                    "arena_floor_torchpass",
+                    "arena_floor_anticall",
+                    "arena_floor_antichannel",
+                    "arena_floor_antigroupstatus",
+                    "arena_floor_antiviewchannel",
+                    "arena_floor_sellplot",
+                    "arena_floor_giftplot",
+                    "arena_floor_upgrade",
+                    "arena_floor_bridgequeue",
+                    "arena_floor_councilspend",
                     # wave 33: 6 Design/UX primaries (fake sender)
                     "design", "design_identity", "design_card",
                     "design_audit", "design_benchmark",
@@ -19789,6 +19805,47 @@ class PartnerRuntime(
         if not text or not str(
                 getattr(message, "sender_id", "") or ""):
             return None
+        # wave7: bare dot-commands (.heist lagos, .mod x,
+        # .travel rivers) route into the Septorch floor on
+        # every surface, WA bridge included.  Only exact floor
+        # verbs claim; ordinary chat flows on untouched.
+        if text.startswith("."):
+            try:
+                from ...arena.binding import floor_dot_route
+                _chat_id = str(getattr(message.chat, "chat_id", "")
+                               or message.chat.key)
+                _route = floor_dot_route({
+                    "type": "message",
+                    "id": str(getattr(message, "message_id", "")
+                              or ""),
+                    "chat": {"id": _chat_id},
+                    "from": {"id": str(getattr(
+                        message, "sender_id", "") or "")},
+                    "text": text})
+            except Exception:  # noqa: BLE001
+                _route = None
+            if _route is not None:
+                if not _route.get("ok"):
+                    return _route.get("reply")
+                try:
+                    ctx = self._arena_ctx(
+                        message, message.chat.key,
+                        is_owner=self._is_operator(message))
+                    from ...arena.binding import \
+                        handle_arena_command
+                    result = handle_arena_command(
+                        _route["command"], _route["args"], ctx,
+                        context=self.context)
+                    if result is not None:
+                        return self._arena_reply(
+                            result, message.chat.key,
+                            message_id=str(getattr(
+                                message, "message_id", "")
+                                or ""))
+                except Exception as exc:  # noqa: BLE001
+                    record_failure(
+                        "runtime.PartnerRuntime.floor_dot", exc)
+                    return None
         bare = text.lstrip("/")
         is_tap = bare.startswith("ix:")
         if bare.isdigit():

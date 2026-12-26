@@ -282,8 +282,8 @@ def test_season_leave_scamhunt_register(tmp_path):
     reg = f.dispatch("g", "ada", "register", [], now=1000.0,
                      op_id="reg1")
     assert reg["result"]["welcome_bonus"] == 2500
-    assert reg["result"]["home_state"] in (
-        "lagos", "abuja", "kano", "rivers", "enugu", "oyo")
+    from nomorals.arena.septorch_floor import STATES
+    assert reg["result"]["home_state"] in STATES  # 36+FCT
     assert "clubs" in reg["result"]["unlocks"]
     hunt = f.dispatch("g", "bola", "scamhunt", [], now=1001.0,
                       op_id="sh1")
