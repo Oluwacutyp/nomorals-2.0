@@ -61,6 +61,31 @@ class PlainWordHandlerTests(unittest.TestCase):
                 self.assertNotIn(secret, reply, (words, key))
                 self.assertIn("Redacted", reply, (words, key))
 
+    def test_secret_recheck_shapes_both_surfaces(self):
+        # Striker PR69 re-check families on both surfaces:
+        # JSON numeric, Basic, non-https/token-only userinfo,
+        # fullwidth colon, cookie header.
+        shapes = [
+            ('search memory {"otp": 123456}', "123456"),
+            ('search memory {"token": 987654321}', "987654321"),
+            ("search memory authorization: Basic "
+             "dXNlcjpodW50ZXIyeA==", "dXNlcjpodW50ZXIyeA"),
+            ("search memory postgres://user:hunter2x@host/db",
+             "hunter2x"),
+            ("search memory ftp://user:hunter2x@host/p",
+             "hunter2x"),
+            ("search memory https://hunter2x@example.com/p",
+             "hunter2x"),
+            ("search memory password\uff1ahunter2x", "hunter2x"),
+            ("search memory cookie: session=hunter2x",
+             "hunter2x"),
+        ]
+        for words, secret in shapes:
+            for key in ("telegram:1", "whatsapp:1"):
+                reply = handle_plain_command(words, key, specs=SPECS)
+                self.assertNotIn(secret, reply, (words, key))
+                self.assertIn("Redacted", reply, (words, key))
+
     def test_unknown_surface_prefix_bounded_sanitised(self):
         reply = handle_plain_command(
             WORDS, "x" * 500 + ":1", specs=SPECS)

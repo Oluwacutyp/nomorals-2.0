@@ -204,6 +204,54 @@ class PlainWordTests(unittest.TestCase):
             plan = compile_intent("search memory " + text, SPECS)
             self.assertNotIn(secret, str(plan), text)
 
+    def test_secret_recheck_shapes_redacted(self):
+        # Striker PR69 re-check (head 10b91b7) four leak
+        # families + minors: JSON numeric values, Basic
+        # authorization, non-https / token-only userinfo,
+        # redaction-label leak, fullwidth colon, cookie.
+        for text, secret in [
+                ('{"otp": 123456}', "123456"),
+                ('{"token": 987654321}', "987654321"),
+                ('{"pin": 4321}', "4321"),
+                ("{'otp':123456}", "123456"),
+                ("authorization: Basic dXNlcjpodW50ZXIyeA==",
+                 "dXNlcjpodW50ZXIyeA"),
+                ("authorization Basic dXNlcjpodW50ZXIyeA==",
+                 "dXNlcjpodW50ZXIyeA"),
+                ("postgres://user:hunter2x@host/db", "hunter2x"),
+                ("ftp://user:hunter2x@host/p", "hunter2x"),
+                ("redis://:hunter2x@host:6379", "hunter2x"),
+                ("https://hunter2x@example.com/p", "hunter2x"),
+                ("password\uff1ahunter2x", "hunter2x"),
+                ("cookie: session=hunter2x", "hunter2x")]:
+            out = extract_entities(text)
+            self.assertNotIn(secret, out["text"], text)
+            self.assertTrue(out["redactions"], text)
+            plan = compile_intent("search memory " + text, SPECS)
+            self.assertNotIn(secret, str(plan), text)
+            self.assertNotIn(secret, plan["rendered"], text)
+        # Nested answers: JSON-numeric / Basic / userinfo
+        # strings, numeric secret value, secret-shaped key
+        # whose raw form must not leak via the label itself.
+        for answers in (
+                {"query": '{"otp": 123456}'},
+                {"query": "authorization: Basic "
+                          "dXNlcjpodW50ZXIyeA=="},
+                {"query": "postgres://user:hunter2x@host/db"},
+                {"query": {"otp": 123456}},
+                {"query": {"password hunter2x": "x"}},
+                {"query": {"password hunter2x": 123}}):
+            plan = compile_intent("search memory", SPECS,
+                                  answers=answers)
+            for secret in ("123456", "dXNlcjpodW50ZXIyeA",
+                           "hunter2x"):
+                self.assertNotIn(secret, str(plan),
+                                 repr(answers))
+            self.assertTrue(plan["redactions"], repr(answers))
+            self.assertTrue(
+                all("hunter2x" not in label
+                    for label in plan["redactions"]))
+
     def test_f3_ambiguous_tool_and_edge_unresolved(self):
         twins = [spec("alpha_search", "search things quickly",
                       {"query": "str"}, outputs=["search.results"]),

@@ -23,13 +23,19 @@ Honesty rules, enforced in code:
   example/action/graph tokens are listed per candidate.
 * Secret-shaped values are redacted before they can enter a
   receipt, and the redaction is named: label variants with or
-  without "is"/":"/"=" ("password is: ...", "Bearer: ...",
-  "token ...", "otp ...", "authorization ...", "my password
-  ...", filler words like "otp code ..."), JSON-quoted labels
-  (``"password": "..."``), URL userinfo
-  (``https://user:...@host``), and caller answers scrubbed
-  recursively through nested dicts/lists/tuples/sets
-  (secret-shaped keys at any depth, secret-shaped strings).
+  without "is"/":"/"=" (incl. fullwidth "：", "password is:
+  ...", "Bearer: ...", "token ...", "otp ...",
+  "authorization ...", "my password ...", filler words like
+  "otp code ..."), authorization schemes ("authorization:
+  Basic ...", digest params), cookie headers ("cookie:
+  session=..."), JSON-quoted labels with quoted or numeric
+  values (``"password": "..."``, ``{"otp": 123456}``), URL
+  userinfo on any scheme, password or token-only
+  (``postgres://user:...@host``, ``https://...@host``), and
+  caller answers scrubbed recursively through nested
+  dicts/lists/tuples/sets (secret-shaped keys at any depth —
+  the redaction label is the known secret part only, never
+  the raw key — and secret-shaped strings).
   Bound: label-shaped secrets only — a bare unlabeled value
   is indistinguishable from ordinary words, not claimed.
 * Caps refuse by name, never clamp: utterance length, clause
@@ -93,8 +99,10 @@ _SECRET_LABEL = (r"api[_ -]?key|access[_ -]?token|refresh[_ -]?token|"
                  r"credentials?")
 # A secret value: quoted phrase or one whitespace-free token.
 _SECRET_VALUE = r"(?:\"[^\"]+\"|'[^']+'|[^\s,;\"']+)"
-# Explicit separator: "is", "is:", ": is", "=", ":" in any combo.
-_SECRET_SEP = r"(?:\s*(?:is\b\s*[:=]?|[:=]\s*(?:is\b\s*)?)\s*|\s+-\s+)"
+# Explicit separator: "is", "is:", ": is", "=", ":" (incl.
+# fullwidth "：") in any combo.
+_SECRET_SEP = (r"(?:\s*(?:is\b\s*[:：=]?|[:：=]\s*(?:is\b\s*)?)\s*"
+               r"|\s+-\s+)")
 # Bare-label guard: ordinary words after a label ("password reset",
 # "token count", "secret recipe") are prose, not a leaked value;
 # an explicit separator overrides this guard.
@@ -106,16 +114,33 @@ _SECRET_PROSE = (r"reset|recovery|manager|policy|expired|change|"
 # replacement template). Group 1 is the label/prefix kept,
 # group 2 the secret value dropped where the template needs
 # it. URL userinfo and JSON-quoted labels first (Striker
-# PR69 Break 1), then Bearer before authorization.
+# PR69 Break 1 + re-check: any scheme, token-only userinfo,
+# JSON numeric values), then authorization scheme / cookie /
+# Bearer before the generic authorization pattern, so
+# "authorization: Basic <v>" cannot consume only "Basic".
 _SECRET_PATTERNS = (
-    (re.compile(r"(\bhttps?://[^\s/@:]+):([^\s/@]+)@", re.I),
+    (re.compile(r"(\b[a-z][a-z0-9+.\-]*://[^\s/@:]*)"
+                r":([^\s/@]+)@", re.I),
      "url_password", r"\1:[redacted]@"),
-    (re.compile(r"[\"'](" + _SECRET_LABEL + r")[\"']\s*:\s*"
-                r"[\"']([^\"']+)[\"']", re.I),
+    (re.compile(r"(\b[a-z][a-z0-9+.\-]*://)([^\s/@:]+)@", re.I),
+     "url_userinfo", r"\1[redacted]@"),
+    (re.compile(r"[\"'](" + _SECRET_LABEL + r")[\"']\s*[:：]\s*"
+                r"(?:[\"'][^\"']+[\"']"
+                r"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)", re.I),
+     None, r"\1=[redacted]"),
+    (re.compile(r"\b(authorization|auth)"
+                r"(?:\s*[:：=]\s*|\s+)"
+                r"(?:basic|bearer|digest)\s*[:：=]?\s*"
+                + _SECRET_VALUE
+                + r"(?:\s*,\s*[a-z][a-z0-9_-]*="
+                r"(?:\"[^\"]+\"|'[^']+'|[^\s,;]+))*", re.I),
+     None, r"\1=[redacted]"),
+    (re.compile(r"\b(cookie)\s*[:：=]\s*[^\s,;]+"
+                r"(?:\s*;\s*[^\s,;]+)*", re.I),
      None, r"\1=[redacted]"),
     # Bearer first, so "authorization: Bearer <v>" loses <v> here
     # before the authorization pattern can consume only "Bearer".
-    (re.compile(r"\b(bearer)\s*[:=]?\s*" + _SECRET_VALUE, re.I),
+    (re.compile(r"\b(bearer)\s*[:：=]?\s*" + _SECRET_VALUE, re.I),
      None, r"\1=[redacted]"),
     (re.compile(r"\b(" + _SECRET_LABEL + r"|auth)" + _SECRET_SEP
                 + _SECRET_VALUE, re.I),
@@ -126,7 +151,7 @@ _SECRET_PATTERNS = (
     # filler word itself redactable ("password value" at end).
     (re.compile(r"\b(" + _SECRET_LABEL + r")"
                 r"(?:\s+(?:code|value|number|header)"
-                r"(?:\s*(?:is\b\s*[:=]?|[:=]))?)?"
+                r"(?:\s*(?:is\b\s*[:：=]?|[:：=]))?)?"
                 r"\s+(?!(?:" + _SECRET_PROSE + r")\b)"
                 + _SECRET_VALUE, re.I),
      None, r"\1=[redacted]"),
@@ -135,7 +160,7 @@ _SECRET_KEYS = frozenset({
     "password", "passwd", "pwd", "token", "api_key", "apikey",
     "api-key", "secret", "otp", "pin", "authorization", "bearer",
     "auth", "credential", "credentials", "private_key",
-    "client_secret", "access_token", "refresh_token"})
+    "client_secret", "access_token", "refresh_token", "cookie"})
 _SECRET_KEY_PARTS = ("password", "passwd", "apikey", "token",
                      "secret", "otp", "authorization", "credential",
                      "privatekey", "bearer")
@@ -219,6 +244,27 @@ def _is_secret_key(key: Any) -> bool:
         part in norm for part in _SECRET_KEY_PARTS)
 
 
+def _secret_key_label(key: Any) -> str:
+    """Redaction name for a secret-shaped key: known part only.
+
+    Never derive the label from the raw key — a key like
+    "password <v>" would leak <v> into ``redactions`` itself
+    (Striker PR69 re-check Break 4). Exact known keys keep
+    their canonical name; otherwise the longest known secret
+    part inside the key names the redaction.
+    """
+    norm = re.sub(r"[^a-z0-9]", "", str(key).lower())
+    exact = {re.sub(r"[^a-z0-9]", "", k): k for k in _SECRET_KEYS}
+    if norm in exact:
+        return exact[norm].replace("-", "_")
+    parts = [p for p in _SECRET_KEY_PARTS if p in norm]
+    if not parts:
+        return "secret"
+    part = max(parts, key=len)
+    return {"apikey": "api_key",
+            "privatekey": "private_key"}.get(part, part)
+
+
 def _redact_string(value: str) -> tuple[str, list[str]]:
     clean = value
     labels: list[str] = []
@@ -243,8 +289,7 @@ def _redact_value(key: str, value: Any,
     hang the compiler; beyond the cap the value is withheld.
     """
     if _is_secret_key(key):
-        label = re.sub(r"[^a-z0-9]+", "_", str(key).lower()).strip("_")
-        return "[redacted]", [label or "secret"]
+        return "[redacted]", [_secret_key_label(key)]
     if depth > 8:
         return "[redacted:depth]", ["depth"]
     if isinstance(value, str):
