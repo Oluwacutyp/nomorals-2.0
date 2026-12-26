@@ -704,9 +704,43 @@ SOLAR_PROBABILITIES = [
     "malformed",
 ]
 
+XRAY_FLARE_LATEST_SECONDARY = [
+    {"time_tag": "2026-12-26T08:12:00Z", "satellite": 19,
+     "current_class": "A0.0", "current_ratio": None,
+     "current_int_xrlong": 0.000676,
+     "begin_time": "2026-12-25T21:27:00Z",
+     "begin_class": "B3.6",
+     "max_time": "2026-12-25T21:39:00Z",
+     "max_class": "B6.4", "max_xrlong": 6.47e-07,
+     "end_time": "2026-12-25T21:46:00Z",
+     "max_ratio_time": "2026-12-25T21:29:51Z",
+     "max_ratio": 0.468, "end_class": "B4.9"},
+    "malformed",
+]
+ELECTRON_FLUX_3DAY = [
+    {"time_tag": "2026-12-23T08:15:00Z", "satellite": 19,
+     "flux": 109.63, "energy": ">=2 MeV"},
+    {"time_tag": "2026-12-26T08:05:00Z", "satellite": "19",
+     "flux": 1964.62, "energy": ">=2 MeV"},
+    {"time_tag": "2026-12-26T08:10:00Z", "satellite": 19,
+     "flux": None, "energy": ">=2 MeV"},
+    "malformed",
+]
+SOLAR_FLUX_10CM = [
+    {"flux": 96, "time_tag": "2026-12-25T20:00:00"},
+    {"flux": None, "time_tag": "2026-12-25T17:00:00"},
+    "malformed",
+]
+
 def fetch(url):
     if "celestrak.org" in url and "GROUP=" in url:
         return SAT_GROUP
+    if "secondary/xray-flares-latest" in url:
+        return XRAY_FLARE_LATEST_SECONDARY
+    if "integral-electrons-3-day" in url:
+        return ELECTRON_FLUX_3DAY
+    if "10cm-flux" in url:
+        return SOLAR_FLUX_10CM
     if "ovation_aurora_latest" in url:
         return AURORA_OVATION
     if "xray-flares-7-day" in url:
@@ -2825,6 +2859,135 @@ class SpaceObservatorySuccessor13Tests(unittest.TestCase):
         for action in ("xray_flare_latest",
                        "solar_cycle_observed",
                        "solar_cycle_predicted"):
+            self.assertIn(action, sources["sources"])
+            self.assertIn("services.swpc.noaa.gov",
+                          sources["rungs"][action])
+        self.assertEqual(
+            sorted(sources["allowed_hosts"]),
+            ["api.wheretheiss.at", "celestrak.org",
+             "exoplanetarchive.ipac.caltech.edu",
+             "ll.thespacedevs.com",
+             "services.swpc.noaa.gov",
+             "ssd-api.jpl.nasa.gov"])
+
+
+class SpaceObservatorySuccessor15Tests(unittest.TestCase):
+    """Secondary flare latest, electron 3day, 10cm flux.
+
+    Fixture shapes mirror the live payloads probed
+    2026-12-26 from SWPC goes/secondary/
+    xray-flares-latest, goes/primary/
+    integral-electrons-3-day and
+    products/summary/10cm-flux; injected evidence must
+    read injected_fixture, never live. RTSW 1-minute
+    products were probed and rejected for this slice:
+    their payloads exceed the organ 1MB rung cap, so
+    no action claims them. LL2 launch_windows
+    intermittent 429 debt named in the PR packet, no
+    UUID guessed.
+    """
+
+    def test_secondary_flare_latest_nulls(self):
+        out = call("xray_flare_latest_secondary", limit=5)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_rows"], 1)
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertEqual(out["latest"]["satellite"], 19)
+        self.assertEqual(out["latest"]["max_class"], "B6.4")
+        self.assertIsNone(out["latest"]["current_ratio"])
+        self.assertEqual(
+            out["latest"]["duration_minutes_derived"],
+            19.0)
+        self.assertIn("labelled derived", out["note"])
+        self.assertEqual(
+            out["flares"][0]["provenance"]["evidence"],
+            "injected_fixture")
+
+    def test_electron_flux_3day_derived(self):
+        out = call("electron_flux_3day", limit=2)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_rows"], 3)
+        self.assertEqual(out["count"], 2)
+        self.assertTrue(out["more_named"])
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertIsNone(out["latest"]["flux"])
+        self.assertIsNone(out["rows"][0]["satellite"])
+        self.assertEqual(out["max_flux_derived"], 1964.62)
+        self.assertEqual(
+            out["rows_ge_1000_pfu_derived"], 1)
+        self.assertIn("labelled derived", out["note"])
+        self.assertEqual(
+            out["rows"][0]["provenance"]["evidence"],
+            "injected_fixture")
+
+    def test_solar_flux_10cm_summary(self):
+        out = call("solar_flux_10cm", limit=2)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_rows"], 2)
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertEqual(out["latest"]["flux"], 96)
+        self.assertIsNone(out["rows"][1]["flux"])
+        self.assertIn("not", out["note"])
+        self.assertEqual(
+            out["latest"]["provenance"]["evidence"],
+            "injected_fixture")
+
+    def test_successor15_caps_guard(self):
+        self.assertFalse(call(
+            "xray_flare_latest_secondary", limit=26)["ok"])
+        self.assertFalse(call(
+            "electron_flux_3day", limit=0)["ok"])
+        self.assertFalse(call(
+            "solar_flux_10cm", limit=True)["ok"])
+
+    def test_ask_parity_successor15(self):
+        self.assertEqual(
+            parse_ask("secondary xray flare latest"),
+            {"action": "xray_flare_latest_secondary",
+             "limit": 5})
+        self.assertEqual(
+            parse_ask("electron flux 3 day 5 rows"),
+            {"action": "electron_flux_3day", "limit": 5})
+        self.assertEqual(
+            parse_ask("10cm flux summary"),
+            {"action": "solar_flux_10cm", "limit": 5})
+        # Predecessor routes unshadowed.
+        self.assertEqual(parse_ask("latest xray flare"),
+                         {"action": "xray_flare_latest"})
+        self.assertEqual(
+            parse_ask("electron flux last 24 hours")
+            ["action"], "electron_flux")
+        self.assertEqual(
+            parse_ask("solar radio flux last 30 days")
+            ["action"], "solar_radio_flux")
+        out = call("ask", text="electron flux 3 day")
+        self.assertTrue(out["ok"], out)
+
+    def test_sky_brief_includes_successor15_lanes(self):
+        out = call("sky_brief", latitude=6.45,
+                   longitude=3.39)
+        self.assertTrue(out["ok"], out)
+        for lane in ("xray_flare_latest_secondary",
+                     "electron_flux_3day",
+                     "solar_flux_10cm",
+                     "solar_probabilities"):
+            self.assertTrue(out[lane]["ok"], lane)
+            self.assertNotIn(lane, out["rungs_failed"])
+
+    def test_status_sources_register_graph_surface(self):
+        status = call("status")
+        for action in ("xray_flare_latest_secondary",
+                       "electron_flux_3day",
+                       "solar_flux_10cm"):
+            self.assertIn(action, status["actions"])
+            self.assertIn(action, ACTIONS)
+        self.assertEqual(
+            status["caps"]["electron_flux_3day_page_cap"],
+            25)
+        sources = call("sources")
+        for action in ("xray_flare_latest_secondary",
+                       "electron_flux_3day",
+                       "solar_flux_10cm"):
             self.assertIn(action, sources["sources"])
             self.assertIn("services.swpc.noaa.gov",
                           sources["rungs"][action])

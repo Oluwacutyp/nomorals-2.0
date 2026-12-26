@@ -190,7 +190,9 @@ on every row, rung-down named, never invented:
   "planetary k index minute last 6 hours",
   "latest xray flare", "solar cycle observed",
   "solar cycle predicted", "aurora ovation",
-  "xray flares 7 day", "solar probabilities".
+  "xray flares 7 day", "solar probabilities",
+  "secondary xray flare latest", "electron flux 3 day",
+  "10cm flux summary".
 
 Every row carries provenance {source, retrieved_at, rung,
 evidence}; evidence is "live" only when the default network
@@ -239,6 +241,8 @@ ACTIONS = ("status", "sources", "iss", "launches", "neo",
            "solar_cycle_observed",
            "solar_cycle_predicted", "aurora_ovation",
            "xray_flares_7day", "solar_probabilities",
+           "xray_flare_latest_secondary",
+           "electron_flux_3day", "solar_flux_10cm",
            "ask")
 MAX_CONJUNCTION_DAYS = 366
 MAX_COMET_DAYS = 366
@@ -483,6 +487,23 @@ _SOURCES = {
                    "day probabilities and polar cap "
                    "absorption as published; maxima "
                    "derived here, labelled derived",
+    "xray_flare_latest_secondary":
+        "NOAA SWPC GOES secondary latest X-ray flare "
+        "event product (keyless): current/begin/max/"
+        "end class and times as published, null "
+        "current_ratio stays null; duration derived "
+        "here, labelled derived; secondary satellite "
+        "cross-check, not the primary catalog",
+    "electron_flux_3day":
+        "NOAA SWPC GOES primary integral electrons "
+        "3-day product (keyless): >=2 MeV flux series "
+        "as published; latest/peak and >=1000 pfu "
+        "count derived here, labelled derived",
+    "solar_flux_10cm": "NOAA SWPC 10cm flux summary "
+                       "product (keyless): latest "
+                       "published flux and time_tag as "
+                       "published; a summary value, not "
+                       "the F10.7 daily series",
 }
 _RUNGS = {
     "iss": "celestrak.org/NORAD/elements/gp.php?CATNR=25544",
@@ -574,6 +595,14 @@ _RUNGS = {
                         "xray-flares-7-day.json",
     "solar_probabilities": "services.swpc.noaa.gov/json/"
                            "solar_probabilities.json",
+    "xray_flare_latest_secondary":
+        "services.swpc.noaa.gov/json/goes/secondary/"
+        "xray-flares-latest.json",
+    "electron_flux_3day":
+        "services.swpc.noaa.gov/json/goes/primary/"
+        "integral-electrons-3-day.json",
+    "solar_flux_10cm": "services.swpc.noaa.gov/products/"
+                       "summary/10cm-flux.json",
 }
 
 
@@ -6523,6 +6552,163 @@ def _solar_probabilities(limit, fetch, now, evidence):
         "provenance": _prov("solar_probabilities", now,
                             evidence)}
 
+def _xray_flare_latest_secondary(limit, fetch, now,
+                                 evidence):
+    data = fetch(
+        "https://services.swpc.noaa.gov/json/goes/"
+        "secondary/xray-flares-latest.json")
+    if not isinstance(data, list) or not data:
+        raise ValueError(
+            "secondary xray flare latest rung returned "
+            "no flare")
+    rows = []
+    skipped_malformed = 0
+    for raw in data:
+        if not isinstance(raw, dict):
+            skipped_malformed += 1
+            continue
+        begin = _parse_utc(raw.get("begin_time"))
+        end = _parse_utc(raw.get("end_time"))
+        satellite = raw.get("satellite")
+        row = {"provenance": _prov(
+            "xray_flare_latest_secondary", now, evidence)}
+        row["satellite"] = satellite \
+            if isinstance(satellite, int) \
+            and not isinstance(satellite, bool) else None
+        for key in ("time_tag", "current_class",
+                    "begin_time", "begin_class", "max_time",
+                    "max_class", "end_time", "end_class",
+                    "max_ratio_time"):
+            row[key] = raw.get(key) \
+                if isinstance(raw.get(key), str) else None
+        for key in ("current_ratio", "current_int_xrlong",
+                    "max_xrlong", "max_ratio"):
+            row[key] = _to_float(raw.get(key))
+        row["duration_minutes_derived"] = (
+            (end - begin).total_seconds() / 60.0
+            if begin is not None and end is not None
+            and end >= begin else None)
+        rows.append(row)
+    if not rows:
+        raise ValueError(
+            "secondary xray flare latest rung returned "
+            "no flare")
+    page = rows[-limit:]
+    return {
+        "ok": True,
+        "action": "xray_flare_latest_secondary",
+        "count": len(page), "matched_rows": len(rows),
+        "page_cap": limit,
+        "more_named": len(rows) > len(page),
+        "skipped_malformed_rows": skipped_malformed,
+        "latest": page[-1] if page else None,
+        "flares": page,
+        "note": "GOES secondary latest X-ray flare event "
+                "classes and times as published by SWPC; "
+                "a non-int satellite and null "
+                "current_ratio stay null, never coerced; "
+                "duration is derived here and labelled "
+                "derived; the secondary satellite is a "
+                "cross-check, not the primary catalog "
+                "or a forecast",
+        "provenance": _prov(
+            "xray_flare_latest_secondary", now, evidence)}
+
+
+def _electron_flux_3day(limit, fetch, now, evidence):
+    data = fetch(
+        "https://services.swpc.noaa.gov/json/goes/primary/"
+        "integral-electrons-3-day.json")
+    if not isinstance(data, list) or not data:
+        raise ValueError(
+            "electron flux 3day rung returned no series")
+    rows = []
+    skipped_malformed = 0
+    for raw in data:
+        if not isinstance(raw, dict) or not isinstance(
+                raw.get("time_tag"), str):
+            skipped_malformed += 1
+            continue
+        satellite = raw.get("satellite")
+        rows.append({
+            "time_tag": raw["time_tag"],
+            "satellite": satellite
+                if isinstance(satellite, int)
+                and not isinstance(satellite, bool)
+                else None,
+            "energy": raw.get("energy")
+                if isinstance(raw.get("energy"), str)
+                else None,
+            "flux": _to_float(raw.get("flux")),
+            "provenance": _prov(
+                "electron_flux_3day", now, evidence)})
+    if not rows:
+        raise ValueError(
+            "electron flux 3day rung returned no series")
+    rows.sort(key=lambda r: r["time_tag"])
+    page = rows[-limit:]
+    fluxes = [r["flux"] for r in rows
+              if r["flux"] is not None]
+    return {
+        "ok": True, "action": "electron_flux_3day",
+        "count": len(page), "matched_rows": len(rows),
+        "page_cap": limit,
+        "more_named": len(rows) > len(page),
+        "skipped_malformed_rows": skipped_malformed,
+        "latest": page[-1] if page else None,
+        "max_flux_derived": max(fluxes) if fluxes else None,
+        "rows_ge_1000_pfu_derived": sum(
+            1 for f in fluxes if f >= 1000),
+        "rows": page,
+        "note": "GOES primary integral electron flux "
+                "(>=2 MeV) 3-day series as published by "
+                "SWPC; a null flux stays null; maximum "
+                "and >=1000 pfu count are derived here "
+                "and labelled derived; charging risk "
+                "is not assessed here",
+        "provenance": _prov(
+            "electron_flux_3day", now, evidence)}
+
+
+def _solar_flux_10cm(limit, fetch, now, evidence):
+    data = fetch(
+        "https://services.swpc.noaa.gov/products/summary/"
+        "10cm-flux.json")
+    if not isinstance(data, list) or not data:
+        raise ValueError(
+            "solar flux 10cm rung returned no summary")
+    rows = []
+    skipped_malformed = 0
+    for raw in data:
+        if not isinstance(raw, dict) or not isinstance(
+                raw.get("time_tag"), str):
+            skipped_malformed += 1
+            continue
+        rows.append({
+            "time_tag": raw["time_tag"],
+            "flux": _to_float(raw.get("flux")),
+            "provenance": _prov(
+                "solar_flux_10cm", now, evidence)})
+    if not rows:
+        raise ValueError(
+            "solar flux 10cm rung returned no summary")
+    rows.sort(key=lambda r: r["time_tag"], reverse=True)
+    page = rows[:limit]
+    return {
+        "ok": True, "action": "solar_flux_10cm",
+        "count": len(page), "matched_rows": len(rows),
+        "page_cap": limit,
+        "more_named": len(rows) > len(page),
+        "skipped_malformed_rows": skipped_malformed,
+        "latest": page[0] if page else None,
+        "rows": page,
+        "note": "SWPC 10cm flux summary value and "
+                "time_tag as published; a null flux "
+                "stays null, and this summary is not "
+                "the F10.7 daily series or a forecast",
+        "provenance": _prov(
+            "solar_flux_10cm", now, evidence)}
+
 
 def parse_ask(text: str) -> dict[str, Any]:
     t = " ".join((text or "").strip().split())
@@ -6597,6 +6783,23 @@ def parse_ask(text: str) -> dict[str, Any]:
         return {"action": "close_approach_detail",
                 "query": m.group(1).strip(), "days": 366,
                 "max_dist_au": 0.5}
+    if re.search(r"\b(secondary xray flare latest|"
+                 r"latest secondary xray flare|"
+                 r"goes secondary flare)\b", low):
+        return {"action": "xray_flare_latest_secondary",
+                "limit": 5}
+    if re.search(r"\b(electron flux 3 day|"
+                 r"electrons last 3 days|"
+                 r"integral electrons 3 day)\b", low):
+        out = {"action": "electron_flux_3day",
+               "limit": 10}
+        m = re.search(r"(\d+)\s+rows?", low)
+        if m:
+            out["limit"] = int(m.group(1))
+        return out
+    if re.search(r"\b(10 ?cm flux|10cm solar flux)\b",
+                 low):
+        return {"action": "solar_flux_10cm", "limit": 5}
     if re.search(r"\b(aurora ovation|ovation aurora|"
                  r"ovation forecast)\b", low):
         out = {"action": "aurora_ovation", "limit": 10}
@@ -7107,6 +7310,12 @@ def space_observatory(
                          "flares_7day_page_cap": MAX_LIMIT,
                          "solar_probabilities_page_cap":
                              MAX_LIMIT,
+                         "secondary_flare_page_cap":
+                             MAX_LIMIT,
+                         "electron_flux_3day_page_cap":
+                             MAX_LIMIT,
+                         "solar_flux_10cm_page_cap":
+                             MAX_LIMIT,
                          "observing_plan_kinds":
                              list(_PLAN_KINDS),
                          "pass_hours": f"1..{MAX_PASS_HOURS}",
@@ -7589,6 +7798,15 @@ def space_observatory(
         if action == "solar_probabilities":
             return _solar_probabilities(
                 limit_v, fetch, now, evidence)
+        if action == "xray_flare_latest_secondary":
+            return _xray_flare_latest_secondary(
+                limit_v, fetch, now, evidence)
+        if action == "electron_flux_3day":
+            return _electron_flux_3day(
+                limit_v, fetch, now, evidence)
+        if action == "solar_flux_10cm":
+            return _solar_flux_10cm(
+                limit_v, fetch, now, evidence)
         if action == "launches":
             return _launches(limit_v, fetch, now, evidence)
         if action == "neo":
@@ -7697,6 +7915,15 @@ def space_observatory(
                      5, fetch, now, evidence)),
                 ("solar_probabilities",
                  lambda: _solar_probabilities(
+                     5, fetch, now, evidence)),
+                ("xray_flare_latest_secondary",
+                 lambda: _xray_flare_latest_secondary(
+                     5, fetch, now, evidence)),
+                ("electron_flux_3day",
+                 lambda: _electron_flux_3day(
+                     5, fetch, now, evidence)),
+                ("solar_flux_10cm",
+                 lambda: _solar_flux_10cm(
                      5, fetch, now, evidence)),
             )
             for name, lane in lanes:
@@ -7824,7 +8051,11 @@ def register(registry: Any) -> None:
             "SWPC), GOES 7-day X-ray flare events as "
             "published (NOAA SWPC), daily solar flare/"
             "proton probabilities as published (NOAA "
-            "SWPC), "
+            "SWPC), GOES secondary latest X-ray flare "
+            "as published (NOAA SWPC), GOES integral "
+            "electron flux 3-day series as published "
+            "(NOAA SWPC), 10cm flux summary as "
+            "published (NOAA SWPC), "
             "all with observer alt-az where a point is given, "
             "composed sky briefs, "
             "provenance on every row, rung-down named, keyless "
@@ -7865,6 +8096,9 @@ def register(registry: Any) -> None:
             "'aurora ovation', "
             "'xray flares 7 day', "
             "'solar probabilities', "
+            "'secondary xray flare latest', "
+            "'electron flux 3 day', "
+            "'10cm flux summary', "
             "'asteroids near earth', 'space weather', "
             "'exoplanets for TRAPPIST-1'. Actions: status|"
             "sources|iss|launches|neo|solar|exoplanet|sky_brief|"
@@ -7885,6 +8119,8 @@ def register(registry: Any) -> None:
             "solar_cycle_observed|"
             "solar_cycle_predicted|aurora_ovation|"
             "xray_flares_7day|solar_probabilities|"
+            "xray_flare_latest_secondary|"
+            "electron_flux_3day|solar_flux_10cm|"
             "ask."),
         capability=Capability.NET_OUT,
         action_capabilities={
@@ -7939,6 +8175,9 @@ def register(registry: Any) -> None:
             "aurora_ovation": Capability.NET_OUT,
             "xray_flares_7day": Capability.NET_OUT,
             "solar_probabilities": Capability.NET_OUT,
+            "xray_flare_latest_secondary": Capability.NET_OUT,
+            "electron_flux_3day": Capability.NET_OUT,
+            "solar_flux_10cm": Capability.NET_OUT,
             "ask": Capability.NET_OUT,
         },
         needs_brain=False,
@@ -7984,7 +8223,10 @@ def register(registry: Any) -> None:
                         "space.solar_cycle_predicted",
                         "space.aurora_ovation",
                         "space.xray_flares_7day",
-                        "space.solar_probabilities"],
+                        "space.solar_probabilities",
+                        "space.xray_flare_latest_secondary",
+                        "space.electron_flux_3day",
+                        "space.solar_flux_10cm"],
             "cost": ["network", "local"],
             "latency": ["network", "local"],
             "idempotency": "true",
@@ -8013,7 +8255,10 @@ def register(registry: Any) -> None:
                       "solar_cycle_observed|"
                       "solar_cycle_predicted|"
                       "aurora_ovation|xray_flares_7day|"
-                      "solar_probabilities|ask",
+                      "solar_probabilities|"
+                      "xray_flare_latest_secondary|"
+                      "electron_flux_3day|"
+                      "solar_flux_10cm|ask",
             "query": "str — exoplanet host/planet search, "
                      "satellite alias, planet name, eclipse "
                      "kind solar|lunar, star/constellation/"
