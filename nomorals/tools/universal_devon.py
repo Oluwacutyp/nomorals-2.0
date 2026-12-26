@@ -34,7 +34,8 @@ __all__ = ["register", "universal_devon", "tool_birth",
            "audit_receipts", "watch_receipts",
            "deliver_watch", "deliver_verify",
            "delivery_audit", "delivery_watch",
-           "deliver_delivery", "deliver_delivery_verify"]
+           "deliver_delivery", "deliver_delivery_verify",
+           "delivery_delivery_audit", "delivery_delivery_watch"]
 
 MAX_SCENARIOS = 500
 MAX_ALTERNATIVES = 50
@@ -766,12 +767,62 @@ def deliver_delivery_verify(receipt: Any = None) -> dict[str, Any]:
             "gating_authorized": False,
             "live": False, "fixture": False}
 
+def delivery_delivery_audit(receipts: Any = None) -> dict[str, Any]:
+    """Audit recount over deliver_delivery outputs/receipts.
+
+    Sent vs plan-only recounted, totals present-or-null (never
+    zero-filled), envelope delivery keys re-derived (mismatch
+    critical), duplicate delivery keys counted, forged
+    fixed/gating/external-send/fixture-live claims critical.
+    fixed_claimed/gating_authorized/external_send_claimed False.
+    """
+    audit = delivery_audit(receipts)
+    if not audit.get("ok"):
+        return audit
+    receipt = {k: v for k, v in audit.items()
+               if k not in ("ok", "action", "receipt_hash")}
+    receipt["kind"] = "universal_devon_delivery_delivery_audit"
+    receipt["receipt_hash"] = _hash(receipt)
+    return {"ok": True, "action": "delivery_delivery_audit",
+            **receipt}
+
+
+def delivery_delivery_watch(receipts: Any = None) -> dict[str, Any]:
+    audit = delivery_delivery_audit(receipts)
+    if not audit.get("ok"):
+        return audit
+    events = []
+    if audit["critical_count"]:
+        events.append("critical_deliveries_present")
+    if audit["duplicate_delivery_keys"]:
+        events.append("duplicate_delivery_keys_present")
+    if audit["unknown_recounted"]:
+        events.append("delivery_sent_state_unknown")
+    if not events:
+        events.append("no_change")
+    receipt = {
+        "kind": "universal_devon_delivery_delivery_watch",
+        "thresholds": {"critical": 0, "duplicate_delivery_keys": 0},
+        "thresholds_caller_tunable": False,
+        "events": events, "audit_hash": audit["receipt_hash"],
+        "critical_count": audit["critical_count"],
+        "sent_recounted": audit["sent_recounted"],
+        "plan_only_recounted": audit["plan_only_recounted"],
+        "external_send_claimed": False, "fixed_claimed": False,
+        "gating_authorized": False, "fixture_counts_as_live": False,
+        "silent_skips": 0, "live": False, "fixture": False,
+    }
+    receipt["receipt_hash"] = _hash(receipt)
+    return {"ok": True, "action": "delivery_delivery_watch",
+            **receipt}
+
 
 _ACTIONS = ("status", "birth", "coverage", "ultralight", "think",
             "plan", "verify", "corpus", "audit", "watch",
             "deliver", "deliver_verify",
             "delivery_audit", "delivery_watch",
-            "deliver_delivery", "deliver_delivery_verify")
+            "deliver_delivery", "deliver_delivery_verify",
+            "delivery_delivery_audit", "delivery_delivery_watch")
 
 
 def universal_devon(action: str = "status", query: str = "",
@@ -801,6 +852,10 @@ def universal_devon(action: str = "status", query: str = "",
             act = "corpus"
         elif q.startswith("deliver") and "delivery" in q:
             act = "deliver_delivery"
+        elif "delivery delivery" in q and "watch" in q:
+            act = "delivery_delivery_watch"
+        elif "delivery delivery" in q and "audit" in q:
+            act = "delivery_delivery_audit"
         elif "delivery" in q and "watch" in q:
             act = "delivery_watch"
         elif "delivery" in q and "audit" in q:
@@ -825,7 +880,9 @@ def universal_devon(action: str = "status", query: str = "",
                              "universal_devon_delivery",
                              "universal_devon_delivery_audit",
                              "universal_devon_delivery_watch",
-                             "universal_devon_delivery_delivery"],
+                             "universal_devon_delivery_delivery",
+                             "universal_devon_delivery_delivery_audit",
+                             "universal_devon_delivery_delivery_watch"],
                 "silent_skips": 0, "live": False, "fixture": False}
     if act == "birth":
         return tool_birth(goal, gap, proposed_tool, proof, registry_names)
@@ -858,6 +915,10 @@ def universal_devon(action: str = "status", query: str = "",
                                       authorize=authorize)
     if act == "deliver_delivery_verify":
         return deliver_delivery_verify(receipt)
+    if act == "delivery_delivery_audit":
+        return delivery_delivery_audit(receipts)
+    if act == "delivery_delivery_watch":
+        return delivery_delivery_watch(receipts)
     if act == "plan":
         cov = scenario_coverage(scenarios)
         if not cov.get("ok"):
@@ -917,7 +978,8 @@ def register(registry: Any) -> None:
             "action": "str — status|birth|coverage|ultralight|think|"
                       "plan|verify|corpus|audit|watch|deliver|deliver_verify|"
                       "delivery_audit|delivery_watch|deliver_delivery|"
-                      "deliver_delivery_verify",
+                      "deliver_delivery_verify|delivery_delivery_audit|"
+                      "delivery_delivery_watch",
             "query": "str — plain words",
             "goal": "str", "gap": "str — named capability gap",
             "proposed_tool": "JSON {name}",
@@ -938,7 +1000,9 @@ def register(registry: Any) -> None:
                   "deliver the universal devon watch summary",
                   "audit the universal devon delivery",
                   "watch the universal devon delivery",
-                  "deliver the universal devon delivery watch"],
+                  "deliver the universal devon delivery watch",
+                  "audit the universal devon delivery delivery",
+                  "watch the universal devon delivery delivery"],
     )
     def universal_devon_tool(action: str = "status", query: str = "",
                              goal: str = "", gap: str = "",
