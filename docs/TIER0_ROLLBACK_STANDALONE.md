@@ -9,7 +9,8 @@ compaction), `registry` (promotions, validation, forget),
 wave parallel batches with blocked-base honesty), `planning`
 (dry-run rollback plan, dependency graph, promotion audit),
 `supervision` (retry with backoff, stuck watchdog, prune,
-export), `corporation` (health/QA/proof/CLI)
+export), `corporation` (health/QA/proof/CLI), `query`
+(validated paged parity composition, wave 262)
 that records every Tier 0 promotion with its rollback function and
 rolls it back exactly once — including under concurrency, where
 one caller executes and the rest share the verdict. A failed
@@ -67,7 +68,23 @@ python -m nomorals.tier0_rollback verify-journal
 python -m nomorals.tier0_rollback compact-journal
 ```
 
-Tests: `tests/test_wave14_tier0_rollback.py` plus the wave-13 /
+Parity surface (wave 262): `GET/POST /v1/devon/tier0-rollback`,
+`nm tier0-rollback`, `python -m nomorals.tier0_rollback <action>`
+and plain `tier0 rollback <verb>` delegate to
+`nomorals.tier0_rollback.query` — catalog reads paged and
+create-nothing (counts only, no promotion names), scoped
+reads/writes POST-only behind tenant+owner, registry bound to
+one home (cross-home refused), symlinked/corrupt journal
+refused/unavailable and never emptied or compacted over
+(scoped verify/recover name the damage), garbage/bare-string/
+`"false"`/falsy-zero types named. `record` is named
+unavailable from JSON — a rollback function is code and is
+never faked with a no-op; recording stays on
+`record_promotion`. The brain tool delegates query reads
+only; rollback execution stays on the owner surface.
+
+Tests: `tests/test_tier0_rollback_query.py` (wave 262) plus
+`tests/test_wave14_tier0_rollback.py` and the wave-13 /
 remaining tier0 suites.
 
 Truly free: nothing gates or moralises a promotion; journal,

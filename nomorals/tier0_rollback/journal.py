@@ -28,6 +28,14 @@ __all__ = [
 
 JOURNAL_SCHEMA = 1
 
+
+def _check_path(path: Any) -> None:
+    if path is not None and not isinstance(
+            path, (str, os.PathLike)):
+        raise TypeError("path must be a path string or None")
+    if isinstance(path, str) and not path.strip():
+        raise ValueError("path must not be blank")
+
 def _journal_path() -> Path | None:
     """Journal file, or None when the owner disabled journaling."""
     override = _s._journal_override.get()
@@ -98,11 +106,16 @@ def history(name: str | None = None, *,
 
     ``limit=None`` means every kept event (owner unlimited).
     """
+    if name is not None and not isinstance(name, str):
+        raise TypeError("name must be a string or None")
+    if limit is not None and (isinstance(limit, bool)
+                              or not isinstance(limit, int)):
+        raise TypeError("limit must be an int or None")
     with _s._lock:
         rows = [dict(r) for r in _s._history
                 if name is None or r["name"] == name]
     rows = rows[::-1]
-    return rows if limit is None else rows[:max(0, int(limit))]
+    return rows if limit is None else rows[:max(0, limit)]
 
 
 def recover(path: str | None = None) -> dict[str, Any]:
@@ -114,6 +127,7 @@ def recover(path: str | None = None) -> dict[str, Any]:
     must re-register or consciously abandon it.  Corrupt journal
     lines are skipped and counted, never fatal.
     """
+    _check_path(path)
     journal = Path(path).expanduser() if path else _journal_path()
     last: dict[str, dict[str, Any]] = {}
     events = corrupt = 0
@@ -128,7 +142,9 @@ def recover(path: str | None = None) -> dict[str, Any]:
                 continue
             try:
                 row = json.loads(line)
-                if not isinstance(row, dict) or "name" not in row:
+                if not isinstance(row, dict) \
+                        or not isinstance(row.get("name"), str) \
+                        or not isinstance(row.get("event"), str):
                     raise ValueError("not an event")
             except (ValueError, TypeError):
                 corrupt += 1
@@ -177,7 +193,9 @@ def _read_events(journal: Path | None,
             continue
         try:
             row = json.loads(line)
-            if not isinstance(row, dict) or "name" not in row:
+            if not isinstance(row, dict) \
+                    or not isinstance(row.get("name"), str) \
+                    or not isinstance(row.get("event"), str):
                 raise ValueError("not an event")
         except (ValueError, TypeError):
             corrupt += 1
@@ -193,6 +211,7 @@ def verify_journal(path: str | None = None) -> dict[str, Any]:
     (honest absence, not failure); a checksum mismatch or a schema
     newer than this department understands fails verification.
     """
+    _check_path(path)
     journal = Path(path).expanduser() if path else _journal_path()
     rows, corrupt = _read_events(journal)
     mismatched = unsigned = future_schema = 0
@@ -200,10 +219,9 @@ def verify_journal(path: str | None = None) -> dict[str, Any]:
     for row in rows:
         by_event[str(row.get("event"))] = \
             by_event.get(str(row.get("event")), 0) + 1
-        try:
-            schema = int(row.get("schema") or 0)
-        except (TypeError, ValueError):
-            schema = 0
+        raw_schema = row.get("schema")
+        schema = raw_schema if isinstance(raw_schema, int) \
+            and not isinstance(raw_schema, bool) else 0
         if schema > JOURNAL_SCHEMA:
             future_schema += 1
         checksum = row.get("checksum")
@@ -250,12 +268,33 @@ def compact_journal(path: str | None = None, *,
     (housekeeping, never amnesia); the compacted journal carries
     one schema-versioned, checksummed event per promotion's
     last-known state, so ``recover()`` answers identically.
+    A damaged journal (corrupt lines, checksum mismatches,
+    future schema) is refused by name — compaction never
+    launders damage away, even with a backup.
     """
+    _check_path(path)
+    if not isinstance(backup, bool):
+        raise TypeError("backup must be a boolean")
     journal = Path(path).expanduser() if path else _journal_path()
     if journal is None or not journal.is_file():
         result = {"department": DEPARTMENT, "ok": False,
                   "reason": "no journal file to compact",
                   "journal": str(journal) if journal else None}
+        record_outcome("compact_journal", False,
+                       detail=result["reason"], status="denied")
+        return result
+    verdict = verify_journal(str(journal))
+    if not verdict["ok"]:
+        result = {"department": DEPARTMENT, "ok": False,
+                  "reason": "journal is damaged; refusing to "
+                            "compact over corrupt, mismatched "
+                            "or future-schema events",
+                  "journal": str(journal),
+                  "corrupt_lines": verdict["corrupt_lines"],
+                  "checksum_mismatches":
+                      verdict["checksum_mismatches"],
+                  "future_schema_events":
+                      verdict["future_schema_events"]}
         record_outcome("compact_journal", False,
                        detail=result["reason"], status="denied")
         return result

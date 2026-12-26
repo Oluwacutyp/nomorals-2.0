@@ -99,7 +99,10 @@ def health() -> dict[str, Any]:
                         "[demo|doctor|health|json|list|recover|"
                         "history|plan|audit|metrics|learning|"
                         "specialists|verify-journal|"
-                        "compact-journal]"]}
+                        "compact-journal]",
+                        "GET/POST /v1/devon/tier0-rollback "
+                        "(parity query; writes tenant+owner "
+                        "scoped POST-only)"]}
 
 
 def qa_self_check() -> dict[str, Any]:
@@ -182,6 +185,12 @@ def self_proof(*, jobs: int = 8, sleep_s: float = 0.05) -> dict[str, Any]:
     """
     import tempfile
 
+    if isinstance(jobs, bool) or not isinstance(jobs, int) \
+            or jobs < 1:
+        raise TypeError("jobs must be an int >= 1")
+    if isinstance(sleep_s, bool) or not isinstance(
+            sleep_s, (int, float)) or sleep_s < 0:
+        raise TypeError("sleep_s must be a number >= 0")
     started = time.perf_counter()
     qa = qa_self_check()
     tag = f"proof-{uuid.uuid4().hex[:8]}"
@@ -257,6 +266,11 @@ def self_proof(*, jobs: int = 8, sleep_s: float = 0.05) -> dict[str, Any]:
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI: ``python -m nomorals.tier0_rollback [action]``."""
     import argparse
+
+    if argv is not None and (isinstance(argv, (str, bytes))
+                             or any(not isinstance(a, str)
+                                    for a in argv)):
+        raise TypeError("argv must be a sequence of strings")
 
     parser = argparse.ArgumentParser(
         prog="python -m nomorals.tier0_rollback",

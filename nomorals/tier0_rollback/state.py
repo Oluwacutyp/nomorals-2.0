@@ -59,6 +59,11 @@ SPECIALISTS: dict[str, dict[str, str]] = {
         "module": "nomorals.tier0_rollback.corporation",
         "responsibility": "health/status, metrics, QA gate, "
                           "standalone proof, doctor CLI"},
+    "parity_query": {
+        "module": "nomorals.tier0_rollback.query",
+        "responsibility": "validated paged query composition "
+                          "for endpoint/CLI/plain command, "
+                          "tenant+owner scoped, home-bound"},
 }
 
 _registry: dict[str, dict[str, Any]] = {}
@@ -97,6 +102,12 @@ _journal_suppressed: contextvars.ContextVar[int] = contextvars.ContextVar(
     "tier0_journal_suppressed", default=0)
 
 
+# Home this process's registry/journal is bound to (set on first
+# code-surface record or scoped query; cleared with the registry).
+# A scoped surface for another home must refuse, not leak.
+_bound_home: str | None = None
+
+
 @contextlib.contextmanager
 def _suppress_learning() -> Iterator[None]:
     """Probes pollute neither learning nor journal; QA records once."""
@@ -113,6 +124,18 @@ def record_outcome(action: str, success: bool, *, detail: str = "",
                    latency_ms: float | None = None,
                    status: str | None = None) -> dict[str, Any]:
     """True-label department learning, fail-open, never imports upward."""
+    if not isinstance(action, str) or not action.strip():
+        raise TypeError("action must be a non-empty string")
+    if not isinstance(success, bool):
+        raise TypeError("success must be a boolean")
+    if not isinstance(detail, str):
+        raise TypeError("detail must be a string")
+    if status is not None and not isinstance(status, str):
+        raise TypeError("status must be a string or None")
+    if latency_ms is not None and (
+            isinstance(latency_ms, bool)
+            or not isinstance(latency_ms, (int, float))):
+        raise TypeError("latency_ms must be a number or None")
     with _lock:
         row = _counters.setdefault(action, {
             "calls": 0, "success": 0, "failure": 0,

@@ -23,6 +23,9 @@ system with one shared store:
   registry prune/export, recovery supervision.
 - **corporation** — metrics, health/status, QA gate, standalone
   proof, doctor CLI (``python -m nomorals.tier0_rollback``).
+- **query** — validated paged parity composition for the
+  endpoint/CLI/plain command (tenant+owner scoped, home-bound;
+  record stays code-surface only, rollback fns are code).
 
 Truly free: nothing here gates or moralises a promotion; the
 journal, verification and dependency machinery are owner
@@ -50,6 +53,11 @@ from .journal import (
 )
 from .lanes import resolve_workers, rollback_all, rollback_many
 from .planning import dependency_graph, promotion_audit, rollback_plan
+from .query import (
+    format_tier0_rollback_query,
+    tier0_rollback_is_write,
+    tier0_rollback_query,
+)
 from .registry import (
     _forget,
     clear_registry,
@@ -75,6 +83,7 @@ __all__ = [
     "dependency_graph",
     "export_registry",
     "forget_promotion",
+    "format_tier0_rollback_query",
     "health",
     "history",
     "journal_stats",
@@ -97,5 +106,7 @@ __all__ = [
     "rollback_with_retry",
     "self_proof",
     "stuck_rollbacks",
+    "tier0_rollback_is_write",
+    "tier0_rollback_query",
     "verify_journal",
 ]

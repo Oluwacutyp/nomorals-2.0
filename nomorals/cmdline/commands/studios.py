@@ -85,7 +85,7 @@ def _cmd_ladder(args: Any, context: Any) -> int:
 
 def _cmd_tier0_rollback(args: Any, context: Any) -> int:
     """Tier0 rollback department: demo/doctor/health/metrics/learning."""
-    from ...tier0_rollback.corporation import main
+    from ...tier0_rollback.__main__ import main
 
     return main(_words(args))
 

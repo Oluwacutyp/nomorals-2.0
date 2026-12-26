@@ -103,6 +103,13 @@ def rollback_many(names: Iterable[str] | None = None, *,
     if isinstance(names, (str, bytes)):
         raise TypeError("names must be an iterable of promotion "
                         "names, not one string")
+    if not isinstance(force, bool):
+        raise TypeError("force must be a boolean")
+    if names is not None:
+        names = list(names)
+        if any(not isinstance(n, str) or not n.strip()
+               for n in names):
+            raise TypeError("names must be non-empty strings")
     started = time.perf_counter()
     with _s._lock:
         record_order = list(_s._registry)

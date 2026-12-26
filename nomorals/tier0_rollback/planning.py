@@ -104,13 +104,18 @@ def rollback_plan(names: Iterable[str] | None = None) -> dict[str, Any]:
     if isinstance(names, (str, bytes)):
         raise TypeError("names must be an iterable of promotion "
                         "names, not one string")
+    if names is not None:
+        names = list(names)
+        if any(not isinstance(n, str) or not n.strip()
+               for n in names):
+            raise TypeError("names must be non-empty strings")
     records = _snapshot()
     if names is None:
         selected = [name for name, record in records.items()
                     if record.get("status") in ("active",
                                                 "rollback_failed")]
     else:
-        selected = list(dict.fromkeys(str(n) for n in names))
+        selected = list(dict.fromkeys(names))
     unknown = [name for name in selected if name not in records]
     known = [name for name in selected if name in records]
     waves = _waves(known) if known else []
@@ -149,6 +154,9 @@ def promotion_audit(*, stuck_after_s: float = 300.0) -> dict[str, Any]:
     is named with its age — the watchdog signal that a rollback
     function hung, not a silent forever-busy registry.
     """
+    if isinstance(stuck_after_s, bool) or not isinstance(
+            stuck_after_s, (int, float)) or stuck_after_s < 0:
+        raise TypeError("stuck_after_s must be a number >= 0")
     records = _snapshot()
     graph = dependency_graph()
     now = time.time()

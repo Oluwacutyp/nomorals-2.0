@@ -62,9 +62,13 @@ def record_promotion(
                         "not one string")
     if metadata is not None and not isinstance(metadata, Mapping):
         raise TypeError("metadata must be a mapping")
-    deps = tuple(dict.fromkeys(str(d) for d in depends_on))
-    if any(not d.strip() for d in deps):
-        raise ValueError("depends_on names must be non-empty")
+    if not isinstance(description, str):
+        raise TypeError("description must be a string")
+    if not isinstance(force, bool):
+        raise TypeError("force must be a boolean")
+    deps = tuple(dict.fromkeys(depends_on))
+    if any(not isinstance(d, str) or not d.strip() for d in deps):
+        raise ValueError("depends_on names must be non-empty strings")
     if name in deps:
         raise ValueError(f"promotion {name!r} cannot depend on itself")
     started = time.perf_counter()
@@ -81,7 +85,7 @@ def record_promotion(
         _s._generations[name] = generation
         record: dict[str, Any] = {
             "name": name,
-            "description": str(description),
+            "description": description,
             "metadata": copy.deepcopy(dict(metadata or {})),
             "depends_on": list(deps),
             "status": "active",
@@ -101,6 +105,12 @@ def record_promotion(
             "_probe": bool(_s._suppressed.get()),
         }
         _s._registry[name] = record
+        if _s._bound_home is None:
+            import os as _os
+            from pathlib import Path as _Path
+            _raw = (_os.environ.get("NM_HOME") or "").strip() \
+                or "~/.nomorals"
+            _s._bound_home = str(_Path(_raw).expanduser())
         public = _public(record)
     _emit("recorded", name, generation=generation,
           detail=description, journal=not _s._journal_suppressed.get())
@@ -118,6 +128,8 @@ def promotions() -> list[dict[str, Any]]:
 
 def promotion_status(name: str) -> dict[str, Any] | None:
     """One promotion's record, or None when never recorded."""
+    if not isinstance(name, str):
+        raise TypeError("name must be a string")
     with _s._lock:
         record = _s._registry.get(name)
         return _public(record) if record is not None else None
@@ -128,6 +140,7 @@ def clear_registry() -> None:
     with _s._lock:
         _s._registry.clear()
         _s._generations.clear()
+        _s._bound_home = None
     _emit("cleared", "", journal=not _s._journal_suppressed.get())
 
 
@@ -144,6 +157,8 @@ def forget_promotion(name: str) -> bool:
     a record existed. This is abandonment, stated — never a silent
     success claim about the promotion itself.
     """
+    if not isinstance(name, str):
+        raise TypeError("name must be a string")
     with _s._lock:
         record = _s._registry.pop(name, None)
     if record is None:

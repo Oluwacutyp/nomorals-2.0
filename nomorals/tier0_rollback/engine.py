@@ -37,7 +37,15 @@ def rollback(name: str, *, cascade: bool = False,
     and a later call retries.  ``cascade=True`` first rolls back
     every active promotion that (transitively) depends on ``name``.
     """
-    if timeout is not None and (timeout < 0 or timeout != timeout):
+    if not isinstance(name, str) or not name.strip():
+        raise TypeError("name must be a non-empty string")
+    if not isinstance(cascade, bool) or not isinstance(force, bool):
+        raise TypeError("cascade and force must be booleans")
+    if timeout is not None and (
+            isinstance(timeout, bool)
+            or not isinstance(timeout, (int, float))
+            or timeout < 0 or timeout != timeout
+            or timeout == float("inf")):
         raise ValueError("timeout must be >= 0 seconds or None")
     if cascade:
         with _s._lock:

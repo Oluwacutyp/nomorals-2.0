@@ -43,8 +43,15 @@ def rollback_with_retry(name: str, *, attempts: int = 3,
     the final attempt and records as ``errored`` — retrying never
     launders a failure into a success.
     """
+    if not isinstance(name, str) or not name.strip():
+        raise TypeError("name must be a non-empty string")
     if isinstance(attempts, bool) or not isinstance(attempts, int):
         raise TypeError("attempts must be an int (0 = unlimited)")
+    for _label, _value in (("backoff_s", backoff_s),
+                           ("max_backoff_s", max_backoff_s)):
+        if isinstance(_value, bool) or not isinstance(
+                _value, (int, float)):
+            raise TypeError(f"{_label} must be a number")
     if backoff_s < 0 or max_backoff_s < 0:
         raise ValueError("backoff values must be >= 0")
     started = time.perf_counter()
@@ -94,9 +101,18 @@ def prune_registry(*, statuses: Sequence[str] = ("rolled_back",),
     explicitly. Journal events record each prune so recovery
     agrees with the live registry.
     """
+    if isinstance(statuses, (str, bytes)):
+        raise TypeError("statuses must be a sequence of status "
+                        "names, not one string")
+    if any(not isinstance(s, str) or not s.strip()
+           for s in statuses):
+        raise TypeError("statuses must be non-empty strings")
+    if isinstance(keep_last, bool) or not isinstance(
+            keep_last, int):
+        raise TypeError("keep_last must be an int")
     if keep_last < 0:
         raise ValueError("keep_last must be >= 0")
-    wanted = {str(s) for s in statuses}
+    wanted = set(statuses)
     rows = promotions()
     eligible = [row for row in rows if row.get("status") in wanted]
     doomed = eligible[:-keep_last] if keep_last else eligible
@@ -126,6 +142,14 @@ def export_registry(path: str | None = None, *,
     functions are code and cannot ride the snapshot — the export
     says so, and ``recover()`` orphan state rides along.
     """
+    if path is not None and not isinstance(
+            path, (str, os.PathLike)):
+        raise TypeError("path must be a path string or None")
+    if isinstance(path, str) and not path.strip():
+        raise ValueError("path must not be blank")
+    if isinstance(history_limit, bool) or not isinstance(
+            history_limit, int):
+        raise TypeError("history_limit must be an int")
     snapshot: dict[str, Any] = {
         "schema": 1,
         "department": DEPARTMENT,
