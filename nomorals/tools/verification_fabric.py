@@ -96,6 +96,15 @@ delivery is never live, acknowledged alerts pause delivery
 without counting as fixed, unacknowledged critical/high alerts
 escalate through explicit age tiers, and every attempt is a
 hash-chained receipt with delivered envelopes never re-sent.
+
+Delivery audit re-reads that evidence read-only: chain hashes
+recomputed, expected envelopes/escalation re-derived from
+digest+policy+age, ack-not-fixed and fixture-never-live
+enforced as critical findings, allowlist/dedupe/cooldown and
+partial/failed/dead-letter completeness named in a closed
+finding vocabulary, secret-shaped evidence refused without
+echo, and an unkeyed audit receipt whose verify action
+recomputes it and refuses forged authority.
 """
 
 from __future__ import annotations
@@ -6139,6 +6148,814 @@ def deliver_alert_digest(digest: Any, policy: Any, *,
     return report
 
 
+# ------------------------------------------------------------------
+# Proof alert delivery audit successor (stacked on delivery).
+#
+# Read-only audit over a hash-verified digest, the allowlist
+# policy and the hash-chained delivery receipts.  The audit
+# recomputes the chain instead of trusting it, re-derives the
+# expected envelopes/escalation from digest+policy+age, and
+# reports a closed finding vocabulary: fixture-as-live and
+# delivered-while-acknowledged are critical, an ack is never a
+# fix, and partial/failed/dead-letter incompleteness is named
+# per envelope.  Secret-shaped values anywhere in the evidence
+# refuse the audit without echo.  The audit sends nothing,
+# appends nothing and mints no authority: its receipt is an
+# unkeyed hash over the findings, and the verify action
+# recomputes it, refusing forged authority claims.
+# ------------------------------------------------------------------
+
+ALERT_DELIVERY_AUDIT_FORMAT = (
+    "verification-fabric-proof-alert-delivery-audit/1")
+ALERT_DELIVERY_STATUSES = (
+    "delivered_live", "delivered_fixture", "failed",
+    "blocked_unauthorized",
+    "blocked_external_authorization_required",
+    "rung_down_no_sender_injected",
+    "rung_down_sender_exception",
+    "rung_down_sender_result_invalid",
+    "duplicate_skipped", "dead_letter")
+_DELIVERY_ATTEMPT_STATUSES = frozenset({
+    "delivered_live", "delivered_fixture", "failed",
+    "rung_down_sender_exception",
+    "rung_down_sender_result_invalid"})
+_DELIVERY_DELIVERED_STATUSES = frozenset({
+    "delivered_live", "delivered_fixture"})
+# Closed finding vocabulary: code -> severity.  A finding code
+# outside this map, or with a different severity, is forged.
+ALERT_DELIVERY_AUDIT_FINDINGS = {
+    "chain_format_invalid": "critical",
+    "chain_seq_gap": "critical",
+    "chain_prev_mismatch": "critical",
+    "chain_hash_mismatch": "critical",
+    "fixture_as_live": "critical",
+    "live_flag_inconsistent": "critical",
+    "evidence_label_inconsistent": "critical",
+    "delivered_while_acknowledged": "critical",
+    "ack_counted_as_fixed": "critical",
+    "duplicate_delivery": "critical",
+    "channel_not_allowlisted": "critical",
+    "ack_chain_broken": "critical",
+    "digest_receipt_mismatch": "high",
+    "envelope_not_in_plan": "high",
+    "channel_kind_mismatch": "high",
+    "target_ref_hash_mismatch": "high",
+    "disabled_channel_delivered": "high",
+    "severity_not_accepted_by_channel": "high",
+    "suppressed_delivered": "high",
+    "escalation_tier_mismatch": "high",
+    "escalation_channel_missing": "high",
+    "missing_receipt_for_envelope": "high",
+    "dead_letter_missing": "high",
+    "unknown_delivery_status": "high",
+    "receipt_time_future": "high",
+    "partial_delivery": "medium",
+    "incomplete_delivery": "medium",
+    "cooldown_violation": "medium",
+    "age_unknown_escalated": "medium",
+    "receipt_time_regression": "medium",
+    "receipt_time_invalid": "medium",
+    "below_min_severity_delivered": "medium",
+    "provider_ref_missing": "low",
+}
+MAX_AUDIT_COOLDOWN_S = 604_800
+MAX_AUDIT_DEAD_LETTER_AFTER = 64
+_SECRET_SHAPED = re.compile(
+    r"(sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|"
+    r"github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|"
+    r"xox[baprs]-[A-Za-z0-9-]{10,}|"
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----|"
+    r"[Bb]earer\s+[A-Za-z0-9._-]{16,}|"
+    r"(?i:password|passwd|api[_-]?key|secret|token)"
+    r"\s*[:=]\s*\S{8,})")
+
+
+def _refuse_secret_shaped(value: Any, where: str) -> None:
+    """Secret-shaped evidence refuses, value never echoed."""
+    if isinstance(value, str):
+        if _SECRET_SHAPED.search(value):
+            raise ValueError(
+                f"secret-shaped value in {where}; audit "
+                "refused and the value is not echoed")
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            _refuse_secret_shaped(key, where)
+            _refuse_secret_shaped(item, where)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _refuse_secret_shaped(item, where)
+
+
+def _audit_finding(findings: list, code: str, *,
+                   seq: Any = None, envelope: Any = None,
+                   channel: Any = None, dedupe: Any = None,
+                   detail: str = "") -> None:
+    findings.append({
+        "code": code,
+        "severity": ALERT_DELIVERY_AUDIT_FINDINGS[code],
+        "seq": seq if isinstance(seq, int)
+        and not isinstance(seq, bool) else None,
+        "envelope_sha256": envelope if _is_hash(envelope)
+        else None,
+        # Only allowlist-shaped channel ids are echoed; a
+        # hostile channel string is named, never rendered.
+        "channel_id": channel if isinstance(channel, str)
+        and _ALERT_CHANNEL_ID.fullmatch(channel) else None,
+        "alert_dedupe_key": dedupe if _is_hash(dedupe)
+        else None,
+        "detail": detail[:300]})
+
+
+def audit_alert_delivery(digest: Any, policy: Any,
+                         receipts: Any, *,
+                         acknowledgements: Any = None,
+                         suppressions: Any = None,
+                         alert_first_seen: Any = None,
+                         now: str | None = None,
+                         cooldown_s: int = 3600,
+                         dead_letter_after: int = 3,
+                         audit_format: str = "json",
+                         ) -> dict[str, Any]:
+    """Audit delivery/escalation receipts; sends nothing.
+
+    Recomputes every receipt hash and chain link (a broken
+    chain is a finding, not a silent pass), re-derives the
+    expected envelopes and escalation tiers from the verified
+    digest + allowlist policy + first-seen ages, and checks
+    ack-not-fixed, fixture-never-live, channel allowlist,
+    dedupe/cooldown and partial/failed/dead-letter
+    completeness per envelope.
+    """
+    if audit_format not in ("json", "markdown", "html",
+                            "ascii"):
+        raise ValueError(
+            "audit_format must be json, markdown, html, or "
+            f"ascii, got {audit_format!r}")
+    cooldown_s = _bounded_int(
+        cooldown_s, "audit_cooldown_s", 0, MAX_AUDIT_COOLDOWN_S)
+    dead_letter_after = _bounded_int(
+        dead_letter_after, "audit_dead_letter_after", 1,
+        MAX_AUDIT_DEAD_LETTER_AFTER)
+    _refuse_secret_shaped(receipts, "delivery receipts")
+    _refuse_secret_shaped(policy, "delivery policy")
+    digest = _verify_alert_digest(digest)
+    parsed = _delivery_policy(policy)
+    if receipts is None:
+        receipts = []
+    if not isinstance(receipts, list) \
+            or len(receipts) > MAX_ALERT_DELIVERY_RECEIPTS:
+        raise ValueError(
+            "delivery receipts must be a list of at most "
+            f"{MAX_ALERT_DELIVERY_RECEIPTS}; refused, never "
+            "truncated into a shorter history")
+    moment = _parse_time(now) if now else datetime.now(
+        timezone.utc)
+    # Expected envelopes from digest+policy+age alone; prior
+    # receipts are the evidence under audit, never an input
+    # that can excuse itself.
+    plan = plan_alert_delivery(
+        digest, policy, alert_first_seen=alert_first_seen,
+        now=moment.isoformat())
+    expected = {e["envelope_sha256"]: e
+                for e in plan["envelopes"]}
+    decisions = {d["dedupe_key"]: d
+                 for d in plan["decisions"]}
+    alerts = {a["dedupe_key"]: a for a in digest["alerts"]}
+    findings: list[dict[str, Any]] = []
+    try:
+        acks = _verify_ack_chain(acknowledgements)
+    except ValueError:
+        acks = []
+        _audit_finding(
+            findings, "ack_chain_broken",
+            detail="acknowledgement chain does not recompute; "
+                   "ack state cannot be trusted")
+    try:
+        windows = _alert_suppressions(suppressions, moment)
+    except ValueError:
+        windows = []
+        _audit_finding(
+            findings, "ack_chain_broken",
+            detail="suppression receipts do not validate; "
+                   "quiet-period state cannot be trusted")
+    prev = "genesis"
+    prev_time = None
+    by_envelope: dict[str, list[dict]] = {}
+    for index, receipt in enumerate(receipts):
+        if not isinstance(receipt, dict):
+            _audit_finding(findings, "chain_format_invalid",
+                           seq=index + 1,
+                           detail="receipt is not an object")
+            continue
+        seq = receipt.get("seq")
+        env = receipt.get("envelope_sha256")
+        channel = receipt.get("channel_id")
+        dedupe = receipt.get("alert_dedupe_key")
+        status = receipt.get("status")
+        if receipt.get("format") \
+                != ALERT_DELIVERY_RECEIPT_FORMAT:
+            _audit_finding(findings, "chain_format_invalid",
+                           seq=seq, envelope=env,
+                           channel=channel, dedupe=dedupe,
+                           detail="receipt format is not the "
+                                  "delivery receipt format")
+        if seq != index + 1:
+            _audit_finding(findings, "chain_seq_gap", seq=seq,
+                           envelope=env, channel=channel,
+                           dedupe=dedupe,
+                           detail=f"expected seq {index + 1}")
+        if receipt.get("prev_receipt_sha256") != prev:
+            _audit_finding(findings, "chain_prev_mismatch",
+                           seq=seq, envelope=env,
+                           channel=channel, dedupe=dedupe,
+                           detail="prev_receipt_sha256 does not "
+                                  "match the previous receipt")
+        body = {k: v for k, v in receipt.items()
+                if k != "receipt_sha256"}
+        try:
+            recomputed = _sha(body)
+        except Exception:  # unhashable body is a finding
+            recomputed = None
+        if receipt.get("receipt_sha256") != recomputed:
+            _audit_finding(findings, "chain_hash_mismatch",
+                           seq=seq, envelope=env,
+                           channel=channel, dedupe=dedupe,
+                           detail="receipt hash does not "
+                                  "recompute; tampered or "
+                                  "forged receipt")
+        if _is_hash(receipt.get("receipt_sha256")):
+            prev = receipt["receipt_sha256"]
+        if status not in ALERT_DELIVERY_STATUSES:
+            _audit_finding(findings, "unknown_delivery_status",
+                           seq=seq, envelope=env,
+                           channel=channel, dedupe=dedupe,
+                           detail="status outside the closed "
+                                  "delivery vocabulary")
+        label = receipt.get("evidence_label")
+        live = receipt.get("live")
+        if label == "fixture" and (
+                live is True or status == "delivered_live"):
+            _audit_finding(findings, "fixture_as_live",
+                           seq=seq, envelope=env,
+                           channel=channel, dedupe=dedupe,
+                           detail="fixture delivery claimed "
+                                  "live; fixture is never live")
+        elif status == "delivered_live" and label != "live":
+            _audit_finding(
+                findings, "evidence_label_inconsistent",
+                seq=seq, envelope=env, channel=channel,
+                dedupe=dedupe,
+                detail="delivered_live without a live "
+                       "evidence label")
+        elif status == "delivered_fixture" \
+                and label != "fixture":
+            _audit_finding(
+                findings, "evidence_label_inconsistent",
+                seq=seq, envelope=env, channel=channel,
+                dedupe=dedupe,
+                detail="delivered_fixture without a fixture "
+                       "evidence label")
+        if live is not (status == "delivered_live"):
+            _audit_finding(findings, "live_flag_inconsistent",
+                           seq=seq, envelope=env,
+                           channel=channel, dedupe=dedupe,
+                           detail="live flag disagrees with "
+                                  "the delivery status")
+        if status in _DELIVERY_DELIVERED_STATUSES \
+                and not receipt.get("provider_ref"):
+            _audit_finding(findings, "provider_ref_missing",
+                           seq=seq, envelope=env,
+                           channel=channel, dedupe=dedupe,
+                           detail="delivered receipt carries "
+                                  "no provider reference")
+        if receipt.get("digest_receipt_sha256") \
+                != digest["digest_receipt_sha256"]:
+            _audit_finding(findings, "digest_receipt_mismatch",
+                           seq=seq, envelope=env,
+                           channel=channel, dedupe=dedupe,
+                           detail="receipt binds a different "
+                                  "digest than the audited one")
+        channel_row = parsed["channels"].get(channel) \
+            if isinstance(channel, str) else None
+        if channel_row is None:
+            _audit_finding(findings, "channel_not_allowlisted",
+                           seq=seq, envelope=env,
+                           channel=channel, dedupe=dedupe,
+                           detail="channel is not on the "
+                                  "allowlist policy")
+        else:
+            if receipt.get("channel_kind") \
+                    != channel_row["kind"]:
+                _audit_finding(
+                    findings, "channel_kind_mismatch",
+                    seq=seq, envelope=env, channel=channel,
+                    dedupe=dedupe,
+                    detail="channel kind disagrees with the "
+                           "allowlist policy")
+            if receipt.get("target_ref_sha256") \
+                    != channel_row["target_ref_sha256"]:
+                _audit_finding(
+                    findings, "target_ref_hash_mismatch",
+                    seq=seq, envelope=env, channel=channel,
+                    dedupe=dedupe,
+                    detail="target hash disagrees with the "
+                           "allowlisted target")
+            if status in _DELIVERY_DELIVERED_STATUSES \
+                    and not channel_row["enabled"]:
+                _audit_finding(
+                    findings, "disabled_channel_delivered",
+                    seq=seq, envelope=env, channel=channel,
+                    dedupe=dedupe,
+                    detail="delivery to a disabled channel")
+            alert = alerts.get(dedupe) \
+                if isinstance(dedupe, str) else None
+            if alert is not None and status in \
+                    _DELIVERY_DELIVERED_STATUSES and \
+                    alert["severity"] not in \
+                    channel_row["severities"]:
+                _audit_finding(
+                    findings,
+                    "severity_not_accepted_by_channel",
+                    seq=seq, envelope=env, channel=channel,
+                    dedupe=dedupe,
+                    detail="channel does not accept this "
+                           "alert severity")
+        if env not in expected and status in \
+                _DELIVERY_ATTEMPT_STATUSES:
+            _audit_finding(findings, "envelope_not_in_plan",
+                           seq=seq, envelope=env,
+                           channel=channel, dedupe=dedupe,
+                           detail="attempted envelope is not "
+                                  "re-derived from digest + "
+                                  "policy + age")
+        decision = decisions.get(dedupe) \
+            if isinstance(dedupe, str) else None
+        if decision is not None:
+            if receipt.get("escalation_level") \
+                    != decision["escalation_level"] and \
+                    status in _DELIVERY_ATTEMPT_STATUSES:
+                _audit_finding(
+                    findings, "escalation_tier_mismatch",
+                    seq=seq, envelope=env, channel=channel,
+                    dedupe=dedupe,
+                    detail="receipt escalation level "
+                           f"{receipt.get('escalation_level')!r} "
+                           "!= age-derived level "
+                           f"{decision['escalation_level']}")
+            if decision.get("age_unknown") and isinstance(
+                    receipt.get("escalation_level"), int) \
+                    and receipt["escalation_level"] > 0:
+                _audit_finding(
+                    findings, "age_unknown_escalated",
+                    seq=seq, envelope=env, channel=channel,
+                    dedupe=dedupe,
+                    detail="escalated with unknown alert age")
+            if decision["decision"] == \
+                    "below_min_severity" and status in \
+                    _DELIVERY_DELIVERED_STATUSES:
+                _audit_finding(
+                    findings, "below_min_severity_delivered",
+                    seq=seq, envelope=env, channel=channel,
+                    dedupe=dedupe,
+                    detail="delivered below the policy "
+                           "minimum severity")
+        alert = alerts.get(dedupe) \
+            if isinstance(dedupe, str) else None
+        if alert is not None and status in \
+                _DELIVERY_DELIVERED_STATUSES:
+            if alert["status"] == "acknowledged":
+                _audit_finding(
+                    findings, "delivered_while_acknowledged",
+                    seq=seq, envelope=env, channel=channel,
+                    dedupe=dedupe,
+                    detail="delivered while acknowledged; "
+                           "ack pauses delivery and is not "
+                           "a fix")
+            if alert["status"] == "suppressed":
+                _audit_finding(
+                    findings, "suppressed_delivered",
+                    seq=seq, envelope=env, channel=channel,
+                    dedupe=dedupe,
+                    detail="delivered during a receipted "
+                           "quiet period")
+            if alert.get("acknowledgement", {}).get(
+                    "status") == "fixed" or alert.get(
+                    "status") == "fixed":
+                _audit_finding(
+                    findings, "ack_counted_as_fixed",
+                    seq=seq, envelope=env, channel=channel,
+                    dedupe=dedupe,
+                    detail="acknowledgement counted as a fix")
+        attempted = None
+        try:
+            attempted = _parse_time(
+                receipt.get("attempted_at"))
+        except Exception:
+            _audit_finding(findings, "receipt_time_invalid",
+                           seq=seq, envelope=env,
+                           channel=channel, dedupe=dedupe,
+                           detail="attempted_at is not a "
+                                  "valid timestamp")
+        if attempted is not None:
+            if (attempted - moment).total_seconds() \
+                    > MAX_CLOCK_SKEW_S:
+                _audit_finding(
+                    findings, "receipt_time_future", seq=seq,
+                    envelope=env, channel=channel,
+                    dedupe=dedupe,
+                    detail="attempted_at is in the future")
+            if prev_time is not None \
+                    and attempted < prev_time:
+                _audit_finding(
+                    findings, "receipt_time_regression",
+                    seq=seq, envelope=env, channel=channel,
+                    dedupe=dedupe,
+                    detail="attempted_at goes backwards in "
+                           "the chain")
+            prev_time = attempted
+            if status in _DELIVERY_DELIVERED_STATUSES:
+                for ack in acks:
+                    if ack["alert_dedupe_key"] == dedupe \
+                            and _parse_time(
+                                ack["acknowledged_at"]) \
+                            <= attempted < _parse_time(
+                                ack["expires_at"]):
+                        _audit_finding(
+                            findings,
+                            "delivered_while_acknowledged",
+                            seq=seq, envelope=env,
+                            channel=channel, dedupe=dedupe,
+                            detail="delivered inside an "
+                                   "acknowledgement window; "
+                                   "ack is not a fix")
+                        break
+                for window in windows:
+                    if window["alert_dedupe_key"] in (
+                            None, dedupe) and window[
+                            "rule"] in ("*", alert["rule"]
+                                        if alert else None) \
+                            and _parse_time(
+                                window["starts_at"]) \
+                            <= attempted < _parse_time(
+                                window["ends_at"]):
+                        _audit_finding(
+                            findings, "suppressed_delivered",
+                            seq=seq, envelope=env,
+                            channel=channel, dedupe=dedupe,
+                            detail="delivered inside a "
+                                   "suppression window")
+                        break
+        if _is_hash(env):
+            by_envelope.setdefault(env, []).append(receipt)
+    # Per-envelope completeness, dedupe and cooldown.
+    for envelope_sha, envelope in expected.items():
+        rows = by_envelope.get(envelope_sha, [])
+        delivered_rows = [r for r in rows if r.get("status")
+                          in _DELIVERY_DELIVERED_STATUSES]
+        if len(delivered_rows) > 1:
+            _audit_finding(
+                findings, "duplicate_delivery",
+                envelope=envelope_sha,
+                channel=envelope["channel_id"],
+                dedupe=envelope["alert_dedupe_key"],
+                detail=f"{len(delivered_rows)} delivered "
+                       "receipts for one envelope; a "
+                       "delivered envelope is never re-sent")
+        attempts = []
+        for row in rows:
+            if row.get("status") in \
+                    _DELIVERY_ATTEMPT_STATUSES:
+                try:
+                    attempts.append(_parse_time(
+                        row.get("attempted_at")))
+                except Exception:
+                    pass
+        attempts.sort()
+        for earlier, later in zip(attempts, attempts[1:]):
+            gap = (later - earlier).total_seconds()
+            if 0 <= gap < cooldown_s:
+                _audit_finding(
+                    findings, "cooldown_violation",
+                    envelope=envelope_sha,
+                    channel=envelope["channel_id"],
+                    dedupe=envelope["alert_dedupe_key"],
+                    detail=f"sender attempts {int(gap)}s "
+                           f"apart inside the {cooldown_s}s "
+                           "cooldown")
+                break
+        if not rows:
+            _audit_finding(
+                findings, "missing_receipt_for_envelope",
+                envelope=envelope_sha,
+                channel=envelope["channel_id"],
+                dedupe=envelope["alert_dedupe_key"],
+                detail="expected envelope has no delivery "
+                       "receipt at all")
+            if envelope["escalation_level"] > 0:
+                _audit_finding(
+                    findings, "escalation_channel_missing",
+                    envelope=envelope_sha,
+                    channel=envelope["channel_id"],
+                    dedupe=envelope["alert_dedupe_key"],
+                    detail="escalation envelope was never "
+                           "attempted")
+        elif not delivered_rows:
+            failed = [r for r in rows if r.get("status") in (
+                "failed", "rung_down_sender_exception",
+                "rung_down_sender_result_invalid",
+                "rung_down_no_sender_injected")]
+            dead = [r for r in rows
+                    if r.get("status") == "dead_letter"]
+            if len(failed) >= dead_letter_after and not dead:
+                _audit_finding(
+                    findings, "dead_letter_missing",
+                    envelope=envelope_sha,
+                    channel=envelope["channel_id"],
+                    dedupe=envelope["alert_dedupe_key"],
+                    detail=f"{len(failed)} failed/rung-down "
+                           "attempts and no dead-letter "
+                           "receipt; failure is not parked "
+                           "anywhere named")
+            elif not dead:
+                _audit_finding(
+                    findings, "incomplete_delivery",
+                    envelope=envelope_sha,
+                    channel=envelope["channel_id"],
+                    dedupe=envelope["alert_dedupe_key"],
+                    detail="envelope attempted but never "
+                           "delivered and not dead-lettered")
+    # Partial delivery per alert: some channels delivered,
+    # others not, is named rather than rounded up.
+    per_alert: dict[str, list[bool]] = {}
+    for envelope_sha, envelope in expected.items():
+        rows = by_envelope.get(envelope_sha, [])
+        per_alert.setdefault(
+            envelope["alert_dedupe_key"], []).append(
+            any(r.get("status")
+                in _DELIVERY_DELIVERED_STATUSES
+                for r in rows))
+    for dedupe, states in per_alert.items():
+        if any(states) and not all(states):
+            _audit_finding(
+                findings, "partial_delivery", dedupe=dedupe,
+                detail=f"{sum(states)}/{len(states)} "
+                       "envelopes delivered for this alert; "
+                       "partial is not delivered")
+    findings.sort(key=lambda f: (
+        ALERT_SEVERITIES.index(f["severity"]), f["code"],
+        f["seq"] or 0, f["envelope_sha256"] or ""))
+    by_severity = {sev: 0 for sev in ALERT_SEVERITIES}
+    by_code: dict[str, int] = {}
+    for finding in findings:
+        by_severity[finding["severity"]] += 1
+        by_code[finding["code"]] = \
+            by_code.get(finding["code"], 0) + 1
+    verdict = "clean" if not findings else "findings"
+    policy_sha = _sha({
+        "channels": plan["channels"],
+        "escalation_tiers": plan["escalation_tiers"],
+        "min_severity": plan["min_severity"]})
+    report: dict[str, Any] = {
+        "ok": True, "organ": "verification_fabric",
+        "action": "alert_delivery_audit",
+        "format": ALERT_DELIVERY_AUDIT_FORMAT,
+        "checked_at": moment.isoformat(),
+        "verdict": verdict,
+        "digest_receipt_sha256":
+            digest["digest_receipt_sha256"],
+        "policy_sha256": policy_sha,
+        "plan_receipt_sha256": plan["plan_receipt_sha256"],
+        "receipts_audited": len(receipts),
+        "chain_head_sha256": prev,
+        "expected_envelopes": len(expected),
+        "escalated_alerts": plan["escalated_alerts"],
+        "cooldown_s": cooldown_s,
+        "dead_letter_after": dead_letter_after,
+        "findings": findings,
+        "findings_total": len(findings),
+        "findings_by_severity": by_severity,
+        "findings_by_code": by_code,
+        "finding_vocabulary":
+            dict(ALERT_DELIVERY_AUDIT_FINDINGS),
+        "delivery": "audit_only_no_external_send",
+        "authority": "none: unkeyed hash receipt over the "
+                     "findings, not a signature and not "
+                     "live-delivery proof",
+        "plain_summary": (
+            f"delivery audit {verdict}: {len(receipts)} "
+            f"receipt(s) against {len(expected)} expected "
+            f"envelope(s), {len(findings)} finding(s) "
+            f"({by_severity['critical']} critical, "
+            f"{by_severity['high']} high); ack is never a "
+            "fix, fixture is never live, and the audit "
+            "sent nothing."),
+        "honesty": "the audit recomputes hashes and "
+                   "re-derives envelopes from the supplied "
+                   "digest/policy/ages; a clean audit over "
+                   "supplied evidence is not proof a sender "
+                   "really delivered, and no authority is "
+                   "minted",
+    }
+    report["audit_receipt_sha256"] = _sha(
+        _audit_receipt_body(report))
+    if audit_format != "json":
+        rendered = render_alert_delivery_audit(
+            report, audit_format)
+        report["rendered"] = {
+            "format": audit_format, "content": rendered,
+            "bytes": len(rendered.encode()),
+            "sha256": hashlib.sha256(
+                rendered.encode()).hexdigest()}
+    else:
+        report["rendered"] = None
+    return report
+
+
+def _audit_receipt_body(report: dict[str, Any]) -> dict:
+    return {
+        "format": report.get("format"),
+        "checked_at": report.get("checked_at"),
+        "verdict": report.get("verdict"),
+        "digest_receipt_sha256":
+            report.get("digest_receipt_sha256"),
+        "policy_sha256": report.get("policy_sha256"),
+        "plan_receipt_sha256":
+            report.get("plan_receipt_sha256"),
+        "receipts_audited": report.get("receipts_audited"),
+        "chain_head_sha256": report.get("chain_head_sha256"),
+        "expected_envelopes": report.get("expected_envelopes"),
+        "cooldown_s": report.get("cooldown_s"),
+        "dead_letter_after": report.get("dead_letter_after"),
+        "findings": report.get("findings"),
+        "findings_by_severity":
+            report.get("findings_by_severity"),
+        "findings_by_code": report.get("findings_by_code"),
+    }
+
+
+def verify_alert_delivery_audit(report: Any) -> dict[str, Any]:
+    """Recompute an audit receipt; forged authority refused.
+
+    The receipt is an unkeyed hash: recomputation proves the
+    report is internally consistent, never that it was signed
+    or that delivery really happened.  Any claim of signed /
+    authenticated / live authority, a verdict or count that
+    disagrees with the findings, a finding outside the closed
+    vocabulary, or a hash mismatch is refused by name.
+    """
+    _refuse_secret_shaped(report, "delivery audit report")
+    if not isinstance(report, dict) \
+            or report.get("format") \
+            != ALERT_DELIVERY_AUDIT_FORMAT:
+        raise ValueError(
+            f"audit verify needs a "
+            f"{ALERT_DELIVERY_AUDIT_FORMAT} report")
+    for claim in ("signed", "authenticated", "signature",
+                  "live_delivery_proven", "authority_granted"):
+        if report.get(claim):
+            raise ValueError(
+                f"forged authority: audit reports carry no "
+                f"{claim!r} claim; the receipt is an unkeyed "
+                "hash, not a signature")
+    authority = report.get("authority")
+    if not isinstance(authority, str) \
+            or not authority.startswith("none:"):
+        raise ValueError(
+            "forged authority: audit authority must read "
+            "'none: ...'; no authority is minted")
+    findings = report.get("findings")
+    if not isinstance(findings, list):
+        raise ValueError("audit findings must be a list")
+    by_severity = {sev: 0 for sev in ALERT_SEVERITIES}
+    by_code: dict[str, int] = {}
+    for finding in findings:
+        if not isinstance(finding, dict) \
+                or finding.get("code") not in \
+                ALERT_DELIVERY_AUDIT_FINDINGS:
+            raise ValueError(
+                "finding code outside the closed audit "
+                "vocabulary; refused")
+        if finding.get("severity") != \
+                ALERT_DELIVERY_AUDIT_FINDINGS[
+                    finding["code"]]:
+            raise ValueError(
+                "finding severity disagrees with the closed "
+                "vocabulary; refused")
+        by_severity[finding["severity"]] += 1
+        by_code[finding["code"]] = \
+            by_code.get(finding["code"], 0) + 1
+    if report.get("findings_total") != len(findings) \
+            or report.get("findings_by_severity") \
+            != by_severity \
+            or report.get("findings_by_code") != by_code:
+        raise ValueError(
+            "audit counts disagree with the findings; "
+            "refused")
+    verdict = "clean" if not findings else "findings"
+    if report.get("verdict") != verdict:
+        raise ValueError(
+            "audit verdict disagrees with the findings; a "
+            "clean verdict over findings is forged")
+    if report.get("audit_receipt_sha256") != _sha(
+            _audit_receipt_body(report)):
+        raise ValueError(
+            "audit receipt hash mismatch; a tampered audit "
+            "report is refused")
+    return {
+        "ok": True, "organ": "verification_fabric",
+        "action": "alert_delivery_audit_verify",
+        "format": ALERT_DELIVERY_AUDIT_FORMAT,
+        "valid": True, "verdict": verdict,
+        "findings_total": len(findings),
+        "findings_by_severity": by_severity,
+        "audit_receipt_sha256":
+            report["audit_receipt_sha256"],
+        "chain_head_sha256": report.get("chain_head_sha256"),
+        "authority": "none: recomputation proves internal "
+                     "consistency only, not signature or "
+                     "live delivery",
+        "plain_summary": (
+            f"delivery audit receipt recomputes: verdict "
+            f"{verdict}, {len(findings)} finding(s); no "
+            "authority is minted by recomputation."),
+    }
+
+
+def render_alert_delivery_audit(report: dict[str, Any],
+                                audit_format: str) -> str:
+    """Deterministic escaped audit digest; sends nothing."""
+    if audit_format not in ("markdown", "html", "ascii"):
+        raise ValueError(
+            "audit render format must be markdown, html, or "
+            f"ascii, got {audit_format!r}")
+    rows = report["findings"][:100]
+    truncated = max(0, len(report["findings"]) - len(rows))
+    if audit_format == "markdown":
+        lines = [
+            "# Proof alert delivery audit (not sent)", "",
+            f"- {_md_escape(report['plain_summary'])}",
+            f"- Verdict: {report['verdict']}",
+            f"- Receipt: `{report['audit_receipt_sha256']}`",
+            f"- Chain head: `{report['chain_head_sha256']}`",
+            "", "| Severity | Finding | Channel | Detail |",
+            "| --- | --- | --- | --- |"]
+        lines += [
+            f"| {f['severity']} | {_md_escape(f['code'])} | "
+            f"{_md_escape(f['channel_id'] or '-')} | "
+            f"{_md_escape(f['detail'])} |" for f in rows]
+        if truncated:
+            lines.append(
+                f"\n_{truncated} more findings not rendered; "
+                "the receipt binds the full set._")
+        lines += ["", f"_{_md_escape(report['honesty'])}_"]
+        rendered = "\n".join(lines) + "\n"
+    elif audit_format == "html":
+        esc = html.escape
+        body = "".join(
+            f"<tr><td>{esc(f['severity'])}</td>"
+            f"<td>{esc(f['code'])}</td>"
+            f"<td>{esc(f['channel_id'] or '-')}</td>"
+            f"<td>{esc(f['detail'])}</td></tr>" for f in rows)
+        note = (f"<p>{truncated} more findings not rendered; "
+                "the receipt binds the full set.</p>"
+                if truncated else "")
+        rendered = (
+            "<section class=\"proof-alert-delivery-audit\">"
+            "<h1>Proof alert delivery audit (not sent)</h1>"
+            f"<p>{esc(report['plain_summary'])}</p>"
+            f"<p>Verdict: {esc(report['verdict'])}</p>"
+            f"<p>Receipt: <code>"
+            f"{esc(report['audit_receipt_sha256'])}</code></p>"
+            "<table><thead><tr><th>Severity</th>"
+            "<th>Finding</th><th>Channel</th><th>Detail</th>"
+            f"</tr></thead><tbody>{body}</tbody></table>"
+            f"{note}<p>{esc(report['honesty'])}</p>"
+            "</section>\n")
+    else:
+        lines = [
+            "Proof alert delivery audit (not sent)",
+            _ascii_text(report["plain_summary"]),
+            f"Verdict: {report['verdict']}",
+            f"Receipt: {report['audit_receipt_sha256']}",
+            f"Chain head: {report['chain_head_sha256']}", ""]
+        lines += [
+            f"  [{f['severity']}] {f['code']} "
+            f"({f['channel_id'] or '-'}): "
+            f"{_ascii_text(f['detail'])}" for f in rows]
+        if truncated:
+            lines.append(
+                f"  ... {truncated} more findings not "
+                "rendered; the receipt binds the full set")
+        lines += ["", _ascii_text(report["honesty"])]
+        rendered = "\n".join(lines) + "\n"
+    if len(rendered.encode()) > MAX_DASHBOARD_RENDER_BYTES:
+        raise ValueError(
+            f"audit rendering {len(rendered.encode())} bytes "
+            f"exceeds cap {MAX_DASHBOARD_RENDER_BYTES}; "
+            "refused, never truncated mid-table")
+    return rendered
+
+
 def _live_specs() -> dict[str, dict[str, Any]]:
     return resolve_registry(_build_live_registry())["specs"]
 
@@ -6175,6 +6992,22 @@ def parse_plain(text: str) -> dict[str, Any] | None:
         action = {"verify": "run", "test": "run", "fuzz": "fuzz",
                   "mutate": "mutate"}.get(verb, "contract")
         return {"action": action, "tool": tool, "seed": seed}
+    if "alert" in cleaned and "deliver" in cleaned \
+            and "audit" in cleaned:
+        # Audit is a read over supplied receipts; plain words
+        # never send, and verify/recompute only recomputes
+        # the audit receipt.
+        if "verify" in cleaned or "recompute" in cleaned:
+            return {"action": "alert_delivery_audit_verify",
+                    "seed": seed}
+        fmt = ("markdown" if re.search(r"\b(markdown|md)\b",
+                                       cleaned)
+               else "html" if "html" in cleaned
+               else "ascii" if re.search(
+                   r"\b(ascii|text)\b", cleaned)
+               else "json")
+        return {"action": "alert_delivery_audit",
+                "seed": seed, "audit_format": fmt}
     if "alert" in cleaned and "deliver" in cleaned:
         # Plain words plan delivery only; sending needs named
         # authorization and an injected sender over POST, never
@@ -6286,7 +7119,9 @@ READ_ACTIONS = ("status", "contract", "generate", "mutate",
                 "sweep", "live_sweep", "ledger_summary",
                 "ledger_latest", "ledger_stale", "ledger_export",
                 "ledger_paydown_plan", "dashboard", "alerts",
-                "alert_delivery_plan")
+                "alert_delivery_plan",
+                "alert_delivery_audit",
+                "alert_delivery_audit_verify")
 EXECUTE_ACTIONS = ("run", "fuzz", "sweep_run", "live_sweep_run",
                    "ledger_import", "ledger_paydown_run",
                    "alert_ack", "alert_deliver")
@@ -6318,6 +7153,7 @@ def resolve_action(action: str = "status", text: str = "",
                 "'stale proofs', 'proof coverage dashboard "
                 "markdown', 'proof trend alerts "
                 "markdown', 'proof alert delivery plan', "
+                "'proof alert delivery audit', "
                 "or 'proof status'")
         if normalized not in ("ask", "status") \
                 and parsed["action"] != normalized:
@@ -6330,7 +7166,7 @@ def resolve_action(action: str = "status", text: str = "",
                     "seed": parsed.get("seed", seed)}
         for key in ("cap", "max_age_s", "offset",
                     "dashboard_format",
-                    "alert_format"):
+                    "alert_format", "audit_format"):
             if key in parsed:
                 resolved[key] = parsed[key]
         return resolved
@@ -6406,6 +7242,11 @@ def verification_fabric(action: str = "status", *, tool: str = "",
                         authorized: bool = False,
                         external_authorized: bool = False,
                         sender: Any = None,
+                        delivery_digest: Any = None,
+                        delivery_audit: Any = None,
+                        audit_cooldown_s: int = 3600,
+                        audit_dead_letter_after: int = 3,
+                        audit_format: str = "json",
                         now: str | None = None) -> dict[str, Any]:
     try:
         resolved = resolve_action(action, text, tool, seed)
@@ -6421,6 +7262,8 @@ def verification_fabric(action: str = "status", *, tool: str = "",
             "dashboard_format", dashboard_format)
         alert_format = resolved.get(
             "alert_format", alert_format)
+        audit_format = resolved.get(
+            "audit_format", audit_format)
         if action == "status":
             return {
                 "ok": True, "organ": "verification_fabric",
@@ -6471,7 +7314,11 @@ def verification_fabric(action: str = "status", *, tool: str = "",
                     "max_alert_channels":
                         MAX_ALERT_CHANNELS,
                     "max_alert_escalation_tiers":
-                        MAX_ALERT_ESCALATION_TIERS},
+                        MAX_ALERT_ESCALATION_TIERS,
+                    "alert_delivery_audit_findings":
+                        dict(ALERT_DELIVERY_AUDIT_FINDINGS),
+                    "max_audit_cooldown_s":
+                        MAX_AUDIT_COOLDOWN_S},
                 "registry_cached": "registry" in _REGISTRY_CACHE,
                 "honesty": (
                     "unsafe/unallowlisted tools contract-only, "
@@ -6482,8 +7329,32 @@ def verification_fabric(action: str = "status", *, tool: str = "",
                     "unauthenticated recorded claims (unkeyed "
                     "hash chain), import extend-only"),
             }
+        if action == "alert_delivery_audit_verify":
+            if delivery_audit is None:
+                return _err(
+                    "alert delivery audit verify needs the "
+                    "delivery_audit report to recompute; "
+                    "nothing is trusted without it")
+            return verify_alert_delivery_audit(delivery_audit)
+        if action == "alert_delivery_audit" \
+                and delivery_digest is not None:
+            if delivery_policy is None:
+                return _err(
+                    "alert delivery audit needs an explicit "
+                    "allowlist delivery_policy; no channel "
+                    "is invented")
+            return audit_alert_delivery(
+                delivery_digest, delivery_policy,
+                delivery_receipts,
+                acknowledgements=acknowledgements,
+                suppressions=suppressions,
+                alert_first_seen=alert_first_seen, now=now,
+                cooldown_s=audit_cooldown_s,
+                dead_letter_after=audit_dead_letter_after,
+                audit_format=audit_format)
         if action in ("alerts", "alert_ack",
-                      "alert_delivery_plan", "alert_deliver"):
+                      "alert_delivery_plan", "alert_deliver",
+                      "alert_delivery_audit"):
             book = ledger if ledger is not None else _LEDGER
             # Prior snapshots ride in from the caller; the
             # current dashboard is built read-only (injected
@@ -6543,7 +7414,8 @@ def verification_fabric(action: str = "status", *, tool: str = "",
             # keep the absent-cap None sentinel -> 64.
             alert_cap = (MAX_ALERT_PAGE
                          if action in ("alert_delivery_plan",
-                                       "alert_deliver")
+                                       "alert_deliver",
+                                       "alert_delivery_audit")
                          else 64 if cap is None else cap)
             digest = proof_trend_alerts(
                 chain, thresholds=thresholds,
@@ -6558,12 +7430,25 @@ def verification_fabric(action: str = "status", *, tool: str = "",
                     current_dash["denominator"]
                 return digest
             if action in ("alert_delivery_plan",
-                          "alert_deliver"):
+                          "alert_deliver",
+                          "alert_delivery_audit"):
                 if delivery_policy is None:
                     return _err(
                         "alert delivery needs an explicit "
                         "allowlist delivery_policy; no channel "
                         "is invented and nothing is sent")
+                if action == "alert_delivery_audit":
+                    return audit_alert_delivery(
+                        digest, delivery_policy,
+                        delivery_receipts,
+                        acknowledgements=acknowledgements,
+                        suppressions=suppressions,
+                        alert_first_seen=alert_first_seen,
+                        now=now,
+                        cooldown_s=audit_cooldown_s,
+                        dead_letter_after=
+                        audit_dead_letter_after,
+                        audit_format=audit_format)
                 if action == "alert_delivery_plan":
                     return plan_alert_delivery(
                         digest, delivery_policy,
@@ -6898,7 +7783,16 @@ def register(registry: Any) -> None:
             "never live, ack pauses delivery but is not a "
             "fix, unacked critical/high age-tier escalation, "
             "hash-chained delivery receipts, delivered "
-            "envelopes never re-sent). "
+            "envelopes never re-sent), and a read-only "
+            "delivery audit (chain recomputation, "
+            "ack-not-fixed and fixture-never-live critical "
+            "findings, allowlist/escalation-tier/dedupe/"
+            "cooldown and partial/failed/dead-letter "
+            "completeness in a closed finding vocabulary, "
+            "secret-shaped evidence refused without echo, "
+            "escaped digest, unkeyed audit receipt with a "
+            "verify action refusing forged authority; "
+            "audit sends and appends nothing). "
             "This tool is not read-only: "
             "run/fuzz/sweep_run/live_sweep_run/"
             "ledger_paydown_run execute "
@@ -6914,7 +7808,9 @@ def register(registry: Any) -> None:
             "ledger_summary|ledger_latest|ledger_stale|"
             "ledger_export|ledger_import|ledger_paydown_plan|"
             "ledger_paydown_run|dashboard|alerts|alert_ack|"
-            "alert_delivery_plan|alert_deliver>; "
+            "alert_delivery_plan|alert_deliver|"
+            "alert_delivery_audit|"
+            "alert_delivery_audit_verify>; "
             "plain words via "
             "text='verify tool <name> seed 7', 'fuzz <name>', "
             "'sweep registry proofs', 'live registry proof "
@@ -6922,10 +7818,12 @@ def register(registry: Any) -> None:
             "'proof ledger summary', 'plan stale proof "
             "paydown', 'run pay down stale proofs', 'proof "
             "coverage dashboard markdown', 'proof trend "
-            "alerts markdown', or 'proof alert delivery "
-            "plan' (negation/plan-only never executes; "
-            "dashboard/alerts/delivery-plan never execute, "
-            "plain words never send). Caps "
+            "alerts markdown', 'proof alert delivery "
+            "plan', or 'proof alert delivery audit' "
+            "(negation/plan-only never executes; "
+            "dashboard/alerts/delivery-plan/audit never "
+            "execute or send, plain words never send). "
+            "Caps "
             "refuse, never clamp."),
         capability=Capability.VERIFY_RUN,
         annotations={"read_only": False, "destructive": False,

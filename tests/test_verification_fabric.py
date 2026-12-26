@@ -2906,5 +2906,524 @@ class AlertDeliveryTests(unittest.TestCase):
         self.assertIn("team_chat",
                       status["bounds"]["alert_channel_kinds"])
 
+
+class AlertDeliveryAuditTests(unittest.TestCase):
+    NOW = "2026-01-03T00:00:00+00:00"
+
+    def _setup(self):
+        base = AlertDeliveryTests()
+        digest = base._digest()
+        policy = base._policy()
+        return digest, policy
+
+    def _delivered(self, digest, policy, label="live",
+                   **kwargs):
+        from nomorals.tools.verification_fabric import (
+            deliver_alert_digest)
+        return deliver_alert_digest(
+            digest, policy, authorized=True,
+            external_authorized=True,
+            sender=lambda e: {
+                "status": "delivered",
+                "evidence_label": label,
+                "provider_ref": "ref-1"},
+            now=self.NOW, **kwargs)
+
+    def _codes(self, report):
+        return {f["code"] for f in report["findings"]}
+
+    def _rechain(self, receipts):
+        # Recompute hashes so a forged receipt is chain-valid
+        # and only the semantic audit can catch it.
+        from nomorals.tools.verification_fabric import _sha
+        out, prev = [], "genesis"
+        for index, receipt in enumerate(receipts):
+            body = {k: v for k, v in receipt.items()
+                    if k != "receipt_sha256"}
+            body["seq"] = index + 1
+            body["prev_receipt_sha256"] = prev
+            body["receipt_sha256"] = _sha(body)
+            prev = body["receipt_sha256"]
+            out.append(body)
+        return out
+
+    def test_clean_audit_and_verify_recomputation(self):
+        from nomorals.tools.verification_fabric import (
+            audit_alert_delivery,
+            verify_alert_delivery_audit)
+        digest, policy = self._setup()
+        report = self._delivered(digest, policy)
+        audit = audit_alert_delivery(
+            digest, policy, report["receipts"], now=self.NOW)
+        self.assertTrue(audit["ok"], audit)
+        self.assertEqual(audit["verdict"], "clean", audit)
+        self.assertEqual(audit["findings"], [])
+        self.assertEqual(audit["delivery"],
+                         "audit_only_no_external_send")
+        self.assertTrue(audit["authority"].startswith("none:"))
+        verified = verify_alert_delivery_audit(audit)
+        self.assertTrue(verified["valid"], verified)
+        self.assertEqual(verified["verdict"], "clean")
+        # Duplicate-skipped re-delivery stays clean.
+        from nomorals.tools.verification_fabric import (
+            deliver_alert_digest)
+        second = deliver_alert_digest(
+            digest, policy, authorized=True,
+            external_authorized=True,
+            sender=lambda e: {"status": "delivered",
+                              "evidence_label": "live",
+                              "provider_ref": "ref-2"},
+            prior_receipts=report["receipts"], now=self.NOW)
+        audit2 = audit_alert_delivery(
+            digest, policy, second["receipts"], now=self.NOW)
+        self.assertEqual(audit2["verdict"], "clean", audit2)
+
+    def test_chain_tamper_findings_not_silent_pass(self):
+        from nomorals.tools.verification_fabric import (
+            audit_alert_delivery)
+        digest, policy = self._setup()
+        receipts = [dict(r) for r in
+                    self._delivered(digest, policy)["receipts"]]
+        receipts[0]["channel_id"] = "mallory"
+        audit = audit_alert_delivery(
+            digest, policy, receipts, now=self.NOW)
+        self.assertEqual(audit["verdict"], "findings")
+        self.assertIn("chain_hash_mismatch",
+                      self._codes(audit))
+        self.assertIn("channel_not_allowlisted",
+                      self._codes(audit))
+        critical = [f for f in audit["findings"]
+                    if f["severity"] == "critical"]
+        self.assertTrue(critical)
+        gapped = receipts[1:]
+        audit2 = audit_alert_delivery(
+            digest, policy, gapped, now=self.NOW)
+        self.assertIn("chain_seq_gap", self._codes(audit2))
+        self.assertIn("missing_receipt_for_envelope",
+                      self._codes(audit2))
+
+    def test_fixture_as_live_critical(self):
+        from nomorals.tools.verification_fabric import (
+            audit_alert_delivery)
+        digest, policy = self._setup()
+        fixture = self._delivered(digest, policy,
+                                  label="fixture")
+        clean = audit_alert_delivery(
+            digest, policy, fixture["receipts"],
+            now=self.NOW)
+        self.assertEqual(clean["verdict"], "clean", clean)
+        forged = [dict(r, status="delivered_live", live=True)
+                  for r in fixture["receipts"]]
+        audit = audit_alert_delivery(
+            digest, policy, self._rechain(forged),
+            now=self.NOW)
+        self.assertIn("fixture_as_live", self._codes(audit))
+        finding = next(f for f in audit["findings"]
+                       if f["code"] == "fixture_as_live")
+        self.assertEqual(finding["severity"], "critical")
+
+    def test_delivered_while_acknowledged_critical(self):
+        from nomorals.tools.verification_fabric import (
+            audit_alert_delivery)
+        prior, current = AlertTests()._pair()
+        digest = proof_trend_alerts(
+            [prior, current], now=self.NOW)
+        target = digest["alerts"][0]
+        ack = acknowledge_proof_alert(
+            target, actor="anu", reason="seen",
+            expires_at="2026-01-10T00:00:00+00:00",
+            now=self.NOW)
+        marked = proof_trend_alerts(
+            [prior, current],
+            acknowledgements=ack["acknowledgements"],
+            now=self.NOW)
+        _, policy = self._setup()
+        # Receipts from the pre-ack digest, audited against
+        # the acknowledged digest + ack chain.
+        report = self._delivered(digest, policy)
+        audit = audit_alert_delivery(
+            marked, policy, report["receipts"],
+            acknowledgements=ack["acknowledgements"],
+            now=self.NOW)
+        self.assertIn("delivered_while_acknowledged",
+                      self._codes(audit))
+        self.assertIn("ack is never a fix",
+                      audit["plain_summary"])
+
+    def test_escalation_tier_and_channel_missing(self):
+        from nomorals.tools.verification_fabric import (
+            audit_alert_delivery)
+        digest, policy = self._setup()
+        critical = next(a for a in digest["alerts"]
+                        if a["severity"] == "critical")
+        first_seen = {critical["dedupe_key"]:
+                      "2026-01-01T00:00:00+00:00"}
+        # Delivered at level 0 (no age), audited with age:
+        # tier mismatch + escalation envelopes missing.
+        report = self._delivered(digest, policy)
+        audit = audit_alert_delivery(
+            digest, policy, report["receipts"],
+            alert_first_seen=first_seen, now=self.NOW)
+        self.assertIn("escalation_tier_mismatch",
+                      self._codes(audit))
+        self.assertIn("missing_receipt_for_envelope",
+                      self._codes(audit))
+        # Correctly escalated delivery audits clean.
+        escalated = self._delivered(
+            digest, policy, alert_first_seen=first_seen)
+        clean = audit_alert_delivery(
+            digest, policy, escalated["receipts"],
+            alert_first_seen=first_seen, now=self.NOW)
+        self.assertEqual(clean["verdict"], "clean", clean)
+        self.assertGreaterEqual(clean["escalated_alerts"], 1)
+
+    def test_partial_failed_dead_letter_completeness(self):
+        from nomorals.tools.verification_fabric import (
+            audit_alert_delivery, deliver_alert_digest)
+        digest, policy = self._setup()
+        calls = {"n": 0}
+
+        def flaky(envelope):
+            calls["n"] += 1
+            if envelope["channel_id"] == "oncall":
+                return {"status": "failed",
+                        "evidence_label": "live",
+                        "detail": "rejected"}
+            return {"status": "delivered",
+                    "evidence_label": "live",
+                    "provider_ref": "ref-1"}
+
+        receipts = None
+        for _ in range(3):
+            report = deliver_alert_digest(
+                digest, policy, authorized=True,
+                external_authorized=True, sender=flaky,
+                prior_receipts=receipts, now=self.NOW)
+            receipts = report["receipts"]
+        audit = audit_alert_delivery(
+            digest, policy, receipts, now=self.NOW,
+            cooldown_s=0)
+        codes = self._codes(audit)
+        self.assertIn("partial_delivery", codes)
+        self.assertIn("dead_letter_missing", codes)
+        # One failure only: incomplete, not dead-letter.
+        one = deliver_alert_digest(
+            digest, policy, authorized=True,
+            external_authorized=True, sender=flaky,
+            now=self.NOW)
+        audit2 = audit_alert_delivery(
+            digest, policy, one["receipts"], now=self.NOW)
+        self.assertIn("incomplete_delivery",
+                      self._codes(audit2))
+        self.assertNotIn("dead_letter_missing",
+                         self._codes(audit2))
+        # No receipts at all: every envelope missing.
+        empty = audit_alert_delivery(
+            digest, policy, [], now=self.NOW)
+        self.assertIn("missing_receipt_for_envelope",
+                      self._codes(empty))
+        self.assertEqual(empty["verdict"], "findings")
+
+    def test_duplicate_delivery_and_cooldown(self):
+        from nomorals.tools.verification_fabric import (
+            audit_alert_delivery, deliver_alert_digest)
+        digest, policy = self._setup()
+        first = self._delivered(digest, policy)
+        # Forge a second delivered receipt per envelope by
+        # re-delivering without the prior chain, then
+        # concatenating and rechaining.
+        again = self._delivered(digest, policy)
+        doubled = self._rechain(
+            first["receipts"] + again["receipts"])
+        audit = audit_alert_delivery(
+            digest, policy, doubled, now=self.NOW)
+        self.assertIn("duplicate_delivery",
+                      self._codes(audit))
+        self.assertIn("cooldown_violation",
+                      self._codes(audit))
+        # Failed retries inside cooldown violate; spaced
+        # retries with cooldown 0 do not.
+        failing = lambda e: {"status": "failed",  # noqa: E731
+                             "evidence_label": "live"}
+        r1 = deliver_alert_digest(
+            digest, policy, authorized=True,
+            external_authorized=True, sender=failing,
+            now=self.NOW)
+        r2 = deliver_alert_digest(
+            digest, policy, authorized=True,
+            external_authorized=True, sender=failing,
+            prior_receipts=r1["receipts"], now=self.NOW)
+        audit2 = audit_alert_delivery(
+            digest, policy, r2["receipts"], now=self.NOW,
+            cooldown_s=3600)
+        self.assertIn("cooldown_violation",
+                      self._codes(audit2))
+        audit3 = audit_alert_delivery(
+            digest, policy, r2["receipts"], now=self.NOW,
+            cooldown_s=0)
+        self.assertNotIn("cooldown_violation",
+                         self._codes(audit3))
+
+    def test_allowlist_kind_target_disabled_severity(self):
+        from nomorals.tools.verification_fabric import (
+            audit_alert_delivery)
+        digest, policy = self._setup()
+        receipts = [dict(r) for r in
+                    self._delivered(digest, policy)["receipts"]]
+        receipts[0]["channel_kind"] = "email"
+        receipts[0]["target_ref_sha256"] = "0" * 64
+        audit = audit_alert_delivery(
+            digest, policy, self._rechain(receipts),
+            now=self.NOW)
+        self.assertIn("channel_kind_mismatch",
+                      self._codes(audit))
+        self.assertIn("target_ref_hash_mismatch",
+                      self._codes(audit))
+        disabled = AlertDeliveryTests()._policy()
+        disabled["channels"][0]["enabled"] = False
+        audit2 = audit_alert_delivery(
+            digest, disabled,
+            self._delivered(digest, policy)["receipts"],
+            now=self.NOW)
+        self.assertIn("disabled_channel_delivered",
+                      self._codes(audit2))
+
+    def test_secret_shaped_refused_no_echo(self):
+        from nomorals.tools.verification_fabric import (
+            audit_alert_delivery,
+            verify_alert_delivery_audit)
+        digest, policy = self._setup()
+        receipts = [dict(r) for r in
+                    self._delivered(digest, policy)["receipts"]]
+        secret = "sk-" + "a" * 32
+        receipts[0]["detail"] = f"sender said {secret}"
+        with self.assertRaises(ValueError) as ctx:
+            audit_alert_delivery(
+                digest, policy, self._rechain(receipts),
+                now=self.NOW)
+        self.assertNotIn(secret, str(ctx.exception))
+        self.assertIn("not echoed", str(ctx.exception))
+        bad_policy = AlertDeliveryTests()._policy()
+        bad_policy["channels"][0]["target_ref"] = (
+            "token=" + "b" * 24)
+        with self.assertRaises(ValueError) as ctx2:
+            audit_alert_delivery(
+                digest, bad_policy, [], now=self.NOW)
+        self.assertNotIn("b" * 24, str(ctx2.exception))
+        with self.assertRaises(ValueError):
+            verify_alert_delivery_audit(
+                {"format": "x", "note": secret})
+
+    def test_verify_refuses_forged_authority_and_tamper(self):
+        from nomorals.tools.verification_fabric import (
+            audit_alert_delivery,
+            verify_alert_delivery_audit)
+        digest, policy = self._setup()
+        audit = audit_alert_delivery(
+            digest, policy,
+            self._delivered(digest, policy)["receipts"],
+            now=self.NOW)
+        for forged in (
+                dict(audit, signed=True),
+                dict(audit, authority="signed by operator"),
+                dict(audit, verdict="clean",
+                     findings=[{
+                         "code": "fixture_as_live",
+                         "severity": "critical", "seq": 1,
+                         "envelope_sha256": None,
+                         "channel_id": None,
+                         "alert_dedupe_key": None,
+                         "detail": "x"}],
+                     findings_total=1),
+                dict(audit, findings=[{
+                    "code": "made_up_code",
+                    "severity": "low", "seq": None,
+                    "envelope_sha256": None,
+                    "channel_id": None,
+                    "alert_dedupe_key": None,
+                    "detail": "x"}], findings_total=1,
+                    verdict="findings"),
+                dict(audit, receipts_audited=999)):
+            with self.assertRaises(ValueError, msg=str(
+                    forged.get("verdict"))):
+                verify_alert_delivery_audit(forged)
+
+    def test_escaped_digest_rendering(self):
+        from nomorals.tools.verification_fabric import (
+            audit_alert_delivery)
+        digest, policy = self._setup()
+        receipts = [dict(r) for r in
+                    self._delivered(digest, policy)["receipts"]]
+        receipts[0]["channel_id"] = "team"
+        receipts[0]["status"] = "failed"
+        receipts[0]["live"] = False
+        receipts[0]["evidence_label"] = "live"
+        for fmt in ("markdown", "html", "ascii"):
+            audit = audit_alert_delivery(
+                digest, policy, self._rechain(receipts),
+                now=self.NOW, audit_format=fmt)
+            rendered = audit["rendered"]
+            self.assertEqual(rendered["format"], fmt)
+            self.assertIn("delivery audit",
+                          rendered["content"].lower())
+            self.assertEqual(
+                rendered["bytes"],
+                len(rendered["content"].encode()))
+        with self.assertRaises(ValueError):
+            audit_alert_delivery(
+                digest, policy, [], now=self.NOW,
+                audit_format="pdf")
+        with self.assertRaises(ValueError):
+            audit_alert_delivery(
+                digest, policy, [], now=self.NOW,
+                cooldown_s=-1)
+        with self.assertRaises(ValueError):
+            audit_alert_delivery(
+                digest, policy, [{}] * 1025, now=self.NOW)
+
+    def test_surface_plain_words_get_pure_read(self):
+        from nomorals.tools.verification_fabric import (
+            READ_ACTIONS, method_gate, resolve_action)
+        self.assertIn("alert_delivery_audit", READ_ACTIONS)
+        self.assertIn("alert_delivery_audit_verify",
+                      READ_ACTIONS)
+        self.assertEqual(
+            parse_plain("proof alert delivery audit")
+            ["action"], "alert_delivery_audit")
+        self.assertEqual(
+            parse_plain("proof alert delivery audit markdown")
+            ["audit_format"], "markdown")
+        self.assertEqual(
+            parse_plain("verify proof alert delivery audit")
+            ["action"], "alert_delivery_audit_verify")
+        # Explicit tool wins over audit keywords; explicit
+        # action conflicting with plain words still refuses.
+        self.assertEqual(
+            parse_plain("verify tool alert_helper")["action"],
+            "run")
+        self.assertFalse(resolve_action(
+            "alert_deliver",
+            "proof alert delivery audit")["ok"])
+        # GET audit is a pure read; GET deliver/plan and GET
+        # plain words stay 405 in every casing.
+        self.assertTrue(method_gate(
+            "GET", "alert_delivery_audit")["ok"])
+        self.assertTrue(method_gate(
+            "GET", "ALERT-DELIVERY-AUDIT-VERIFY")["ok"])
+        for gate_action in ("alert_deliver",
+                            "ALERT_DELIVERY_PLAN"):
+            gate = method_gate("GET", gate_action)
+            self.assertFalse(gate["ok"], gate)
+            self.assertEqual(gate["http_status"], 405)
+        gate = method_gate(
+            "GET", "alert_delivery_audit",
+            "proof alert delivery audit")
+        self.assertEqual(gate["http_status"], 405)
+        status = verification_fabric("status")
+        self.assertIn("alert_delivery_audit",
+                      status["read_actions"])
+        self.assertIn(
+            "fixture_as_live",
+            status["bounds"]
+            ["alert_delivery_audit_findings"])
+
+    def test_surface_audit_with_supplied_digest(self):
+        digest, policy = self._setup()
+        report = self._delivered(digest, policy)
+        audit = verification_fabric(
+            "alert_delivery_audit",
+            delivery_digest=digest, delivery_policy=policy,
+            delivery_receipts=report["receipts"],
+            now=self.NOW)
+        self.assertTrue(audit["ok"], audit)
+        self.assertEqual(audit["verdict"], "clean", audit)
+        verified = verification_fabric(
+            "alert_delivery_audit_verify",
+            delivery_audit=audit)
+        self.assertTrue(verified["valid"], verified)
+        no_policy = verification_fabric(
+            "alert_delivery_audit", delivery_digest=digest)
+        self.assertFalse(no_policy["ok"])
+        no_report = verification_fabric(
+            "alert_delivery_audit_verify")
+        self.assertFalse(no_report["ok"])
+        # Plain words audit (never send) via ask.
+        asked = verification_fabric(
+            "ask", text="proof alert delivery audit",
+            delivery_digest=digest, delivery_policy=policy,
+            delivery_receipts=report["receipts"],
+            now=self.NOW)
+        self.assertTrue(asked["ok"], asked)
+        self.assertEqual(asked["action"],
+                         "alert_delivery_audit")
+
+
+    def test_endpoint_parity_get_pure_read_post_body(self):
+        import json as _json
+        from nomorals.api.devon_endpoints import (
+            DevonEndpoints, HttpError)
+        service = object.__new__(DevonEndpoints)
+        digest, policy = self._setup()
+        report = self._delivered(digest, policy)
+
+        def request(method, query=None, body=None):
+            return SimpleNamespace(
+                handler=SimpleNamespace(command=method),
+                query=query or {},
+                json=lambda: body or {})
+
+        # GET pure-read with JSON-encoded evidence.
+        status, _ctype, payload = \
+            service.h_devon_verify_fabric(request(
+                "GET", {
+                    "action": "alert_delivery_audit",
+                    "delivery_digest": _json.dumps(digest),
+                    "delivery_policy": _json.dumps(policy),
+                    "delivery_receipts": _json.dumps(
+                        report["receipts"])}))
+        self.assertEqual(status, 200)
+        out = _json.loads(payload)
+        self.assertEqual(out["action"],
+                         "alert_delivery_audit")
+        # POST body parity, incl. audit-verify.
+        status, _ctype, payload = \
+            service.h_devon_verify_fabric(request(
+                "POST", body={
+                    "action": "alert_delivery_audit",
+                    "delivery_digest": digest,
+                    "delivery_policy": policy,
+                    "delivery_receipts": report["receipts"]}))
+        self.assertEqual(status, 200)
+        audit = _json.loads(payload)
+        status, _ctype, payload = \
+            service.h_devon_verify_fabric(request(
+                "GET", {
+                    "action":
+                        "alert_delivery_audit_verify",
+                    "delivery_audit": _json.dumps(audit)}))
+        self.assertEqual(status, 200)
+        self.assertTrue(_json.loads(payload)["valid"])
+        # Strict endpoint: unknown field refused; GET
+        # deliver still 405; bad JSON evidence refused.
+        with self.assertRaises(HttpError) as caught:
+            service.h_devon_verify_fabric(request(
+                "POST", body={
+                    "action": "alert_delivery_audit",
+                    "delivery_digest": digest,
+                    "delivery_policy": policy,
+                    "sender": "mallory"}))
+        self.assertEqual(caught.exception.status, 400)
+        with self.assertRaises(HttpError) as caught:
+            service.h_devon_verify_fabric(request(
+                "GET", {"action": "ALERT_DELIVER"}))
+        self.assertEqual(caught.exception.status, 405)
+        with self.assertRaises(HttpError) as caught:
+            service.h_devon_verify_fabric(request(
+                "GET", {
+                    "action": "alert_delivery_audit",
+                    "delivery_digest": "{not json"}))
+        self.assertEqual(caught.exception.status, 400)
+
+
 if __name__ == "__main__":
     unittest.main()
