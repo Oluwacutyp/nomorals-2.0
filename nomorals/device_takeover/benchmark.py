@@ -23,7 +23,7 @@ from .drivers import make_fake_device
 from .games import GameLoop, GameProfile, install_fake_game
 from .host import HostEmbodiment
 from .inputs import Click, InputExecutor
-from .loop import ScriptedPlanner, TaskSpec, TakeoverLoop, run_parallel
+from .loop import ScriptedPlanner, TakeoverLoop, TaskSpec, run_parallel
 from .provision import Provisioner
 from .sovereignty import OwnerGate, Scope
 

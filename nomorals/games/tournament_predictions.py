@@ -44,6 +44,8 @@ from ..core.logging_setup import get_logger
 from .extra_content import PredictionMarket
 from .store_home import (
     legacy_store_dir as _legacy_store_dir,
+)
+from .store_home import (
     resolve_store_dir as _resolve_store_dir,
 )
 from .tournaments import Tournament, _player_for_key

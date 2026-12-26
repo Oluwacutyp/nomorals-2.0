@@ -10,12 +10,12 @@ import json
 import threading
 import time
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from ..core.logging_setup import get_logger
-from .ledger import CATEGORIES, Ledger, format_naira
+from .ledger import Ledger, format_naira
 from .limits import apply_max
 from .style import bar, current_theme, pct_color, status_dot
 

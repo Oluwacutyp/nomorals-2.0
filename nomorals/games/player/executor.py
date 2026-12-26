@@ -25,7 +25,7 @@ from ...core.errors import ToolError
 from ...core.logging_setup import get_logger
 from .decider import Move
 from .driver import BrowserDriver, Page
-from .state import GameState, capture_state
+from .state import GameState
 
 _log = get_logger(__name__)
 

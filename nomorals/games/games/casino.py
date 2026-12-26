@@ -16,11 +16,12 @@ from __future__ import annotations
 import random
 from typing import Any
 
-from ..ai import GameMind
-from ..fairness import draw_int, draw_weighted, shuffle as fair_shuffle
+from ..fairness import draw_int, draw_weighted
+from ..fairness import shuffle as fair_shuffle
 from ..gamemaster import feed
 from ..players import Player
 from .base import MultiGame, Room, table_purse
+from ..ai import GameMind
 
 __all__ = ["CASINO_GAMES"]
 

@@ -24,9 +24,9 @@ Install hints (Debian/Ubuntu; other platforms need the same two binaries):
 
 from __future__ import annotations
 
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from typing import Any, Callable
 
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from ..core.logging_setup import get_logger
 from .errors import DocumentError
 from .limits import max_ocr_pages

@@ -28,16 +28,24 @@ from collections.abc import Callable
 from typing import Any
 
 from ..core.logging_setup import get_logger
-from .budgets import (BudgetStore, budget_status, finance_paths,
-                      finance_store_path, month_key)
-from .limits import env_cap_or_default, env_window_days
-from .ledger import Ledger
+
 # The durable alert registry lives in .alert_store (L4, beside the
 # sibling stores); this module re-exports it so every existing
 # `from .alerts import AlertStore` keeps working (slice 117).
-from .alert_store import (Alert, AlertStore, KIND_BILL_DUE,
-                          KIND_BUDGET_PCT, KIND_FX_RATE, KIND_PCT_CHANGE,
-                          KIND_PRICE_ABOVE, KIND_PRICE_BELOW, KINDS)
+from .alert_store import (
+    KIND_BILL_DUE,
+    KIND_BUDGET_PCT,
+    KIND_FX_RATE,
+    KIND_PCT_CHANGE,
+    KIND_PRICE_ABOVE,
+    KIND_PRICE_BELOW,
+    KINDS,
+    Alert,
+    AlertStore,
+)
+from .budgets import BudgetStore, budget_status, finance_paths, finance_store_path, month_key
+from .ledger import Ledger
+from .limits import env_cap_or_default, env_window_days
 
 _log = get_logger("nomorals.finance")
 

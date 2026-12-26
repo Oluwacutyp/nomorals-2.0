@@ -14,12 +14,17 @@ import re
 import time
 from typing import Any
 
-from ..ai import GameMind, battleship_shot, connect4_move
 from ...core.limits import cap_value, register_cap
+from ..ai import GameMind, battleship_shot, connect4_move
 from ..players import Player
-from .base import (DIFFICULTY_LEVELS, MultiGame, Room,
-                   request_wallet_spend, spend_mirrored_item,
-                   normalize_difficulty)
+from .base import (
+    DIFFICULTY_LEVELS,
+    MultiGame,
+    Room,
+    normalize_difficulty,
+    request_wallet_spend,
+    spend_mirrored_item,
+)
 from .laser import LaserAsteroidsGame
 
 __all__ = ["ARCADE_GAMES"]

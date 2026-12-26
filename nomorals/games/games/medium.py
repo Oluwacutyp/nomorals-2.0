@@ -6,6 +6,7 @@ investigation's clue-by-clue reveal, an RPG's sixteen-scene campaign.
 """
 from __future__ import annotations
 
+import logging
 import random
 import re
 import time
@@ -14,8 +15,7 @@ from typing import Any
 from ..ai import GameMind
 from ..gamemaster import feed
 from ..players import Player
-from .base import (DIFFICULTY_LEVELS, MultiGame, Room,
-                   normalize_difficulty)
+from .base import DIFFICULTY_LEVELS, MultiGame, Room, normalize_difficulty
 from .cases import (  # noqa: F401 - CASES kept for back-compat
     CASES,
     HINT_COST,
@@ -29,8 +29,6 @@ from .cases import (  # noqa: F401 - CASES kept for back-compat
     score_solve,
 )
 from .easy import TRIVIA
-
-import logging
 
 _log = logging.getLogger(__name__)
 

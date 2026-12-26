@@ -33,9 +33,13 @@ from pathlib import Path
 from typing import Any
 
 from . import roles as roles_mod
-from .safety import (SOURCE_OWNER, default_safety_config,
-                     filter_for_role, normalize_safety_config,
-                     scan_text)
+from .safety import (
+    SOURCE_OWNER,
+    default_safety_config,
+    filter_for_role,
+    normalize_safety_config,
+    scan_text,
+)
 
 __all__ = ["FamilyItem", "PerPersonStore", "default_family_root"]
 

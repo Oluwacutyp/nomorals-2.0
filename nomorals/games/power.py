@@ -73,7 +73,7 @@ def skills_power(slugs: list[str] | tuple[str, ...],
                  tiers: dict[str, int] | None = None) -> int:
     """Total power of a fighter's learned active skills."""
     try:
-        from .skills import SKILL_CATALOG, ENEMY_SKILL_CATALOG, effective_def
+        from .skills import ENEMY_SKILL_CATALOG, SKILL_CATALOG, effective_def
     except Exception:  # noqa: BLE001
         return 0
     tiers = tiers or {}

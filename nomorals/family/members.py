@@ -35,8 +35,13 @@ from typing import Any
 from . import roles as roles_mod
 from . import safety as safety_mod
 from .locales import DEFAULT_LOCALE
-from .store import (PerPersonStore, atomic_write_text, default_family_root,
-                    root_lock, sanitize_person_id)
+from .store import (
+    PerPersonStore,
+    atomic_write_text,
+    default_family_root,
+    root_lock,
+    sanitize_person_id,
+)
 
 __all__ = ["Household", "Member"]
 

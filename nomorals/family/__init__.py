@@ -50,44 +50,49 @@ closed tool allowlist above is unchanged by it.
 
 from __future__ import annotations
 
-from . import (department, locales, members, policy, registry, roles,
-               safety, store)
+from . import department, locales, members, policy, registry, roles, safety, store
 from .department import (
-    SCOPES,
-    SPECIALISTS,
-    TOOL_SPEC,
-    DigestCache,
-    audit_digest,
-    department_tool_spec,
-    export_household,
-    family_health,
-    integrity_check,
-    keyed_parallel_map,
-    kid_safe_scan_many,
-    safety_config,
-    set_safety_config,
-    learning_stats,
-    locale_matrix,
-    member_digests,
-    metrics,
-    parallel_map,
-    qa_self_check,
-    record_outcome,
-    resolve_workers,
-    run_department_action,
-    search_visible,
-    self_proof,
-    shared_board,
-    validate_export,
+               SCOPES,
+               SPECIALISTS,
+               TOOL_SPEC,
+               DigestCache,
+               audit_digest,
+               department_tool_spec,
+               export_household,
+               family_health,
+               integrity_check,
+               keyed_parallel_map,
+               kid_safe_scan_many,
+               learning_stats,
+               locale_matrix,
+               member_digests,
+               metrics,
+               parallel_map,
+               qa_self_check,
+               record_outcome,
+               resolve_workers,
+               run_department_action,
+               safety_config,
+               search_visible,
+               self_proof,
+               set_safety_config,
+               shared_board,
+               validate_export,
 )
 from .locales import DEFAULT_LOCALE, LOCALE_PACKS, get_locale_pack, list_locale_packs
 from .members import Household
 from .policy import FAMILY_CAPABILITIES, check_capability, family_policy
 from .registry import FAMILY_TOOL_NAMES, family_registry
-from .roles import CHILD, ADULT, OWNER, TEEN, can, role_rank
-from .safety import (default_safety_config, effective_mode,
-                     effective_terms, filter_for_role, is_kid_safe,
-                     normalize_safety_config, scan_text)
+from .roles import ADULT, CHILD, OWNER, TEEN, can, role_rank
+from .safety import (
+               default_safety_config,
+               effective_mode,
+               effective_terms,
+               filter_for_role,
+               is_kid_safe,
+               normalize_safety_config,
+               scan_text,
+)
 from .store import FamilyItem, PerPersonStore, default_family_root
 
 __all__ = [

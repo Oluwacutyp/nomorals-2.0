@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
-from typing import Any
 
 __all__ = ["GhostRun", "GhostBracket", "rank_vs_ghosts", "best_ghost", "seed_brackets",
            "ghost_dir", "load_ghost_runs", "record_ghost_run",

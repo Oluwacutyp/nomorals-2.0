@@ -28,13 +28,12 @@ from ..core.errors import StorageError
 from ..core.ids import new_id
 from ..core.logging_setup import get_logger
 from .ai import GameMind
-from .economy import GameEconomy, ShopItem
-from .games.base import (GAME_COMMANDS, MultiGame, Room, parse_command,
-                         table_purse)
+from .economy import GameEconomy
+from .engine_failures import record_failure
+from .games.base import MultiGame, Room, parse_command, table_purse
+from .learning import record_outcome as _record_outcome
 from .players import AI_PLAYER, Leaderboard, Player, PlayerStore
 from .purse import BoundPurse, StorePurseBackend
-from .engine_failures import record_failure
-from .learning import record_outcome as _record_outcome
 
 # How long one room persist may wait on the DB writer before it
 # fails fast. A persist is a restart-restore snapshot: the live
@@ -612,16 +611,16 @@ class GameEngine:
 
     # ── game registry ──────────────────────────────────────────────────────
     def _register_builtins(self) -> None:
-        from .games.easy import EASY_GAMES
-        from .games.medium import MEDIUM_GAMES
         from .games.ambitious import AMBITIOUS_GAMES
-        from .games.wild import WILD_GAMES
         from .games.arcade import ARCADE_GAMES
         from .games.cards import CARDS_GAMES
         from .games.casino import CASINO_GAMES
+        from .games.easy import EASY_GAMES
         from .games.inbox import INBOX_GAMES
+        from .games.medium import MEDIUM_GAMES
         from .games.puzzles import PUZZLE_GAMES
         from .games.pvp import PVP_GAMES
+        from .games.wild import WILD_GAMES
         for game in (*EASY_GAMES, *MEDIUM_GAMES, *AMBITIOUS_GAMES,
                      *WILD_GAMES, *ARCADE_GAMES, *CARDS_GAMES, *CASINO_GAMES,
                      *INBOX_GAMES, *PUZZLE_GAMES, *PVP_GAMES):
@@ -2823,8 +2822,13 @@ class GameEngine:
         re-award is now keyed too, so it can only ever land once.
         """
         from .progression import (
-            apply_pending_xp_award, award_xp, describe_level_up,
-            level_for_xp, xp_award_state, xp_for_level)
+            apply_pending_xp_award,
+            award_xp,
+            describe_level_up,
+            level_for_xp,
+            xp_award_state,
+            xp_for_level,
+        )
         from .stats import StatStore
         levels = [int(x) for x in (rec.get("levels_gained") or [])]
         amount = int(rec.get("xp") or 0)
@@ -3515,8 +3519,7 @@ class GameEngine:
                     # update game stats
                     try:
                         from .achievements import update_game_stats
-                        from .mastery import (get_one_game_stats,
-                                              mastery_tier, new_unlocks)
+                        from .mastery import get_one_game_stats, mastery_tier, new_unlocks
                         before = mastery_tier(
                             room.game,
                             get_one_game_stats(self.db, p.key, room.game))
@@ -3602,9 +3605,7 @@ class GameEngine:
                     # freely and multi-level jumps are allowed — the
                     # balance lives in foe strength, never in a cap.
                     try:
-                        from .progression import (
-                            award_xp, describe_level_up, level_for_xp,
-                            xp_bar)
+                        from .progression import award_xp, describe_level_up, level_for_xp, xp_bar
                         amount = game.xp_reward(won, room, p)
                         # new-player boost (onboarding, slice 4): an
                         # active 7-day boost doubles the BASE XP (x2)
@@ -3659,8 +3660,7 @@ class GameEngine:
                         # pays double XP
                         if room.game == "arena" and won is True:
                             try:
-                                from .daily import (bump_streak,
-                                                    complete_daily_hunt)
+                                from .daily import bump_streak, complete_daily_hunt
                                 if complete_daily_hunt(self.db, p.key):
                                     amount *= 2
                                     msgs.append(
@@ -3678,9 +3678,7 @@ class GameEngine:
                                     # day 7 (and every 7th day after) is
                                     # the BOSS HUNT — only an arena boss
                                     # fight (every 10th bout) claims it.
-                                    from .deepening import (
-                                        HUNT_CHAIN_RUNGS,
-                                        hunt_chain_info)
+                                    from .deepening import HUNT_CHAIN_RUNGS, hunt_chain_info
                                     info = hunt_chain_info(self.db, p.key)
                                     chain = int(info.get("chain", 0))
                                     boss_fight = bool(
@@ -4067,8 +4065,11 @@ class GameEngine:
         if game is not None and card_scores and not settle_replay:
             try:
                 from .ghosts import (
-                    GhostRun, best_ghost, load_ghost_runs,
-                    rank_vs_ghosts, record_ghost_run,
+                    GhostRun,
+                    best_ghost,
+                    load_ghost_runs,
+                    rank_vs_ghosts,
+                    record_ghost_run,
                 )
                 humans = [p for p in room.players if not p.is_ai]
                 duration = max(0.0, time.time() - room.started_at)
@@ -4163,7 +4164,9 @@ class GameEngine:
         tournament pays its pot through the store.
         """
         from .tournaments import (
-            MatchResult, list_tournaments, load_tournament,
+            MatchResult,
+            list_tournaments,
+            load_tournament,
         )
         if room.state.get("_tournament_recorded"):
             return []
@@ -5226,16 +5229,16 @@ class GameEngine:
         return "\n".join(lines)
 
     def list_games(self, *, with_groups: bool = False) -> str:
-        from .games.easy import EASY_GAMES
-        from .games.medium import MEDIUM_GAMES
         from .games.ambitious import AMBITIOUS_GAMES
-        from .games.wild import WILD_GAMES
         from .games.arcade import ARCADE_GAMES
         from .games.cards import CARDS_GAMES
         from .games.casino import CASINO_GAMES
+        from .games.easy import EASY_GAMES
         from .games.inbox import INBOX_GAMES
+        from .games.medium import MEDIUM_GAMES
         from .games.puzzles import PUZZLE_GAMES
         from .games.pvp import PVP_GAMES
+        from .games.wild import WILD_GAMES
         groups = (("easy", EASY_GAMES),
                   ("medium", MEDIUM_GAMES),
                   ("ambitious", AMBITIOUS_GAMES),

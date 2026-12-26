@@ -7,69 +7,133 @@ Standalone stdlib-only package: lifts out whole, imports nothing
 from the rest of nomorals.  Fake transport only; no push from here.
 Docs: ``git history``.
 """
-from .accessibility import (Audit, Finding, accessible_text, audit_card,
-                            audit_identity, audit_text)
+from .accessibility import Audit, Finding, accessible_text, audit_card, audit_identity, audit_text
 from .benchmark import ARCHETYPES, benchmark_report, score_identity_card, surpasses
-from .cards import (FakeMediaTransport, MediaHook, RichCard,
-                    audio_cue_spec, card_kinds, sticker_pack_spec)
-from .delight import (EGGS, DelightEngine, EasterEgg, FunState,
-                      daily_surprise, seasonal_event)
-from .department import DECLARED_ACTIONS, DesignUXDepartment, parse_command
-from .experiment import (Experiment, Variant, attractiveness_score,
-                         evaluate_fun, wilson_interval)
-from .formatting import (PLATFORMS, Block, Button, Message, Platform,
-                         button_tone, chunk, render)
-from .icons import ICONS, icon, kaomoji_for, labelled, strip_emoji
-from .identity import (SEASONS, THEME_FAMILIES, THEME_PICK,
-                       THEME_NAMES,
-                       Palette, RotationPolicy, RotationSlot,
-                       ThemeDecision, ThemeFamily, VisualIdentity,
-                       audit_theme, contrast_ratio, harmony,
-                       identity_for, repair_contrast, rotation_schedule,
-                       season_for, theme_family, theme_for_day,
-                       theme_palette, themed_identity)
-from .themes import ThemePreview, preview_all, preview_theme, record_pick
-from .motion import AnimationSpec, Keyframe, ease, preset, ticker_frames
-from .typography import (FONTS, apply_font, coverage, display_width,
-                         font_names, plain, readability, style_text,
-                         wrap_display)
-from .card_atelier import (CARD_KINDS, CardArtError, CardArtSpec,
+from .card_atelier import (
+                            CARD_KINDS,
+                            CardArtError,
+                            CardArtSpec,
                             FakeCardArtTransport,
                             atelier_integrator_bundle,
-                            audit_card_art, build_card_packet,
-                            cache_stats, card_art_for_day,
-                            clear_cache, deliver_card_art,
-                            land_card_art, pillow_status, render_png,
-                            render_svg, rich_list_card_art,
-                            scrub_name, tournament_card_art)
-from .motion_cards import (ARENA_MOMENTS, COMPOSITION_KINDS,
-                           FakeMotionTransport, FunExperiment,
-                           MotionCardError, Scene, Storyboard,
-                           analyse_flash, arena_card,
-                           audit_storyboard, build_preview_packet,
-                           critique_storyboard,
-                           deliver_motion_packet, festival_card,
-                           generate_choreography,
-                           generation_diversity, kinetic_type_plan,
-                           luminance_series,
-                           motion_integrator_bundle, motion_variants,
-                           plan_fun_experiment, reading_time_ms,
-                           required_sample_size, scene_dwell_ms,
-                           vestibular_load)
+                            audit_card_art,
+                            build_card_packet,
+                            cache_stats,
+                            card_art_for_day,
+                            clear_cache,
+                            deliver_card_art,
+                            land_card_art,
+                            pillow_status,
+                            render_png,
+                            render_svg,
+                            rich_list_card_art,
+                            scrub_name,
+                            tournament_card_art,
+)
+from .cards import (
+                            FakeMediaTransport,
+                            MediaHook,
+                            RichCard,
+                            audio_cue_spec,
+                            card_kinds,
+                            sticker_pack_spec,
+)
+from .delight import EGGS, DelightEngine, EasterEgg, FunState, daily_surprise, seasonal_event
+from .department import DECLARED_ACTIONS, DesignUXDepartment, parse_command
+from .experiment import Experiment, Variant, attractiveness_score, evaluate_fun, wilson_interval
+from .formatting import PLATFORMS, Block, Button, Message, Platform, button_tone, chunk, render
+from .icons import ICONS, icon, kaomoji_for, labelled, strip_emoji
+from .identity import (
+                            SEASONS,
+                            THEME_FAMILIES,
+                            THEME_NAMES,
+                            THEME_PICK,
+                            Palette,
+                            RotationPolicy,
+                            RotationSlot,
+                            ThemeDecision,
+                            ThemeFamily,
+                            VisualIdentity,
+                            audit_theme,
+                            contrast_ratio,
+                            harmony,
+                            identity_for,
+                            repair_contrast,
+                            rotation_schedule,
+                            season_for,
+                            theme_family,
+                            theme_for_day,
+                            theme_palette,
+                            themed_identity,
+)
+from .motion import AnimationSpec, Keyframe, ease, preset, ticker_frames
+from .motion_cards import (
+                            ARENA_MOMENTS,
+                            COMPOSITION_KINDS,
+                            FakeMotionTransport,
+                            FunExperiment,
+                            MotionCardError,
+                            Scene,
+                            Storyboard,
+                            analyse_flash,
+                            arena_card,
+                            audit_storyboard,
+                            build_preview_packet,
+                            critique_storyboard,
+                            deliver_motion_packet,
+                            festival_card,
+                            generate_choreography,
+                            generation_diversity,
+                            kinetic_type_plan,
+                            luminance_series,
+                            motion_integrator_bundle,
+                            motion_variants,
+                            plan_fun_experiment,
+                            reading_time_ms,
+                            required_sample_size,
+                            scene_dwell_ms,
+                            vestibular_load,
+)
+
 # The declared command name for the arena composition (wave 53
 # bundle / wave 54 wiring): same builder, command-shaped alias.
 from .motion_cards import arena_card as arena_moment_card
-from .wave46_design import (ARENA_EVENTS, PURPOSES,
-                            AnimatedCardSpec, ArenaDelightEngine,
-                            DelightMoment, EvolvedIdentity,
-                            FakeDesignTransport, PreviewPacket,
-                            TypographyPairing, animated_card_spec,
-                            arena_event_names, best_pairing,
-                            continuity, critique_design,
-                            delight_moment, evolve_identity,
-                            evolution_timeline, pair_typography,
-                            particle_spec, preview_all_themes,
-                            preview_packet, season_phase, type_scale)
+from .themes import ThemePreview, preview_all, preview_theme, record_pick
+from .typography import (
+                            FONTS,
+                            apply_font,
+                            coverage,
+                            display_width,
+                            font_names,
+                            plain,
+                            readability,
+                            style_text,
+                            wrap_display,
+)
+from .wave46_design import (
+                            ARENA_EVENTS,
+                            PURPOSES,
+                            AnimatedCardSpec,
+                            ArenaDelightEngine,
+                            DelightMoment,
+                            EvolvedIdentity,
+                            FakeDesignTransport,
+                            PreviewPacket,
+                            TypographyPairing,
+                            animated_card_spec,
+                            arena_event_names,
+                            best_pairing,
+                            continuity,
+                            critique_design,
+                            delight_moment,
+                            evolution_timeline,
+                            evolve_identity,
+                            pair_typography,
+                            particle_spec,
+                            preview_all_themes,
+                            preview_packet,
+                            season_phase,
+                            type_scale,
+)
 
 __all__ = [
     "DesignUXDepartment", "DECLARED_ACTIONS", "parse_command",

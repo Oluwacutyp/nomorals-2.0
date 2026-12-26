@@ -595,15 +595,27 @@ __all__ += ["HARD_EXCLUSIONS", "CONSENT_NAMESPACES", "is_excluded_dialog",
 try:
     from .department import (  # noqa: E402,F401
         SPECIALISTS as EXPORTER_SPECIALISTS,
+    )
+    from .department import (
         convert_examples,
         exporter_health,
-        learning_stats as exporter_learning_stats,
-        metrics as exporter_metrics,
-        qa_self_check as exporter_qa_self_check,
-        resolve_workers as exporter_resolve_workers,
         run_export_pipeline,
-        self_proof as exporter_self_proof,
         validate_examples,
+    )
+    from .department import (
+        learning_stats as exporter_learning_stats,
+    )
+    from .department import (
+        metrics as exporter_metrics,
+    )
+    from .department import (
+        qa_self_check as exporter_qa_self_check,
+    )
+    from .department import (
+        resolve_workers as exporter_resolve_workers,
+    )
+    from .department import (
+        self_proof as exporter_self_proof,
     )
     __all__ += ["EXPORTER_SPECIALISTS", "convert_examples",
                 "exporter_health", "exporter_learning_stats",

@@ -17,7 +17,8 @@ from typing import Any
 from ...core.logging_setup import get_logger
 from ..ai import GameMind
 from ..players import Player
-from .base import MultiGame, Room, spend_mirrored_item as _spend_item
+from .base import MultiGame, Room
+from .base import spend_mirrored_item as _spend_item
 
 _log = get_logger(__name__)
 

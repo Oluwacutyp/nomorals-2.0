@@ -67,19 +67,21 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Sequence
 
-from .languages import (
-    ALIASES,
-    LANGUAGE_SPECS,
-    Language,
-    detect_language as _detect_language,
-    normalize_language,
-    probe_languages,
-)
-from ..llm.brain import brain_for
 from ..core.errors import ToolError
 from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..core.policy import Capability
+from ..llm.brain import brain_for
+from .languages import (
+    ALIASES,
+    LANGUAGE_SPECS,
+    Language,
+    normalize_language,
+    probe_languages,
+)
+from .languages import (
+    detect_language as _detect_language,
+)
 
 _log = get_logger(__name__)
 
@@ -267,8 +269,7 @@ def learning_stats() -> dict[str, Any]:
     shared: dict[str, Any] = {}
     targets: list[dict[str, Any]] = []
     try:
-        from ..core.department_learning import (
-            department_learning_stats, evolution_targets)
+        from ..core.department_learning import department_learning_stats, evolution_targets
 
         shared = department_learning_stats("execbox")
         targets = evolution_targets(department="execbox")

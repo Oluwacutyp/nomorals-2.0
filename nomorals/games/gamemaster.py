@@ -33,6 +33,8 @@ from .engine_failures import record_failure
 from .npc import NPCProfile, NPCStore
 from .store_home import (
     legacy_store_dir as _legacy_store_dir,
+)
+from .store_home import (
     resolve_store_dir as _resolve_store_dir,
 )
 

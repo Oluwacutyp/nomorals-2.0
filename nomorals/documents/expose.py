@@ -28,23 +28,44 @@ from typing import Any
 
 from .citations import verify_citations as _verify_citations
 from .compare import compare_documents as _compare_documents
-from .contracts import review_document_contract as _review_doc_contract
 from .contracts import contract_review_available as _contract_available
+from .contracts import review_document_contract as _review_doc_contract
 from .convert import (
     to_csv as _to_csv,
+)
+from .convert import (
     to_csv_all as _to_csv_all,
+)
+from .convert import (
     to_docx as _to_docx,
+)
+from .convert import (
     to_epub as _to_epub,
+)
+from .convert import (
     to_html as _to_html,
+)
+from .convert import (
     to_json as _to_json,
+)
+from .convert import (
     to_markdown as _to_markdown,
+)
+from .convert import (
     to_pdf as _to_pdf,
+)
+from .convert import (
     to_pptx as _to_pptx,
+)
+from .convert import (
     to_text as _to_text,
+)
+from .convert import (
     to_xlsx as _to_xlsx,
 )
 from .model import Document
-from .parsers import _EXTENSIONS, detect_format as _detect_format
+from .parsers import _EXTENSIONS
+from .parsers import detect_format as _detect_format
 from .parsers import parse_bytes as _parse_bytes
 from .parsers import parse_path as _parse_path
 from .summarize import summarize as _summarize

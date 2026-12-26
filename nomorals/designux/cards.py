@@ -11,13 +11,12 @@ is not a card.
 from __future__ import annotations
 
 import html
-import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from .formatting import Button
 from .identity import VisualIdentity, contrast_ratio, repair_contrast
 from .motion import AnimationSpec, preset
-from .typography import apply_font, display_width, wrap_display
+from .typography import apply_font, wrap_display
 
 __all__ = ["MediaHook", "RichCard", "card_kinds", "sticker_pack_spec",
            "audio_cue_spec", "FakeMediaTransport"]

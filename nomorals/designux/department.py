@@ -113,9 +113,9 @@ class DesignUXDepartment:
 
     # -- health ---------------------------------------------------------
     def health(self) -> dict:
-        from .typography import FONTS
         from .icons import ICONS
         from .motion import PRESETS
+        from .typography import FONTS
         return {"department": "designux", "ok": True,
                 "fonts": len(FONTS), "icons": len(ICONS),
                 "animations": len(PRESETS),

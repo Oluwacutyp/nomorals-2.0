@@ -25,7 +25,7 @@ import html as html_module
 import io
 import re
 import zipfile
-from datetime import date, datetime
+from datetime import datetime
 
 from .errors import DocumentError
 from .model import Document, Table

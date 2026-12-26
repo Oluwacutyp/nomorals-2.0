@@ -20,7 +20,7 @@ import random
 from typing import Any
 
 from ..ai import GameMind
-from ..combat import new_fighter, strike, tick_fighter, skill_power_mult
+from ..combat import new_fighter, skill_power_mult, strike, tick_fighter
 from ..gamemaster import feed
 from ..players import Player
 from .base import MultiGame, Room, spend_mirrored_item
@@ -131,8 +131,7 @@ class _ArenaCombat:
         f = s["fighters"][seat]
         hp_before = int(f.get("hp", 0))
         try:
-            from ..stats import (StatBlock, apply_stats_to_fighter,
-                                 gear_stat_bonuses)
+            from ..stats import StatBlock, apply_stats_to_fighter, gear_stat_bonuses
             raw = s.get("rpg_stats", {}).get(player_key)
             stats = StatBlock.from_dict(raw)
             loadout = s.get("loadout", {}).get(player_key, {})
@@ -391,8 +390,13 @@ class _ArenaCombat:
         ``war_cry → slaying_force``, "Cutyp's Judgment").  None = not a
         usable pairing ref, so the caller falls through to the move list.
         """
-        from ..skills import (SKILL_CATALOG, effective_def, resolve_skill,
-                              find_combo, combo_success_chance)
+        from ..skills import (
+            SKILL_CATALOG,
+            combo_success_chance,
+            effective_def,
+            find_combo,
+            resolve_skill,
+        )
         s = room.state
         me = s["fighters"][seat]
         foe = s["fighters"][foe_seat]
@@ -1191,7 +1195,9 @@ class RaidGame(_ArenaCombat, MultiGame):
         # A counter that visibly works — a defended or dodged hit —
         # is discovered on the spot (the codex's discovery rule).
         from ..combat import (
-            boss_attack_kind, boss_attack_tell, counter_hint,
+            boss_attack_kind,
+            boss_attack_tell,
+            counter_hint,
             discover_counter_for,
         )
         known = s.setdefault("counters_known", {})
@@ -1356,8 +1362,7 @@ class RaidGame(_ArenaCombat, MultiGame):
         these pieces — they're never sold in the shop.  The engine
         grants them via GearStore (see ``_grant_victory_loot``).
         """
-        from ..gear import GEAR_CATALOG, RAID_EXCLUSIVE_GEAR
-        from ..gear import forge_loot_declarative
+        from ..gear import GEAR_CATALOG, RAID_EXCLUSIVE_GEAR, forge_loot_declarative
         s = room.state
         if s.get("won") is not True or not RAID_EXCLUSIVE_GEAR:
             return {}

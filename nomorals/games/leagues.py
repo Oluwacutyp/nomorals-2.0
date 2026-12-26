@@ -44,16 +44,26 @@ from typing import Any, Callable
 from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from .math_class import (
-    TIERS, TIER_TOPICS, Problem, _GENERATORS, check_answer,
+    _GENERATORS,
+    TIER_TOPICS,
+    TIERS,
+    Problem,
+    check_answer,
 )
 from .store_home import (
     env_override as _env_override,
+)
+from .store_home import (
     legacy_store_dir as _legacy_store_dir,
+)
+from .store_home import (
     resolve_store_dir as _resolve_store_dir,
 )
 from .tournaments import round_robin_schedule
 from .tournaments_seasons import (
-    SeasonLeaderboard, SeasonPrize, season_id_for,
+    SeasonLeaderboard,
+    SeasonPrize,
+    season_id_for,
 )
 
 _log = get_logger(__name__)

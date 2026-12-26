@@ -163,7 +163,6 @@ def unpack_pack(context: Any, archive: str, dest: str = "",
     per-file verification list; a partial landing is named, never
     silent."""
     from ..archives import extract_bundle, sha256_file, verify_bundle
-
     from .department import parallel_map, record_outcome
 
     started = time.perf_counter()

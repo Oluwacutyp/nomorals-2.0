@@ -24,7 +24,7 @@ from typing import Any
 
 from ..core.logging_setup import get_logger
 from ..core.storeguard import StoreUnreadableError, read_json_file
-from .budgets import finance_paths, finance_store_path
+from .budgets import finance_store_path
 from .ledger import Ledger, format_naira
 from .style import bar, current_theme
 

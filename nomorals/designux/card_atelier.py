@@ -69,8 +69,14 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Iterable, Sequence
 
-from .identity import (contrast_ratio, repair_contrast, season_for,
-                       theme_family, theme_for_day, themed_identity)
+from .identity import (
+    contrast_ratio,
+    repair_contrast,
+    season_for,
+    theme_family,
+    theme_for_day,
+    themed_identity,
+)
 from .typography import apply_font, coverage, plain, readability
 from .wave46_design import best_pairing
 

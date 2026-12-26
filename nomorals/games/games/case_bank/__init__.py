@@ -15,13 +15,13 @@ re-exports everything below, so existing imports keep working.
 from __future__ import annotations
 
 from .constants import (
+    _SEEN_CAP,
     HINT_COST,
     HISTORY_VERSION,
     TIER_BASE_SCORE,
     TIERS,
     TIME_BONUS_MAX,
     TIME_LIMITS,
-    _SEEN_CAP,
 )
 from .logic import (
     BANK_SIZE,

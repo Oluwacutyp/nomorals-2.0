@@ -14,10 +14,10 @@ from __future__ import annotations
 
 import csv
 import io
-import os
-import time
 import json
+import os
 import re
+import time
 import zipfile
 from collections.abc import Callable
 from pathlib import Path

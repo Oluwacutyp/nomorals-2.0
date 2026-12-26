@@ -86,7 +86,6 @@ def register(registry: Any) -> None:
         context: Any = None, period: str = "month", category: str = ""
     ) -> dict[str, Any]:
         context = _resolve_context(context)
-        import time
 
         ledger, budgets = _ledger_budgets(context)
         period = (period or "month").lower()
@@ -217,7 +216,6 @@ def register(registry: Any) -> None:
         import time as _t
 
         from .insights import detect_recurring, render_recurring, upcoming_bills
-        from .ledger import Ledger as _L
         ledger, _ = _ledger_budgets(context)
         now = _t.time()
         action = (action or "list").lower()
@@ -488,7 +486,7 @@ def register(registry: Any) -> None:
     )
     def finance_balances(context: Any = None, rails: str = "") -> dict[str, Any]:
         context = _resolve_context(context)
-        from .overview import BalanceCache, collect_balances, render_overview, snapshot_net_worth
+        from .overview import BalanceCache, render_overview, snapshot_net_worth
         try:
             from ..accounts.vault import open_vault
             vault = open_vault(getattr(context, "db", None),
@@ -883,7 +881,7 @@ def register(registry: Any) -> None:
         if verb in FEED_TOOL_ACTIONS:
             return feed_tool_action(verb, instrument, reason=reason,
                                     ttl_s=ttl_s)
-        from .trading_desk import DeskError, TradingDesk, size_position
+        from .trading_desk import DeskError, size_position
         from .trading_mode import TradingModeStore
         settings = getattr(context, "settings", None)
         # The mode is the persistent chat-visible state (demo by

@@ -693,8 +693,7 @@ def backfill_owed_stat_points(
     if db is None:
         return summary
     from .players import PlayerStore
-    from .progression import (
-        apply_pending_xp_award, level_for_xp, pending_xp_awards)
+    from .progression import apply_pending_xp_award, level_for_xp, pending_xp_awards
     store = PlayerStore(db)
     for award in pending_xp_awards(db):
         if apply_pending_xp_award(store, award["award_key"]):

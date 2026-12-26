@@ -30,13 +30,18 @@ import re
 from functools import lru_cache
 from typing import Any
 
-from ..ai import GameMind
 from ..fairness import draw_int
 from ..fairness import shuffle as fair_shuffle
 from ..players import Player
-from .base import (DIFFICULTY_LEVELS, MultiGame, Room,
-                   normalize_difficulty, spend_mirrored_item,
-                   table_purse)
+from .base import (
+    DIFFICULTY_LEVELS,
+    MultiGame,
+    Room,
+    normalize_difficulty,
+    spend_mirrored_item,
+    table_purse,
+)
+from ..ai import GameMind
 
 __all__ = ["WILD_GAMES"]
 

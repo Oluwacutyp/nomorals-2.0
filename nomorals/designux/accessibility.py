@@ -8,9 +8,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .icons import density_ok, emoji_count, strip_emoji
-from .identity import VisualIdentity, contrast_ratio
+from .identity import VisualIdentity
 from .motion import MAX_FLASH_HZ, AnimationSpec
-from .typography import plain as plain_text, styled_ratio, wrap_display
+from .typography import plain as plain_text
+from .typography import styled_ratio, wrap_display
 
 __all__ = ["Finding", "Audit", "audit_text", "audit_identity",
            "audit_card", "accessible_text", "WCAG_AA", "WCAG_AAA"]

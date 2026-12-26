@@ -177,7 +177,7 @@ class GameEconomy:
         from ..social.chat.design import name as _name
         from ..social.chat.design import number as _number
         from ..social.chat.design import section as _section
-        from .gear import GEAR_CATALOG, durability_display, effective_stats
+        from .gear import GEAR_CATALOG, effective_stats
         if not GEAR_CATALOG:
             return ""
         lines = [_section("ARENA GEAR") + " — durable, wears with use, "
