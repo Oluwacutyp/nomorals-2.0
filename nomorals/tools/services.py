@@ -41,11 +41,63 @@ _SENSITIVE_VERBS = frozenset({
     "send", "transfer", "withdraw", "deposit", "trade", "order",
     "buy", "sell", "pay", "charge", "refund", "payout",
     "checkout", "purchase", "subscribe", "unsubscribe",
+    "confirm", "finalize", "fund", "initialize", "initiate",
+    "place", "reverse",
     # Booking / destructive / mutating actions on a connected
     # account. Creating, updating or deleting state on the owner's
     # external accounts is owner-only, same as moving money.
     "book", "cancel", "create", "update", "edit", "delete",
     "remove", "destroy", "terminate", "revoke", "close",
+    # Residual verbs found by auditing every connector action:
+    # trading (``open_position``), cards (``block_card``,
+    # ``reveal_card``), publishing/messaging (``post_tweet``,
+    # ``publish_listing``, ``make_call``), code/hosting
+    # (``merge_pull_request``, ``push_code``, ``add_deploy_key``,
+    # ``provision``), account linking and credential/session
+    # setters (``link_account``, ``set_session_cookies``,
+    # ``set_webhook``), uploads, generation (spends credits),
+    # and engine/process control (``goldenswing_start``,
+    # ``start_signal_engine``).
+    "add", "answer", "backup", "block", "comment", "compose",
+    "contact", "force", "generate", "ingest", "leave", "link",
+    "login", "make", "mark", "merge", "modify", "move", "open",
+    "pause", "play", "post", "print", "provision", "publish",
+    "push", "quarantine", "reauthorise", "reauthorize", "record",
+    "request", "retry", "reveal", "rotate", "select", "set",
+    "start", "stop", "submit", "sync", "trash", "unblock",
+    "unlink", "upload",
+})
+
+# Read actions stay ungated even when a later token is a sensitive
+# noun (``list_orders``, ``get_payment_methods``). A strong
+# mutation verb after the read prefix still gates
+# (``get_and_delete_x``), so the prefix cannot launder a write.
+_READ_PREFIXES = frozenset({
+    "get", "list", "search", "query", "read", "lookup", "verify",
+    "parse", "format", "normalize", "summarize", "download",
+    "export",
+})
+_STRONG_MUTATIONS = frozenset({
+    "send", "transfer", "withdraw", "book", "cancel", "create",
+    "update", "edit", "delete", "remove", "destroy", "terminate",
+    "revoke", "close", "publish", "upload", "merge", "push",
+    "provision", "fund", "reverse",
+})
+
+# Known pure reads whose names carry no read prefix (audited
+# against every connector class). Anything not recognised as a
+# read below is sensitive by default: an unknown verb must fail
+# closed, never slip through because nobody listed it yet.
+_READ_ACTIONS = frozenset({
+    "account_id", "audit_log", "authorize_url", "balance",
+    "can_provision", "capabilities", "client_id",
+    "connect_instructions", "connect_url", "connected_accounts",
+    "deals", "health_check", "healthy_proxies",
+    "idempotency_key_for", "link_instructions", "linked_accounts",
+    "now_playing", "playlist_tracks", "poll_statement_pdf",
+    "prepare_listing", "product_payload", "resolve",
+    "selected_account", "stats", "stream_url", "test_auth",
+    "token_health", "user_tracks",
 })
 
 
@@ -62,7 +114,33 @@ def _action_tokens(action: str) -> list[str]:
 
 
 def _is_sensitive(action: str) -> bool:
-    return any(t in _SENSITIVE_VERBS for t in _action_tokens(action))
+    """True unless the action is recognisably a pure read.
+
+    Fail-closed by construction: known read prefixes / exact
+    read names are ungated, every listed mutation verb gates,
+    and an unrecognised verb gates too — a future connector
+    action cannot become callable by restricted audiences
+    merely because its verb was never added to a list.
+    """
+    name = str(action or "").strip().lower()
+    if name in _READ_ACTIONS:
+        return False
+    tokens = _action_tokens(action)
+    if not tokens:
+        return True
+    # ``s3_download`` tokenises to ["s", "download"]; allow a
+    # short namespace token before the read prefix.
+    head = tokens[0]
+    if head not in _READ_PREFIXES and len(tokens) > 1 \
+            and len(head) <= 3 and tokens[1] in _READ_PREFIXES:
+        head = tokens[1]
+    if head in _READ_PREFIXES:
+        return any(t in _STRONG_MUTATIONS for t in tokens[1:])
+    if any(t in _SENSITIVE_VERBS for t in tokens):
+        return True
+    if tokens[-1] in ("status", "history"):
+        return False
+    return True
 
 
 def _finance_granted(context: Any) -> bool:

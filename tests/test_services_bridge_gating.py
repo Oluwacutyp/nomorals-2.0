@@ -123,3 +123,64 @@ def test_params_must_be_dict():
                    params=bad)
         assert out["ok"] is False
         assert out["error_code"] == "bad_input"
+
+
+def test_residual_mutating_verbs_are_sensitive():
+    # Audited against every connector action: these mutations
+    # carried no verb from the first list and slipped through.
+    for action in (
+        "open_position", "openPosition", "block_card",
+        "unblock_card", "reveal_card", "fund_card",
+        "confirm_payment_intent", "initialize_transaction",
+        "finalize_invoice", "reverse_payment",
+        "merge_pull_request", "push_code", "add_deploy_key",
+        "provision", "publish_listing", "publish_media",
+        "post_tweet", "post", "make_call", "comment_issue",
+        "move_card", "add_tracks", "upload", "upload_video",
+        "s3_upload", "trash", "leave_chat", "set_webhook",
+        "set_session_cookies", "set_issue_labels",
+        "link_account", "unlink_account", "link_bank",
+        "reauthorise", "login", "generate_image",
+        "generate_video", "compose_images", "mark_ready_to_ship",
+        "submit_feed", "print_labels", "backup_repo",
+        "goldenswing_start", "goldenswing_stop",
+        "start_signal_engine", "force_include_symbol",
+        "retry_symbol", "ingest_goldenswing_banner",
+        "select_account", "request_human", "contact_seller",
+        "answer_callback_query", "sync_data", "pause", "play",
+        "place_order", "modify_order", "request_order_change",
+    ):
+        assert services._is_sensitive(action), action
+
+
+def test_unknown_verb_fails_closed():
+    # A future connector verb nobody listed must gate, not slip.
+    for action in ("frobnicate_widget", "recognize", "goldenswing",
+                   "", "   "):
+        assert services._is_sensitive(action), action
+
+
+def test_audited_reads_stay_ungated():
+    for action in (
+        "get_order", "list_open_orders", "orders_history",
+        "deals_history", "goldenswing_status", "feed_status",
+        "container_status", "prepare_listing", "authorize_url",
+        "poll_statement_pdf", "s3_download", "s3_list",
+        "download", "export_file", "capabilities",
+        "can_provision", "connect_instructions", "audit_log",
+        "verify_transaction", "parse_webhook_event",
+        "summarize_account", "format_order", "resolve",
+    ):
+        assert not services._is_sensitive(action), action
+
+
+def test_read_prefix_cannot_launder_a_write():
+    assert services._is_sensitive("get_and_delete_file")
+    assert services._is_sensitive("list_and_publish_items")
+
+
+def test_open_position_refused_without_caps():
+    call = _service_call(_Ctx(None))
+    out = call(connector="exness", action="open_position", params={})
+    assert out["ok"] is False
+    assert out["error_code"] == "finance_capability_required"
