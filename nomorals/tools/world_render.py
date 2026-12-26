@@ -51,13 +51,20 @@ delays) returned base64, and ``png_sequence`` is a video manifest
 of base64 PNG frames (zlib IDAT) with per-frame hashes. ``mp4``
 has no stdlib encoder, so it is refused as
 ``provision_required`` naming the missing encoder — never a
-renamed GIF/PNG passed off as MP4.
+renamed GIF/PNG passed off as MP4. Audio is synthesized
+deterministically from the same states (ambient pad, motion
+tone, contact thumps, entity plucks): ``wav`` returns the real
+WAV soundtrack, ``avi`` muxes uncompressed DIB frames + PCM
+audio into a real RIFF AVI with an idx1 index, and
+``audio=True`` on gif/png_sequence attaches the WAV plus a
+sync manifest binding the audio hash to the frame chain.
+Plain words: "export bouncing balls as avi", "... with sound".
 Plain words build procedural scenes from a seed: "render a bouncing
 ball scene", "make a solar system seed 7", "render a city skyline
 at night", "simulate rain over a skyline for 120 steps as ascii",
 "render my living world as ascii", "animate bouncing balls 24
 frames", "animate my living world 24 frames", "export bouncing
-balls as gif".
+balls as gif", "export bouncing balls as avi".
 Caps refuse named, never clamp: entities/lights/steps, serialized
 scene size, unknown or mistyped fields at every object level, and a
 work budget (dynamic collision pair-steps) so no in-cap scene can
@@ -73,11 +80,13 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
+import io
 import json
 import math
 import random
 import re
 import struct
+import wave
 import zlib
 from typing import Any
 
@@ -90,8 +99,11 @@ ACTIONS = ("describe", "validate", "simulate", "render",
            "replay", "ask", "bridge", "frames", "animate")
 ANIMATION_FORMATS = ("animated_svg", "ascii_filmstrip",
                      "json_manifest", "gif", "png_sequence",
-                     "mp4")
-BINARY_ANIMATION_FORMATS = ("gif", "png_sequence")
+                     "avi", "wav", "mp4")
+BINARY_ANIMATION_FORMATS = ("gif", "png_sequence", "avi",
+                            "wav")
+AUDIO_ANIMATION_FORMATS = ("gif", "png_sequence", "avi",
+                           "wav")
 MAX_ANIMATION_FRAMES = 64
 MAX_ANIMATION_WORK = 2_000_000
 MAX_ANIMATION_PAIR_CHECKS = 2_000_000
@@ -2045,14 +2057,16 @@ def _provision_mp4() -> dict[str, Any]:
             "error": "provision_required: mp4 export needs an "
                      "H.264/AAC encoder provision (ffmpeg or "
                      "equivalent), which stdlib does not provide; "
-                     "use animation_format=gif for a real "
-                     "animated GIF89a or png_sequence for a "
-                     "video manifest of PNG frames instead — "
+                     "use animation_format=avi for a real muxed "
+                     "RIFF AVI (DIB frames + PCM audio), gif "
+                     "for GIF89a, wav for the soundtrack, or "
+                     "png_sequence for PNG frames instead — "
                      "no renamed container is passed off as mp4",
             "provision_required": {
                 "format": "mp4",
                 "missing": "h264_aac_encoder",
-                "alternatives": ["gif", "png_sequence"]}}
+                "alternatives": ["avi", "wav", "gif",
+                                 "png_sequence"]}}
 
 
 def _hex_rgb(color: str) -> tuple[int, int, int]:
@@ -2291,16 +2305,406 @@ def _encode_png(raster: bytes, width: int, height: int) -> bytes:
             + _png_chunk(b"IEND", b""))
 
 
-def _binary_export(scenes_states: list[tuple], frame_rows: list,
-                   animation_format: str, *, fps: int, loop: bool,
-                   width: int, height: int) -> dict[str, Any]:
-    """GIF or PNG-sequence artifact, or a named budget refusal.
+# --- Procedural audio + mux (stdlib wave/RIFF only) -----------
+# The soundtrack is synthesized deterministically from the same
+# simulated states that produced the frames: an ambient pad from
+# the scene seed, a phase-continuous motion tone from aggregate
+# kinetic energy, contact thumps from the per-frame contact
+# delta, and pentatonic plucks for the fastest entities (pitch
+# from entity id + height, stereo pan from x). ``wav`` returns
+# that track as a real WAV; ``avi`` muxes it with uncompressed
+# DIB frames into a real RIFF AVI (interleaved 00db/01wb chunks
+# in movi, idx1 index); ``audio=True`` on gif/png_sequence
+# attaches the WAV plus a sync manifest binding the audio hash
+# to the frame chain. MP4 stays provision_required.
 
-    Mutates frame_rows with raster hashes (chain already fixed).
-    Returns export/media_type/export_bytes/export_sha256 plus
-    dimension fields, or an _bad refusal dict.
+AUDIO_SAMPLE_RATES = (8000, 11025, 16000, 22050, 44100, 48000)
+MAX_AUDIO_SAMPLES = 1_500_000
+MAX_AUDIO_EVENTS = 512
+MAX_AUDIO_WORK = 8_000_000
+_PENTATONIC = (1.0, 9 / 8, 5 / 4, 3 / 2, 5 / 3, 2.0, 9 / 4,
+               5 / 2, 3.0)
+_ROOTS_HZ = (110.0, 130.81, 146.83, 164.81, 196.0, 220.0)
+
+
+def _audio_events(scenes_states: list[tuple],
+                  frame_rows: list, fps: int) -> tuple:
+    scene0 = scenes_states[0][0]
+    root = _ROOTS_HZ[int(hashlib.sha256(
+        f"{scene0['name']}:{scene0['seed']}".encode()
+    ).hexdigest()[:8], 16) % len(_ROOTS_HZ)]
+    events: list[dict[str, Any]] = []
+    motion: list[tuple[float, float]] = []
+    prev_contacts = 0
+    for idx, (scene, state) in enumerate(scenes_states):
+        row = frame_rows[idx] if idx < len(frame_rows) else {}
+        contacts = row.get("contacts", state.get("contacts", 0))
+        delta = max(0, int(contacts) - prev_contacts) \
+            if idx else 0
+        prev_contacts = int(contacts)
+        ents = [e for e in state["entities"]
+                if not e["static"]]
+        speeds = [(math.hypot(e["vx"], e["vy"]), e)
+                  for e in ents]
+        energy = sum(s * s for s, _ in speeds)
+        motion.append((energy, max(
+            (s for s, _ in speeds), default=0.0)))
+        bounds_w = max(1.0, scene["bounds"]["width"])
+        bounds_h = max(1.0, scene["bounds"]["height"])
+        if delta:
+            moving_x = [e["x"] for s, e in speeds if s > 1.0]
+            pan = (2.0 * (sum(moving_x) / len(moving_x))
+                   / bounds_w - 1.0) if moving_x else 0.0
+            events.append({
+                "frame": idx, "time_s": round(idx / fps, 6),
+                "kind": "contact",
+                "freq_hz": round(55.0 + 11.0 * min(delta, 8), 3),
+                "gain": round(min(0.9, 0.35 + 0.08 * delta), 4),
+                "pan": round(max(-1.0, min(1.0, pan)), 4),
+                "contacts": delta, "duration_s": 0.25})
+        fastest = sorted(speeds,
+                         key=lambda p: (-p[0], p[1]["id"]))[:3]
+        top = fastest[0][0] if fastest else 0.0
+        for speed, ent in fastest:
+            if speed < 30.0 or speed < 0.25 * top:
+                continue
+            step = int(hashlib.sha256(
+                ent["id"].encode()).hexdigest()[:8], 16)
+            octave = 2.0 if ent["y"] < bounds_h / 3 else 1.0
+            events.append({
+                "frame": idx, "time_s": round(idx / fps, 6),
+                "kind": "pluck", "entity": ent["id"],
+                "freq_hz": round(
+                    root * 2.0 * octave
+                    * _PENTATONIC[step % len(_PENTATONIC)], 3),
+                "gain": round(min(
+                    0.5, 0.12 + 0.38 * speed
+                    / max(1.0, top)), 4),
+                "pan": round(max(-1.0, min(
+                    1.0, 2.0 * ent["x"] / bounds_w - 1.0)), 4),
+                "speed": round(speed, 3),
+                "duration_s": 0.6})
+    return root, events, motion
+
+
+def _synthesize_audio(scenes_states: list[tuple],
+                      frame_rows: list, *, fps: int,
+                      sample_rate: int) -> dict[str, Any]:
+    """Stereo int16 PCM + WAV bytes, or a named budget refusal.
+
+    Sample count is round(frames * sample_rate / fps) so the
+    audio duration tracks the video duration to <1 sample;
+    per-frame offsets are round(i * sample_rate / fps).
     """
     frame_count = len(scenes_states)
+    total = round(frame_count * sample_rate / fps)
+    if total > MAX_AUDIO_SAMPLES:
+        return _bad(
+            f"audio samples {total} ({frame_count} frames at "
+            f"{fps} fps, {sample_rate} Hz) exceeds sample "
+            f"budget {MAX_AUDIO_SAMPLES}; reduce frames or "
+            "sample_rate or raise fps (refused, never clamped)")
+    wav_bytes_est = 44 + total * 4
+    if wav_bytes_est > MAX_ANIMATION_BYTES:
+        return _bad(
+            f"audio wav export ~{wav_bytes_est} bytes exceeds "
+            f"byte cap {MAX_ANIMATION_BYTES}; reduce frames, "
+            "sample_rate, or raise fps "
+            "(refused, never clamped)")
+    root, events, motion = _audio_events(
+        scenes_states, frame_rows, fps)
+    if len(events) > MAX_AUDIO_EVENTS:
+        return _bad(
+            f"audio events {len(events)} exceeds event budget "
+            f"{MAX_AUDIO_EVENTS}; reduce frames/entities "
+            "(refused, never clamped)")
+    work = 3 * total + sum(
+        int(e["duration_s"] * sample_rate) for e in events)
+    if work > MAX_AUDIO_WORK:
+        return _bad(
+            f"audio synthesis work {work} voice-samples "
+            f"exceeds budget {MAX_AUDIO_WORK}; reduce frames "
+            "or sample_rate (refused, never clamped)")
+    offsets = [round(i * sample_rate / fps)
+               for i in range(frame_count + 1)]
+    left = [0.0] * total
+    right = [0.0] * total
+    max_energy = max((e for e, _ in motion), default=0.0)
+    phase_pad = phase_fifth = phase_motion = 0.0
+    two_pi = 2.0 * math.pi
+    for idx in range(frame_count):
+        energy, _top = motion[idx]
+        frac = math.sqrt(energy / max_energy) \
+            if max_energy > 0 else 0.0
+        motion_freq = root * (1.0 + frac)
+        motion_gain = 0.03 + 0.10 * frac
+        for at in range(offsets[idx], offsets[idx + 1]):
+            t = at / sample_rate
+            tremolo = 0.75 + 0.25 * math.sin(
+                two_pi * 0.1 * t)
+            pad = tremolo * (
+                0.055 * math.sin(phase_pad)
+                + 0.035 * math.sin(phase_fifth))
+            tone = motion_gain * math.sin(phase_motion)
+            left[at] = pad + tone
+            right[at] = pad + tone
+            phase_pad += two_pi * (root / 2.0) / sample_rate
+            phase_fifth += two_pi * (root * 0.75) / sample_rate
+            phase_motion += two_pi * motion_freq / sample_rate
+    for event in events:
+        start = offsets[event["frame"]]
+        span = min(total - start,
+                   int(event["duration_s"] * sample_rate))
+        if span <= 0:
+            continue
+        pan = event["pan"]
+        gain_l = event["gain"] * math.sqrt((1.0 - pan) / 2.0)
+        gain_r = event["gain"] * math.sqrt((1.0 + pan) / 2.0)
+        tau = 0.05 if event["kind"] == "contact" else 0.18
+        for n in range(span):
+            t = n / sample_rate
+            env = math.exp(-t / tau)
+            if event["kind"] == "contact":
+                phase = two_pi * event["freq_hz"] * (
+                    t - 0.15 * t * t / event["duration_s"])
+                sample = env * math.sin(phase)
+            else:
+                phase = two_pi * event["freq_hz"] * t
+                sample = env * (
+                    math.sin(phase)
+                    + 0.3 * math.sin(2.0 * phase))
+            left[start + n] += gain_l * sample
+            right[start + n] += gain_r * sample
+    peak = max((max(abs(v) for v in left),
+                max(abs(v) for v in right)), default=0.0)
+    scale = 0.95 / peak if peak > 0.95 else 1.0
+    pcm = bytearray()
+    square_sum = 0.0
+    for lv, rv in zip(left, right):
+        for value in (lv, rv):
+            scaled = value * scale
+            square_sum += scaled * scaled
+            pcm += struct.pack(
+                "<h", max(-32768, min(
+                    32767, round(scaled * 32767))))
+    pcm = bytes(pcm)
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as wav:
+        wav.setnchannels(2)
+        wav.setsampwidth(2)
+        wav.setframerate(sample_rate)
+        wav.writeframes(pcm)
+    wav_blob = buffer.getvalue()
+    kinds: dict[str, int] = {}
+    for event in events:
+        kinds[event["kind"]] = kinds.get(event["kind"], 0) + 1
+    receipt = {
+        "format": "wav", "media_type": "audio/wav",
+        "encoding": "pcm_s16le", "channels": 2,
+        "sample_width_bytes": 2, "sample_rate": sample_rate,
+        "samples": total, "duration_s": round(
+            total / sample_rate, 6),
+        "bytes": len(wav_blob),
+        "sha256": hashlib.sha256(wav_blob).hexdigest(),
+        "pcm_sha256": hashlib.sha256(pcm).hexdigest(),
+        "pcm_bytes": len(pcm),
+        "peak": round(peak * scale, 6),
+        "rms": round(math.sqrt(
+            square_sum / max(1, total * 2)), 6),
+        "root_hz": root, "events": events,
+        "event_counts": kinds,
+        "synthesis": "ambient pad (scene seed root) + motion "
+                     "tone (kinetic energy) + contact thumps "
+                     "(contact delta) + pentatonic plucks "
+                     "(fastest entities, pan by x)",
+        "proof": "local-deterministic-synthesis"}
+    return {"receipt": receipt, "wav": wav_blob, "pcm": pcm,
+            "offsets": offsets, "work": work}
+
+
+def _mux_manifest(frame_rows: list, *, fps: int,
+                  sample_rate: int, audio: dict,
+                  video: dict) -> dict[str, Any]:
+    receipt = audio["receipt"]
+    offsets = audio["offsets"]
+    frames = []
+    for idx, row in enumerate(frame_rows):
+        row["audio_sample_offset"] = offsets[idx]
+        row["audio_time_s"] = round(idx / fps, 6)
+        frames.append({
+            "index": idx, "time_s": round(idx / fps, 6),
+            "frame_hash": row.get("frame_hash"),
+            "chain_hash": row.get("chain_hash"),
+            "raster_sha256": row.get("raster_sha256"),
+            "audio_sample_offset": offsets[idx],
+            "audio_samples": offsets[idx + 1] - offsets[idx]})
+    manifest = {
+        "format": "world-render-mux-manifest/1",
+        "kind": "audio_video_sync",
+        "honest_name": "procedural WAV soundtrack + frame "
+                       "chain sync manifest; avi carries both "
+                       "streams in one RIFF container, mp4 "
+                       "remains provision_required",
+        "fps": fps, "frame_count": len(frame_rows),
+        "frame_delay_s": round(1 / fps, 6),
+        "video_duration_s": round(len(frame_rows) / fps, 6),
+        "chain_hash": frame_rows[-1].get("chain_hash")
+        if frame_rows else None,
+        "video": video,
+        "audio": {k: v for k, v in receipt.items()
+                  if k != "events"},
+        "audio_events": receipt["events"],
+        "sync": {
+            "sample_rate": sample_rate,
+            "samples_per_frame_nominal": round(
+                sample_rate / fps, 6),
+            "frame_sample_offsets": offsets,
+            "audio_samples": receipt["samples"],
+            "audio_duration_s": receipt["duration_s"],
+            "duration_delta_samples": receipt["samples"]
+            - round(len(frame_rows) * sample_rate / fps),
+            "max_av_drift_samples": 0,
+            "rule": "frame i starts at sample "
+                    "round(i*sample_rate/fps); audio slices "
+                    "interleave with frames in avi movi"},
+        "mp4": {"status": "provision_required",
+                "missing": "h264_aac_encoder",
+                "alternatives": ["avi", "wav", "gif",
+                                 "png_sequence"]},
+        "frames": frames}
+    manifest["manifest_sha256"] = _hash(manifest)
+    return manifest
+
+
+def _riff_chunk(kind: bytes, data: bytes) -> bytes:
+    pad = b"\x00" if len(data) % 2 else b""
+    return kind + struct.pack("<I", len(data)) + data + pad
+
+
+def _riff_list(kind: bytes, data: bytes) -> bytes:
+    return _riff_chunk(b"LIST", kind + data)
+
+
+def _dib_frame(raster: bytes, width: int,
+               height: int) -> bytes:
+    """Top-down RGB raster -> bottom-up BGR DIB, rows padded
+    to a 4-byte stride (BI_RGB 24bpp)."""
+    stride = ((width * 3 + 3) // 4) * 4
+    pad = b"\x00" * (stride - width * 3)
+    rows = []
+    for yy in range(height - 1, -1, -1):
+        row = raster[yy * width * 3:(yy + 1) * width * 3]
+        bgr = bytearray(len(row))
+        bgr[0::3] = row[2::3]
+        bgr[1::3] = row[1::3]
+        bgr[2::3] = row[0::3]
+        rows.append(bytes(bgr) + pad)
+    return b"".join(rows)
+
+
+def _encode_avi(rasters: list[bytes], width: int, height: int,
+                *, fps: int, audio: dict) -> bytes:
+    """Real RIFF AVI: uncompressed DIB video + PCM audio,
+    interleaved per frame in movi, with an idx1 index whose
+    offsets are relative to the 'movi' fourcc."""
+    receipt = audio["receipt"]
+    sample_rate = receipt["sample_rate"]
+    pcm = audio["pcm"]
+    offsets = audio["offsets"]
+    frames = [_dib_frame(r, width, height) for r in rasters]
+    frame_bytes = len(frames[0]) if frames else 0
+    avih = struct.pack(
+        "<14I", round(1_000_000 / fps),
+        frame_bytes * fps + sample_rate * 4, 0,
+        0x10 | 0x100, len(frames), 0, 2,
+        max(frame_bytes, sample_rate * 4 // max(1, fps)),
+        width, height, 0, 0, 0, 0)
+    v_strh = struct.pack(
+        "<4s4sIHH8I4h", b"vids", b"DIB ", 0, 0, 0, 0, 1, fps,
+        0, len(frames), frame_bytes, 0xFFFFFFFF, 0,
+        0, 0, width, height)
+    v_strf = struct.pack(
+        "<IiiHHIIiiII", 40, width, height, 1, 24, 0,
+        frame_bytes, 2835, 2835, 0, 0)
+    a_strh = struct.pack(
+        "<4s4sIHH8I4h", b"auds", b"\x00\x00\x00\x00", 0, 0, 0,
+        0, 4, sample_rate * 4, 0, receipt["samples"],
+        sample_rate * 4 // max(1, fps), 0xFFFFFFFF, 4,
+        0, 0, 0, 0)
+    a_strf = struct.pack(
+        "<HHIIHHH", 1, 2, sample_rate, sample_rate * 4, 4, 16,
+        0)
+    hdrl = _riff_list(
+        b"hdrl",
+        _riff_chunk(b"avih", avih)
+        + _riff_list(b"strl", _riff_chunk(b"strh", v_strh)
+                     + _riff_chunk(b"strf", v_strf))
+        + _riff_list(b"strl", _riff_chunk(b"strh", a_strh)
+                     + _riff_chunk(b"strf", a_strf)))
+    movi_data = bytearray()
+    index = []
+    for idx, frame in enumerate(frames):
+        for kind, chunk, flags in (
+                (b"00db", frame, 0x10),
+                (b"01wb", pcm[offsets[idx] * 4:
+                              offsets[idx + 1] * 4], 0)):
+            # idx1 offset: relative to the 'movi' fourcc, so
+            # the first chunk (right after it) sits at 4.
+            index.append((kind, flags, 4 + len(movi_data),
+                          len(chunk)))
+            movi_data += _riff_chunk(kind, chunk)
+    movi = _riff_list(b"movi", bytes(movi_data))
+    idx1 = _riff_chunk(b"idx1", b"".join(
+        struct.pack("<4sIII", kind, flags, offset, size)
+        for kind, flags, offset, size in index))
+    body = b"AVI " + hdrl + movi + idx1
+    return b"RIFF" + struct.pack("<I", len(body)) + body
+
+
+def _binary_export(scenes_states: list[tuple], frame_rows: list,
+                   animation_format: str, *, fps: int, loop: bool,
+                   width: int, height: int, audio: bool = False,
+                   audio_sample_rate: int = 22050
+                   ) -> dict[str, Any]:
+    """GIF/PNG-sequence/AVI/WAV artifact, or a named refusal.
+
+    Mutates frame_rows with raster hashes (chain already fixed)
+    and, when audio is on, per-frame audio sample offsets.
+    Returns export/media_type/export_bytes/export_sha256 plus
+    dimension/audio/mux fields, or an _bad refusal dict.
+    """
+    frame_count = len(scenes_states)
+    want_audio = audio or animation_format in ("avi", "wav")
+    audio_out: dict[str, Any] = {}
+    if animation_format == "wav":
+        synth = _synthesize_audio(
+            scenes_states, frame_rows, fps=fps,
+            sample_rate=audio_sample_rate)
+        if synth.get("ok") is False:
+            return synth
+        receipt = synth["receipt"]
+        manifest = _mux_manifest(
+            frame_rows, fps=fps,
+            sample_rate=audio_sample_rate, audio=synth,
+            video={"format": "none",
+                   "note": "soundtrack only; frame chain "
+                           "bound in this manifest"})
+        encoded = base64.b64encode(synth["wav"]).decode()
+        export = {"format": "wav", "encoding": "base64",
+                  "media_type": "audio/wav",
+                  "data_base64": encoded, **receipt,
+                  "mux_manifest": manifest}
+        return {"export": export, "media_type": "audio/wav",
+                "export_bytes": len(synth["wav"]),
+                "export_sha256": receipt["sha256"],
+                "export_base64": encoded,
+                "audio": {**receipt, "data_base64": encoded},
+                "audio_base64": encoded,
+                "audio_sha256": receipt["sha256"],
+                "mux_manifest": manifest,
+                "mux_sha256": manifest["manifest_sha256"],
+                "duration_s": receipt["duration_s"],
+                "audio_work": synth["work"]}
     total_pixels = frame_count * width * height
     if total_pixels > MAX_EXPORT_TOTAL_PIXELS:
         return _bad(
@@ -2309,6 +2713,18 @@ def _binary_export(scenes_states: list[tuple], frame_rows: list,
             f"pixel budget {MAX_EXPORT_TOTAL_PIXELS}; reduce "
             "frames or pixel_width/pixel_height "
             "(refused, never clamped)")
+    if animation_format == "avi":
+        dib_stride = ((width * 3 + 3) // 4) * 4
+        est = (frame_count * (dib_stride * height + 8)
+               + round(frame_count * audio_sample_rate / fps)
+               * 4 + 8192)
+        if est > MAX_ANIMATION_BYTES:
+            return _bad(
+                f"avi export ~{est} bytes (uncompressed DIB "
+                f"{width}x{height} x {frame_count} frames + "
+                f"PCM audio) exceeds byte cap "
+                f"{MAX_ANIMATION_BYTES}; reduce frames or "
+                "pixel dimensions (refused, never clamped)")
     work = _raster_work(scenes_states, width, height)
     if work > MAX_RASTER_WORK:
         return _bad(
@@ -2322,21 +2738,101 @@ def _binary_export(scenes_states: list[tuple], frame_rows: list,
         row["width"] = width
         row["height"] = height
     duration_s = round(frame_count / fps, 6)
-    if animation_format == "gif":
-        blob, meta = _encode_gif(rasters, width, height, fps, loop)
+    synth = None
+    if want_audio:
+        synth = _synthesize_audio(
+            scenes_states, frame_rows, fps=fps,
+            sample_rate=audio_sample_rate)
+        if synth.get("ok") is False:
+            return synth
+    if animation_format == "avi":
+        blob = _encode_avi(rasters, width, height, fps=fps,
+                           audio=synth)
         if len(blob) > MAX_ANIMATION_BYTES:
             return _bad(
-                f"gif export {len(blob)} bytes exceeds byte cap "
-                f"{MAX_ANIMATION_BYTES}; reduce frames or pixel "
-                "dimensions (refused, never clamped)")
+                f"avi export {len(blob)} bytes exceeds byte "
+                f"cap {MAX_ANIMATION_BYTES}; reduce frames "
+                "or pixel dimensions (refused, never clamped)")
+        receipt = synth["receipt"]
+        video = {"format": "avi", "codec": "dib_rgb24",
+                 "width": width, "height": height,
+                 "sha256": hashlib.sha256(blob).hexdigest(),
+                 "bytes": len(blob)}
+        manifest = _mux_manifest(
+            frame_rows, fps=fps,
+            sample_rate=audio_sample_rate, audio=synth,
+            video=video)
+        encoded = base64.b64encode(blob).decode()
+        export = {"format": "avi", "encoding": "base64",
+                  "media_type": "video/x-msvideo",
+                  "data_base64": encoded, "width": width,
+                  "height": height,
+                  "frame_count": frame_count, "fps": fps,
+                  "video_codec": "uncompressed DIB (BI_RGB "
+                                 "24bpp, bottom-up BGR)",
+                  "audio_codec": "pcm_s16le stereo",
+                  "audio": receipt,
+                  "mux_manifest": manifest}
+        return {"export": export,
+                "media_type": "video/x-msvideo",
+                "export_bytes": len(blob),
+                "export_sha256": video["sha256"],
+                "export_base64": encoded,
+                "audio": receipt,
+                "audio_sha256": receipt["sha256"],
+                "mux_manifest": manifest,
+                "mux_sha256": manifest["manifest_sha256"],
+                "width": width, "height": height,
+                "dimensions": [width, height],
+                "duration_s": duration_s,
+                "raster_work": work,
+                "audio_work": synth["work"]}
+    if synth is not None:
+        receipt = synth["receipt"]
+        audio_out = {
+            "audio": {**receipt,
+                      "data_base64": base64.b64encode(
+                          synth["wav"]).decode()},
+            "audio_base64": base64.b64encode(
+                synth["wav"]).decode(),
+            "audio_sha256": receipt["sha256"],
+            "audio_work": synth["work"]}
+    if animation_format == "gif":
+        blob, meta = _encode_gif(rasters, width, height, fps, loop)
+        total_out = len(blob) + (
+            len(synth["wav"]) if synth else 0)
+        if total_out > MAX_ANIMATION_BYTES:
+            return _bad(
+                f"gif export {total_out} bytes"
+                + (" (gif + wav soundtrack)" if synth else "")
+                + f" exceeds byte cap {MAX_ANIMATION_BYTES}; "
+                "reduce frames or pixel dimensions "
+                "(refused, never clamped)")
         encoded = base64.b64encode(blob).decode()
         export = {"format": "gif89a", "encoding": "base64",
                   "media_type": "image/gif", "data_base64": encoded,
                   "width": width, "height": height,
                   "frame_count": frame_count, "fps": fps,
                   **meta}
+        if synth is not None:
+            manifest = _mux_manifest(
+                frame_rows, fps=fps,
+                sample_rate=audio_sample_rate, audio=synth,
+                video={"format": "gif89a", "width": width,
+                       "height": height,
+                       "sha256": hashlib.sha256(
+                           blob).hexdigest(),
+                       "bytes": len(blob),
+                       "note": "GIF carries no audio; the "
+                               "WAV rides alongside, bound "
+                               "by this manifest"})
+            export["audio"] = audio_out["audio"]
+            export["mux_manifest"] = manifest
+            audio_out["mux_manifest"] = manifest
+            audio_out["mux_sha256"] = \
+                manifest["manifest_sha256"]
         return {"export": export, "media_type": "image/gif",
-                "export_bytes": len(blob),
+                "export_bytes": total_out, **audio_out,
                 "export_sha256": hashlib.sha256(blob).hexdigest(),
                 "export_base64": encoded,
                 "width": width, "height": height,
@@ -2345,12 +2841,16 @@ def _binary_export(scenes_states: list[tuple], frame_rows: list,
                 "raster_work": work, **meta}
     pngs = [_encode_png(raster, width, height)
             for raster in rasters]
-    total_bytes = sum(len(png) for png in pngs)
+    total_bytes = sum(len(png) for png in pngs) + (
+        len(synth["wav"]) if synth else 0)
     if total_bytes > MAX_ANIMATION_BYTES:
         return _bad(
-            f"png_sequence export {total_bytes} bytes exceeds "
-            f"byte cap {MAX_ANIMATION_BYTES}; reduce frames or "
-            "pixel dimensions (refused, never clamped)")
+            f"png_sequence export {total_bytes} bytes"
+            + (" (png frames + wav soundtrack)" if synth
+               else "")
+            + f" exceeds byte cap {MAX_ANIMATION_BYTES}; "
+            "reduce frames or pixel dimensions "
+            "(refused, never clamped)")
     frames = []
     for idx, (row, png) in enumerate(zip(frame_rows, pngs)):
         row["png_sha256"] = hashlib.sha256(png).hexdigest()
@@ -2377,6 +2877,17 @@ def _binary_export(scenes_states: list[tuple], frame_rows: list,
         "duration_s": duration_s,
         "frame_delay_s": round(1 / fps, 6),
         "frames": frames}
+    if synth is not None:
+        manifest = _mux_manifest(
+            frame_rows, fps=fps,
+            sample_rate=audio_sample_rate, audio=synth,
+            video={"format": "png_frame_sequence",
+                   "width": width, "height": height,
+                   "frames": len(pngs)})
+        export["audio"] = audio_out["audio"]
+        export["mux_manifest"] = manifest
+        audio_out["mux_manifest"] = manifest
+        audio_out["mux_sha256"] = manifest["manifest_sha256"]
     return {"export": export, "media_type": "application/json",
             "export_bytes": total_bytes,
             "export_sha256": hashlib.sha256(
@@ -2386,7 +2897,8 @@ def _binary_export(scenes_states: list[tuple], frame_rows: list,
                  if k != "data_base64"} for frame in frames]),
             "width": width, "height": height,
             "dimensions": [width, height],
-            "duration_s": duration_s, "raster_work": work}
+            "duration_s": duration_s, "raster_work": work,
+            **audio_out}
 
 
 
@@ -2396,7 +2908,8 @@ def _animate_scene(norm: dict[str, Any], *,
                    loop: bool, cols: int, rows: int,
                    chain_context: dict[str, Any] | None = None,
                    pixel_width: int = 320,
-                   pixel_height: int = 240) -> dict:
+                   pixel_height: int = 240, audio: bool = False,
+                   audio_sample_rate: int = 22050) -> dict:
     laws = _animation_laws(norm, from_preset=from_preset)
     if laws.get("ok") is False:
         return laws
@@ -2454,7 +2967,8 @@ def _animate_scene(norm: dict[str, Any], *,
         binary = _binary_export(
             [(norm, state) for state in states], frame_rows,
             animation_format, fps=fps, loop=loop,
-            width=pixel_width, height=pixel_height)
+            width=pixel_width, height=pixel_height,
+            audio=audio, audio_sample_rate=audio_sample_rate)
         if binary.get("ok") is False:
             return binary
         export = binary["export"]
@@ -2533,7 +3047,9 @@ def _animate_scene(norm: dict[str, Any], *,
 def _animate_snapshots(snapshots: Any, *, animation_format: str,
                        fps: int, loop: bool, cols: int,
                        rows: int, pixel_width: int = 320,
-                       pixel_height: int = 240) -> dict:
+                       pixel_height: int = 240,
+                       audio: bool = False,
+                       audio_sample_rate: int = 22050) -> dict:
     # Reuse frames validation/chain, then export that exact
     # sequence. JSON format is the frame manifest; SVG/ascii are
     # rendered per snapshot scene through the bridge conversion.
@@ -2575,7 +3091,8 @@ def _animate_snapshots(snapshots: Any, *, animation_format: str,
         binary = _binary_export(
             scenes_states, frame_rows, animation_format,
             fps=fps, loop=loop, width=pixel_width,
-            height=pixel_height)
+            height=pixel_height, audio=audio,
+            audio_sample_rate=audio_sample_rate)
         if binary.get("ok") is False:
             return binary
         return {
@@ -2674,19 +3191,43 @@ def parse_ask(text: str) -> dict[str, Any]:
         return {"action": "describe"}
     if re.search(r"\banimat\w*\b", low) or re.search(
             r"\bexport\b", low) or re.search(
-            r"\b(?:gif|mp4)\b", low) or re.search(
+            r"\b(?:gif|mp4|avi|wav)\b", low) or re.search(
             r"\bpng sequence\b", low) or re.search(
-            r"\bas video\b", low):
+            r"\bas video\b", low) or re.search(
+            r"\b(?:sound|audio|mux|soundtrack)\b", low):
+        wants_sound = bool(re.search(
+            r"\b(?:sound|audio|mux|soundtrack)\b", low))
         animation_format = (
             "mp4" if re.search(r"\bmp4\b", low) else
+            "avi" if (re.search(r"\bavi\b", low)
+                      or re.search(r"\bmux\b", low)
+                      or (wants_sound
+                          and not re.search(r"\bgif\b", low)
+                          and not re.search(r"\bpng\b", low)
+                          and not re.search(r"\bwav\b", low)))
+            else "wav" if re.search(
+                r"\b(?:wav|soundtrack)\b", low) else
             "gif" if re.search(r"\bgif\b", low) else
             "png_sequence" if re.search(
                 r"\b(?:png|video)\b", low) else
             "ascii_filmstrip" if re.search(r"\bascii\b", low) else
             "json_manifest" if re.search(r"\bmanifest\b", low) else
             "animated_svg")
+        audio_flag: dict[str, Any] = {"audio": True} if (
+            wants_sound or animation_format in ("avi", "wav")
+        ) else {}
+        rate_match = re.search(r"\b(\d+)\s*hz\b", low)
+        if rate_match:
+            if len(rate_match.group(1)) > 6:
+                return _bad(
+                    "audio_sample_rate must be one of "
+                    f"{AUDIO_SAMPLE_RATES}")
+            audio_flag["audio_sample_rate"] = int(
+                rate_match.group(1))
         dims_match = re.search(r"\b(\d+)\s*x\s*(\d+)\b", low)
-        pixel_dims: dict[str, int] = {}
+        pixel_dims: dict[str, int] = (
+            {"pixel_width": 128, "pixel_height": 96}
+            if animation_format == "avi" else {})
         if dims_match:
             if len(dims_match.group(1)) > 7 or len(
                     dims_match.group(2)) > 7:
@@ -2704,7 +3245,7 @@ def parse_ask(text: str) -> dict[str, Any]:
         common = {
             "action": "animate",
             "animation_format": animation_format,
-            **pixel_dims,
+            **pixel_dims, **audio_flag,
             "frame_count": int(frames_match.group(1))
             if frames_match else 24,
             "stride": int(stride_match.group(1))
@@ -2834,7 +3375,10 @@ def world_render(action: str = "describe", scene: Any = None,
                  fps: int | None = None, loop: bool = True,
                  living: bool = False,
                  pixel_width: int | None = None,
-                 pixel_height: int | None = None) -> dict[str, Any]:
+                 pixel_height: int | None = None,
+                 audio: bool | None = None,
+                 audio_sample_rate: int | None = None
+                 ) -> dict[str, Any]:
     # steps=None (or -1 from tool/HTTP surfaces) means the action
     # default: 120 for scene actions, 0 for bridge/frames/animate
     # so a snapshot renders at its own tick state.
@@ -2855,7 +3399,9 @@ def world_render(action: str = "describe", scene: Any = None,
             ("expected_chain_hash", expected_chain_hash),
             ("frame_count", frame_count), ("stride", stride),
             ("fps", fps), ("pixel_width", pixel_width),
-            ("pixel_height", pixel_height))
+            ("pixel_height", pixel_height),
+            ("audio", audio),
+            ("audio_sample_rate", audio_sample_rate))
             if value is not None and value != ""}
         return world_render(**{**parsed, **extra,
                                "cols": cols, "rows": rows})
@@ -2888,11 +3434,16 @@ def world_render(action: str = "describe", scene: Any = None,
                          "export_height": MAX_EXPORT_HEIGHT,
                          "export_total_pixels":
                              MAX_EXPORT_TOTAL_PIXELS,
-                         "raster_work": MAX_RASTER_WORK},
+                         "raster_work": MAX_RASTER_WORK,
+                         "audio_sample_rates":
+                             list(AUDIO_SAMPLE_RATES),
+                         "audio_samples": MAX_AUDIO_SAMPLES,
+                         "audio_events": MAX_AUDIO_EVENTS,
+                         "audio_work": MAX_AUDIO_WORK},
                 "animation_formats": list(ANIMATION_FORMATS),
                 "mp4": {"status": "provision_required",
                         "missing": "h264_aac_encoder",
-                        "alternatives": ["gif",
+                        "alternatives": ["avi", "wav", "gif",
                                          "png_sequence"]},
                 "living_world_module":
                     _living_world_module()[1],
@@ -2932,7 +3483,9 @@ def world_render(action: str = "describe", scene: Any = None,
                                "json_manifest | gif (GIF89a "
                                "base64, LZW, NETSCAPE loop, fps "
                                "delays) | png_sequence (video "
-                               "manifest of PNG frames), preset "
+                               "manifest of PNG frames) | avi "
+                               "(RIFF mux DIB+PCM) | wav "
+                               "(soundtrack), preset "
                                "laws applied and hashed, "
                                "incremental simulation, "
                                "per-frame+chain hashes, entity-step "
@@ -2942,6 +3495,19 @@ def world_render(action: str = "describe", scene: Any = None,
                                "parameters refused named; mp4 is "
                                "provision_required (no stdlib "
                                "H.264 encoder), never faked",
+                    "audio": "procedural soundtrack from the "
+                             "same states (ambient pad, "
+                             "motion tone, contact thumps, "
+                             "entity plucks, stereo pan): "
+                             "wav = real WAV, avi = real "
+                             "RIFF AVI muxing DIB frames + "
+                             "PCM audio interleaved with "
+                             "idx1, audio=True on gif/"
+                             "png_sequence attaches WAV + "
+                             "sync manifest binding audio "
+                             "hash to frame chain; sample/"
+                             "event/work/byte budgets refused "
+                             "named",
                 },
                 "proof": "local-deterministic-simulation"}
     if isinstance(seed, bool) or not isinstance(seed, int) \
@@ -2961,9 +3527,12 @@ def world_render(action: str = "describe", scene: Any = None,
                                 or stride is not None
                                 or fps is not None
                                 or pixel_width is not None
-                                or pixel_height is not None):
+                                or pixel_height is not None
+                                or audio is not None
+                                or audio_sample_rate is not None):
         return _bad("frame_count/stride/fps/pixel_width/"
-                    "pixel_height only apply to "
+                    "pixel_height/audio/audio_sample_rate "
+                    "only apply to "
                     f"action=animate, not action={action!r} "
                     "(refused, never silently ignored)")
     if action == "animate":
@@ -2984,6 +3553,43 @@ def world_render(action: str = "describe", scene: Any = None,
                     value, int) or not lo <= value <= hi:
                 return _bad(f"{label} must be {lo}..{hi}, "
                             f"got {value!r}")
+        if animation_format not in BINARY_ANIMATION_FORMATS and (
+                pixel_width is not None
+                or pixel_height is not None):
+            return _bad(
+                "pixel_width/pixel_height only apply to "
+                "gif/png_sequence/avi/wav animate, not "
+                f"animation_format={animation_format!r} "
+                "(refused, never silently ignored)")
+        if audio is not None and not isinstance(audio, bool):
+            return _bad("audio must be a boolean")
+        if audio_sample_rate is not None and (
+                isinstance(audio_sample_rate, bool)
+                or audio_sample_rate not in AUDIO_SAMPLE_RATES):
+            return _bad(
+                f"audio_sample_rate must be one of "
+                f"{AUDIO_SAMPLE_RATES}, got "
+                f"{audio_sample_rate!r}")
+        if audio and animation_format not in \
+                AUDIO_ANIMATION_FORMATS:
+            return _bad(
+                "audio mux requires animation_format in "
+                f"{AUDIO_ANIMATION_FORMATS} (avi muxes sound "
+                "into the container; gif/png_sequence attach "
+                "the WAV + sync manifest), got "
+                f"{animation_format!r}")
+        audio_value = bool(audio)
+        rate_value = 22050 if audio_sample_rate is None \
+            else audio_sample_rate
+        if audio_sample_rate is not None and not (
+                audio_value or animation_format in ("avi", "wav")):
+            return _bad(
+                "audio_sample_rate only applies when audio "
+                "is synthesized (audio=True or "
+                "animation_format avi/wav), not "
+                f"animation_format={animation_format!r} "
+                "without audio (refused, never silently "
+                "ignored)")
         if raw_steps not in (None, -1, 0):
             return _bad(
                 f"steps={raw_steps!r} does not apply to animate; "
@@ -3025,7 +3631,9 @@ def world_render(action: str = "describe", scene: Any = None,
             out = _animate_snapshots(
                 snapshots, animation_format=animation_format,
                 fps=fps_value, loop=loop, cols=cols, rows=rows,
-                pixel_width=pixel_w, pixel_height=pixel_h)
+                pixel_width=pixel_w, pixel_height=pixel_h,
+                audio=audio_value,
+                audio_sample_rate=rate_value)
         elif snapshot is not None or world_slug or living:
             frame_value = 24 if frame_count is None else frame_count
             stride_value = 5 if stride is None else stride
@@ -3060,6 +3668,8 @@ def world_render(action: str = "describe", scene: Any = None,
                 frame_count=frame_value, stride=stride_value,
                 fps=fps_value, loop=loop, cols=cols, rows=rows,
                 pixel_width=pixel_w, pixel_height=pixel_h,
+                audio=audio_value,
+                audio_sample_rate=rate_value,
                 chain_context={
                     "source": "living_world",
                     "world_id": snap["id"], "tick": snap["tick"],
@@ -3119,7 +3729,9 @@ def world_render(action: str = "describe", scene: Any = None,
                 animation_format=animation_format,
                 frame_count=frame_value, stride=stride_value,
                 fps=fps_value, loop=loop, cols=cols, rows=rows,
-                pixel_width=pixel_w, pixel_height=pixel_h)
+                pixel_width=pixel_w, pixel_height=pixel_h,
+                audio=audio_value,
+                audio_sample_rate=rate_value)
         if out.get("ok") and expected_chain_hash:
             out["chain_match"] = \
                 expected_chain_hash == out["chain_hash"]
@@ -3224,11 +3836,17 @@ def register(registry: Any) -> None:
             "scenes with annotations and hash-chained frame "
             "receipts. Animate exports animated SVG/ascii "
             "filmstrip/JSON manifest/GIF89a (base64)/PNG "
-            "frame-sequence video manifest under frames/fps/"
-            "pixel/byte/work budgets; mp4 is "
+            "frame-sequence video manifest/AVI (real RIFF "
+            "mux: DIB frames + procedural PCM soundtrack "
+            "interleaved, idx1)/WAV soundtrack synthesized "
+            "from the same states (ambient/motion/contact/"
+            "pluck), audio=True attaches WAV+sync manifest "
+            "to gif/png_sequence, under frames/fps/pixel/"
+            "byte/work/sample budgets; mp4 is "
             "provision_required (no stdlib H.264 encoder), "
-            "never faked. Plain words: 'export bouncing balls "
-            "as gif'. "
+            "never faked. Plain words: 'export bouncing "
+            "balls as gif', 'export bouncing balls as avi', "
+            "'export bouncing balls with sound'. "
             "Actions: describe|validate|simulate|"
             "render|replay|ask|bridge|frames|animate. Local "
             "deterministic simulation, never observation."),
@@ -3257,7 +3875,9 @@ def register(registry: Any) -> None:
                         "render.ascii_filmstrip",
                         "render.animation_manifest",
                         "render.gif", "render.png_sequence",
-                        "render.video_manifest"],
+                        "render.video_manifest", "render.avi",
+                        "render.wav", "render.audio",
+                        "render.mux_manifest"],
             "cost": ["local"],
             "latency": ["local"],
             "idempotency": "true",
@@ -3288,8 +3908,14 @@ def register(registry: Any) -> None:
                                    "replay check hash",
             "animation_format": "str — animated_svg|"
                                 "ascii_filmstrip|json_manifest|"
-                                "gif|png_sequence|mp4 "
+                                "gif|png_sequence|avi|wav|mp4 "
                                 "(provision_required)",
+            "audio": "bool — attach procedural WAV "
+                     "soundtrack + sync manifest "
+                     "(gif/png_sequence; implied by avi/wav)",
+            "audio_sample_rate": "int — 8000|11025|16000|"
+                                 "22050|44100|48000 "
+                                 "(0 = default 22050)",
             "frame_count": "int — animation frames 1..64 "
                            "(0 = default 24; animate only)",
             "stride": "int — physics steps between frames "
@@ -3297,10 +3923,11 @@ def register(registry: Any) -> None:
             "fps": "int — animation frames per second 1..60 "
                    "(0 = default 12; animate only)",
             "loop": "bool — loop animated SVG/GIF",
-            "pixel_width": "int — gif/png width 16..640 "
+            "pixel_width": "int — gif/png/avi width 16..640 "
                            "(0 = default 320; animate only)",
-            "pixel_height": "int — gif/png height 16..480 "
-                            "(0 = default 240; animate only)",
+            "pixel_height": "int — gif/png/avi height "
+                            "16..480 (0 = default 240; "
+                            "animate only)",
         },
         examples=["render a bouncing ball scene",
                   "make a solar system seed 7",
@@ -3309,7 +3936,9 @@ def register(registry: Any) -> None:
                   "bridge living world snapshot",
                   "animate bouncing balls 24 frames",
                   "animate my living world 24 frames",
-                  "export bouncing balls as gif"],
+                  "export bouncing balls as gif",
+                  "export bouncing balls as avi",
+                  "export bouncing balls with sound"],
     )
     def world_render_tool(
             action: str = "describe", scene: str = "",
@@ -3324,7 +3953,8 @@ def register(registry: Any) -> None:
             frame_count: int = 0, stride: int = 0,
             fps: int = 0, loop: bool = True,
             pixel_width: int = 0,
-            pixel_height: int = 0) -> dict[str, Any]:
+            pixel_height: int = 0, audio: bool = False,
+            audio_sample_rate: int = 0) -> dict[str, Any]:
         return world_render(
             action=action, scene=scene or None, preset=preset,
             seed=seed, steps=steps, format=format, text=text,
@@ -3336,4 +3966,6 @@ def register(registry: Any) -> None:
             frame_count=frame_count or None,
             stride=stride or None, fps=fps or None,
             loop=loop, pixel_width=pixel_width or None,
-            pixel_height=pixel_height or None)
+            pixel_height=pixel_height or None,
+            audio=True if audio else None,
+            audio_sample_rate=audio_sample_rate or None)

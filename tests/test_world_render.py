@@ -1425,5 +1425,300 @@ class TestVideoGifExport(unittest.TestCase):
         self.assertEqual(parsed_gif["delays"], [25, 25])
 
 
+
+def _riff_walk(blob, start, end):
+    """Yield (kind, data_start, size) for chunks in a range."""
+    pos = start
+    while pos + 8 <= end:
+        kind = blob[pos:pos + 4]
+        size = struct.unpack_from("<I", blob, pos + 4)[0]
+        yield kind, pos + 8, size
+        pos += 8 + size + (size % 2)
+    assert pos == end, (pos, end)
+
+
+def _parse_avi(blob):
+    assert blob[:4] == b"RIFF" and blob[8:12] == b"AVI "
+    assert struct.unpack_from("<I", blob, 4)[0] == len(blob) - 8
+    # LIST chunks share the LIST kind; walk manually.
+    lists = []
+    pos = 12
+    while pos + 8 <= len(blob):
+        kind = blob[pos:pos + 4]
+        size = struct.unpack_from("<I", blob, pos + 4)[0]
+        lists.append((kind, blob[pos + 8:pos + 12], pos + 8,
+                      size))
+        pos += 8 + size + (size % 2)
+    assert pos == len(blob)
+    hdrl = next(x for x in lists if x[1] == b"hdrl")
+    movi = next(x for x in lists if x[1] == b"movi")
+    idx1 = next(x for x in lists if x[0] == b"idx1")
+    headers = list(_riff_walk(
+        blob, hdrl[2] + 4, hdrl[2] + hdrl[3]))
+    avih_at = next(at for k, at, _ in headers if k == b"avih")
+    avih = struct.unpack_from("<14I", blob, avih_at)
+    strls = [(at, size) for k, at, size in headers
+             if k == b"LIST"]
+    streams = []
+    for at, size in strls:
+        assert blob[at:at + 4] == b"strl"
+        parts = {k: (a, sz) for k, a, sz
+                 in _riff_walk(blob, at + 4, at + size)}
+        strh = struct.unpack_from(
+            "<4s4sIHH8I4h", blob, parts[b"strh"][0])
+        streams.append((strh, blob[parts[b"strf"][0]:
+                                   parts[b"strf"][0]
+                                   + parts[b"strf"][1]]))
+    chunks = list(_riff_walk(
+        blob, movi[2] + 4, movi[2] + movi[3]))
+    index = [struct.unpack_from("<4sIII", blob, idx1[2] + n)
+             for n in range(0, idx1[3], 16)]
+    return {"avih": avih, "streams": streams,
+            "chunks": chunks, "index": index,
+            "movi_fourcc_at": movi[2]}
+
+
+class TestAudioMuxExport(unittest.TestCase):
+    def test_wav_soundtrack_deterministic_and_synced(self):
+        import io
+        import wave as wave_mod
+        kwargs = dict(action="animate", scene=BALL_SCENE,
+                      animation_format="wav", frame_count=12,
+                      stride=10, fps=12,
+                      audio_sample_rate=22050)
+        out = world_render(**kwargs)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["media_type"], "audio/wav")
+        blob = base64.b64decode(out["export_base64"])
+        self.assertEqual(hashlib.sha256(blob).hexdigest(),
+                         out["export_sha256"])
+        with wave_mod.open(io.BytesIO(blob), "rb") as wav:
+            self.assertEqual(wav.getnchannels(), 2)
+            self.assertEqual(wav.getsampwidth(), 2)
+            self.assertEqual(wav.getframerate(), 22050)
+            self.assertEqual(wav.getnframes(), 22050)
+            pcm = wav.readframes(22050)
+        self.assertEqual(hashlib.sha256(pcm).hexdigest(),
+                         out["audio"]["pcm_sha256"])
+        self.assertGreater(out["audio"]["peak"], 0.1)
+        self.assertGreater(out["audio"]["rms"], 0.01)
+        self.assertTrue(out["audio"]["events"])
+        manifest = out["mux_manifest"]
+        self.assertEqual(manifest["format"],
+                         "world-render-mux-manifest/1")
+        self.assertEqual(manifest["chain_hash"],
+                         out["chain_hash"])
+        self.assertEqual(manifest["audio"]["sha256"],
+                         out["audio_sha256"])
+        self.assertEqual(
+            manifest["sync"]["frame_sample_offsets"],
+            [round(i * 22050 / 12) for i in range(13)])
+        self.assertEqual(
+            manifest["sync"]["duration_delta_samples"], 0)
+        self.assertEqual(manifest["mp4"]["status"],
+                         "provision_required")
+        for frame, row in zip(manifest["frames"],
+                              out["frames"]):
+            self.assertEqual(frame["chain_hash"],
+                             row["chain_hash"])
+            self.assertEqual(frame["audio_sample_offset"],
+                             row["audio_sample_offset"])
+        again = world_render(
+            **kwargs, expected_chain_hash=out["chain_hash"])
+        self.assertEqual(again["export_sha256"],
+                         out["export_sha256"])
+        self.assertTrue(again["chain_match"])
+
+    def test_avi_mux_container_parses_and_decodes(self):
+        kwargs = dict(action="animate", scene=BALL_SCENE,
+                      animation_format="avi", frame_count=6,
+                      stride=20, fps=10, pixel_width=96,
+                      pixel_height=72,
+                      audio_sample_rate=16000)
+        out = world_render(**kwargs)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["media_type"],
+                         "video/x-msvideo")
+        blob = base64.b64decode(out["export_base64"])
+        self.assertEqual(len(blob), out["export_bytes"])
+        parsed = _parse_avi(blob)
+        avih = parsed["avih"]
+        self.assertEqual(avih[0], 100000)  # usec per frame
+        self.assertEqual(avih[4], 6)       # total frames
+        self.assertEqual(avih[6], 2)       # streams
+        self.assertEqual((avih[8], avih[9]), (96, 72))
+        (v_strh, v_strf), (a_strh, a_strf) = parsed["streams"]
+        self.assertEqual(v_strh[0], b"vids")
+        self.assertEqual((v_strh[6], v_strh[7]), (1, 10))
+        self.assertEqual(v_strh[9], 6)
+        dib = struct.unpack("<IiiHHIIiiII", v_strf)
+        self.assertEqual(dib[1:5], (96, 72, 1, 24))
+        self.assertEqual(dib[5], 0)  # BI_RGB uncompressed
+        self.assertEqual(a_strh[0], b"auds")
+        self.assertEqual(a_strh[9], 9600)  # samples
+        wave_fmt = struct.unpack("<HHIIHHH", a_strf)
+        self.assertEqual(wave_fmt[:6],
+                         (1, 2, 16000, 64000, 4, 16))
+        kinds = [k for k, _, _ in parsed["chunks"]]
+        self.assertEqual(kinds, [b"00db", b"01wb"] * 6)
+        # idx1 offsets resolve to the exact movi chunks.
+        for (kind, flags, offset, size), chunk in zip(
+                parsed["index"], parsed["chunks"]):
+            self.assertEqual(kind, chunk[0])
+            self.assertEqual(size, chunk[2])
+            self.assertEqual(
+                parsed["movi_fourcc_at"] + offset + 8,
+                chunk[1])
+            self.assertEqual(flags,
+                             0x10 if kind == b"00db" else 0)
+        # DIB frames decode (bottom-up BGR) to raster hashes.
+        stride = ((96 * 3 + 3) // 4) * 4
+        video = [blob[at:at + size] for k, at, size
+                 in parsed["chunks"] if k == b"00db"]
+        for frame, row in zip(video, out["frames"]):
+            rgb = bytearray()
+            for yy in range(71, -1, -1):
+                line = frame[yy * stride:yy * stride + 288]
+                px = bytearray(len(line))
+                px[0::3] = line[2::3]
+                px[1::3] = line[1::3]
+                px[2::3] = line[0::3]
+                rgb += px
+            self.assertEqual(
+                hashlib.sha256(bytes(rgb)).hexdigest(),
+                row["raster_sha256"])
+        # Muxed PCM is exactly the wav soundtrack's PCM.
+        pcm = b"".join(blob[at:at + size]
+                       for k, at, size in parsed["chunks"]
+                       if k == b"01wb")
+        self.assertEqual(hashlib.sha256(pcm).hexdigest(),
+                         out["audio"]["pcm_sha256"])
+        wav_out = world_render(**{**kwargs,
+                                  "animation_format": "wav"})
+        self.assertEqual(wav_out["audio"]["pcm_sha256"],
+                         out["audio"]["pcm_sha256"])
+        self.assertEqual(out["mux_manifest"]["video"]
+                         ["sha256"], out["export_sha256"])
+        again = world_render(**kwargs)
+        self.assertEqual(again["export_sha256"],
+                         out["export_sha256"])
+
+    def test_gif_and_png_attach_wav_mux_manifest(self):
+        for fmt in ("gif", "png_sequence"):
+            out = world_render(
+                action="animate", scene=BALL_SCENE,
+                animation_format=fmt, frame_count=4,
+                stride=20, fps=10, pixel_width=96,
+                pixel_height=72, audio=True,
+                audio_sample_rate=11025)
+            self.assertTrue(out["ok"], (fmt, out))
+            wav = base64.b64decode(out["audio_base64"])
+            self.assertEqual(wav[:4], b"RIFF")
+            self.assertEqual(wav[8:12], b"WAVE")
+            self.assertEqual(
+                hashlib.sha256(wav).hexdigest(),
+                out["audio_sha256"])
+            manifest = out["mux_manifest"]
+            self.assertEqual(manifest["chain_hash"],
+                             out["chain_hash"])
+            self.assertEqual(manifest["audio"]["samples"],
+                             round(4 * 11025 / 10))
+            self.assertEqual(out["export"]["mux_manifest"]
+                             ["manifest_sha256"],
+                             out["mux_sha256"])
+            if fmt == "gif":
+                gif = base64.b64decode(out["export_base64"])
+                self.assertEqual(out["export_bytes"],
+                                 len(gif) + len(wav))
+            else:
+                self.assertEqual(
+                    out["export"]["audio"]["sha256"],
+                    out["audio_sha256"])
+
+    def test_audio_budgets_and_refusals_named(self):
+        for kwargs, fragment in (
+                ({"audio_sample_rate": 12345},
+                 "audio_sample_rate"),
+                ({"animation_format": "animated_svg",
+                  "audio": True}, "audio mux requires"),
+                ({"animation_format": "avi",
+                  "pixel_width": 640, "pixel_height": 480,
+                  "frame_count": 24}, "avi export"),
+                ({"animation_format": "wav", "frame_count": 64,
+                  "fps": 1, "audio_sample_rate": 48000},
+                 "sample budget"),
+                ({"animation_format": "wav", "frame_count": 24,
+                  "fps": 2, "audio_sample_rate": 44100},
+                 "byte cap"),
+                ({"audio": "yes"}, "audio must be a boolean")):
+            out = world_render(action="animate",
+                               preset="bouncing",
+                               **{"animation_format": "wav",
+                                  **kwargs})
+            self.assertFalse(out["ok"], kwargs)
+            self.assertIn(fragment, out["error"])
+        with mock.patch.object(kernel, "MAX_AUDIO_SAMPLES",
+                               100):
+            out = world_render(action="animate",
+                               preset="bouncing",
+                               animation_format="wav",
+                               frame_count=12, fps=12)
+            self.assertFalse(out["ok"])
+            self.assertIn("sample budget", out["error"])
+        with mock.patch.object(kernel, "MAX_AUDIO_EVENTS", 1):
+            out = world_render(action="animate",
+                               preset="bouncing",
+                               animation_format="wav",
+                               frame_count=12, fps=12)
+            self.assertFalse(out["ok"])
+            self.assertIn("event budget", out["error"])
+
+    def test_plain_words_audio_and_avi(self):
+        parsed = parse_ask("export bouncing balls with sound")
+        self.assertEqual(parsed["animation_format"], "avi")
+        self.assertTrue(parsed["audio"])
+        parsed = parse_ask(
+            "export bouncing balls as gif with sound")
+        self.assertEqual(parsed["animation_format"], "gif")
+        self.assertTrue(parsed["audio"])
+        parsed = parse_ask("export skyline soundtrack as wav")
+        self.assertEqual(parsed["animation_format"], "wav")
+        out = world_render(
+            action="ask",
+            text="export bouncing balls as avi 4 frames")
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["animation_format"], "avi")
+        self.assertEqual(out["dimensions"], [128, 96])
+        blob = base64.b64decode(out["export_base64"])
+        self.assertEqual(blob[8:12], b"AVI ")
+        described = world_render(action="describe")
+        self.assertIn("avi", described["animation_formats"])
+        self.assertIn("wav", described["animation_formats"])
+        self.assertIn("audio", described["contracts"])
+        self.assertIn("avi",
+                      described["mp4"]["alternatives"])
+
+    def test_snapshots_avi_wav_share_frames_chain(self):
+        snapshots = [_living_status(tick=45),
+                     _living_status(tick=46, rain=20.0)]
+        framed = world_render(action="frames",
+                              snapshots=snapshots,
+                              format="svg")
+        for fmt, kw in (("avi", {"pixel_width": 96,
+                                 "pixel_height": 72}),
+                        ("wav", {})):
+            out = world_render(
+                action="animate", snapshots=snapshots,
+                animation_format=fmt, fps=4, **kw)
+            self.assertTrue(out["ok"], (fmt, out))
+            self.assertEqual(out["chain_hash"],
+                             framed["chain_hash"])
+            self.assertEqual(
+                out["mux_manifest"]["chain_hash"],
+                framed["chain_hash"])
+            self.assertEqual(out["audio"]["samples"],
+                             round(2 * 22050 / 4))
+
+
 if __name__ == "__main__":
     unittest.main()
