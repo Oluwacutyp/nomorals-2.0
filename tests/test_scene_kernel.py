@@ -511,5 +511,246 @@ class SceneAuditDeliveryTests(unittest.TestCase):
                       status["delivery_statuses"])
 
 
+class SceneAuditWatchTests(unittest.TestCase):
+    def audit(self, scene=SCENE, **kw):
+        return scene_kernel(action="audit", scene=scene, **kw)
+
+    def watch(self, audit=None, **kw):
+        kw.setdefault("watch_policy", {"allow_fixture": True})
+        return scene_kernel(
+            action="audit_watch",
+            receipt=audit if audit is not None else self.audit(),
+            **kw)
+
+    def deliver(self, audit, sender=None):
+        return scene_kernel(
+            action="audit_delivery", receipt=audit,
+            envelope={"recipients": ["team-lead"],
+                      "channel": "chat", "allow_fixture": True},
+            sender=sender)
+
+    def test_baseline_fixture_only_and_allowance(self):
+        out = scene_kernel(action="audit_watch",
+                           receipt=self.audit(), tick=5)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["status"], "fixture_only")
+        self.assertTrue(out["fixture"])
+        self.assertFalse(out["live"])
+        self.assertFalse(out["observation"])
+        self.assertTrue(out["simulation"])
+        self.assertFalse(out["rendered"])
+        self.assertFalse(out["external_send"])
+        self.assertFalse(out["watch_is_fix"])
+        self.assertEqual(out["findings_resolved_by_watch"], 0)
+        self.assertIn({"event": "baseline"}, out["events"])
+        allowed = self.watch(tick=5)
+        self.assertEqual(allowed["status"], "baseline")
+        ok = scene_kernel(action="audit_watch_verify",
+                          receipt=allowed)
+        self.assertTrue(ok["valid"], ok)
+
+    def test_no_change_steady_and_tick_derived(self):
+        first = self.watch(tick=5)
+        second = self.watch(previous_watch=first)
+        self.assertEqual(second["tick"], 6)
+        self.assertEqual(second["tick_source"], "derived_next")
+        self.assertFalse(second["tick_is_wall_clock"])
+        self.assertEqual(second["status"], "steady")
+        self.assertIn({"event": "no_change"}, second["events"])
+        self.assertIn("fixture_persisting",
+                      {e["event"] for e in second["events"]})
+
+    def test_new_error_and_verdict_worsen_escalates(self):
+        first = self.watch(tick=1)
+        worse_audit = self.audit(dict(SCENE, lights=[]))
+        out = self.watch(worse_audit, previous_watch=first,
+                         tick=2)
+        events = {e["event"] for e in out["events"]}
+        self.assertIn("new_error_finding", events)
+        self.assertIn("verdict_worsened", events)
+        self.assertIn("scene_changed", events)
+        self.assertEqual(out["status"], "escalation_required")
+        self.assertIn("new_error_finding",
+                      out["escalation_reasons"])
+        self.assertIn("verdict_worsened",
+                      out["escalation_reasons"])
+
+    def test_escalation_policy_off_is_attention_not_silence(self):
+        first = self.watch(tick=1)
+        out = self.watch(
+            self.audit(dict(SCENE, lights=[])),
+            previous_watch=first, tick=2,
+            watch_policy={"allow_fixture": True,
+                          "escalate_on_new_error": False,
+                          "escalate_on_verdict_worsen": False})
+        self.assertEqual(out["status"], "attention")
+        self.assertFalse(out["escalation_required"])
+        self.assertTrue(out["attention_required"])
+
+    def test_improved_cleared_in_audit_watch_resolves_nothing(self):
+        worse = self.watch(self.audit(dict(SCENE, lights=[])),
+                           tick=1)
+        out = self.watch(previous_watch=worse, tick=2)
+        events = {e["event"] for e in out["events"]}
+        self.assertIn("finding_cleared_in_audit", events)
+        self.assertIn("verdict_improved", events)
+        self.assertEqual(out["status"], "improved")
+        self.assertEqual(out["findings_resolved_by_watch"], 0)
+        self.assertFalse(out["watch_is_fix"])
+
+    def test_stale_gap_and_tick_regression_refused(self):
+        first = self.watch(tick=1)
+        out = self.watch(previous_watch=first, tick=50,
+                         watch_policy={"allow_fixture": True,
+                                       "stale_after_ticks": 10})
+        self.assertEqual(out["status"], "stale")
+        self.assertEqual(out["tick_gap"], 49)
+        for tick in (1, 0, True, "soon", -1):
+            bad = self.watch(previous_watch=first, tick=tick)
+            self.assertFalse(bad["ok"], tick)
+
+    def test_ack_never_suppresses_escalation(self):
+        audit = self.audit(triangle_budget=10)
+        delivery = self.deliver(
+            audit, sender=lambda p: {"accepted": True,
+                                     "acknowledged": True})
+        self.assertEqual(delivery["status"], "sent_acknowledged")
+        out = self.watch(
+            audit, delivery=delivery, tick=1,
+            watch_policy={"allow_fixture": True,
+                          "max_unresolved_errors": 0})
+        self.assertEqual(out["status"], "escalation_required")
+        self.assertIn("unresolved_errors_over_limit",
+                      out["escalation_reasons"])
+        events = {e["event"] for e in out["events"]}
+        self.assertIn("delivery_acknowledged_errors_persist",
+                      events)
+        self.assertFalse(out["ack_is_fix"])
+        self.assertFalse(out["external_send"])
+        self.assertTrue(out["delivery_external_send"])
+        self.assertGreater(out["unresolved_error_count"], 0)
+
+    def test_require_delivery_and_ack_escalate(self):
+        audit = self.audit()
+        sealed = self.deliver(audit)
+        self.assertEqual(sealed["status"], "sealed_no_sender")
+        out = self.watch(
+            audit, delivery=sealed, tick=1,
+            watch_policy={"allow_fixture": True,
+                          "require_delivery": True,
+                          "require_delivery_ack": True})
+        self.assertIn("delivery_not_sent",
+                      out["escalation_reasons"])
+        self.assertIn("delivery_not_acknowledged",
+                      out["escalation_reasons"])
+        none_out = self.watch(
+            audit, tick=1,
+            watch_policy={"allow_fixture": True,
+                          "require_delivery": True})
+        self.assertIn("delivery_not_sent",
+                      none_out["escalation_reasons"])
+
+    def test_delivery_regression_attention(self):
+        audit = self.audit()
+        sent = self.deliver(audit, sender=lambda p: True)
+        first = self.watch(audit, delivery=sent, tick=1)
+        second = self.watch(audit, previous_watch=first, tick=2)
+        events = {e["event"] for e in second["events"]}
+        self.assertIn("delivery_status_changed", events)
+        self.assertIn("delivery_regressed", events)
+        self.assertEqual(second["status"], "attention")
+
+    def test_mismatched_or_tampered_delivery_refused(self):
+        audit = self.audit()
+        other = self.deliver(self.audit(triangle_budget=10))
+        out = self.watch(audit, delivery=other, tick=1)
+        self.assertFalse(out["ok"])
+        self.assertIn("different audit", out["error"])
+        tampered = dict(self.deliver(audit), status="sent")
+        out = self.watch(audit, delivery=tampered, tick=1)
+        self.assertFalse(out["ok"])
+        self.assertIn("failed verification", out["error"])
+
+    def test_watch_policy_strict_unknown_and_secret(self):
+        for policy in ({"allow_fixture": "true"},
+                       {"require_delivery": 1},
+                       {"send_alert": True},
+                       {"stale_after_ticks": 0},
+                       {"max_unresolved_errors": True}):
+            out = self.watch(watch_policy=policy)
+            self.assertFalse(out["ok"], policy)
+        secret = "api_key=" + chr(34) + "supersecretvalue" + chr(34)
+        out = self.watch(watch_policy={"note": secret})
+        self.assertFalse(out["ok"])
+        self.assertNotIn("supersecretvalue", json.dumps(out))
+
+    def test_previous_watch_tampered_or_live_refused(self):
+        first = self.watch(tick=1)
+        out = self.watch(previous_watch=dict(first,
+                                             verdict="fail"),
+                         tick=2)
+        self.assertFalse(out["ok"])
+        self.assertIn("receipt_hash mismatch", out["error"])
+        out = self.watch(previous_watch=dict(first, live=True),
+                         tick=2)
+        self.assertFalse(out["ok"])
+        self.assertIn("claimed live", out["error"])
+        out = self.watch(previous_watch=dict(first,
+                                             watch_is_fix=True),
+                         tick=2)
+        self.assertFalse(out["ok"])
+
+    def test_watch_verify_rehash_forgery_fails(self):
+        import hashlib
+        audit = self.audit(triangle_budget=10)
+        out = self.watch(
+            audit, tick=1,
+            watch_policy={"allow_fixture": True,
+                          "max_unresolved_errors": 0})
+        self.assertEqual(out["status"], "escalation_required")
+        forged = dict(out, status="steady",
+                      escalation_required=False,
+                      escalation_reasons=[],
+                      attention_required=False, live=True,
+                      rendered=True, watch_is_fix=True,
+                      findings_resolved_by_watch=3,
+                      unresolved_error_count=0)
+        body = {k: v for k, v in forged.items()
+                if k not in ("ok", "action", "receipt_hash")}
+        forged["receipt_hash"] = hashlib.sha256(json.dumps(
+            body, sort_keys=True, separators=(",", ":"),
+            ensure_ascii=False).encode()).hexdigest()
+        bad = scene_kernel(action="audit_watch_verify",
+                           receipt=forged)
+        self.assertFalse(bad["valid"])
+        for code in ("status_mismatch",
+                     "escalation_reasons_mismatch",
+                     "watch_claimed_as_fix",
+                     "watch_claimed_rendered",
+                     "fixture_claimed_live",
+                     "findings_resolved_by_watch_mismatch"):
+            self.assertIn(code, bad["critical"])
+
+    def test_declared_scene_fresh_audit_and_plain_words(self):
+        scene = dict(SCENE, source="declared")
+        out = scene_kernel(query="watch scene audit", scene=scene,
+                           tick=3)
+        self.assertEqual(out["action"], "audit_watch")
+        self.assertFalse(out["fixture"])
+        self.assertEqual(out["status"], "baseline")
+        verify = scene_kernel(query="verify audit watch",
+                              receipt=out)
+        self.assertEqual(verify["action"], "audit_watch_verify")
+        self.assertTrue(verify["valid"], verify)
+        status = scene_kernel()
+        self.assertIn("audit_watch", status["actions"])
+        self.assertIn("escalation_required",
+                      status["watch_statuses"])
+        self.assertFalse(status["watch_sends"])
+        explicit = scene_kernel(action="audit", scene=scene,
+                                query="watch scene audit")
+        self.assertEqual(explicit["action"], "audit")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -27,7 +27,8 @@ __all__ = ["register", "scene_kernel", "normalise_scene",
            "entity_report", "lighting_report", "camera_report",
            "physics_simulate", "render_plan", "validate_scene",
            "verify_receipt", "audit_scene", "audit_verify",
-           "audit_delivery", "audit_delivery_verify"]
+           "audit_delivery", "audit_delivery_verify",
+           "audit_watch", "audit_watch_verify"]
 
 MAX_ENTITIES = 500
 MAX_LIGHTS = 64
@@ -1436,10 +1437,530 @@ def _delivery_status_critical(rec: dict, sealed: dict,
     return critical
 
 
+# --- Scene audit-watch successor (stacked on audit delivery) ---
+# Watch is longitudinal, delivery is transport, audit is one
+# snapshot: watch compares a hash-verified current audit (and an
+# optional hash-verified delivery of that same audit) against a
+# caller-owned previous watch receipt at a caller tick, and seals
+# drift / escalation / staleness. It sends, schedules, persists
+# and fixes nothing: an ack never suppresses escalation while
+# errors persist, a finding absent from a later audit is only
+# "cleared_in_audit" (watch resolved nothing), fixture stays
+# fixture, and the tick is caller arithmetic, not observation.
+
+_WATCH_EVENTS = ("baseline", "no_change", "scene_changed",
+                 "verdict_improved", "verdict_worsened",
+                 "new_error_finding", "new_finding",
+                 "finding_cleared_in_audit",
+                 "unresolved_error_persisting",
+                 "delivery_status_changed", "delivery_regressed",
+                 "delivery_acknowledged_errors_persist",
+                 "stale_gap", "fixture_persisting")
+_WATCH_STATUSES = ("baseline", "steady", "improved", "attention",
+                   "escalation_required", "stale", "fixture_only")
+_WATCH_POLICY_KEYS = ("escalate_on_new_error",
+                      "escalate_on_verdict_worsen",
+                      "require_delivery", "require_delivery_ack",
+                      "allow_fixture", "stale_after_ticks",
+                      "max_unresolved_errors")
+_VERDICT_RANK = {"pass": 0, "warn": 1, "fail": 2}
+_SENT_STATUSES = ("sent", "sent_acknowledged",
+                  "sent_unacknowledged")
+MAX_TICK = 10 ** 12
+
+
+def _seal_watch_policy(policy: Any) -> tuple:
+    """Strict watch-policy seal; (policy, error) exactly one set."""
+    try:
+        raw = _parse(policy, {})
+    except (ValueError, TypeError):
+        return None, _err("bad_input",
+                          "watch_policy must be JSON object")
+    if not isinstance(raw, dict):
+        return None, _err("bad_input",
+                          "watch_policy must be an object")
+    if _secret_bearing(raw):
+        return None, _err(
+            "refused",
+            "secret-bearing watch_policy refused, not echoed")
+    unknown = sorted(set(raw) - set(_WATCH_POLICY_KEYS))
+    if unknown:
+        return None, _err("bad_input",
+                          f"unknown watch_policy keys: {unknown}")
+    sealed: dict[str, Any] = {
+        "escalate_on_new_error": True,
+        "escalate_on_verdict_worsen": True,
+        "require_delivery": False,
+        "require_delivery_ack": False,
+        "allow_fixture": False,
+        "stale_after_ticks": 10,
+        "max_unresolved_errors": None}
+    for key in _WATCH_POLICY_KEYS[:5]:
+        if key in raw:
+            if not isinstance(raw[key], bool):
+                return None, _err(
+                    "bad_input",
+                    f"watch_policy {key} must be strict bool, "
+                    "not a truthy stand-in")
+            sealed[key] = raw[key]
+    if raw.get("stale_after_ticks") is not None:
+        value = raw["stale_after_ticks"]
+        if isinstance(value, bool) or not isinstance(value, int) \
+                or not 1 <= value <= MAX_TICK:
+            return None, _err(
+                "bad_input",
+                "watch_policy stale_after_ticks must be "
+                "int in 1..10^12")
+        sealed["stale_after_ticks"] = value
+    if raw.get("max_unresolved_errors") is not None:
+        value = raw["max_unresolved_errors"]
+        if isinstance(value, bool) or not isinstance(value, int) \
+                or value < 0:
+            return None, _err(
+                "bad_input",
+                "watch_policy max_unresolved_errors must be "
+                "int >= 0 or null")
+        sealed["max_unresolved_errors"] = value
+    return sealed, None
+
+
+def _parse_tick(tick: Any, previous: dict | None) -> tuple:
+    """Caller tick; (tick, source, error). Never a wall clock."""
+    if tick in (None, ""):
+        if previous is None:
+            return 0, "derived_baseline", None
+        return previous["tick"] + 1, "derived_next", None
+    value = tick
+    if isinstance(value, str) and value.strip().isdigit():
+        value = int(value.strip())
+    if isinstance(value, bool) or not isinstance(value, int) \
+            or not 0 <= value <= MAX_TICK:
+        return None, None, _err(
+            "bad_input", "tick must be int in 0..10^12")
+    if previous is not None and value <= previous["tick"]:
+        return None, None, _err(
+            "refused",
+            "tick must strictly increase over previous_watch; "
+            "a watch chain never runs backwards")
+    return value, "caller", None
+
+
+def _finding_keys(findings: Any) -> list:
+    return sorted([f["code"], f["severity"], f["detail"]]
+                  for f in findings)
+
+
+def _previous_watch_snapshot(previous: Any) -> tuple:
+    """Hash-verified previous watch; (snapshot, error)."""
+    if previous in (None, ""):
+        return None, None
+    try:
+        rec = _parse(previous, {})
+    except (ValueError, TypeError):
+        return None, _err("bad_input",
+                          "previous_watch must be JSON object")
+    if not isinstance(rec, dict) \
+            or rec.get("kind") != "audit_watch" \
+            or "receipt_hash" not in rec:
+        return None, _err(
+            "bad_input",
+            "previous_watch must be an audit_watch receipt "
+            "with receipt_hash")
+    if _secret_bearing(rec):
+        return None, _err(
+            "refused",
+            "secret-bearing previous_watch refused, not echoed")
+    for field in ("live", "observation", "rendered", "fixture",
+                  "fixture_counts_as_live", "simulation",
+                  "external_send", "persisted", "ack_is_fix",
+                  "watch_is_fix", "escalation_required",
+                  "attention_required"):
+        if field in rec and not isinstance(rec[field], bool):
+            return None, _err(
+                "refused",
+                f"previous_watch {field} must be strict bool")
+    if rec.get("live") or rec.get("observation") \
+            or rec.get("rendered") or rec.get("ack_is_fix") \
+            or rec.get("watch_is_fix") \
+            or rec.get("external_send") \
+            or rec.get("fixture_counts_as_live"):
+        return None, _err(
+            "refused",
+            "previous_watch claimed live/rendered/sent or "
+            "ack/watch-as-fix; watch is simulation and "
+            "resolves nothing")
+    body = {k: v for k, v in rec.items()
+            if k not in ("ok", "action", "receipt_hash")}
+    if _hash(body) != rec["receipt_hash"]:
+        return None, _err(
+            "refused",
+            "previous_watch receipt_hash mismatch; unkeyed "
+            "hash is consistency, not authenticity")
+    tick = rec.get("tick")
+    keys = rec.get("finding_keys")
+    if isinstance(tick, bool) or not isinstance(tick, int) \
+            or rec.get("verdict") not in _VERDICT_RANK \
+            or rec.get("status") not in _WATCH_STATUSES \
+            or not isinstance(keys, list) or any(
+                not isinstance(k, list) or len(k) != 3
+                or k[0] not in _AUDIT_FINDING_CODES
+                or k[1] not in ("error", "warning", "info")
+                or not isinstance(k[2], str) for k in keys):
+        return None, _err("bad_input",
+                          "previous_watch snapshot malformed")
+    return {"receipt_hash": rec["receipt_hash"], "tick": tick,
+            "scene_hash": rec.get("scene_hash"),
+            "verdict": rec["verdict"], "status": rec["status"],
+            "finding_keys": sorted(keys),
+            "fixture": bool(rec.get("fixture")),
+            "delivery_status": rec.get("delivery_status")}, None
+
+
+def _delivery_for_watch(delivery: Any, audit: dict) -> tuple:
+    """Verified delivery of this audit; (delivery|None, error)."""
+    if delivery in (None, ""):
+        return None, None
+    try:
+        rec = _parse(delivery, {})
+    except (ValueError, TypeError):
+        return None, _err("bad_input",
+                          "delivery must be JSON object")
+    if not isinstance(rec, dict):
+        return None, _err("bad_input", "delivery must be object")
+    if _secret_bearing(rec):
+        return None, _err(
+            "refused",
+            "secret-bearing delivery refused, not echoed")
+    verdict = audit_delivery_verify(rec)
+    if not verdict.get("ok") or not verdict.get("valid"):
+        codes = verdict.get("critical") or [
+            verdict.get("error_kind", "invalid")]
+        return None, _err(
+            "refused",
+            "delivery receipt failed verification, watch "
+            f"refused: {sorted(codes)}")
+    if rec.get("audit_receipt_hash") != audit.get("receipt_hash"):
+        return None, _err(
+            "refused",
+            "delivery is for a different audit receipt; "
+            "watch refuses to pair mismatched evidence")
+    return rec, None
+
+
+def _watch_core(audit: dict, delivery: dict | None,
+                policy: dict, tick: int, tick_source: str,
+                previous: dict | None) -> dict[str, Any]:
+    findings = audit.get("findings", [])
+    keys = _finding_keys(findings)
+    counts = audit.get("finding_counts", {})
+    errors = counts.get("error", 0)
+    verdict = audit.get("verdict")
+    fixture = bool(audit.get("fixture"))
+    delivery_status = delivery.get("status") if delivery else None
+    acked = delivery_status == "sent_acknowledged"
+    events: list[dict[str, str]] = []
+    escalation: list[str] = []
+    attention: list[str] = []
+
+    def event(name: str, detail: str = "") -> None:
+        entry = {"event": name}
+        if detail:
+            entry["detail"] = detail[:400]
+        if entry not in events:
+            events.append(entry)
+
+    gap = None
+    if previous is None:
+        event("baseline")
+    else:
+        gap = tick - previous["tick"]
+        if gap > policy["stale_after_ticks"]:
+            event("stale_gap",
+                  f"tick gap {gap} > "
+                  f"{policy['stale_after_ticks']}")
+            attention.append("stale_gap")
+        if previous.get("scene_hash") != audit.get("scene_hash"):
+            event("scene_changed")
+        before = {tuple(k) for k in previous["finding_keys"]}
+        after = {tuple(k) for k in keys}
+        for code, severity, detail in sorted(after - before):
+            if severity == "error":
+                event("new_error_finding", f"{code}: {detail}")
+                if policy["escalate_on_new_error"]:
+                    escalation.append("new_error_finding")
+                else:
+                    attention.append("new_error_finding")
+            else:
+                event("new_finding", f"{code}: {detail}")
+                attention.append("new_finding")
+        for code, severity, detail in sorted(before - after):
+            event("finding_cleared_in_audit",
+                  f"{code}: {detail}")
+        persisting = sorted(
+            k for k in (before & after) if k[1] == "error")
+        if persisting:
+            event("unresolved_error_persisting",
+                  ",".join(sorted({k[0] for k in persisting})))
+            attention.append("unresolved_error_persisting")
+        rank_delta = (_VERDICT_RANK.get(verdict, 0)
+                      - _VERDICT_RANK[previous["verdict"]])
+        if rank_delta > 0:
+            event("verdict_worsened",
+                  f"{previous['verdict']}->{verdict}")
+            if policy["escalate_on_verdict_worsen"]:
+                escalation.append("verdict_worsened")
+            else:
+                attention.append("verdict_worsened")
+        elif rank_delta < 0:
+            event("verdict_improved",
+                  f"{previous['verdict']}->{verdict}")
+        if previous.get("delivery_status") != delivery_status:
+            event("delivery_status_changed",
+                  f"{previous.get('delivery_status')}"
+                  f"->{delivery_status}")
+            if previous.get("delivery_status") in _SENT_STATUSES \
+                    and delivery_status not in _SENT_STATUSES:
+                event("delivery_regressed")
+                attention.append("delivery_regressed")
+        if fixture and previous.get("fixture"):
+            event("fixture_persisting")
+    if acked and errors:
+        # An ack records receipt; it never clears escalation.
+        event("delivery_acknowledged_errors_persist")
+        attention.append("ack_is_not_a_fix")
+    if policy["max_unresolved_errors"] is not None \
+            and errors > policy["max_unresolved_errors"]:
+        escalation.append("unresolved_errors_over_limit")
+    if policy["require_delivery"] \
+            and delivery_status not in _SENT_STATUSES:
+        escalation.append("delivery_not_sent")
+    if policy["require_delivery_ack"] and not acked:
+        escalation.append("delivery_not_acknowledged")
+    if fixture and not policy["allow_fixture"]:
+        attention.append("fixture_not_live")
+    if not events or {e["event"] for e in events} == {
+            "fixture_persisting"}:
+        event("no_change")
+    escalation = sorted(set(escalation))
+    attention = sorted(set(attention))
+    stale = any(e["event"] == "stale_gap" for e in events)
+    improved = any(e["event"] in ("verdict_improved",
+                                  "finding_cleared_in_audit")
+                   for e in events)
+    worsened = any(e["event"] in ("verdict_worsened",
+                                  "new_error_finding",
+                                  "delivery_regressed")
+                   for e in events)
+    if escalation:
+        status = "escalation_required"
+    elif stale:
+        status = "stale"
+    elif fixture and not policy["allow_fixture"]:
+        status = "fixture_only"
+    elif previous is None:
+        status = "baseline"
+    elif worsened or attention:
+        status = "attention"
+    elif improved:
+        status = "improved"
+    else:
+        status = "steady"
+    return {
+        "kind": "audit_watch",
+        "scene_name": audit.get("scene_name"),
+        "scene_hash": audit.get("scene_hash"),
+        "simulation": True, "observation": False,
+        "live": False, "fixture": fixture,
+        "fixture_counts_as_live": False,
+        "tick": tick, "tick_source": tick_source,
+        "tick_is_wall_clock": False,
+        "previous_tick": previous["tick"] if previous else None,
+        "tick_gap": gap,
+        "verdict": verdict, "finding_counts": counts,
+        "finding_keys": keys,
+        "unresolved_finding_count": len(findings),
+        "unresolved_error_count": errors,
+        "audit_receipt_hash": audit.get("receipt_hash"),
+        "audit": audit, "delivery": delivery,
+        "delivery_status": delivery_status,
+        "delivery_external_send": bool(
+            delivery and delivery.get("external_send")),
+        "delivery_outcome_caller_reported": delivery is not None,
+        "watch_policy": policy,
+        "watch_policy_hash": _hash(policy),
+        "previous_watch": previous,
+        "previous_watch_receipt_hash": (previous or {}).get(
+            "receipt_hash"),
+        "events": events,
+        "event_vocabulary": list(_WATCH_EVENTS),
+        "status": status,
+        "status_vocabulary": list(_WATCH_STATUSES),
+        "escalation_required": bool(escalation),
+        "escalation_reasons": escalation,
+        "attention_required": bool(
+            escalation or attention or status in (
+                "attention", "stale", "fixture_only")),
+        "attention_reasons": attention,
+        "external_send": False, "persisted": False,
+        "rendered": False, "ack_is_fix": False,
+        "watch_is_fix": False,
+        "findings_resolved_by_watch": 0,
+        "hash_kind": "unkeyed_sha256_consistency_"
+                     "not_authenticity",
+        "note": "receipt-only longitudinal watch over a "
+                "declared spec; sends/schedules/persists/"
+                "fixes nothing, ack is not a fix, a finding "
+                "cleared in a later audit was resolved by "
+                "watch in no case, fixture stays fixture, "
+                "tick is caller arithmetic not observation",
+    }
+
+
+def audit_watch(receipt: Any = None, scene: Any = None,
+                policy: Any = None, previous: Any = None,
+                triangle_budget: Any = None,
+                delivery: Any = None, watch_policy: Any = None,
+                previous_watch: Any = None,
+                tick: Any = None) -> dict[str, Any]:
+    """Audit-watch: drift/escalation vs previous watch receipt."""
+    sealed, error = _seal_watch_policy(watch_policy)
+    if error:
+        return error
+    audit, error = _audit_for_delivery(
+        receipt, scene, policy, previous, triangle_budget)
+    if error:
+        return error
+    assert audit is not None and sealed is not None
+    delivered, error = _delivery_for_watch(delivery, audit)
+    if error:
+        return error
+    snapshot, error = _previous_watch_snapshot(previous_watch)
+    if error:
+        return error
+    tick_value, tick_source, error = _parse_tick(tick, snapshot)
+    if error:
+        return error
+    body = _watch_core(audit, delivered, sealed, tick_value,
+                       tick_source, snapshot)
+    body["receipt_hash"] = _hash(body)
+    return {"ok": True, "action": "audit_watch", **body}
+
+
+def audit_watch_verify(receipt: Any = None) -> dict[str, Any]:
+    """Watch-verify: re-derive drift/escalation; forgery fails."""
+    try:
+        rec = _parse(receipt, {})
+    except (ValueError, TypeError):
+        return _err("bad_input", "receipt must be JSON object")
+    if not isinstance(rec, dict) or "receipt_hash" not in rec:
+        return _err("bad_input",
+                    "audit_watch receipt with receipt_hash "
+                    "required")
+    if _secret_bearing(rec):
+        return _err("refused",
+                    "secret-bearing receipt refused, not echoed")
+    critical: list[str] = []
+    for field in ("live", "observation", "rendered", "fixture",
+                  "fixture_counts_as_live", "simulation",
+                  "external_send", "persisted", "ack_is_fix",
+                  "watch_is_fix", "escalation_required",
+                  "attention_required", "tick_is_wall_clock",
+                  "delivery_external_send"):
+        if field in rec and not isinstance(rec[field], bool):
+            critical.append(f"non_bool_{field}")
+    if rec.get("live"):
+        critical.append("simulation_claimed_live")
+    if rec.get("observation"):
+        critical.append("simulation_claimed_observation")
+    if rec.get("rendered"):
+        critical.append("watch_claimed_rendered")
+    if rec.get("fixture") and rec.get("live"):
+        critical.append("fixture_claimed_live")
+    if rec.get("fixture_counts_as_live"):
+        critical.append("fixture_counts_as_live_claim")
+    if rec.get("ack_is_fix"):
+        critical.append("ack_claimed_as_fix")
+    if rec.get("watch_is_fix"):
+        critical.append("watch_claimed_as_fix")
+    if rec.get("external_send"):
+        critical.append("watch_claimed_external_send")
+    if rec.get("persisted"):
+        critical.append("watch_claimed_persisted")
+    if rec.get("tick_is_wall_clock"):
+        critical.append("tick_claimed_wall_clock_observation")
+    if rec.get("kind") != "audit_watch":
+        critical.append("not_an_audit_watch_receipt")
+    if rec.get("status") not in _WATCH_STATUSES:
+        critical.append("unknown_watch_status")
+    body = {k: v for k, v in rec.items()
+            if k not in ("ok", "action", "receipt_hash")}
+    if _hash(body) != rec["receipt_hash"]:
+        critical.append("receipt_hash_mismatch")
+    audit = rec.get("audit")
+    sealed, policy_error = _seal_watch_policy(
+        rec.get("watch_policy"))
+    previous = rec.get("previous_watch")
+    if previous is not None and (
+            not isinstance(previous, dict)
+            or not isinstance(previous.get("finding_keys"), list)
+            or isinstance(previous.get("tick"), bool)
+            or not isinstance(previous.get("tick"), int)
+            or previous.get("verdict") not in _VERDICT_RANK):
+        critical.append("previous_watch_snapshot_malformed")
+        previous = None
+    if not isinstance(audit, dict) or policy_error:
+        critical.append("underivable_embedded_audit_or_policy")
+    else:
+        if not audit_verify(audit).get("valid"):
+            critical.append("embedded_audit_invalid")
+        delivered, delivery_error = _delivery_for_watch(
+            rec.get("delivery"), audit)
+        if delivery_error:
+            critical.append("embedded_delivery_invalid")
+            delivered = None
+        tick = rec.get("tick")
+        if isinstance(tick, bool) or not isinstance(tick, int):
+            critical.append("tick_malformed")
+        else:
+            derived = _watch_core(
+                audit, delivered, sealed, tick,
+                rec.get("tick_source"), previous)
+            for field in ("scene_hash", "fixture", "tick_gap",
+                          "previous_tick", "verdict",
+                          "finding_counts", "finding_keys",
+                          "unresolved_finding_count",
+                          "unresolved_error_count",
+                          "audit_receipt_hash",
+                          "delivery_status",
+                          "delivery_external_send",
+                          "watch_policy_hash",
+                          "previous_watch_receipt_hash",
+                          "events", "status",
+                          "escalation_required",
+                          "escalation_reasons",
+                          "attention_required",
+                          "attention_reasons",
+                          "findings_resolved_by_watch"):
+                if derived[field] != rec.get(field):
+                    critical.append(f"{field}_mismatch")
+    return {"ok": True, "action": "audit_watch_verify",
+            "valid": not critical,
+            "critical": sorted(set(critical)),
+            "live": False, "fixture": False,
+            "observation": False, "simulation": True,
+            "rendered": False, "ack_is_fix": False,
+            "watch_is_fix": False,
+            "delivery_outcome_caller_reported": True,
+            "hash_kind": "unkeyed_sha256_consistency_"
+                         "not_authenticity"}
+
+
+
 _ACTIONS = ("status", "scene", "entities", "lighting", "camera",
             "physics", "render_plan", "validate", "verify",
             "audit", "audit_verify", "audit_delivery",
-            "audit_delivery_verify")
+            "audit_delivery_verify", "audit_watch",
+            "audit_watch_verify")
 
 
 def scene_kernel(action: str = "status", query: str = "",
@@ -1448,11 +1969,19 @@ def scene_kernel(action: str = "status", query: str = "",
                  receipt: Any = None, policy: Any = None,
                  previous: Any = None, envelope: Any = None,
                  previous_delivery: Any = None,
-                 sender: Any = None) -> dict[str, Any]:
+                 sender: Any = None, delivery: Any = None,
+                 watch_policy: Any = None,
+                 previous_watch: Any = None,
+                 tick: Any = None) -> dict[str, Any]:
     act = (action or "status").strip().lower().replace("-", "_")
     q = (query or "").strip().lower()
     if act == "status" and q:
-        if "delivery" in q and ("verify" in q
+        if "watch" in q and ("verify" in q
+                             or "recompute" in q):
+            act = "audit_watch_verify"
+        elif "watch" in q:
+            act = "audit_watch"
+        elif "delivery" in q and ("verify" in q
                                 or "recompute" in q):
             act = "audit_delivery_verify"
         elif "audit" in q and ("deliver" in q or "send" in q):
@@ -1482,6 +2011,9 @@ def scene_kernel(action: str = "status", query: str = "",
                 "audit_events": list(_AUDIT_EVENTS),
                 "delivery_channels": list(_DELIVERY_CHANNELS),
                 "delivery_statuses": list(_DELIVERY_STATUSES),
+                "watch_events": list(_WATCH_EVENTS),
+                "watch_statuses": list(_WATCH_STATUSES),
+                "watch_sends": False,
                 "delivery_sender": "host-injected only; "
                                    "registry/HTTP sealed",
                 "caps": {"entities": MAX_ENTITIES,
@@ -1520,6 +2052,15 @@ def scene_kernel(action: str = "status", query: str = "",
             previous_delivery=previous_delivery, sender=sender)
     if act == "audit_delivery_verify":
         return audit_delivery_verify(receipt)
+    if act == "audit_watch":
+        return audit_watch(
+            receipt=receipt, scene=scene, policy=policy,
+            previous=previous,
+            triangle_budget=triangle_budget, delivery=delivery,
+            watch_policy=watch_policy,
+            previous_watch=previous_watch, tick=tick)
+    if act == "audit_watch_verify":
+        return audit_watch_verify(receipt)
     return _err("bad_input", f"unknown action {act!r}; "
                              f"use {'|'.join(_ACTIONS)}")
 
@@ -1562,7 +2103,19 @@ def register(registry: Any) -> None:
             "and findings stay unresolved, "
             "audit_delivery_verify re-derives message, "
             "dedupe key and status rules so rehashed forgery "
-            "fails; sender outcome is caller-reported). "
+            "fails; sender outcome is caller-reported), "
+            "plus audit watch (longitudinal receipt-only "
+            "drift/escalation/staleness of a hash-verified "
+            "audit and optional verified delivery of that "
+            "same audit vs a caller-owned previous watch at "
+            "a caller tick that is not a wall clock; sealed "
+            "strict-bool watch_policy, closed event/status "
+            "vocabulary, ack never suppresses escalation "
+            "while errors persist, finding cleared in a "
+            "later audit resolves nothing by watch, "
+            "audit_watch_verify re-derives events/status/"
+            "escalation so rehashed forgery fails; watch "
+            "sends/schedules/persists/fixes nothing). "
             "Deterministic local simulation labelled simulation, "
             "never observation; fixture scenes stay fixture, live "
             "always False. Caps refuse by name, secret-bearing "
@@ -1570,7 +2123,7 @@ def register(registry: Any) -> None:
             "for this scene', 'camera visibility', 'simulate "
             "physics', 'scene lighting', 'validate the scene', "
             "'audit the scene', 'verify audit', "
-            "'deliver scene audit', 'verify audit delivery'. "
+            "'deliver scene audit', 'verify audit delivery', 'watch scene audit', 'verify audit watch'. "
             "Actions: status, scene, entities, lighting, camera, "
             "physics, render_plan, validate, verify, audit, "
             "audit_verify, audit_delivery, "
@@ -1619,19 +2172,38 @@ def register(registry: Any) -> None:
             "previous_delivery": "JSON previous audit_delivery "
                                  "receipt for dedupe "
                                  "(hash-verified strict)",
+            "delivery": "JSON audit_delivery receipt of the "
+                        "same audit for audit_watch "
+                        "(hash-verified; mismatched refused)",
+            "watch_policy": "JSON watch policy "
+                            "{escalate_on_new_error/"
+                            "escalate_on_verdict_worsen/"
+                            "require_delivery/"
+                            "require_delivery_ack/"
+                            "allow_fixture strict bool, "
+                            "stale_after_ticks, "
+                            "max_unresolved_errors}; "
+                            "unknown keys refused",
+            "previous_watch": "JSON previous audit_watch "
+                              "receipt (hash-verified strict)",
+            "tick": "int caller tick, strictly increasing "
+                    "over previous_watch; not a wall clock",
         },
         examples=["render plan for this scene",
                   "simulate physics for the world",
                   "validate the scene", "audit the scene",
-                  "deliver scene audit"],
+                  "deliver scene audit",
+                  "watch scene audit"],
     )
     def scene_kernel_tool(action: str = "status", query: str = "",
                           scene: str = "", steps: str = "",
                           triangle_budget: str = "",
                           receipt: str = "", policy: str = "",
                           previous: str = "", envelope: str = "",
-                          previous_delivery: str = ""
-                          ) -> dict[str, Any]:
+                          previous_delivery: str = "", delivery: str = "",
+                          watch_policy: str = "",
+                          previous_watch: str = "",
+                          tick: str = "") -> dict[str, Any]:
         return scene_kernel(action=action, query=query, scene=scene,
                             steps=steps or None,
                             triangle_budget=triangle_budget or None,
@@ -1640,4 +2212,8 @@ def register(registry: Any) -> None:
                             previous=previous or None,
                             envelope=envelope or None,
                             previous_delivery=previous_delivery
-                            or None)
+                            or None,
+                            delivery=delivery or None,
+                            watch_policy=watch_policy or None,
+                            previous_watch=previous_watch
+                            or None, tick=tick or None)
