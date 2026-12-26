@@ -35,7 +35,8 @@ by ambient + directional + point diffuse terms over its material
 color, depth-sorts by z, and projects through the camera.
 
 Actions: describe | validate | simulate | render | replay | ask |
-bridge | frames | animate. Bridge converts a living_world
+bridge | frames | animate | gallery |
+gallery_verify. Bridge converts a living_world
 snapshot/status payload (or a world id when that organ is in tree)
 into a kernel scene; frames renders successive snapshots as
 hash-chained frames; animate exports a bounded deterministic
@@ -65,7 +66,18 @@ audio into a real RIFF AVI with an idx1 index, and
 ``audio=True`` on gif/png_sequence attaches the WAV plus a
 sync manifest binding the audio hash to the frame chain.
 Plain words: "export bouncing balls as avi", "... with sound",
-"export bouncing balls as webm", "... as mp4".
+"export bouncing balls as webm", "... as mp4",
+"export bouncing balls gallery", "publish packet for
+bouncing balls". Gallery exports one frame chain as every
+honest container (gif/webm/mp4/avi/png_sequence) into a
+hash-bound manifest with poster frame and thumbnail; an
+unprovisioned format is a named unavailable entry, never a
+renamed container and never a whole-gallery failure. The
+publish packet binds manifest/poster/thumbnail/entry hashes
+for a host to act on -- deployed/published are always False
+from this organ; exporting a packet is not deploying it, and
+gallery_verify re-checks the packet hash without ever
+certifying a host deployment.
 Plain words build procedural scenes from a seed: "render a bouncing
 ball scene", "make a solar system seed 7", "render a city skyline
 at night", "simulate rain over a skyline for 120 steps as ascii",
@@ -108,7 +120,8 @@ __all__ = ["world_render", "register", "ACTIONS", "ENGINE_VERSION",
 
 ENGINE_VERSION = "world-kernel/1"
 ACTIONS = ("describe", "validate", "simulate", "render",
-           "replay", "ask", "bridge", "frames", "animate")
+           "replay", "ask", "bridge", "frames", "animate",
+           "gallery", "gallery_verify")
 ANIMATION_FORMATS = ("animated_svg", "ascii_filmstrip",
                      "json_manifest", "gif", "png_sequence",
                      "avi", "wav", "webm", "mp4")
@@ -3610,6 +3623,430 @@ def _animate_snapshots(snapshots: Any, *, animation_format: str,
     }
 
 
+# --- Export gallery + publish packet ---------------------------
+# One deterministic animation, every container it can honestly
+# be: gif/webm/mp4/avi/png_sequence (wav optional) exported
+# from the same frame chain into a hash-bound gallery manifest
+# with a poster frame and a downscaled thumbnail PNG. A format
+# that cannot export (webm/mp4 without the ffmpeg provision, a
+# byte-budget refusal) is a named unavailable entry -- it never
+# fails the whole gallery and never borrows another container's
+# bytes. The publish packet binds manifest/poster/thumbnail/
+# entry hashes for a host to act on; deployed and published
+# are always False from this organ, because exporting a packet
+# is not deploying it and a caller claim is not host proof.
+
+GALLERY_FORMATS = ("gif", "webm", "mp4", "avi", "png_sequence",
+                   "wav")
+GALLERY_DEFAULT_FORMATS = ("gif", "webm", "mp4", "avi",
+                           "png_sequence")
+MAX_GALLERY_BYTES = 4_000_000
+_GALLERY_ALIASES = {"png": "png_sequence",
+                    "png-sequence": "png_sequence",
+                    "frames": "png_sequence"}
+
+
+def _gallery_formats(value: Any) -> tuple[list[str], str | None]:
+    if value is None or value == "":
+        return list(GALLERY_DEFAULT_FORMATS), None
+    if isinstance(value, str):
+        raw = [part.strip() for part in value.split(",")]
+    elif isinstance(value, list):
+        raw = value
+    else:
+        return [], "gallery_formats must be a list or comma " \
+                   "string of gif|webm|mp4|avi|png_sequence|wav"
+    formats: list[str] = []
+    for item in raw:
+        name = _GALLERY_ALIASES.get(
+            str(item).strip().lower(),
+            str(item).strip().lower())
+        if name not in GALLERY_FORMATS:
+            return [], (f"gallery format {item!r} must be one "
+                        f"of {GALLERY_FORMATS}")
+        if name in formats:
+            return [], (f"duplicate gallery format {name!r}; "
+                        "refusing double export")
+        formats.append(name)
+    if not formats:
+        return [], "gallery_formats must name at least one format"
+    return formats, None
+
+
+def _decode_own_png(blob: bytes) -> tuple[bytes, int, int] | None:
+    """Decode a PNG this organ encoded (filter-0 rows, RGB24).
+
+    Anything else returns None: the thumbnail path never
+    guesses at a foreign PNG's filtering.
+    """
+    if not blob.startswith(b"\x89PNG\r\n\x1a\n"):
+        return None
+    pos, width, height, idat = 8, None, None, b""
+    while pos + 8 <= len(blob):
+        size = struct.unpack(">I", blob[pos:pos + 4])[0]
+        kind = blob[pos + 4:pos + 8]
+        data = blob[pos + 8:pos + 8 + size]
+        if kind == b"IHDR":
+            width, height = struct.unpack(">II", data[:8])
+            if data[8] != 8 or data[9] != 2:
+                return None
+        elif kind == b"IDAT":
+            idat += data
+        pos += 12 + size
+    if not width or not height or not idat:
+        return None
+    try:
+        raw = zlib.decompress(idat)
+    except zlib.error:
+        return None
+    stride = width * 3
+    if len(raw) != height * (stride + 1):
+        return None
+    rows = []
+    for row in range(height):
+        start = row * (stride + 1)
+        if raw[start] != 0:
+            return None
+        rows.append(raw[start + 1:start + 1 + stride])
+    return b"".join(rows), width, height
+
+
+def _thumbnail_png(poster_blob: bytes, thumb_w: int,
+                   thumb_h: int) -> dict[str, Any] | None:
+    decoded = _decode_own_png(poster_blob)
+    if decoded is None:
+        return None
+    raster, width, height = decoded
+    out = bytearray()
+    for y in range(thumb_h):
+        src_y = min(height - 1, y * height // thumb_h)
+        for x in range(thumb_w):
+            src_x = min(width - 1, x * width // thumb_w)
+            at = (src_y * width + src_x) * 3
+            out += raster[at:at + 3]
+    blob = _encode_png(bytes(out), thumb_w, thumb_h)
+    return {"media_type": "image/png", "encoding": "base64",
+            "data_base64": base64.b64encode(blob).decode(),
+            "bytes": len(blob),
+            "sha256": hashlib.sha256(blob).hexdigest(),
+            "width": thumb_w, "height": thumb_h,
+            "source_width": width, "source_height": height,
+            "method": "nearest-neighbour downscale of the "
+                      "poster frame raster"}
+
+
+def _gallery_entry(fmt: str, out: dict[str, Any]) -> dict:
+    if out.get("ok") is False:
+        entry = {"format": fmt,
+                 "status": ("provision_required"
+                            if out.get("error_kind")
+                            == "provision_required"
+                            else "refused"),
+                 "error_kind": out.get("error_kind"),
+                 "error": out.get("error"),
+                 "exported": False}
+        if out.get("provision_required"):
+            entry["provision_required"] = \
+                out["provision_required"]
+        return entry
+    entry = {"format": fmt, "status": "exported",
+             "exported": True,
+             "media_type": out.get("media_type"),
+             "bytes": out.get("export_bytes"),
+             "sha256": out.get("export_sha256"),
+             "width": out.get("width"),
+             "height": out.get("height"),
+             "frame_count": out.get("frame_count"),
+             "fps": out.get("fps"),
+             "duration_s": out.get("duration_s"),
+             "chain_hash": out.get("chain_hash")}
+    if fmt == "png_sequence":
+        entry["export"] = out.get("export")
+        entry["manifest_sha256"] = out.get("manifest_sha256")
+    else:
+        entry["data_base64"] = out.get("export_base64")
+        entry["encoding"] = "base64"
+    if out.get("encoder_receipt"):
+        entry["encoder_receipt"] = out["encoder_receipt"]
+        entry["proof"] = out["encoder_receipt"].get("proof")
+    elif fmt in ("gif", "avi", "wav", "png_sequence"):
+        entry["proof"] = "stdlib-encode; local-deterministic"
+    if out.get("mux_sha256"):
+        entry["mux_sha256"] = out["mux_sha256"]
+    if out.get("audio_sha256"):
+        entry["audio_sha256"] = out["audio_sha256"]
+    return entry
+
+
+def _manifest_core(manifest: dict[str, Any]) -> dict[str, Any]:
+    """Hashable manifest core: entry/poster/thumbnail hashes
+    and metadata, never the base64 payloads themselves."""
+    core = {k: v for k, v in manifest.items()
+            if k not in ("manifest_hash", "entries", "poster",
+                         "thumbnail")}
+    core["entries"] = [
+        {k: e.get(k) for k in (
+            "format", "status", "media_type", "bytes", "sha256",
+            "width", "height", "frame_count", "fps",
+            "duration_s", "chain_hash", "manifest_sha256",
+            "mux_sha256", "audio_sha256", "proof",
+            "error_kind")}
+        for e in manifest.get("entries") or []]
+    core["poster"] = {
+        k: (manifest.get("poster") or {}).get(k) for k in (
+            "index", "sha256", "bytes", "width", "height",
+            "frame_hash", "chain_hash", "raster_sha256")}
+    core["thumbnail"] = {
+        k: (manifest.get("thumbnail") or {}).get(k)
+        for k in ("sha256", "bytes", "width", "height")}
+    return core
+
+
+def _publish_packet(manifest: dict[str, Any], title: str
+                    ) -> dict[str, Any]:
+    core = {
+        "kind": "world-publish-packet/1",
+        "title": title,
+        "gallery_manifest_hash": manifest["manifest_hash"],
+        "scene_hash": manifest.get("scene_hash"),
+        "world_id": manifest.get("world_id"),
+        "chain_hash": manifest.get("chain_hash"),
+        "frame_count": manifest.get("frame_count"),
+        "fps": manifest.get("fps"),
+        "dimensions": manifest.get("dimensions"),
+        "entries": [{k: entry.get(k) for k in (
+            "format", "status", "media_type", "bytes",
+            "sha256")} for entry in manifest["entries"]],
+        "exported_formats": manifest["exported_formats"],
+        "unavailable_formats": manifest["unavailable_formats"],
+        "poster_sha256": manifest["poster"]["sha256"],
+        "thumbnail_sha256": manifest["thumbnail"]["sha256"],
+        # Exporting a packet is not deploying it. Only a host
+        # action outside this organ can change these, and the
+        # organ never accepts a caller claim as that proof.
+        "deployed": False,
+        "published": False,
+        "publish_status": "not_published",
+        "host_action_required": [
+            "host uploads/serves the exported containers",
+            "host records the served URL/deployment receipt",
+            "host re-verifies entry sha256 against served "
+            "bytes before claiming published"],
+        "proof": "local-deterministic-simulation; packet "
+                 "hash-bound, deployment not performed",
+    }
+    return {**core, "packet_hash": _hash(core)}
+
+
+def _gallery_verify(packet: Any, manifest: Any = None
+                    ) -> dict[str, Any]:
+    if isinstance(packet, str):
+        try:
+            packet = json.loads(packet)
+        except ValueError:
+            return _bad("publish_packet must be a packet object "
+                        "or its JSON")
+    if isinstance(packet, dict) and isinstance(
+            packet.get("publish_packet"), dict):
+        manifest = manifest or packet.get("gallery_manifest") \
+            or packet.get("manifest")
+        packet = packet["publish_packet"]
+    if not isinstance(packet, dict) \
+            or packet.get("kind") != "world-publish-packet/1":
+        return _bad("publish_packet must be a "
+                    "world-publish-packet/1 from action=gallery")
+    findings: list[str] = []
+    core = {k: v for k, v in packet.items()
+            if k != "packet_hash"}
+    if _hash(core) != packet.get("packet_hash"):
+        findings.append("packet_hash_mismatch")
+    if packet.get("deployed") is not False:
+        findings.append(
+            "deployed_claim_unverified: this organ never "
+            "deploys; a host receipt is required")
+    if packet.get("published") is not False:
+        findings.append(
+            "published_claim_unverified: this organ never "
+            "publishes; a host receipt is required")
+    if isinstance(manifest, str):
+        try:
+            manifest = json.loads(manifest)
+        except ValueError:
+            manifest = None
+    if isinstance(manifest, dict):
+        if _hash(_manifest_core(manifest)) \
+                != manifest.get("manifest_hash"):
+            findings.append("gallery_manifest_hash_mismatch")
+        if manifest.get("manifest_hash") \
+                != packet.get("gallery_manifest_hash"):
+            findings.append("packet_manifest_mismatch")
+        packet_entries = {(e.get("format"), e.get("sha256"))
+                          for e in packet.get("entries") or []}
+        manifest_entries = {(e.get("format"), e.get("sha256"))
+                            for e in manifest.get("entries")
+                            or []}
+        if packet_entries != manifest_entries:
+            findings.append("packet_entry_hash_mismatch")
+    valid = not findings
+    return {"ok": True, "action": "gallery_verify",
+            "valid": valid, "findings": findings,
+            "packet_hash": packet.get("packet_hash"),
+            "gallery_manifest_hash":
+                packet.get("gallery_manifest_hash"),
+            "exported_formats": packet.get("exported_formats"),
+            "unavailable_formats":
+                packet.get("unavailable_formats"),
+            # Even a valid packet proves no deployment.
+            "deployed": False, "published": False,
+            "publish_status": "not_published",
+            "proof": "packet hash re-verified; deployment "
+                     "requires a host receipt this organ "
+                     "cannot issue"}
+
+
+
+def _run_gallery(animate_one, formats, *, poster_index,
+                 thumbnail_width, thumbnail_height, title,
+                 fps, pixel_width, pixel_height):
+    """Export every requested format from one frame chain.
+
+    ``animate_one(fmt)`` runs the existing animate path for
+    that container; chain hashes must agree across formats or
+    the gallery refuses rather than binding unlike animations.
+    """
+    entries: list[dict[str, Any]] = []
+    total_bytes = 0
+    chain_hash = None
+    scene_hash = None
+    world_id = None
+    frame_count = None
+    png_out = None
+    for fmt in formats:
+        out = animate_one(fmt)
+        if out.get("ok"):
+            if chain_hash is None:
+                chain_hash = out.get("chain_hash")
+                frame_count = out.get("frame_count")
+                receipt = out.get("receipt") or {}
+                scene_hash = receipt.get("scene_hash")
+                world_id = out.get("world_id")
+            elif out.get("chain_hash") != chain_hash:
+                return _bad(
+                    "gallery formats disagree on frame chain "
+                    f"hash ({fmt} chain differs); refusing to "
+                    "bind unlike animations in one manifest")
+            if fmt == "png_sequence":
+                png_out = out
+        entry = _gallery_entry(fmt, out)
+        if entry["exported"]:
+            size = int(entry.get("bytes") or 0)
+            if total_bytes + size > MAX_GALLERY_BYTES:
+                entry = {
+                    "format": fmt, "status": "refused",
+                    "exported": False,
+                    "error_kind": "gallery_byte_budget",
+                    "error": (
+                        f"gallery byte budget "
+                        f"{MAX_GALLERY_BYTES} would be exceeded "
+                        f"by {fmt} ({size} bytes after "
+                        f"{total_bytes}); entry withheld, "
+                        "never truncated -- request fewer "
+                        "formats or smaller dimensions"),
+                    "bytes": size, "sha256": entry.get("sha256")}
+            else:
+                total_bytes += size
+        entries.append(entry)
+    if chain_hash is None:
+        return _bad(
+            "no gallery format exported; every requested "
+            "format was refused (see per-format provision/"
+            "budget reasons by exporting singly) -- no empty "
+            "gallery manifest is issued")
+    if png_out is None:
+        png_out = animate_one("png_sequence")
+        if png_out.get("ok") is False:
+            return png_out
+        if png_out.get("chain_hash") != chain_hash:
+            return _bad("poster frame chain differs from "
+                        "gallery chain; refusing")
+    frames = (png_out.get("export") or {}).get("frames") or []
+    if not frames:
+        return _bad("poster frame unavailable: png_sequence "
+                    "export carried no frames")
+    index = frame_count // 2 if poster_index == -1 \
+        else poster_index
+    if not 0 <= index < len(frames):
+        return _bad(
+            f"poster_index must be 0..{len(frames) - 1} "
+            f"(or -1 for the middle frame), got {poster_index}")
+    frame = frames[index]
+    poster_blob = base64.b64decode(frame["data_base64"])
+    if hashlib.sha256(poster_blob).hexdigest() \
+            != frame["sha256"]:
+        return _bad("poster frame hash mismatch; refusing")
+    poster = {"index": index, "media_type": "image/png",
+              "encoding": "base64",
+              "data_base64": frame["data_base64"],
+              "bytes": frame["bytes"],
+              "sha256": frame["sha256"],
+              "width": frame["width"],
+              "height": frame["height"],
+              "frame_hash": frame.get("frame_hash"),
+              "chain_hash": frame.get("chain_hash"),
+              "raster_sha256": frame.get("raster_sha256")}
+    if thumbnail_width > poster["width"] \
+            or thumbnail_height > poster["height"]:
+        return _bad(
+            f"thumbnail {thumbnail_width}x{thumbnail_height} "
+            f"would upscale the {poster['width']}x"
+            f"{poster['height']} poster; thumbnails only "
+            "downscale (refused, never clamped)")
+    thumbnail = _thumbnail_png(poster_blob, thumbnail_width,
+                               thumbnail_height)
+    if thumbnail is None:
+        return _bad("thumbnail derivation failed: poster PNG "
+                    "is not a filter-0 RGB24 PNG this organ "
+                    "encoded")
+    exported = [e["format"] for e in entries if e["exported"]]
+    unavailable = [e["format"] for e in entries
+                   if not e["exported"]]
+    manifest: dict[str, Any] = {
+        "kind": "world-export-gallery/1",
+        "scene_hash": scene_hash, "world_id": world_id,
+        "chain_hash": chain_hash,
+        "frame_count": frame_count, "fps": fps,
+        "dimensions": [pixel_width, pixel_height],
+        "entries": entries,
+        "exported_formats": exported,
+        "unavailable_formats": unavailable,
+        "total_export_bytes": total_bytes,
+        "gallery_byte_budget": MAX_GALLERY_BYTES,
+        "poster": poster, "thumbnail": thumbnail,
+        "proof": "local-deterministic-simulation; every "
+                 "exported container hash-bound to one frame "
+                 "chain, unavailable formats named with "
+                 "their provision/budget reason",
+    }
+    manifest["manifest_hash"] = _hash(_manifest_core(manifest))
+    packet = _publish_packet(manifest, title)
+    return {"ok": True, "action": "gallery",
+            "gallery_manifest": manifest,
+            "manifest_hash": manifest["manifest_hash"],
+            "entries": entries,
+            "exported_formats": exported,
+            "unavailable_formats": unavailable,
+            "poster": poster, "thumbnail": thumbnail,
+            "publish_packet": packet,
+            "packet_hash": packet["packet_hash"],
+            "chain_hash": chain_hash,
+            "frame_count": frame_count, "fps": fps,
+            "dimensions": [pixel_width, pixel_height],
+            "total_export_bytes": total_bytes,
+            "deployed": False, "published": False,
+            "publish_status": "not_published",
+            "proof": manifest["proof"]}
+
+
 def parse_ask(text: str) -> dict[str, Any]:
     if not isinstance(text, str):
         return _bad("ask text must be a string")
@@ -3622,9 +4059,68 @@ def parse_ask(text: str) -> dict[str, Any]:
     if low in ("describe world kernel", "world kernel contracts",
                "what can world render do"):
         return {"action": "describe"}
+    if re.search(r"\bgallery\b", low) or re.search(
+            r"\bpublish packet\b", low):
+        frames_match = re.search(r"\b(\d+)\s+frames?\b", low)
+        fps_match = re.search(r"\b(\d+)\s*fps\b", low)
+        stride_match = re.search(r"\bstride\s+(\d+)\b", low)
+        dims_match = re.search(r"\b(\d+)\s*x\s*(\d+)\b", low)
+        if dims_match and (len(dims_match.group(1)) > 7
+                           or len(dims_match.group(2)) > 7):
+            return _bad(
+                f"pixel_width must be "
+                f"{MIN_EXPORT_PIXELS_DIM}..{MAX_EXPORT_WIDTH} "
+                f"and pixel_height "
+                f"{MIN_EXPORT_PIXELS_DIM}..{MAX_EXPORT_HEIGHT}")
+        pixel_dims = ({"pixel_width": int(dims_match.group(1)),
+                       "pixel_height": int(dims_match.group(2))}
+                      if dims_match else
+                      {"pixel_width": 160,
+                       "pixel_height": 120})
+        common = {**pixel_dims,
+                  "frame_count": int(frames_match.group(1))
+                  if frames_match else 12,
+                  "stride": int(stride_match.group(1))
+                  if stride_match else 5,
+                  "fps": int(fps_match.group(1))
+                  if fps_match else 12, "steps": 0}
+        if re.search(r"\bliving world\b", low):
+            slug = ""
+            match = re.search(
+                r"\bworld\s+(?:called\s+)?"
+                r"([a-z0-9][a-z0-9_-]{0,63})", low)
+            if match and not match.group(1).isdigit() \
+                    and match.group(1) not in (
+                    "as", "seed", "for", "snapshot", "frames",
+                    "frame", "map", "in", "on", "stride",
+                    "gallery"):
+                slug = match.group(1)
+            return {"action": "gallery", **common,
+                    "living": True, "world": slug}
+        parsed_preset = None
+        for pattern, name in (
+                (r"bouncing|balls?", "bouncing"),
+                (r"solar|orbit|planets?", "orbit"),
+                (r"skyline|city|cities", "skyline"),
+                (r"rain", "rain"), (r"pendulum", "pendulum"),
+                (r"garden|flowers?", "garden")):
+            if re.search(rf"\b(?:{pattern})\b", low):
+                parsed_preset = name
+                break
+        if parsed_preset is None:
+            return _bad("gallery needs a preset or living "
+                        "world: 'export bouncing balls "
+                        "gallery' or 'publish packet for "
+                        "bouncing balls'")
+        seed_match = re.search(r"\bseed\s+(-?\d+)\b", low)
+        if seed_match and len(seed_match.group(1).lstrip("-")) > 10:
+            return _bad("seed must be a 32-bit integer")
+        return {"action": "gallery", "preset": parsed_preset,
+                "seed": int(seed_match.group(1))
+                if seed_match else 0, **common}
     if re.search(r"\banimat\w*\b", low) or re.search(
             r"\bexport\b", low) or re.search(
-            r"\b(?:gif|mp4|avi|wav)\b", low) or re.search(
+            r"\b(?:gif|mp4|webm|avi|wav)\b", low) or re.search(
             r"\bpng sequence\b", low) or re.search(
             r"\bas video\b", low) or re.search(
             r"\b(?:sound|audio|mux|soundtrack)\b", low):
@@ -3814,7 +4310,14 @@ def world_render(action: str = "describe", scene: Any = None,
                  pixel_width: int | None = None,
                  pixel_height: int | None = None,
                  audio: bool | None = None,
-                 audio_sample_rate: int | None = None
+                 audio_sample_rate: int | None = None,
+                 gallery_formats: Any = None,
+                 poster_index: int | None = None,
+                 thumbnail_width: int | None = None,
+                 thumbnail_height: int | None = None,
+                 publish_title: str | None = None,
+                 publish_packet: Any = None,
+                 gallery_manifest: Any = None
                  ) -> dict[str, Any]:
     # steps=None (or -1 from tool/HTTP surfaces) means the action
     # default: 120 for scene actions, 0 for bridge/frames/animate
@@ -3826,7 +4329,8 @@ def world_render(action: str = "describe", scene: Any = None,
     # living-world animate was asked for even with no slug yet.
     raw_steps = steps
     if steps is None or steps == -1:
-        steps = 0 if action in BRIDGE_ACTIONS + ("animate",) else 120
+        steps = 0 if action in BRIDGE_ACTIONS + (
+            "animate", "gallery", "gallery_verify") else 120
     if action == "ask":
         parsed = parse_ask(text)
         if parsed.get("ok") is False:
@@ -3838,7 +4342,14 @@ def world_render(action: str = "describe", scene: Any = None,
             ("fps", fps), ("pixel_width", pixel_width),
             ("pixel_height", pixel_height),
             ("audio", audio),
-            ("audio_sample_rate", audio_sample_rate))
+            ("audio_sample_rate", audio_sample_rate),
+            ("gallery_formats", gallery_formats),
+            ("poster_index", poster_index),
+            ("thumbnail_width", thumbnail_width),
+            ("thumbnail_height", thumbnail_height),
+            ("publish_title", publish_title),
+            ("publish_packet", publish_packet),
+            ("gallery_manifest", gallery_manifest))
             if value is not None and value != ""}
         return world_render(**{**parsed, **extra,
                                "cols": cols, "rows": rows})
@@ -3882,6 +4393,9 @@ def world_render(action: str = "describe", scene: Any = None,
                          "encode_timeout_s":
                              MAX_ENCODE_TIMEOUT_S,
                          "probe_timeout_s": PROBE_TIMEOUT_S,
+                         "gallery_bytes": MAX_GALLERY_BYTES,
+                         "gallery_formats":
+                             list(GALLERY_FORMATS),
                          "verify_timeout_s": VERIFY_TIMEOUT_S},
                 "animation_formats": list(ANIMATION_FORMATS),
                 "mp4": _provision_contract("mp4"),
@@ -3953,6 +4467,28 @@ def world_render(action: str = "describe", scene: Any = None,
                              "hash to frame chain; sample/"
                              "event/work/byte budgets refused "
                              "named",
+                    "gallery": "one frame chain exported as "
+                               "gif|webm|mp4|avi|png_sequence "
+                               "(wav optional) into a "
+                               "hash-bound manifest with "
+                               "poster frame + downscaled "
+                               "thumbnail PNG; unavailable "
+                               "formats named provision_"
+                               "required/refused per entry, "
+                               "never renamed containers, "
+                               "total gallery byte budget "
+                               "refused per entry",
+                    "publish_packet": "hash-bound packet over "
+                                      "the gallery manifest/"
+                                      "poster/thumbnail/entry "
+                                      "hashes for a host to "
+                                      "act on; deployed="
+                                      "published=False always "
+                                      "from this organ, "
+                                      "gallery_verify "
+                                      "re-checks hashes and "
+                                      "never certifies host "
+                                      "deployment",
                     "provision": "webm (libvpx-vp9+libopus) "
                                  "and mp4 (libx264+aac) probe "
                                  "ffmpeg/ffprobe version + "
@@ -3984,20 +4520,45 @@ def world_render(action: str = "describe", scene: Any = None,
         if isinstance(value, bool) or not isinstance(value, int) \
                 or not lo <= value <= hi:
             return _bad(f"{label} must be {lo}..{hi}, got {value!r}")
-    if action != "animate" and (frame_count is not None
-                                or stride is not None
-                                or fps is not None
-                                or pixel_width is not None
-                                or pixel_height is not None
-                                or audio is not None
-                                or audio_sample_rate is not None):
+    if action not in ("animate", "gallery") and (
+            frame_count is not None or stride is not None
+            or fps is not None or pixel_width is not None
+            or pixel_height is not None or audio is not None
+            or audio_sample_rate is not None):
         return _bad("frame_count/stride/fps/pixel_width/"
                     "pixel_height/audio/audio_sample_rate "
-                    "only apply to "
-                    f"action=animate, not action={action!r} "
+                    "only apply to action=animate/gallery, not "
+                    f"action={action!r} (refused, never "
+                    "silently ignored)")
+    if action != "gallery" and (
+            gallery_formats not in (None, "")
+            or poster_index is not None
+            or thumbnail_width is not None
+            or thumbnail_height is not None
+            or publish_title not in (None, "")):
+        return _bad("gallery_formats/poster_index/"
+                    "thumbnail_width/thumbnail_height/"
+                    "publish_title only apply to "
+                    f"action=gallery, not action={action!r} "
                     "(refused, never silently ignored)")
-    if action == "animate":
-        if animation_format not in ANIMATION_FORMATS:
+    if action != "gallery_verify" and (
+            publish_packet not in (None, "")
+            or gallery_manifest not in (None, "")):
+        return _bad("publish_packet/gallery_manifest only "
+                    "apply to action=gallery_verify, not "
+                    f"action={action!r} (refused, never "
+                    "silently ignored)")
+    if action == "gallery_verify":
+        return _gallery_verify(publish_packet, gallery_manifest)
+    if action in ("animate", "gallery"):
+        if action == "gallery" and animation_format \
+                != "animated_svg":
+            return _bad(
+                "animation_format does not apply to gallery; "
+                "gallery_formats selects the containers "
+                "(refused, never silently ignored)")
+        if action == "animate" \
+                and animation_format not in ANIMATION_FORMATS:
             return _bad(
                 f"animation_format must be one of "
                 f"{ANIMATION_FORMATS}, got {animation_format!r}")
@@ -4012,7 +4573,8 @@ def world_render(action: str = "describe", scene: Any = None,
                     value, int) or not lo <= value <= hi:
                 return _bad(f"{label} must be {lo}..{hi}, "
                             f"got {value!r}")
-        if animation_format not in BINARY_ANIMATION_FORMATS and (
+        if action == "animate" and animation_format not in \
+                BINARY_ANIMATION_FORMATS and (
                 pixel_width is not None
                 or pixel_height is not None):
             return _bad(
@@ -4029,7 +4591,8 @@ def world_render(action: str = "describe", scene: Any = None,
                 f"audio_sample_rate must be one of "
                 f"{AUDIO_SAMPLE_RATES}, got "
                 f"{audio_sample_rate!r}")
-        if audio and animation_format not in \
+        if action == "animate" and audio \
+                and animation_format not in \
                 AUDIO_ANIMATION_FORMATS:
             return _bad(
                 "audio mux requires animation_format in "
@@ -4037,27 +4600,63 @@ def world_render(action: str = "describe", scene: Any = None,
                 "sound into the container; gif/png_sequence "
                 "attach the WAV + sync manifest), got "
                 f"{animation_format!r}")
+        formats: list[str] = []
+        poster_value = -1 if poster_index is None \
+            else poster_index
+        thumb_w = 80 if thumbnail_width is None \
+            else thumbnail_width
+        thumb_h = 60 if thumbnail_height is None \
+            else thumbnail_height
+        title_value = "" if publish_title is None \
+            else publish_title
+        if action == "gallery":
+            formats, problem = _gallery_formats(gallery_formats)
+            if problem:
+                return _bad(problem)
+            for label, value, lo, hi in (
+                    ("poster_index", poster_value, -1,
+                     MAX_ANIMATION_FRAMES - 1),
+                    ("thumbnail_width", thumb_w, 16,
+                     MAX_EXPORT_WIDTH),
+                    ("thumbnail_height", thumb_h, 16,
+                     MAX_EXPORT_HEIGHT)):
+                if isinstance(value, bool) \
+                        or not isinstance(value, int) \
+                        or not lo <= value <= hi:
+                    return _bad(
+                        f"{label} must be {lo}..{hi}, "
+                        f"got {value!r}")
+            if not isinstance(title_value, str) \
+                    or len(title_value) > 200:
+                return _bad("publish_title must be a string "
+                            "<= 200 chars")
         audio_value = bool(audio)
         rate_value = 22050 if audio_sample_rate is None \
             else audio_sample_rate
         if audio_sample_rate is not None and not (
-                audio_value or animation_format in (
-                "avi", "wav", "webm", "mp4")):
+                audio_value
+                or (action == "animate" and animation_format in (
+                    "avi", "wav", "webm", "mp4"))
+                or (action == "gallery" and any(
+                    fmt in ("avi", "wav", "webm", "mp4")
+                    for fmt in formats))):
             return _bad(
                 "audio_sample_rate only applies when audio "
                 "is synthesized (audio=True or "
-                "animation_format avi/wav/webm/mp4), not "
-                f"animation_format={animation_format!r} "
+                "animation_format/gallery_formats avi/wav/webm/"
+                "mp4), not "
+                f"action={action!r} "
                 "without audio (refused, never silently "
                 "ignored)")
         if raw_steps not in (None, -1, 0):
             return _bad(
-                f"steps={raw_steps!r} does not apply to animate; "
+                f"steps={raw_steps!r} does not apply to "
+                f"{action}; "
                 "stride is the physics steps between frames "
                 "(refused, never silently ignored)")
         if expected_frame_hash:
             return _bad("expected_frame_hash does not apply to "
-                        "animate; replay an animation with "
+                        f"{action}; replay an animation with "
                         "expected_chain_hash")
         if not isinstance(loop, bool):
             return _bad("loop must be a boolean")
@@ -4077,7 +4676,7 @@ def world_render(action: str = "describe", scene: Any = None,
             ("preset", bool(preset))) if present]
         if len(sources) > 1:
             return _bad(
-                f"animate takes exactly one source, got "
+                f"{action} takes exactly one source, got "
                 f"{sources}; pass snapshots, snapshot, world, "
                 "scene, or preset alone (nothing is silently "
                 "ignored)")
@@ -4085,15 +4684,32 @@ def world_render(action: str = "describe", scene: Any = None,
             if frame_count is not None or stride is not None:
                 return _bad(
                     "frame_count/stride do not apply to "
-                    "snapshots animate: the frame count is "
+                    f"snapshots {action}: the frame count is "
                     "len(snapshots) and each frame is its own "
                     "tick (refused, never silently ignored)")
-            out = _animate_snapshots(
-                snapshots, animation_format=animation_format,
-                fps=fps_value, loop=loop, cols=cols, rows=rows,
-                pixel_width=pixel_w, pixel_height=pixel_h,
-                audio=audio_value,
-                audio_sample_rate=rate_value)
+            if action == "gallery":
+                out = _run_gallery(
+                    lambda fmt: _animate_snapshots(
+                        snapshots, animation_format=fmt,
+                        fps=fps_value, loop=loop, cols=cols,
+                        rows=rows, pixel_width=pixel_w,
+                        pixel_height=pixel_h,
+                        audio=audio_value,
+                        audio_sample_rate=rate_value),
+                    formats, poster_index=poster_value,
+                    thumbnail_width=thumb_w,
+                    thumbnail_height=thumb_h,
+                    title=title_value, fps=fps_value,
+                    pixel_width=pixel_w,
+                    pixel_height=pixel_h)
+            else:
+                out = _animate_snapshots(
+                    snapshots,
+                    animation_format=animation_format,
+                    fps=fps_value, loop=loop, cols=cols,
+                    rows=rows, pixel_width=pixel_w,
+                    pixel_height=pixel_h, audio=audio_value,
+                    audio_sample_rate=rate_value)
         elif snapshot is not None or world_slug or living:
             frame_value = 24 if frame_count is None else frame_count
             stride_value = 5 if stride is None else stride
@@ -4122,18 +4738,36 @@ def world_render(action: str = "describe", scene: Any = None,
             if valid.get("ok") is False:
                 return _bad("converted scene refused by kernel: "
                             f"{valid['error']}")
-            out = _animate_scene(
-                valid["scene"], from_preset=False,
-                animation_format=animation_format,
-                frame_count=frame_value, stride=stride_value,
-                fps=fps_value, loop=loop, cols=cols, rows=rows,
-                pixel_width=pixel_w, pixel_height=pixel_h,
-                audio=audio_value,
-                audio_sample_rate=rate_value,
-                chain_context={
-                    "source": "living_world",
-                    "world_id": snap["id"], "tick": snap["tick"],
-                    "snapshot_hash": snap["snapshot_hash"]})
+            def _one_snapshot(fmt: str) -> dict[str, Any]:
+                one = _animate_scene(
+                    valid["scene"], from_preset=False,
+                    animation_format=fmt,
+                    frame_count=frame_value,
+                    stride=stride_value, fps=fps_value,
+                    loop=loop, cols=cols, rows=rows,
+                    pixel_width=pixel_w, pixel_height=pixel_h,
+                    audio=audio_value,
+                    audio_sample_rate=rate_value,
+                    chain_context={
+                        "source": "living_world",
+                        "world_id": snap["id"],
+                        "tick": snap["tick"],
+                        "snapshot_hash":
+                            snap["snapshot_hash"]})
+                if one.get("ok"):
+                    one["world_id"] = snap["id"]
+                return one
+            if action == "gallery":
+                out = _run_gallery(
+                    _one_snapshot, formats,
+                    poster_index=poster_value,
+                    thumbnail_width=thumb_w,
+                    thumbnail_height=thumb_h,
+                    title=title_value, fps=fps_value,
+                    pixel_width=pixel_w,
+                    pixel_height=pixel_h)
+            else:
+                out = _one_snapshot(animation_format)
             if out.get("ok"):
                 _, module_status = _living_world_module()
                 out["source"] = source
@@ -4158,10 +4792,12 @@ def world_render(action: str = "describe", scene: Any = None,
                             "never invented here",
                     "proof": "local-deterministic-simulation",
                 }
-                out["receipt"]["living_world"] = {
-                    "world_id": snap["id"], "tick": snap["tick"],
-                    "snapshot_hash": snap["snapshot_hash"],
-                    "source": source}
+                if isinstance(out.get("receipt"), dict):
+                    out["receipt"]["living_world"] = {
+                        "world_id": snap["id"],
+                        "tick": snap["tick"],
+                        "snapshot_hash": snap["snapshot_hash"],
+                        "source": source}
         else:
             frame_value = 24 if frame_count is None else frame_count
             stride_value = 5 if stride is None else stride
@@ -4184,14 +4820,33 @@ def world_render(action: str = "describe", scene: Any = None,
             checked = validate_scene(raw_scene)
             if checked.get("ok") is False:
                 return checked
-            out = _animate_scene(
-                checked["scene"], from_preset=bool(preset),
-                animation_format=animation_format,
-                frame_count=frame_value, stride=stride_value,
-                fps=fps_value, loop=loop, cols=cols, rows=rows,
-                pixel_width=pixel_w, pixel_height=pixel_h,
-                audio=audio_value,
-                audio_sample_rate=rate_value)
+            if action == "gallery":
+                out = _run_gallery(
+                    lambda fmt: _animate_scene(
+                        checked["scene"], from_preset=bool(preset),
+                        animation_format=fmt,
+                        frame_count=frame_value,
+                        stride=stride_value, fps=fps_value,
+                        loop=loop, cols=cols, rows=rows,
+                        pixel_width=pixel_w,
+                        pixel_height=pixel_h,
+                        audio=audio_value,
+                        audio_sample_rate=rate_value),
+                    formats, poster_index=poster_value,
+                    thumbnail_width=thumb_w,
+                    thumbnail_height=thumb_h,
+                    title=title_value, fps=fps_value,
+                    pixel_width=pixel_w,
+                    pixel_height=pixel_h)
+            else:
+                out = _animate_scene(
+                    checked["scene"], from_preset=bool(preset),
+                    animation_format=animation_format,
+                    frame_count=frame_value, stride=stride_value,
+                    fps=fps_value, loop=loop, cols=cols, rows=rows,
+                    pixel_width=pixel_w, pixel_height=pixel_h,
+                    audio=audio_value,
+                    audio_sample_rate=rate_value)
         if out.get("ok") and expected_chain_hash:
             out["chain_match"] = \
                 expected_chain_hash == out["chain_hash"]
@@ -4312,9 +4967,18 @@ def register(registry: Any) -> None:
             "'export bouncing balls as gif', 'export "
             "bouncing balls as avi', 'export bouncing balls "
             "with sound', 'export bouncing balls as webm', "
-            "'export bouncing balls as mp4'. "
+            "'export bouncing balls as mp4', 'export "
+            "bouncing balls gallery', 'publish packet for "
+            "bouncing balls'. Gallery exports one frame "
+            "chain as gif/webm/mp4/avi/png_sequence into a "
+            "hash-bound manifest with poster+thumbnail, "
+            "unavailable formats named per entry; publish "
+            "packet binds the hashes for a host, "
+            "deployed/published always False from this "
+            "organ. "
             "Actions: describe|validate|simulate|"
-            "render|replay|ask|bridge|frames|animate. Local "
+            "render|replay|ask|bridge|frames|animate|"
+            "gallery|gallery_verify. Local "
             "deterministic simulation, never observation."),
         capability=Capability.MEDIA,
         action_capabilities={
@@ -4327,6 +4991,8 @@ def register(registry: Any) -> None:
             "bridge": Capability.MEDIA,
             "frames": Capability.MEDIA,
             "animate": Capability.MEDIA,
+            "gallery": Capability.MEDIA,
+            "gallery_verify": Capability.MEM_READ,
         },
         needs_brain=False,
         annotations={"idempotent": True, "open_world": False},
@@ -4345,7 +5011,11 @@ def register(registry: Any) -> None:
                         "render.wav", "render.audio",
                         "render.mux_manifest", "render.webm",
                         "render.mp4",
-                        "render.encoder_receipt"],
+                        "render.encoder_receipt",
+                        "render.gallery_manifest",
+                        "render.poster",
+                        "render.thumbnail",
+                        "render.publish_packet"],
             "cost": ["local"],
             "latency": ["local"],
             "idempotency": "true",
@@ -4353,7 +5023,8 @@ def register(registry: Any) -> None:
         }},
         parameters={
             "action": "str — describe|validate|simulate|render|"
-                      "replay|ask|bridge|frames|animate",
+                      "replay|ask|bridge|frames|animate|gallery|"
+                      "gallery_verify",
             "scene": "str — scene JSON (entities/lights/camera/"
                      "bounds/gravity/time)",
             "preset": "str — bouncing|orbit|skyline|rain|pendulum|"
@@ -4388,17 +5059,40 @@ def register(registry: Any) -> None:
                                  "22050|44100|48000 "
                                  "(0 = default 22050)",
             "frame_count": "int — animation frames 1..64 "
-                           "(0 = default 24; animate only)",
+                           "(0 = default 24; animate/gallery only)",
             "stride": "int — physics steps between frames "
-                      "(0 = default 5; animate only)",
+                      "(0 = default 5; animate/gallery only)",
             "fps": "int — animation frames per second 1..60 "
-                   "(0 = default 12; animate only)",
+                   "(0 = default 12; animate/gallery only)",
             "loop": "bool — loop animated SVG/GIF",
             "pixel_width": "int — gif/png/avi width 16..640 "
-                           "(0 = default 320; animate only)",
+                           "(0 = default 320; animate/gallery only)",
             "pixel_height": "int — gif/png/avi height "
                             "16..480 (0 = default 240; "
-                            "animate only)",
+                            "animate/gallery only)",
+            "gallery_formats": "str — comma list gif|webm|"
+                               "mp4|avi|png_sequence|wav "
+                               "subset (gallery; empty = "
+                               "all five containers, "
+                               "unavailable named per entry)",
+            "poster_index": "int — poster frame index, -1 = "
+                            "middle frame, -2 = not passed "
+                            "(gallery)",
+            "thumbnail_width": "int — thumbnail PNG width "
+                               "(0 = default 80; downscale "
+                               "only, gallery)",
+            "thumbnail_height": "int — thumbnail PNG height "
+                                "(0 = default 60; downscale "
+                                "only, gallery)",
+            "publish_title": "str — publish packet title "
+                             "(gallery)",
+            "publish_packet": "str — packet JSON to "
+                              "re-verify (gallery_verify); "
+                              "valid never means deployed/"
+                              "published",
+            "gallery_manifest": "str — manifest JSON to "
+                                "cross-check against the "
+                                "packet (gallery_verify)",
         },
         examples=["render a bouncing ball scene",
                   "make a solar system seed 7",
@@ -4411,7 +5105,9 @@ def register(registry: Any) -> None:
                   "export bouncing balls as avi",
                   "export bouncing balls with sound",
                   "export bouncing balls as webm",
-                  "export bouncing balls as mp4"],
+                  "export bouncing balls as mp4",
+                  "export bouncing balls gallery",
+                  "publish packet for bouncing balls"],
     )
     def world_render_tool(
             action: str = "describe", scene: str = "",
@@ -4427,7 +5123,14 @@ def register(registry: Any) -> None:
             fps: int = 0, loop: bool = True,
             pixel_width: int = 0,
             pixel_height: int = 0, audio: bool = False,
-            audio_sample_rate: int = 0) -> dict[str, Any]:
+            audio_sample_rate: int = 0,
+            gallery_formats: str = "",
+            poster_index: int = -2,
+            thumbnail_width: int = 0,
+            thumbnail_height: int = 0,
+            publish_title: str = "",
+            publish_packet: str = "",
+            gallery_manifest: str = "") -> dict[str, Any]:
         return world_render(
             action=action, scene=scene or None, preset=preset,
             seed=seed, steps=steps, format=format, text=text,
@@ -4441,4 +5144,12 @@ def register(registry: Any) -> None:
             loop=loop, pixel_width=pixel_width or None,
             pixel_height=pixel_height or None,
             audio=True if audio else None,
-            audio_sample_rate=audio_sample_rate or None)
+            audio_sample_rate=audio_sample_rate or None,
+            gallery_formats=gallery_formats or None,
+            poster_index=(poster_index
+                          if poster_index != -2 else None),
+            thumbnail_width=thumbnail_width or None,
+            thumbnail_height=thumbnail_height or None,
+            publish_title=publish_title or None,
+            publish_packet=publish_packet or None,
+            gallery_manifest=gallery_manifest or None)

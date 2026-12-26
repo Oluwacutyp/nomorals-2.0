@@ -2029,5 +2029,246 @@ class TestWebmMp4Provision(unittest.TestCase):
                              out["chain_hash"])
 
 
+class TestGalleryPublishPacket(unittest.TestCase):
+    def _gallery(self, **kw):
+        kwargs = dict(action="gallery", scene=BALL_SCENE,
+                      frame_count=6, stride=20, fps=6,
+                      pixel_width=96, pixel_height=72,
+                      thumbnail_width=48, thumbnail_height=36,
+                      publish_title="drop gallery")
+        kwargs.update(kw)
+        return world_render(**kwargs)
+
+    def test_gallery_all_formats_one_chain_poster_thumbnail(self):
+        out = self._gallery()
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(
+            [e["format"] for e in out["entries"]],
+            ["gif", "webm", "mp4", "avi", "png_sequence"])
+        exported = [e for e in out["entries"] if e["exported"]]
+        # gif/avi/png are stdlib and always export; webm/mp4
+        # export only with the ffmpeg provision, else named.
+        for fmt in ("gif", "avi", "png_sequence"):
+            self.assertIn(fmt, out["exported_formats"])
+        for entry in out["entries"]:
+            if entry["exported"]:
+                self.assertEqual(entry["chain_hash"],
+                                 out["chain_hash"])
+                self.assertEqual(len(entry["sha256"]), 64)
+                if entry["format"] != "png_sequence":
+                    blob = base64.b64decode(
+                        entry["data_base64"])
+                    self.assertEqual(
+                        hashlib.sha256(blob).hexdigest(),
+                        entry["sha256"])
+            else:
+                self.assertIn(entry["format"],
+                              ("webm", "mp4"))
+                self.assertEqual(entry["status"],
+                                 "provision_required")
+                self.assertIn("provision_required", entry)
+        self.assertEqual(
+            out["total_export_bytes"],
+            sum(e["bytes"] for e in exported))
+        poster = out["poster"]
+        self.assertEqual(poster["index"], 3)
+        blob = base64.b64decode(poster["data_base64"])
+        self.assertTrue(blob.startswith(b"\x89PNG"))
+        self.assertEqual(hashlib.sha256(blob).hexdigest(),
+                         poster["sha256"])
+        thumb = out["thumbnail"]
+        self.assertEqual((thumb["width"], thumb["height"]),
+                         (48, 36))
+        tblob = base64.b64decode(thumb["data_base64"])
+        self.assertTrue(tblob.startswith(b"\x89PNG"))
+        self.assertEqual(hashlib.sha256(tblob).hexdigest(),
+                         thumb["sha256"])
+        self.assertFalse(out["deployed"])
+        self.assertFalse(out["published"])
+        packet = out["publish_packet"]
+        self.assertFalse(packet["deployed"])
+        self.assertFalse(packet["published"])
+        self.assertEqual(packet["publish_status"],
+                         "not_published")
+        self.assertEqual(packet["gallery_manifest_hash"],
+                         out["manifest_hash"])
+        self.assertEqual(packet["poster_sha256"],
+                         poster["sha256"])
+        self.assertTrue(packet["host_action_required"])
+        verified = world_render(
+            action="gallery_verify", publish_packet=packet,
+            gallery_manifest=out["gallery_manifest"])
+        self.assertTrue(verified["valid"], verified)
+        self.assertFalse(verified["deployed"])
+        self.assertFalse(verified["published"])
+
+    def test_gallery_unprovisioned_named_not_fatal(self):
+        with mock.patch.object(kernel.shutil, "which",
+                               return_value=None):
+            out = self._gallery()
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["unavailable_formats"],
+                         ["webm", "mp4"])
+        self.assertEqual(out["exported_formats"],
+                         ["gif", "avi", "png_sequence"])
+        for entry in out["entries"]:
+            if entry["format"] in ("webm", "mp4"):
+                self.assertEqual(entry["status"],
+                                 "provision_required")
+                self.assertNotIn("data_base64", entry)
+                self.assertIn("binary:ffmpeg",
+                              entry["provision_required"]
+                              ["missing"])
+        packet = out["publish_packet"]
+        self.assertEqual(packet["unavailable_formats"],
+                         ["webm", "mp4"])
+        verified = world_render(
+            action="gallery_verify", publish_packet=packet,
+            gallery_manifest=out["gallery_manifest"])
+        self.assertTrue(verified["valid"], verified)
+
+    def test_gallery_subset_poster_and_refusals(self):
+        out = self._gallery(gallery_formats=["png", "gif"],
+                            poster_index=0)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["exported_formats"],
+                         ["png_sequence", "gif"])
+        self.assertEqual(out["poster"]["index"], 0)
+        for kw, fragment in (
+                ({"gallery_formats": ["gif", "gif"]},
+                 "duplicate"),
+                ({"gallery_formats": ["mov"]}, "must be one of"),
+                ({"gallery_formats": []}, "at least one"),
+                ({"poster_index": 6}, "poster_index"),
+                ({"thumbnail_width": 128}, "upscale"),
+                ({"thumbnail_width": 8}, "thumbnail_width")):
+            refused = self._gallery(**kw)
+            self.assertFalse(refused["ok"], kw)
+            self.assertIn(fragment, refused["error"])
+        # Deterministic: same gallery, same manifest/packet.
+        again = self._gallery(gallery_formats=["png", "gif"],
+                              poster_index=0)
+        self.assertEqual(out["manifest_hash"],
+                         again["manifest_hash"])
+        self.assertEqual(out["packet_hash"],
+                         again["packet_hash"])
+
+    def test_gallery_verify_tamper_and_claims(self):
+        out = self._gallery(gallery_formats=["gif", "avi"])
+        packet = json.loads(json.dumps(out["publish_packet"]))
+        packet["entries"][0]["sha256"] = "0" * 64
+        verified = world_render(
+            action="gallery_verify", publish_packet=packet,
+            gallery_manifest=out["gallery_manifest"])
+        self.assertFalse(verified["valid"])
+        self.assertIn("packet_hash_mismatch",
+                      verified["findings"])
+        self.assertFalse(verified["published"])
+        claimed = json.loads(json.dumps(
+            out["publish_packet"]))
+        claimed["published"] = True
+        claimed["deployed"] = True
+        # Even a re-hashed claim is unverified host proof.
+        core = {k: v for k, v in claimed.items()
+                if k != "packet_hash"}
+        claimed["packet_hash"] = kernel._hash(core)
+        verified = world_render(
+            action="gallery_verify", publish_packet=claimed)
+        self.assertFalse(verified["valid"])
+        self.assertTrue(any(
+            "published_claim_unverified" in f
+            for f in verified["findings"]))
+        self.assertFalse(verified["deployed"])
+        self.assertFalse(verified["published"])
+        manifest = json.loads(json.dumps(
+            out["gallery_manifest"]))
+        manifest["entries"][0]["sha256"] = "1" * 64
+        verified = world_render(
+            action="gallery_verify",
+            publish_packet=out["publish_packet"],
+            gallery_manifest=manifest)
+        self.assertFalse(verified["valid"])
+        self.assertIn("gallery_manifest_hash_mismatch",
+                      verified["findings"])
+
+    def test_gallery_plain_words_describe_register(self):
+        for text in ("export bouncing balls gallery",
+                     "publish packet for bouncing balls"):
+            parsed = parse_ask(text)
+            self.assertEqual(parsed["action"], "gallery", text)
+            self.assertEqual(parsed["preset"], "bouncing")
+            self.assertEqual(parsed["pixel_width"], 160)
+        out = world_render(
+            action="ask",
+            text="export bouncing balls gallery 4 frames")
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["action"], "gallery")
+        self.assertIn("gif", out["exported_formats"])
+        self.assertFalse(out["published"])
+        described = world_render(action="describe")
+        self.assertIn("gallery", described["actions"])
+        self.assertIn("gallery", described["contracts"])
+        self.assertIn("publish_packet",
+                      described["contracts"])
+        self.assertEqual(described["caps"]["gallery_bytes"],
+                         kernel.MAX_GALLERY_BYTES)
+        import pathlib
+        endpoint = pathlib.Path(
+            "nomorals/api/devon_endpoints.py").read_text()
+        self.assertIn("gallery_verify", endpoint)
+        self.assertIn(
+            'gallery_formats=params.get("gallery_formats")',
+            endpoint)
+        captured = {}
+
+        class Registry:
+            def register(self, name, **kw):
+                captured.update(kw)
+                captured["name"] = name
+
+                def deco(fn):
+                    captured["func"] = fn
+                    return fn
+                return deco
+
+        import enum
+        import sys
+        import types
+        policy = types.ModuleType("nomorals.core.policy")
+        policy.Capability = enum.Enum(
+            "Capability", ["MEDIA", "MEM_READ"])
+        core = types.ModuleType("nomorals.core")
+        core.policy = policy
+        saved = {name: sys.modules.get(name) for name in
+                 ("nomorals.core", "nomorals.core.policy")}
+        sys.modules["nomorals.core"] = core
+        sys.modules["nomorals.core.policy"] = policy
+        try:
+            kernel.register(Registry())
+        finally:
+            for name, module in saved.items():
+                if module is None:
+                    sys.modules.pop(name, None)
+                else:
+                    sys.modules[name] = module
+        for action in ("gallery", "gallery_verify"):
+            self.assertIn(action,
+                          captured["action_capabilities"])
+        self.assertIn("gallery_formats",
+                      captured["parameters"])
+        self.assertIn("render.publish_packet",
+                      captured["metadata"]["graph"]["outputs"])
+        out = captured["func"](
+            action="gallery", preset="bouncing",
+            frame_count=4, stride=10, fps=6,
+            pixel_width=96, pixel_height=72,
+            gallery_formats="gif,avi",
+            thumbnail_width=48, thumbnail_height=36)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["exported_formats"],
+                         ["gif", "avi"])
+        self.assertFalse(out["deployed"])
+
+
 if __name__ == "__main__":
     unittest.main()
