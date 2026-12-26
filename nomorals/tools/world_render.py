@@ -46,7 +46,9 @@ gallery_audit_watch_delivery_audit_watch_verify |
 gallery_audit_watch_delivery_audit_watch_deliver |
 gallery_audit_watch_delivery_audit_watch_delivery_verify |
 gallery_audit_watch_delivery_audit_watch_delivery_audit |
-gallery_audit_watch_delivery_audit_watch_delivery_audit_verify.
+gallery_audit_watch_delivery_audit_watch_delivery_audit_verify |
+gallery_audit_watch_delivery_audit_watch_delivery_audit_watch |
+gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify.
 Bridge converts a living_world
 snapshot/status payload (or a world id when that organ is in tree)
 into a kernel scene; frames renders successive snapshots as
@@ -164,11 +166,29 @@ gallery_audit_watch_delivery_audit_watch_delivery_audit_verify
 re-derives (re-audit with receipts); unkeyed sha256 is
 consistency, never authenticity; no sender called, nothing
 sent, fixed, deployed or published.
+gallery_audit_watch_delivery_audit_watch_delivery_audit_watch
+diffs a current audit-watch delivery audit (hash-verified
+receipt, or fresh audit-watch delivery receipts re-audited)
+against the caller's previous audit/audit-watch receipt
+(hash-verified before diffing, tampered previous refused
+named; caller-owned receipt-only, no server state) under
+sealed thresholds (label, ack-rate floor/drop, dead-letter
+growth, gated finding severities; spec change named) into
+closed events baseline/no_change/new_finding/
+finding_resolved/dead_letter_growth/ack_rate_drop/
+fixture_as_live/recovered/rung_down, hash-bound watch
+receipt
+gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify
+re-derives (re-watch with previous+current inputs); an
+underivable current audit is rung_down with the last
+comparable snapshot carried, never clean; ack is not fixed,
+fixture is never live, deployed/published always false.
 Plain words: "audit publish packet" / "watch publish
 packet audit" / "deliver gallery audit watch" /
 "audit gallery delivery receipts" / "watch gallery
 delivery audit" / "deliver gallery delivery audit watch" /
-"audit gallery delivery audit watch delivery receipts"
+"audit gallery delivery audit watch delivery receipts" /
+"watch gallery delivery audit watch delivery audit"
 with the packet.
 Plain words build procedural scenes from a seed: "render a bouncing
 ball scene", "make a solar system seed 7", "render a city skyline
@@ -228,7 +248,11 @@ ACTIONS = ("describe", "validate", "simulate", "render",
            "gallery_audit_watch_delivery_audit_watch_"
            "delivery_audit",
            "gallery_audit_watch_delivery_audit_watch_"
-           "delivery_audit_verify")
+           "delivery_audit_verify",
+           "gallery_audit_watch_delivery_audit_watch_"
+           "delivery_audit_watch",
+           "gallery_audit_watch_delivery_audit_watch_"
+           "delivery_audit_watch_verify")
 ANIMATION_FORMATS = ("animated_svg", "ascii_filmstrip",
                      "json_manifest", "gif", "png_sequence",
                      "avi", "wav", "webm", "mp4")
@@ -9787,6 +9811,930 @@ def _gallery_audit_watch_delivery_audit_watch_delivery_audit_verify(
 
 
 
+# ------------------------------------------------------------------
+# Gallery delivery audit-watch delivery audit watch (successor
+# slice): the watch seam over the audit-watch delivery audit
+# (PR #207). A current audit-watch delivery-audit receipt
+# (hash-verified, or fresh audit-watch delivery receipts
+# re-audited with optional prior anchor + delivery-audit-watch
+# cross-binding) is diffed against the caller's previous
+# audit / audit-watch receipt (hash-verified before diffing;
+# a tampered previous refuses named, never diffs) under sealed
+# thresholds (label, ack-rate floor/drop, dead-letter growth,
+# gated finding severities; a spec change is named, never
+# silent) into closed events baseline/no_change/new_finding/
+# finding_resolved/dead_letter_growth/ack_rate_drop/
+# fixture_as_live/recovered/rung_down under fixed primary
+# precedence. Receipt-only: caller owns previous state, no
+# scheduler, persistence or sender; an underivable current
+# audit is rung_down carrying the last comparable snapshot,
+# never clean. The hash-bound watch receipt re-derives in
+# verify (re-watch with previous+current inputs); unkeyed
+# sha256 is consistency, never authenticity. Ack is not
+# fixed, a fixture is never live, secret/path input refuses
+# with no echo, deployed/published always False, and nothing
+# is sent, fixed, deployed or published by watching.
+# ------------------------------------------------------------------
+
+GALLERY_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_FORMAT = (
+    "world-gallery-audit-watch-delivery-audit-"
+    "watch-delivery-audit-watch/1")
+DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_EVENTS = (
+    "baseline", "no_change", "new_finding",
+    "finding_resolved", "dead_letter_growth",
+    "ack_rate_drop", "fixture_as_live", "recovered",
+    "rung_down")
+_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_PRECEDENCE = (
+    "fixture_as_live", "dead_letter_growth", "new_finding",
+    "ack_rate_drop", "rung_down", "recovered",
+    "finding_resolved", "baseline", "no_change")
+_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_EVENT_SEVERITY = {
+    "fixture_as_live": "critical",
+    "dead_letter_growth": "high", "rung_down": "high",
+    "ack_rate_drop": "medium", "baseline": "low",
+    "finding_resolved": "low", "recovered": "low",
+    "no_change": "info"}
+MAX_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_LABEL = 80
+MAX_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DEAD_GROWTH = (
+    MAX_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_RECEIPTS)
+MAX_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_FINDING_COUNT = (
+    MAX_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_RECEIPTS * 64)
+_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_TERMINAL = (
+    "acked", "partial", "dead_letter", "failed", "nacked")
+_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_SNAPSHOT_FIELDS = {
+    "delivery_audit_watch_delivery_audit_hash", "verdict", "valid",
+    "receipts_checked", "attempts_checked", "status_counts",
+    "findings_by_code", "severity_counts", "findings_total",
+    "dead_letter_count", "acked_count", "ack_rate",
+    "fixture_as_live"}
+_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_FIELDS = {
+    "kind", "spec", "spec_changed", "previous_hash",
+    "previous_spec_hash", "previous_snapshot",
+    "previous_rung_down", "snapshot",
+    "current_delivery_audit_watch_delivery_audit_receipt", "rung_down",
+    "rung_reason", "events", "event_names", "primary_event",
+    "alert", "severity", "valid", "digest", "live",
+    "deployed", "published", "publish_status", "proof",
+    "delivery_audit_watch_delivery_audit_watch_hash"}
+
+
+def _delivery_audit_watch_delivery_audit_watch_rate(name: str, value: Any,
+                               default: float):
+    """Sealed ack-rate threshold: a real number 0..1.
+    Booleans are not numbers; refused, never clamped."""
+    if value is None:
+        return default, None
+    if isinstance(value, bool) or not isinstance(
+            value, (int, float)) \
+            or not math.isfinite(float(value)) \
+            or not 0 <= float(value) <= 1:
+        return None, _bad(
+            f"{name} must be a number 0..1; booleans are "
+            "not numbers, refused never clamped")
+    return float(value), None
+
+
+def _delivery_audit_watch_delivery_audit_watch_spec(label: Any, ack_floor: Any,
+                               ack_drop: Any,
+                               dead_growth: Any,
+                               severities: Any):
+    """Validate + seal the watch thresholds. Returns
+    (sealed_spec, error). The seal binds every threshold, so
+    changing one after the fact breaks the spec hash."""
+    if label is None:
+        label = ""
+    if not isinstance(label, str) or len(label.strip()) > \
+            MAX_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_LABEL:
+        return None, _bad(
+            "delivery_audit_watch_delivery_audit_watch_label must be a string "
+            f"<= {MAX_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_LABEL} chars")
+    if _delivery_audit_secret_field(
+            label, "delivery_audit_watch_delivery_"
+            "audit_watch_label") or re.search(
+            r"(?i)\b(?:token|password|passwd|secret|"
+            r"api[_-]?key|credential)\b", label):
+        return None, _bad(
+            "delivery_audit_watch_delivery_audit_watch_label carries a secret "
+            "or filesystem path; refused and never echoed")
+    floor, problem = _delivery_audit_watch_delivery_audit_watch_rate(
+        "delivery_audit_watch_delivery_audit_"
+        "watch_ack_rate_floor", ack_floor, 0.0)
+    if problem:
+        return None, problem
+    drop, problem = _delivery_audit_watch_delivery_audit_watch_rate(
+        "delivery_audit_watch_delivery_audit_"
+        "watch_ack_rate_drop", ack_drop, 0.2)
+    if problem:
+        return None, problem
+    if dead_growth is None:
+        dead_growth = 1
+    if isinstance(dead_growth, bool) or not isinstance(
+            dead_growth, int) or not 1 <= dead_growth <= \
+            MAX_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DEAD_GROWTH:
+        return None, _bad(
+            "delivery_audit_watch_delivery_audit_"
+            "watch_dead_letter_growth must "
+            "be an integer 1.."
+            f"{MAX_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DEAD_GROWTH} "
+            "(refused, never clamped)")
+    if severities in (None, ""):
+        chosen = ["critical", "high"]
+    elif isinstance(severities, str):
+        chosen = [part.strip() for part in
+                  severities.split(",") if part.strip()]
+    elif isinstance(severities, (list, tuple)):
+        chosen = list(severities)
+    else:
+        chosen = []
+    if not chosen or len(set(chosen)) != len(chosen) or any(
+            sev not in AUDIT_SEVERITIES for sev in chosen):
+        return None, _bad(
+            "delivery_audit_watch_delivery_audit_"
+            "watch_finding_severities must "
+            "be a duplicate-free subset of "
+            f"{list(AUDIT_SEVERITIES)}")
+    spec = {
+        "label": label.strip(),
+        "ack_rate_floor": floor,
+        "ack_rate_drop": drop,
+        "dead_letter_growth": dead_growth,
+        "finding_severities": [
+            sev for sev in AUDIT_SEVERITIES if sev in chosen],
+    }
+    spec["spec_hash"] = _hash(spec)
+    return spec, None
+
+
+def _delivery_audit_watch_delivery_audit_watch_snapshot(receipt: dict) -> dict:
+    """Comparable snapshot of one delivery-audit receipt:
+    counts and rates only, no caller free text. ack_rate is
+    acked over terminal attempted receipts (acked, partial,
+    dead_letter, failed, nacked); planned/suppressed/
+    rung_down receipts never inflate or deflate it, and an
+    empty denominator is None (unknown), never 0 or 1."""
+    by_code: dict[str, int] = {}
+    for row in receipt.get("findings") or []:
+        if isinstance(row, dict) and row.get("code") in \
+                DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_FINDING_SEVERITY:
+            by_code[row["code"]] = \
+                by_code.get(row["code"], 0) + 1
+    status_counts = dict(receipt.get("status_counts") or {})
+    acked = status_counts.get("acked", 0)
+    terminal = sum(status_counts.get(status, 0)
+                   for status in
+                   _DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_TERMINAL)
+    return {
+        "delivery_audit_watch_delivery_audit_hash":
+            receipt.get("delivery_audit_watch_delivery_audit_hash"),
+        "verdict": receipt.get("verdict"),
+        "valid": receipt.get("valid"),
+        "receipts_checked": receipt.get("receipts_checked"),
+        "attempts_checked": receipt.get("attempts_checked"),
+        "status_counts": status_counts,
+        "findings_by_code": by_code,
+        "severity_counts":
+            dict(receipt.get("severity_counts") or {}),
+        "findings_total": sum(by_code.values()),
+        "dead_letter_count":
+            status_counts.get("dead_letter", 0),
+        "acked_count": acked,
+        "ack_rate": (round(acked / terminal, 6)
+                     if terminal else None),
+        "fixture_as_live": by_code.get(
+            "fixture_as_live", 0) > 0,
+    }
+
+
+def _delivery_audit_watch_delivery_audit_watch_snapshot_valid(
+        snap: Any) -> bool:
+    """Snapshot consistency against the closed finding
+    vocabulary: counts, verdict, rates all re-derive."""
+    if not isinstance(snap, dict) or set(snap) != \
+            _DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_SNAPSHOT_FIELDS:
+        return False
+    by_code = snap.get("findings_by_code")
+    status_counts = snap.get("status_counts")
+    if not isinstance(by_code, dict) or not isinstance(
+            status_counts, dict):
+        return False
+    counts = {sev: 0 for sev in AUDIT_SEVERITIES}
+    for code, num in by_code.items():
+        if code not in DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_FINDING_SEVERITY \
+                or isinstance(num, bool) \
+                or not isinstance(num, int) \
+                or not 0 < num <= \
+                MAX_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_FINDING_COUNT:
+            return False
+        sev = DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_FINDING_SEVERITY
+        counts[sev[code]] += num
+    if snap.get("severity_counts") != counts or snap.get(
+            "findings_total") != sum(counts.values()):
+        return False
+    if counts["critical"]:
+        verdict = "critical"
+    elif counts["high"]:
+        verdict = "failed"
+    elif counts["medium"] or counts["low"]:
+        verdict = "warnings"
+    else:
+        verdict = "clean"
+    if snap.get("verdict") != verdict or snap.get(
+            "valid") is not (verdict in ("clean", "warnings")):
+        return False
+    for status, num in status_counts.items():
+        if status not in GALLERY_WATCH_DELIVERY_STATUSES \
+                + ("None",) or isinstance(num, bool) \
+                or not isinstance(num, int) \
+                or not 0 < num <= \
+                MAX_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_RECEIPTS:
+            return False
+    if snap.get("receipts_checked") != sum(
+            status_counts.values()) or not 0 < snap.get(
+            "receipts_checked", 0) \
+            <= MAX_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_RECEIPTS:
+        return False
+    attempts = snap.get("attempts_checked")
+    if isinstance(attempts, bool) or not isinstance(
+            attempts, int) or not 0 <= attempts <= \
+            MAX_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_RECEIPTS * \
+            MAX_DELIVERY_TARGETS * MAX_DELIVERY_ATTEMPTS:
+        return False
+    acked = status_counts.get("acked", 0)
+    terminal = sum(status_counts.get(status, 0)
+                   for status in
+                   _DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_TERMINAL)
+    if snap.get("dead_letter_count") != status_counts.get(
+            "dead_letter", 0) or snap.get(
+            "acked_count") != acked:
+        return False
+    rate = round(acked / terminal, 6) if terminal else None
+    if snap.get("ack_rate") != rate:
+        return False
+    if snap.get("fixture_as_live") is not (
+            by_code.get("fixture_as_live", 0) > 0):
+        return False
+    digest = snap.get("delivery_audit_watch_delivery_audit_hash")
+    return isinstance(digest, str) and re.fullmatch(
+        r"[0-9a-f]{64}", digest) is not None
+
+
+def _delivery_audit_watch_delivery_audit_watch_previous(previous: Any):
+    """Resolve + hash-verify the caller's previous receipt.
+    Accepts a delivery-audit receipt or a previous
+    audit-watch receipt (chaining: its carried snapshot is
+    the baseline). Returns (previous_or_None, error). A
+    tampered previous refuses named, never diffs."""
+    if previous in (None, ""):
+        return None, None
+    if isinstance(previous, dict):
+        for key in ("delivery_audit_watch_delivery_audit_watch_receipt",
+                    "delivery_audit_watch_delivery_audit_receipt"):
+            if isinstance(previous.get(key), dict):
+                previous = previous[key]
+                break
+    previous, problem = _audit_unwrap(
+        previous, "previous_delivery_audit_watch_delivery_audit_receipt")
+    if problem:
+        return None, _bad(problem)
+    if isinstance(previous, dict) and previous.get(
+            "kind") == \
+            GALLERY_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_FORMAT:
+        checked = (
+        _gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify(
+            previous))
+        if checked.get("ok") is False:
+            return None, checked
+        if not checked.get("valid"):
+            return None, _bad(
+                "previous audit-watch receipt failed hash "
+                "verification ("
+                + ",".join(checked.get("findings") or [])
+                + "); watch refuses to diff against an "
+                "unverified receipt -- re-watch to "
+                "re-baseline")
+        return {"snapshot": previous.get("snapshot"),
+                "previous_hash": previous.get(
+                    "delivery_audit_watch_delivery_audit_watch_hash"),
+                "spec_hash": (previous.get("spec") or {}).get(
+                    "spec_hash"),
+                "rung_down": previous.get(
+                    "rung_down") is True}, None
+    if not isinstance(previous, dict) or previous.get(
+            "kind") != GALLERY_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_FORMAT:
+        return None, _bad(
+            "previous_delivery_audit_watch_delivery_audit_receipt must be a "
+            f"{GALLERY_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_FORMAT} receipt "
+            "from action=gallery_audit_watch_delivery_"
+            "audit_watch_delivery_audit "
+            "(or a previous audit-watch receipt to chain), "
+            "POST-only")
+    checked = _gallery_audit_watch_delivery_audit_watch_delivery_audit_verify(
+        previous)
+    if checked.get("ok") is False:
+        return None, checked
+    if not checked.get("valid"):
+        return None, _bad(
+            "previous_delivery_audit_watch_delivery_audit_receipt failed hash "
+            "verification ("
+            + ",".join(checked.get("findings") or [])
+            + "); watch refuses to diff against an "
+            "unverified receipt -- re-audit to re-baseline")
+    snap = _delivery_audit_watch_delivery_audit_watch_snapshot(previous)
+    if not _delivery_audit_watch_delivery_audit_watch_snapshot_valid(snap):
+        return None, _bad(
+            "previous_delivery_audit_watch_delivery_audit_receipt snapshot is "
+            "inconsistent with the closed finding "
+            "vocabulary; watch refuses to diff against it")
+    return {"snapshot": snap,
+            "previous_hash": previous.get(
+                "delivery_audit_watch_delivery_audit_hash"),
+            "spec_hash": None, "rung_down": False}, None
+
+
+def _dawda_finding_severity(code: str) -> str:
+    return DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_FINDING_SEVERITY[code]
+
+
+def _delivery_audit_watch_delivery_audit_watch_events(spec: dict, prev: Any,
+                                 snap: Any,
+                                 rung_reason: Any) -> list:
+    """Closed event list for one poll, in fixed primary
+    precedence. Pure re-derivation from spec + snapshots,
+    so verify recomputes it exactly."""
+    events: list[dict[str, Any]] = []
+
+    def emit(name: str, **detail: Any) -> None:
+        row = {"event": name,
+               "severity":
+                   _DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_EVENT_SEVERITY
+                   .get(
+                       name, "info")}
+        row.update(detail)
+        events.append(row)
+
+    if rung_reason is not None or snap is None:
+        emit("rung_down",
+             reason=rung_reason or "no_current_audit",
+             comparison_claimed=False,
+             carried_snapshot=bool(
+                 prev and prev.get("snapshot") is not None),
+             note="current audit-watch delivery audit underivable or "
+                  "unverifiable; comparison not claimed, "
+                  "last comparable snapshot carried, "
+                  "nothing claimed clean")
+        return events
+    if snap["fixture_as_live"]:
+        emit("fixture_as_live",
+             count=snap["findings_by_code"][
+                 "fixture_as_live"],
+             note="fixture delivery claimed live; fixture "
+                  "is never live delivery")
+    if prev is None or prev.get("snapshot") is None:
+        if prev is not None and prev.get("rung_down") \
+                and snap["verdict"] == "clean" \
+                and not snap["fixture_as_live"]:
+            emit("recovered",
+                 note="previous poll rung-down, delivery "
+                      "audit clean again; no baseline was "
+                      "carried")
+        else:
+            emit("baseline", verdict=snap["verdict"],
+                 findings_total=snap["findings_total"],
+                 note="first comparable poll; caller owns "
+                      "this receipt as previous state")
+        return sorted(
+            events,
+            key=lambda row:
+            _DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_PRECEDENCE
+            .index(
+                row["event"]))
+    before = prev["snapshot"]
+    gated = set(spec["finding_severities"])
+    new_codes, resolved_codes, below = [], [], []
+    for code in sorted(set(before["findings_by_code"])
+                       | set(snap["findings_by_code"])):
+        was = before["findings_by_code"].get(code, 0)
+        now = snap["findings_by_code"].get(code, 0)
+        if now > was:
+            row = {"code": code,
+                   "severity": _dawda_finding_severity(code),
+                   "was": was, "now": now}
+            (new_codes if row["severity"] in gated
+             else below).append(row)
+        elif now < was:
+            resolved_codes.append(
+                {"code": code,
+                 "severity": _dawda_finding_severity(code),
+                 "was": was, "now": now})
+    if new_codes:
+        severity = AUDIT_SEVERITIES[min(
+            AUDIT_SEVERITIES.index(row["severity"])
+            for row in new_codes)]
+        events.append({
+            "event": "new_finding", "severity": severity,
+            "findings": new_codes,
+            "below_severity": below})
+    if resolved_codes:
+        emit("finding_resolved", findings=resolved_codes,
+             note="finding count fell; ack alone never "
+                  "resolves a finding")
+    dead_was = before["dead_letter_count"]
+    dead_now = snap["dead_letter_count"]
+    if dead_now - dead_was >= spec["dead_letter_growth"]:
+        emit("dead_letter_growth", was=dead_was,
+             now=dead_now, growth=dead_now - dead_was,
+             threshold=spec["dead_letter_growth"])
+    rate_was, rate_now = before["ack_rate"], snap["ack_rate"]
+    triggers = []
+    if rate_was is not None and rate_now is not None \
+            and rate_was > rate_now \
+            and rate_was - rate_now >= spec["ack_rate_drop"]:
+        triggers.append("drop")
+    if rate_now is not None and spec["ack_rate_floor"] > 0 \
+            and rate_now < spec["ack_rate_floor"]:
+        triggers.append("floor")
+    if triggers:
+        emit("ack_rate_drop", was=rate_was, now=rate_now,
+             triggers=triggers,
+             floor=spec["ack_rate_floor"],
+             drop_threshold=spec["ack_rate_drop"],
+             note="ack rate fell; ack is acknowledgement, "
+                  "never a fix")
+    if snap["verdict"] == "clean" \
+            and not snap["fixture_as_live"] and (
+                prev.get("rung_down")
+                or before["verdict"] in (
+                    "critical", "failed", "warnings")):
+        emit("recovered",
+             note="audit-watch delivery audit verdict clean again and "
+                  "fixture claim cleared")
+    if not events:
+        emit("no_change", verdict=snap["verdict"],
+             findings_total=snap["findings_total"],
+             below_severity_new=below,
+             ack_rate_unknown=rate_now is None
+             or rate_was is None,
+             note="no gated change at or above the sealed "
+                  "thresholds; below-threshold deltas "
+                  "named")
+    return sorted(
+        events,
+        key=lambda row:
+        _DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_PRECEDENCE
+            .index(row["event"]))
+
+
+def _delivery_audit_watch_delivery_audit_watch_digest(
+        primary: str, names: list,
+                                 prev: Any, snap: Any,
+                                 label: str) -> str:
+    before = (prev or {}).get("snapshot") or {}
+    return (f"gallery delivery audit-watch delivery audit watch [{primary}] "
+            f"events={','.join(names)} "
+            f"verdict {before.get('verdict') or 'none'}->"
+            f"{(snap or {}).get('verdict') or 'rung_down'} "
+            f"label={_audit_escape(label)}; "
+            "ack!=fixed fixture!=live deployed=false "
+            "published=false")
+
+
+def _gallery_audit_watch_delivery_audit_watch_delivery_audit_watch(
+        previous: Any = None,
+        delivery_audit_watch_delivery_audit_receipt: Any = None,
+        delivery_audit_watch_delivery_receipts: Any = None,
+        prior_delivery: Any = None,
+        delivery_audit_watch_receipt: Any = None,
+        label: Any = None, ack_rate_floor: Any = None,
+        ack_rate_drop: Any = None,
+        dead_letter_growth: Any = None,
+        finding_severities: Any = None) -> dict[str, Any]:
+    """One audit-watch delivery-audit poll vs caller-owned previous
+    state. Receipt-only: no scheduler, persistence or
+    sender; nothing sent, fixed, deployed or published."""
+    for name, obj in (
+            ("previous_delivery_audit_watch_delivery_audit_receipt", previous),
+            ("delivery_audit_watch_delivery_audit_receipt",
+             delivery_audit_watch_delivery_audit_receipt),
+            ("delivery_audit_watch_delivery_receipts",
+             delivery_audit_watch_delivery_receipts),
+            ("prior_delivery", prior_delivery),
+            ("delivery_audit_watch_receipt", delivery_audit_watch_receipt)):
+        if obj in (None, ""):
+            continue
+        field = _delivery_audit_secret_field(obj, name)
+        if field:
+            return _bad(
+                f"{field} carries a secret or filesystem "
+                "path; audit-watch delivery audit watch refuses and "
+                "never echoes it")
+    if delivery_audit_watch_delivery_audit_receipt not in (None, "") and \
+            delivery_audit_watch_delivery_receipts not in (None, ""):
+        return _bad(
+            "audit-watch delivery audit watch takes a current "
+            "delivery_audit_watch_delivery_audit_receipt or fresh "
+            "delivery_audit_watch_delivery_receipts to re-audit, not both "
+            "(refused, never silently ignored)")
+    if delivery_audit_watch_delivery_audit_receipt not in (None, "") and (
+            prior_delivery not in (None, "")
+            or delivery_audit_watch_receipt not in (None, "")):
+        return _bad(
+            "prior_delivery/delivery_audit_watch_receipt only apply to a "
+            "fresh delivery_audit_watch_delivery_receipts re-audit, not a "
+            "supplied delivery_audit_watch_delivery_audit_receipt (refused, "
+            "never silently ignored)")
+    spec, problem = _delivery_audit_watch_delivery_audit_watch_spec(
+        label, ack_rate_floor, ack_rate_drop,
+        dead_letter_growth, finding_severities)
+    if problem:
+        return problem
+    prev, problem = \
+        _delivery_audit_watch_delivery_audit_watch_previous(previous)
+    if problem:
+        return problem
+    current = None
+    snap = None
+    rung_reason = None
+    if delivery_audit_watch_delivery_audit_receipt not in (None, ""):
+        current = delivery_audit_watch_delivery_audit_receipt
+        if isinstance(current, dict) and isinstance(
+                current.get("delivery_audit_watch_"
+                            "delivery_audit_receipt"), dict):
+            current = current["delivery_audit_watch_delivery_audit_receipt"]
+        current, unwrap_problem = _audit_unwrap(
+            current, "delivery_audit_watch_delivery_audit_receipt")
+        if unwrap_problem or not isinstance(current, dict) \
+                or current.get("kind") != \
+                GALLERY_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_FORMAT:
+            current = None
+            rung_reason = "current_audit_kind_mismatch"
+        else:
+            checked = \
+            _gallery_audit_watch_delivery_audit_watch_delivery_audit_verify(
+                    current)
+            if checked.get("ok") is False:
+                current = None
+                rung_reason = "current_audit_underivable"
+            elif not checked.get("valid"):
+                current = None
+                rung_reason = \
+                    "current_audit_hash_inconsistent"
+    elif delivery_audit_watch_delivery_receipts not in (None, ""):
+        audited = _gallery_audit_watch_delivery_audit_watch_delivery_audit(
+            delivery_audit_watch_delivery_receipts,
+            prior_delivery, delivery_audit_watch_receipt)
+        if audited.get("ok") is False:
+            return audited
+        if audited.get("verdict") == "rung_down":
+            rung_reason = "no_delivery_audit_watch_delivery_receipts_supplied"
+        else:
+            current = audited["delivery_audit_watch_delivery_audit_receipt"]
+    else:
+        rung_reason = "no_current_audit_supplied"
+    if current is not None:
+        snap = _delivery_audit_watch_delivery_audit_watch_snapshot(current)
+        if not _delivery_audit_watch_delivery_audit_watch_snapshot_valid(snap):
+            current = None
+            snap = None
+            rung_reason = "current_audit_snapshot_inconsistent"
+    events = _delivery_audit_watch_delivery_audit_watch_events(
+        spec, prev, snap, rung_reason)
+    names = [row["event"] for row in events]
+    primary = names[0]
+    carried = snap if snap is not None else (
+        prev.get("snapshot") if prev else None)
+    spec_changed = bool(
+        prev is not None and prev.get("spec_hash")
+        and prev["spec_hash"] != spec["spec_hash"])
+    alert = any(name in (
+        "fixture_as_live", "dead_letter_growth",
+        "new_finding", "ack_rate_drop", "rung_down")
+        for name in names)
+    severity = AUDIT_SEVERITIES[min(
+        AUDIT_SEVERITIES.index(row["severity"])
+        for row in events)]
+    valid = rung_reason is None and bool(
+        snap and snap["valid"])
+    digest = _delivery_audit_watch_delivery_audit_watch_digest(
+        primary, names, prev, snap, spec["label"])
+    core = {
+        "kind": GALLERY_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_FORMAT,
+        "spec": spec, "spec_changed": spec_changed,
+        "previous_hash": (prev["previous_hash"]
+                          if prev else None),
+        "previous_spec_hash": (prev["spec_hash"]
+                               if prev else None),
+        "previous_snapshot": (prev.get("snapshot")
+                              if prev else None),
+        "previous_rung_down": bool(
+            prev and prev.get("rung_down")),
+        "snapshot": carried,
+        "current_delivery_audit_watch_delivery_audit_receipt": current,
+        "rung_down": rung_reason is not None,
+        "rung_reason": rung_reason,
+        "events": events, "event_names": names,
+        "primary_event": primary,
+        "alert": alert, "severity": severity,
+        "valid": valid, "digest": digest,
+        "live": False,
+        "deployed": False, "published": False,
+        "publish_status": "not_published",
+        "proof": "caller-owned receipt-only audit-watch delivery "
+                 "audit watch: previous receipt "
+                 "hash-verified, thresholds sealed, "
+                 "current audit re-derived or "
+                 "hash-verified, no server state, no "
+                 "sender called; ack != fixed, fixture "
+                 "!= live, nothing deployed/published",
+    }
+    receipt = {**core, "delivery_audit_watch_delivery_audit_watch_hash":
+               _hash(core)}
+    new_findings = next(
+        (row.get("findings") for row in events
+         if row["event"] == "new_finding"), [])
+    resolved = next(
+        (row.get("findings") for row in events
+         if row["event"] == "finding_resolved"), [])
+    return {"ok": True,
+            "action":
+                "gallery_audit_watch_delivery_audit_"
+                "watch_delivery_audit_watch",
+            "status": ("rung_down" if rung_reason
+                       else "watching"),
+            "valid": valid, "alert": alert,
+            "severity": severity,
+            "events": events, "event_names": names,
+            "primary_event": primary,
+            "new_findings": new_findings,
+            "resolved_findings": resolved,
+            "spec": spec, "spec_changed": spec_changed,
+            "snapshot": carried,
+            "previous_snapshot": core["previous_snapshot"],
+            "previous_hash": core["previous_hash"],
+            "current_delivery_audit_watch_delivery_audit_receipt": current,
+            "delivery_audit_watch_delivery_audit_watch_receipt": receipt,
+            "delivery_audit_watch_delivery_audit_watch_hash":
+                receipt["delivery_audit_watch_delivery_audit_watch_hash"],
+            "digest": digest, "live": False,
+            "deployed": False, "published": False,
+            "publish_status": "not_published",
+            "proof": core["proof"]}
+
+
+def _gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify(
+        delivery_audit_watch_delivery_audit_watch_receipt: Any,
+        previous: Any = None,
+        delivery_audit_watch_delivery_audit_receipt: Any = None,
+        delivery_audit_watch_delivery_receipts: Any = None,
+        prior_delivery: Any = None,
+        delivery_audit_watch_receipt: Any = None,
+        label: Any = None, ack_rate_floor: Any = None,
+        ack_rate_drop: Any = None,
+        dead_letter_growth: Any = None,
+        finding_severities: Any = None) -> dict[str, Any]:
+    """Re-derive an audit-watch receipt: hash, spec seal,
+    snapshot consistency, embedded current audit, event
+    list recomputed from the bound snapshots + sealed
+    thresholds, forged claims refused as findings. When
+    previous/current inputs ride along, re-run the whole
+    watch and compare hashes. Pure read; a missing receipt
+    is a named rung_down."""
+    if delivery_audit_watch_delivery_audit_watch_receipt in (None, ""):
+        return {"ok": True,
+                "action": "gallery_audit_watch_delivery_"
+                          "audit_watch_delivery_"
+                          "audit_watch_verify",
+                "valid": False, "status": "rung_down",
+                "findings": [
+                    "delivery_audit_watch_delivery_"
+                    "audit_watch_receipt_missing"],
+                "live": False,
+                "deployed": False, "published": False,
+                "publish_status": "not_published",
+                "proof": "pure-read verify with no "
+                         "audit-watch receipt: rung_down "
+                         "named, nothing claimed, sent, "
+                         "fixed, deployed or published"}
+    receipt = delivery_audit_watch_delivery_audit_watch_receipt
+    if isinstance(receipt, dict) and isinstance(
+            receipt.get("delivery_audit_watch_delivery_audit_watch_receipt"),
+            dict):
+        previous = previous or receipt.get(
+            "previous_delivery_audit_watch_delivery_audit_receipt")
+        delivery_audit_watch_delivery_audit_receipt = \
+            delivery_audit_watch_delivery_audit_receipt or receipt.get(
+                "delivery_audit_watch_delivery_audit_receipt")
+        delivery_audit_watch_delivery_receipts = \
+            delivery_audit_watch_delivery_receipts or receipt.get(
+            "delivery_audit_watch_delivery_receipts")
+        receipt = receipt["delivery_audit_watch_delivery_audit_watch_receipt"]
+    receipt, problem = _audit_unwrap(
+        receipt, "delivery_audit_watch_delivery_audit_watch_receipt")
+    if problem:
+        return _bad(problem)
+    if not isinstance(receipt, dict) or receipt.get(
+            "kind") != \
+            GALLERY_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_FORMAT:
+        return _bad(
+            "delivery_audit_watch_delivery_audit_watch_receipt must be a "
+            f"{GALLERY_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_FORMAT} "
+            "from action=gallery_audit_watch_delivery_"
+            "audit_watch (POST-only)")
+    field = _delivery_audit_secret_field(
+        receipt, "delivery_audit_watch_delivery_audit_watch_receipt")
+    if field:
+        return _bad(
+            f"{field} carries a secret or filesystem "
+            "path; verify refuses and never echoes it")
+    thresholds = (label, ack_rate_floor, ack_rate_drop,
+                  dead_letter_growth, finding_severities)
+    rerun_inputs = (previous, delivery_audit_watch_delivery_audit_receipt,
+                    delivery_audit_watch_delivery_receipts)
+    if any(value is not None for value in thresholds) \
+            and all(value in (None, "")
+                    for value in rerun_inputs):
+        return _bad(
+            "delivery_audit_watch_delivery_audit_watch thresholds only apply "
+            "to verify with previous/current rerun inputs "
+            "(refused, never silently ignored)")
+    findings: list[str] = []
+    if set(receipt) - _DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_FIELDS:
+        findings.append("unknown_field_present")
+    for claim in ("signed", "authenticated", "signature",
+                  "live_delivery_proven",
+                  "authority_granted",
+                  "external_send_claimed", "fixed",
+                  "ack_fixed", "remediated"):
+        if receipt.get(claim):
+            findings.append("forged_authority_claim")
+            break
+    core = {k: v for k, v in receipt.items()
+            if k != "delivery_audit_watch_delivery_audit_watch_hash"}
+    if _hash(core) != receipt.get(
+            "delivery_audit_watch_delivery_audit_watch_hash"):
+        findings.append("delivery_audit_watch_"
+                        "delivery_audit_watch_hash_mismatch")
+    spec = receipt.get("spec") or {}
+    resealed, problem = _delivery_audit_watch_delivery_audit_watch_spec(
+        spec.get("label"), spec.get("ack_rate_floor"),
+        spec.get("ack_rate_drop"),
+        spec.get("dead_letter_growth"),
+        spec.get("finding_severities"))
+    if problem or resealed != spec:
+        findings.append("spec_seal_mismatch")
+        spec = resealed or {
+            "label": "", "ack_rate_floor": 0.0,
+            "ack_rate_drop": 0.2, "dead_letter_growth": 1,
+            "finding_severities": ["critical", "high"],
+            "spec_hash": None}
+    snap = receipt.get("snapshot")
+    if snap is not None and not \
+            _delivery_audit_watch_delivery_audit_watch_snapshot_valid(snap):
+        findings.append("snapshot_inconsistent")
+    prev_snap = receipt.get("previous_snapshot")
+    if prev_snap is not None and not \
+            _delivery_audit_watch_delivery_audit_watch_snapshot_valid(
+                prev_snap):
+        findings.append("previous_snapshot_inconsistent")
+    current = receipt.get("current_delivery_"
+                          "audit_watch_delivery_audit_receipt")
+    if receipt.get("rung_down") is True:
+        if current is not None:
+            findings.append("rung_down_current_present")
+        if snap != prev_snap:
+            findings.append("carried_snapshot_mismatch")
+        if not receipt.get("rung_reason"):
+            findings.append("rung_reason_missing")
+    elif receipt.get("rung_down") is False:
+        if receipt.get("rung_reason") is not None:
+            findings.append("rung_reason_unexpected")
+        if not isinstance(current, dict):
+            findings.append("current_audit_receipt_missing")
+        else:
+            checked = \
+            _gallery_audit_watch_delivery_audit_watch_delivery_audit_verify(
+                    current)
+            if checked.get("ok") is False or not checked.get(
+                    "valid"):
+                findings.append(
+                    "current_audit_receipt_unverified")
+            elif _delivery_audit_watch_delivery_audit_watch_snapshot(
+                    current) != snap:
+                findings.append("snapshot_mismatch")
+    else:
+        findings.append("rung_down_flag_invalid")
+    prev = None
+    if receipt.get("previous_hash") is not None:
+        prev = {"snapshot": prev_snap,
+                "previous_hash": receipt["previous_hash"],
+                "spec_hash": receipt.get(
+                    "previous_spec_hash"),
+                "rung_down": receipt.get(
+                    "previous_rung_down") is True}
+    elif prev_snap is not None or receipt.get(
+            "previous_rung_down"):
+        findings.append("baseline_previous_mismatch")
+    spec_changed = bool(
+        prev is not None and prev.get("spec_hash")
+        and prev["spec_hash"] != spec.get("spec_hash"))
+    if receipt.get("spec_changed") is not spec_changed:
+        findings.append("spec_changed_mismatch")
+    current_snap = None if receipt.get("rung_down") else snap
+    events = _delivery_audit_watch_delivery_audit_watch_events(
+        spec, prev, current_snap,
+        receipt.get("rung_reason")
+        if receipt.get("rung_down") else None)
+    names = [row["event"] for row in events]
+    if receipt.get("events") != events:
+        findings.append("events_mismatch")
+    if receipt.get("event_names") != names:
+        findings.append("event_names_mismatch")
+    primary = names[0] if names else None
+    if receipt.get("primary_event") != primary:
+        findings.append("primary_event_mismatch")
+    alert = any(name in (
+        "fixture_as_live", "dead_letter_growth",
+        "new_finding", "ack_rate_drop", "rung_down")
+        for name in names)
+    if receipt.get("alert") is not alert:
+        findings.append("alert_mismatch")
+    severity = AUDIT_SEVERITIES[min(
+        AUDIT_SEVERITIES.index(row["severity"])
+        for row in events)] if events else "info"
+    if receipt.get("severity") != severity:
+        findings.append("severity_mismatch")
+    valid = receipt.get("rung_down") is False and bool(
+        snap and isinstance(snap, dict)
+        and snap.get("valid"))
+    if receipt.get("valid") is not valid:
+        findings.append("valid_flag_mismatch")
+    if receipt.get("live") is not False:
+        findings.append("live_claim_forged")
+    if receipt.get("deployed") is not False:
+        findings.append("deployed_claim_forged")
+    if receipt.get("published") is not False:
+        findings.append("published_claim_forged")
+    if receipt.get("publish_status") != "not_published":
+        findings.append("publish_status_claim_forged")
+    digest = _delivery_audit_watch_delivery_audit_watch_digest(
+        str(primary), names, prev, current_snap,
+        str(spec.get("label") or ""))
+    if receipt.get("digest") != digest:
+        findings.append("digest_mismatch")
+    rewatch_hash = None
+    if any(value not in (None, "")
+           for value in rerun_inputs):
+        again = _gallery_audit_watch_delivery_audit_watch_delivery_audit_watch(
+            previous,
+            delivery_audit_watch_delivery_audit_receipt=\
+            delivery_audit_watch_delivery_audit_receipt,
+            delivery_audit_watch_delivery_receipts=\
+            delivery_audit_watch_delivery_receipts,
+            prior_delivery=prior_delivery,
+            delivery_audit_watch_receipt=
+                           delivery_audit_watch_receipt,
+            label=(label if label is not None
+                   else spec.get("label")),
+            ack_rate_floor=(ack_rate_floor
+                            if ack_rate_floor is not None
+                            else spec.get(
+                                "ack_rate_floor")),
+            ack_rate_drop=(ack_rate_drop
+                           if ack_rate_drop is not None
+                           else spec.get("ack_rate_drop")),
+            dead_letter_growth=(
+                dead_letter_growth
+                if dead_letter_growth is not None
+                else spec.get("dead_letter_growth")),
+            finding_severities=(
+                finding_severities
+                if finding_severities is not None
+                else spec.get("finding_severities")))
+        if again.get("ok") is False:
+            return again
+        rewatch_hash = again["delivery_audit_watch_delivery_audit_watch_hash"]
+        if rewatch_hash != receipt.get(
+                "delivery_audit_watch_delivery_audit_watch_hash"):
+            findings.append("rewatch_hash_mismatch")
+    return {"ok": True,
+            "action": "gallery_audit_watch_delivery_"
+                      "audit_watch_delivery_"
+                      "audit_watch_verify",
+            "valid": not findings, "findings": findings,
+            "event_names": receipt.get("event_names"),
+            "primary_event": receipt.get("primary_event"),
+            "delivery_audit_watch_delivery_audit_watch_hash": receipt.get(
+                "delivery_audit_watch_delivery_audit_watch_hash"),
+            "rewatch_hash": rewatch_hash,
+            "live": False,
+            "deployed": False, "published": False,
+            "publish_status": "not_published",
+            "proof": "audit-watch delivery audit watch receipt "
+                     "re-derived from bound snapshots + "
+                     "sealed thresholds; ack != fixed, "
+                     "fixture != live, deployment "
+                     "requires a host receipt this organ "
+                     "cannot issue"}
+
 def _run_gallery(animate_one, formats, *, poster_index,
                  thumbnail_width, thumbnail_height, title,
                  fps, pixel_width, pixel_height):
@@ -9941,6 +10889,22 @@ def parse_ask(text: str) -> dict[str, Any]:
     if low in ("describe world kernel", "world kernel contracts",
                "what can world render do"):
         return {"action": "describe"}
+    if (low.startswith(("watch ", "monitor ",
+                        "verify watch", "verify monitor"))
+            or re.search(r"\bwatch gallery\b", low)) and \
+            re.search(r"\bdelivery audit watch "
+                      r"delivery audit\b", low):
+        # Watching audit-watch delivery audits names the
+        # action; previous/current receipts + thresholds
+        # ride POST-only and nothing is sent by plain
+        # words.
+        if re.search(r"\b(verify|recompute)\b", low):
+            return {"action":
+                    "gallery_audit_watch_delivery_audit_"
+                    "watch_delivery_audit_watch_verify"}
+        return {"action":
+                "gallery_audit_watch_delivery_audit_"
+                "watch_delivery_audit_watch"}
     if re.search(r"\baudit\b", low) and \
             re.search(r"\bdelivery\b", low) and \
             re.search(r"\bwatch\b", low) and \
@@ -10315,6 +11279,20 @@ def world_render(action: str = "describe", scene: Any = None,
                  delivery_audit_watch_delivery_receipts:
                      Any = None,
                  delivery_audit_watch_delivery_audit_receipt:
+                     Any = None,
+                 previous_delivery_audit_watch_delivery_audit_receipt:
+                     Any = None,
+                 delivery_audit_watch_delivery_audit_watch_receipt:
+                     Any = None,
+                 delivery_audit_watch_delivery_audit_watch_label:
+                     Any = None,
+                 delivery_audit_watch_delivery_audit_watch_ack_rate_floor:
+                     Any = None,
+                 delivery_audit_watch_delivery_audit_watch_ack_rate_drop:
+                     Any = None,
+                 delivery_audit_watch_delivery_audit_watch_dead_letter_growth:
+                     Any = None,
+                 delivery_audit_watch_delivery_audit_watch_finding_severities:
                      Any = None
                  ) -> dict[str, Any]:
     # steps=None (or -1 from tool/HTTP surfaces) means the action
@@ -10346,7 +11324,11 @@ def world_render(action: str = "describe", scene: Any = None,
             "gallery_audit_watch_delivery_audit_watch_"
             "delivery_audit",
             "gallery_audit_watch_delivery_audit_watch_"
-            "delivery_audit_verify") \
+            "delivery_audit_verify",
+            "gallery_audit_watch_delivery_audit_watch_"
+            "delivery_audit_watch",
+            "gallery_audit_watch_delivery_audit_watch_"
+            "delivery_audit_watch_verify") \
             else 120
     if action == "ask":
         parsed = parse_ask(text)
@@ -10399,7 +11381,28 @@ def world_render(action: str = "describe", scene: Any = None,
              delivery_audit_watch_delivery_receipts),
             ("delivery_audit_watch_delivery_audit_"
              "receipt",
-             delivery_audit_watch_delivery_audit_receipt))
+             delivery_audit_watch_delivery_audit_receipt),
+            ("previous_delivery_audit_watch_delivery_"
+             "audit_receipt",
+             previous_delivery_audit_watch_delivery_audit_receipt),
+            ("delivery_audit_watch_delivery_audit_"
+             "watch_receipt",
+             delivery_audit_watch_delivery_audit_watch_receipt),
+            ("delivery_audit_watch_delivery_audit_"
+             "watch_label",
+             delivery_audit_watch_delivery_audit_watch_label),
+            ("delivery_audit_watch_delivery_audit_"
+             "watch_ack_rate_floor",
+             delivery_audit_watch_delivery_audit_watch_ack_rate_floor),
+            ("delivery_audit_watch_delivery_audit_"
+             "watch_ack_rate_drop",
+             delivery_audit_watch_delivery_audit_watch_ack_rate_drop),
+            ("delivery_audit_watch_delivery_audit_"
+             "watch_dead_letter_growth",
+             delivery_audit_watch_delivery_audit_watch_dead_letter_growth),
+            ("delivery_audit_watch_delivery_audit_"
+             "watch_finding_severities",
+             delivery_audit_watch_delivery_audit_watch_finding_severities))
             if value is not None and value != ""}
         return world_render(**{**parsed, **extra,
                                "cols": cols, "rows": rows})
@@ -10490,6 +11493,15 @@ def world_render(action: str = "describe", scene: Any = None,
                          "delivery_audit_watch_delivery_"
                          "audit_finding_codes": sorted(
                              DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_FINDING_SEVERITY),
+                         "delivery_audit_watch_delivery_"
+                         "audit_watch_events": list(
+                             DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_EVENTS),
+                         "delivery_audit_watch_delivery_"
+                         "audit_watch_label":
+                         MAX_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_LABEL,
+                         "delivery_audit_watch_delivery_"
+                         "audit_watch_dead_letter_growth":
+                    MAX_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DEAD_GROWTH,
                          "verify_timeout_s": VERIFY_TIMEOUT_S},
                 "animation_formats": list(ANIMATION_FORMATS),
                 "mp4": _provision_contract("mp4"),
@@ -10769,6 +11781,39 @@ def world_render(action: str = "describe", scene: Any = None,
                         "deployed/published; audit "
                         "POST-only, GET pure-read "
                         "rung_down",
+                    "gallery_audit_watch_delivery_audit_"
+                    "watch_delivery_audit_watch":
+                        "caller-owned receipt-only diff "
+                        "of a current audit-watch "
+                        "delivery audit (hash-verified "
+                        "receipt or fresh receipts "
+                        "re-audited) against the "
+                        "caller's previous audit/"
+                        "audit-watch receipt (hash-"
+                        "verified before diffing, "
+                        "tampered previous refused "
+                        "named; no server state) under "
+                        "sealed thresholds "
+                        "(label<=80, ack-rate "
+                        "floor/drop, dead-letter "
+                        "growth, gated finding "
+                        "severities; spec change "
+                        "named): closed events "
+                        "baseline/no_change/new_"
+                        "finding/finding_resolved/"
+                        "dead_letter_growth/ack_rate_"
+                        "drop/fixture_as_live/"
+                        "recovered/rung_down, "
+                        "hash-bound watch receipt + "
+                        "verify (re-watch with "
+                        "previous+current); "
+                        "underivable current is "
+                        "rung_down carrying the last "
+                        "snapshot, never clean; ack "
+                        "!= fixed, fixture != live, "
+                        "deployed/published always "
+                        "False; watch POST-only, GET "
+                        "pure-read rung_down",
                     "provision": "webm (libvpx-vp9+libopus) "
                                  "and mp4 (libx264+aac) probe "
                                  "ffmpeg/ffprobe version + "
@@ -10897,7 +11942,11 @@ def world_render(action: str = "describe", scene: Any = None,
                       "gallery_audit_watch_delivery_audit_"
                       "watch_delivery_audit",
                       "gallery_audit_watch_delivery_audit_"
-                      "watch_delivery_audit_verify") and \
+                      "watch_delivery_audit_verify",
+                      "gallery_audit_watch_delivery_audit_"
+                      "watch_delivery_audit_watch",
+                      "gallery_audit_watch_delivery_audit_"
+                      "watch_delivery_audit_watch_verify") and \
             prior_delivery not in (None, ""):
         return _bad("prior_delivery only applies to "
                     "action=gallery_audit_watch_deliver/"
@@ -10910,7 +11959,11 @@ def world_render(action: str = "describe", scene: Any = None,
                     "watch_deliver/gallery_audit_watch_"
                     "delivery_audit_watch_delivery_audit/"
                     "gallery_audit_watch_delivery_audit_"
-                    "watch_delivery_audit_verify, "
+                    "watch_delivery_audit_verify/"
+                    "gallery_audit_watch_delivery_audit_"
+                    "watch_delivery_audit_watch/gallery_"
+                    "audit_watch_delivery_audit_watch_"
+                    "delivery_audit_watch_verify, "
                     f"not action={action!r} (refused, "
                     "never silently ignored)")
     if action != "gallery_audit_watch_delivery_verify" \
@@ -10981,7 +12034,11 @@ def world_render(action: str = "describe", scene: Any = None,
             "gallery_audit_watch_delivery_audit_watch_"
             "delivery_audit",
             "gallery_audit_watch_delivery_audit_watch_"
-            "delivery_audit_verify") and \
+            "delivery_audit_verify",
+            "gallery_audit_watch_delivery_audit_watch_"
+            "delivery_audit_watch",
+            "gallery_audit_watch_delivery_audit_watch_"
+            "delivery_audit_watch_verify") and \
             delivery_audit_watch_receipt not in (None, ""):
         return _bad("delivery_audit_watch_receipt only "
                     "applies to action=gallery_audit_"
@@ -10992,7 +12049,11 @@ def world_render(action: str = "describe", scene: Any = None,
                     "gallery_audit_watch_delivery_audit_"
                     "watch_delivery_audit/gallery_audit_"
                     "watch_delivery_audit_watch_delivery_"
-                    "audit_verify, "
+                    "audit_verify/gallery_audit_watch_"
+                    "delivery_audit_watch_delivery_audit_"
+                    "watch/gallery_audit_watch_delivery_"
+                    "audit_watch_delivery_audit_watch_"
+                    "verify, "
                     f"not action={action!r} (refused, "
                     "never silently ignored)")
     if action != \
@@ -11010,7 +12071,11 @@ def world_render(action: str = "describe", scene: Any = None,
             "gallery_audit_watch_delivery_audit_watch_"
             "delivery_audit",
             "gallery_audit_watch_delivery_audit_watch_"
-            "delivery_audit_verify") and \
+            "delivery_audit_verify",
+            "gallery_audit_watch_delivery_audit_watch_"
+            "delivery_audit_watch",
+            "gallery_audit_watch_delivery_audit_watch_"
+            "delivery_audit_watch_verify") and \
             delivery_audit_watch_delivery_receipts \
             not in (None, ""):
         return _bad("delivery_audit_watch_delivery_"
@@ -11018,18 +12083,70 @@ def world_render(action: str = "describe", scene: Any = None,
                     "action=gallery_audit_watch_delivery_"
                     "audit_watch_delivery_audit/"
                     "gallery_audit_watch_delivery_audit_"
-                    "watch_delivery_audit_verify, "
+                    "watch_delivery_audit_verify/"
+                    "gallery_audit_watch_delivery_audit_"
+                    "watch_delivery_audit_watch/gallery_"
+                    "audit_watch_delivery_audit_watch_"
+                    "delivery_audit_watch_verify, "
                     f"not action={action!r} (refused, "
                     "never silently ignored)")
-    if action != \
-            "gallery_audit_watch_delivery_audit_watch_" \
-            "delivery_audit_verify" and \
+    if action not in (
+            "gallery_audit_watch_delivery_audit_watch_"
+            "delivery_audit_verify",
+            "gallery_audit_watch_delivery_audit_watch_"
+            "delivery_audit_watch",
+            "gallery_audit_watch_delivery_audit_watch_"
+            "delivery_audit_watch_verify") and \
             delivery_audit_watch_delivery_audit_receipt \
             not in (None, ""):
         return _bad("delivery_audit_watch_delivery_"
                     "audit_receipt only applies to "
                     "action=gallery_audit_watch_delivery_"
-                    "audit_watch_delivery_audit_verify, "
+                    "audit_watch_delivery_audit_verify/"
+                    "gallery_audit_watch_delivery_audit_"
+                    "watch_delivery_audit_watch/gallery_"
+                    "audit_watch_delivery_audit_watch_"
+                    "delivery_audit_watch_verify, "
+                    f"not action={action!r} (refused, "
+                    "never silently ignored)")
+    if action not in (
+            "gallery_audit_watch_delivery_audit_watch_"
+            "delivery_audit_watch",
+            "gallery_audit_watch_delivery_audit_watch_"
+            "delivery_audit_watch_verify") and (
+            previous_delivery_audit_watch_delivery_audit_receipt
+            not in (None, "")
+            or delivery_audit_watch_delivery_audit_watch_label
+            not in (None, "")
+            or delivery_audit_watch_delivery_audit_watch_ack_rate_floor
+            is not None
+            or delivery_audit_watch_delivery_audit_watch_ack_rate_drop
+            is not None
+            or delivery_audit_watch_delivery_audit_watch_dead_letter_growth
+            is not None
+            or delivery_audit_watch_delivery_audit_watch_finding_severities
+            not in (None, "")):
+        return _bad("previous_delivery_audit_watch_"
+                    "delivery_audit_receipt/"
+                    "delivery_audit_watch_delivery_"
+                    "audit_watch thresholds only apply "
+                    "to action=gallery_audit_watch_"
+                    "delivery_audit_watch_delivery_"
+                    "audit_watch/gallery_audit_watch_"
+                    "delivery_audit_watch_delivery_"
+                    "audit_watch_verify, "
+                    f"not action={action!r} (refused, "
+                    "never silently ignored)")
+    if action != \
+            "gallery_audit_watch_delivery_audit_watch_" \
+            "delivery_audit_watch_verify" and \
+            delivery_audit_watch_delivery_audit_watch_receipt \
+            not in (None, ""):
+        return _bad("delivery_audit_watch_delivery_"
+                    "audit_watch_receipt only applies "
+                    "to action=gallery_audit_watch_"
+                    "delivery_audit_watch_delivery_"
+                    "audit_watch_verify, "
                     f"not action={action!r} (refused, "
                     "never silently ignored)")
     if action == "gallery_verify":
@@ -11116,6 +12233,34 @@ def world_render(action: str = "describe", scene: Any = None,
             delivery_audit_watch_delivery_audit_receipt,
             delivery_audit_watch_delivery_receipts,
             prior_delivery, delivery_audit_watch_receipt)
+    if action == \
+            "gallery_audit_watch_delivery_audit_watch_" \
+            "delivery_audit_watch":
+        return _gallery_audit_watch_delivery_audit_watch_delivery_audit_watch(
+            previous_delivery_audit_watch_delivery_audit_receipt,
+            delivery_audit_watch_delivery_audit_receipt,
+            delivery_audit_watch_delivery_receipts,
+            prior_delivery, delivery_audit_watch_receipt,
+            delivery_audit_watch_delivery_audit_watch_label,
+            delivery_audit_watch_delivery_audit_watch_ack_rate_floor,
+            delivery_audit_watch_delivery_audit_watch_ack_rate_drop,
+            delivery_audit_watch_delivery_audit_watch_dead_letter_growth,
+            delivery_audit_watch_delivery_audit_watch_finding_severities)
+    if action == \
+            "gallery_audit_watch_delivery_audit_watch_" \
+            "delivery_audit_watch_verify":
+        return (
+        _gallery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify(
+            delivery_audit_watch_delivery_audit_watch_receipt,
+            previous_delivery_audit_watch_delivery_audit_receipt,
+            delivery_audit_watch_delivery_audit_receipt,
+            delivery_audit_watch_delivery_receipts,
+            prior_delivery, delivery_audit_watch_receipt,
+            delivery_audit_watch_delivery_audit_watch_label,
+            delivery_audit_watch_delivery_audit_watch_ack_rate_floor,
+            delivery_audit_watch_delivery_audit_watch_ack_rate_drop,
+            delivery_audit_watch_delivery_audit_watch_dead_letter_growth,
+            delivery_audit_watch_delivery_audit_watch_finding_severities))
     if action in ("animate", "gallery"):
         if action == "gallery" and animation_format \
                 != "animated_svg":
@@ -11616,14 +12761,29 @@ def register(registry: Any) -> None:
             "secret/path refusal no echo, closed "
             "findings, hash receipt + verify; unkeyed "
             "sha256 is consistency not authenticity; "
-            "no sender called. Plain "
+            "no sender called. "
+            "gallery_audit_watch_delivery_audit_watch_"
+            "delivery_audit_watch diffs a current "
+            "audit-watch delivery audit against the "
+            "caller's previous audit/audit-watch "
+            "receipt (hash-verified, receipt-only) "
+            "under sealed thresholds (ack-rate "
+            "floor/drop, dead-letter growth, gated "
+            "severities) into closed events "
+            "baseline/no_change/new_finding/finding_"
+            "resolved/dead_letter_growth/ack_rate_"
+            "drop/fixture_as_live/recovered/rung_down "
+            "with a hash-bound watch receipt + verify; "
+            "ack != fixed, fixture != live, deployed/"
+            "published always False. Plain "
             "words: 'audit publish packet', 'watch "
             "publish packet audit', 'deliver gallery "
             "audit watch', 'audit gallery delivery "
             "receipts', 'watch gallery delivery audit', "
             "'deliver gallery delivery audit watch', "
             "'audit gallery delivery audit watch "
-            "delivery receipts'. "
+            "delivery receipts', 'watch gallery "
+            "delivery audit watch delivery audit'. "
             "Actions: describe|validate|simulate|"
             "render|replay|ask|bridge|frames|animate|"
             "gallery|gallery_verify|gallery_audit|"
@@ -11640,7 +12800,11 @@ def register(registry: Any) -> None:
             "audit_watch_delivery_verify|gallery_audit_"
             "watch_delivery_audit_watch_delivery_audit|"
             "gallery_audit_watch_delivery_audit_watch_"
-            "delivery_audit_verify. "
+            "delivery_audit_verify|gallery_audit_"
+            "watch_delivery_audit_watch_delivery_"
+            "audit_watch|gallery_audit_watch_"
+            "delivery_audit_watch_delivery_audit_"
+            "watch_verify. "
             "Local "
             "deterministic simulation, never observation."),
         capability=Capability.MEDIA,
@@ -11681,6 +12845,11 @@ def register(registry: Any) -> None:
             "delivery_audit": Capability.MEM_READ,
             "gallery_audit_watch_delivery_audit_watch_"
             "delivery_audit_verify": Capability.MEM_READ,
+            "gallery_audit_watch_delivery_audit_watch_"
+            "delivery_audit_watch": Capability.MEM_READ,
+            "gallery_audit_watch_delivery_audit_watch_"
+            "delivery_audit_watch_verify":
+                Capability.MEM_READ,
         },
         needs_brain=False,
         annotations={"idempotent": True, "open_world": False},
@@ -11718,7 +12887,10 @@ def register(registry: Any) -> None:
                         "receipt",
                         "render.gallery_audit_watch_"
                         "delivery_audit_watch_delivery_"
-                        "audit_receipt"],
+                        "audit_receipt",
+                        "render.gallery_audit_watch_"
+                        "delivery_audit_watch_delivery_"
+                        "audit_watch_receipt"],
             "cost": ["local"],
             "latency": ["local"],
             "idempotency": "true",
@@ -11746,7 +12918,12 @@ def register(registry: Any) -> None:
                       "watch_delivery_audit_watch_"
                       "delivery_audit|gallery_audit_"
                       "watch_delivery_audit_watch_"
-                      "delivery_audit_verify",
+                      "delivery_audit_verify|gallery_"
+                      "audit_watch_delivery_audit_"
+                      "watch_delivery_audit_watch|"
+                      "gallery_audit_watch_delivery_"
+                      "audit_watch_delivery_audit_"
+                      "watch_verify",
             "scene": "str — scene JSON (entities/lights/camera/"
                      "bounds/gravity/time)",
             "preset": "str — bouncing|orbit|skyline|rain|pendulum|"
@@ -11919,6 +13096,45 @@ def register(registry: Any) -> None:
                 "str — comma list of gated finding "
                 "severities (empty = critical,high; "
                 "delivery audit watch)",
+            "previous_delivery_audit_watch_delivery_"
+            "audit_receipt":
+                "str — previous audit-watch delivery "
+                "audit/audit-watch receipt JSON to "
+                "diff against (gallery_audit_watch_"
+                "delivery_audit_watch_delivery_audit_"
+                "watch; hash-verified, caller-owned, "
+                "empty = baseline)",
+            "delivery_audit_watch_delivery_audit_"
+            "watch_receipt":
+                "str — audit-watch delivery audit "
+                "watch receipt JSON to re-derive "
+                "(gallery_audit_watch_delivery_audit_"
+                "watch_delivery_audit_watch_verify); "
+                "valid never means deployed/published",
+            "delivery_audit_watch_delivery_audit_"
+            "watch_label":
+                "str — sealed watch label <=80 "
+                "(audit-watch delivery audit watch)",
+            "delivery_audit_watch_delivery_audit_"
+            "watch_ack_rate_floor":
+                "float — sealed ack-rate floor 0..1 "
+                "(-1 = default 0; audit-watch "
+                "delivery audit watch)",
+            "delivery_audit_watch_delivery_audit_"
+            "watch_ack_rate_drop":
+                "float — sealed ack-rate drop 0..1 "
+                "(-1 = default 0.2; audit-watch "
+                "delivery audit watch)",
+            "delivery_audit_watch_delivery_audit_"
+            "watch_dead_letter_growth":
+                "int — sealed dead-letter growth "
+                "threshold 1..50 (0 = default 1; "
+                "audit-watch delivery audit watch)",
+            "delivery_audit_watch_delivery_audit_"
+            "watch_finding_severities":
+                "str — comma list of gated finding "
+                "severities (empty = critical,high; "
+                "audit-watch delivery audit watch)",
         },
         examples=["render a bouncing ball scene",
                   "make a solar system seed 7",
@@ -11941,7 +13157,9 @@ def register(registry: Any) -> None:
                   "watch gallery delivery audit",
                   "deliver gallery delivery audit watch",
                   "audit gallery delivery audit watch "
-                  "delivery receipts"],
+                  "delivery receipts",
+                  "watch gallery delivery audit watch "
+                  "delivery audit"],
     )
     def world_render_tool(
             action: str = "describe", scene: str = "",
@@ -11991,6 +13209,20 @@ def register(registry: Any) -> None:
             delivery_audit_watch_delivery_receipts:
                 str = "",
             delivery_audit_watch_delivery_audit_receipt:
+                str = "",
+            previous_delivery_audit_watch_delivery_audit_receipt:
+                str = "",
+            delivery_audit_watch_delivery_audit_watch_receipt:
+                str = "",
+            delivery_audit_watch_delivery_audit_watch_label:
+                str = "",
+            delivery_audit_watch_delivery_audit_watch_ack_rate_floor:
+                float = -1.0,
+            delivery_audit_watch_delivery_audit_watch_ack_rate_drop:
+                float = -1.0,
+            delivery_audit_watch_delivery_audit_watch_dead_letter_growth:
+                int = 0,
+            delivery_audit_watch_delivery_audit_watch_finding_severities:
                 str = ""
             ) -> dict[str, Any]:
         return world_render(
@@ -12061,4 +13293,27 @@ def register(registry: Any) -> None:
                 or None),
             delivery_audit_watch_delivery_audit_receipt=(
                 delivery_audit_watch_delivery_audit_receipt
+                or None),
+            previous_delivery_audit_watch_delivery_audit_receipt=(
+                previous_delivery_audit_watch_delivery_audit_receipt
+                or None),
+            delivery_audit_watch_delivery_audit_watch_receipt=(
+                delivery_audit_watch_delivery_audit_watch_receipt
+                or None),
+            delivery_audit_watch_delivery_audit_watch_label=(
+                delivery_audit_watch_delivery_audit_watch_label
+                or None),
+            delivery_audit_watch_delivery_audit_watch_ack_rate_floor=(
+                delivery_audit_watch_delivery_audit_watch_ack_rate_floor
+                if delivery_audit_watch_delivery_audit_watch_ack_rate_floor
+                != -1.0 else None),
+            delivery_audit_watch_delivery_audit_watch_ack_rate_drop=(
+                delivery_audit_watch_delivery_audit_watch_ack_rate_drop
+                if delivery_audit_watch_delivery_audit_watch_ack_rate_drop
+                != -1.0 else None),
+            delivery_audit_watch_delivery_audit_watch_dead_letter_growth=(
+                delivery_audit_watch_delivery_audit_watch_dead_letter_growth
+                or None),
+            delivery_audit_watch_delivery_audit_watch_finding_severities=(
+                delivery_audit_watch_delivery_audit_watch_finding_severities
                 or None))
