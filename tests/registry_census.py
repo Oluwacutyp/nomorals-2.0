@@ -971,6 +971,27 @@ GRAPH_UNKNOWN_CEILING = {
 #: only/untouched; unkeyed sha256 consistency not
 #: authenticity. Recount delta-derived CI-unproven;
 #: baseline 16/171 unchanged.
+#: Delivery audit-watch delivery audit-watch delivery
+#: audit-watch delivery audit-watch delivery audit-
+#: watch delivery successor (stacked on PR #709): the
+#: pin is still owed, so delegated ceiling stays None
+#: (never blind-pinned), census 1187, baseline 16/171
+#: unchanged. What lands is the injected-sender
+#: delivery + verify layer over PR #709 audit-watch
+#: receipts: sealed spec caps refuse named, strict-
+#: bool authorize, injected sender only, dedupe and
+#: cooldown suppression visible, bounded retry and
+#: dead-letter, hash-chained receipts verify re-
+#: derives, secret refusal no echo, CLI plan/verify
+#: only, receipt-only no external send claimed by
+#: the organ, int-or-null deltas named never zero-
+#: filled including count-total-delta-delta-delta-
+#: delta naming bounded by receipts, fixture never
+#: live, ack/watch/audit never fixed. Census never
+#: written, ceilings down only/untouched; unkeyed
+#: sha256 consistency not authenticity. Recount
+#: delta-derived CI-unproven; baseline 16/171
+#: unchanged.
 SCHEMA_DELEGATED_BASELINE_TOOLS = 16
 SCHEMA_DELEGATED_BASELINE_PARAMS = 171
 SCHEMA_HANDLER_CEILING = {
