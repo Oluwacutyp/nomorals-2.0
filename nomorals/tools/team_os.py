@@ -65,6 +65,16 @@ default ``~/.nomorals/team_os.json``):
   exhaustion dead-letters with a reason and a bounded replay
   plan (``delivery_replay``). ``delivery_plan``/
   ``delivery_status``/``delivery_dead_letters`` are pure reads.
+- ack audit: ``delivery_ack_audit`` is a pure read over delivery
+  receipts/ack/nack/dead-letter/replay state -- receipt-chain and
+  key/id re-derivation, per-recipient/channel completeness,
+  ack latency/timeout breaches, duplicate/replay/out-of-order,
+  partial delivery, stale unacked, and forged-authority /
+  fixture-as-live claims named as closed-vocabulary findings with
+  fixed severities. It returns a hash receipt plus an escaped
+  digest and sends nothing; ``delivery_ack_audit_verify``
+  re-derives the audit from current caller-owned state and names
+  any drift. Neither mutates or saves the store.
 
 Reads vs writes, truthfully declared: ``snapshot`` / ``train`` /
 ``verify`` / ``members`` / ``lanes`` / ``decisions`` never mutate and
@@ -4516,6 +4526,768 @@ def _delivery_replay(state, params, now):
                           "fixture replay is never live delivery"}
 
 
+# ------------------------------------------------- sync ack audit
+# Read-only audit over delivery receipts / ack / nack / dead-letter /
+# replay state. It never sends, never mutates or saves the caller-
+# owned store, and never upgrades proof: fixture evidence named as
+# live, a delivered claim without a peer ack, a broken chunk-receipt
+# chain, or a forged sender/recipient/key are findings, not facts
+# the audit repeats. Findings use a closed kind vocabulary with a
+# fixed severity per kind. The audit carries a hash receipt over
+# its core (params, state fingerprint, completeness, findings,
+# verdict); ``delivery_ack_audit_verify`` re-derives the audit from
+# current state at the recorded time/params and names any drift.
+# The digest is escaped markdown for the caller to carry; the
+# audit itself performs no external send.
+
+AUDIT_SCHEMA = "team-os-delivery-ack-audit/1"
+AUDIT_SEVERITIES = ("critical", "high", "medium", "low", "info")
+_AUDIT_FINDING_SEVERITY = {
+    "malformed_record": "critical",
+    "receipt_chain_broken": "critical",
+    "fixture_as_live": "critical",
+    "delivered_without_ack": "critical",
+    "delivery_key_mismatch": "critical",
+    "delivery_id_mismatch": "high",
+    "unknown_sender": "high",
+    "unknown_recipient": "high",
+    "self_delivery": "high",
+    "unknown_channel": "high",
+    "unknown_status": "high",
+    "unknown_proof_level": "high",
+    "unknown_evidence_class": "medium",
+    "unknown_ack_status": "medium",
+    "unknown_stream": "medium",
+    "envelope_hash_malformed": "high",
+    "ack_hash_malformed": "high",
+    "proof_status_mismatch": "high",
+    "chunk_receipts_missing": "high",
+    "chunk_incomplete": "high",
+    "chunk_count_mismatch": "medium",
+    "receipted_chunks_mismatch": "medium",
+    "duplicate_chunk_receipt": "high",
+    "duplicate_chunk_attempt": "medium",
+    "receipt_out_of_order": "medium",
+    "receipt_evidence_mismatch": "high",
+    "attempts_undercounted": "medium",
+    "ack_timeout_breach": "high",
+    "ack_latency_breach": "medium",
+    "ack_mismatch_unresolved": "medium",
+    "nack_not_dead_lettered": "high",
+    "nack_proof_mismatch": "medium",
+    "partial_delivery": "medium",
+    "expected_target_missing": "high",
+    "unexpected_target": "info",
+    "sequence_gap": "medium",
+    "duplicate_sequence_conflict": "high",
+    "sequence_out_of_order": "medium",
+    "duplicate_delivery": "info",
+    "replayed_chunks": "info",
+    "stale_unacked": "medium",
+    "stale_dead_letter": "low",
+    "orphan_dead_letter": "high",
+    "dead_letter_missing": "high",
+    "dead_letter_stale_entry": "medium",
+    "dead_letter_field_mismatch": "high",
+    "dead_letter_reason_missing": "medium",
+    "replay_cap_exceeded": "high",
+    "replay_attempted": "info",
+    "secret_in_delivery_error": "critical",
+    "secret_in_dead_letter_reason": "critical",
+    "timestamp_in_future": "medium",
+    "timestamp_out_of_order": "medium",
+}
+AUDIT_FINDING_KINDS = tuple(_AUDIT_FINDING_SEVERITY)
+MAX_AUDIT_FINDINGS = 1024
+_LIVE_PROOFS = ("handed_off_by_sender", "received_by_peer",
+                "applied_by_peer", "rejected_by_peer")
+_FIXTURE_PROOFS = ("handed_off_fixture", "received_fixture",
+                   "applied_fixture", "rejected_fixture")
+_STATUS_PROOFS = {
+    "delivered": ("applied_fixture", "applied_by_peer"),
+    "received_not_applied": ("received_fixture",
+                             "received_by_peer"),
+    "handed_off": ("handed_off_fixture", "handed_off_by_sender"),
+    "pending_ack": ("handed_off_fixture", "handed_off_by_sender",
+                    "received_fixture", "received_by_peer"),
+    "pending": ("encoded_not_delivered", "handed_off_fixture",
+                "handed_off_by_sender"),
+    "pending_retry": ("encoded_not_delivered",
+                      "handed_off_fixture", "handed_off_by_sender"),
+    "failed": ("encoded_not_delivered", "handed_off_fixture",
+               "handed_off_by_sender", "rejected_fixture",
+               "rejected_by_peer"),
+    "dead_lettered": ("encoded_not_delivered",
+                      "handed_off_fixture", "handed_off_by_sender",
+                      "rejected_fixture", "rejected_by_peer"),
+}
+_UNACKED_STATUSES = ("pending", "pending_ack", "pending_retry",
+                     "handed_off")
+
+
+def _audit_detail(value):
+    text = str(value or "")[:200]
+    if _secret_shaped(text):
+        return "[redacted: secret-shaped detail withheld]"
+    return "".join(ch if ch >= " " else " " for ch in text)
+
+
+def _audit_num(value):
+    return float(value) if isinstance(value, (int, float)) \
+        and not isinstance(value, bool) else None
+
+
+def _audit_expected(params):
+    raw = _object_param(params.get("recipients"), "recipients")
+    if raw is None:
+        return []
+    if isinstance(raw, dict):
+        raw = [raw]
+    if not isinstance(raw, list) \
+            or len(raw) > MAX_DELIVERY_BATCH:
+        raise TeamOSError(
+            f"recipients must be a list of "
+            f"0..{MAX_DELIVERY_BATCH} expected targets")
+    expected, seen = [], set()
+    for item in raw:
+        if not isinstance(item, dict):
+            raise TeamOSError("each expected target must be "
+                              "{recipient, channel}")
+        recipient = _identity(item.get("recipient"), "recipient")
+        channel = _channel(
+            {"channel": item.get("channel")
+             or params.get("channel") or "file"})
+        if (recipient, channel) in seen:
+            raise TeamOSError(
+                f"duplicate expected target {recipient!r} via "
+                f"{channel!r}", "conflict")
+        seen.add((recipient, channel))
+        expected.append({"recipient": recipient,
+                         "channel": channel})
+    return expected
+
+
+def _audit_params(params):
+    recipient = _identity(params.get("recipient"), "recipient",
+                          required=False)
+    channel_raw = _text(params.get("channel") or "", "channel",
+                        required=False, limit=20).lower()
+    channel = _CHANNEL_ALIASES.get(channel_raw, channel_raw)
+    if channel and channel not in CHANNEL_CAPS:
+        raise TeamOSError(
+            "channel must be file|http-payload|telegram|whatsapp")
+    envelope_hash = _text(params.get("envelope_hash") or "",
+                          "envelope_hash", required=False,
+                          limit=64)
+    if envelope_hash and not _HEX64_RE.match(envelope_hash):
+        raise TeamOSError("envelope_hash must be 64 hex chars")
+    return {
+        "recipient": recipient or None,
+        "channel": channel or None,
+        "envelope_hash": envelope_hash or None,
+        "sequence": _int_param(params, "sequence", 0, 0,
+                               1_000_000_000) or None,
+        "ack_timeout_seconds": _int_param(
+            params, "ack_timeout_seconds", 0, 0, 3600),
+        "stale_after_seconds": _int_param(
+            params, "stale_after_seconds", 3600, 0, 2_592_000),
+        "expected_targets": _audit_expected(params),
+    }
+
+
+def _delivery_ack_audit(state, params, now):
+    audit_params = _audit_params(params)
+    delivery = _delivery_state(state)
+    members = state.get("members") or {}
+    findings = []
+
+    def add(kind, key, detail, recipient=None, channel=None):
+        findings.append({
+            "kind": kind,
+            "severity": _AUDIT_FINDING_SEVERITY[kind],
+            "delivery_key": _audit_detail(key) or None,
+            "recipient": _audit_detail(recipient) or None,
+            "channel": _audit_detail(channel) or None,
+            "detail": _audit_detail(detail)})
+
+    def wanted(record):
+        if not isinstance(record, dict):
+            return True
+        if audit_params["recipient"] and record.get(
+                "recipient") != audit_params["recipient"]:
+            return False
+        if audit_params["channel"] and record.get(
+                "channel") != audit_params["channel"]:
+            return False
+        if audit_params["envelope_hash"] and record.get(
+                "envelope_hash") != audit_params["envelope_hash"]:
+            return False
+        if audit_params["sequence"] and record.get(
+                "sequence") != audit_params["sequence"]:
+            return False
+        return True
+
+    records = {key: copy.deepcopy(record)
+               for key, record in delivery["records"].items()
+               if wanted(record)}
+    dead = {key: copy.deepcopy(entry)
+            for key, entry in delivery["dead_letters"].items()
+            if key in records or wanted(entry)
+            if isinstance(entry, dict)}
+    rows, latencies = [], []
+    by_target, by_envelope, by_stream = {}, {}, {}
+    status_counts = {status: 0 for status in DELIVERY_STATUSES}
+    for key in sorted(records):
+        record = records[key]
+        if not isinstance(record, dict):
+            add("malformed_record", key,
+                "delivery record is not an object")
+            continue
+        recipient, channel = record.get("recipient"), \
+            record.get("channel")
+        sender, status = record.get("sender"), record.get("status")
+        proof = record.get("proof_level")
+        evidence = record.get("evidence_class")
+        envelope_hash = record.get("envelope_hash")
+        sequence = record.get("sequence")
+        if status in status_counts:
+            status_counts[status] += 1
+        else:
+            add("unknown_status", key,
+                f"status {status!r} outside closed vocabulary",
+                recipient, channel)
+        if proof not in DELIVERY_PROOF_LEVELS:
+            add("unknown_proof_level", key,
+                f"proof_level {proof!r} outside closed vocabulary",
+                recipient, channel)
+        elif status in _STATUS_PROOFS \
+                and proof not in _STATUS_PROOFS[status]:
+            add("proof_status_mismatch", key,
+                f"status {status} cannot carry proof {proof}",
+                recipient, channel)
+        if evidence not in (None, "fixture", "live"):
+            add("unknown_evidence_class", key,
+                f"evidence_class {evidence!r} is not "
+                "fixture|live|null", recipient, channel)
+        if proof in _LIVE_PROOFS and evidence != "live":
+            add("fixture_as_live", key,
+                f"live proof {proof} claimed on "
+                f"{evidence!r} evidence; fixture is never live",
+                recipient, channel)
+        if proof in _FIXTURE_PROOFS and evidence == "live":
+            add("fixture_as_live", key,
+                f"fixture proof {proof} claimed as live evidence",
+                recipient, channel)
+        if sender not in members:
+            add("unknown_sender", key,
+                f"sender {sender!r} is not a board member; "
+                "authority not proven", recipient, channel)
+        if recipient not in members:
+            add("unknown_recipient", key,
+                f"recipient {recipient!r} is not a board member",
+                recipient, channel)
+        if sender and sender == recipient:
+            add("self_delivery", key,
+                "sender equals recipient; self-delivery proves "
+                "nothing", recipient, channel)
+        if channel not in CHANNEL_CAPS:
+            add("unknown_channel", key,
+                f"channel {channel!r} outside allowlist",
+                recipient, channel)
+        if record.get("stream") not in TRANSPORT_STREAMS:
+            add("unknown_stream", key,
+                f"stream {record.get('stream')!r} outside "
+                "board|control", recipient, channel)
+        if not isinstance(envelope_hash, str) \
+                or not _HEX64_RE.match(envelope_hash):
+            add("envelope_hash_malformed", key,
+                "envelope_hash is not 64 hex chars",
+                recipient, channel)
+        expected_key = (f"{envelope_hash}|{sequence}|"
+                        f"{recipient}|{channel}")
+        if record.get("delivery_key") != expected_key \
+                or key != expected_key:
+            add("delivery_key_mismatch", key,
+                "delivery key does not re-derive from envelope "
+                "hash+sequence+recipient+channel",
+                recipient, channel)
+        if record.get("delivery_id") != hashlib.sha256(
+                str(key).encode()).hexdigest()[:16]:
+            add("delivery_id_mismatch", key,
+                "delivery_id does not re-derive from delivery key",
+                recipient, channel)
+        ack_hash, ack_status = record.get("ack_envelope_hash"), \
+            record.get("ack_status")
+        if ack_hash is not None and (
+                not isinstance(ack_hash, str)
+                or not _HEX64_RE.match(ack_hash)):
+            add("ack_hash_malformed", key,
+                "ack_envelope_hash is not 64 hex chars",
+                recipient, channel)
+        if ack_status is not None \
+                and ack_status not in ACK_STATUSES:
+            add("unknown_ack_status", key,
+                f"ack_status {ack_status!r} outside closed "
+                "vocabulary", recipient, channel)
+        if status == "delivered" and (
+                not ack_hash or ack_status != "applied"):
+            add("delivered_without_ack", key,
+                "delivered claimed without an applied peer ack "
+                "envelope hash", recipient, channel)
+        if proof in ("rejected_fixture", "rejected_by_peer") \
+                and status != "dead_lettered":
+            add("nack_not_dead_lettered", key,
+                "peer nack proof but record is not dead-lettered",
+                recipient, channel)
+        last_error = str(record.get("last_error") or "")
+        if last_error and _secret_shaped(last_error):
+            add("secret_in_delivery_error", key,
+                "last_error is secret-shaped; withheld",
+                recipient, channel)
+        if "ack_timeout" in last_error:
+            add("ack_timeout_breach", key,
+                "ack timeout recorded; late/missing ack was not "
+                "counted delivered", recipient, channel)
+        if "ack_mismatch" in last_error \
+                or "ack_invalid" in last_error:
+            add("ack_mismatch_unresolved", key,
+                "ack envelope did not name this envelope; "
+                "nothing marked delivered", recipient, channel)
+        if "peer_nack" in last_error and proof not in (
+                "rejected_fixture", "rejected_by_peer"):
+            add("nack_proof_mismatch", key,
+                "peer_nack error without rejected proof level",
+                recipient, channel)
+        receipts = record.get("chunk_receipts")
+        if not isinstance(receipts, list) or any(
+                not isinstance(r, dict) for r in receipts or []):
+            add("malformed_record", key,
+                "chunk_receipts is not a list of objects",
+                recipient, channel)
+            receipts = [r for r in receipts or []
+                        if isinstance(r, dict)] \
+                if isinstance(receipts, list) else []
+        chain_ok = bool(receipts) or status in (
+            "pending", "pending_retry", "failed", "dead_lettered")
+        if receipts:
+            try:
+                chain_ok = _receipt_chain_ok(record)
+            except (KeyError, TypeError):
+                chain_ok = False
+            if not chain_ok:
+                add("receipt_chain_broken", key,
+                    "chunk receipt hash chain does not re-derive; "
+                    "receipts are tampered or forged",
+                    recipient, channel)
+        elif status in ("handed_off", "pending_ack",
+                        "received_not_applied", "delivered"):
+            add("chunk_receipts_missing", key,
+                f"status {status} with no chunk receipts",
+                recipient, channel)
+        chunk_count = record.get("chunk_count")
+        receipted = record.get("receipted_chunks")
+        receipted_set = {c for c in receipted or []
+                         if _is_int(c)} \
+            if isinstance(receipted, list) else set()
+        receipt_chunks = [r.get("chunk_index") for r in receipts]
+        if status in ("handed_off", "pending_ack",
+                      "received_not_applied", "delivered") \
+                and _is_int(chunk_count) \
+                and receipted_set != set(
+                    range(1, chunk_count + 1)):
+            add("chunk_incomplete", key,
+                f"receipted chunks {sorted(receipted_set)} do "
+                f"not cover 1..{chunk_count}",
+                recipient, channel)
+        if receipts and receipted_set != {
+                c for c in receipt_chunks if _is_int(c)}:
+            # Replay legitimately re-receipts then re-covers; only
+            # flag when receipted claims chunks never receipted.
+            if not receipted_set <= {
+                    c for c in receipt_chunks if _is_int(c)}:
+                add("receipted_chunks_mismatch", key,
+                    "receipted_chunks claim chunks with no "
+                    "chunk receipt", recipient, channel)
+        if _is_int(chunk_count) and any(
+                r.get("chunk_count") != chunk_count
+                for r in receipts):
+            add("chunk_count_mismatch", key,
+                "chunk receipt chunk_count disagrees with record",
+                recipient, channel)
+        hashes = [r.get("hash") for r in receipts]
+        if len(hashes) != len(set(hashes)):
+            add("duplicate_chunk_receipt", key,
+                "identical chunk receipt hash appears twice",
+                recipient, channel)
+        attempts_seen = [(r.get("chunk_index"), r.get("attempt"))
+                         for r in receipts]
+        if len(attempts_seen) != len(set(attempts_seen)):
+            add("duplicate_chunk_attempt", key,
+                "same chunk receipted twice in one attempt",
+                recipient, channel)
+        chunk_attempts = {}
+        for r in receipts:
+            chunk_attempts.setdefault(
+                r.get("chunk_index"), set()).add(r.get("attempt"))
+        if any(len(v) > 1 for v in chunk_attempts.values()):
+            add("replayed_chunks", key,
+                "chunks re-sent across attempts under the same "
+                "idempotency keys (retry/replay)",
+                recipient, channel)
+        order_bad = False
+        for prev_r, cur_r in zip(receipts, receipts[1:]):
+            prev_at, cur_at = _audit_num(prev_r.get("at")), \
+                _audit_num(cur_r.get("at"))
+            if prev_at is not None and cur_at is not None \
+                    and cur_at < prev_at:
+                order_bad = True
+            if _is_int(prev_r.get("attempt")) \
+                    and _is_int(cur_r.get("attempt")):
+                if cur_r["attempt"] < prev_r["attempt"]:
+                    order_bad = True
+                elif cur_r["attempt"] == prev_r["attempt"] \
+                        and _is_int(prev_r.get("chunk_index")) \
+                        and _is_int(cur_r.get("chunk_index")) \
+                        and cur_r["chunk_index"] \
+                        <= prev_r["chunk_index"]:
+                    order_bad = True
+        if order_bad:
+            add("receipt_out_of_order", key,
+                "chunk receipts are not in attempt/chunk/time "
+                "order", recipient, channel)
+        if evidence == "live" and receipts and all(
+                r.get("evidence_class") != "live"
+                for r in receipts):
+            add("receipt_evidence_mismatch", key,
+                "record claims live but every chunk receipt is "
+                "fixture evidence", recipient, channel)
+        attempts = record.get("attempts")
+        max_attempt = max([r["attempt"] for r in receipts
+                           if _is_int(r.get("attempt"))],
+                          default=0)
+        if _is_int(attempts) and attempts < max_attempt:
+            add("attempts_undercounted", key,
+                f"attempts {attempts} below receipted attempt "
+                f"{max_attempt}", recipient, channel)
+        if record.get("duplicate"):
+            add("duplicate_delivery", key,
+                "duplicate delivery was idempotent; sender not "
+                "re-invoked", recipient, channel)
+        created = _audit_num(record.get("created_at"))
+        updated = _audit_num(record.get("updated_at"))
+        if (created is not None and created > now + 300) or (
+                updated is not None and updated > now + 300):
+            add("timestamp_in_future", key,
+                "delivery timestamps are in the future",
+                recipient, channel)
+        if created is not None and updated is not None \
+                and updated < created:
+            add("timestamp_out_of_order", key,
+                "updated_at precedes created_at",
+                recipient, channel)
+        age = (now - updated) if updated is not None else None
+        if status in _UNACKED_STATUSES and age is not None \
+                and age > audit_params["stale_after_seconds"]:
+            add("stale_unacked", key,
+                f"unacked for {int(age)}s, past stale threshold "
+                f"{audit_params['stale_after_seconds']}s",
+                recipient, channel)
+        latency = None
+        receipt_ats = [_audit_num(r.get("at")) for r in receipts]
+        receipt_ats = [t for t in receipt_ats if t is not None]
+        if ack_hash and updated is not None and receipt_ats:
+            latency = round(max(0.0, updated - max(receipt_ats)), 3)
+            latencies.append(latency)
+            threshold = audit_params["ack_timeout_seconds"]
+            if threshold and latency > threshold:
+                add("ack_latency_breach", key,
+                    f"ack latency {latency}s past timeout "
+                    f"{threshold}s", recipient, channel)
+        if status == "dead_lettered" and key not in dead:
+            add("dead_letter_missing", key,
+                "dead-lettered record has no dead-letter entry",
+                recipient, channel)
+        target_row = by_target.setdefault(
+            (str(recipient), str(channel)),
+            {"recipient": recipient, "channel": channel,
+             "total": 0, "acked": 0, "unacked": 0,
+             "dead_lettered": 0, "by_status": {}})
+        target_row["total"] += 1
+        target_row["by_status"][status] = \
+            target_row["by_status"].get(status, 0) + 1
+        if status in ("delivered", "received_not_applied"):
+            target_row["acked"] += 1
+        if status in _UNACKED_STATUSES:
+            target_row["unacked"] += 1
+        if status == "dead_lettered":
+            target_row["dead_lettered"] += 1
+        by_envelope.setdefault(str(envelope_hash), []).append(
+            record)
+        if _is_int(sequence):
+            by_stream.setdefault(
+                (str(sender), str(record.get("stream")),
+                 str(recipient), str(channel)), []).append(record)
+        rows.append({
+            "delivery_key": key, "recipient": recipient,
+            "channel": channel, "sender": sender,
+            "sequence": sequence, "status": status,
+            "proof_level": proof, "evidence_class": evidence,
+            "attempts": attempts, "receipt_chain_ok": chain_ok,
+            "ack_status": ack_status,
+            "ack_latency_seconds": latency,
+            "unacked_age_seconds": (
+                round(age, 3) if age is not None
+                and status in _UNACKED_STATUSES else None)})
+    for envelope_hash, group in sorted(by_envelope.items()):
+        statuses = {r.get("status") for r in group}
+        if len(group) > 1 and "delivered" in statuses \
+                and statuses != {"delivered"}:
+            add("partial_delivery", None,
+                f"envelope {envelope_hash[:12]} delivered to "
+                f"some recipients only: "
+                f"{sorted(str(s) for s in statuses)}")
+    for stream_key, group in sorted(by_stream.items()):
+        seqs = sorted(r["sequence"] for r in group)
+        missing = [s for s in range(seqs[0], seqs[-1] + 1)
+                   if s not in set(seqs)][:32]
+        if missing:
+            add("sequence_gap", None,
+                f"{stream_key[0]}/{stream_key[1]} to "
+                f"{stream_key[2]} via {stream_key[3]} missing "
+                f"sequences {missing}",
+                stream_key[2], stream_key[3])
+        by_seq = {}
+        for r in group:
+            by_seq.setdefault(r["sequence"], set()).add(
+                r.get("envelope_hash"))
+        if any(len(v) > 1 for v in by_seq.values()):
+            add("duplicate_sequence_conflict", None,
+                f"sequence reused for different envelopes to "
+                f"{stream_key[2]} via {stream_key[3]}",
+                stream_key[2], stream_key[3])
+        timed = sorted(
+            group, key=lambda r: _audit_num(
+                r.get("created_at")) or 0)
+        if [r["sequence"] for r in timed] != sorted(
+                r["sequence"] for r in timed):
+            add("sequence_out_of_order", None,
+                f"sequences to {stream_key[2]} via "
+                f"{stream_key[3]} created out of order",
+                stream_key[2], stream_key[3])
+    expected = audit_params["expected_targets"]
+    if expected:
+        present = {(str(r.get("recipient")),
+                    str(r.get("channel")))
+                   for r in records.values()
+                   if isinstance(r, dict)}
+        for target in expected:
+            if (target["recipient"], target["channel"]) \
+                    not in present:
+                add("expected_target_missing", None,
+                    f"expected {target['recipient']} via "
+                    f"{target['channel']} has no delivery record",
+                    target["recipient"], target["channel"])
+        expected_set = {(t["recipient"], t["channel"])
+                        for t in expected}
+        for recipient, channel in sorted(present - expected_set):
+            add("unexpected_target", None,
+                f"delivery to {recipient} via {channel} was "
+                "not in the expected target set",
+                recipient, channel)
+    for key in sorted(dead):
+        entry = dead[key]
+        recipient, channel = entry.get("recipient"), \
+            entry.get("channel")
+        record = records.get(key)
+        if record is None:
+            if not audit_params["recipient"] \
+                    and not audit_params["envelope_hash"]:
+                add("orphan_dead_letter", key,
+                    "dead-letter entry has no delivery record",
+                    recipient, channel)
+        elif isinstance(record, dict):
+            if record.get("status") != "dead_lettered":
+                add("dead_letter_stale_entry", key,
+                    "dead-letter entry remains but record status "
+                    f"is {record.get('status')}",
+                    recipient, channel)
+            for field in ("envelope_hash", "recipient",
+                          "channel", "sender", "sequence"):
+                if entry.get(field) != record.get(field):
+                    add("dead_letter_field_mismatch", key,
+                        f"dead-letter {field} disagrees with "
+                        "delivery record", recipient, channel)
+                    break
+        reason = str(entry.get("reason") or "")
+        if not reason:
+            add("dead_letter_reason_missing", key,
+                "dead letter carries no reason",
+                recipient, channel)
+        elif _secret_shaped(reason):
+            add("secret_in_dead_letter_reason", key,
+                "dead-letter reason is secret-shaped; withheld",
+                recipient, channel)
+        replay_count = entry.get("replay_count") or 0
+        if _is_int(replay_count) \
+                and replay_count > MAX_DEAD_LETTER_REPLAYS:
+            add("replay_cap_exceeded", key,
+                f"replay_count {replay_count} past cap "
+                f"{MAX_DEAD_LETTER_REPLAYS}", recipient, channel)
+        elif _is_int(replay_count) and replay_count > 0:
+            add("replay_attempted", key,
+                f"dead letter replayed {replay_count} time(s), "
+                "still dead-lettered", recipient, channel)
+        dead_at = _audit_num(entry.get("dead_at"))
+        if dead_at is not None and now - dead_at > \
+                audit_params["stale_after_seconds"]:
+            add("stale_dead_letter", key,
+                f"dead-lettered for {int(now - dead_at)}s, past "
+                "stale threshold", recipient, channel)
+    completeness = []
+    for target_key in sorted(by_target):
+        row = by_target[target_key]
+        row["ack_rate"] = round(
+            row["acked"] / row["total"], 3) if row["total"] else 0
+        completeness.append(row)
+    findings.sort(key=lambda f: (
+        AUDIT_SEVERITIES.index(f["severity"]), f["kind"],
+        f["delivery_key"] or "", f["detail"]))
+    truncated = max(0, len(findings) - MAX_AUDIT_FINDINGS)
+    findings = findings[:MAX_AUDIT_FINDINGS]
+    severity_counts = {sev: 0 for sev in AUDIT_SEVERITIES}
+    for finding in findings:
+        severity_counts[finding["severity"]] += 1
+    if severity_counts["critical"] or severity_counts["high"]:
+        verdict = "audit_broken"
+    elif findings:
+        verdict = "audit_warnings"
+    else:
+        verdict = "audit_clean"
+    try:
+        fingerprint = _hash({
+            "members": sorted(members), "records": records,
+            "dead_letters": dead})
+    except (TypeError, ValueError):
+        fingerprint = _hash(repr(sorted(records)))
+    core = {
+        "schema": AUDIT_SCHEMA, "audited_at": now,
+        "params": audit_params,
+        "state_fingerprint": fingerprint,
+        "summary": {
+            "records": len(records),
+            "dead_letters": len(dead),
+            "by_status": status_counts,
+            "severity_counts": severity_counts,
+            "finding_kinds": sorted(
+                {f["kind"] for f in findings}),
+            "ack_latency_seconds": {
+                "count": len(latencies),
+                "max": max(latencies) if latencies else None,
+                "mean": round(sum(latencies) / len(latencies), 3)
+                if latencies else None}},
+        "completeness": completeness,
+        "rows": rows, "findings": findings,
+        "truncated_findings": truncated, "verdict": verdict}
+    audit_hash = _hash(core)
+    lines = [
+        "# Team sync ack audit", "",
+        f"- verdict: `{verdict}`",
+        f"- records: {len(records)}  dead_letters: {len(dead)}",
+        f"- severities: " + ", ".join(
+            f"{sev}={severity_counts[sev]}"
+            for sev in AUDIT_SEVERITIES),
+        f"- audit_hash: `{audit_hash}`", ""]
+    for finding in findings[:50]:
+        lines.append(
+            "- [{sev}] {kind} {who}: {detail}".format(
+                sev=finding["severity"], kind=finding["kind"],
+                who=html.escape(
+                    str(finding["recipient"] or "-"))
+                .replace("|", "\\|"),
+                detail=html.escape(finding["detail"])
+                .replace("|", "\\|").replace("\n", " ")))
+    if len(findings) > 50:
+        lines.append(
+            f"- ... {len(findings) - 50} more findings in JSON")
+    if truncated:
+        lines.append(
+            f"- truncated_findings: {truncated} (cap "
+            f"{MAX_AUDIT_FINDINGS})")
+    lines.append("")
+    lines.append("Read-only audit; no external send was made and "
+                 "fixture evidence is never live.")
+    return {**core, "audit_hash": audit_hash,
+            "digest_markdown": "\n".join(lines),
+            "finding_kinds_vocabulary": list(AUDIT_FINDING_KINDS),
+            "severities": list(AUDIT_SEVERITIES),
+            "proof_note": "audit re-derives chain/key/proof from "
+                          "caller-owned state; delivered requires "
+                          "an applied peer ack, handed_off != "
+                          "delivered, fixture != live"}
+
+
+def _delivery_ack_audit_verify(state, params, now):
+    supplied = _object_param(params.get("audit"), "audit")
+    if not isinstance(supplied, dict) \
+            or supplied.get("schema") != AUDIT_SCHEMA:
+        raise TeamOSError(
+            f"audit must be a {AUDIT_SCHEMA} object from "
+            "delivery_ack_audit")
+    core_fields = ("schema", "audited_at", "params",
+                   "state_fingerprint", "summary",
+                   "completeness", "rows", "findings",
+                   "truncated_findings", "verdict")
+    supplied_core = {field: supplied.get(field)
+                     for field in core_fields}
+    mismatches = []
+    try:
+        self_hash_ok = supplied.get("audit_hash") == _hash(
+            supplied_core)
+    except (TypeError, ValueError):
+        self_hash_ok = False
+    if not self_hash_ok:
+        mismatches.append("audit_hash_mismatch")
+    recorded = supplied.get("params") or {}
+    if not isinstance(recorded, dict) \
+            or not isinstance(supplied.get("audited_at"),
+                              (int, float)):
+        raise TeamOSError("audit params/audited_at malformed")
+    replay_params = {
+        "recipient": recorded.get("recipient") or "",
+        "channel": recorded.get("channel") or "",
+        "envelope_hash": recorded.get("envelope_hash") or "",
+        "sequence": recorded.get("sequence") or 0,
+        "ack_timeout_seconds":
+            recorded.get("ack_timeout_seconds") or 0,
+        "stale_after_seconds":
+            recorded.get("stale_after_seconds") or 0,
+        "recipients": recorded.get("expected_targets") or []}
+    rederived = _delivery_ack_audit(
+        state, replay_params, float(supplied["audited_at"]))
+    if rederived["state_fingerprint"] != supplied.get(
+            "state_fingerprint"):
+        mismatches.append("state_changed_since_audit")
+    if rederived["findings"] != supplied.get("findings"):
+        mismatches.append("findings_mismatch")
+    if rederived["verdict"] != supplied.get("verdict"):
+        mismatches.append("verdict_mismatch")
+    if rederived["audit_hash"] != supplied.get("audit_hash") \
+            and "audit_hash_mismatch" not in mismatches:
+        mismatches.append("audit_hash_mismatch")
+    return {"verified": not mismatches,
+            "mismatches": mismatches,
+            "audit_hash": supplied.get("audit_hash"),
+            "rederived_audit_hash": rederived["audit_hash"],
+            "verdict": supplied.get("verdict"),
+            "rederived_verdict": rederived["verdict"],
+            "state_fingerprint": supplied.get(
+                "state_fingerprint"),
+            "rederived_state_fingerprint":
+                rederived["state_fingerprint"],
+            "proof_note": "verify re-derives the audit from "
+                          "current caller-owned state at the "
+                          "recorded time and params; it sends "
+                          "nothing and mutates nothing"}
 
 
 _LEGACY_STATES = {
@@ -4780,6 +5552,12 @@ _PLAIN = (
      "delivery_dead_letters", {}),
     (re.compile(r"^(?:plan sync delivery|delivery plan)$"),
      "delivery_plan", {}),
+    (re.compile(r"^(?:sync ack audit|ack audit|"
+                r"delivery ack audit|audit sync delivery)$"),
+     "delivery_ack_audit", {}),
+    (re.compile(r"^(?:verify sync ack audit|"
+                r"verify ack audit)$"),
+     "delivery_ack_audit_verify", {}),
     # Plain words can never authorize a send: this routes to the
     # delivery action, which refuses without strict-boolean
     # authorization and an injected sender seam.
@@ -4831,7 +5609,8 @@ def _plain(query: str) -> tuple[str, dict[str, Any]]:
         "'sync board dry run', 'pack sync snapshot', "
         "'pack sync diff', 'sync transport status', "
         "'sync retry plan', 'sync delivery status', "
-        "'sync dead letters', 'plan sync delivery', 'claim <title> for <member>', "
+        "'sync dead letters', 'plan sync delivery', 'sync ack audit', "
+        "'claim <title> for <member>', "
         "'heartbeat <lane> by <member>', "
         "'block <lane> on ci by <member>: <detail>', "
         "'land <lane> by <member>: <evidence>', 'handover <lane> "
@@ -4864,7 +5643,9 @@ TRANSPORT_READ_ACTIONS = ("transport_status",
                           "transport_decode",
                           "delivery_status",
                           "delivery_plan",
-                          "delivery_dead_letters")
+                          "delivery_dead_letters",
+                          "delivery_ack_audit",
+                          "delivery_ack_audit_verify")
 _TRANSPORT_READS = {
     "transport_status": _transport_status,
     "transport_retry_plan": _transport_retry_plan,
@@ -4873,6 +5654,8 @@ _TRANSPORT_READS = {
     "delivery_status": _delivery_status,
     "delivery_plan": _delivery_plan,
     "delivery_dead_letters": _delivery_dead_letters,
+    "delivery_ack_audit": _delivery_ack_audit,
+    "delivery_ack_audit_verify": _delivery_ack_audit_verify,
 }
 READ_ACTIONS = ("snapshot", "train", "verify", "members", "lanes",
                 "decisions") + TRANSPORT_READ_ACTIONS
@@ -4923,6 +5706,7 @@ def team_os(action: str = "snapshot", query: str = "",
             ack_timeout_seconds: int = 0,
             max_total_sleep_seconds: int = 0,
             delivery_key: str = "", envelope_hash: str = "",
+            stale_after_seconds: int = 0, audit: Any = None,
             delivery_sender: Any = None,
             delivery_ack_waiter: Any = None,
             delivery_clock: Any = None,
@@ -4970,6 +5754,10 @@ def team_os(action: str = "snapshot", query: str = "",
                   "delivery": "delivery_deliver",
                   "replay_dead_letter": "delivery_replay",
                   "dead_letters": "delivery_dead_letters",
+                  "ack_audit": "delivery_ack_audit",
+                  "sync_ack_audit": "delivery_ack_audit",
+                  "verify_ack_audit":
+                      "delivery_ack_audit_verify",
                   "claim_migration": "migrate_claims"}.get(
                       action, action)
         moment = _now(now)
@@ -5008,6 +5796,8 @@ def team_os(action: str = "snapshot", query: str = "",
                       max_total_sleep_seconds,
                   "delivery_key": delivery_key,
                   "envelope_hash": envelope_hash,
+                  "stale_after_seconds": stale_after_seconds,
+                  "audit": audit,
                   # Injected seams are Python-caller only; they
                   # never ride JSON, receipts, or the endpoint.
                   "_delivery_sender": delivery_sender,
@@ -5110,7 +5900,14 @@ def register(registry: Any) -> None:
             "clock/sleeper, per-recipient partial delivery "
             "named, idempotent duplicates, dead-letter queue "
             "with bounded replay; fixture evidence is never "
-            "live and delivered requires a peer ack, and "
+            "live and delivered requires a peer ack, a "
+            "read-only ack audit over receipts/ack/nack/"
+            "dead-letter/replay state (chain/key re-derivation, "
+            "per-recipient/channel completeness, latency/"
+            "timeout breaches, duplicate/replay/out-of-order, "
+            "partial/stale, forged-authority and fixture-as-"
+            "live findings, hash receipt + verify re-derivation, "
+            "escaped digest, no external send), and "
             "legacy claim "
             "migration (import/sync/migration require a named member "
             "known to the board unless dry_run). "
@@ -5121,7 +5918,8 @@ def register(registry: Any) -> None:
             "<member>', 'land <lane> by <member>: <evidence>', "
             "'handover <lane> to <member> by <member>', 'pack sync "
             "snapshot', 'sync transport status', 'sync "
-            "delivery status', 'sync dead letters'. It "
+            "delivery status', 'sync dead letters', "
+            "'sync ack audit'. It "
             "coordinates claims and emits work; it does not execute "
             "lanes or merge PRs."
         ),
@@ -5144,6 +5942,8 @@ def register(registry: Any) -> None:
             "delivery_status": Capability.DB_READ,
             "delivery_plan": Capability.DB_READ,
             "delivery_dead_letters": Capability.DB_READ,
+            "delivery_ack_audit": Capability.DB_READ,
+            "delivery_ack_audit_verify": Capability.DB_READ,
         },        needs_brain=False,
         annotations={"idempotent": False, "open_world": False},
         metadata={"graph": {
@@ -5180,7 +5980,9 @@ def register(registry: Any) -> None:
                       "decisions|transport_status|"
                       "transport_retry_plan|transport_encode|"
                       "transport_decode|delivery_status|"
-                      "delivery_plan|delivery_dead_letters "
+                      "delivery_plan|delivery_dead_letters|"
+                      "delivery_ack_audit|"
+                      "delivery_ack_audit_verify "
                       "(pure reads) | plain",
             "query": "str — plain words for action=plain",
             "member": "str — acting member name (required for "
@@ -5270,13 +6072,20 @@ def register(registry: Any) -> None:
             "delivery_key": "str — dead-letter key "
                             "(delivery_replay)",
             "envelope_hash": "str — dead-letter lookup with "
-                             "recipient/channel/sequence",
+                             "recipient/channel/sequence; "
+                             "ack-audit filter",
+            "stale_after_seconds": "int — ack-audit stale "
+                                   "unacked/dead-letter "
+                                   "threshold (0 = 3600)",
+            "audit": "object|JSON — supplied ack audit "
+                     "(delivery_ack_audit_verify re-derives it)",
         },
         examples=["status board", "who is idle", "export board",
                   "diff board", "sync board dry run",
                   "pack sync snapshot", "sync transport status",
                   "sync retry plan", "sync delivery status",
                   "sync dead letters", "plan sync delivery",
+                  "sync ack audit",
                   "render board as markdown",
                   "render board as html",
                   "claim ci queue audit for Striker",
@@ -5318,7 +6127,9 @@ def register(registry: Any) -> None:
                      ack_timeout_seconds: int = 0,
                      max_total_sleep_seconds: int = 0,
                      delivery_key: str = "",
-                     envelope_hash: str = "") -> dict[str, Any]:
+                     envelope_hash: str = "",
+                     stale_after_seconds: int = 0,
+                     audit: Any = None) -> dict[str, Any]:
         return team_os(            action=action, query=query, member=member, lane=lane,
             title=title, department=department,
             departments=departments, files=files,
@@ -5346,4 +6157,6 @@ def register(registry: Any) -> None:
             ack_timeout_seconds=ack_timeout_seconds,
             max_total_sleep_seconds=max_total_sleep_seconds,
             delivery_key=delivery_key,
-            envelope_hash=envelope_hash)
+            envelope_hash=envelope_hash,
+            stale_after_seconds=stale_after_seconds,
+            audit=audit)

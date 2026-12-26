@@ -2174,6 +2174,332 @@ class TeamOSTests(unittest.TestCase):
             del os.environ["NOMORALS_TEAM_OS_PATH"]
 
 
+    def _audit(self, path, **kw):
+        kw.setdefault("now", self.now)
+        out = team_os(action="delivery_ack_audit", path=path, **kw)
+        assert out["ok"], out
+        return out
+
+    def _tamper_delivery(self, path, mutate):
+        with open(path, encoding="utf-8") as fh:
+            state = json.load(fh)
+        mutate(state["transport"]["delivery"])
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(state, fh)
+
+    def test_ack_audit_clean_verify_pure_plain(self):
+        path = self._delivery_board()
+        envelope = self._pack_broadcast(path)
+        ack = self._ack_envelope("merlin", envelope)
+        out = self._deliver(
+            path, envelope,
+            [{"recipient": "merlin", "channel": "file"}],
+            sender=lambda p: {"accepted": True,
+                              "receipt_id": "r1"},
+            ack_waiter=lambda req: ack, ack_timeout_seconds=10)
+        self.assertEqual(out["deliveries"][0]["status"],
+                         "delivered")
+        with open(path, "rb") as fh:
+            before = fh.read()
+        audit = self._audit(
+            path, recipients=[{"recipient": "merlin",
+                               "channel": "file"}])
+        self.assertEqual(audit["verdict"], "audit_clean", audit)
+        self.assertEqual(audit["findings"], [])
+        self.assertEqual(audit["completeness"][0]["ack_rate"], 1.0)
+        self.assertTrue(audit["rows"][0]["receipt_chain_ok"])
+        self.assertEqual(len(audit["audit_hash"]), 64)
+        self.assertIn(audit["audit_hash"],
+                      audit["digest_markdown"])
+        verify = team_os(action="delivery_ack_audit_verify",
+                         audit=audit, path=path,
+                         now=self.now + 9999)
+        self.assertTrue(verify["verified"], verify)
+        self.assertEqual(verify["mismatches"], [])
+        plain = team_os(action="plain", query="sync ack audit",
+                        path=path, now=self.now)
+        self.assertEqual(plain["action"], "delivery_ack_audit")
+        self.assertFalse(team_module.team_os_is_write(
+            "delivery_ack_audit"))
+        with open(path, "rb") as fh:
+            self.assertEqual(fh.read(), before)
+        missing = os.path.join(self.tmp.name, "no-audit.json")
+        empty = self._audit(missing)
+        self.assertEqual(empty["verdict"], "audit_clean")
+        self.assertEqual(empty["summary"]["records"], 0)
+        self.assertFalse(os.path.exists(missing))
+
+    def test_ack_audit_partial_completeness_stale_timeout(self):
+        path = self._delivery_board()
+        envelope = self._pack_broadcast(path)
+        ack = self._ack_envelope("merlin", envelope)
+        out = self._deliver(
+            path, envelope,
+            [{"recipient": "merlin", "channel": "file"},
+             {"recipient": "striker", "channel": "file"},
+             {"recipient": "vrede", "channel": "whatsapp"}],
+            sender=lambda p: {"accepted": True,
+                              "receipt_id": "r"},
+            ack_waiter=lambda req: ack
+            if req["recipient"] == "merlin" else None,
+            ack_timeout_seconds=10, max_attempts=1)
+        self.assertEqual(out["summary"]["overall"], "partial")
+        audit = self._audit(
+            path, now=self.now + 7200, stale_after_seconds=3600,
+            recipients=[{"recipient": "merlin",
+                         "channel": "file"},
+                        {"recipient": "vrede",
+                         "channel": "telegram"}])
+        kinds = {f["kind"] for f in audit["findings"]}
+        self.assertTrue(
+            {"partial_delivery", "ack_timeout_breach",
+             "expected_target_missing", "unexpected_target",
+             "stale_dead_letter"} <= kinds, kinds)
+        self.assertEqual(audit["verdict"], "audit_broken")
+        by_target = {(r["recipient"], r["channel"]): r
+                     for r in audit["completeness"]}
+        self.assertEqual(
+            by_target[("merlin", "file")]["ack_rate"], 1.0)
+        self.assertEqual(
+            by_target[("striker", "file")]["dead_lettered"], 1)
+        # Stale unacked: handed off, never acked, aged past gate.
+        envelope2 = self._pack_broadcast(path)
+        self._deliver(
+            path, envelope2,
+            [{"recipient": "vrede", "channel": "file"}],
+            sender=lambda p: {"accepted": True,
+                              "receipt_id": "r"},
+            ack_timeout_seconds=10)
+        audit = self._audit(path, recipient="vrede",
+                            channel="file",
+                            now=self.now + 7200)
+        kinds = {f["kind"] for f in audit["findings"]}
+        self.assertIn("stale_unacked", kinds)
+        row = audit["rows"][0]
+        self.assertEqual(row["status"], "pending_ack")
+        self.assertGreater(row["unacked_age_seconds"], 3600)
+
+    def test_ack_audit_forged_fixture_as_live_chain(self):
+        path = self._delivery_board()
+        envelope = self._pack_broadcast(path)
+        self._deliver(
+            path, envelope,
+            [{"recipient": "merlin", "channel": "file"}],
+            sender=lambda p: {"accepted": True,
+                              "receipt_id": "r1"})
+
+        def forge(delivery):
+            record = next(iter(delivery["records"].values()))
+            record["status"] = "delivered"
+            record["proof_level"] = "applied_by_peer"
+            record["evidence_class"] = "fixture"
+            record["ack_envelope_hash"] = None
+            record["ack_status"] = None
+            record["chunk_receipts"][0][
+                "sender_receipt_id"] = "forged"
+        self._tamper_delivery(path, forge)
+        audit = self._audit(path)
+        kinds = {f["kind"] for f in audit["findings"]}
+        self.assertTrue(
+            {"fixture_as_live", "delivered_without_ack",
+             "receipt_chain_broken"} <= kinds, kinds)
+        severities = {f["kind"]: f["severity"]
+                      for f in audit["findings"]}
+        self.assertEqual(severities["fixture_as_live"],
+                         "critical")
+        self.assertEqual(audit["verdict"], "audit_broken")
+        # Forged authority: unknown recipient + broken key/id.
+        def forge2(delivery):
+            record = next(iter(delivery["records"].values()))
+            record["recipient"] = "ghost"
+            record["sender"] = "ghost"
+        self._tamper_delivery(path, forge2)
+        kinds = {f["kind"] for f in self._audit(path)["findings"]}
+        self.assertTrue(
+            {"unknown_recipient", "unknown_sender",
+             "delivery_key_mismatch"} <= kinds, kinds)
+
+    def test_ack_audit_duplicate_replay_order_dead_letter(self):
+        path = self._delivery_board()
+        envelope = self._pack_broadcast(path)
+        ack = self._ack_envelope("merlin", envelope)
+        waits = []
+
+        def waiter(request):
+            waits.append(request["attempt"])
+            return ack if len(waits) == 2 else None
+        out = self._deliver(
+            path, envelope,
+            [{"recipient": "merlin", "channel": "file"},
+             {"recipient": "striker", "channel": "file"}],
+            sender=lambda p: {"accepted": True,
+                              "receipt_id": "r"},
+            ack_waiter=waiter, ack_timeout_seconds=10,
+            max_attempts=2, base_delay_seconds=1,
+            sleeper=lambda s: None)
+        # striker exhausts (nack-less timeouts) -> dead letter;
+        # merlin replays chunks on attempt 2 then delivers.
+        audit = self._audit(path)
+        kinds = {f["kind"] for f in audit["findings"]}
+        self.assertIn("replayed_chunks", kinds)
+        self.assertIn("ack_timeout_breach", kinds)
+
+        def tamper(delivery):
+            record = next(
+                r for r in delivery["records"].values()
+                if r["recipient"] == "merlin")
+            record["duplicate"] = True
+            record["sequence"] = 9
+            dead = next(iter(delivery["dead_letters"].values()))
+            dead["replay_count"] = 99
+            delivery["dead_letters"]["orphan|1|vrede|file"] = {
+                **dead, "delivery_key": "orphan|1|vrede|file",
+                "recipient": "vrede", "replay_count": 0}
+        self._tamper_delivery(path, tamper)
+        audit = self._audit(path)
+        kinds = {f["kind"] for f in audit["findings"]}
+        self.assertTrue(
+            {"duplicate_delivery", "orphan_dead_letter",
+             "replay_cap_exceeded", "delivery_key_mismatch"}
+            <= kinds, kinds)
+        for finding in audit["findings"]:
+            self.assertIn(finding["kind"],
+                          audit["finding_kinds_vocabulary"])
+            self.assertIn(finding["severity"],
+                          audit["severities"])
+
+    def test_ack_audit_digest_escaped_secret_withheld(self):
+        path = self._delivery_board()
+        envelope = self._pack_broadcast(path)
+        self._deliver(
+            path, envelope,
+            [{"recipient": "merlin", "channel": "file"}],
+            sender=lambda p: {"accepted": True,
+                              "receipt_id": "r"})
+        secret = "ghp_" + "A" * 30
+
+        def tamper(delivery):
+            record = next(iter(delivery["records"].values()))
+            record["status"] = "pending_ack"
+            record["last_error"] = (
+                f"<script>alert(1)</script>|pipe {secret}")
+        self._tamper_delivery(path, tamper)
+        audit = self._audit(path, now=self.now + 7200)
+        kinds = {f["kind"] for f in audit["findings"]}
+        self.assertIn("secret_in_delivery_error", kinds)
+        self.assertNotIn("<script>", audit["digest_markdown"])
+        self.assertNotIn(secret, audit["digest_markdown"])
+        self.assertNotIn(secret, json.dumps(audit["findings"]))
+
+    def test_ack_audit_verify_tamper_and_state_drift(self):
+        path = self._delivery_board()
+        envelope = self._pack_broadcast(path)
+        self._deliver(
+            path, envelope,
+            [{"recipient": "merlin", "channel": "file"}],
+            sender=lambda p: {"accepted": True,
+                              "receipt_id": "r"})
+        audit = self._audit(path)
+        forged = {**audit, "verdict": "audit_broken",
+                  "findings": []}
+        verify = team_os(action="delivery_ack_audit_verify",
+                         audit=forged, path=path, now=self.now)
+        self.assertFalse(verify["verified"])
+        self.assertIn("audit_hash_mismatch",
+                      verify["mismatches"])
+        bad = team_os(action="delivery_ack_audit_verify",
+                      audit={"schema": "nope"}, path=path,
+                      now=self.now)
+        self.assertFalse(bad["ok"])
+        envelope2 = self._pack_broadcast(path)
+        self._deliver(
+            path, envelope2,
+            [{"recipient": "striker", "channel": "file"}],
+            sender=lambda p: {"accepted": True,
+                              "receipt_id": "r"})
+        verify = team_os(action="delivery_ack_audit_verify",
+                         audit=audit, path=path, now=self.now)
+        self.assertFalse(verify["verified"])
+        self.assertIn("state_changed_since_audit",
+                      verify["mismatches"])
+
+    def test_ack_audit_endpoint_and_wrapper_parity(self):
+        path = self._delivery_board()
+        envelope = self._pack_broadcast(path)
+        self._deliver(
+            path, envelope,
+            [{"recipient": "merlin", "channel": "file"}],
+            sender=lambda p: {"accepted": True,
+                              "receipt_id": "r"})
+        from nomorals.api.devon_endpoints import DevonEndpoints
+        endpoint = DevonEndpoints.__new__(DevonEndpoints)
+        os.environ["NOMORALS_TEAM_OS_PATH"] = path
+        try:
+            def request(command, query=None, body=None):
+                return SimpleNamespace(
+                    handler=SimpleNamespace(command=command),
+                    query=query or {}, json=lambda: body or {})
+            for query in ({"action": "delivery_ack_audit"},
+                          {"action": "plain",
+                           "q": "sync ack audit"}):
+                status, _, payload = endpoint.h_devon_team_os(
+                    request("GET", query))
+                self.assertEqual(status, 200, query)
+                self.assertEqual(json.loads(payload)["action"],
+                                 "delivery_ack_audit")
+            with self.assertRaises(Exception) as caught:
+                endpoint.h_devon_team_os(request(
+                    "GET", {"action": "plain",
+                            "q": "verify sync ack audit"}))
+            self.assertIn("read-only", str(caught.exception))
+            with self.assertRaises(Exception):
+                endpoint.h_devon_team_os(request(
+                    "GET", {"action": "delivery_ack_audit",
+                            "stale_after_seconds": "5"}))
+            status, _, payload = endpoint.h_devon_team_os(
+                request("POST", body={
+                    "action": "delivery_ack_audit",
+                    "stale_after_seconds": 60,
+                    "recipients": [{"recipient": "merlin",
+                                    "channel": "file"}]}))
+            self.assertEqual(status, 200)
+            audit = json.loads(payload)
+            status, _, payload = endpoint.h_devon_team_os(
+                request("POST", body={
+                    "action": "delivery_ack_audit_verify",
+                    "audit": audit}))
+            self.assertEqual(status, 200)
+            self.assertTrue(json.loads(payload)["verified"])
+        finally:
+            del os.environ["NOMORALS_TEAM_OS_PATH"]
+        from nomorals.tools.team_os import register
+        captured = {}
+
+        class FakeRegistry:
+            def register(self, name, **kw):
+                captured["meta"] = kw
+
+                def deco(fn):
+                    captured["fn"] = fn
+                    return fn
+                return deco
+        register(FakeRegistry())
+        caps = captured["meta"]["action_capabilities"]
+        from nomorals.core.policy import Capability
+        self.assertEqual(caps["delivery_ack_audit"],
+                         Capability.DB_READ)
+        self.assertEqual(caps["delivery_ack_audit_verify"],
+                         Capability.DB_READ)
+        os.environ["NOMORALS_TEAM_OS_PATH"] = path
+        try:
+            out = captured["fn"](action="delivery_ack_audit",
+                                 stale_after_seconds=60)
+            self.assertTrue(out["ok"], out)
+            out = captured["fn"](
+                action="delivery_ack_audit_verify", audit=out)
+            self.assertTrue(out["verified"], out)
+        finally:
+            del os.environ["NOMORALS_TEAM_OS_PATH"]
 
 
 class TeamOSBreakerRegressionTests(unittest.TestCase):
