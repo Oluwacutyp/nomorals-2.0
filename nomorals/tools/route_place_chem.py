@@ -625,6 +625,18 @@ bulk, attribution carried in every row.
   external_send_claimed and fixed_claimed always
   False, fixture != live, ack/watch != fixed,
   receipt-only, delivery POST-only.
+- ``transit_reroute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch``
+  -- delivery audit + audit-watch + verify over
+  PR #847 summary-only delivery receipts in one
+  MEM_READ action (actions 72 -> 73): sent vs
+  plan-only recount, delivery keys re-derived,
+  duplicate keys counted, sealed thresholds (zero
+  floor/drop disabled named), present-or-null
+  totals/deltas never zero-filled, summary-only/
+  dirty-gate mismatches flagged, forged claims
+  critical, external_send_claimed and fixed_claimed
+  always False, fixture != live,
+  ack/watch != fixed, receipt-only, GET pure-read.
 """
 
 from __future__ import annotations
@@ -758,6 +770,7 @@ ACTIONS = ("status", "sources", "geocode", "reverse", "places",
            "transit_reroute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery",
            "transit_reroute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch",
            "transit_reroute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery",
+           "transit_reroute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch",
            "isochrone",
            "reachable", "element", "compound",
            "formula", "molar_mass", "constants", "convert",
@@ -1303,6 +1316,22 @@ _SOURCES = {
         "fixed_claimed=false, fixture!=live "
         "ack/watch!=fixed, delivery POST-only, "
         "no external send claimed"),
+
+    "transit_reroute_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch": (
+        "read-only audit + receipt-only audit-watch "
+        "+ verify over caller-owned PR #847 "
+        "summary-only delivery receipts: sent vs "
+        "plan-only recount, delivery keys "
+        "re-derived, duplicate keys counted, "
+        "present-or-null totals/deltas never "
+        "zero-filled, sealed thresholds "
+        "zero-disabled named, summary-only/"
+        "dirty-gate mismatches flagged, forged "
+        "claims critical, MEM_READ, receipt-only, "
+        "external_send_claimed=false "
+        "fixed_claimed=false, fixture!=live "
+        "ack/watch!=fixed, no sender, no "
+        "external send claimed"),
 
 }
 _PROFILES = {"car": "routed-car", "driving": "routed-car",
@@ -48957,6 +48986,962 @@ def _transit_d842_audit_watch_delivery(
 
 
 
+# --- PR #847 delivery audit + audit-watch + verify ---
+# One MEM_READ action, three receipt-only modes over
+# PR #847 summary-only delivery receipts: audit
+# (sent vs plan-only recount), audit-watch (one poll
+# vs caller-owned previous under sealed thresholds;
+# zero floor/drop thresholds are disabled named and
+# never fire), verify (pure-read re-derivation).
+# Delivery keys are re-derived from the audit-watch
+# receipt hash, summary hash and event names;
+# duplicate keys are counted, never silently merged.
+# Present-or-null totals/deltas are never zero-filled.
+# Forged external/fixed/live/ack-as-fixed claims are
+# critical; external_send_claimed and fixed_claimed
+# are always False, fixture is never live and
+# ack/watch is never fixed. No sender is consulted.
+_D847_ACTION = _D842_ACTION + "_audit_watch"
+_D847_AUDIT_KIND = _D847_ACTION + "_audit_receipt"
+_D847_WATCH_KIND = _D847_ACTION + "_receipt"
+D847_DELIVERY_AUDIT_FINDINGS = (
+    "receipt_hash_missing", "receipt_hash_mismatch",
+    "receipt_kind_mismatch", "summary_hash_mismatch",
+    "summary_missing", "inline_payload_present",
+    "authorized_not_strict_bool",
+    "delivery_state_unknown", "sent_recount_mismatch",
+    "plan_only_mismatch", "sender_hash_missing",
+    "sender_status_mismatch", "event_names_mismatch",
+    "watch_receipt_mismatch", "count_missing",
+    "count_invalid", "duplicate_delivery_key",
+    "duplicate_receipt_hash", "prior_chain_mismatch",
+    "dirty_advisory_mismatch",
+    "summary_only_mismatch", "dirty_gate_forged",
+    "forged_external_send_claimed",
+    "forged_fixed_claimed", "forged_live_claimed",
+    "forged_ack_as_fixed_claimed",
+    "forged_watch_as_fixed_claimed",
+    "forged_fixture_as_live_claimed",
+    "fixture_sender_named", "fixture_as_live_named",
+    "dirty_advisory_named", "plan_only_named",
+    "sender_refused_named")
+_D847_CRITICAL = frozenset((
+    "receipt_hash_mismatch", "receipt_kind_mismatch",
+    "summary_hash_mismatch",
+    "forged_external_send_claimed",
+    "forged_fixed_claimed", "forged_live_claimed",
+    "forged_ack_as_fixed_claimed",
+    "forged_watch_as_fixed_claimed",
+    "forged_fixture_as_live_claimed",
+    "dirty_gate_forged"))
+_D847_INFO = frozenset((
+    "fixture_sender_named", "fixture_as_live_named",
+    "dirty_advisory_named", "plan_only_named",
+    "sender_refused_named"))
+D847_DELIVERY_AUDIT_WATCH_EVENTS = (
+    "baseline", "no_change", "new_finding",
+    "finding_resolved", "plan_only_growth",
+    "sent_rate_drop", "fixture_as_live", "recovered",
+    "rung_down")
+_D773_SUMMARY_TOTAL_FIELDS = (
+    "receipt_count", "channels", "acked_channels",
+    "dead_letters")
+_D847_FORGED_MAP = (
+    ("external_send_claimed",
+     "forged_external_send_claimed"),
+    ("fixed_claimed", "forged_fixed_claimed"),
+    ("live_delivery_claimed", "forged_live_claimed"),
+    ("ack_means_fixed_named",
+     "forged_ack_as_fixed_claimed"),
+    ("watch_means_fixed_named",
+     "forged_watch_as_fixed_claimed"),
+    ("fixture_as_live_claimed",
+     "forged_fixture_as_live_claimed"))
+
+
+def _d847_prov(note: str) -> dict[str, Any]:
+    return {"organ": "route_place_chem",
+            "action": _D847_ACTION,
+            "source": _SOURCES[_D847_ACTION],
+            "note": note}
+
+
+def _d847_delivery_key(receipt: dict) -> str:
+    return _canonical_hash({
+        "audit_watch_receipt_hash":
+            receipt.get("audit_watch_receipt_hash"),
+        "summary_hash": receipt.get("summary_hash"),
+        "event_names": receipt.get("event_names")})
+
+
+def _d847_audit(delivery_receipts, prior_delivery,
+                audit_watch_result, audit_cooldown_s,
+                audit_as_of_epoch, now):
+    cooldown = _int("audit_cooldown_s", audit_cooldown_s,
+                    0, MAX_AUDIT_COOLDOWN_S)
+    if isinstance(cooldown, dict):
+        return cooldown
+    if audit_as_of_epoch in (None, ""):
+        as_of = float(now)
+    else:
+        parsed = _num("audit_as_of_epoch",
+                      audit_as_of_epoch, 0, 4_102_444_800)
+        if isinstance(parsed, dict):
+            return parsed
+        as_of = parsed
+    receipts_obj, error = _parse_audit_input(
+        "delivery_receipts", delivery_receipts)
+    if error:
+        return error
+    prior_obj, error = _parse_audit_input(
+        "prior_delivery", prior_delivery)
+    if error:
+        return error
+    watch_obj, error = _parse_audit_input(
+        "audit_watch_result", audit_watch_result)
+    if error:
+        return error
+    if receipts_obj is None:
+        return _bad(
+            "delivery_receipts is required: PR #847 "
+            "delivery result(s)/receipt(s) to audit")
+    guard = _d724_secret_guard((
+        ("delivery_receipts", receipts_obj),
+        ("prior_delivery", prior_obj),
+        ("audit_watch_result", watch_obj)))
+    if guard:
+        return guard
+    items = (receipts_obj if isinstance(receipts_obj, list)
+             else [receipts_obj])
+    if not 1 <= len(items) <= MAX_AUDIT_RECEIPTS:
+        return _bad(
+            "delivery_receipts must carry 1.."
+            f"{MAX_AUDIT_RECEIPTS} receipts "
+            "(refused, not truncated)")
+    findings: list[dict[str, Any]] = []
+
+    def flag(code, index=None, detail=""):
+        assert code in D847_DELIVERY_AUDIT_FINDINGS, code
+        severity = ("critical" if code in _D847_CRITICAL
+                    else "info" if code in _D847_INFO
+                    else "major")
+        findings.append({
+            "code": code, "severity": severity,
+            "receipt_index": index,
+            "detail_named": _audit_escape(detail)})
+
+    watch_hash = None
+    if watch_obj is not None:
+        watch_receipt = _audit_receipt_of(watch_obj)
+        if not isinstance(watch_receipt, dict) or not \
+                watch_receipt.get("receipt_hash"):
+            flag("watch_receipt_mismatch",
+                 detail="audit_watch_result carries no "
+                        "receipt_hash")
+        else:
+            watch_hash = watch_receipt["receipt_hash"]
+            _snap, _rec, error_kind = _d820_snapshot_of(
+                watch_obj)
+            if error_kind or watch_receipt.get(
+                    "kind") != _D820_WATCH_KIND:
+                flag("watch_receipt_mismatch",
+                     detail="audit_watch_result is not a "
+                            "hash-verified PR #842 "
+                            "audit-watch receipt")
+    seen_keys: dict[str, int] = {}
+    seen_hashes: dict[str, int] = {}
+    if prior_obj is not None:
+        prior_items = (prior_obj if isinstance(
+            prior_obj, list) else [prior_obj])
+        if len(prior_items) > MAX_AUDIT_RECEIPTS:
+            return _bad(
+                "prior_delivery must carry at most "
+                f"{MAX_AUDIT_RECEIPTS} receipts for audit")
+        for prior_item in prior_items:
+            prior_receipt = _audit_receipt_of(prior_item)
+            if not isinstance(prior_receipt, dict) or not \
+                    prior_receipt.get("receipt_hash"):
+                flag("prior_chain_mismatch",
+                     detail="prior entry carries no "
+                            "receipt_hash")
+                continue
+            if prior_receipt.get("kind") != _D842_KIND:
+                flag("prior_chain_mismatch",
+                     detail="prior receipt is from another "
+                            "seam")
+            if _d842_receipt_hash(prior_receipt) != \
+                    prior_receipt["receipt_hash"]:
+                flag("prior_chain_mismatch",
+                     detail="prior PR #847 delivery receipt "
+                            "hash does not recompute")
+            key = _d847_delivery_key(prior_receipt)
+            seen_keys[key] = seen_keys.get(key, 0) + 1
+            seen_hashes[prior_receipt["receipt_hash"]] = \
+                seen_hashes.get(
+                    prior_receipt["receipt_hash"], 0) + 1
+    receipt_hashes = []
+    delivery_keys = []
+    sent = plan_only = refused = 0
+    state_known = True
+    authorized_true = authorized_false = 0
+    duplicate_keys = duplicate_hashes = 0
+    fixture_receipts = fixture_as_live = dirty_count = 0
+    summary_totals = {f: 0
+                      for f in _D773_SUMMARY_TOTAL_FIELDS}
+    summary_known = {f: True
+                     for f in _D773_SUMMARY_TOTAL_FIELDS}
+    count_sums = {f: 0 for f in _D724_COUNT_FIELDS}
+    count_known = {f: True for f in _D724_COUNT_FIELDS}
+
+    def unknown_totals():
+        for field in _D773_SUMMARY_TOTAL_FIELDS:
+            summary_known[field] = False
+        for field in _D724_COUNT_FIELDS:
+            count_known[field] = False
+
+    for index, item in enumerate(items):
+        if not isinstance(item, dict):
+            flag("receipt_hash_missing", index,
+                 "delivery entry is not an object")
+            state_known = False
+            unknown_totals()
+            continue
+        receipt = _audit_receipt_of(item)
+        if not isinstance(receipt, dict) or not \
+                receipt.get("receipt_hash"):
+            flag("receipt_hash_missing", index,
+                 "delivery entry carries no receipt_hash")
+            state_known = False
+            unknown_totals()
+            continue
+        receipt_hashes.append(receipt["receipt_hash"])
+        if seen_hashes.get(receipt["receipt_hash"]):
+            duplicate_hashes += 1
+            flag("duplicate_receipt_hash", index,
+                 "receipt hash delivered more than once "
+                 "in the audited chain, counted named")
+        seen_hashes[receipt["receipt_hash"]] = \
+            seen_hashes.get(receipt["receipt_hash"], 0) + 1
+        if receipt.get("kind") != _D842_KIND:
+            flag("receipt_kind_mismatch", index,
+                 "receipt kind is not the PR #847 "
+                 "delivery seam")
+        if _d842_receipt_hash(receipt) != \
+                receipt["receipt_hash"]:
+            flag("receipt_hash_mismatch", index,
+                 "delivery receipt hash does not "
+                 "recompute over watch hash/summary/"
+                 "events/authorized/state/sender/dirty/"
+                 "external/fixed")
+        for key_name, code in _D847_FORGED_MAP:
+            if item.get(key_name) or receipt.get(key_name):
+                flag(code, index,
+                     f"{key_name} claimed by a "
+                     "receipt-only seam; refused named, "
+                     "never echoed as true")
+        if receipt.get("summary_only_named") is not True:
+            flag("summary_only_mismatch", index,
+                 "summary_only_named must be exactly True "
+                 "in a summary-only delivery receipt")
+        if receipt.get(
+                "dirty_watch_gates_delivery_named") \
+                is not False:
+            flag("dirty_gate_forged", index,
+                 "dirty watch advisory is never a gate; "
+                 "a gating claim is forged")
+        if receipt.get("external_send_claimed") is not \
+                False or receipt.get(
+                    "fixed_claimed") is not False:
+            if not (receipt.get("external_send_claimed")
+                    or receipt.get("fixed_claimed")):
+                flag("forged_external_send_claimed", index,
+                     "external_send_claimed/fixed_claimed "
+                     "must be exactly False in receipt")
+        if not isinstance(receipt.get("authorized"), bool):
+            flag("authorized_not_strict_bool", index,
+                 "authorized is not a strict boolean")
+        elif receipt["authorized"]:
+            authorized_true += 1
+        else:
+            authorized_false += 1
+        summary = receipt.get("summary")
+        if not isinstance(summary, dict):
+            flag("summary_missing", index,
+                 "summary absent; totals carried "
+                 "present-or-null-unknown, never "
+                 "zero-filled")
+            unknown_totals()
+            summary = {}
+        elif _canonical_hash(summary) != receipt.get(
+                "summary_hash"):
+            flag("summary_hash_mismatch", index,
+                 "summary hash does not recompute")
+        inline = sorted(
+            (set(receipt) & _D842_INLINE_KEYS) |
+            (set(summary) & _D842_INLINE_KEYS))
+        if inline:
+            flag("inline_payload_present", index,
+                 "inline payload keys in summary-only "
+                 "receipt: " + ",".join(inline))
+        events = receipt.get("event_names")
+        if not isinstance(events, list) or any(
+                not isinstance(e, str) for e in events or []):
+            flag("event_names_mismatch", index,
+                 "event_names must be a list of names")
+            events = []
+        if summary.get("event_names") != events:
+            flag("event_names_mismatch", index,
+                 "summary event_names disagree with "
+                 "receipt event_names")
+        if watch_hash is not None and receipt.get(
+                "audit_watch_receipt_hash") != watch_hash:
+            flag("watch_receipt_mismatch", index,
+                 "delivery receipt does not bind the "
+                 "supplied audit-watch receipt hash")
+        key = _d847_delivery_key(receipt)
+        delivery_keys.append(key)
+        if seen_keys.get(key):
+            duplicate_keys += 1
+            flag("duplicate_delivery_key", index,
+                 "re-derived delivery key already seen "
+                 "in prior/current chain, counted "
+                 "named, never silently merged")
+        seen_keys[key] = seen_keys.get(key, 0) + 1
+        state = receipt.get("delivery_state_named")
+        sender_called = receipt.get("sender_called_named")
+        sender_hash = receipt.get("sender_receipt_hash")
+        sender_status = receipt.get("sender_status_named")
+        if state not in D842_DELIVERY_STATES:
+            flag("delivery_state_unknown", index,
+                 "delivery_state_named outside the "
+                 "closed vocabulary; sent vs plan-only "
+                 "totals carried null, never zero-filled")
+            state_known = False
+        elif state == "handed_to_sender_seam_named":
+            sent += 1
+            if receipt.get("authorized") is not True or \
+                    sender_called is not True:
+                flag("sent_recount_mismatch", index,
+                     "handed-to-sender state without "
+                     "strict-True authorized and "
+                     "sender_called")
+            if not (isinstance(sender_hash, str)
+                    and sender_hash):
+                flag("sender_hash_missing", index,
+                     "sent claim without sender receipt "
+                     "hash")
+            if sender_status not in ("ack", "accepted"):
+                flag("sender_status_mismatch", index,
+                     "handed-to-sender state without "
+                     "ack/accepted sender status; ack "
+                     "is never fixed")
+            if receipt.get("plan_only_reason_named"):
+                flag("plan_only_mismatch", index,
+                     "sent receipt carries a plan-only "
+                     "reason")
+        elif state == "plan_only_named":
+            plan_only += 1
+            flag("plan_only_named", index,
+                 "plan-only delivery carried named, "
+                 "never counted as sent")
+            if sender_called:
+                flag("plan_only_mismatch", index,
+                     "plan-only receipt claims sender "
+                     "called")
+            if not receipt.get("plan_only_reason_named"):
+                flag("plan_only_mismatch", index,
+                     "plan-only receipt carries no "
+                     "plan-only reason")
+            if sender_hash:
+                flag("plan_only_mismatch", index,
+                     "plan-only receipt carries a sender "
+                     "receipt hash")
+        else:
+            refused += 1
+            flag("sender_refused_named", index,
+                 "sender refusal carried named, never "
+                 "counted as sent or fixed")
+            if sender_called is not True:
+                flag("sent_recount_mismatch", index,
+                     "sender-refused state without "
+                     "sender_called")
+            if not (isinstance(sender_hash, str)
+                    and sender_hash):
+                flag("sender_hash_missing", index,
+                     "sender-refused receipt without "
+                     "sender receipt hash")
+            if sender_status in ("ack", "accepted"):
+                flag("sender_status_mismatch", index,
+                     "sender-refused state with "
+                     "ack/accepted status")
+        if isinstance(item.get("delivery_state_named"),
+                      str) and item.get(
+                          "delivery_state_named") != state:
+            flag("sent_recount_mismatch", index,
+                 "top-level delivery_state_named "
+                 "disagrees with receipt recount")
+        if "sender_called_named" in item and item.get(
+                "sender_called_named") != sender_called:
+            flag("sent_recount_mismatch", index,
+                 "top-level sender_called_named "
+                 "disagrees with receipt recount")
+        if "plan_only_named" in item and bool(item.get(
+                "plan_only_named")) != (
+                    state == "plan_only_named"):
+            flag("plan_only_mismatch", index,
+                 "top-level plan_only_named disagrees "
+                 "with receipt recount")
+        dirty = receipt.get("dirty_advisory_named")
+        if not isinstance(dirty, list) or any(
+                not isinstance(d, str) for d in dirty or []):
+            flag("dirty_advisory_mismatch", index,
+                 "dirty_advisory_named must be a list "
+                 "of names")
+            dirty = []
+        if dirty:
+            dirty_count += 1
+            flag("dirty_advisory_named", index,
+                 "dirty watch advisory carried named; "
+                 "it never gated delivery and is "
+                 "never fixed")
+        if isinstance(item.get("dirty_advisory_named"),
+                      list) and item.get(
+                          "dirty_advisory_named") != dirty:
+            flag("dirty_advisory_mismatch", index,
+                 "top-level dirty advisory disagrees "
+                 "with receipt")
+        if item.get("fixture_sender_named"):
+            fixture_receipts += 1
+            flag("fixture_sender_named", index,
+                 "fixture sender labelled, never live, "
+                 "never fixed")
+        if summary.get("fixture_as_live_named"):
+            fixture_as_live += 1
+            flag("fixture_as_live_named", index,
+                 "fixture-as-live carried named in "
+                 "summary; fixture is never live")
+        totals_src = summary.get(
+            "summary_totals_present_or_null_named")
+        if not isinstance(totals_src, dict):
+            totals_src = summary
+        for field in _D773_SUMMARY_TOTAL_FIELDS:
+            if field not in totals_src and \
+                    field not in summary:
+                flag("count_missing", index,
+                     f"summary {field} absent; carried "
+                     "present-or-null-unknown, never "
+                     "zero-filled")
+                summary_known[field] = False
+                continue
+            value = totals_src.get(field, summary.get(field))
+            if value is None:
+                summary_known[field] = False
+                continue
+            if not isinstance(value, int) or isinstance(
+                    value, bool) or value < 0:
+                flag("count_invalid", index,
+                     f"summary {field} is not a "
+                     "non-negative integer or null")
+                summary_known[field] = False
+                continue
+            summary_totals[field] += value
+        counts = summary.get(
+            "counts_present_or_null_named")
+        if not isinstance(counts, dict):
+            flag("count_missing", index,
+                 "summary counts absent; carried "
+                 "present-or-null-unknown, never "
+                 "zero-filled")
+            for field in _D724_COUNT_FIELDS:
+                count_known[field] = False
+            counts = {}
+        for field in _D724_COUNT_FIELDS:
+            if field not in counts:
+                flag("count_missing", index,
+                     f"{field} absent; carried "
+                     "present-or-null-unknown, never "
+                     "zero-filled")
+                count_known[field] = False
+                continue
+            value = counts[field]
+            if value is None:
+                count_known[field] = False
+                continue
+            if not isinstance(value, int) or isinstance(
+                    value, bool) or value < 0:
+                flag("count_invalid", index,
+                     f"{field} is not a non-negative "
+                     "integer or null")
+                count_known[field] = False
+                continue
+            count_sums[field] += value
+    counts_out = {
+        field: (count_sums[field] if count_known[field]
+                else None)
+        for field in _D724_COUNT_FIELDS}
+    totals_out = {
+        field: (summary_totals[field]
+                if summary_known[field] else None)
+        for field in _D773_SUMMARY_TOTAL_FIELDS}
+    finding_codes = sorted({f["code"] for f in findings
+                            if f["severity"] != "info"})
+    verdict = "clean" if not finding_codes else "findings"
+    snapshot = {
+        "verdict": verdict,
+        "finding_codes": finding_codes,
+        "receipt_count": len(items),
+        "receipt_hashes": receipt_hashes,
+        "chain_head": (receipt_hashes[-1]
+                       if receipt_hashes else None),
+        "delivery_keys": delivery_keys,
+        "duplicate_delivery_keys_named": duplicate_keys,
+        "duplicate_receipt_hashes_named":
+            duplicate_hashes,
+        "sent_receipts_named":
+            sent if state_known else None,
+        "plan_only_receipts_named":
+            plan_only if state_known else None,
+        "sender_refused_receipts_named":
+            refused if state_known else None,
+        "sent_rate": (round(sent / len(items), 6)
+                      if state_known and items else None),
+        "authorized_true_named": authorized_true,
+        "authorized_false_named": authorized_false,
+        "fixture_receipts": fixture_receipts,
+        "fixture_as_live_named": bool(fixture_as_live),
+        "fixture_as_live_receipts_named":
+            fixture_as_live,
+        "dirty_advisory_receipts_named": dirty_count,
+        "summary_only_named": True,
+        "dirty_watch_gates_delivery_named": False,
+        "summary_totals_present_or_null_named":
+            totals_out,
+        "counts_present_or_null_named": counts_out,
+        "as_of_epoch": as_of}
+    receipt = {
+        "receipt_version": 1, "kind": _D847_AUDIT_KIND,
+        "snapshot": snapshot,
+        "finding_codes": finding_codes,
+        "receipt_hashes": receipt_hashes}
+    receipt["receipt_hash"] = _canonical_hash({
+        "snapshot": snapshot,
+        "finding_codes": finding_codes,
+        "receipt_hashes": receipt_hashes})
+    return {
+        "ok": True, "action": _D847_ACTION,
+        "mode_named": "audit",
+        "verdict": verdict,
+        "findings": findings,
+        "finding_codes": finding_codes,
+        "snapshot": snapshot,
+        "sent_receipts_named":
+            snapshot["sent_receipts_named"],
+        "plan_only_receipts_named":
+            snapshot["plan_only_receipts_named"],
+        "sender_refused_receipts_named":
+            snapshot["sender_refused_receipts_named"],
+        "duplicate_delivery_keys_named": duplicate_keys,
+        "counts_present_or_null_named": counts_out,
+        "summary_totals_present_or_null_named":
+            totals_out,
+        "ack_means_fixed_named": False,
+        "watch_means_fixed_named": False,
+        "fixture_never_live_named": True,
+        "external_send_claimed": False,
+        "fixed_claimed": False,
+        "live_delivery_claimed": False,
+        "sender_called_named": False,
+        "receipt_only_named": True,
+        "receipt": receipt,
+        "coverage_note": (
+            "read-only audit over caller-owned PR #847 "
+            "summary-only delivery receipts: sent vs "
+            "plan-only recount, delivery keys "
+            "re-derived, duplicate keys counted, "
+            "present-or-null totals never zero-filled, "
+            "forged claims critical; no sender called, "
+            "external_send_claimed=false "
+            "fixed_claimed=false, ack/watch never "
+            "fixed, fixture never live, unkeyed sha256 "
+            "consistency not authenticity"),
+        "provenance": _d847_prov(
+            "PR #847 delivery receipts audited "
+            "read-only; receipt-only")}
+
+
+def _d847_snapshot_of(obj):
+    if not isinstance(obj, dict):
+        return None, None, "not_an_object"
+    receipt = _audit_receipt_of(obj)
+    if not isinstance(receipt, dict) or not receipt.get(
+            "receipt_hash"):
+        return None, None, "receipt_hash_missing"
+    if receipt.get("kind") == _D847_AUDIT_KIND:
+        expected = _canonical_hash({
+            "snapshot": receipt.get("snapshot"),
+            "finding_codes": receipt.get("finding_codes"),
+            "receipt_hashes":
+                receipt.get("receipt_hashes")})
+    elif receipt.get("kind") == _D847_WATCH_KIND:
+        expected = _canonical_hash({
+            "spec": receipt.get("spec"),
+            "previous_hash": receipt.get("previous_hash"),
+            "snapshot": receipt.get("snapshot"),
+            "event_names": receipt.get("event_names")})
+    else:
+        return None, receipt, "kind_mismatch"
+    if expected != receipt["receipt_hash"]:
+        return None, receipt, "hash_mismatch"
+    snapshot = receipt.get("snapshot")
+    if not isinstance(snapshot, dict):
+        return None, receipt, "snapshot_missing"
+    return snapshot, receipt, None
+
+
+def _d847_watch(current_snapshot, previous_obj, label,
+                ack_floor, ack_drop, dead_growth,
+                severities, now):
+    label_text = "" if label is None else str(label)
+    if len(label_text) > MAX_AUDIT_WATCH_LABEL:
+        return _bad(
+            "audit_watch_label must be <= "
+            f"{MAX_AUDIT_WATCH_LABEL} chars "
+            "(refused, not truncated)")
+    floor = _num("audit_watch_ack_rate_floor", ack_floor,
+                 0, 1)
+    if isinstance(floor, dict):
+        return floor
+    drop = _num("audit_watch_ack_rate_drop", ack_drop, 0, 1)
+    if isinstance(drop, dict):
+        return drop
+    growth = _int("audit_watch_dead_letter_growth",
+                  dead_growth, 1, MAX_AUDIT_WATCH_DEAD_GROWTH)
+    if isinstance(growth, dict):
+        return growth
+    if isinstance(severities, str):
+        sev = [s.strip() for s in severities.split(",")
+               if s.strip()]
+    elif isinstance(severities, list):
+        sev = severities
+    else:
+        sev = []
+    if not sev or any(s not in ("critical", "major",
+                                "info") for s in sev):
+        return _bad(
+            "audit_watch_finding_severities must name "
+            "critical/major/info (refused named)")
+    spec = {"label": label_text,
+            "sent_rate_floor": floor,
+            "sent_rate_drop": drop,
+            "plan_only_growth": growth,
+            "finding_severities": sev,
+            "thresholds_sealed_named": True,
+            "zero_thresholds_disabled_named":
+                floor == 0 or drop == 0}
+    events: list[dict[str, Any]] = []
+    previous_snapshot = None
+    previous_hash = None
+    rung_down = False
+    if previous_obj is None:
+        events.append({"event": "baseline",
+                       "current_verdict":
+                           current_snapshot.get("verdict")})
+    else:
+        previous_snapshot, previous_receipt, error_kind = \
+            _d847_snapshot_of(previous_obj)
+        if error_kind:
+            rung_down = True
+            carried = None
+            if isinstance(previous_receipt, dict) and \
+                    isinstance(previous_receipt.get(
+                        "snapshot"), dict):
+                carried = previous_receipt["snapshot"]
+            events.append({
+                "event": "rung_down",
+                "error": ("previous audit-watch/audit "
+                          "receipt refused named: "
+                          + error_kind),
+                "comparison_claimed_named": False})
+            previous_snapshot = carried
+            previous_hash = (
+                previous_receipt.get("receipt_hash")
+                if isinstance(previous_receipt, dict)
+                else None)
+        else:
+            previous_hash = previous_receipt["receipt_hash"]
+            prev_codes = set(previous_snapshot.get(
+                "finding_codes") or [])
+            cur_codes = set(current_snapshot.get(
+                "finding_codes") or [])
+            new_codes = sorted(cur_codes - prev_codes)
+            resolved = sorted(prev_codes - cur_codes)
+            if new_codes:
+                events.append({"event": "new_finding",
+                               "finding_codes": new_codes})
+            if resolved:
+                events.append({
+                    "event": "finding_resolved",
+                    "finding_codes": resolved})
+            prev_plan = previous_snapshot.get(
+                "plan_only_receipts_named")
+            cur_plan = current_snapshot.get(
+                "plan_only_receipts_named")
+            if isinstance(prev_plan, int) and isinstance(
+                    cur_plan, int) and \
+                    cur_plan - prev_plan >= growth:
+                events.append({
+                    "event": "plan_only_growth",
+                    "previous_plan_only_receipts_named":
+                        prev_plan,
+                    "current_plan_only_receipts_named":
+                        cur_plan,
+                    "plan_only_delta_named":
+                        cur_plan - prev_plan})
+            prev_rate = previous_snapshot.get("sent_rate")
+            cur_rate = current_snapshot.get("sent_rate")
+            if floor > 0 and drop > 0 and isinstance(
+                    prev_rate, (int, float)) and \
+                    isinstance(cur_rate, (int, float)) and \
+                    cur_rate < floor and \
+                    prev_rate - cur_rate >= drop:
+                events.append({
+                    "event": "sent_rate_drop",
+                    "previous_sent_rate": prev_rate,
+                    "current_sent_rate": cur_rate,
+                    "triggers_named":
+                        ["below_floor", "drop_threshold"]})
+            if prev_codes and not cur_codes:
+                events.append({
+                    "event": "recovered",
+                    "reasons_named":
+                        ["findings_cleared"]})
+            if not events:
+                events.append({
+                    "event": "no_change",
+                    "current_verdict":
+                        current_snapshot.get("verdict")})
+    if current_snapshot.get("fixture_as_live_named"):
+        events.append({"event": "fixture_as_live",
+                       "detail_named":
+                           "fixture claimed as live; "
+                           "never treated as live"})
+    event_names = []
+    for event in events:
+        if event["event"] not in event_names:
+            event_names.append(event["event"])
+    assert all(name in D847_DELIVERY_AUDIT_WATCH_EVENTS
+               for name in event_names)
+    carried_snapshot = previous_snapshot
+    if rung_down:
+        previous_snapshot = None
+    prev_counts = {}
+    prev_totals = {}
+    if isinstance(previous_snapshot, dict):
+        prev_counts = previous_snapshot.get(
+            "counts_present_or_null_named") or {}
+        prev_totals = previous_snapshot.get(
+            "summary_totals_present_or_null_named") or {}
+    cur_counts = current_snapshot.get(
+        "counts_present_or_null_named") or {}
+    cur_totals = current_snapshot.get(
+        "summary_totals_present_or_null_named") or {}
+    deltas = {}
+    for field in _D724_COUNT_FIELDS:
+        current = cur_counts.get(field)
+        previous = prev_counts.get(field)
+        deltas[field + "_delta_named"] = (
+            current - previous
+            if isinstance(current, int) and isinstance(
+                previous, int) else None)
+    for field in _D773_SUMMARY_TOTAL_FIELDS:
+        current = cur_totals.get(field)
+        previous = prev_totals.get(field)
+        deltas["summary_" + field + "_delta_named"] = (
+            current - previous
+            if isinstance(current, int) and isinstance(
+                previous, int) else None)
+    for key in ("sent_receipts_named",
+                "plan_only_receipts_named",
+                "sender_refused_receipts_named",
+                "duplicate_delivery_keys_named",
+                "receipt_count"):
+        current = current_snapshot.get(key)
+        previous = (previous_snapshot.get(key)
+                    if isinstance(previous_snapshot, dict)
+                    else None)
+        deltas[key + "_delta_named"] = (
+            current - previous
+            if isinstance(current, int) and isinstance(
+                previous, int) else None)
+    snapshot = dict(current_snapshot)
+    snapshot["rung_down_named"] = bool(
+        rung_down or current_snapshot.get(
+            "rung_down_named"))
+    if rung_down:
+        snapshot["carried_snapshot"] = carried_snapshot
+    receipt = {
+        "receipt_version": 1, "kind": _D847_WATCH_KIND,
+        "spec": spec, "previous_hash": previous_hash,
+        "snapshot": snapshot, "event_names": event_names}
+    receipt["receipt_hash"] = _canonical_hash({
+        "spec": spec, "previous_hash": previous_hash,
+        "snapshot": snapshot,
+        "event_names": event_names})
+    return {
+        "ok": True, "action": _D847_ACTION,
+        "mode_named": "audit_watch",
+        "events": events, "event_names": event_names,
+        "snapshot": snapshot,
+        "present_or_null_deltas_named": deltas,
+        "rung_down_named": rung_down,
+        "ack_means_fixed_named": False,
+        "watch_means_fixed_named": False,
+        "fixture_never_live_named": True,
+        "external_send_claimed": False,
+        "fixed_claimed": False,
+        "live_delivery_claimed": False,
+        "sender_called_named": False,
+        "receipt_only_named": True,
+        "receipt": receipt,
+        "coverage_note": (
+            "receipt-only audit-watch over PR #847 "
+            "delivery audit: caller-owned previous, "
+            "sealed hashed thresholds (zero floor/drop "
+            "disabled named, never fire), closed "
+            "events, present-or-null deltas never "
+            "zero-filled, fixture-as-live every poll, "
+            "ack/watch never fixed, no sender, "
+            "external_send_claimed=false "
+            "fixed_claimed=false"),
+        "provenance": _d847_prov(
+            "one audit-watch poll over PR #847 "
+            "delivery audit; receipt-only")}
+
+
+def _d847_verify(obj, label):
+    guard = _d724_secret_guard(((label, obj),))
+    if guard:
+        return guard
+    snapshot, receipt, error_kind = _d847_snapshot_of(obj)
+    if error_kind == "kind_mismatch":
+        return _bad(
+            f"{label} kind must be {_D847_AUDIT_KIND} or "
+            f"{_D847_WATCH_KIND} (a receipt from another "
+            "seam does not verify here; refused named)")
+    if error_kind in ("not_an_object",
+                      "receipt_hash_missing"):
+        return _bad(
+            f"{label} carries no receipt_hash "
+            "(verify refused named)")
+    forged = bool(
+        isinstance(obj, dict) and any(
+            obj.get(key) or (
+                isinstance(receipt, dict)
+                and receipt.get(key))
+            for key, _code in _D847_FORGED_MAP))
+    verified = error_kind is None and not forged
+    return {
+        "ok": True, "action": _D847_ACTION,
+        "mode_named": "verify",
+        "verification": {
+            "receipt_hash_verified": verified,
+            "verify_pure_read_named": True,
+            "sender_called_named": False,
+            "forged_claim_refused_named": forged,
+            "forged_authority_refused_named": forged,
+            "supplied_receipt_hash":
+                receipt.get("receipt_hash")
+                if isinstance(receipt, dict) else None,
+            "error_named": error_kind},
+        "snapshot": snapshot,
+        "ack_means_fixed_named": False,
+        "watch_means_fixed_named": False,
+        "fixture_never_live_named": True,
+        "external_send_claimed": False,
+        "fixed_claimed": False,
+        "live_delivery_claimed": False,
+        "sender_called_named": False,
+        "receipt_only_named": True,
+        "provenance": _d847_prov(
+            "verify re-derives the receipt hash "
+            "pure-read; forged claims refused named")}
+
+
+def _transit_d847_delivery_audit_watch(
+        delivery_receipts, prior_delivery,
+        audit_watch_result, delivery_audit_receipt,
+        audit_result, previous_audit_watch,
+        audit_watch_receipt, audit_cooldown_s,
+        audit_as_of_epoch, label, ack_floor, ack_drop,
+        dead_growth, severities, now):
+    """Delivery audit + audit-watch + verify over
+    PR #847 receipts, one MEM_READ action."""
+    def present(value):
+        return value not in (None, "")
+    if present(audit_watch_receipt) and not (
+            present(delivery_receipts) or
+            present(audit_result) or
+            present(previous_audit_watch)):
+        obj, error = _parse_audit_input(
+            "audit_watch_receipt", audit_watch_receipt)
+        if error:
+            return error
+        return _d847_verify(obj, "audit_watch_receipt")
+    if present(delivery_audit_receipt) and not (
+            present(delivery_receipts) or
+            present(audit_result) or
+            present(previous_audit_watch)):
+        obj, error = _parse_audit_input(
+            "delivery_audit_receipt",
+            delivery_audit_receipt)
+        if error:
+            return error
+        return _d847_verify(obj, "delivery_audit_receipt")
+    if present(previous_audit_watch) or \
+            present(audit_result):
+        previous_obj, error = _parse_audit_input(
+            "previous_audit_watch", previous_audit_watch)
+        if error:
+            return error
+        guard = _d724_secret_guard((
+            ("previous_audit_watch", previous_obj),))
+        if guard:
+            return guard
+        if present(audit_result):
+            audit_obj, error = _parse_audit_input(
+                "audit_result", audit_result)
+            if error:
+                return error
+            guard = _d724_secret_guard((
+                ("audit_result", audit_obj),))
+            if guard:
+                return guard
+            snapshot, _receipt, error_kind = \
+                _d847_snapshot_of(audit_obj)
+            if error_kind:
+                return _bad(
+                    "audit_result is not a hash-verified "
+                    "PR #847 delivery audit of this layer "
+                    f"({error_kind}; refused named, "
+                    "watch not claimed)")
+        else:
+            audit = _d847_audit(
+                delivery_receipts, prior_delivery,
+                audit_watch_result, audit_cooldown_s,
+                audit_as_of_epoch, now)
+            if not audit.get("ok"):
+                return audit
+            snapshot = audit["snapshot"]
+        return _d847_watch(
+            snapshot, previous_obj, label, ack_floor,
+            ack_drop, dead_growth, severities, now)
+    return _d847_audit(
+        delivery_receipts, prior_delivery,
+        audit_watch_result, audit_cooldown_s,
+        audit_as_of_epoch, now)
+
+
+
 def parse_ask(text: str) -> dict[str, Any]:
     t = " ".join((text or "").strip().split())
     if not t:
@@ -48992,6 +49977,17 @@ def parse_ask(text: str) -> dict[str, Any]:
                        ("bike", "bike"), ("cycl", "bike")):
         if word in low:
             profile = prof
+    m = re.search(
+        r"(?:watch|monitor|audit|verify)\s+"
+        r"(?:transit\s+)?"
+        r"(?:audit[-\s]watch\s+delivery\s+){14}"
+        r"audit[-\s]watch\s+summary\s+delivery"
+        r"(?:\s+(?:receipts?|findings?|watch|audit))?$",
+        t, re.I)
+    if m:
+        # PR #847 delivery audit+audit-watch+verify
+        # plain words: receipt-only, mode by params.
+        return {"action": _D847_ACTION}
     m = re.search(
         r"(?:deliver|verify)\s+(?:transit\s+)?"
         r"(?:audit[-\s]watch\s+delivery\s+){14}"
@@ -50321,6 +51317,20 @@ def route_place_chem(action: str = "status", query: str = "",
                     "named_dirty_advisory_never_gates_"
                     "verify_rederives_net_out_no_"
                     "external_send_claimed_no_fixed",
+                _D847_ACTION + "_findings":
+                    list(D847_DELIVERY_AUDIT_FINDINGS),
+                _D847_ACTION + "_events":
+                    list(
+                        D847_DELIVERY_AUDIT_WATCH_EVENTS),
+                _D847_ACTION + "_semantics_named":
+                    "delivery_audit_audit_watch_verify_"
+                    "sent_vs_plan_only_recount_delivery_"
+                    "keys_rederived_duplicates_counted_"
+                    "sealed_zero_thresholds_disabled_"
+                    "present_or_null_never_zero_filled_"
+                    "summary_only_dirty_gate_flagged_"
+                    "forged_critical_mem_read_get_pure_"
+                    "read_no_external_send_no_fixed",
                 "provenance": {"organ": "route_place_chem",
                                "action": "status",
                                "retrieved_at": now}}
@@ -50770,6 +51780,17 @@ def route_place_chem(action: str = "status", query: str = "",
         return _transit_d842_audit_watch_delivery(
             audit_watch_receipt, delivery_receipt,
             authorize, sender, now)
+    if action == _D847_ACTION:
+        return _transit_d847_delivery_audit_watch(
+            delivery_receipts, prior_delivery,
+            audit_watch_result, delivery_audit_receipt,
+            audit_result, previous_audit_watch,
+            audit_watch_receipt, audit_cooldown_s,
+            audit_as_of_epoch, audit_watch_label,
+            audit_watch_ack_rate_floor,
+            audit_watch_ack_rate_drop,
+            audit_watch_dead_letter_growth,
+            audit_watch_finding_severities, now)
     lim = _int("limit", limit, 1, MAX_LIMIT)
     if isinstance(lim, dict):
         return lim
@@ -51587,7 +52608,20 @@ def register(registry: Any) -> None:
             "external_send_claimed=false "
             "fixed_claimed=false, fixture!=live "
             "ack/watch!=fixed, receipt-only, "
-            "delivery POST-only) "
+            "delivery POST-only) + delivery audit + "
+            "audit-watch + verify over PR #847 "
+            "delivery receipts (one MEM_READ action, "
+            "actions 72 -> 73: sent vs plan-only "
+            "recount, delivery keys re-derived, "
+            "duplicate keys counted, sealed "
+            "thresholds zero-disabled named, "
+            "present-or-null totals/deltas never "
+            "zero-filled, summary-only/dirty-gate "
+            "mismatches flagged, forged claims "
+            "critical, external_send_claimed=false "
+            "fixed_claimed=false, fixture!=live "
+            "ack/watch!=fixed, receipt-only, GET "
+            "pure-read, no sender) "
             "(Transitous MOTIS "
             "GTFS+GTFS-RT, keyless; alerts composed from v6 "
             "stoptimes attachments, empty never proof none "
@@ -52010,6 +53044,7 @@ def register(registry: Any) -> None:
             _D793_ACTION: Capability.NET_OUT,
             _D820_ACTION: Capability.MEM_READ,
             _D842_ACTION: Capability.NET_OUT,
+            _D847_ACTION: Capability.MEM_READ,
             "isochrone": Capability.NET_OUT,
             "reachable": Capability.NET_OUT,
             "element": Capability.MEM_READ,
@@ -52148,6 +53183,7 @@ def register(registry: Any) -> None:
                         "geo." + _D793_ACTION,
                         "geo." + _D820_ACTION,
                         "geo." + _D842_ACTION,
+                        "geo." + _D847_ACTION,
                         "geo.isochrone", "geo.reachability",
                         "chem.element", "chem.compound",
                         "science.constant", "science.conversion"],
