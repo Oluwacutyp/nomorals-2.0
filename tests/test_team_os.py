@@ -6272,6 +6272,152 @@ class TeamOSTests(unittest.TestCase):
         self.assertIn("delivery_retention_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit", endpoint)
         self.assertIn("delivery_retention_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch", endpoint)
 
+    def _succ614_setup(self, path):
+        none_sent = self._succ603_delivered(path)
+        first = self._succ603_audit(path, none_sent)
+        self.assertTrue(first["ok"], first)
+        delivered = self._succ603_delivered(
+            path, sender=lambda p: {
+                "accepted": True, "receipt_id": "fx-succ-b"})
+        return first, delivered
+
+    def _succ614_deliver(self, path, first, delivered, **kw):
+        kw.setdefault("now", self.now + 5001000)
+        kw.setdefault("authorized", True)
+        kw.setdefault("member", "anu-muse")
+        kw.setdefault("recipients",
+                      [{"recipient": "merlin", "channel": "file"}])
+        kw.setdefault("cooldown_seconds", 3600)
+        return team_os(
+            action="delivery_retention_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery", audit=first,
+            audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery=delivered, path=path, **kw)
+
+    def test_retention_succ614_delivery_fixture_dedupe(self):
+        path, _envelope = self._live_delivered_board()
+        first, delivered = self._succ614_setup(path)
+        calls = []
+
+        def fixture_sender(packet):
+            calls.append(packet)
+            return {"accepted": True, "receipt_id": "fx-succ-3"}
+        result = self._succ614_deliver(
+            path, first, delivered,
+            delivery_sender={"file": fixture_sender})
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["outcomes"][0]["outcome"],
+                         "handed_off_fixture", result)
+        self.assertFalse(result["fixed_claimed"])
+        self.assertFalse(result["purge_performed"])
+        self.assertEqual(
+            result["summary"]["critical_findings_total"], 0)
+        self.assertFalse(
+            result["summary"]["critical_findings_present"])
+        self.assertEqual(
+            result["payload"]["critical_findings_total"], 0)
+        self.assertNotIn('"records":',
+                         json.dumps(calls[0]["payload"]))
+        again = self._succ614_deliver(
+            path, first, delivered, now=self.now + 5001100,
+            delivery_sender={"file": fixture_sender})
+        self.assertEqual(again["outcomes"][0]["outcome"],
+                         "duplicate_suppressed", again)
+        self.assertEqual(len(calls), 1)
+        verify = team_os(
+            action="delivery_retention_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify", audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery=result,
+            path=path, now=self.now + 5001200)
+        self.assertTrue(verify["ok"], verify)
+        self.assertTrue(verify["verified"], verify)
+        self.assertFalse(verify["fixed_claimed"])
+        self.assertTrue(team_module.team_os_is_write("delivery_retention_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery"))
+        self.assertFalse(team_module.team_os_is_write("delivery_retention_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify"))
+
+    def test_retention_succ614_delivery_no_seam_strict(self):
+        path, _envelope = self._live_delivered_board()
+        first, delivered = self._succ614_setup(path)
+        for bad in (False, "true", 1):
+            result = self._succ614_deliver(
+                path, first, delivered, authorized=bad)
+            self.assertFalse(result["ok"], bad)
+        result = self._succ614_deliver(path, first, delivered)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["outcomes"][0]["outcome"],
+                         "sender_not_injected", result)
+        self.assertFalse(result["fixed_claimed"])
+        self.assertFalse(result["purge_performed"])
+        plain = team_os(
+            action="plain", query="deliver sync delivery retention watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch",
+            audit=first, audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery=delivered, path=path,
+            now=self.now + 5001300)
+        self.assertFalse(plain["ok"], plain)
+        self.assertIn("strict-boolean authorization",
+                      plain["error"])
+
+    def test_retention_succ614_delivery_retry_dead_letter(self):
+        path, _envelope = self._live_delivered_board()
+        first, delivered = self._succ614_setup(path)
+        calls = []
+
+        def failing(packet):
+            calls.append(packet)
+            return {"accepted": False}
+        failing.evidence_class = "live"
+        result = self._succ614_deliver(
+            path, first, delivered, max_attempts=2,
+            delivery_sender={"file": failing})
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["outcomes"][0]["outcome"],
+                         "dead_lettered", result)
+        self.assertEqual(len(calls), 2)
+        verify = team_os(
+            action="delivery_retention_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify", audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery=result,
+            path=path, now=self.now + 5001400)
+        self.assertTrue(verify["verified"], verify)
+        softened = json.loads(json.dumps(result))
+        softened["summary"]["critical_findings_total"] = 7
+        softened["summary"]["critical_findings_present"] = True
+        bad = team_os(
+            action="delivery_retention_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify", audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery=softened,
+            path=path, now=self.now + 5001500)
+        self.assertFalse(bad["verified"], bad)
+        self.assertIn("critical_findings_recount_mismatch",
+                      bad["mismatches"])
+
+    def test_retention_succ614_delivery_forged_secret(self):
+        path, _envelope = self._live_delivered_board()
+        first, delivered = self._succ614_setup(path)
+        forged = {**first, "verdict": "forged_verdict"}
+        result = self._succ614_deliver(
+            path, forged, delivered,
+            delivery_sender={"file": lambda p: {"accepted": True}})
+        self.assertFalse(result["ok"], result)
+        secret_first = json.loads(json.dumps(first))
+        secret_first["findings"] = [{
+            "kind": "x",
+            "detail": "api_key=" + "sk-" + "live-" + "x" * 24}]
+        result = self._succ614_deliver(path, secret_first, delivered)
+        self.assertFalse(result["ok"], result)
+        self.assertNotIn("sk-live", json.dumps(result))
+        critical = json.loads(json.dumps(delivered))
+        critical["fixed_claimed"] = True
+        result = self._succ614_deliver(
+            path, first, critical,
+            delivery_sender={"file": lambda p: {
+                "accepted": True, "receipt_id": "fx-succ-c"}})
+        self.assertTrue(result["ok"], result)
+        self.assertGreater(
+            result["summary"]["critical_findings_total"], 0)
+        self.assertTrue(
+            result["summary"]["critical_findings_present"])
+        self.assertEqual(
+            result["payload"]["critical_findings_total"],
+            result["summary"]["critical_findings_total"])
+        import pathlib
+        endpoint = pathlib.Path(
+            "nomorals/api/devon_endpoints.py").read_text()
+        self.assertIn("delivery_retention_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery", endpoint)
+        self.assertIn("delivery_retention_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify", endpoint)
+
+
 
 class TeamOSBreakerRegressionTests(unittest.TestCase):
     """Striker BROKEN findings 1-10 on a2bb4cc, each test-pinned."""
