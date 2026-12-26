@@ -583,6 +583,22 @@ GRAPH_UNKNOWN_CEILING = {
 #: written, ceiling never raised; unkeyed sha256 is
 #: consistency, not authenticity. Recount delta-derived,
 #: CI-unproven named; baseline 16/171 unchanged.
+#: Delivery audit-watch delivery successor (stacked on
+#: PR #325): the pin is still owed, so the ceiling stays
+#: None and census stays 1187; never pin blindly. What
+#: lands instead is the delivery layer over PR #325
+#: audit-watch receipts: hash-verified watch (tamper
+#: refused, sender not called), allowlisted channels
+#: with masked/hashed targets, sealed spec, strict-bool
+#: authorize, injected sender only (CLI/surface
+#: plan-only named rung_down), dedupe/cooldown, bounded
+#: retry/dead-letter, hash-chained ack/nack/partial,
+#: fixture never live, ack never fixed, secret refusal
+#: no echo, proof encoded != handed_off != received !=
+#: acked, verify re-derives. Census never written,
+#: ceiling never raised; unkeyed sha256 is consistency,
+#: not authenticity. Recount delta-derived, CI-unproven
+#: named; baseline 16/171 unchanged.
 SCHEMA_DELEGATED_BASELINE_TOOLS = 16
 SCHEMA_DELEGATED_BASELINE_PARAMS = 171
 SCHEMA_HANDLER_CEILING = {
