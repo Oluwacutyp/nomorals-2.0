@@ -630,6 +630,8 @@ Tracked honestly in `ROADMAP.md`. Legend: ✅ implemented & tested · 🟡 imple
 
 Hardening audit-watch delivery audit-watch delivery audit-watch delivery audit-watch delivery (stacked on #333): hash-verified watch re-derived, allowlisted envelopes severity routing, no_change quiet, injected sender only plan-only rung-down named, strict-bool authorize, dedupe/cooldown without sender call, bounded retry/dead-letter, hash-chained receipts, fixture!=live ack!=fixed secret no echo, POST plan/deliver GET verify pure-read, plain-word plan-only, verify re-derives refusing forged authority, unkeyed sha256 consistency not authenticity; census unchanged 1188/83/13 delta-derived CI-unproven.
 
+Hardening audit-watch delivery audit-watch delivery audit-watch delivery audit-watch delivery audit (stacked on #342): read-only audit, hash recomputation, completeness, dedupe/cooldown, envelopes re-derived from hash-verified watch + sealed policy, fixture-as-live/ack-as-fixed/no_change-delivered critical, closed findings, secret no echo, plain-word + GET pure-read parity, plan/deliver POST-only preserved, verify re-derives refusing forged authority, unkeyed sha256 consistency not authenticity; census unchanged 1188/83/13 delta-derived CI-unproven.
+
 ---
 
 ## 13. Non-goals
