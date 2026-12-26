@@ -550,6 +550,26 @@ GRAPH_UNKNOWN_CEILING = {
 #: sha256 is consistency, not authenticity, named in
 #: every delivery receipt. Recount delta-derived,
 #: CI-unproven named; baseline 16/171 unchanged.
+#: Delivery audit successor (stacked on PR #302):
+#: the pin is still owed, so the ceiling stays None and
+#: census stays 1187. What lands instead is
+#: nomorals/tools/ceiling_pin_audit_watch_delivery_
+#: audit_watch_delivery_audit_watch_delivery_audit_watch_
+#: delivery_audit_watch_delivery_audit.py, the read-only
+#: audit + verify over PR #302 delivery receipts: every
+#: seal recomputed, ack/nack/partial/retry/dead-letter
+#: completeness re-derived (partial never rounded up to
+#: acked), dedupe/cooldown re-derived, proof encoded !=
+#: handed_off != received != acked with acked proof only
+#: on an acked live receipt with hashed ack ref, PR #286
+#: below-threshold movement presence audited, fixture-as-
+#: live and ack-as-fixed critical, closed findings, secret
+#: refusal no echo, caps refuse named, CLI verify-only,
+#: no sender called. The census is never written and no
+#: ceiling is ever raised; unkeyed sha256 is consistency,
+#: not authenticity, named in every audit receipt.
+#: Recount delta-derived, CI-unproven named; baseline
+#: 16/171 unchanged.
 SCHEMA_DELEGATED_BASELINE_TOOLS = 16
 SCHEMA_DELEGATED_BASELINE_PARAMS = 171
 SCHEMA_HANDLER_CEILING = {
