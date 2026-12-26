@@ -34,7 +34,7 @@ from ctypes import (
 )
 from pathlib import Path
 
-from .errors import NoSdkError
+from .errors import NoSdkError, require_sonames
 
 __all__ = [
     "SONAMES",
@@ -310,6 +310,10 @@ class K4aLibrary:
     """
 
     def __init__(self, path: str) -> None:
+        if not isinstance(path, (str, os.PathLike)) \
+                or not str(path).strip():
+            raise NoSdkError("libk4a path must be a library name")
+        path = str(path).strip()
         self.path = path
         self._lib = ctypes.CDLL(path)
         self.functions: list[str] = []
@@ -317,8 +321,8 @@ class K4aLibrary:
             func = getattr(self._lib, name, None)
             if func is None:
                 raise NoSdkError(
-                    f"{path} has no symbol {name}: not a k4a SDK "
-                    "library")
+                    f"{Path(path).name} has no symbol {name}: "
+                    "not a k4a SDK library")
             func.argtypes = argtypes
             func.restype = restype
             setattr(self, name, func)
@@ -334,20 +338,24 @@ def load_library(sonames: tuple[str, ...] = SONAMES) -> K4aLibrary:
 
     ``K4A_LIB`` names an explicit library path: when it is set it
     is authoritative — a path that does not exist fails loudly
-    naming it, instead of silently falling back to a different
+    by name, instead of silently falling back to a different
     library. Raises :class:`NoSdkError` naming every name tried
     when nothing loads.
     """
-    tried: list[str] = []
-    override_text = os.environ.get("K4A_LIB", "")
-    override = Path(override_text) if override_text else None
-    if override is not None:
-        if not override.exists():
+    # Wave 214: validate before any filesystem/library touch —
+    # a bare-string sonames char-splits, a blank K4A_LIB is no
+    # override at all (never a relative folder named spaces),
+    # and the override path itself is never echoed back.
+    names = require_sonames(sonames)
+    override_text = (os.environ.get("K4A_LIB") or "").strip()
+    if override_text:
+        override = Path(override_text).expanduser()
+        if not override.is_file():
             raise NoSdkError(
-                f"K4A_LIB points at a missing library: {override}")
-        tried.append(str(override))
+                "K4A_LIB points at a missing libk4a library")
         return K4aLibrary(str(override))
-    for name in sonames:
+    tried: list[str] = []
+    for name in names:
         tried.append(name)
         try:
             return K4aLibrary(name)

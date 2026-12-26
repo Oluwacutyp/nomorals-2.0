@@ -235,6 +235,11 @@ def _classify(exc: Exception) -> str:
     if kind.startswith("bad_") or kind in (
             "unknown_source", "source_closed"):
         return "bad_input"
+    if isinstance(exc, ValueError) and not kind:
+        # Wave 214: a plain ValueError from organ validation
+        # (unknown color_format and friends) is the caller's
+        # bad input, not an upstream failure.
+        return "bad_input"
     if kind in ("stale_channel",):
         return "refused"
     return "upstream"
@@ -1721,8 +1726,14 @@ def _legacy_delegate(action: str, node: str, args: dict,
                            kind=organ_kind or "rig_error")
         if action.startswith("kinect_"):
             from ..hardware.kinect.errors import KinectError
-            raise KinectError(message,
-                              kind=organ_kind or "failed")
+            # Wave 214: a bad_input refusal keeps its kind
+            # through the legacy delegate (CLI exit 2), instead
+            # of flattening to "failed" (exit 1).
+            raise KinectError(
+                message,
+                kind=organ_kind or (
+                    "bad_input" if result.get("error_kind")
+                    == "bad_input" else "failed"))
         if organ_kind:
             raise MocapError(message, kind=organ_kind)
         raise ValueError(message)

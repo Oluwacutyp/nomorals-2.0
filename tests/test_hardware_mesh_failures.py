@@ -23,7 +23,7 @@ from nomorals.agents.partner.runtime_robot import RuntimeRobotMixin
 # (tool module, sync fn, control method, tail that reaches the sync
 #  call, expected ledger site)
 CASES = [
-    ("nomorals.tools.kinect", "kinect_sync", "_control_kinect",
+    ("nomorals.tools.kinect", "kinect_query", "_control_kinect",
      "status", "hardware_mesh.kinect"),
     ("nomorals.tools.mesh", "mesh_sync", "_control_mesh",
      "nodes", "hardware_mesh.mesh"),

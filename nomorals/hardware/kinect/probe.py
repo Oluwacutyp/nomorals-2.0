@@ -21,7 +21,7 @@ from dataclasses import asdict, dataclass, field
 from .bindings import load_library
 from .device import DeviceConfig, KinectDevice
 from .enums import ColorResolution, DepthMode
-from .errors import KinectError
+from .errors import KinectError, require_int
 from .record import load_record_library
 
 __all__ = ["ProbeReport", "probe"]
@@ -102,8 +102,19 @@ def probe(frames: int = 0, timeout_ms: int = 1000,
 
     ``frames`` is how many real frames to capture from each device
     (0 = don't start the cameras, just enumerate + identify).
-    A missing SDK or device is reported, never raised.
+    A missing SDK or device is reported, never raised. Garbage
+    arguments are a different thing: frames/timeout/config are
+    validated before any library or device is touched, so
+    ``frames=True`` never captures one frame, ``timeout_ms=0``
+    is never widened, and ``config=False`` never silently
+    becomes the default config (wave 214).
     """
+    require_int(frames, "frames", minimum=0, maximum=100000)
+    require_int(timeout_ms, "timeout_ms", minimum=1,
+                maximum=3600000)
+    if config is not None and not isinstance(config, DeviceConfig):
+        raise KinectError("config must be a DeviceConfig",
+                          kind="bad_input")
     report = ProbeReport()
     try:
         record_lib = load_record_library()
@@ -142,7 +153,7 @@ def probe(frames: int = 0, timeout_ms: int = 1000,
                     entry["calibration_error"] = str(exc)
                 if frames > 0:
                     device.start_cameras(
-                        config or DeviceConfig())
+                        config if config is not None else DeviceConfig())
                     try:
                         got = 0
                         for _ in range(frames):

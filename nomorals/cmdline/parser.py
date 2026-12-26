@@ -7202,18 +7202,28 @@ def _build_cmd_kinect_135(sub: Any, _shared: dict[str, Any]) -> None:
     kinect_p = sub.add_parser("kinect", aliases=CLI_ALIASES["kinect"],
         help="Azure Kinect probe: SDK, devices, frames",
         description=("nm kinect status\n"
-                     "nm kinect probe [--frames N]\n"
+                     "nm kinect probe [--frames N] [--timeout-ms N]\n"
                      "nm kinect info\n"
                      "nm kinect parity\n"
+                     "nm kinect devices|device N|enums|enum NAME|config|"
+                     "libraries|attribution|home|actions\n"
                      "A missing SDK or device is a report, not a failure; "
                      "the record/playback half lives under nm mocap kinect."),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     kinect_p.add_argument("kinect_action", nargs="?", default="status",
-                          choices=["probe", "status", "info", "parity"],
+                          choices=["status", "home", "actions", "info",
+                                   "devices", "device", "enums", "enum",
+                                   "config", "libraries", "parity",
+                                   "attribution", "probe"],
                           help="Action to perform")
+    kinect_p.add_argument("kinect_arg", nargs="?", default=None,
+                          help="enum family, device index, or filter")
     kinect_p.add_argument("--frames", type=int, default=0,
                           help="frames to capture (probe)")
+    kinect_p.add_argument("--timeout-ms", type=int, default=None,
+                          dest="timeout_ms",
+                          help="capture timeout in ms (probe)")
     kinect_p.add_argument("--json", action="store_true",
                           help="Output as JSON")
 

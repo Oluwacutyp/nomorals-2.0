@@ -400,7 +400,9 @@ def _cmd_mocap_kinect(args: argparse.Namespace, context: Any) -> int:
             })
     except KinectError as exc:
         print(f"kinect: {exc}", file=sys.stderr)
-        return 1
+        # Wave 214: a bad_input refusal (unknown color_format
+        # and friends) is a usage error, exit 2 like ValueError.
+        return 2 if getattr(exc, "kind", "") == "bad_input" else 1
     except ValueError as exc:
         print(f"kinect: {exc}", file=sys.stderr)
         return 2

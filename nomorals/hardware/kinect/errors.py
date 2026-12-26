@@ -18,6 +18,9 @@ __all__ = [
     "PlaybackError",
     "RecordError",
     "SdkMismatchError",
+    "require_bool",
+    "require_int",
+    "require_sonames",
 ]
 
 
@@ -83,3 +86,52 @@ class PlaybackError(KinectError):
 
     def __init__(self, message: str) -> None:
         super().__init__(message, kind="playback_failed")
+
+
+def require_int(value: object, name: str, *, minimum: int,
+                maximum: int | None = None) -> int:
+    """A real int in range, or a named bad_input refusal.
+
+    Booleans, floats and strings (``"false"`` included) are
+    garbage here, never coerced: ``int(True)`` capturing one
+    frame and ``int("3")`` quietly working are how a caller's
+    type bug becomes hardware behaviour (wave 214).
+    """
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise KinectError(f"{name} must be an integer",
+                          kind="bad_input")
+    if value < minimum or (maximum is not None
+                           and value > maximum):
+        bound = (f"between {minimum} and {maximum}"
+                 if maximum is not None else f">= {minimum}")
+        raise KinectError(f"{name} must be {bound}",
+                          kind="bad_input")
+    return value
+
+
+def require_bool(value: object, name: str) -> bool:
+    """A real bool; the string ``"false"`` is truthy, so a
+    truthiness check would turn the IMU/sync ON (wave 214)."""
+    if not isinstance(value, bool):
+        raise KinectError(f"{name} must be true or false",
+                          kind="bad_input")
+    return value
+
+
+def require_sonames(sonames: object) -> tuple[str, ...]:
+    """Sonames as a sequence of names, never a bare string —
+    iterating ``"libk4a.so"`` tries one-character libraries
+    (wave 214 bare-string char-split fix)."""
+    if isinstance(sonames, (str, bytes)) or not isinstance(
+            sonames, (tuple, list)) or not sonames:
+        raise KinectError(
+            "sonames must be a non-empty list of library names",
+            kind="bad_input")
+    out = []
+    for name in sonames:
+        if not isinstance(name, str) or not name.strip():
+            raise KinectError(
+                "sonames must be a non-empty list of library "
+                "names", kind="bad_input")
+        out.append(name.strip())
+    return tuple(out)

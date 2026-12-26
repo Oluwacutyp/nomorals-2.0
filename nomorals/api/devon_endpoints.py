@@ -565,6 +565,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/cloudcam", "devon_cloudcam"),
     ("GET", "/v1/devon/facemcap", "devon_facemcap"),
     ("POST", "/v1/devon/facemcap", "devon_facemcap"),
+    ("GET", "/v1/devon/kinect", "devon_kinect"),
+    ("POST", "/v1/devon/kinect", "devon_kinect"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -802,6 +804,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/cloudcam": "Cloudcam start/stop/tick/stage/export/render/drop + reads (JSON {action, query, name, source, endpoint, path, output, view, width, height, capacity, limit, offset}; writes POST-only so a frames-file path, a ZeroMQ endpoint and an output path never ride a query string, width/height/capacity 0 refused and never widened, a failed load leaves the old stream running and export/render write atomically, no session/file 404, no frame/damaged file/symlinked input or output 403, missing pyzmq/Pillow or unwritable output 503, organ failure 502)",
     "GET /v1/devon/facemcap": "Facemcap status/home/actions/takes/take/frames/frame/morphs/unmapped/latest reads paged (?action=takes&limit=2&offset=2 | ?action=frames&name=<take> | ?action=status&name=<take>; registry reads create no take and materialise no default, unmapped morphs named, no take/frame/latest 404, provenance the owner's own recording and the shared process registry)",
     "POST /v1/devon/facemcap": "Facemcap load/drive/export/render/attach/drop + reads (JSON {action, query, name, path, mapping, root, fps, rig, render_dir, export, output, show, index, limit, offset}; writes POST-only so a recording/mapping/output path never rides a query string, fps 0 refused and never widened while frame index 0 is the first frame, mapping/root/fps belong to a .csv load only, a damaged replacement leaves the old take loaded and export/render write atomically, no take/rig/show/file/frame 404, damaged recording/mapping or symlinked input or output 403, missing Pillow or unwritable output 503, organ failure 502)",
+    "GET /v1/devon/kinect": "Kinect status/home/actions/info/devices/device/enums/enum/config/libraries/parity/attribution reads paged (?action=enums&limit=2&offset=2 | ?action=enum&name=depth_mode | ?action=device&index=0; reads create nothing and never start the cameras, a missing SDK/device is a report with sdk_present/device_count, device index 0 is the first device, no device 404, no SDK for a device read 503, provenance the owner's own sensor and SDK)",
+    "POST /v1/devon/kinect": "Kinect probe + reads (JSON {action, query, name, index, frames, timeout_ms, limit, offset}; probe POST-only so a frame count and capture timeout never ride a query string and cameras never start from a GET, frames 0 is enumeration-only while timeout_ms 0 is refused and never widened, frames/timeout_ms belong to probe only, no device 404, no SDK for a device read 503, organ failure 502)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -9355,6 +9359,95 @@ class DevonEndpoints:
                                 or "facemcap_failed"),
                             str(out.get("error")
                                 or "facemcap failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_kinect(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 214: composed kinect query; GET reads only
+        # (status/home/actions/info/devices/device/enums/enum/
+        # config/libraries/parity/attribution), probe POST-only
+        # so a frame count and a capture timeout never ride a
+        # query string and cameras never start from a GET.
+        # Home = NM_HOME or ~/.nomorals. Validation runs before
+        # any library, device or file is touched; a missing
+        # SDK/device is a 200 report, never a fake reading.
+        from types import SimpleNamespace
+        from nomorals.tools.kinect import (
+            kinect_is_write, kinect_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = {"action", "query", "name", "index", "frames",
+                   "timeout_ms", "limit", "offset"}
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(
+                400, "bad_input",
+                f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None \
+                and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input",
+                            "action must be a string")
+        action = str(raw_action or "status").strip().lower() \
+            .replace("-", "_")
+        if not is_post and kinect_is_write(action):
+            raise HttpError(
+                400, "bad_input",
+                f"kinect {action} is POST-only")
+        if not is_post:
+            content = sorted(set(src) - {"action", "query",
+                                         "name", "index",
+                                         "limit", "offset"})
+            if content:
+                raise HttpError(
+                    400, "bad_input",
+                    f"{', '.join(content)} is POST-only and never "
+                    "rides a query string")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0),
+                               ("index", None), ("frames", None),
+                               ("timeout_ms", None)):
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                fields[name_] = default
+                continue
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                fields[name_] = int(raw)
+            except (TypeError, ValueError):
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name_} must be an integer") from None
+            if isinstance(raw, str) and str(
+                    fields[name_]) != raw.strip().lstrip("+"):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+        for name_ in ("query", "name"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            fields[name_] = raw or ""
+        home = os.path.expanduser(
+            (os.environ.get("NM_HOME") or "").strip()
+            or "~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(
+            home_path=home))
+        out = kinect_query(
+            action=action, context=context, **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "unavailable": 503,
+                      "upstream": 502}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "kinect_failed"),
+                            str(out.get("error")
+                                or "kinect failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_hashcrack(self, request: Request) -> tuple[int, str, bytes]:

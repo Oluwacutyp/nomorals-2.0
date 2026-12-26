@@ -50,6 +50,8 @@ from .errors import (
     DeviceError,
     KinectError,
     NoDeviceError,
+    require_bool,
+    require_int,
 )
 from .frames import Capture, Frame
 
@@ -81,6 +83,32 @@ class DeviceConfig:
     wired_sync_mode: WiredSyncMode = WiredSyncMode.STANDALONE
     subordinate_delay_off_master_usec: int = 0
     disable_streaming_indicator: bool = False
+
+    def __post_init__(self) -> None:
+        # Wave 214: garbage types refused at construction,
+        # before any device is touched — "false" is truthy,
+        # True is 1, and int("720p")-style coercion would
+        # turn a caller's type bug into camera behaviour.
+        for fname, cls_ in (
+                ("color_format", ImageFormat),
+                ("color_resolution", ColorResolution),
+                ("depth_mode", DepthMode),
+                ("camera_fps", Fps),
+                ("wired_sync_mode", WiredSyncMode)):
+            if not isinstance(getattr(self, fname), cls_):
+                raise KinectError(
+                    f"{fname} must be a {cls_.__name__}",
+                    kind="bad_input")
+        require_bool(self.synchronized_images_only,
+                     "synchronized_images_only")
+        require_bool(self.disable_streaming_indicator,
+                     "disable_streaming_indicator")
+        require_int(self.depth_delay_off_color_usec,
+                    "depth_delay_off_color_usec",
+                    minimum=-2**31, maximum=2**31 - 1)
+        require_int(self.subordinate_delay_off_master_usec,
+                    "subordinate_delay_off_master_usec",
+                    minimum=0, maximum=2**32 - 1)
 
     @classmethod
     def disable_all(cls) -> DeviceConfig:
@@ -174,6 +202,13 @@ class KinectDevice:
 
     def __init__(self, lib: K4aLibrary | None = None,
                  index: int = 0) -> None:
+        # Wave 214: index/lib validated before the SDK loads —
+        # a negative index used to reach k4a_device_open, and
+        # a garbage lib failed later as an AttributeError.
+        require_int(index, "index", minimum=0)
+        if lib is not None and not isinstance(lib, K4aLibrary):
+            raise KinectError("lib must be a K4aLibrary",
+                              kind="bad_input")
         self._lib = lib if lib is not None else load_library()
         self.index = index
         self._handle: int | None = None
@@ -374,8 +409,13 @@ class KinectDevice:
 
     def start_cameras(self, config: DeviceConfig | None = None) -> None:
         """Start the cameras with ``config`` (defaults if omitted)."""
+        if config is not None and not isinstance(
+                config, DeviceConfig):
+            raise KinectError("config must be a DeviceConfig",
+                              kind="bad_input")
         handle = self._require_open()
-        cfg = (config or DeviceConfig()).to_ctypes()
+        cfg = (config if config is not None
+               else DeviceConfig()).to_ctypes()
         _check(self._lib.k4a_device_start_cameras(handle, byref(cfg)),
                "start cameras")
         self._cameras_started = True
@@ -395,10 +435,11 @@ class KinectDevice:
         (recording it, handing it to another SDK call) instead of
         the decoded frames :meth:`get_capture` returns.
         """
+        require_int(timeout_ms, "timeout_ms", minimum=1)
         handle = self._require_open()
         capture = ctypes.c_void_p()
         result = self._lib.k4a_device_get_capture(
-            handle, byref(capture), int(timeout_ms))
+            handle, byref(capture), timeout_ms)
         if result == 2:  # K4A_WAIT_RESULT_TIMEOUT
             yield None
             return
@@ -438,10 +479,11 @@ class KinectDevice:
     def get_imu_sample(self, timeout_ms: int = DEFAULT_TIMEOUT_MS
                        ) -> dict[str, object] | None:
         """Wait for one IMU sample; None on timeout."""
+        require_int(timeout_ms, "timeout_ms", minimum=1)
         handle = self._require_open()
         sample = ImuSample()
         result = self._lib.k4a_device_get_imu_sample(
-            handle, byref(sample), int(timeout_ms))
+            handle, byref(sample), timeout_ms)
         if result == 2:  # K4A_WAIT_RESULT_TIMEOUT
             return None
         if result != 0:

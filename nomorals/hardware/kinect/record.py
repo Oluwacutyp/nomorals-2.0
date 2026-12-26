@@ -67,9 +67,13 @@ from .enums import (
     WiredSyncMode,
 )
 from .errors import (
+    KinectError,
     NoSdkError,
     PlaybackError,
     RecordError,
+    require_bool,
+    require_int,
+    require_sonames,
 )
 from .frames import Capture, Frame
 
@@ -111,9 +115,33 @@ def validate_tag_name(name: str) -> str:
     """Enforce the SDK's tag/track naming rule, failing fast."""
     if not isinstance(name, str) or not _TAG_NAME_RE.match(name):
         raise RecordError(
-            "tag and track names must be ALL CAPS and only contain "
-            f"A-Z, 0-9, '-' and '_', got {name!r}")
+            "tag and track names must be ALL CAPS and only "
+            "contain A-Z, 0-9, '-' and '_'")
     return name
+
+
+def _require_recording_path(path: object) -> Path:
+    """Validate a recording path before any library/file touch.
+
+    Garbage types, blanks and symlinks are refused by name and
+    the path itself is never echoed (wave 214; the mocap
+    bridge already refused symlinked outputs — the organ now
+    refuses them for every caller, and a symlinked playback
+    input likewise).
+    """
+    if not isinstance(path, (str, os.PathLike)) \
+            or not str(path).strip():
+        raise KinectError("recording path must be a file path",
+                          kind="bad_input")
+    target = Path(str(path).strip()).expanduser()
+    if target.is_symlink():
+        raise KinectError(
+            "refusing to use a symlinked recording path",
+            kind="symlink_path")
+    if target.is_dir():
+        raise KinectError(
+            "recording path is a directory", kind="bad_input")
+    return target
 
 
 class StreamResult(IntEnum):
@@ -282,6 +310,11 @@ class K4aRecordLibrary:
     """
 
     def __init__(self, path: str) -> None:
+        if not isinstance(path, (str, os.PathLike)) \
+                or not str(path).strip():
+            raise NoSdkError(
+                "libk4arecord path must be a library name")
+        path = str(path).strip()
         self.path = path
         self._lib = ctypes.CDLL(path)
         self.functions: list[str] = []
@@ -289,8 +322,8 @@ class K4aRecordLibrary:
             func = getattr(self._lib, name, None)
             if func is None:
                 raise NoSdkError(
-                    f"{path} has no symbol {name}: not a k4a record "
-                    "library")
+                    f"{Path(path).name} has no symbol {name}: "
+                    "not a k4a record library")
             func.argtypes = argtypes
             func.restype = restype
             setattr(self, name, func)
@@ -307,26 +340,31 @@ def load_record_library(sonames: tuple[str, ...] = RECORD_SONAMES
     different library. Raises :class:`NoSdkError` naming every
     name tried when nothing loads.
     """
-    tried: list[str] = []
-    override_text = os.environ.get("K4A_RECORD_LIB", "")
-    override = Path(override_text) if override_text else None
-    if override is not None:
-        if not override.exists():
+    # Wave 214: same loader discipline as libk4a — sonames
+    # validated before any touch (no bare-string char-split),
+    # a blank override is no override, path never echoed.
+    names = require_sonames(sonames)
+    override_text = (os.environ.get("K4A_RECORD_LIB")
+                     or "").strip()
+    if override_text:
+        override = Path(override_text).expanduser()
+        if not override.is_file():
             raise NoSdkError(
-                "K4A_RECORD_LIB points at a missing library: "
-                f"{override}")
-        tried.append(str(override))
+                "K4A_RECORD_LIB points at a missing "
+                "libk4arecord library")
         return K4aRecordLibrary(str(override))
-    for name in sonames:
+    tried: list[str] = []
+    for name in names:
         tried.append(name)
         try:
             return K4aRecordLibrary(name)
         except (OSError, NoSdkError):
             continue
     raise NoSdkError(
-        "libk4arecord not found (tried: " + ", ".join(tried) + "). "
-        "Install the Azure Kinect Sensor SDK (libk4arecord1.4) or "
-        "set K4A_RECORD_LIB to the library path.")
+        "libk4arecord not found (tried: " + ", ".join(tried)
+        + "). Install the Azure Kinect Sensor SDK "
+        "(libk4arecord1.4) or set K4A_RECORD_LIB to the "
+        "library path.")
 
 
 def _check(result: int, what: str) -> None:
@@ -466,9 +504,41 @@ class Recorder:
         """
         from .device import DeviceConfig
 
+        # Wave 214: everything validated before the library
+        # loads or a directory/file is created — a garbage
+        # config/tags/path leaves nothing behind.
+        target = _require_recording_path(path)
+        if config is not None and not isinstance(
+                config, DeviceConfig):
+            raise KinectError("config must be a DeviceConfig",
+                              kind="bad_input")
+        if lib is not None and not isinstance(
+                lib, K4aRecordLibrary):
+            raise KinectError("lib must be a K4aRecordLibrary",
+                              kind="bad_input")
+        if k4a_lib is not None and not isinstance(
+                k4a_lib, K4aLibrary):
+            raise KinectError("k4a_lib must be a K4aLibrary",
+                              kind="bad_input")
+        if device_handle is not None:
+            require_int(device_handle, "device_handle",
+                        minimum=1)
+        tag_rows = []
+        if tags is not None:
+            if not isinstance(tags, dict):
+                raise KinectError(
+                    "tags must be a mapping of name to value",
+                    kind="bad_input")
+            for tag_name, tag_value in tags.items():
+                validate_tag_name(tag_name)
+                if not isinstance(tag_value, str):
+                    raise KinectError(
+                        "tag values must be strings",
+                        kind="bad_input")
+                tag_rows.append((tag_name, tag_value))
         record_lib = lib if lib is not None else load_record_library()
-        cfg = (config or DeviceConfig()).to_ctypes()
-        target = Path(path).expanduser()
+        cfg = (config if config is not None
+               else DeviceConfig()).to_ctypes()
         target.parent.mkdir(parents=True, exist_ok=True)
         handle = c_void_p()
         result = record_lib.k4a_record_create(
@@ -476,11 +546,11 @@ class Recorder:
             byref(handle))
         if result != 0 or not handle.value:
             raise RecordError(
-                f"could not create recording {target} "
+                "could not create the recording "
                 f"(k4a result {result})")
         recorder = cls(record_lib, str(target), handle.value,
                        k4a_lib=k4a_lib)
-        for name, value in (tags or {}).items():
+        for name, value in tag_rows:
             recorder.add_tag(name, value)
         return recorder
 
@@ -754,17 +824,26 @@ class Playback:
              record_lib: K4aRecordLibrary | None = None,
              k4a_lib: K4aLibrary | None = None) -> Playback:
         """Open an existing recording file for reading."""
+        target = _require_recording_path(path)
+        if record_lib is not None and not isinstance(
+                record_lib, K4aRecordLibrary):
+            raise KinectError(
+                "record_lib must be a K4aRecordLibrary",
+                kind="bad_input")
+        if k4a_lib is not None and not isinstance(
+                k4a_lib, K4aLibrary):
+            raise KinectError("k4a_lib must be a K4aLibrary",
+                              kind="bad_input")
         lib = record_lib if record_lib is not None \
             else load_record_library()
-        target = Path(path).expanduser()
-        if not target.exists():
-            raise FileNotFoundError(f"no recording at {target}")
+        if not target.is_file():
+            raise FileNotFoundError("no recording at that path")
         handle = c_void_p()
         result = lib.k4a_playback_open(
             os.fsencode(str(target)), byref(handle))
         if result != 0 or not handle.value:
             raise PlaybackError(
-                f"could not open recording {target} "
+                "could not open the recording "
                 f"(k4a result {result})")
         return cls(lib, str(target), handle.value, k4a_lib=k4a_lib)
 
@@ -1076,12 +1155,33 @@ def record_live(path: str, frames: int = 30, *,
     """
     from .device import DeviceConfig, KinectDevice
 
-    if frames < 0:
-        raise RecordError("frames must be 0 or more")
+    # Wave 214: validate everything before a library loads, a
+    # device opens or a file is created — frames=True/"30",
+    # imu="false" (truthy!), tags as a bare string (char-split
+    # keys) and config=False (silent default) all refuse here.
+    require_int(frames, "frames", minimum=0, maximum=1000000)
+    require_int(device_index, "device_index", minimum=0)
+    require_int(timeout_ms, "timeout_ms", minimum=1,
+                maximum=3600000)
+    require_bool(imu, "imu")
+    _require_recording_path(path)
+    if config is not None and not isinstance(config, DeviceConfig):
+        raise KinectError("config must be a DeviceConfig",
+                          kind="bad_input")
+    if tags is not None:
+        if not isinstance(tags, dict):
+            raise KinectError(
+                "tags must be a mapping of name to value",
+                kind="bad_input")
+        for tag_name, tag_value in tags.items():
+            validate_tag_name(tag_name)
+            if not isinstance(tag_value, str):
+                raise KinectError("tag values must be strings",
+                                  kind="bad_input")
     record = record_lib if record_lib is not None \
         else load_record_library()
     k4a = lib if lib is not None else load_library()
-    cfg = config or DeviceConfig()
+    cfg = config if config is not None else DeviceConfig()
     device = KinectDevice.open(device_index, lib=k4a)
     timed_out = False
     try:
@@ -1120,7 +1220,7 @@ def record_live(path: str, frames: int = 30, *,
             "frames_written": recorder.frames_written,
             "imu_samples": recorder.imu_samples_written,
             "timed_out": timed_out,
-            "tags": dict(tags or {}),
+            "tags": dict(tags) if tags is not None else {},
         }
     finally:
         device.close()

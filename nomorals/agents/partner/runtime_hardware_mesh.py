@@ -31,34 +31,59 @@ class RuntimeHardwareMeshMixin:
         /kinect probe [frames N]       full probe, capture N frames
         /kinect info                   SDK paths + record/playback
         /kinect parity                 binding parity, no device needed
+        /kinect devices|device N|enums|enum NAME|config|libraries|
+                attribution|home|actions
+                                        paged plain-words reads
+
+        Wave 214: delegates to kinect_query — the same composed
+        organ the brain tool, CLI and endpoint drive — legacy
+        chat shapes kept.
         """
-        from ...tools.kinect import kinect_sync
+        from ...tools.kinect import kinect_query
 
         parts = (tail or "").split()
         verb = parts[0].lower() if parts else "status"
+        rest = parts[1:]
+        if verb not in ("status", "home", "actions", "info",
+                        "devices", "device", "enums", "enum",
+                        "config", "libraries", "parity",
+                        "attribution", "probe"):
+            return self._control_kinect_help()
         try:
-            if verb in ("status", "info", "parity"):
-                result = kinect_sync(action=verb)
-            elif verb == "probe":
+            kwargs: dict[str, Any] = {"limit": 100}
+            if verb == "probe":
                 frames = 0
-                if len(parts) > 2 and parts[1] == "frames":
-                    try:
-                        frames = int(parts[2])
-                    except ValueError:
+                if rest:
+                    if len(rest) != 2 or rest[0] != "frames":
                         return self._control_kinect_help()
-                result = kinect_sync(action="probe",
-                                     params={"frames": frames})
-            else:
-                return self._control_kinect_help()
+                    try:
+                        frames = int(rest[1])
+                    except ValueError:
+                        return ("kinect: the frame count must "
+                                "be a whole number")
+                kwargs["frames"] = frames
+            elif verb == "enum":
+                if len(rest) != 1:
+                    return self._control_kinect_help()
+                kwargs["name"] = rest[0]
+            elif verb == "device":
+                if len(rest) != 1:
+                    return self._control_kinect_help()
+                try:
+                    kwargs["index"] = int(rest[0])
+                except ValueError:
+                    return ("kinect: the device index must "
+                            "be a whole number")
+            elif rest:
+                if len(rest) != 1 or verb in (
+                        "status", "info", "home"):
+                    return self._control_kinect_help()
+                kwargs["query"] = rest[0]
+            result = kinect_query(verb, **kwargs)
+            if not result.get("ok"):
+                return f"kinect: {result.get('error') or 'failed'}"
             if verb == "parity":
-                if not result.get("ok"):
-                    return ("kinect parity: FAILED — "
-                            f"{', '.join(result.get('failed', []))}")
-                return ("kinect parity: OK — "
-                        f"{result.get('passed', 0)} of "
-                        f"{result.get('total', 0)} cases passed"
-                        + (f", {len(result.get('skipped', []))} skipped"
-                           if result.get("skipped") else ""))
+                return result["reply"]
             if verb == "info":
                 lines = ["kinect:"]
                 lines.append(
@@ -71,10 +96,12 @@ class RuntimeHardwareMeshMixin:
                 if note:
                     lines.append(f"  {note}")
                 return "\n".join(lines)
-            summary = result.get("summary") or ""
-            return f"kinect probe:\n{summary}" if summary else (
-                "kinect: no SDK and no device — "
-                f"{result.get('sdk_error')}")
+            if verb in ("status", "probe"):
+                summary = result.get("summary") or ""
+                return f"kinect probe:\n{summary}" if summary else (
+                    "kinect: no SDK and no device — "
+                    f"{result.get('sdk_error')}")
+            return result.get("reply") or "kinect: ok"
         except Exception as exc:  # noqa: BLE001 - chat replies, never traces
             record_failure("hardware_mesh.kinect", exc)
             _log.exception("kinect command failed: %s", exc)
@@ -86,7 +113,9 @@ class RuntimeHardwareMeshMixin:
             "/kinect status\n"
             "/kinect probe [frames N]\n"
             "/kinect info\n"
-            "/kinect parity")
+            "/kinect parity\n"
+            "/kinect devices | device N | enums | enum NAME | "
+            "config | libraries | attribution | home | actions")
 
     # ── hardware: /hardware ──────────────────────────────────────
     def _control_hardware(self, tail: str, chat_key: str,
