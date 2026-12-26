@@ -28,9 +28,10 @@ The brain tools (``tools/breach.py``) and the OSINT email check
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import json
+import math
+import re
 import time
 import urllib.parse
 from collections.abc import Callable
@@ -51,6 +52,8 @@ __all__ = [
     "ensure_breach_watch_job",
     "format_breach_reply",
     "run_breach_watch_tick_once",
+    "valid_breach_address",
+    "valid_breach_target",
 ]
 
 _PWNED_RANGE_URL = "https://api.pwnedpasswords.com/range/{prefix}"
@@ -71,6 +74,77 @@ _STATE_NAME = "breach_watch.json"
 Fetcher = Callable[[str, dict[str, str] | None], tuple[int, str]]
 
 
+# ── target shape ───────────────────────────────────────────────────────────
+# One strict shape gate for every surface (organ, brain tools, query,
+# endpoint, watcher store): an address is an email with exactly one
+# ``@`` and a dotted domain; a target is that or a bare dotted domain.
+# No spaces, no scheme, no path — those are caller mistakes, refused
+# by name before any key check or network touch, never coerced.
+
+_LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$")
+_LOCAL = re.compile(r"^[a-z0-9.!#$%&'*+\-/=?^_`{|}~]+$")
+
+
+def _valid_domain(domain: str) -> bool:
+    if not domain or len(domain) > 253 or "." not in domain:
+        return False
+    labels = domain.split(".")
+    if len(labels) < 2:
+        return False
+    for label in labels:
+        if not 1 <= len(label) <= 63 or not _LABEL.match(label):
+            return False
+    tld = labels[-1]
+    return len(tld) >= 2 and tld.isalpha()
+
+
+def valid_breach_address(target: Any) -> bool:
+    """True only for a strict email address (one ``@``, dotted domain)."""
+    if not isinstance(target, str):
+        return False
+    address = target.strip().lower()
+    if not address or len(address) > 254:
+        return False
+    if any(ch.isspace() for ch in address) or "://" in address:
+        return False
+    if address.count("@") != 1:
+        return False
+    local, _, domain = address.partition("@")
+    if not 1 <= len(local) <= 64 or not _LOCAL.match(local):
+        return False
+    if local.startswith(".") or local.endswith(".") or ".." in local:
+        return False
+    return _valid_domain(domain)
+
+
+def valid_breach_target(target: Any) -> bool:
+    """True for a strict email address or a bare dotted domain."""
+    if not isinstance(target, str):
+        return False
+    value = target.strip().lower()
+    if not value or any(ch.isspace() for ch in value) \
+            or "://" in value:
+        return False
+    if "@" in value:
+        return valid_breach_address(value)
+    return _valid_domain(value)
+
+
+def _clean_classes(value: Any) -> tuple[str, ...]:
+    """Data classes: a bare string is ONE class (never its
+    characters); a list keeps its string entries; anything else
+    is no classes — garbage is skipped, never stringified."""
+    if isinstance(value, str):
+        return (value,) if value.strip() else ()
+    if not isinstance(value, list):
+        return ()
+    return tuple(c for c in value if isinstance(c, str) and c.strip())
+
+
+def _str_field(value: Any) -> str:
+    return value if isinstance(value, str) else ""
+
+
 # ── records ────────────────────────────────────────────────────────────────
 
 
@@ -84,31 +158,43 @@ class BreachRecord:
     source: str = "haveibeenpwned"
 
     def to_dict(self) -> dict[str, Any]:
+        classes = self.data_classes
+        if isinstance(classes, str):
+            clean: tuple[str, ...] = (classes,) if classes.strip() else ()
+        elif isinstance(classes, (list, tuple)):
+            clean = tuple(c for c in classes
+                          if isinstance(c, str) and c.strip())
+        else:
+            clean = ()
         return {
-            "name": self.name,
-            "date": self.date,
-            "data_classes": list(self.data_classes),
-            "source": self.source,
+            "name": _str_field(self.name),
+            "date": _str_field(self.date),
+            "data_classes": list(clean),
+            "source": _str_field(self.source) or "haveibeenpwned",
         }
 
     @classmethod
-    def from_dict(cls, row: dict[str, Any]) -> BreachRecord:
-        classes = row.get("data_classes") or []
+    def from_dict(cls, row: Any) -> BreachRecord:
+        if not isinstance(row, dict):
+            return cls(name="")
         return cls(
-            name=str(row.get("name") or ""),
-            date=str(row.get("date") or ""),
-            data_classes=tuple(str(c) for c in classes),
-            source=str(row.get("source") or "haveibeenpwned"),
+            name=_str_field(row.get("name")),
+            date=_str_field(row.get("date")),
+            data_classes=_clean_classes(row.get("data_classes")),
+            source=_str_field(row.get("source")) or "haveibeenpwned",
         )
 
     @classmethod
-    def from_hibp(cls, row: dict[str, Any]) -> BreachRecord:
-        classes = row.get("DataClasses") or []
-        date = str(row.get("BreachDate") or row.get("PublishedDate") or "")[:10]
+    def from_hibp(cls, row: Any) -> BreachRecord:
+        if not isinstance(row, dict):
+            return cls(name="")
+        name = _str_field(row.get("Name")) or _str_field(row.get("Title"))
+        date = (_str_field(row.get("BreachDate"))
+                or _str_field(row.get("PublishedDate")))[:10]
         return cls(
-            name=str(row.get("Name") or row.get("Title") or ""),
+            name=name,
             date=date,
-            data_classes=tuple(str(c) for c in classes),
+            data_classes=_clean_classes(row.get("DataClasses")),
         )
 
 
@@ -129,19 +215,44 @@ def _fetch(fetcher: Fetcher | None) -> Fetcher:
 
 
 def _hibp_key_from_context(context: Any) -> str:
-    settings = getattr(context, "settings", None) if context else None
-    if settings is None:
+    try:
+        settings = getattr(context, "settings", None) if context else None
+        if settings is None:
+            return ""
+        osint = getattr(settings, "osint", None)
+        if osint is None:
+            return ""
+        key = getattr(osint, "hibp_key", "")
+    except Exception:  # noqa: BLE001 - a broken context is no key
         return ""
-    osint = getattr(settings, "osint", None)
-    if osint is None:
-        return ""
-    return str(getattr(osint, "hibp_key", "") or "")
+    return key.strip() if isinstance(key, str) else ""
+
+
+def _fetch_checked(fetcher: Fetcher | None, url: str,
+                   headers: dict[str, str],
+                   service: str) -> tuple[int, str] | str:
+    """One fetch, shape-checked: a fetcher that returns anything
+    but ``(int status, str body)`` is upstream garbage, named —
+    never unpacked blind, never coerced."""
+    try:
+        result = _fetch(fetcher)(url, headers)
+    except Exception as exc:  # noqa: BLE001 - dead network is a fact
+        return f"{service} lookup failed: {exc}"
+    if not isinstance(result, tuple) or len(result) != 2:
+        return (f"{service} upstream returned garbage "
+                "(expected a (status, body) pair)")
+    status, body = result
+    if isinstance(status, bool) or not isinstance(status, int):
+        return f"{service} upstream returned a garbage status"
+    if not isinstance(body, str):
+        return f"{service} upstream returned a garbage body"
+    return status, body
 
 
 # ── password check (k-anonymity) ───────────────────────────────────────────
 
 
-def check_password(password: str, *,
+def check_password(password: Any, *,
                     fetcher: Fetcher | None = None) -> dict[str, Any]:
     """Has this password appeared in a known breach?
 
@@ -149,23 +260,29 @@ def check_password(password: str, *,
     ``api.pwnedpasswords.com/range/<prefix>``; suffixes match
     client-side. The password and the full hash never leave this
     function — they are not stored, not logged, not returned.
-    Never raises: a dead network is ``ok: False`` with the error.
+    The password is hashed exactly as given (a spaces-only
+    password is a password); a non-string is refused by name,
+    never coerced. Never raises: a dead network or a garbage
+    upstream reply is ``ok: False`` with the error named.
     """
-    password = password or ""
+    if not isinstance(password, str):
+        return {"ok": False, "kind": "password", "pwned": False,
+                "count": 0, "prefix": "",
+                "error": "password must be a string"}
     if not password:
         return {"ok": False, "kind": "password", "pwned": False,
                 "count": 0, "prefix": "",
                 "error": "breach check needs a password"}
     digest = hashlib.sha1(password.encode("utf-8")).hexdigest().upper()
     prefix, suffix = digest[:5], digest[5:]
-    try:
-        status, body = _fetch(fetcher)(
-            _PWNED_RANGE_URL.format(prefix=prefix),
-            {"User-Agent": _UA, "Accept": "text/plain"})
-    except Exception as exc:  # noqa: BLE001 - dead network is a fact
+    fetched = _fetch_checked(
+        fetcher, _PWNED_RANGE_URL.format(prefix=prefix),
+        {"User-Agent": _UA, "Accept": "text/plain"},
+        "pwned-passwords")
+    if isinstance(fetched, str):
         return {"ok": False, "kind": "password", "pwned": False,
-                "count": 0, "prefix": prefix,
-                "error": f"pwned-passwords lookup failed: {exc}"}
+                "count": 0, "prefix": prefix, "error": fetched}
+    status, body = fetched
     if status != 200:
         return {"ok": False, "kind": "password", "pwned": False,
                 "count": 0, "prefix": prefix,
@@ -175,9 +292,12 @@ def check_password(password: str, *,
         if ":" not in line:
             continue
         got, _, num = line.strip().partition(":")
-        if got.strip().upper() == suffix:
-            with contextlib.suppress(ValueError):
-                count = int(num.strip())
+        if got.strip().upper() == suffix:  # exact suffix match only
+            try:
+                parsed = int(num.strip())
+            except ValueError:
+                parsed = 0  # garbage count is no count
+            count = parsed if parsed > 0 else 0
             break
     return {"ok": True, "kind": "password", "pwned": count > 0,
             "count": count, "prefix": prefix, "error": ""}
@@ -186,21 +306,37 @@ def check_password(password: str, *,
 # ── account check (official HIBP v3) ───────────────────────────────────────
 
 
-def check_account(target: str, *, key: str = "",
+def check_account(target: Any, *, key: Any = "",
                   fetcher: Fetcher | None = None) -> dict[str, Any]:
     """Has this email/domain appeared in a known breach?
 
     Full breach objects (no truncate): every hit names the breach,
-    its date and the data classes exposed. 404 means clean. Without
-    a key this refuses in words and names ``NM_OSINT_HIBP_KEY``.
-    Never raises.
+    its date and the data classes exposed. 404 means clean. The
+    target shape is validated first — before the key check and
+    before any network touch — and non-string target/key are
+    refused by name, never coerced. Without a key this refuses
+    in words and names ``NM_OSINT_HIBP_KEY``. Never raises.
     """
-    target = (target or "").strip().lower()
+    if not isinstance(target, str):
+        return {"ok": False, "kind": "account", "target": "",
+                "pwned": False, "count": 0, "breaches": [],
+                "error": "target must be a string (an email or domain)"}
+    target = target.strip().lower()
     if not target:
         return {"ok": False, "kind": "account", "target": target,
                 "pwned": False, "count": 0, "breaches": [],
                 "error": "breach check needs an email or domain"}
-    key = (key or "").strip()
+    if not valid_breach_target(target):
+        return {"ok": False, "kind": "account", "target": target,
+                "pwned": False, "count": 0, "breaches": [],
+                "error": ("not a valid email or domain — give one "
+                          "email (ada@example.com) or one dotted "
+                          "domain (example.com), no spaces or scheme")}
+    if not isinstance(key, str):
+        return {"ok": False, "kind": "account", "target": target,
+                "pwned": False, "count": 0, "breaches": [],
+                "error": "HIBP API key must be a string"}
+    key = key.strip()
     if not key:
         return {"ok": False, "kind": "account", "target": target,
                 "pwned": False, "count": 0, "breaches": [],
@@ -210,15 +346,15 @@ def check_account(target: str, *, key: str = "",
     is_domain = "@" not in target
     template = _HIBP_DOMAIN_URL if is_domain else _HIBP_ACCOUNT_URL
     url = template.format(target=urllib.parse.quote(target))
-    try:
-        status, body = _fetch(fetcher)(url, {
-            "User-Agent": _UA, "hibp-api-key": key,
-            "Accept": "application/json",
-        })
-    except Exception as exc:  # noqa: BLE001 - dead network is a fact
+    fetched = _fetch_checked(fetcher, url, {
+        "User-Agent": _UA, "hibp-api-key": key,
+        "Accept": "application/json",
+    }, "HIBP")
+    if isinstance(fetched, str):
         return {"ok": False, "kind": "account", "target": target,
                 "pwned": False, "count": 0, "breaches": [],
-                "error": f"HIBP lookup failed: {exc}"}
+                "error": fetched}
+    status, body = fetched
     if status == 404:
         return {"ok": True, "kind": "account", "target": target,
                 "pwned": False, "count": 0, "breaches": [],
@@ -233,9 +369,22 @@ def check_account(target: str, *, key: str = "",
         return {"ok": False, "kind": "account", "target": target,
                 "pwned": False, "count": 0, "breaches": [],
                 "error": f"HIBP returned unparseable data: {exc}"}
-    rows = data if isinstance(data, list) else data.get("Breaches", [])
-    records = [BreachRecord.from_hibp(b) for b in rows
-               if isinstance(b, dict) and (b.get("Name") or b.get("Title"))]
+    if isinstance(data, list):
+        rows = data
+    elif isinstance(data, dict) and isinstance(data.get("Breaches"), list):
+        rows = data["Breaches"]
+    else:
+        return {"ok": False, "kind": "account", "target": target,
+                "pwned": False, "count": 0, "breaches": [],
+                "error": ("HIBP returned unparseable data: expected a "
+                          "list of breaches")}
+    records = []
+    for row in rows:  # garbage rows are skipped, never fatal
+        if not isinstance(row, dict):
+            continue
+        record = BreachRecord.from_hibp(row)
+        if record.name.strip():
+            records.append(record)
     return {"ok": True, "kind": "account", "target": target,
             "pwned": bool(records), "count": len(records),
             "breaches": [r.to_dict() for r in records],
@@ -248,20 +397,53 @@ def check_account(target: str, *, key: str = "",
 
 
 def _default_state_path(context: Any) -> Path | None:
-    settings = getattr(context, "settings", None) if context else None
-    if settings is None:
+    try:
+        settings = getattr(context, "settings", None) if context else None
+        if settings is None:
+            return None
+        home = getattr(settings, "home_path", None) \
+            or getattr(settings, "home", None)
+    except Exception:  # noqa: BLE001 - a broken context is no home
         return None
-    home = getattr(settings, "home_path", None) or getattr(settings, "home", None)
-    if not home:
+    if not isinstance(home, (str, Path)) or not str(home).strip():
         return None
     return Path(home) / "data" / _STATE_NAME
+
+
+def _clean_last_check(value: Any) -> float | None:
+    """A stored timestamp: only a finite, non-negative number is
+    one; bool/garbage/negative/non-finite is 'never checked'."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not math.isfinite(value) or value < 0:
+        return None
+    return float(value)
+
+
+def _clean_records(records: Any) -> list[BreachRecord]:
+    if not isinstance(records, (list, tuple)):
+        return []
+    out = []
+    for row in records:
+        if isinstance(row, BreachRecord):
+            record = row
+        elif isinstance(row, dict):
+            record = BreachRecord.from_dict(row)
+        else:
+            continue
+        if isinstance(record.name, str) and record.name.strip():
+            out.append(record)
+    return out
 
 
 class BreachWatchStore:
     """Durable watched-address list + seen-breach journal (atomic JSON).
 
     The journal stores breach NAMES only — never a password, never a
-    hash, never credential content of any kind.
+    hash, never credential content of any kind. Reads never create
+    the file or its directory; a corrupt state file is sanitized
+    field by field on load (garbage shapes are dropped, valid
+    entries survive), never crashed on and never coerced.
     """
 
     def __init__(self, path: str | Path):
@@ -269,20 +451,42 @@ class BreachWatchStore:
 
     # -- persistence ------------------------------------------------------
     def _load(self) -> dict[str, Any]:
+        empty: dict[str, Any] = {"watched": [], "seen": {},
+                                 "last_check": None}
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
         except Exception:  # noqa: BLE001 - no state is a fact, not an error
-            return {"watched": [], "seen": {}, "last_check": None}
+            return empty
         if not isinstance(raw, dict):
-            return {"watched": [], "seen": {}, "last_check": None}
-        watched = [str(w).strip().lower() for w in raw.get("watched", [])
-                   if str(w).strip()]
+            return empty
+        watched_raw = raw.get("watched")
+        watched = []
+        if isinstance(watched_raw, list):
+            for entry in watched_raw:
+                if not isinstance(entry, str):
+                    continue
+                address = entry.strip().lower()
+                if valid_breach_address(address):
+                    watched.append(address)
         seen: dict[str, list[str]] = {}
-        for addr, names in (raw.get("seen") or {}).items():
-            if isinstance(names, list):
-                seen[str(addr).strip().lower()] = [str(n) for n in names]
+        seen_raw = raw.get("seen")
+        if isinstance(seen_raw, dict):
+            for addr, names in seen_raw.items():
+                if not isinstance(addr, str):
+                    continue
+                address = addr.strip().lower()
+                if not valid_breach_address(address):
+                    continue
+                if isinstance(names, str):
+                    clean = [names] if names.strip() else []
+                elif isinstance(names, list):
+                    clean = [n for n in names
+                             if isinstance(n, str) and n.strip()]
+                else:
+                    continue
+                seen[address] = sorted(set(clean))
         return {"watched": sorted(set(watched)), "seen": seen,
-                "last_check": raw.get("last_check")}
+                "last_check": _clean_last_check(raw.get("last_check"))}
 
     def _save(self, state: dict[str, Any]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -294,9 +498,11 @@ class BreachWatchStore:
     def list_watched(self) -> list[str]:
         return list(self._load()["watched"])
 
-    def add(self, address: str) -> bool:
-        address = (address or "").strip().lower()
-        if not address or "@" not in address:
+    def add(self, address: Any) -> bool:
+        if not isinstance(address, str):
+            return False
+        address = address.strip().lower()
+        if not valid_breach_address(address):
             return False
         state = self._load()
         if address in state["watched"]:
@@ -305,8 +511,12 @@ class BreachWatchStore:
         self._save(state)
         return True
 
-    def remove(self, address: str) -> bool:
-        address = (address or "").strip().lower()
+    def remove(self, address: Any) -> bool:
+        if not isinstance(address, str):
+            return False
+        address = address.strip().lower()
+        if not valid_breach_address(address):
+            return False
         state = self._load()
         if address not in state["watched"]:
             return False
@@ -316,36 +526,43 @@ class BreachWatchStore:
         return True
 
     # -- seen journal ------------------------------------------------------
-    def seen_names(self, address: str) -> list[str]:
+    def seen_names(self, address: Any) -> list[str]:
+        if not isinstance(address, str):
+            return []
         return list(self._load()["seen"].get(
-            (address or "").strip().lower(), []))
+            address.strip().lower(), []))
 
-    def new_breaches(self, address: str,
-                     records: list[BreachRecord]) -> list[BreachRecord]:
+    def new_breaches(self, address: Any,
+                     records: Any) -> list[BreachRecord]:
         seen = set(self.seen_names(address))
-        return [r for r in records if r.name and r.name not in seen]
+        return [r for r in _clean_records(records)
+                if r.name not in seen]
 
-    def record(self, address: str, records: list[BreachRecord]) -> None:
-        address = (address or "").strip().lower()
-        if not address:
+    def record(self, address: Any, records: Any) -> None:
+        if not isinstance(address, str):
+            return
+        address = address.strip().lower()
+        if not valid_breach_address(address):
             return
         state = self._load()
         names = sorted(set(state["seen"].get(address, []))
-                       | {r.name for r in records if r.name})
+                       | {r.name for r in _clean_records(records)})
         state["seen"][address] = names
         self._save(state)
 
-    def mark_checked(self, now: float | None = None) -> None:
+    def mark_checked(self, now: Any = None) -> None:
+        if now is None:
+            stamp: float | None = time.time()
+        else:
+            stamp = _clean_last_check(now)
+            if stamp is None:
+                return  # garbage stamp marks nothing
         state = self._load()
-        state["last_check"] = float(now if now is not None else time.time())
+        state["last_check"] = stamp
         self._save(state)
 
     def last_check(self) -> float | None:
-        value = self._load()["last_check"]
-        try:
-            return float(value) if value is not None else None
-        except (TypeError, ValueError):
-            return None
+        return self._load()["last_check"]
 
 
 # ── watcher tick ───────────────────────────────────────────────────────────
@@ -357,19 +574,35 @@ def run_breach_watch_tick_once(
     notifier: Any = None,
     fetcher: Fetcher | None = None,
     state_path: str | Path | None = None,
-    now: float | None = None,
+    now: Any = None,
 ) -> dict[str, Any]:
     """One breach-watch tick. Never raises.
 
     Checks every watched address; a NEW breach naming one pages the
     owner once through the Notifier; a clean day — or a day with
     nothing new — is silent. Without an HIBP key the tick reports
-    ``ok: False`` and publishes nothing.
+    ``ok: False`` and publishes nothing. ``last_check`` is marked
+    only when at least one address was actually checked: a tick
+    where every lookup failed does not pretend it checked, and a
+    garbage ``now`` is refused by name before anything is touched.
     """
-    now_f = float(now if now is not None else time.time())
     summary: dict[str, Any] = {"ok": True, "checked": [], "new": [],
-                               "skipped": "", "error": ""}
+                               "failed": [], "skipped": "", "error": ""}
+    if now is None:
+        now_f = time.time()
+    else:
+        cleaned = _clean_last_check(now)
+        if cleaned is None:
+            return {**summary, "ok": False,
+                    "error": ("now must be a finite, non-negative "
+                              "timestamp")}
+        now_f = cleaned
     try:
+        if state_path is not None and (
+                not isinstance(state_path, (str, Path))
+                or not str(state_path).strip()):
+            return {**summary, "ok": False,
+                    "error": "state_path must be a non-empty path"}
         path = (Path(state_path) if state_path is not None
                 else _default_state_path(context))
         if path is None:
@@ -389,27 +622,40 @@ def run_breach_watch_tick_once(
         for address in watched:
             result = check_account(address, key=key, fetcher=fetcher)
             if not result.get("ok"):
+                summary["failed"].append(address)
                 summary["error"] = str(result.get("error") or "")
                 continue
             summary["checked"].append(address)
-            records = [BreachRecord.from_dict(b)
-                       for b in result.get("breaches", [])]
+            records = _clean_records(result.get("breaches"))
             fresh = store.new_breaches(address, records)
             if fresh:
                 store.record(address, records)
                 for rec in fresh:
                     new.append({"address": address, "breach": rec.name,
-                                "date": rec.date})
-        store.mark_checked(now_f)
+                                "date": _str_field(rec.date)})
         summary["new"] = sorted({row["breach"] for row in new})
+        if not summary["checked"]:
+            # Every lookup failed: not a check, no last_check mark.
+            return {**summary, "ok": False,
+                    "error": summary["error"]
+                    or "every breach lookup failed"}
+        store.mark_checked(now_f)
+        if summary["failed"]:
+            summary["warning"] = summary.pop("error")
+            summary["error"] = ""
         if new and notifier is not None:
             lines = ["new breach(es) on a watched address:"]
             for row in new:
                 when = f" ({row['date']})" if row["date"] else ""
                 lines.append(f"  {row['address']}: {row['breach']}{when}")
-            notifier.publish("breach_watch",
-                             title="new breach on a watched address",
-                             body="\n".join(lines))
+            try:
+                notifier.publish(
+                    "breach_watch",
+                    title="new breach on a watched address",
+                    body="\n".join(lines))
+            except Exception as exc:  # noqa: BLE001 - named, not hidden
+                return {**summary, "ok": False,
+                        "error": f"notifier failed: {exc}"}
         return summary
     except Exception as exc:  # noqa: BLE001 - tick must never raise
         return {**summary, "ok": False, "error": f"{type(exc).__name__}: {exc}"}
@@ -436,29 +682,41 @@ def ensure_breach_watch_job(scheduler: Any, *,
 # ── reply rendering ────────────────────────────────────────────────────────
 
 
-def format_breach_reply(result: dict[str, Any]) -> str:
-    """One chat/CLI rendering for any breach-check result."""
+def format_breach_reply(result: Any) -> str:
+    """One chat/CLI rendering for any breach-check result.
+    Garbage rows/counts render as what they are — nothing —
+    never a crash and never invented numbers."""
     if not isinstance(result, dict) or not result.get("ok"):
-        error = str((result or {}).get("error") or "breach check failed")
-        return f"breach check failed: {error}"
-    kind = str(result.get("kind") or "account")
+        error = result.get("error") if isinstance(result, dict) else None
+        return ("breach check failed: "
+                + (error if isinstance(error, str) and error
+                   else "breach check failed"))
+    kind = result.get("kind")
     if kind == "password":
-        count = int(result.get("count") or 0)
-        if result.get("pwned"):
-            return (f"🔓 this password has appeared in {count:,} known "
-                    f"breach(es) — do not use it.")
+        raw_count = result.get("count")
+        count = raw_count if (isinstance(raw_count, int)
+                              and not isinstance(raw_count, bool)
+                              and raw_count > 0) else 0
+        if result.get("pwned") is True:
+            seen = (f"in {count:,} known breach(es)" if count
+                    else "in known breach(es)")
+            return (f"🔓 this password has appeared {seen} — "
+                    f"do not use it.")
         return ("✅ this password has not appeared in any known breach "
                 "(Pwned Passwords, k-anonymity — only 5 hash characters "
                 "ever left this box).")
-    target = str(result.get("target") or "")
-    breaches = result.get("breaches") or []
-    if not result.get("pwned") or not breaches:
+    target = _str_field(result.get("target")) or "that target"
+    records = _clean_records(result.get("breaches"))
+    if result.get("pwned") is not True and not records:
         return (f"✅ {target} — clean, not found in HaveIBeenPwned data.")
-    lines = [f"🔓 {target} appears in {len(breaches)} breach(es):"]
-    for row in breaches:
-        rec = row if isinstance(row, BreachRecord) else BreachRecord.from_dict(row)
-        when = f" — {rec.date}" if rec.date else ""
-        classes = (", ".join(rec.data_classes)
-                   if rec.data_classes else "data classes not listed")
-        lines.append(f"  • {rec.name}{when} — exposed: {classes}")
+    if not records:
+        return (f"🔓 {target} appears in breach(es) "
+                f"(details unavailable).")
+    lines = [f"🔓 {target} appears in {len(records)} breach(es):"]
+    for rec in records:
+        when = f" — {rec.date}" if _str_field(rec.date) else ""
+        classes = rec.to_dict()["data_classes"]
+        exposed = ", ".join(classes) if classes \
+            else "data classes not listed"
+        lines.append(f"  • {rec.name}{when} — exposed: {exposed}")
     return "\n".join(lines)

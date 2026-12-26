@@ -527,6 +527,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/hashcrack", "devon_hashcrack"),
     ("GET", "/v1/devon/scam", "devon_scam"),
     ("POST", "/v1/devon/scam", "devon_scam"),
+    ("GET", "/v1/devon/breach", "devon_breach"),
+    ("POST", "/v1/devon/breach", "devon_breach"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -726,6 +728,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/hashcrack": "Hashcrack detect/hash/mutate/markov/crack/benchmark/corpus_list/learn/forget/generate + reads (JSON {action, target, word, algo, mode, wordlist, charset, query, output, min_len, max_len, max_candidates, threads, count, secs, limit, offset}; content-bearing actions POST-only so digests/words never ride a query string, batch crack tests every candidate against all digests, max_candidates 0 = unlimited, wordlist/output confined to the workspace, missing wordlist or unknown learned word 404, workspace escape or existing output 403, corrupt learned store 503, organ failure 502, digests/taught words never echoed)",
     "GET /v1/devon/scam": "Scam status/home/actions/descriptors/kinds/checks/brands/shorteners/thresholds/caps reads paged (?action=descriptors&query=otp&limit=2&offset=2 | ?action=checks | ?action=status; descriptor + structural-link catalogues only, scoring is stateless and reads create nothing, heuristic patterns not proof, provenance named)",
     "POST /v1/devon/scam": "Scam assess/listing/url/urls + reads (JSON {action, text, url, kind, evidence, threshold_mode, link_mode, query, review_at, suspicious_at, overlap_at, max_text_chars, max_urls, max_reasons, limit, offset}; content-bearing actions POST-only so a message or link never rides a query string, listing delegates to property checks, link_mode=feeds runs the live feed ladder, caps 0 = unlimited, hostless link 404, organ failure 502, assessed text/links never echoed)",
+    "GET /v1/devon/breach": "Breach status/home/actions/sources reads paged (?action=sources&query=password&limit=2&offset=2 | ?action=status; catalogue + counts only, never addresses, reads create nothing, password checks are k-anonymity and account checks ride HaveIBeenPwned v3, provenance named)",
+    "POST /v1/devon/breach": "Breach watched/seen/password/account/watch_add/watch_remove/check + reads (JSON {action, password, target, address, query, limit, offset}; content-bearing actions POST-only so an address or password never rides a query string, HIBP key is server-side NM_OSINT_HIBP_KEY only never a body field, unwatched 404, already-watched 403, no key/home 503, organ failure 502, password/prefix/key never echoed)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -7592,6 +7596,82 @@ class DevonEndpoints:
                                 or "scam_failed"),
                             str(out.get("error")
                                 or "scam failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_breach(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 195: composed breach query; GET reads only
+        # (status/home/actions/sources — catalogue + counts,
+        # never addresses), watched/seen/password/account/
+        # watch_add/watch_remove/check POST-only so an address
+        # or password never rides a query string. The HIBP key
+        # is server-side env only, never a request field; reads
+        # create nothing and validation runs before the store
+        # or network is touched.
+        from nomorals.tools.breach import breach_is_write, breach_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        raw_action = src.get("action")
+        if raw_action is not None \
+                and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input",
+                            "action must be a string")
+        action = str(raw_action or "status").strip().lower() \
+            .replace("-", "_")
+        if not is_post and breach_is_write(action):
+            raise HttpError(400, "bad_input",
+                            f"breach {action} is POST-only")
+        if "hibp_key" in src:
+            raise HttpError(
+                400, "bad_input",
+                "hibp_key is server-side (NM_OSINT_HIBP_KEY), "
+                "not a request field")
+        if not is_post:
+            for name_ in ("password", "target", "address"):
+                if name_ in src:
+                    raise HttpError(
+                        400, "bad_input",
+                        f"{name_} is POST-only and never rides "
+                        "a query string")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0)):
+            raw = src.get(name_)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                fields[name_] = int(raw) \
+                    if raw not in (None, "") else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer") from None
+        raw_query = src.get("query")
+        if raw_query is not None \
+                and not isinstance(raw_query, str):
+            raise HttpError(400, "bad_input",
+                            "query must be a string")
+        fields["query"] = raw_query or ""
+        if is_post:
+            for name_ in ("password", "target", "address"):
+                if name_ in src:
+                    fields[name_] = src.get(name_)
+        home = os.environ.get("NM_HOME") or os.path.expanduser(
+            "~/.nomorals")
+        out = breach_query(
+            action=action, home=home,
+            hibp_key=os.environ.get("NM_OSINT_HIBP_KEY") or None,
+            **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "unavailable": 503,
+                      "upstream": 502}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "breach_failed"),
+                            str(out.get("error")
+                                or "breach failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_hashcrack(self, request: Request) -> tuple[int, str, bytes]:
