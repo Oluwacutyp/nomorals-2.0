@@ -23,6 +23,24 @@ invented:
 - ``matrix`` — duration/distance table from up to 8 origins to up
   to 8 destinations; unreachable pairs are null, named.
 - ``nearest`` — snap a point to the nearest routable road segment.
+- ``transit_route`` — public-transit itineraries (Transitous /
+  MOTIS over GTFS feeds, keyless): legs with mode, route, headsign,
+  agency, scheduled vs real-time flags, intermediate stops,
+  transfers. Feed-dependent coverage named; empty is not proof no
+  transit exists.
+- ``transit_stops`` — transit stops within a radius, distance
+  sorted, modes carried, truncation/filter counts named.
+- ``transit_departures`` — departure board for a stop id or stop
+  name: route, headsign, agency, scheduled vs real-time,
+  cancellations.
+- ``isochrone`` — reachability contours by deterministic local
+  computation over one OSRM table request: sampled grid durations,
+  per-contour reachable cells, cell-count area estimate, compass
+  sector extents, convex hull of reachable cell centres. Honestly
+  labelled not-a-network-polygon (Valhalla demo timed out live).
+- ``reachable`` — places of a category actually reachable within
+  N minutes by car/foot/bike (Overpass candidates + OSRM table
+  durations), beyond/unreachable counts named.
 - ``element`` — local periodic table: all 118 elements by symbol,
   name, or atomic number, with standard atomic weight, group,
   period, category, electron configuration (Aufbau, exceptions
@@ -60,6 +78,7 @@ import json
 import math
 import re
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any, Callable
@@ -68,7 +87,9 @@ __all__ = ["route_place_chem", "parse_ask", "register", "ACTIONS",
            "parse_formula", "molar_mass_of", "ELEMENTS", "CONSTANTS"]
 
 ACTIONS = ("status", "sources", "geocode", "reverse", "places",
-           "route", "matrix", "nearest", "element", "compound",
+           "route", "matrix", "nearest", "transit_route",
+           "transit_stops", "transit_departures", "isochrone",
+           "reachable", "element", "compound",
            "formula", "molar_mass", "constants", "convert",
            "brief", "ask")
 MAX_LIMIT = 25
@@ -81,6 +102,7 @@ ALLOWED_HOSTS = frozenset({
     "router.project-osrm.org",
     "routing.openstreetmap.de",
     "pubchem.ncbi.nlm.nih.gov",
+    "api.transitous.org",
 })
 _SOURCES = {
     "geocode": "Nominatim / OpenStreetMap (ODbL, keyless)",
@@ -89,6 +111,11 @@ _SOURCES = {
     "route": "OSRM routing (FOSSGIS demo servers, OSM data)",
     "matrix": "OSRM table (FOSSGIS demo servers, OSM data)",
     "nearest": "OSRM nearest (FOSSGIS demo servers, OSM data)",
+    "transit_route": "Transitous MOTIS plan (GTFS feeds, keyless)",
+    "transit_stops": "Transitous MOTIS map stops (GTFS, keyless)",
+    "transit_departures": "Transitous MOTIS stoptimes (GTFS)",
+    "isochrone": "local sampled-grid hull over OSRM table",
+    "reachable": "local composition over Overpass + OSRM table",
     "element": "local periodic table (standard atomic weights)",
     "compound": "PubChem PUG REST (keyless)",
     "formula": "PubChem PUG REST fastformula (keyless)",
@@ -180,14 +207,32 @@ def _fetch_json(url: str, timeout_s: int = 25,
     host = urllib.parse.urlparse(url).hostname or ""
     if host not in ALLOWED_HOSTS:
         raise ValueError(f"host {host!r} is not an atlas-lab rung")
-    req = urllib.request.Request(
-        url, data=post_data,
-        headers={"User-Agent": "nomorals-route-place-chem/1"})
-    with urllib.request.urlopen(req, timeout=timeout_s) as resp:
-        final_host = urllib.parse.urlparse(resp.geturl()).hostname or ""
-        if final_host not in ALLOWED_HOSTS:
-            raise ValueError(f"redirect to non-rung host {final_host!r}")
-        raw = resp.read(1_000_001)
+    # One retry on a transient connection failure (demo rungs
+    # close connections under load; live-observed 2026-12-25).
+    # HTTP status answers are never retried: they are answers.
+    raw = b""
+    for attempt in (1, 2):
+        req = urllib.request.Request(
+            url, data=post_data,
+            headers={"User-Agent": "nomorals-route-place-chem/1"})
+        try:
+            with urllib.request.urlopen(
+                    req, timeout=timeout_s) as resp:
+                final_host = urllib.parse.urlparse(
+                    resp.geturl()).hostname or ""
+                if final_host not in ALLOWED_HOSTS:
+                    raise ValueError(
+                        f"redirect to non-rung host "
+                        f"{final_host!r}")
+                raw = resp.read(1_000_001)
+            break
+        except urllib.error.HTTPError:
+            raise
+        except (urllib.error.URLError, ConnectionError,
+                TimeoutError):
+            if attempt == 2:
+                raise
+            time.sleep(0.5)
     if len(raw) > 1_000_000:
         raise ValueError("rung response exceeded 1MB cap")
     return json.loads(raw.decode("utf-8"))
@@ -765,6 +810,489 @@ def _nearest(lat: float, lon: float, profile: str, fetch: Callable,
             "results": rows, "provenance": _prov("nearest", now)}
 
 
+# ── transit + isochrone/reachability ─────────────────────────────
+# Transitous (MOTIS) is a keyless public-transit rung over GTFS
+# feeds. Coverage is feed-dependent: an empty answer in a city
+# with no feed is a named empty with a coverage note, never proof
+# that no transit exists there. Valhalla's public isochrone demo
+# timed out on live probe (2026-12-25), so isochrones are a
+# deterministic local computation over one OSRM table request:
+# sampled grid durations + convex hull of reachable cell centres,
+# labelled as exactly that, never as a network polygon.
+_TRANSIT_BASE = "https://api.transitous.org/api/v1"
+_TRANSIT_MODES = frozenset({
+    "BUS", "TRAM", "SUBWAY", "METRO", "SUBURBAN",
+    "REGIONAL_RAIL", "LONG_DISTANCE", "HIGHSPEED_RAIL",
+    "NIGHT_RAIL", "COACH", "FERRY", "CABLE_CAR", "GONDOLA",
+    "FUNICULAR", "AERIAL_LIFT"})
+MAX_ITINERARIES = 10
+MAX_CONTOURS = 4
+MAX_MINUTES = 120
+MAX_GRID = 11
+
+
+def _parse_modes(modes: str) -> list[str] | dict:
+    if not modes or not str(modes).strip():
+        return []
+    parts = [p.strip().upper().replace(" ", "_")
+             for p in str(modes).split(",") if p.strip()]
+    bad = [p for p in parts if p not in _TRANSIT_MODES]
+    if bad:
+        return _bad(f"unknown transit mode(s) {bad}; vocabulary: "
+                    + ",".join(sorted(_TRANSIT_MODES)))
+    if len(parts) != len(set(parts)):
+        return _bad("modes must not repeat")
+    return parts
+
+
+def _parse_depart_at(depart_at: str, now: float) -> str | dict:
+    import datetime
+    if not depart_at or not str(depart_at).strip():
+        return datetime.datetime.fromtimestamp(
+            now, datetime.timezone.utc).strftime(
+                "%Y-%m-%dT%H:%M:%SZ")
+    text = str(depart_at).strip()
+    if len(text) > 40:
+        return _bad("depart_at must be <= 40 chars ISO8601")
+    try:
+        parsed = datetime.datetime.fromisoformat(
+            text.replace("Z", "+00:00"))
+    except ValueError:
+        return _bad(f"depart_at {text!r} is not ISO8601; use "
+                    "2026-12-28T10:00:00Z")
+    if parsed.tzinfo is None:
+        return _bad("depart_at must carry a timezone (Z or "
+                    "+HH:MM); a naive local time is ambiguous")
+    return parsed.astimezone(
+        datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _place_row(place: Any, action: str, now: float) -> dict:
+    place = place if isinstance(place, dict) else {}
+    return {
+        "name": place.get("name"),
+        "stop_id": place.get("stopId"),
+        "parent_id": place.get("parentId"),
+        "latitude": place.get("lat"),
+        "longitude": place.get("lon"),
+        "timezone": place.get("tz"),
+        "track": place.get("track"),
+        "scheduled_track": place.get("scheduledTrack"),
+        "modes": place.get("modes") or [],
+        "vertex_type": place.get("vertexType"),
+        "provenance": _prov(action, now)}
+
+
+def _transit_geocode(query: str, fetch: Callable,
+                     prefer_stop: bool = False) -> dict | None:
+    qs = urllib.parse.urlencode({"text": query})
+    data = fetch(f"{_TRANSIT_BASE}/geocode?{qs}")
+    if not isinstance(data, list):
+        raise ValueError("transit geocode rung returned non-list")
+    rows = [r for r in data if isinstance(r, dict)
+            and isinstance(r.get("lat"), (int, float))
+            and isinstance(r.get("lon"), (int, float))]
+    if not rows:
+        return None
+    if prefer_stop:
+        stop = next((r for r in rows if r.get("type") == "STOP"),
+                    None)
+        if stop is not None:
+            return stop
+    return rows[0]
+
+
+def _transit_route(origin_pt: tuple, dest_pt: tuple,
+                   origin_name: str, dest_name: str,
+                   depart_at: str, modes: list[str], limit: int,
+                   fetch: Callable, now: float) -> dict:
+    params = {
+        "fromPlace": f"{origin_pt[0]},{origin_pt[1]}",
+        "toPlace": f"{dest_pt[0]},{dest_pt[1]}",
+        "time": depart_at, "detailedLegs": "false"}
+    if modes:
+        params["transitModes"] = ",".join(modes)
+    qs = urllib.parse.urlencode(params)
+    data = fetch(f"{_TRANSIT_BASE}/plan?{qs}")
+    if not isinstance(data, dict):
+        raise ValueError("transit plan rung returned non-object")
+    raw = data.get("itineraries") or []
+    itineraries = []
+    for itin in raw[:limit]:
+        legs = []
+        for leg in (itin.get("legs") or [])[:20]:
+            stops = leg.get("intermediateStops") or []
+            legs.append({
+                "mode": leg.get("mode"),
+                "route_short_name": leg.get("routeShortName"),
+                "route_long_name": leg.get("routeLongName")
+                or None,
+                "headsign": leg.get("headsign"),
+                "agency": leg.get("agencyName"),
+                "start_time": leg.get("startTime"),
+                "end_time": leg.get("endTime"),
+                "scheduled_start_time":
+                    leg.get("scheduledStartTime"),
+                "scheduled_end_time": leg.get("scheduledEndTime"),
+                "duration_s": leg.get("duration"),
+                "distance_m": leg.get("distance"),
+                "real_time": bool(leg.get("realTime")),
+                "cancelled": bool(leg.get("cancelled")),
+                "from": _place_row(leg.get("from"),
+                                   "transit_route", now),
+                "to": _place_row(leg.get("to"),
+                                 "transit_route", now),
+                "intermediate_stops": [
+                    _place_row(s, "transit_route", now)
+                    for s in stops[:25]],
+                "intermediate_stops_truncated_named":
+                    len(stops) > 25,
+                "provenance": _prov("transit_route", now)})
+        itineraries.append({
+            "duration_s": itin.get("duration"),
+            "transfers": itin.get("transfers"),
+            "start_time": itin.get("startTime"),
+            "end_time": itin.get("endTime"),
+            "legs": legs,
+            "provenance": _prov("transit_route", now)})
+    return {"ok": True, "action": "transit_route",
+            "origin": {"name": origin_name or None,
+                       "latitude": origin_pt[0],
+                       "longitude": origin_pt[1]},
+            "destination": {"name": dest_name or None,
+                            "latitude": dest_pt[0],
+                            "longitude": dest_pt[1]},
+            "depart_at": depart_at, "modes": modes,
+            "count": len(itineraries),
+            "itineraries_returned_by_rung_named": len(raw),
+            "itineraries": itineraries,
+            "empty_named": len(itineraries) == 0,
+            "coverage_note": (
+                "Transitous coverage is GTFS-feed dependent; "
+                "no itineraries is not proof no transit exists"),
+            "provenance": _prov(
+                "transit_route", now,
+                note="scheduled times unless a leg carries "
+                     "real_time=true")}
+
+
+def _transit_stops(lat: float, lon: float, radius: int,
+                   modes: list[str], limit: int,
+                   fetch: Callable, now: float) -> dict:
+    dlat = radius / 111320.0
+    coslat = max(0.01, abs(math.cos(math.radians(lat))))
+    dlon = radius / (111320.0 * coslat)
+    qs = urllib.parse.urlencode({
+        "min": f"{lat - dlat},{lon - dlon}",
+        "max": f"{lat + dlat},{lon + dlon}"})
+    data = fetch(f"{_TRANSIT_BASE}/map/stops?{qs}")
+    if not isinstance(data, list):
+        raise ValueError("transit stops rung returned non-list")
+    rows, outside, mode_filtered = [], 0, 0
+    for stop in data:
+        if not isinstance(stop, dict) \
+                or not isinstance(stop.get("lat"), (int, float)) \
+                or not isinstance(stop.get("lon"), (int, float)):
+            continue
+        dist = _haversine_m((lat, lon), (stop["lat"], stop["lon"]))
+        if dist > radius:
+            outside += 1
+            continue
+        stop_modes = stop.get("modes") or []
+        if modes and not set(modes) & set(stop_modes):
+            mode_filtered += 1
+            continue
+        row = _place_row(stop, "transit_stops", now)
+        row["distance_m"] = round(dist, 1)
+        row["description"] = stop.get("description")
+        rows.append(row)
+    rows.sort(key=lambda r: r["distance_m"])
+    total = len(rows)
+    return {"ok": True, "action": "transit_stops",
+            "point": {"latitude": lat, "longitude": lon},
+            "radius_m": radius, "modes": modes,
+            "count": min(total, limit),
+            "stops_within_radius_named": total,
+            "truncated_named": total > limit,
+            "outside_radius_filtered_named": outside,
+            "mode_filtered_named": mode_filtered,
+            "results": rows[:limit],
+            "empty_named": total == 0,
+            "coverage_note": (
+                "Transitous coverage is GTFS-feed dependent; "
+                "no stops is not proof no transit exists"),
+            "provenance": _prov("transit_stops", now)}
+
+
+def _transit_departures(stop_id: str, stop_name: str,
+                        depart_at: str, modes: list[str],
+                        limit: int, fetch: Callable,
+                        now: float) -> dict:
+    qs = urllib.parse.urlencode({
+        "stopId": stop_id, "time": depart_at, "n": limit})
+    data = fetch(f"{_TRANSIT_BASE}/stoptimes?{qs}")
+    if not isinstance(data, dict):
+        raise ValueError("departures rung returned non-object")
+    rows, mode_filtered = [], 0
+    for entry in data.get("stopTimes") or []:
+        if modes and entry.get("mode") not in modes:
+            mode_filtered += 1
+            continue
+        place = entry.get("place") or {}
+        rows.append({
+            "mode": entry.get("mode"),
+            "route_short_name": entry.get("routeShortName"),
+            "route_long_name": entry.get("routeLongName")
+            or None,
+            "headsign": entry.get("headsign"),
+            "agency": entry.get("agencyName"),
+            "departure": place.get("departure"),
+            "scheduled_departure":
+                place.get("scheduledDeparture"),
+            "arrival": place.get("arrival"),
+            "real_time": bool(entry.get("realTime")),
+            "cancelled": bool(entry.get("cancelled")
+                              or entry.get("tripCancelled")),
+            "wheelchair_accessible":
+                entry.get("wheelchairAccessible"),
+            "bikes_allowed": entry.get("bikesAllowed"),
+            "place": _place_row(place, "transit_departures",
+                                now),
+            "trip_from": (entry.get("tripFrom") or {}).get(
+                "name"),
+            "trip_to": (entry.get("tripTo") or {}).get("name"),
+            "provenance": _prov("transit_departures", now)})
+    return {"ok": True, "action": "transit_departures",
+            "stop_id": stop_id, "stop_name": stop_name or None,
+            "depart_at": depart_at, "modes": modes,
+            "count": len(rows),
+            "mode_filtered_named": mode_filtered,
+            "results": rows,
+            "empty_named": len(rows) == 0,
+            "coverage_note": (
+                "Transitous coverage is GTFS-feed dependent; "
+                "no departures is not proof no service exists"),
+            "provenance": _prov(
+                "transit_departures", now,
+                note="scheduled times unless real_time=true")}
+
+
+def _parse_contours(contours: str) -> list[int] | dict:
+    text = (contours or "15,30").strip()
+    parts = [p.strip() for p in text.split(",") if p.strip()]
+    if not 1 <= len(parts) <= MAX_CONTOURS:
+        return _bad(f"contours must be 1..{MAX_CONTOURS} "
+                    "comma-separated minutes")
+    values = []
+    for part in parts:
+        try:
+            value = int(part)
+        except ValueError:
+            return _bad(f"contour {part!r} must be integer "
+                        "minutes")
+        if not 1 <= value <= MAX_MINUTES:
+            return _bad(f"contour minutes must be "
+                        f"1..{MAX_MINUTES}, got {value}")
+        values.append(value)
+    if values != sorted(set(values)):
+        return _bad("contours must be strictly increasing")
+    return values
+
+
+def _convex_hull(points: list[tuple]) -> list[tuple]:
+    """Monotone chain over (lon, lat); deterministic, local."""
+    pts = sorted(set(points))
+    if len(pts) <= 2:
+        return pts
+
+    def cross(o, a, b):
+        return (a[0] - o[0]) * (b[1] - o[1]) \
+            - (a[1] - o[1]) * (b[0] - o[0])
+
+    lower: list[tuple] = []
+    for p in pts:
+        while len(lower) >= 2 \
+                and cross(lower[-2], lower[-1], p) <= 0:
+            lower.pop()
+        lower.append(p)
+    upper: list[tuple] = []
+    for p in reversed(pts):
+        while len(upper) >= 2 \
+                and cross(upper[-2], upper[-1], p) <= 0:
+            upper.pop()
+        upper.append(p)
+    return lower[:-1] + upper[:-1]
+
+
+_SECTORS = ("N", "NE", "E", "SE", "S", "SW", "W", "NW")
+
+
+def _isochrone(lat: float, lon: float, profile: str,
+               contour_minutes: list[int], radius: int,
+               grid: int, fetch: Callable, now: float) -> dict:
+    base = _osrm_base(profile)
+    if isinstance(base, dict):
+        return base
+    spacing = 2.0 * radius / (grid - 1)
+    dlat = spacing / 111320.0
+    coslat = max(0.01, abs(math.cos(math.radians(lat))))
+    dlon = spacing / (111320.0 * coslat)
+    half = grid // 2
+    cells_pt = [(lat + (r - half) * dlat,
+                 lon + (c - half) * dlon)
+                for r in range(grid) for c in range(grid)]
+    points = [(lat, lon)] + cells_pt
+    url = (f"{base}/table/v1/driving/{_coord_str(points)}"
+           f"?sources=0&annotations=duration,distance")
+    data = fetch(url)
+    if not isinstance(data, dict) or data.get("code") != "Ok":
+        code = data.get("code") if isinstance(data, dict) else "?"
+        raise ValueError(f"isochrone table rung returned "
+                         f"code {code!r}")
+    durations = (data.get("durations") or [[]])[0]
+    distances = (data.get("distances") or [[]])[0]
+    if len(durations) != len(points):
+        raise ValueError(
+            f"isochrone table returned {len(durations)} "
+            f"durations for {len(points)} points")
+    cells, unreachable = [], 0
+    for i, pt in enumerate(cells_pt):
+        dur = durations[i + 1]
+        dist = distances[i + 1] if i + 1 < len(distances) else None
+        if dur is None:
+            unreachable += 1
+        cells.append({
+            "latitude": round(pt[0], 6),
+            "longitude": round(pt[1], 6),
+            "duration_s": dur, "distance_m": dist,
+            "straight_distance_m": round(
+                _haversine_m((lat, lon), pt), 1),
+            "within_contours_minutes": [
+                m for m in contour_minutes
+                if dur is not None and dur <= m * 60],
+            "provenance": _prov("isochrone", now)})
+    contours = []
+    for minutes in contour_minutes:
+        inside = [c for c in cells
+                  if c["duration_s"] is not None
+                  and c["duration_s"] <= minutes * 60]
+        hull = _convex_hull(
+            [(c["longitude"], c["latitude"]) for c in inside])
+        ring = [[x, y] for x, y in hull]
+        if len(ring) >= 3:
+            ring = ring + [ring[0]]
+        sectors = {name: 0.0 for name in _SECTORS}
+        for cell in inside:
+            dy = cell["latitude"] - lat
+            dx = (cell["longitude"] - lon) * coslat
+            if dx == 0 and dy == 0:
+                continue
+            bearing = (math.degrees(math.atan2(dx, dy))
+                       + 360) % 360
+            sector = _SECTORS[int((bearing + 22.5) // 45) % 8]
+            sectors[sector] = max(
+                sectors[sector], cell["straight_distance_m"])
+        contours.append({
+            "minutes": minutes,
+            "reachable_cells": len(inside),
+            "grid_cells": len(cells),
+            "reachable_fraction": round(
+                len(inside) / len(cells), 4) if cells else 0,
+            "area_km2_estimate": round(
+                len(inside) * spacing * spacing / 1e6, 3),
+            "max_straight_distance_m": max(
+                (c["straight_distance_m"] for c in inside),
+                default=0.0),
+            "sector_max_straight_distance_m": sectors,
+            "hull_ring_lon_lat": ring,
+            "provenance": _prov("isochrone", now)})
+    return {"ok": True, "action": "isochrone",
+            "point": {"latitude": lat, "longitude": lon},
+            "profile": profile, "radius_m": radius,
+            "grid": grid, "grid_spacing_m": round(spacing, 1),
+            "contours": contours, "cells": cells,
+            "unreachable_cells_named": unreachable,
+            "method": (
+                "sampled-grid OSRM table durations + local "
+                "convex hull of reachable cell centres; not a "
+                "network polygon, hull may include unreachable "
+                "pockets, area is a cell-count estimate, "
+                "durations are free-flow model estimates"),
+            "provenance": _prov("isochrone", now)}
+
+
+def _reachable(category: str, lat: float, lon: float,
+               radius: int, minutes: int, profile: str,
+               limit: int, fetch: Callable, now: float) -> dict:
+    base = _osrm_base(profile)
+    if isinstance(base, dict):
+        return base
+    places = _places(category, lat, lon, radius, MAX_LIMIT,
+                     fetch, now)
+    if not places.get("ok"):
+        return places
+    candidates = places["results"]
+    if not candidates:
+        return {"ok": True, "action": "reachable",
+                "category": category,
+                "point": {"latitude": lat, "longitude": lon},
+                "minutes": minutes, "profile": profile,
+                "radius_m": radius, "count": 0, "results": [],
+                "candidates_considered_named": 0,
+                "beyond_minutes_filtered_named": 0,
+                "unreachable_named": 0, "empty_named": True,
+                "provenance": _prov("reachable", now)}
+    points = [(lat, lon)] + [(c["latitude"], c["longitude"])
+                              for c in candidates]
+    url = (f"{base}/table/v1/driving/{_coord_str(points)}"
+           f"?sources=0&annotations=duration,distance")
+    data = fetch(url)
+    if not isinstance(data, dict) or data.get("code") != "Ok":
+        code = data.get("code") if isinstance(data, dict) else "?"
+        raise ValueError(f"reachable table rung returned "
+                         f"code {code!r}")
+    durations = (data.get("durations") or [[]])[0]
+    distances = (data.get("distances") or [[]])[0]
+    if len(durations) != len(points):
+        raise ValueError(
+            f"reachable table returned {len(durations)} "
+            f"durations for {len(points)} points")
+    rows, beyond, unreachable = [], 0, 0
+    for i, cand in enumerate(candidates):
+        dur = durations[i + 1]
+        if dur is None:
+            unreachable += 1
+            continue
+        if dur > minutes * 60:
+            beyond += 1
+            continue
+        row = dict(cand)
+        row["route_duration_s"] = dur
+        row["route_distance_m"] = (
+            distances[i + 1] if i + 1 < len(distances) else None)
+        row["within_minutes"] = minutes
+        row["provenance"] = _prov("reachable", now)
+        rows.append(row)
+    rows.sort(key=lambda r: r["route_duration_s"])
+    return {"ok": True, "action": "reachable",
+            "category": category,
+            "point": {"latitude": lat, "longitude": lon},
+            "minutes": minutes, "profile": profile,
+            "radius_m": radius,
+            "count": min(len(rows), limit),
+            "reachable_named": len(rows),
+            "truncated_named": len(rows) > limit,
+            "candidates_considered_named": len(candidates),
+            "beyond_minutes_filtered_named": beyond,
+            "unreachable_named": unreachable,
+            "results": rows[:limit],
+            "empty_named": len(rows) == 0,
+            "note": ("candidates are bounded by the "
+                     "straight-line search radius_m; durations "
+                     "are free-flow model estimates"),
+            "provenance": _prov("reachable", now)}
+
+
 _PUBCHEM_PROPS = ("MolecularFormula,MolecularWeight,IUPACName,"
                   "CanonicalSMILES,XLogP,HBondDonorCount,"
                   "HBondAcceptorCount,RotatableBondCount,TPSA")
@@ -918,6 +1446,77 @@ def parse_ask(text: str) -> dict[str, Any]:
                        ("bike", "bike"), ("cycl", "bike")):
         if word in low:
             profile = prof
+    m = re.search(r"(?:transit|public transport|train|bus|tram|"
+                  r"metro|subway) from\s+(.+?)\s+to\s+(.+)$",
+                  t, re.I)
+    if m:
+        return {"action": "transit_route",
+                "origin": m.group(1).strip(),
+                "destination": m.group(2).strip()}
+    m = re.search(r"(?:next )?departures (?:from|at)\s+(.+)$",
+                  t, re.I)
+    if m:
+        return {"action": "transit_departures",
+                "query": m.group(1).strip()}
+    m = re.search(r"(?:transit|bus|train|tram) stops near\s+"
+                  r"(-?\d+(?:\.\d+)?)\s*,\s*"
+                  r"(-?\d+(?:\.\d+)?)", low)
+    if m:
+        return {"action": "transit_stops",
+                "latitude": float(m.group(1)),
+                "longitude": float(m.group(2))}
+    m = re.search(r"isochrone\s+([\d, ]+?)\s+minutes?\s+"
+                  r"(?:by\s+)?(walk|walking|foot|bike|cycling|"
+                  r"car|driving)?\s*from\s+"
+                  r"(-?\d+(?:\.\d+)?)\s*,\s*"
+                  r"(-?\d+(?:\.\d+)?)", low)
+    if m:
+        prof = {"walk": "foot", "walking": "foot",
+                "foot": "foot", "bike": "bike",
+                "cycling": "bike", "car": "car",
+                "driving": "car"}.get(m.group(2) or "", profile)
+        return {"action": "isochrone",
+                "contours": m.group(1).replace(" ", ""),
+                "profile": prof,
+                "latitude": float(m.group(3)),
+                "longitude": float(m.group(4))}
+    m = re.search(r"what can i reach in\s+(\d+)\s+minutes?\s+"
+                  r"(?:by\s+)?(walk|walking|foot|bike|cycling|"
+                  r"car|driving)?\s*from\s+"
+                  r"(-?\d+(?:\.\d+)?)\s*,\s*"
+                  r"(-?\d+(?:\.\d+)?)", low)
+    if m:
+        prof = {"walk": "foot", "walking": "foot",
+                "foot": "foot", "bike": "bike",
+                "cycling": "bike", "car": "car",
+                "driving": "car"}.get(m.group(2) or "", profile)
+        return {"action": "isochrone", "contours": m.group(1),
+                "profile": prof,
+                "latitude": float(m.group(3)),
+                "longitude": float(m.group(4))}
+    m = re.search(r"([a-z_ ]+?)\s+(?:reachable\s+)?within\s+"
+                  r"(\d+)\s+minutes?\s+"
+                  r"(?:by\s+)?(walk|walking|foot|bike|cycling|"
+                  r"car|driving)?\s*(?:from|of)\s+"
+                  r"(-?\d+(?:\.\d+)?)\s*,\s*"
+                  r"(-?\d+(?:\.\d+)?)", low)
+    if m:
+        cat = m.group(1).strip().replace(" ", "_")
+        if cat.endswith("ies"):
+            cat = cat[:-3] + "y"
+        elif cat.endswith("s"):
+            cat = cat[:-1]
+        if cat in _PLACE_CATEGORIES:
+            prof = {"walk": "foot", "walking": "foot",
+                    "foot": "foot", "bike": "bike",
+                    "cycling": "bike", "car": "car",
+                    "driving": "car"}.get(m.group(3) or "",
+                                           profile)
+            return {"action": "reachable", "category": cat,
+                    "minutes": int(m.group(2)),
+                    "profile": prof,
+                    "latitude": float(m.group(4)),
+                    "longitude": float(m.group(5))}
     m = re.search(r"route from\s+(.+?)\s+to\s+(.+)$", t, re.I)
     if m:
         return {"action": "route", "origin": m.group(1).strip(),
@@ -951,7 +1550,10 @@ def parse_ask(text: str) -> dict[str, Any]:
     m = re.search(r"brief (?:for|on)\s+(.+)$", t, re.I)
     if m:
         return {"action": "brief", "query": m.group(1).strip()}
-    return _bad("could not parse ask; try 'route from Lagos to "
+    return _bad("could not parse ask; try 'transit from Berlin "
+                "Hauptbahnhof to Alexanderplatz', 'departures "
+                "from Alexanderplatz', 'isochrone 15,30 minutes "
+                "walk from 52.52, 13.405', 'route from Lagos to "
                 "Ibadan', 'pharmacies near 6.52, 3.38', 'element "
                 "iron', 'compound caffeine', 'molar mass of H2SO4', "
                 "'convert 5 miles to km'")
@@ -966,7 +1568,10 @@ def route_place_chem(action: str = "status", query: str = "",
                      origin: str = "", destination: str = "",
                      formula: str = "", value: Any = None,
                      from_unit: str = "", to_unit: str = "",
-                     zoom: Any = 14,
+                     zoom: Any = 14, depart_at: str = "",
+                     stop_id: str = "", minutes: Any = 15,
+                     contours: str = "", modes: str = "",
+                     grid: Any = 9,
                      fetch: Callable | None = None,
                      now: float | None = None) -> dict[str, Any]:
     fetch = fetch or _fetch_json
@@ -990,9 +1595,14 @@ def route_place_chem(action: str = "status", query: str = "",
                 "profiles": ["car", "foot", "bike"],
                 "elements": len(ELEMENTS),
                 "constants": sorted(CONSTANTS),
+                "transit_modes": sorted(_TRANSIT_MODES),
                 "caps": {"limit": MAX_LIMIT, "points": MAX_POINTS,
                          "radius_m": MAX_RADIUS_M,
-                         "query_chars": MAX_QUERY},
+                         "query_chars": MAX_QUERY,
+                         "itineraries": MAX_ITINERARIES,
+                         "contours": MAX_CONTOURS,
+                         "minutes": MAX_MINUTES,
+                         "grid": MAX_GRID},
                 "provenance": {"organ": "route_place_chem",
                                "action": "status",
                                "retrieved_at": now}}
@@ -1069,6 +1679,121 @@ def route_place_chem(action: str = "status", query: str = "",
                 out["origin_name"] = origin
                 out["destination_name"] = destination
             return out
+        if action in ("transit_route", "transit_stops",
+                      "transit_departures", "isochrone",
+                      "reachable"):
+            mode_list = _parse_modes(modes)
+            if isinstance(mode_list, dict):
+                return mode_list
+            depart = _parse_depart_at(depart_at, now)
+            if isinstance(depart, dict):
+                return depart
+            if action == "transit_route":
+                if lim > MAX_ITINERARIES:
+                    return _bad(
+                        f"transit_route limit must be "
+                        f"1..{MAX_ITINERARIES}, got {lim}")
+                if points:
+                    pts = _parse_points(points)
+                    if isinstance(pts, dict):
+                        return pts
+                    if len(pts) != 2:
+                        return _bad("transit_route points must "
+                                    "be exactly 2 'lat,lon' "
+                                    "entries")
+                    return _transit_route(
+                        pts[0], pts[1], origin, destination,
+                        depart, mode_list, lim, fetch, now)
+                ends, names = [], []
+                for label, name in (("origin", origin),
+                                    ("destination",
+                                     destination)):
+                    q = _query_text(label, name)
+                    if isinstance(q, dict):
+                        return q
+                    found = _transit_geocode(q, fetch)
+                    if found is None:
+                        return _rung(
+                            f"transit geocode found nothing "
+                            f"for {label} {q!r}")
+                    ends.append((float(found["lat"]),
+                                 float(found["lon"])))
+                    names.append(found.get("name") or q)
+                return _transit_route(
+                    ends[0], ends[1], names[0], names[1],
+                    depart, mode_list, lim, fetch, now)
+            if action == "transit_departures":
+                sid = (stop_id or "").strip()
+                sname = ""
+                if sid:
+                    if len(sid) > 200 or any(
+                            ch.isspace() for ch in sid):
+                        return _bad("stop_id must be <= 200 "
+                                    "chars with no whitespace")
+                else:
+                    q = _query_text("query", query or text)
+                    if isinstance(q, dict):
+                        return q
+                    found = _transit_geocode(
+                        q, fetch, prefer_stop=True)
+                    if found is None or not found.get("id"):
+                        return _rung(
+                            f"transit geocode found no stop "
+                            f"for {q!r}")
+                    sid = str(found["id"])
+                    sname = found.get("name") or q
+                return _transit_departures(
+                    sid, sname, depart, mode_list, lim,
+                    fetch, now)
+            # point-based actions; query name geocodes first
+            if latitude is None and longitude is None \
+                    and (query or text):
+                q = _query_text("query", query or text)
+                if isinstance(q, dict):
+                    return q
+                geo = _geocode(q, 1, fetch, now)
+                if not geo["results"]:
+                    return _rung(f"geocode found nothing "
+                                 f"for {q!r}")
+                top = geo["results"][0]
+                latitude, longitude = (top["latitude"],
+                                       top["longitude"])
+            pt = _point(latitude, longitude)
+            if isinstance(pt, dict):
+                return pt
+            rad = _int("radius_m", radius_m, 50, MAX_RADIUS_M)
+            if isinstance(rad, dict):
+                return rad
+            if action == "transit_stops":
+                return _transit_stops(
+                    pt[0], pt[1], rad, mode_list, lim,
+                    fetch, now)
+            if action == "isochrone":
+                if rad < 100:
+                    return _bad("isochrone radius_m must be "
+                                "100..20000")
+                contour_list = _parse_contours(contours)
+                if isinstance(contour_list, dict):
+                    return contour_list
+                grid_n = _int("grid", grid, 5, MAX_GRID)
+                if isinstance(grid_n, dict):
+                    return grid_n
+                if grid_n % 2 == 0:
+                    return _bad("grid must be odd (5,7,9,11) "
+                                "so a centre cell exists")
+                return _isochrone(
+                    pt[0], pt[1], profile, contour_list, rad,
+                    grid_n, fetch, now)
+            mins = _int("minutes", minutes, 1, MAX_MINUTES)
+            if isinstance(mins, dict):
+                return mins
+            cat = (category or "").strip().lower() \
+                .replace(" ", "_")
+            if not cat:
+                return _bad("reachable needs a places "
+                            "category")
+            return _reachable(cat, pt[0], pt[1], rad, mins,
+                              profile, lim, fetch, now)
         if action == "element":
             q = _query_text("query", query or text)
             if isinstance(q, dict):
@@ -1170,16 +1895,25 @@ def register(registry: Any) -> None:
             "Atlas-lab department: geocode/reverse/places "
             "(Nominatim/Overpass OSM), car/foot/bike routing, "
             "duration-distance matrix, nearest road (OSRM), "
+            "public transit itineraries/stops/departures "
+            "(Transitous MOTIS GTFS, keyless), isochrone "
+            "contours + reachable-places (sampled-grid local "
+            "hull over OSRM table, honestly labelled), "
             "periodic table (118 elements), PubChem compounds + "
             "formula search, local molar-mass parser, CODATA/SI "
             "constants, unit conversion, place briefs, provenance "
             "on every row, rung-down named. Plain words: 'route "
             "from Lagos to Ibadan', 'pharmacies near 6.52, 3.38', "
             "'element iron', 'compound caffeine', 'molar mass of "
-            "H2SO4', 'convert 5 miles to km'. Actions: status|"
-            "sources|geocode|reverse|places|route|matrix|nearest|"
-            "element|compound|formula|molar_mass|constants|"
-            "convert|brief|ask."),
+            "H2SO4', 'convert 5 miles to km', 'transit from "
+            "Berlin Hauptbahnhof to Alexanderplatz', "
+            "'departures from Alexanderplatz', 'isochrone "
+            "15,30 minutes walk from 52.52, 13.405'. Actions: "
+            "status|sources|geocode|reverse|places|route|"
+            "matrix|nearest|transit_route|transit_stops|"
+            "transit_departures|isochrone|reachable|element|"
+            "compound|formula|molar_mass|constants|convert|"
+            "brief|ask."),
         capability=Capability.NET_OUT,
         action_capabilities={
             "status": Capability.MEM_READ,
@@ -1190,6 +1924,11 @@ def register(registry: Any) -> None:
             "route": Capability.NET_OUT,
             "matrix": Capability.NET_OUT,
             "nearest": Capability.NET_OUT,
+            "transit_route": Capability.NET_OUT,
+            "transit_stops": Capability.NET_OUT,
+            "transit_departures": Capability.NET_OUT,
+            "isochrone": Capability.NET_OUT,
+            "reachable": Capability.NET_OUT,
             "element": Capability.MEM_READ,
             "compound": Capability.NET_OUT,
             "formula": Capability.NET_OUT,
@@ -1204,6 +1943,9 @@ def register(registry: Any) -> None:
         metadata={"graph": {
             "inputs": ["geo.point", "text.query", "chem.formula"],
             "outputs": ["geo.place", "geo.route", "geo.matrix",
+                        "geo.transit_itinerary",
+                        "geo.transit_stop", "geo.departure",
+                        "geo.isochrone", "geo.reachability",
                         "chem.element", "chem.compound",
                         "science.constant", "science.conversion"],
             "cost": ["network", "local"],
@@ -1213,8 +1955,11 @@ def register(registry: Any) -> None:
         }},
         parameters={
             "action": "str — status|sources|geocode|reverse|places|"
-                      "route|matrix|nearest|element|compound|"
-                      "formula|molar_mass|constants|convert|brief|ask",
+                      "route|matrix|nearest|transit_route|"
+                      "transit_stops|transit_departures|"
+                      "isochrone|reachable|element|compound|"
+                      "formula|molar_mass|constants|convert|"
+                      "brief|ask",
             "query": "str — place/element/compound/constant (<=200)",
             "text": "str — plain words for ask",
             "latitude": "float — -90..90",
@@ -1233,6 +1978,12 @@ def register(registry: Any) -> None:
             "from_unit": "str — convert source unit",
             "to_unit": "str — convert target unit",
             "zoom": "int — reverse zoom 0..18",
+            "depart_at": "str — ISO8601 with timezone, transit",
+            "stop_id": "str — Transitous stop id, departures",
+            "minutes": "int — reachable window 1..120",
+            "contours": "str — isochrone minutes '15,30' (<=4)",
+            "modes": "str — transit modes 'BUS,TRAM' vocabulary",
+            "grid": "int — isochrone grid 5|7|9|11",
         },
         examples=["route from Lagos to Ibadan",
                   "pharmacies near 6.52, 3.38",
@@ -1240,7 +1991,14 @@ def register(registry: Any) -> None:
                   "element iron",
                   "compound caffeine",
                   "molar mass of H2SO4",
-                  "convert 5 miles to km"],
+                  "convert 5 miles to km",
+                  "transit from Berlin Hauptbahnhof to "
+                  "Alexanderplatz",
+                  "departures from Alexanderplatz",
+                  "isochrone 15,30 minutes walk from "
+                  "52.52, 13.405",
+                  "pharmacies within 15 minutes walk from "
+                  "6.52, 3.38"],
     )
     def route_place_chem_tool(
             action: str = "status", query: str = "", text: str = "",
@@ -1251,7 +2009,10 @@ def register(registry: Any) -> None:
             origin: str = "", destination: str = "",
             formula: str = "", value: Any = None,
             from_unit: str = "", to_unit: str = "",
-            zoom: Any = 14) -> dict[str, Any]:
+            zoom: Any = 14, depart_at: str = "",
+            stop_id: str = "", minutes: Any = 15,
+            contours: str = "", modes: str = "",
+            grid: Any = 9) -> dict[str, Any]:
         return route_place_chem(
             action=action, query=query, text=text,
             latitude=latitude, longitude=longitude,
@@ -1259,4 +2020,7 @@ def register(registry: Any) -> None:
             profile=profile, points=points, origins=origins,
             destinations=destinations, origin=origin,
             destination=destination, formula=formula, value=value,
-            from_unit=from_unit, to_unit=to_unit, zoom=zoom)
+            from_unit=from_unit, to_unit=to_unit, zoom=zoom,
+            depart_at=depart_at, stop_id=stop_id,
+            minutes=minutes, contours=contours, modes=modes,
+            grid=grid)
