@@ -582,7 +582,7 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/news": "News headlines/search/trending/sources composed from live RSS + topic rung (?category=tech | ?action=search&q=Dangote | ?action=trending | ?action=sources)",
     "GET /v1/devon/radio": "Live radio stations by place/genre/name (?place=Lagos | ?action=search&q=afrobeats | ?action=genres | ?action=places | ?action=near&lat=6.5&lon=3.4 | ?action=station&q=<name>)",
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
-    "GET /v1/devon/plain-word": "Plain-word intent compiler status/compile/render/parity (?action=compile&text=search+memory+for+tide+then+summarise&surface=whatsapp; entities, candidate tools, ambiguity questions, plan receipt, unknowns named never defaulted)",
+    "GET /v1/devon/plain-word": "Plain-word intent compiler status/compile/render/parity/handoff (?action=compile&text=search+memory+for+tide+then+summarise&surface=whatsapp; entities, candidate tools, ambiguity questions, plan receipt, unknowns named never defaulted)",
     "POST /v1/devon/plain-word": "Plain-word intent compiler (JSON {action, text, surface, max_candidates, answers})",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
@@ -2454,7 +2454,11 @@ class DevonEndpoints:
                      or "").strip(),
             surface=str(params.get("surface") or "http").strip(),
             max_candidates=limit,
-            answers=answers if isinstance(answers, dict) else None)
+            answers=answers if isinstance(answers, dict) else None,
+            authorize=params.get("authorize") is True,
+            goal=str(params.get("goal") or ""),
+            have=params.get("have") if isinstance(
+                params.get("have"), list) else ())
         if not out.get("ok"):
             status = {"bad_input": 400}.get(str(out.get("error_kind")),
                                             502)
