@@ -379,6 +379,10 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/septorch", "devon_septorch"),
     ("GET", "/v1/devon/verify-fabric", "devon_verify_fabric"),
     ("POST", "/v1/devon/verify-fabric", "devon_verify_fabric"),
+    ("GET", "/v1/devon/surface-utilities", "devon_surface_utilities"),
+    ("POST", "/v1/devon/surface-utilities", "devon_surface_utilities"),
+    ("GET", "/v1/devon/format-studio", "devon_format_studio"),
+    ("POST", "/v1/devon/format-studio", "devon_format_studio"),
     ("POST", "/v1/devon/translate", "devon_translate"),
     ("GET", "/v1/devon/anime", "devon_anime"),
     ("GET", "/v1/devon/shows", "devon_shows"),
@@ -789,6 +793,10 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
     "GET /v1/devon/route-place-chem": "Geocode/reverse/places/route/matrix/nearest (OSM/OSRM), periodic table, PubChem compound, molar mass, constants, unit conversion (?action=route&origin=Lagos&destination=Ibadan | ?action=places&category=pharmacy&latitude=6.52&longitude=3.38 | ?action=element&q=iron | ?action=ask&text=convert+5+miles+to+km; provenance per row, rung-down named, caps refused not clamped)",
     "POST /v1/devon/route-place-chem": "Routing/places/chemistry/constants (JSON {action, q, text, latitude, longitude, category, radius_m, limit, profile, points, origins, destinations, origin, destination, formula, value, from_unit, to_unit, zoom})",
+    "GET /v1/devon/surface-utilities": "Surface utilities age/apps/dev/github/npm/pypi/random/roman/timezone/catalog (?action=npm&q=react)",
+    "POST /v1/devon/surface-utilities": "Surface utilities with a body payload (password check/generate: text in body, never query)",
+    "GET /v1/devon/format-studio": "Format studio color/fancytext/emoji/voices (?action=color&q=%23ff8800)",
+    "POST /v1/devon/format-studio": "Format studio with a body payload (pdf/image/apk base64, maker/tts text in body)",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
     "GET /v1/devon/shows": "Devon shows list/show/episodes/rss/status paged (?action=list&limit=5&offset=5 | ?action=episodes&target=<show_id> | ?action=status)",
@@ -3280,6 +3288,87 @@ class DevonEndpoints:
             code = "bad_input" if status == 400 else "anime_failed"
             raise HttpError(status, code,
                             str(out.get("error") or "anime failed"))
+        return 200, "application/json", _json_bytes(out)
+
+    def _partial_parity(self, request: Request, tool_name: str) -> tuple[int, str, bytes]:
+        from nomorals.tools import partial_parity
+
+        # GET carries read actions in the query; POST carries body
+        # payloads (password candidates, base64 media) so secrets
+        # and payloads never ride a query string / access log.
+        query_params = dict(request.query)
+        body_params = {}
+        if request.handler.command == "POST":
+            for k, v in request.json().items():
+                if v is None:
+                    body_params[k] = ""
+                elif isinstance(v, (str, int, float, bool)):
+                    body_params[k] = str(v)
+                else:
+                    raise HttpError(
+                        400, "bad_input",
+                        f"parameter {k!r} must be a scalar")
+        action_name = str(body_params.get("action")
+                          or query_params.get("action")
+                          or "").strip().lower()
+        query_action = str(query_params.get("action")
+                           or "").strip().lower()
+        body_action = str(body_params.get("action")
+                          or "").strip().lower()
+        if tool_name == "surface_utilities" and (
+                action_name == "password"
+                or query_action == "password"
+                or body_action == "password"):
+            # Case-insensitive, POST-only, and ANY query key
+            # besides action is refused: a candidate could ride
+            # variant/limit/any invented key into an access log,
+            # not just text/query/q/value. The action itself is
+            # pinned into params so ?action=password + body
+            # payload runs password, not the catalog default.
+            if request.handler.command != "POST" or any(
+                    k != "action" for k in query_params) or (
+                    query_action and body_action
+                    and query_action != body_action):
+                raise HttpError(400, "bad_input",
+                                "password actions are POST-only "
+                                "(body, never query)")
+            params = {**body_params, "action": "password"}
+        else:
+            params = {**query_params, **body_params}
+        raw_limit = params.get("limit")
+        if raw_limit and len(str(raw_limit).strip()) > 18:
+            raise HttpError(400, "bad_input",
+                            "limit integer is too large")
+        try:
+            limit = int(raw_limit) if raw_limit else 10
+        except (ValueError, OverflowError):
+            raise HttpError(
+                400, "bad_input",
+                f"limit must be an integer, got {raw_limit!r}"
+            ) from None
+        tool = getattr(partial_parity, tool_name)
+        out = tool(
+            action=(params.get("action") or "").strip()
+            or ("catalog" if tool_name == "surface_utilities"
+                else "color"),
+            query=(params.get("q") or params.get("query") or "").strip(),
+            text=params.get("text") or "",
+            value=(params.get("value") or "").strip(),
+            variant=(params.get("variant") or "").strip(),
+            limit=limit)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403,
+                      "provision_required": 503}.get(
+                          str(out.get("error_kind")), 502)
+            if status == 503:
+                # Provision honesty rides the body: formats matrix
+                # and retrieved_at must not be dropped.
+                return status, "application/json", _json_bytes(out)
+            code = "bad_input" if status == 400 else f"{tool_name}_failed"
+            raise HttpError(status, code,
+                            str(out.get("error")
+                                or f"{tool_name} failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_shows(self, request: Request) -> tuple[int, str, bytes]:
@@ -15811,6 +15900,12 @@ class DevonEndpoints:
                             str(out.get("error")
                                 or "offline failed")[:400])
         return 200, "application/json", _json_bytes(out)
+
+    def h_devon_surface_utilities(self, request: Request) -> tuple[int, str, bytes]:
+        return self._partial_parity(request, "surface_utilities")
+
+    def h_devon_format_studio(self, request: Request) -> tuple[int, str, bytes]:
+        return self._partial_parity(request, "format_studio")
 
     def h_devon_translate(self, request: Request) -> tuple[int, str, bytes]:
         # Wave 99: compose the translation ladder organ instead of a

@@ -106,8 +106,14 @@ EXPECTED_ALIAS_LIKE_METADATA = {}
 # (1188, 58385a4e...) + places + septorch (1190, re-hashes
 # to the main pin 94cad078...) plus verify_fabric, 1191 names.
 # Needs-brain hash unchanged (declared False).
+# Wave-1 partial parity rebase adds exactly format_studio +
+# surface_utilities on roots main: measured 1186 list
+# (artifact 17862791323) + card_arena + search_everything
+# + places + septorch + verify_fabric + plain_word + team_os
+# + route_place_chem re-hashes to main pin 9a63853f...,
+# + format_studio + surface_utilities, 1196 names.
 EXPECTED_TOOL_NAMES_SHA256 = (
-    "9a63853fcc2450828603708eaccefa4ccc781bc5e07f3159e075c112111a48e3")
+    "6c99b2de827eabf01db87b4d3738ae01d25f9b0b07a3516ccff51659c62085ec")
 EXPECTED_NEEDS_BRAIN_NAMES_SHA256 = (
     "0137970ade59cb2c64d1e56c3f39aa03b8318802522a8df1d7a95f3af4a92498")
 
