@@ -17,6 +17,7 @@ layering violation, and it can never drag a dependency upward.
 from __future__ import annotations
 
 import html
+import math
 import time
 from typing import Any
 
@@ -43,6 +44,16 @@ def page_shell(*, title: str, heading: str, body: str,
     does).  No styles, no scripts: the server's CSP forbids both,
     so the design is structure, order, and honest words.
     """
+    for _label, _value in (("title", title), ("heading", heading),
+                           ("body", body),
+                           ("manage_line", manage_line)):
+        if not isinstance(_value, str):
+            raise ValueError(f"{_label} must be a string")
+    if updated_at is not None and (
+            isinstance(updated_at, bool)
+            or not isinstance(updated_at, (int, float))
+            or not math.isfinite(float(updated_at))):
+        raise ValueError("updated_at must be a finite number")
     stamped = time.strftime(
         "%Y-%m-%d %H:%M:%S UTC",
         time.gmtime(updated_at if updated_at is not None

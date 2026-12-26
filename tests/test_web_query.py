@@ -1,0 +1,198 @@
+"""Wave 273: web parity query."""
+import json
+import os
+from types import SimpleNamespace
+
+import pytest
+
+from nomorals.web.query import web_is_write, web_query, format_web_query
+
+WHO = {"tenant_id": "tenant-secret", "owner_id": "alice-secret"}
+
+
+@pytest.fixture(autouse=True)
+def _isolated(tmp_path, monkeypatch):
+    monkeypatch.setenv("NM_HOME", str(tmp_path / "home"))
+    yield
+
+
+def test_status_and_catalog_absent_create_nothing(tmp_path):
+    home = str(tmp_path / "home")
+    out = web_query("status", home=home)
+    assert out["ok"] and out["stats"]["store_state"] == "missing"
+    assert out["stats"]["specialists"] >= 5
+    actions = web_query("actions", home=home, limit=2)
+    assert actions["total"] == 20 and len(actions["items"]) == 2
+    assert "Web actions" in format_web_query(actions)
+    specialists = web_query("specialists", home=home, limit=2)
+    assert specialists["total"] >= 5 and specialists["has_more"]
+    caps = web_query("capabilities", home=home, limit=2)
+    assert caps["total"] >= 5
+    assert "Web:" in format_web_query(out)
+    assert not os.path.exists(tmp_path / "home")
+    assert web_is_write("outcome_record") and web_is_write("proof")
+    assert not web_is_write("render") and not web_is_write(123)
+
+
+def test_missing_ledger_reads_empty_create_nothing(tmp_path):
+    home = str(tmp_path / "home")
+    unscoped = web_query("health", home=home)
+    assert not unscoped["ok"] and "tenant_id" in unscoped["error"]
+    store = web_query("store", home=home, **WHO)
+    assert store["store"]["state"] == "missing"
+    metrics = web_query("metrics", home=home, **WHO)
+    assert metrics["ok"] and "metrics" in metrics
+    assert not os.path.exists(tmp_path / "home")
+
+
+def test_escape_and_render_zero_stamp(tmp_path):
+    home = str(tmp_path / "home")
+    esc = web_query("escape", home=home, text="<b>&", **WHO)
+    assert esc["ok"] and esc["escaped"] == "&lt;b&gt;&amp;"
+    page = web_query("render", home=home, title="T<itle",
+                     heading="Head", body="<p>Body</p>",
+                     updated_at=0, manage_line="Manage in chat",
+                     **WHO)
+    assert page["ok"] and page["body_trusted"] is True
+    assert "T&lt;itle" in page["html"] and "T<itle" not in page["html"]
+    assert "1970-01-01" in page["html"]
+    assert "<p>Body</p>" in page["html"]
+    dumped = json.dumps(page)
+    assert "tenant-secret" not in dumped
+    assert "alice-secret" not in dumped
+    assert str(tmp_path / "home") not in dumped
+    assert not os.path.exists(tmp_path / "home")
+
+
+def test_outcome_record_and_learning(tmp_path):
+    home = str(tmp_path / "home")
+    made = web_query("outcome_record", home=home, name="render",
+                     success=False, detail="boom", latency_ms=0,
+                     **WHO)
+    assert made["ok"] and made["recorded"]
+    learning = web_query("learning", home=home, **WHO)
+    assert learning["ok"] and "learning" in learning
+    store = web_query("store", home=home, **WHO)
+    assert store["store"]["state"] in ("ready", "missing")
+
+
+def test_department_health_qa_doctor(tmp_path):
+    home = str(tmp_path / "home")
+    dept = web_query("department", home=home, limit=2, **WHO)
+    assert dept["ok"] and dept["total"] >= 5
+    health = web_query("health", home=home, **WHO)
+    assert health["ok"] and health["health"]["status"] == "ok"
+    doctor = web_query("doctor", home=home, **WHO)
+    assert doctor["ok"] and "doctor" in doctor
+    qa = web_query("qa", home=home, limit=2, **WHO)
+    assert qa["ok"] and qa["total"] >= 1
+
+
+def test_garbage_named_before_touch(tmp_path):
+    home = str(tmp_path / "home")
+    cases = [
+        ("status", {"limit": 0}), ("status", {"limit": True}),
+        ("status", {"bogus": 1}),
+        ("outcome_record", {"name": "x", "success": "false"}),
+        ("outcome_record", {"name": "x"}),
+        ("render", {"title": "T"}),
+        ("render", {"title": 123, "heading": "H"}),
+        ("render", {"title": "T", "heading": "H",
+                    "updated_at": True}),
+        ("escape", {}),
+        ("status", {"workers": -1}),
+        ("status", {"home": "   "}),
+        ("status", {"home": 123}),
+    ]
+    for action, fields in cases:
+        out = web_query(action, **{"home": home, **WHO, **fields})
+        assert not out["ok"], (action, fields, out)
+        assert out["error_kind"] == "bad_input", (action, fields)
+    assert not web_query(123, home=home)["ok"]
+    assert not web_query("nope", home=home)["ok"]
+    assert not os.path.exists(tmp_path / "home")
+    # Sibling strictness in the organ itself.
+    from nomorals.web.department import record_outcome
+    from nomorals.web.shell import page_shell
+    with pytest.raises(ValueError):
+        record_outcome("render", "false")
+    with pytest.raises(ValueError):
+        page_shell(title=123, heading="H", body="<p>x</p>")
+    with pytest.raises(ValueError):
+        page_shell(title="T", heading="H", body="<p>x</p>",
+                   updated_at="false")
+
+
+def test_corrupt_and_symlink_ledger_refused_never_emptied(tmp_path):
+    home = tmp_path / "home"
+    journal = home / "department_learning" / "journal.jsonl"
+    journal.parent.mkdir(parents=True)
+    journal.write_text("not json at all\n", encoding="utf-8")
+    store = web_query("store", home=str(home), **WHO)
+    assert store["store"]["state"] == "corrupt"
+    write = web_query("outcome_record", home=str(home), name="x",
+                      success=True, **WHO)
+    assert not write["ok"] and write["error_kind"] == "unavailable"
+    assert journal.read_text(encoding="utf-8") == "not json at all\n"
+    link_home = tmp_path / "link-home"
+    link_home.symlink_to(home, target_is_directory=True)
+    refused = web_query("store", home=str(link_home), **WHO)
+    assert refused["error_kind"] == "refused"
+
+
+def test_command_main_legacy_and_endpoint(tmp_path, monkeypatch,
+                                          capsys):
+    home = str(tmp_path / "home")
+    plain = web_query("command", home=home, text="web health", **WHO)
+    assert plain["ok"] and plain["action"] == "health"
+    dispatched = web_query("dispatch", home=home,
+                           text="specialists", **WHO)
+    assert dispatched["ok"]
+    from nomorals.web.__main__ import main
+    assert main(["status", "--home", home]) == 0
+    assert "Web:" in capsys.readouterr().out
+    assert main(["specialists", "--home", home, "--limit", "2",
+                 "--json-out"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ok"] and payload["action"] == "specialists"
+    assert main(["health"]) == 0
+    legacy = json.loads(capsys.readouterr().out)
+    assert legacy["department"] == "web"
+    monkeypatch.setenv("NM_HOME", "   ")
+    from nomorals.core.paths import nm_home
+    assert nm_home().name == ".nomorals"
+    monkeypatch.setenv("NM_HOME", home)
+    from nomorals.api.devon_endpoints import (
+        ROUTES, ROUTE_DOCS, DevonEndpoints, HttpError)
+    assert ("GET", "/v1/devon/web", "devon_web") in ROUTES
+    assert "GET /v1/devon/web" in ROUTE_DOCS
+    assert "POST /v1/devon/web" in ROUTE_DOCS
+    service = object.__new__(DevonEndpoints)
+
+    def req(command, query=None, body=None):
+        return SimpleNamespace(
+            handler=SimpleNamespace(command=command),
+            query=query or {}, json=lambda: body or {})
+
+    status, _ct, raw = service.h_devon_web(
+        req("GET", query={"action": "status"}))
+    assert status == 200
+    payload = json.loads(raw)
+    assert payload["stats"]["store_state"] == "missing"
+    assert "reply" not in payload and "items" not in payload
+    with pytest.raises(HttpError) as exc:
+        service.h_devon_web(req("GET", query={"action": "render"}))
+    assert exc.value.status == 400
+    with pytest.raises(HttpError) as exc:
+        service.h_devon_web(req("GET", query={
+            "action": "status", "contains": "leak"}))
+    assert exc.value.status == 400
+    with pytest.raises(HttpError) as exc:
+        service.h_devon_web(req("POST", body={"action": "health"}))
+    assert exc.value.status == 400  # unscoped
+    status, _ct, raw = service.h_devon_web(req(
+        "POST", body={"action": "render", "title": "T",
+                      "heading": "H", "body": "<p>x</p>", **WHO}))
+    payload = json.loads(raw)
+    assert status == 200 and "<h1>H</h1>" in payload["html"]
+    assert "tenant-secret" not in raw.decode()

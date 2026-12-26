@@ -73,9 +73,11 @@ def test_tiny_department_corporation(name):
     assert len(dept.SPECIALISTS) >= 4
     for spec in dept.SPECIALISTS.values():
         importlib.import_module(spec["module"])
-    # Standalone entry point exists and is the department main.
+    # Standalone entry point exists and is the department main
+    # (or the parity-query wrapper delegating legacy verbs to it).
     main_mod = importlib.import_module(f"nomorals.{name}.__main__")
-    assert main_mod.main is dept.main
+    assert main_mod.main is dept.main or \
+        getattr(main_mod, "_legacy_main", None) is dept.main
     # Health/status surface.
     health = dept.health()
     assert health["status"] == "ok"
