@@ -509,6 +509,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/explain-command", "devon_explain_command"),
     ("GET", "/v1/devon/watch-offers", "devon_watch_offers"),
     ("POST", "/v1/devon/watch-offers", "devon_watch_offers"),
+    ("GET", "/v1/devon/price-history", "devon_price_history"),
+    ("POST", "/v1/devon/price-history", "devon_price_history"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -690,6 +692,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/explain-command": "Explain explain/ingest/explain_and_run + reads (JSON {action, command, explanation_id, query, man_roots, force, auto_ingest, timeout, limit, offset}; writes POST-only so command text never rides a query string, fragments grounded in host man pages or marked unknown never guessed, no sandboxed runner on this surface so explain_and_run names the run unavailable and never fakes it)",
     "GET /v1/devon/watch-offers": "Watch-offers status/home/actions/offers/list reads paged (?action=list&limit=2&offset=2 | ?action=offers&title=Dune&territory=NG; stored offers + watchlist only, reads create nothing and check no catalogue, every offer carries checked_at + staleness, provenance named)",
     "POST /v1/devon/watch-offers": "Watch-offers where/watch/unwatch/reconcile/changes + reads (JSON {action, title, territory, refresh, query, limit, offset}; writes POST-only — where may check archive.org/TMDB catalogues and store offers, changes consumes the alerts it returns; TMDB key is server-side input only, never echoed; no-offer is 404, already-watched 403, every catalogue down 503)",
+    "GET /v1/devon/price-history": "Price-history status/home/actions/marketplaces/list/show/history reads paged (?action=list&limit=2&offset=2 | ?action=history&product_ref=iPhone+15&days=0; stored watches + journal only, reads create nothing and build no fetcher, history starts the day watching began, provenance named)",
+    "POST /v1/devon/price-history": "Price-history parse/watch/unwatch/check/check_all/chart + reads (JSON {action, product_ref, watch_id, marketplace, series, target_minor, target_text, threshold_pct, currency, cooldown_hours, text, query, days, workers, check_now, include_inactive, limit, offset}; writes POST-only so plain-words text never rides a query string, chart PNG written under the home, exact duplicate/ambiguous is 403, unknown watch 404, no price source 503, nothing observed 502)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -6803,6 +6807,98 @@ class DevonEndpoints:
                                 or "share_failed"),
                             str(out.get("error")
                                 or "share failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_price_history(
+            self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 186: composed price-history query; GET reads only
+        # (status/home/actions/marketplaces/list/show/history —
+        # stored watches/journal, no fetcher built, nothing
+        # created on a fresh home), parse/watch/unwatch/check/
+        # check_all/chart POST-only. Home resolves through
+        # NM_HOME inside the organ (the same store the brain tool
+        # and chat hook use); the live fetcher is the organ
+        # default, built only for a check.
+        from nomorals.tools.price_history import (
+            price_history_is_write, price_history_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        action = str(src.get("action") or "status").strip().lower() \
+            .replace("-", "_")
+        if not is_post and price_history_is_write(action):
+            raise HttpError(400, "bad_input",
+                            f"price-history {action} is POST-only")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0),
+                               ("target_minor", 0), ("workers", 8)):
+            raw = src.get(name_)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                fields[name_] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer") from None
+        raw_days = src.get("days")
+        if raw_days in (None, ""):
+            fields["days"] = None
+        elif isinstance(raw_days, bool) \
+                or isinstance(raw_days, float):
+            raise HttpError(400, "bad_input",
+                            "days must be an integer")
+        else:
+            try:
+                fields["days"] = int(raw_days)
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                "days must be an integer") from None
+        for name_, default in (("threshold_pct", 10.0),
+                               ("cooldown_hours", 24.0)):
+            raw = src.get(name_)
+            if isinstance(raw, bool):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a number")
+            try:
+                fields[name_] = float(raw) \
+                    if raw not in (None, "") else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a number") from None
+        for name_ in ("check_now", "include_inactive"):
+            raw = src.get(name_)
+            if raw in (None, ""):
+                fields[name_] = False
+            elif isinstance(raw, bool):
+                fields[name_] = raw
+            elif isinstance(raw, str) \
+                    and raw.strip().lower() in ("true", "false"):
+                fields[name_] = raw.strip().lower() == "true"
+            else:
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be true or false")
+        for name_ in ("product_ref", "watch_id", "marketplace",
+                      "series", "target_text", "currency", "text",
+                      "query"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            fields[name_] = raw or ""
+        out = price_history_query(action=action, **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "unavailable": 503,
+                      "upstream": 502}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "price_history_failed"),
+                            str(out.get("error")
+                                or "price-history failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_watch_offers(

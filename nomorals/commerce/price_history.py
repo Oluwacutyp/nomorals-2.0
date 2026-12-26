@@ -41,6 +41,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import io
+import math
 import re
 import time
 import uuid
@@ -147,30 +148,75 @@ _FALLBACK_COLORS = ("#9467bd", "#8c564b", "#e377c2", "#7f7f7f",
                     "#bcbd22", "#17becf")
 
 
+def _clean_str(value: Any) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _clean_minor(value: Any) -> int:
+    """A stored/observed minor amount: a real int >= 0, else 0.
+
+    Bools, strings, NaN/inf and fractional floats are garbage, not
+    money — never coerced into a price (wave 186)."""
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, int):
+        return max(0, value)
+    if isinstance(value, float) and math.isfinite(value) \
+            and value.is_integer():
+        return max(0, int(value))
+    return 0
+
+
+def _clean_float(value: Any, default: float = 0.0) -> float:
+    if isinstance(value, bool) \
+            or not isinstance(value, (int, float)):
+        return default
+    out = float(value)
+    return out if math.isfinite(out) else default
+
+
+def _clean_currency(value: Any) -> str:
+    code = _clean_str(value).upper()
+    return code if len(code) == 3 and code.isalpha() else ""
+
+
+def _clean_stock(value: Any) -> bool | None:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    return None
+
+
 def _obs_minor(obs: dict[str, Any]) -> int:
     """One observation's price in minor units.
 
     Observations carry ``price_minor`` (minor units) or ``price``
-    (major units); anything else reads as no price.
-    """
+    (major units); anything else reads as no price. Bool/string/
+    NaN/inf prices are garbage, never a journalled point."""
+    if not isinstance(obs, dict):
+        return 0
     if "price_minor" in obs:
-        try:
-            return max(0, int(obs["price_minor"]))
-        except (TypeError, ValueError):
-            return 0
+        return _clean_minor(obs["price_minor"])
     price = obs.get("price")
-    if isinstance(price, (int, float)):
-        return _to_minor(price, "")
-    return 0
+    if isinstance(price, bool) \
+            or not isinstance(price, (int, float)):
+        return 0
+    return _to_minor(price, "")
 
 
 def _series_color(series: str, index: int = 0) -> str:
+    series = _clean_str(series)
     if series in SERIES_COLORS:
         return SERIES_COLORS[series]
-    return _FALLBACK_COLORS[index % len(_FALLBACK_COLORS)]
+    idx = index if isinstance(index, int) \
+        and not isinstance(index, bool) else 0
+    return _FALLBACK_COLORS[idx % len(_FALLBACK_COLORS)]
 
 
 def _series_label(series: str, marketplace: str = "") -> str:
+    series = _clean_str(series)
+    marketplace = _clean_str(marketplace)
     if series in SERIES_LABELS:
         return SERIES_LABELS[series]
     if marketplace and series == marketplace:
@@ -181,16 +227,19 @@ def _series_label(series: str, marketplace: str = "") -> str:
 # ── money (minor units, like the travel watcher) ──────────────────────
 
 def _to_minor(amount: float, currency: str) -> int:
-    """Major units → minor (kobo/cents). Never negative."""
-    try:
-        return max(0, int(round(float(amount) * 100)))
-    except (TypeError, ValueError):
+    """Major units → minor (kobo/cents). Never negative; bool,
+    string, NaN and inf amounts are no price, not a crash."""
+    if isinstance(amount, bool) \
+            or not isinstance(amount, (int, float)) \
+            or not math.isfinite(float(amount)):
         return 0
+    return max(0, int(round(float(amount) * 100)))
 
 
 def _fmt_minor(minor: int, currency: str = "") -> str:
     """₦450,000 / $49.99 — currency-aware, no invented symbols."""
-    cur = (currency or "").upper()
+    minor = _clean_minor(minor)
+    cur = _clean_currency(currency)
     if cur == "USD":
         return f"${minor / 100:,.2f}"
     if cur == "NGN":
@@ -207,9 +256,9 @@ def format_minor(minor: int, currency: str = "") -> str:
 
 def _short_minor(minor: int, currency: str = "") -> str:
     """₦450k / $1.2k — compact form for alert lines."""
-    cur = (currency or "").upper()
+    cur = _clean_currency(currency)
     sym = "$" if cur == "USD" else "₦" if cur == "NGN" else ""
-    n = minor / 100
+    n = _clean_minor(minor) / 100
     if n >= 1000:
         return f"{sym}{n / 1000:,.1f}k".replace(".0k", "k")
     if cur == "USD":
@@ -237,9 +286,9 @@ class PriceWatch:
 
     @property
     def label(self) -> str:
-        market = MARKETPLACES.get(self.marketplace, {}).get(
-            "name", self.marketplace)
-        return f"{self.product_ref} ({market})"
+        market = MARKETPLACES.get(_clean_str(self.marketplace), {}) \
+            .get("name", _clean_str(self.marketplace))
+        return f"{_clean_str(self.product_ref)} ({market})"
 
 
 @dataclass
@@ -332,7 +381,7 @@ _URL_HOSTS = (
 
 
 def _marketplace_from_url(url: str) -> str:
-    low = url.lower()
+    low = _clean_str(url).lower()
     for host, slug in _URL_HOSTS:
         if host in low:
             return slug
@@ -340,13 +389,14 @@ def _marketplace_from_url(url: str) -> str:
 
 
 def _marketplace_currency(marketplace: str) -> str:
-    return MARKETPLACES.get(marketplace, {}).get("currency", "")
+    return MARKETPLACES.get(_clean_str(marketplace), {}) \
+        .get("currency", "")
 
 
 def _parse_target(text: str, marketplace: str
                   ) -> tuple[int, str]:
     """'under ₦200k' / 'under $50' → (minor, currency). (0, '') if none."""
-    tm = _TARGET_RE.search(text or "")
+    tm = _TARGET_RE.search(text if isinstance(text, str) else "")
     if tm is None:
         return 0, ""
     sym = tm.group(1) or ""
@@ -354,7 +404,9 @@ def _parse_target(text: str, marketplace: str
         1000000 if (tm.group(3) or "").lower() == "m" else 1
     try:
         amount = float(tm.group(2).replace(",", "")) * mult
-    except ValueError:
+    except (ValueError, OverflowError):
+        return 0, ""
+    if not math.isfinite(amount):
         return 0, ""
     if sym == "₦" or sym == "N":
         currency = "NGN"
@@ -367,7 +419,7 @@ def _parse_target(text: str, marketplace: str
 
 def _clean_product(raw: str) -> str:
     """'this iPhone 15 on Amazon' → 'iPhone 15' (best effort)."""
-    text = (raw or "").strip().strip("\"'“”")
+    text = _clean_str(raw).strip("\"'“”")
     text = _LEAD_RE.sub("", text)
     cut = len(text)
     for sep in (" on ", " under ", " below ", " for ", " tell me",
@@ -387,8 +439,9 @@ def _flight_shaped(text: str) -> bool:
     The product hook runs before the flight hook; a flight-shaped
     line must fall through to it untouched.
     """
-    codes = _IATA_RE.findall((text or "").upper())
-    return len(codes) >= 2 and bool(_DATE_RE.search(text or ""))
+    raw = text if isinstance(text, str) else ""
+    codes = _IATA_RE.findall(raw.upper())
+    return len(codes) >= 2 and bool(_DATE_RE.search(raw))
 
 
 def parse_price_request(text: str) -> dict[str, Any] | None:
@@ -397,7 +450,7 @@ def parse_price_request(text: str) -> dict[str, Any] | None:
     Returns ``{"kind": "watch"|"history", ...}`` or None when the
     text is not a retail price request. Never raises.
     """
-    raw = (text or "").strip()
+    raw = text.strip() if isinstance(text, str) else ""
     if not raw or raw.startswith("/"):
         return None
     low = raw.lower()
@@ -446,55 +499,90 @@ def parse_price_request(text: str) -> dict[str, Any] | None:
 
 # ── formatting + stats ────────────────────────────────────────────────
 
+def _valid_points(points: Any) -> list[PricePoint]:
+    """Journalled points that are real: finite ts, named series,
+    positive minor price. Garbage rows/objects are skipped, never
+    charted or averaged in (wave 186). Oldest first."""
+    if not isinstance(points, (list, tuple)):
+        return []
+    out = []
+    for point in points:
+        ts = _clean_float(getattr(point, "ts", None))
+        series = _clean_str(getattr(point, "series", None))
+        minor = _clean_minor(getattr(point, "price_minor", None))
+        if ts <= 0 or not series or minor <= 0:
+            continue
+        stock = _clean_stock(getattr(point, "in_stock", True))
+        out.append(PricePoint(
+            ts=ts, series=series, price_minor=minor,
+            currency=_clean_currency(
+                getattr(point, "currency", "")),
+            in_stock=True if stock is None else stock))
+    out.sort(key=lambda pt: pt.ts)
+    return out
+
+
 def format_alert(alert: PriceAlert) -> str:
-    prev = _short_minor(alert.previous_minor, alert.currency)
-    curr = _short_minor(alert.current_minor, alert.currency)
-    market = MARKETPLACES.get(alert.marketplace, {}).get(
-        "name", alert.marketplace)
-    label = SERIES_LABELS.get(alert.series, alert.series)
-    if alert.kind == "stock":
+    currency = _clean_currency(getattr(alert, "currency", ""))
+    previous = _clean_minor(getattr(alert, "previous_minor", 0))
+    current = _clean_minor(getattr(alert, "current_minor", 0))
+    target = _clean_minor(getattr(alert, "target_minor", 0))
+    product = _clean_str(getattr(alert, "product_ref", ""))
+    prev = _short_minor(previous, currency)
+    curr = _short_minor(current, currency)
+    marketplace = _clean_str(getattr(alert, "marketplace", ""))
+    market = MARKETPLACES.get(marketplace, {}).get(
+        "name", marketplace)
+    label = _series_label(getattr(alert, "series", ""))
+    if getattr(alert, "kind", "") == "stock":
         lines = [
-            f"📦 {alert.product_ref} is back in stock on {market} "
+            f"📦 {product} is back in stock on {market} "
             f"({label}) — {curr}.",
         ]
         close = "Want it? Grab it before it sells out again."
     else:
         drop = 0.0
-        if alert.previous_minor:
-            drop = ((alert.previous_minor - alert.current_minor)
-                    / alert.previous_minor * 100)
+        if previous:
+            drop = (previous - current) / previous * 100
         lines = [
-            f"📉 {alert.product_ref} dropped on {market} ({label}): "
+            f"📉 {product} dropped on {market} ({label}): "
             f"{prev} → {curr} ({drop:.0f}% off).",
         ]
         close = "Want it? Buy before the price moves again."
-    if alert.target_minor:
+    if target:
         lines.append(
-            f"target was ≤ {_short_minor(alert.target_minor, alert.currency)} ✅")
+            f"target was ≤ {_short_minor(target, currency)} ✅")
     lines.append(close)
     return "\n".join(lines)
 
 
 def format_watches(watches: list[PriceWatch]) -> str:
-    if not watches:
+    rows = [w for w in watches
+            if isinstance(w, PriceWatch)] \
+        if isinstance(watches, (list, tuple)) else []
+    if not rows:
         return ("No active price watches. Try 'watch this on Amazon, "
                 "tell me under $50'.")
     lines = ["👀 Active price watches:"]
-    for w in watches:
+    for w in rows:
         bit = f"• {w.label}"
-        if w.last_minor:
-            bit += f" — {_short_minor(w.last_minor, w.last_currency)}"
+        last = _clean_minor(w.last_minor)
+        if last:
+            bit += f" — {_short_minor(last, w.last_currency)}"
         else:
             bit += " — not checked yet"
-        if w.target_minor:
-            bit += f" (target ≤ {_short_minor(w.target_minor, w.currency)})"
+        target = _clean_minor(w.target_minor)
+        if target:
+            bit += f" (target ≤ {_short_minor(target, w.currency)})"
         lines.append(bit)
     return "\n".join(lines)
 
-
 def trend_stats(points: list[PricePoint]) -> dict[str, Any]:
-    """Min/avg/max + day change from price history. Pure."""
-    vals = [p.price_minor for p in points if p.price_minor > 0]
+    """Min/avg/max + day change from price history. Pure.
+
+    Only real points count (bool/garbage prices never averaged);
+    latest is the newest by timestamp, not list position."""
+    vals = [pt.price_minor for pt in _valid_points(points)]
     if not vals:
         return {}
     stats: dict[str, Any] = {
@@ -510,17 +598,21 @@ def trend_stats(points: list[PricePoint]) -> dict[str, Any]:
             (vals[-1] - prev) / prev * 100 if prev else 0.0)
     return stats
 
-
 def format_history(watch: PriceWatch, points: list[PricePoint],
                    *, chart_path: str = "") -> str:
     """Text summary for a price-history answer (chart rides beside it)."""
-    stats = trend_stats(points)
+    valid = _valid_points(points)
+    stats = trend_stats(valid)
     started = ""
-    if points:
-        started = time.strftime("%Y-%m-%d", time.gmtime(points[0].ts))
-    lines = [f"📈 Price history — {watch.label}:"]
+    if valid:
+        started = time.strftime(
+            "%Y-%m-%d", time.gmtime(valid[0].ts))
+    label = watch.label if isinstance(watch, PriceWatch) \
+        else _clean_str(getattr(watch, "product_ref", ""))
+    lines = [f"📈 Price history — {label}:"]
     if stats:
-        cur = watch.last_currency or watch.currency
+        cur = _clean_currency(getattr(watch, "last_currency", "")) \
+            or _clean_currency(getattr(watch, "currency", ""))
         lines.append(
             f"low {_fmt_minor(stats['low'], cur)} · "
             f"avg {_fmt_minor(int(stats['avg']), cur)} · "
@@ -535,7 +627,7 @@ def format_history(watch: PriceWatch, points: list[PricePoint],
     if started:
         lines.append(f"history starts {started} — the day watching "
                      f"began, nothing before it.")
-    if chart_path:
+    if isinstance(chart_path, str) and chart_path:
         lines.append(f"chart: {chart_path}")
     return "\n".join(lines)
 
@@ -547,14 +639,17 @@ _CHART_W, _CHART_H = 1000, 600
 def _chart_series(points: list[PricePoint]) -> dict[str, list[PricePoint]]:
     """Points grouped by series, each oldest first, empty series dropped."""
     grouped: dict[str, list[PricePoint]] = {}
-    for p in sorted(points, key=lambda p: p.ts):
+    for p in _valid_points(points):
         grouped.setdefault(p.series, []).append(p)
     return {s: ps for s, ps in grouped.items() if ps}
 
 
 def _hex_to_rgb(hexstr: str) -> tuple[int, int, int]:
-    h = hexstr.lstrip("#")
-    return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
+    h = _clean_str(hexstr).lstrip("#")
+    try:
+        return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
+    except (ValueError, IndexError):
+        return (0, 0, 0)
 
 
 def _stocked_chart_font(size: int):
@@ -758,10 +853,14 @@ def render_price_chart(points: list[PricePoint], *, title: str,
     recorded point — and is printed on the chart itself. Raises
     ValueError when there is nothing to draw or no renderer works.
     """
+    points = _valid_points(points)
     if not points:
         raise ValueError("no price points to chart")
-    start = started_at or time.strftime(
-        "%Y-%m-%d", time.gmtime(min(p.ts for p in points)))
+    title = _clean_str(title) or "price history"
+    target_minor = _clean_minor(target_minor)
+    currency = _clean_currency(currency)
+    start = _clean_str(started_at) or time.strftime(
+        "%Y-%m-%d", time.gmtime(points[0].ts))
     try:
         return _render_chart_matplotlib(
             points, title=title, target_minor=target_minor,
@@ -823,8 +922,17 @@ class PriceHistoryStore:
         store: Any = None,
     ) -> None:
         import os
-        path = db_path or _default_db_path()
-        os.makedirs(os.path.dirname(path), exist_ok=True)
+        from pathlib import Path as _Path
+        if db_path is not None and not isinstance(db_path, (str, _Path)):
+            raise ValueError("db_path must be a string")
+        for label, fn in (("fetcher", fetcher), ("sender", sender),
+                          ("now", now)):
+            if fn is not None and not callable(fn):
+                raise ValueError(f"{label} must be callable")
+        path = str(db_path).strip() if db_path else _default_db_path()
+        parent = os.path.dirname(path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
         self._db = None
         self._port: Any = None
         self._fetcher = fetcher
@@ -887,6 +995,15 @@ class PriceHistoryStore:
             "ON price_points (watch_id, ts)"
         )
 
+    def _now_f(self) -> float:
+        try:
+            value = self._now()
+        except Exception:  # noqa: BLE001 - a broken clock is named
+            _log.debug("price history clock failed", exc_info=True)
+            return time.time()
+        out = _clean_float(value)
+        return out if out > 0 else time.time()
+
     # ── CRUD ──────────────────────────────────────────────────────────
 
     def watch(
@@ -900,14 +1017,21 @@ class PriceHistoryStore:
         currency: str = "",
         cooldown_hours: float = 24.0,
     ) -> PriceWatch:
-        product_ref = (product_ref or "").strip()
-        if not product_ref:
+        if not isinstance(product_ref, str) \
+                or not product_ref.strip():
             raise ValueError("product_ref must not be empty")
+        product_ref = product_ref.strip()
+        if marketplace is not None \
+                and not isinstance(marketplace, str):
+            raise ValueError("marketplace must be a string")
         marketplace = ((marketplace or "amazon").strip().lower())
         if marketplace not in MARKETPLACES:
             raise ValueError(
                 f"unknown marketplace {marketplace!r}; "
                 f"known: {sorted(MARKETPLACES)}")
+        if series is not None and not isinstance(series, str):
+            raise ValueError("series must be a string")
+        series = (series or "").strip().lower()
         if not series:
             series = ("amazon" if marketplace == "amazon"
                       else marketplace)
@@ -915,14 +1039,36 @@ class PriceHistoryStore:
             raise ValueError(
                 f"series must be one of {list(AMAZON_SERIES)} for "
                 f"Amazon, or the marketplace slug ({marketplace!r})")
+        if isinstance(target_minor, bool) \
+                or not isinstance(target_minor, int) \
+                or target_minor < 0:
+            raise ValueError(
+                "target_minor must be an integer >= 0")
+        if isinstance(threshold_pct, bool) \
+                or not isinstance(threshold_pct, (int, float)) \
+                or not math.isfinite(float(threshold_pct)) \
+                or not 0 <= float(threshold_pct) <= 100:
+            raise ValueError(
+                "threshold_pct must be between 0 and 100")
+        if currency is not None and not isinstance(currency, str):
+            raise ValueError("currency must be a string")
+        if _clean_str(currency or "") \
+                and not _clean_currency(currency):
+            raise ValueError("currency must be a 3-letter code")
+        currency = _clean_currency(currency)
+        if isinstance(cooldown_hours, bool) \
+                or not isinstance(cooldown_hours, (int, float)) \
+                or not math.isfinite(float(cooldown_hours)) \
+                or float(cooldown_hours) < 0:
+            raise ValueError("cooldown_hours must be >= 0")
         w = PriceWatch(
             id="pwatch_" + uuid.uuid4().hex[:8],
             product_ref=product_ref, marketplace=marketplace,
-            series=series, target_minor=max(0, int(target_minor or 0)),
-            threshold_pct=float(threshold_pct or 10.0),
+            series=series, target_minor=target_minor,
+            threshold_pct=float(threshold_pct),
             currency=currency or _marketplace_currency(marketplace),
-            cooldown_h=float(cooldown_hours or 24.0),
-            created_at=self._now(),
+            cooldown_h=float(cooldown_hours),
+            created_at=self._now_f(),
         )
         if self._port is not None:
             self._port.tables["price_watches"].put({
@@ -947,33 +1093,53 @@ class PriceHistoryStore:
         return w
 
     def unwatch(self, watch_id: str) -> bool:
+        """Drop an active watch. Already-inactive/unknown/garbage
+        ids are False — never a second success (wave 186)."""
+        if not isinstance(watch_id, str) or not watch_id.strip():
+            return False
+        watch_id = watch_id.strip()
         if self._port is not None:
-            return self._port.tables["price_watches"].update(
-                watch_id, {"active": 0})
+            current = self.get(watch_id)
+            if current is None or not current.active:
+                return False
+            return bool(self._port.tables["price_watches"].update(
+                watch_id, {"active": 0}))
         cur = self._db.execute(
-            "UPDATE price_watches SET active = 0 WHERE id = ?",
+            "UPDATE price_watches SET active = 0 "
+            "WHERE id = ? AND active = 1",
             (watch_id,))
         return cur.rowcount > 0
 
     def list_watches(self, *, active_only: bool = True
                      ) -> list[PriceWatch]:
+        if not isinstance(active_only, bool):
+            raise ValueError("active_only must be true or false")
         if self._port is not None:
             table = self._port.tables["price_watches"]
             rows = (table.find({"active": 1}) if active_only
                     else table.all())
-            rows.sort(key=lambda r: (r["created_at"] or 0))
-            return [self._row_to_watch(r) for r in rows]
-        q = "SELECT * FROM price_watches"
+            watches = [self._row_to_watch(r) for r in rows
+                       if isinstance(r, dict)]
+        else:
+            q = "SELECT * FROM price_watches"
+            if active_only:
+                q += " WHERE active = 1"
+            watches = [self._row_to_watch(r)
+                       for r in self._db.execute(q).fetchall()]
+        watches = [w for w in watches if w.id]
         if active_only:
-            q += " WHERE active = 1"
-        q += " ORDER BY created_at"
-        return [self._row_to_watch(r)
-                for r in self._db.execute(q).fetchall()]
+            watches = [w for w in watches if w.active]
+        watches.sort(key=lambda w: (w.created_at, w.id))
+        return watches
 
     def get(self, watch_id: str) -> PriceWatch | None:
+        if not isinstance(watch_id, str) or not watch_id.strip():
+            return None
+        watch_id = watch_id.strip()
         if self._port is not None:
             r = self._port.tables["price_watches"].get(watch_id)
-            return self._row_to_watch(r) if r else None
+            return self._row_to_watch(r) \
+                if isinstance(r, dict) and r else None
         r = self._db.execute(
             "SELECT * FROM price_watches WHERE id = ?",
             (watch_id,)).fetchone()
@@ -982,38 +1148,54 @@ class PriceHistoryStore:
     def find_by_product(self, query: str, marketplace: str = ""
                         ) -> list[PriceWatch]:
         """Watches whose product ref contains the query (either way)."""
-        q = (query or "").strip().lower()
-        if not q:
+        q = _clean_str(query).lower()
+        if not q or (marketplace is not None
+                     and not isinstance(marketplace, str)):
             return []
-        market = (marketplace or "").strip().lower()
+        market = _clean_str(marketplace).lower()
         out = []
         for w in self.list_watches():
             if market and w.marketplace != market:
                 continue
             ref = w.product_ref.lower()
-            if q in ref or ref in q:
+            if ref and (q in ref or ref in q):
                 out.append(w)
         return out
 
     @staticmethod
     def _row_to_watch(r: Any) -> PriceWatch:
-        cols = set(r.keys())
-        stock = r["last_in_stock"]
+        """One stored row/document → a watch, garbage sanitized:
+        NULL/text/bool numerics, string stock/active flags and
+        missing keys never crash or coerce into money."""
+        def val(key: str) -> Any:
+            try:
+                return r[key]
+            except Exception:  # noqa: BLE001 - missing/corrupt key
+                return None
+        threshold = _clean_float(val("threshold_pct"), 10.0)
+        if not 0 <= threshold <= 100:
+            threshold = 10.0
+        cooldown = _clean_float(val("cooldown_h"), 24.0)
+        if cooldown < 0:
+            cooldown = 24.0
+        active_raw = val("active")
         return PriceWatch(
-            id=r["id"], product_ref=r["product_ref"],
-            marketplace=r["marketplace"], series=r["series"],
-            target_minor=r["target_minor"],
-            threshold_pct=r["threshold_pct"],
-            currency=r["currency"] or "",
-            last_minor=r["last_minor"],
-            last_currency=r["last_currency"] or "",
-            alerted_minor=r["alerted_minor"],
-            last_in_stock=(None if stock in (None, -1)
-                           else bool(stock)),
-            active=bool(r["active"]),
-            created_at=r["created_at"], last_checked=r["last_checked"],
-            cooldown_h=(r["cooldown_h"] if "cooldown_h" in cols
-                        else 24.0),
+            id=_clean_str(val("id")),
+            product_ref=_clean_str(val("product_ref")),
+            marketplace=_clean_str(val("marketplace")).lower(),
+            series=_clean_str(val("series")).lower(),
+            target_minor=_clean_minor(val("target_minor")),
+            threshold_pct=threshold,
+            currency=_clean_currency(val("currency")),
+            last_minor=_clean_minor(val("last_minor")),
+            last_currency=_clean_currency(val("last_currency")),
+            alerted_minor=_clean_minor(val("alerted_minor")),
+            last_in_stock=_clean_stock(val("last_in_stock")),
+            active=active_raw is True or active_raw == 1
+            and not isinstance(active_raw, bool),
+            created_at=max(0.0, _clean_float(val("created_at"))),
+            last_checked=max(0.0, _clean_float(val("last_checked"))),
+            cooldown_h=cooldown,
         )
 
     # ── history ───────────────────────────────────────────────────────
@@ -1021,22 +1203,33 @@ class PriceHistoryStore:
     def _child_docs(self, table: str,
                     watch_id: str) -> list[dict[str, Any]]:
         assert self._port is not None
-        docs = self._port.find_raw(table, {"watch_id": watch_id})
-        docs.sort(key=lambda d: int(str(d["_id"]).rsplit(":", 1)[1]))
+        docs = [d for d in self._port.find_raw(
+            table, {"watch_id": watch_id}) if isinstance(d, dict)]
+        def ordinal(doc: dict[str, Any]) -> int:
+            try:
+                return int(str(doc.get("_id", "")).rsplit(":", 1)[1])
+            except (TypeError, ValueError, IndexError):
+                return 0
+        docs.sort(key=ordinal)
         return docs
 
     def _record_point(self, watch_id: str, point: PricePoint) -> None:
+        valid = _valid_points([point])
+        if not valid or not _clean_str(watch_id):
+            return
+        point = valid[0]
         if self._port is not None:
             ordinal = self._port.next_id("price_points")
             self._port.put_raw("price_points", f"{watch_id}:{ordinal}", {
                 "watch_id": watch_id, "ts": point.ts,
                 "series": point.series,
-                "price_minor": int(point.price_minor),
-                "currency": point.currency or "",
-                "in_stock": int(bool(point.in_stock))})
+                "price_minor": point.price_minor,
+                "currency": point.currency,
+                "in_stock": int(point.in_stock)})
             cutoff = point.ts - 120 * 86400
             for doc in self._child_docs("price_points", watch_id):
-                if doc["ts"] < cutoff:
+                if _clean_float(doc.get("ts")) < cutoff \
+                        and doc.get("_id"):
                     self._port.store.delete(
                         "commerce-price-history__price_points",
                         doc["_id"])
@@ -1048,46 +1241,55 @@ class PriceHistoryStore:
             self._db.execute(
                 "INSERT INTO price_points (watch_id, ts, series, "
                 "price_minor, currency, in_stock) VALUES (?, ?, ?, ?, ?, ?)",
-                (watch_id, point.ts, point.series, int(point.price_minor),
-                 point.currency or "", int(bool(point.in_stock))))
+                (watch_id, point.ts, point.series, point.price_minor,
+                 point.currency, int(point.in_stock)))
             self._db.execute(
                 "DELETE FROM price_points WHERE watch_id = ?"
                 " AND ts < ?", (watch_id, point.ts - 120 * 86400))
 
     def history(self, watch_id: str, *, days: int | None = None
                 ) -> list[PricePoint]:
-        """Price points for a watch, oldest first. Never raises.
+        """Price points for a watch, oldest first.
 
         ``days=None`` resolves NM_COMMERCE_PRICE_HISTORY_DAYS
-        (default 60); ``days=0`` (or env 0) = all history."""
+        (default 60); ``days=0`` (or env 0) = all history.
+        Garbage watch_id/days raise ValueError rather than faking
+        an empty history; a failed store read still returns []."""
+        if not isinstance(watch_id, str) or not watch_id.strip():
+            raise ValueError("watch_id must be a string")
+        if days is not None and (isinstance(days, bool)
+                                 or not isinstance(days, int)
+                                 or days < 0):
+            raise ValueError("days must be an integer >= 0")
+        watch_id = watch_id.strip()
         try:
             window = limits.price_history_days() if days is None \
                 else (days if days > 0 else None)
             cutoff = (float("-inf") if window is None
-                      else self._now() - window * 86400)
+                      else self._now_f() - window * 86400)
             if self._port is not None:
-                docs = [d for d in self._child_docs("price_points",
-                                                    watch_id)
-                        if d["ts"] >= cutoff]
-                docs.sort(key=lambda d: d["ts"])
-                return [PricePoint(
-                    ts=d["ts"], series=d["series"],
-                    price_minor=d["price_minor"],
-                    currency=d["currency"] or "",
-                    in_stock=bool(d["in_stock"]))
-                    for d in docs]
-            rows = self._db.execute(
-                "SELECT ts, series, price_minor, currency, in_stock"
-                " FROM price_points"
-                " WHERE watch_id = ? AND ts >= ? ORDER BY ts",
-                (watch_id, cutoff)).fetchall()
-        except Exception:  # noqa: BLE001 - history never raises
+                raw = [PricePoint(
+                    ts=d.get("ts"), series=d.get("series"),
+                    price_minor=d.get("price_minor"),
+                    currency=d.get("currency") or "",
+                    in_stock=d.get("in_stock", True))
+                    for d in self._child_docs("price_points",
+                                              watch_id)]
+            else:
+                rows = self._db.execute(
+                    "SELECT ts, series, price_minor, currency, "
+                    "in_stock FROM price_points "
+                    "WHERE watch_id = ? ORDER BY ts",
+                    (watch_id,)).fetchall()
+                raw = [PricePoint(
+                    ts=r["ts"], series=r["series"],
+                    price_minor=r["price_minor"],
+                    currency=r["currency"] or "",
+                    in_stock=r["in_stock"]) for r in rows]
+        except Exception:  # noqa: BLE001 - history read never raises
             _log.debug("price history read failed", exc_info=True)
             return []
-        return [PricePoint(
-            ts=r["ts"], series=r["series"],
-            price_minor=r["price_minor"], currency=r["currency"] or "",
-            in_stock=bool(r["in_stock"])) for r in rows]
+        return [pt for pt in _valid_points(raw) if pt.ts >= cutoff]
 
     def chart_for(self, watch_id: str, *, days: int | None = None
                   ) -> ChartResult | None:
@@ -1118,13 +1320,19 @@ class PriceHistoryStore:
 
     def _recent_alert(self, watch_id: str, kind: str, now: float,
                       cooldown_h: float) -> bool:
-        if cooldown_h <= 0:
+        cooldown_h = _clean_float(cooldown_h)
+        now = _clean_float(now)
+        if cooldown_h <= 0 or now <= 0 \
+                or not _clean_str(watch_id) \
+                or not _clean_str(kind):
             return False
         try:
             if self._port is not None:
-                ats = [d["at"] for d in self._child_docs(
-                    "price_alert_log", watch_id)
-                    if d["kind"] == kind]
+                ats = [_clean_float(d.get("at"))
+                       for d in self._child_docs(
+                           "price_alert_log", watch_id)
+                       if d.get("kind") == kind]
+                ats = [at for at in ats if at > 0]
                 latest = max(ats) if ats else None
                 return bool(latest and now - latest < cooldown_h * 3600)
             row = self._db.execute(
@@ -1134,33 +1342,38 @@ class PriceHistoryStore:
         except Exception:  # noqa: BLE001 - cooldowns fail open
             _log.debug("price alert cooldown read failed", exc_info=True)
             return False
-        return bool(row and row["at"]
-                    and now - row["at"] < cooldown_h * 3600)
+        latest = _clean_float(row["at"]) if row else 0.0
+        return bool(latest and now - latest < cooldown_h * 3600)
 
     def _log_alert(self, watch_id: str, kind: str, minor: int,
                    now: float) -> None:
+        if not _clean_str(watch_id) or not _clean_str(kind):
+            return
+        now = _clean_float(now) or time.time()
+        minor = _clean_minor(minor)
         try:
             if self._port is not None:
                 ordinal = self._port.next_id("price_alert_log")
                 self._port.put_raw(
                     "price_alert_log", f"{watch_id}:{ordinal}", {
                         "watch_id": watch_id, "at": now, "kind": kind,
-                        "minor": int(minor)})
+                        "minor": minor})
                 return
             self._db.execute(
                 "INSERT INTO price_alert_log (watch_id, at, kind, minor)"
-                " VALUES (?, ?, ?, ?)", (watch_id, now, kind, int(minor)))
+                " VALUES (?, ?, ?, ?)", (watch_id, now, kind, minor))
         except Exception:  # noqa: BLE001 - alert log is best effort
             _log.debug("price alert log failed", exc_info=True)
 
     def _update_seen(self, watch: PriceWatch, current_minor: int,
                      currency: str, in_stock: bool | None) -> None:
         fields: dict[str, Any] = {
-            "last_minor": int(current_minor),
-            "last_currency": currency or "",
+            "last_minor": _clean_minor(current_minor),
+            "last_currency": _clean_currency(currency),
         }
-        if in_stock is not None:
-            fields["last_in_stock"] = int(bool(in_stock))
+        stock = _clean_stock(in_stock)
+        if stock is not None:
+            fields["last_in_stock"] = int(stock)
         if self._port is not None:
             self._port.tables["price_watches"].update(watch.id, fields)
             return
@@ -1179,7 +1392,13 @@ class PriceHistoryStore:
         is journalled; the alert is evaluated on the watch's
         followed series only.
         """
-        now = self._now()
+        if not isinstance(watch, PriceWatch) \
+                or not _clean_str(watch.id):
+            return {"ok": False, "watch_id": "", "alert": None,
+                    "points": 0, "observed_series": [],
+                    "skipped_observations": 0,
+                    "fetch_error": "invalid price watch"}
+        now = self._now_f()
         fresh = self.get(watch.id)
         if fresh is not None:
             watch = fresh
@@ -1197,10 +1416,17 @@ class PriceHistoryStore:
                     "UPDATE price_watches SET last_checked = ? "
                     "WHERE id = ?", (now, watch.id))
 
+        if fetch is not None and not callable(fetch):
+            _stamp()
+            return {"ok": False, "watch_id": watch.id, "alert": None,
+                    "points": 0, "observed_series": [],
+                    "skipped_observations": 0,
+                    "fetch_error": "price fetcher is not callable"}
         if fetch is None:
             _stamp()
             return {"ok": False, "watch_id": watch.id, "alert": None,
                     "points": 0, "observed_series": [],
+                    "skipped_observations": 0,
                     "fetch_error": "no price source wired — pass a "
                     "fetcher (the price_watch tool supplies one)"}
         try:
@@ -1210,33 +1436,75 @@ class PriceHistoryStore:
             _stamp()
             return {"ok": False, "watch_id": watch.id, "alert": None,
                     "points": 0, "observed_series": [],
+                    "skipped_observations": 0,
                     "fetch_error": f"price fetch failed: {exc}"}
+        if observations is not None and not isinstance(
+                observations, (list, tuple)):
+            _stamp()
+            return {"ok": False, "watch_id": watch.id, "alert": None,
+                    "points": 0, "observed_series": [],
+                    "skipped_observations": 0,
+                    "fetch_error": "price source returned garbage "
+                    "observations"}
         if not observations:
             _stamp()
             return {"ok": False, "watch_id": watch.id, "alert": None,
                     "points": 0, "observed_series": [],
+                    "skipped_observations": 0,
                     "fetch_error": "no price observed for this product "
                     "on this marketplace"}
-        points = 0
-        observed: list[str] = []
-        followed: dict[str, Any] | None = None
-        collected: list[PricePoint] = []
+        # Garbage observations (non-dict, bool/NaN/string price,
+        # non-string series/currency, "false" stock flag, duplicate
+        # series) are skipped and counted — never journalled as a
+        # price Devon did not actually observe (wave 186).
+        by_series: dict[str, PricePoint] = {}
+        skipped = 0
         for obs in observations:
-            series = str(obs.get("series") or watch.series)
-            price = _obs_minor(obs)
-            if price <= 0:
+            if not isinstance(obs, dict):
+                skipped += 1
                 continue
-            currency = str(obs.get("currency") or watch.currency or "")
-            in_stock = obs.get("in_stock", True)
-            in_stock = bool(in_stock) if in_stock is not None else True
-            collected.append(PricePoint(
+            raw_series = obs.get("series")
+            if raw_series is not None \
+                    and not isinstance(raw_series, str):
+                skipped += 1
+                continue
+            series = _clean_str(raw_series) or watch.series
+            price = _obs_minor(obs)
+            raw_currency = obs.get("currency")
+            if price <= 0 or not series or (
+                    raw_currency is not None
+                    and not isinstance(raw_currency, str)):
+                skipped += 1
+                continue
+            currency = _clean_currency(raw_currency) \
+                or _clean_currency(watch.currency)
+            if _clean_str(raw_currency or "") and not currency:
+                skipped += 1
+                continue
+            stock = _clean_stock(obs.get("in_stock", True))
+            if stock is None:
+                skipped += 1
+                continue
+            if series in by_series:
+                skipped += 1
+            by_series[series] = PricePoint(
                 ts=now, series=series, price_minor=price,
-                currency=currency, in_stock=in_stock))
-            points += 1
-            observed.append(series)
-            if series == watch.series:
-                followed = {"price_minor": price, "currency": currency,
-                            "in_stock": in_stock}
+                currency=currency, in_stock=stock)
+        collected = list(by_series.values())
+        points = len(collected)
+        observed = [pt.series for pt in collected]
+        followed_pt = by_series.get(watch.series)
+        followed = ({"price_minor": followed_pt.price_minor,
+                     "currency": followed_pt.currency,
+                     "in_stock": followed_pt.in_stock}
+                    if followed_pt is not None else None)
+        if not collected:
+            _stamp()
+            return {"ok": False, "watch_id": watch.id, "alert": None,
+                    "points": 0, "observed_series": [],
+                    "skipped_observations": skipped,
+                    "fetch_error": "no usable price observed for "
+                    "this product on this marketplace"}
         if self._port is not None:
             _stamp()
             for point in collected:
@@ -1274,13 +1542,14 @@ class PriceHistoryStore:
         if followed is None:
             return {"ok": True, "watch_id": watch.id, "alert": None,
                     "points": points, "observed_series": observed,
+                    "skipped_observations": skipped,
                     "fetch_error": f"followed series {watch.series!r} "
                     "was not observed this check — no alert evaluated"}
         current = followed["price_minor"]
         currency = followed["currency"]
         in_stock = followed["in_stock"]
-        prev_minor = watch.last_minor
-        prev_stock = watch.last_in_stock
+        prev_minor = _clean_minor(watch.last_minor)
+        prev_stock = _clean_stock(watch.last_in_stock)
         if self._port is not None:
             self._update_seen(watch, current, currency, in_stock)
         alert: PriceAlert | None = None
@@ -1294,22 +1563,29 @@ class PriceHistoryStore:
                 self._sender(alert.text)
         return {"ok": True, "watch_id": watch.id, "alert": alert,
                 "points": points, "observed_series": observed,
+                "skipped_observations": skipped,
                 "fetch_error": ""}
 
     def _drop_alert(self, watch: PriceWatch, prev_minor: int,
                     current_minor: int, currency: str, now: float
                     ) -> PriceAlert | None:
-        if current_minor >= prev_minor:
+        prev_minor = _clean_minor(prev_minor)
+        current_minor = _clean_minor(current_minor)
+        if not prev_minor or not current_minor \
+                or current_minor >= prev_minor:
             return None
         drop_pct = (prev_minor - current_minor) / prev_minor * 100
-        new_low = (not watch.alerted_minor
-                   or current_minor < watch.alerted_minor)
-        threshold_ok = drop_pct >= watch.threshold_pct
-        target_crossed = (bool(watch.target_minor)
-                          and current_minor <= watch.target_minor
-                          and prev_minor > watch.target_minor)
-        target_ok = (not watch.target_minor
-                     or current_minor <= watch.target_minor)
+        alerted = _clean_minor(watch.alerted_minor)
+        new_low = not alerted or current_minor < alerted
+        threshold = _clean_float(watch.threshold_pct, 10.0)
+        if not 0 <= threshold <= 100:
+            threshold = 10.0
+        threshold_ok = drop_pct >= threshold
+        target = _clean_minor(watch.target_minor)
+        target_crossed = (bool(target)
+                          and current_minor <= target
+                          and prev_minor > target)
+        target_ok = not target or current_minor <= target
         if not ((threshold_ok or target_crossed) and new_low
                 and target_ok):
             return None
@@ -1320,7 +1596,7 @@ class PriceHistoryStore:
             marketplace=watch.marketplace, series=watch.series,
             previous_minor=prev_minor, current_minor=current_minor,
             currency=currency or watch.currency,
-            kind="drop", target_minor=watch.target_minor)
+            kind="drop", target_minor=target)
         if self._port is not None:
             self._port.tables["price_watches"].update(
                 watch.id, {"alerted_minor": current_minor})
@@ -1338,9 +1614,11 @@ class PriceHistoryStore:
         alert = PriceAlert(
             watch_id=watch.id, product_ref=watch.product_ref,
             marketplace=watch.marketplace, series=watch.series,
-            previous_minor=watch.last_minor or current_minor,
+            previous_minor=_clean_minor(watch.last_minor)
+            or current_minor,
             current_minor=current_minor, currency=currency,
-            kind="stock", target_minor=watch.target_minor)
+            kind="stock",
+            target_minor=_clean_minor(watch.target_minor))
         self._log_alert(watch.id, "stock", current_minor, now)
         return alert
 
@@ -1357,6 +1635,11 @@ class PriceHistoryStore:
         order, one bad watch never kills the beat, and every outcome
         teaches the commerce department (no price source wired =
         denied access path, never department failure)."""
+        if isinstance(workers, bool) \
+                or not isinstance(workers, int) or workers < 1:
+            raise ValueError("workers must be an integer >= 1")
+        if fetcher is not None and not callable(fetcher):
+            raise ValueError("fetcher must be callable")
         watches = self.list_watches()
         if not watches:
             return []
@@ -1369,6 +1652,7 @@ class PriceHistoryStore:
                 return {"ok": False, "watch_id": w.id,
                         "alert": None, "points": 0,
                         "observed_series": [],
+                        "skipped_observations": 0,
                         "fetch_error": f"check failed: {exc}"}
 
         if len(watches) == 1 or workers <= 1:
@@ -1376,7 +1660,7 @@ class PriceHistoryStore:
         else:
             from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
             with ThreadPoolExecutor(
-                    max_workers=min(int(workers), len(watches)),
+                    max_workers=min(workers, len(watches)),
                     thread_name_prefix="nm-price-history", work_kind="io") as pool:
                 results = list(pool.map(one, watches))
         try:
@@ -1400,8 +1684,14 @@ class PriceHistoryStore:
 def check_all(store: PriceHistoryStore | None = None, **kwargs: Any
               ) -> list[dict[str, Any]]:
     """Host entry point: run every active watch once."""
+    if store is not None and not isinstance(store, PriceHistoryStore):
+        raise ValueError("store must be a PriceHistoryStore")
+    unknown = set(kwargs) - {"fetcher", "workers"}
+    if unknown:
+        raise ValueError(f"unknown check_all options {sorted(unknown)}")
     s = store or PriceHistoryStore()
-    return s.check_all(kwargs.get("fetcher"))
+    return s.check_all(kwargs.get("fetcher"),
+                       workers=kwargs.get("workers", 8))
 
 
 def run_price_history_tick_once(
@@ -1414,6 +1704,17 @@ def run_price_history_tick_once(
     network call at all — the fetcher is only built when a watch
     exists.
     """
+    if now is not None and (isinstance(now, bool)
+                            or not isinstance(now, (int, float))
+                            or not math.isfinite(float(now))
+                            or float(now) <= 0):
+        return {"ok": False, "checked": 0, "alerts": 0,
+                "ran_at": 0.0,
+                "error": "tick failed: now must be a positive epoch"}
+    if fetcher is not None and not callable(fetcher):
+        return {"ok": False, "checked": 0, "alerts": 0,
+                "ran_at": 0.0,
+                "error": "tick failed: fetcher must be callable"}
     now_f = float(now if now is not None else time.time())
     try:
         home_path = _resolve_home(home, context)
@@ -1435,25 +1736,58 @@ def run_price_history_tick_once(
         with contextlib.suppress(Exception):
             notifier.publish(
                 "price_history",
-                title=f"price alert: {alert.product_ref}",
-                body=alert.text)
+                title="price alert: "
+                + _clean_str(getattr(alert, "product_ref", "")),
+                body=_clean_str(getattr(alert, "text", "")))
     return {"ok": True, "checked": len(results), "alerts": fired,
             "ran_at": now_f, "error": ""}
 
 
 def _resolve_home(home: Any, context: Any) -> str:
-    if home:
-        return str(home)
+    """Home seam: explicit str/Path home, else the context
+    settings home/home_path, else NM_HOME at call time. Garbage
+    types (42, objects) never become a relative directory named
+    after their repr (wave 186)."""
+    from pathlib import Path as _Path
+    for candidate in (home,):
+        if isinstance(candidate, (str, _Path)) \
+                and str(candidate).strip():
+            return str(candidate).strip()
     settings = getattr(context, "settings", None) if context else None
-    h = getattr(settings, "home", None) if settings else None
-    return str(h or nm_home())
+    for candidate in (getattr(settings, "home", None),
+                      getattr(settings, "home_path", None)):
+        if isinstance(candidate, (str, _Path)) \
+                and str(candidate).strip():
+            return str(candidate).strip()
+    return str(nm_home())
 
 
 def _db_path_for(home: str) -> str:
     import os
-    return os.path.join(os.path.expanduser(home), "commerce",
-                        "price_history.db")
+    from pathlib import Path as _Path
+    if not isinstance(home, (str, _Path)) or not str(home).strip():
+        raise ValueError("home must be a string")
+    return os.path.join(os.path.expanduser(str(home).strip()),
+                        "commerce", "price_history.db")
 
+
+def _store_present(home: str) -> bool:
+    """True when a price-history store already exists for ``home``
+    (its DB file, or a resolved document-store backend) — reads
+    on a fresh home answer empty without creating anything."""
+    import os
+    try:
+        if os.path.isfile(_db_path_for(home)):
+            return True
+    except (ValueError, OSError):
+        return False
+    try:
+        from ..storage.docstore import ambient_document_store
+        return ambient_document_store() is not None
+    except Exception:  # noqa: BLE001 - presence check never raises
+        _log.debug("price history ambient check failed",
+                   exc_info=True)
+        return False
 
 def ensure_price_history_job(scheduler: Any, *,
                              spec: str = PRICE_HISTORY_SPEC
@@ -1465,7 +1799,8 @@ def ensure_price_history_job(scheduler: Any, *,
     scheduler that cannot store the job returns None rather than
     raising.
     """
-    if scheduler is None:
+    if scheduler is None or not isinstance(spec, str) \
+            or not spec.strip():
         return None
     try:
         return ensure_job(scheduler,
