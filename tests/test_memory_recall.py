@@ -243,3 +243,62 @@ class MemoryRecallAuditWatchTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MemoryRecallDeliveryTests(unittest.TestCase):
+    def _fail_watch(self):
+        return {"threshold": 1, "consecutive_failures": 0}
+    def _tampered(self):
+        r = call(action="recall", query="memory store",
+                 audience=json.dumps({"kind": "public"}))
+        r["receipt"]["returned"] = 99
+        return json.dumps(r)
+    def test_deliver_receipt_only_no_sender(self):
+        out = call(action="deliver", query="memory store",
+                   audience=json.dumps({"kind": "public"}),
+                   receipt=self._tampered(),
+                   watch=json.dumps(self._fail_watch()),
+                   delivery=json.dumps({"target": "ops-channel"}))
+        self.assertTrue(out["ok"], out)
+        d = out["delivery"]
+        self.assertTrue(d["needed"]); self.assertFalse(d["sent"])
+        self.assertFalse(out["external_send"]); self.assertFalse(d["fixed"])
+        self.assertNotIn("ops-channel", json.dumps(out))
+        v = call(action="deliver_verify", delivery=json.dumps(d))
+        self.assertEqual(v["verdict"], "pass")
+    def test_deliver_dedupe_and_attempt_cap(self):
+        kw = dict(action="deliver", query="memory store",
+                  audience=json.dumps({"kind": "public"}),
+                  receipt=self._tampered(),
+                  watch=json.dumps(self._fail_watch()))
+        first = call(delivery=json.dumps({"target": "ops"}), **kw)
+        again = call(delivery=json.dumps(
+            {"target": "ops",
+             "previous_audit_sha256": first["audit"]["audit_sha256"]}), **kw)
+        self.assertTrue(again["delivery"]["deduped"])
+        self.assertFalse(again["delivery"]["needed"])
+        bad = call(delivery=json.dumps({"target": "ops", "attempt": 99}), **kw)
+        self.assertFalse(bad["ok"]); self.assertEqual(bad["error_kind"], "cap_exceeded")
+    def test_verify_forged_sent_fixed_live(self):
+        out = call(action="deliver", query="memory store",
+                   audience=json.dumps({"kind": "public"}),
+                   receipt=self._tampered(),
+                   watch=json.dumps(self._fail_watch()),
+                   delivery=json.dumps({"target": "ops"}))
+        d = dict(out["delivery"]); d["sent"] = True; d["fixed"] = True
+        v = call(action="deliver_verify", delivery=json.dumps(d))
+        self.assertEqual(v["verdict"], "fail")
+        self.assertIn("fixed_claimed_ack_is_not_fixed", v["findings"])
+    def test_deliver_secret_target_refused_no_echo(self):
+        out = call(action="deliver", query="memory store",
+                   audience=json.dumps({"kind": "public"}),
+                   delivery=json.dumps({"target": "api_key='supersecretvalue'"}))
+        self.assertFalse(out["ok"])
+        self.assertNotIn("supersecretvalue", json.dumps(out))
+    def test_plain_word_deliver(self):
+        out = call(query="deliver memory store",
+                   audience=json.dumps({"kind": "public"}),
+                   receipt=self._tampered(),
+                   watch=json.dumps(self._fail_watch()),
+                   delivery=json.dumps({"target": "ops"}))
+        self.assertTrue(out["ok"], out); self.assertIn("delivery", out)

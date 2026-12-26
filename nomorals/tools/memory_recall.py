@@ -35,7 +35,7 @@ from typing import Any
 
 __all__ = ["register", "memory_recall", "build_graph", "recall_entries",
            "run_canary", "measure_precision_recall", "audit_recall",
-           "watch_recall"]
+           "watch_recall", "deliver_audit", "verify_delivery"]
 
 MAX_ENTRIES = 500
 MAX_ENTRY_CHARS = 20_000
@@ -44,6 +44,7 @@ MAX_QUERY_CHARS = 500
 MAX_LIMIT = 50
 MAX_RECEIPT_CHARS = 50_000
 MAX_WATCH_THRESHOLD = 10
+MAX_DELIVERY_ATTEMPTS = 3
 SCOPES = ("dm", "group", "public")
 _SECRET = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----|"
@@ -467,15 +468,97 @@ def watch_recall(entries: list[dict[str, Any]], query: str,
             "gating_authorized": False}
 
 
+def deliver_audit(entries, query, audience, limit=10,
+                  include_superseded=False, claimed=None, watch=None,
+                  delivery=None, sender=None):
+    """Deliver a watch alert through an injected sender only.
+
+    No sender -> receipt-only plan, external_send=False, nothing
+    claimed sent. Ack is not fixed; fixture is not live; unkeyed
+    hash is consistency, not authenticity. Target is hashed, never
+    echoed. Identical audit dedupes against previous delivery.
+    """
+    delivery = delivery or {}
+    target = delivery.get("target", "")
+    attempt = delivery.get("attempt", 1)
+    if not isinstance(target, str) or not target.strip() or len(target) > 200:
+        return _err("bad_input", "delivery target required (<=200 chars)")
+    if _SECRET_CLAIMED.search(target):
+        return _err("secret_refused", "target secret-shaped; refused")
+    if isinstance(attempt, bool) or not isinstance(attempt, int) \
+            or not 1 <= attempt <= MAX_DELIVERY_ATTEMPTS:
+        return _err("cap_exceeded",
+                    f"attempt must be 1..{MAX_DELIVERY_ATTEMPTS}")
+    out = watch_recall(entries, query, audience, limit,
+                       include_superseded, claimed, watch)
+    if not out.get("ok"):
+        return out
+    audit = out["audit"]
+    deduped = delivery.get("previous_audit_sha256") == audit["audit_sha256"]
+    needed = bool(out["alert"]) and not deduped
+    receipt = {"audit_sha256": audit["audit_sha256"],
+               "verdict": audit["verdict"],
+               "finding_kinds": audit["finding_kinds"],
+               "target_sha256": _sha(target),
+               "attempt": attempt, "needed": needed,
+               "deduped": deduped, "alert": out["alert"],
+               "acknowledged": bool(delivery.get("acknowledged")),
+               "ack_is_not_fixed": True, "fixed": False,
+               "live_proven": False, "fixture": False,
+               "gating_authorized": False}
+    sent = False; sender_error = None
+    if needed and sender is not None:
+        try:
+            sender({"kind": "memory_recall_audit_alert", **receipt})
+            sent = True
+        except Exception as exc:  # named, never swallowed silently
+            sender_error = type(exc).__name__
+    receipt["sent"] = sent
+    receipt["external_send"] = sent
+    receipt["sender_injected"] = sender is not None
+    receipt["sender_error"] = sender_error
+    receipt["retryable"] = bool(needed and not sent
+                                and attempt < MAX_DELIVERY_ATTEMPTS)
+    receipt["delivery_sha256"] = _sha(receipt)
+    return {"ok": True, "audit": audit, "watch_state": out["watch_state"],
+            "delivery": receipt, "external_send": sent,
+            "gating_authorized": False}
+
+
+def verify_delivery(receipt):
+    """Re-derive delivery hash; forged sent/fixed/live is critical."""
+    if not isinstance(receipt, dict) or not receipt:
+        return _err("bad_input", "delivery receipt object required")
+    findings = []
+    body = {k: v for k, v in receipt.items() if k != "delivery_sha256"}
+    if receipt.get("delivery_sha256") != _sha(body):
+        findings.append("delivery_hash_mismatch")
+    if receipt.get("fixed") is True:
+        findings.append("fixed_claimed_ack_is_not_fixed")
+    if receipt.get("live_proven") is True:
+        findings.append("live_claimed_unproven")
+    if receipt.get("gating_authorized") is True:
+        findings.append("gating_claimed")
+    if receipt.get("sent") is True and not receipt.get("sender_injected"):
+        findings.append("sent_without_injected_sender")
+    if receipt.get("external_send") is not receipt.get("sent"):
+        findings.append("external_send_mismatch")
+    return {"ok": True, "verdict": "pass" if not findings else "fail",
+            "findings": findings, "gating_authorized": False,
+            "hash_is_consistency_not_authenticity": True}
+
+
 def memory_recall(action: str = "status", query: str = "",
                   entries: Any = "", audience: Any = "",
                   entry_id: str = "", limit: int = 10,
                   include_superseded: bool = False, receipt: Any = "",
-                  watch: Any = "") -> dict[str, Any]:
+                  watch: Any = "", delivery: Any = "") -> dict[str, Any]:
     action = (action or "status").strip().lower()
     if query and action == "status":
         q = query.lower()
-        if "audit" in q:
+        if "deliver" in q:
+            action = "deliver"
+        elif "audit" in q:
             action = "audit"
         elif "watch" in q:
             action = "watch"
@@ -491,7 +574,7 @@ def memory_recall(action: str = "status", query: str = "",
         return {"ok": True, "tool": "memory_recall",
                 "actions": ["status", "ingest", "graph", "recall", "get",
                             "stale", "canary", "measure", "audit",
-                            "watch"],
+                            "watch", "deliver", "deliver_verify"],
                 "caps": {"entries": MAX_ENTRIES,
                          "entry_chars": MAX_ENTRY_CHARS,
                          "total_chars": MAX_TOTAL_CHARS,
@@ -562,26 +645,37 @@ def memory_recall(action: str = "status", query: str = "",
         return {"ok": True, "stale": stale, "current": graph["current"],
                 "ranking": "graph order; timestamp never used",
                 "gating_authorized": False}
-    if action in ("audit", "watch"):
+    if action == "deliver_verify":
+        claimed_d, err = _claimed(delivery, "delivery")
+        if err:
+            return err
+        return verify_delivery(claimed_d)
+    if action in ("audit", "watch", "deliver"):
         claimed, err = _claimed(receipt, "receipt")
         if err:
             return err
         # Plain-words routing leaves the verb in the query; the
         # re-derived recall searches the remaining terms.
         terms = [t for t in query.split()
-                 if t.lower() not in ("audit", "watch")]
+                 if t.lower() not in ("audit", "watch", "deliver")]
         audit_query = " ".join(terms) if action in query.lower() \
             and terms else query
         if not audit_query.strip():
-            return _err("bad_input", "audit/watch needs a query")
+            return _err("bad_input", "audit/watch/deliver needs a query")
         if action == "audit":
             return audit_recall(valid, audit_query, aud, limit,
                                 include_superseded, claimed)
         state, err = _claimed(watch, "watch")
         if err:
             return err
-        return watch_recall(valid, audit_query, aud, limit,
-                            include_superseded, claimed, state)
+        if action == "watch":
+            return watch_recall(valid, audit_query, aud, limit,
+                                include_superseded, claimed, state)
+        deliv, err = _claimed(delivery, "delivery")
+        if err:
+            return err
+        return deliver_audit(valid, audit_query, aud, limit,
+                             include_superseded, claimed, state, deliv)
     if action == "measure":
         canary = run_canary()
         return {"ok": True, "canary": canary,
@@ -605,12 +699,13 @@ def register(registry: Any) -> None:
             "gating_authorized=False. Plain words: 'recall memory', "
             "'what superseded that decision', 'run memory canary'. "
             "Actions: status, ingest, graph, recall, get, stale, "
-            "canary, measure, audit, watch."),
+            "canary, measure, audit, watch, deliver, deliver_verify."),
         capability=Capability.MEM_READ,
         action_capabilities={
             name: Capability.MEM_READ for name in
             ("status", "ingest", "graph", "recall", "get", "stale",
-             "canary", "measure", "audit", "watch")},
+             "canary", "measure", "audit", "watch",
+             "deliver", "deliver_verify")},
         needs_brain=False,
         annotations={"idempotent": True, "open_world": False},
         metadata={"graph": {
@@ -623,7 +718,7 @@ def register(registry: Any) -> None:
         }},
         parameters={
             "action": "str — status|ingest|graph|recall|get|stale|"
-                      "canary|measure|audit|watch",
+                      "canary|measure|audit|watch|deliver|deliver_verify",
             "query": "str — plain words / recall query",
             "entries": "JSON list — [{id,text,scope,owner?,group_id?,"
                        "session_id,turn,kind,supersedes[]}]",
@@ -636,6 +731,9 @@ def register(registry: Any) -> None:
                        "output, for audit/watch",
             "watch": "JSON object — {consecutive_failures, threshold, "
                      "last_audit_sha256, acknowledged} host state",
+            "delivery": "JSON object — {target, attempt, acknowledged, "
+                        "previous_audit_sha256}; receipt-only, no "
+                        "external send without injected sender",
         },
         examples=["recall memory about the store decision",
                   "what superseded that decision",
@@ -650,4 +748,4 @@ def register(registry: Any) -> None:
                              audience=audience, entry_id=entry_id,
                              limit=limit,
                              include_superseded=include_superseded,
-                             receipt=receipt, watch=watch)
+                             receipt=receipt, watch=watch, delivery=delivery)
