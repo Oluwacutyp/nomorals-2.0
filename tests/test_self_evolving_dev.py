@@ -2828,5 +2828,243 @@ class BoardDeliveryTests(unittest.TestCase):
         self.assertFalse(out["merge_authorized"])
 
 
+
+class BoardDeliveryReconcileTests(unittest.TestCase):
+    def _applied_record(self):
+        encoded = _encode()
+        ack = _decode(encoded)["receipt"]
+        out = self_evolving_dev(
+            "board_delivery_deliver",
+            transport=_delivery_spec(encoded),
+            sender=_live_sender(ack=ack))
+        assert out["status"] == "applied", out
+        return encoded, out["record"]
+
+    def _reconcile(self, records, **over):
+        spec = {"records": records,
+                "now": "2026-12-25T20:12:00Z"}
+        spec.update(over)
+        return self_evolving_dev("board_delivery_reconcile",
+                                 transport=spec)
+
+    def test_reconcile_clean_verify_pure(self):
+        encoded, record = self._applied_record()
+        snapshot = copy.deepcopy(record)
+        out = self._reconcile(
+            [record], envelopes=[encoded["envelope"]],
+            expected=[{"recipient": "Striker",
+                       "channel": "telegram",
+                       "envelope_hash":
+                           encoded["envelope"]
+                           ["envelope_hash"]}])
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["verdict"], "reconcile_clean",
+                         out["findings"])
+        self.assertEqual(out["findings"], [])
+        self.assertEqual(out["summary"]["verified_records"], 1)
+        self.assertEqual(
+            out["rows"][0]["effective_proof_level"], "applied")
+        self.assertIn(out["reconcile_hash"],
+                      out["digest_markdown"])
+        self.assertFalse(out["merge_authorized"])
+        self.assertEqual(record, snapshot)  # pure read
+        verify = self_evolving_dev(
+            "board_delivery_reconcile_verify",
+            transport={"reconcile": out, "records": [record],
+                       "envelopes": [encoded["envelope"]]})
+        self.assertTrue(verify["verified"], verify)
+        self.assertEqual(verify["mismatches"], [])
+        empty = self._reconcile([])
+        self.assertEqual(empty["verdict"], "reconcile_clean")
+        self.assertEqual(empty["summary"]["records"], 0)
+
+    def test_reconcile_duplicate_identity_and_record(self):
+        encoded = _encode()
+        first = self_evolving_dev(
+            "board_delivery_deliver",
+            transport=_delivery_spec(encoded),
+            sender=_live_sender())["record"]
+        second = self_evolving_dev(
+            "board_delivery_deliver",
+            transport=_delivery_spec(
+                encoded, now="2026-12-25T20:11:00Z"),
+            sender=_live_sender())["record"]
+        self.assertNotEqual(first["record_hash"],
+                            second["record_hash"])
+        out = self._reconcile([first, second, first])
+        kinds = {f["kind"] for f in out["findings"]}
+        self.assertIn("duplicate_delivery_identity", kinds)
+        self.assertIn("duplicate_record", kinds)
+        self.assertEqual(out["verdict"], "reconcile_broken")
+        for finding in out["findings"]:
+            self.assertIn(finding["kind"],
+                          out["finding_kinds_vocabulary"])
+            self.assertIn(finding["severity"],
+                          out["severities"])
+        # Replay-chained predecessor is info, not a duplicate.
+        chained = copy.deepcopy(second)
+        chained["replay_of_record_hash"] = first["record_hash"]
+        chained = evolve_module._seal_delivery_record(chained)
+        out = self._reconcile([first, chained])
+        kinds = {f["kind"] for f in out["findings"]}
+        self.assertIn("replay_chain", kinds)
+        self.assertNotIn("duplicate_delivery_identity", kinds)
+
+    def test_reconcile_fixture_claim_and_proof_without_ack(self):
+        encoded = _encode()
+
+        def fixture_sender(channel, recipient, chunk, index,
+                           count, envelope_id):
+            return {"ok": True, "external_ref": f"fx-{index}"}
+
+        record = self_evolving_dev(
+            "board_delivery_deliver",
+            transport=_delivery_spec(encoded),
+            sender=fixture_sender)["record"]
+        forged = copy.deepcopy(record)
+        forged["status"] = "applied"
+        forged["proof_level"] = "applied"
+        forged["proof"] = {"encoded": True, "handed_off": True,
+                           "received": True, "applied": True}
+        forged = evolve_module._seal_delivery_record(forged)
+        out = self._reconcile([forged])
+        kinds = {f["kind"] for f in out["findings"]}
+        self.assertTrue(
+            {"fixture_proof_claim", "live_proof_without_ack"}
+            <= kinds, kinds)
+        severities = {f["kind"]: f["severity"]
+                      for f in out["findings"]}
+        self.assertEqual(severities["fixture_proof_claim"],
+                         "critical")
+        self.assertEqual(
+            out["rows"][0]["effective_proof_level"], "encoded")
+        # Tampered (unsealed) record is unverifiable, named.
+        tampered = copy.deepcopy(record)
+        tampered["status"] = "applied"
+        out = self._reconcile([tampered])
+        self.assertIn("record_unverifiable",
+                      {f["kind"] for f in out["findings"]})
+
+    def test_reconcile_partial_dead_letter_stale_expected(self):
+        encoded = _encode()
+        partial = self_evolving_dev(
+            "board_delivery_deliver",
+            transport=_delivery_spec(encoded),
+            sender=_live_sender(fail_chunks=(2,)))["record"]
+        self.assertEqual(partial["status"],
+                         "partial_delivery_dead_lettered")
+        out = self._reconcile(
+            [partial],
+            expected=[{"recipient": "Vrede",
+                       "channel": "file"}])
+        kinds = {f["kind"] for f in out["findings"]}
+        self.assertTrue(
+            {"partial_delivery", "expected_target_missing",
+             "unexpected_record"} <= kinds, kinds)
+        stripped = copy.deepcopy(partial)
+        stripped["dead_letter"] = None
+        stripped = evolve_module._seal_delivery_record(
+            stripped)
+        out = self._reconcile([stripped])
+        self.assertIn("dead_letter_missing",
+                      {f["kind"] for f in out["findings"]})
+        pending = self_evolving_dev(
+            "board_delivery_deliver",
+            transport=_delivery_spec(encoded),
+            sender=_live_sender())["record"]
+        out = self._reconcile(
+            [pending], now="2026-12-25T22:12:00Z",
+            stale_after_seconds=3600)
+        self.assertIn("stale_pending_ack",
+                      {f["kind"] for f in out["findings"]})
+
+    def test_reconcile_envelope_mismatch_and_expiry(self):
+        encoded = _encode()
+        pending = self_evolving_dev(
+            "board_delivery_deliver",
+            transport=_delivery_spec(encoded),
+            sender=_live_sender())["record"]
+        other = _encode(issued_at="2026-12-25T20:01:00Z",
+                        recipient="Vrede")
+        out = self._reconcile(
+            [pending], envelopes=[other["envelope"]])
+        self.assertIn("envelope_mismatch",
+                      {f["kind"] for f in out["findings"]})
+        out = self._reconcile(
+            [pending], envelopes=[encoded["envelope"]],
+            now="2026-12-25T21:30:00Z")
+        kinds = {f["kind"] for f in out["findings"]}
+        self.assertIn("envelope_expired_pending", kinds)
+        self.assertNotIn("envelope_mismatch", kinds)
+
+    def test_reconcile_verify_tamper_and_drift(self):
+        _encoded, record = self._applied_record()
+        out = self._reconcile([record])
+        forged = {**out, "verdict": "reconcile_broken",
+                  "findings": []}
+        verify = self_evolving_dev(
+            "board_delivery_reconcile_verify",
+            transport={"reconcile": forged,
+                       "records": [record]})
+        self.assertFalse(verify["verified"])
+        self.assertIn("reconcile_hash_mismatch",
+                      verify["mismatches"])
+        bad = self_evolving_dev(
+            "board_delivery_reconcile_verify",
+            transport={"reconcile": {"schema": "nope"},
+                       "records": [record]})
+        self.assertFalse(bad["ok"])
+        verify = self_evolving_dev(
+            "board_delivery_reconcile_verify",
+            transport={"reconcile": out,
+                       "records": [record, record]})
+        self.assertFalse(verify["verified"])
+        self.assertIn("rows_mismatch", verify["mismatches"])
+
+    def test_reconcile_bounds_secret_plain_endpoint_parity(self):
+        _encoded, record = self._applied_record()
+        for spec in ({"records": "nope"},
+                     {"records": [record] * 257},
+                     {"records": [record],
+                      "stale_after_seconds": True},
+                     {"records": [record],
+                      "stale_after_seconds": 99999999},
+                     {"records": [record], "expected": [
+                         {"recipient": "Striker",
+                          "channel": "telegram"},
+                         {"recipient": "Striker",
+                          "channel": "telegram"}]}):
+            out = self_evolving_dev(
+                "board_delivery_reconcile", transport=spec)
+            self.assertFalse(out["ok"], spec)
+        secret = "api_key=" + "x" * 24
+        leaky = copy.deepcopy(record)
+        leaky["note"] = secret
+        out = self._reconcile([leaky])
+        self.assertFalse(out["ok"])
+        self.assertNotIn(secret, json.dumps(out))
+        plain = self_evolving_dev(
+            "ask", text="reconcile board delivery",
+            transport={"records": [record],
+                       "now": "2026-12-25T20:12:00Z"})
+        self.assertEqual(plain["action"],
+                         "board_delivery_reconcile")
+        plain = self_evolving_dev(
+            "ask", text="verify board delivery reconcile",
+            transport={"reconcile": self._reconcile([record]),
+                       "records": [record]})
+        self.assertTrue(plain["verified"], plain)
+        status = self_evolving_dev()
+        for action in ("board_delivery_reconcile",
+                       "board_delivery_reconcile_verify"):
+            self.assertIn(action, status["actions"])
+        import pathlib
+        endpoint = pathlib.Path(
+            "nomorals/api/devon_endpoints.py").read_text()
+        self.assertIn("board_delivery_reconcile", endpoint)
+        self.assertIn("board_delivery_reconcile_verify",
+                      endpoint)
+
+
 if __name__ == "__main__":
     unittest.main()

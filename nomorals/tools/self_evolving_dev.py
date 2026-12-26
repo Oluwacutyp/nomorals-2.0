@@ -92,6 +92,15 @@ Hard bounds, stated in every relevant output:
   with a replay plan, and fixture evidence never advances
   proof past encoded. Status/replay-plan are pure reads;
   deliver/ack are writes. Merge is never authorised.
+* Board delivery reconciliation is the observability
+  successor: ``board_delivery_reconcile`` re-verifies a whole
+  caller-owned delivery ledger by recomputation and names
+  duplicate identities, sequence conflicts, fixture proof
+  claims, proof without a verified ack, dead-letter pairing,
+  stale pending acks and expected-target gaps in a closed
+  vocabulary; ``board_delivery_reconcile_verify`` re-derives
+  it and names drift. Pure reads over POST; observation
+  upgrades no proof and repairs nothing.
 """
 
 from __future__ import annotations
@@ -117,7 +126,8 @@ __all__ = [
     "board_transport_encode", "board_transport_decode",
     "board_transport_receipt", "board_delivery_deliver",
     "board_delivery_status", "board_delivery_replay_plan",
-    "board_delivery_ack", "remember_lesson",
+    "board_delivery_ack", "board_delivery_reconcile",
+    "board_delivery_reconcile_verify", "remember_lesson",
     "run_experiment", "run_live_experiment", "self_evolving_dev",
     "verify_receipt",
     "register",
@@ -4033,7 +4043,9 @@ def board_transport_receipt(spec: Any) -> dict[str, Any]:
 _DELIVERY_WRITE_ACTIONS = ("board_delivery_deliver",
                            "board_delivery_ack")
 _DELIVERY_READ_ACTIONS = ("board_delivery_status",
-                          "board_delivery_replay_plan")
+                          "board_delivery_replay_plan",
+                          "board_delivery_reconcile",
+                          "board_delivery_reconcile_verify")
 _DELIVERY_STATUSES = (
     "handed_off", "pending_ack", "received", "applied",
     "partial_delivery_dead_lettered", "dead_lettered",
@@ -4886,6 +4898,555 @@ def board_delivery_ack(spec: Any, clock: Any = None
             "gain_claimed": sealed["proof_level"] == "applied"}
 
 
+# --- Board delivery reconciliation: observability successor. ---
+# Pure reads over caller-owned delivery records: every record is
+# re-verified by recomputation (record hash, receipt chain, chunk
+# sets), then the ledger as a whole is checked for duplicate
+# delivery identities, sequence conflicts, fixture proof claims,
+# live proof without a verified ack, dead-letter pairing, stale
+# pending acks and expected-target completeness. Findings use a
+# closed vocabulary with fixed severities; observation upgrades
+# no proof, repairs nothing and sends nothing. The reconcile
+# carries a hash over its core; the verify action re-derives it
+# from the records supplied again and names any drift.
+
+_RECONCILE_SCHEMA = "experiment-board-delivery-reconcile/1"
+_RECONCILE_SEVERITIES = ("critical", "high", "medium", "low",
+                         "info")
+_RECONCILE_FINDING_SEVERITY = {
+    "record_unverifiable": "critical",
+    "fixture_proof_claim": "critical",
+    "duplicate_delivery_identity": "high",
+    "sequence_conflict": "high",
+    "live_proof_without_ack": "high",
+    "status_proof_mismatch": "high",
+    "dead_letter_missing": "high",
+    "envelope_mismatch": "high",
+    "expected_target_missing": "high",
+    "duplicate_record": "medium",
+    "dead_letter_unexpected": "medium",
+    "dead_letter_chunks_mismatch": "medium",
+    "partial_delivery": "medium",
+    "stale_pending_ack": "medium",
+    "envelope_expired_pending": "medium",
+    "chunk_coverage_incomplete": "medium",
+    "replay_chain": "info",
+    "unexpected_record": "info",
+}
+_RECONCILE_PROOF_BY_STATUS = {
+    "applied": ("applied",),
+    "received": ("received",),
+    "rejected_dead_lettered": ("received",),
+    "handed_off": ("handed_off",),
+    "pending_ack": ("handed_off",),
+    "ack_timeout_pending_retry": ("handed_off",),
+    "ack_timeout_dead_lettered": ("handed_off",),
+    "partial_delivery_dead_lettered": ("encoded", "handed_off"),
+    "dead_lettered": ("encoded", "handed_off"),
+    "fixture_handed_off": ("encoded",),
+    "fixture_partial_delivery": ("encoded",),
+    "fixture_failed": ("encoded",),
+    "fixture_ack_recorded": ("encoded",),
+}
+_DEAD_LETTER_STATUSES = (
+    "partial_delivery_dead_lettered", "dead_lettered",
+    "rejected_dead_lettered", "ack_timeout_dead_lettered",
+    "fixture_partial_delivery", "fixture_failed")
+_MAX_RECONCILE_RECORDS = 256
+
+
+def _reconcile_escape(value: Any) -> str:
+    text = str(value or "")[:200]
+    return (text.replace("&", "&amp;").replace("<", "&lt;")
+            .replace(">", "&gt;").replace("|", "\\|")
+            .replace("\n", " "))
+
+
+def _reconcile_inputs(spec: Any, clock: Any = None):
+    """Coerce + bound reconcile inputs; (parsed, problem)."""
+    coerced, problem = _coerce(spec, "transport", {})
+    if problem:
+        return None, problem
+    if not isinstance(coerced, dict):
+        return None, "transport must be an object"
+    spec = coerced
+    secret = _secret_value_scan(spec)
+    if secret:
+        return None, secret
+    records = spec.get("records")
+    if records is None and spec.get("record") is not None:
+        records = [spec["record"]]
+    if records is None and spec.get("kind") == \
+            "experiment-board-delivery":
+        records = [spec]
+    if not isinstance(records, list) \
+            or len(records) > _MAX_RECONCILE_RECORDS:
+        return None, (f"records must be a list of "
+                      f"0..{_MAX_RECONCILE_RECORDS} delivery "
+                      "records, refused not truncated")
+    if any(not isinstance(r, dict) for r in records):
+        return None, "every delivery record must be an object"
+    envelopes = spec.get("envelopes")
+    if envelopes is None and isinstance(
+            spec.get("envelope"), dict):
+        envelopes = [spec["envelope"]]
+    if envelopes is None:
+        envelopes = []
+    if not isinstance(envelopes, list) \
+            or len(envelopes) > _MAX_RECONCILE_RECORDS \
+            or any(not isinstance(e, dict) for e in envelopes):
+        return None, "envelopes must be a list of objects"
+    expected_raw = spec.get("expected") or []
+    if not isinstance(expected_raw, list) \
+            or len(expected_raw) > _MAX_RECONCILE_RECORDS:
+        return None, "expected must be a list of targets"
+    expected, seen = [], set()
+    for item in expected_raw:
+        if not isinstance(item, dict):
+            return None, ("each expected target must be "
+                          "{recipient, channel, envelope_hash?}")
+        recipient = _identity(item.get("recipient"))
+        channel = str(item.get("channel") or "").lower()
+        envelope_hash = item.get("envelope_hash")
+        if recipient is None or channel not in \
+                _TRANSPORT_CHANNELS:
+            return None, ("expected target recipient/channel "
+                          "is invalid")
+        if envelope_hash is not None and not (
+                isinstance(envelope_hash, str)
+                and _HASH.match(envelope_hash)):
+            return None, ("expected envelope_hash must be "
+                          "64 hex chars")
+        key = (recipient["name"].lower(), channel,
+               envelope_hash)
+        if key in seen:
+            return None, "duplicate expected target refused"
+        seen.add(key)
+        expected.append({"recipient": recipient["name"],
+                         "channel": channel,
+                         "envelope_hash": envelope_hash})
+    stale = spec.get("stale_after_seconds", 3600)
+    if isinstance(stale, bool) or not isinstance(stale, int) \
+            or not 0 <= stale <= 2592000:
+        return None, ("stale_after_seconds must be an int "
+                      "0..2592000, refused not clamped")
+    now = _delivery_now(clock, spec)
+    if now is None:
+        return None, "clock/now must be ISO-8601"
+    return {"records": records, "envelopes": envelopes,
+            "expected": expected, "stale_after_seconds": stale,
+            "now": now}, None
+
+
+def _board_delivery_reconcile_core(parsed: dict[str, Any]
+                                   ) -> dict[str, Any]:
+    records, envelopes = parsed["records"], parsed["envelopes"]
+    expected, stale, now = (parsed["expected"],
+                            parsed["stale_after_seconds"],
+                            parsed["now"])
+    findings: list[dict[str, Any]] = []
+
+    def add(kind, record, detail):
+        findings.append({
+            "kind": kind,
+            "severity": _RECONCILE_FINDING_SEVERITY[kind],
+            "record_hash": (record or {}).get("record_hash"),
+            "envelope_hash": (record or {}).get(
+                "envelope_hash"),
+            "recipient": ((record or {}).get("recipient")
+                          or {}).get("name")
+            if isinstance((record or {}).get("recipient"),
+                          dict) else None,
+            "channel": (record or {}).get("channel"),
+            "detail": str(detail)[:240]})
+
+    envelope_by_hash = {}
+    for envelope in envelopes:
+        if isinstance(envelope.get("envelope_hash"), str):
+            envelope_by_hash[envelope["envelope_hash"]] = \
+                envelope
+    rows, by_identity, by_sequence, seen_hashes = [], {}, {}, {}
+    status_counts: dict[str, int] = {}
+    proof_counts: dict[str, int] = {}
+    evidence_counts: dict[str, int] = {}
+    for record in records:
+        status = record.get("status")
+        proof_level = record.get("proof_level")
+        evidence = record.get("evidence_class") or "none"
+        status_counts[str(status)] = \
+            status_counts.get(str(status), 0) + 1
+        proof_counts[str(proof_level)] = \
+            proof_counts.get(str(proof_level), 0) + 1
+        evidence_counts[str(evidence)] = \
+            evidence_counts.get(str(evidence), 0) + 1
+        verify_findings = _verify_delivery_record(record)
+        verified = not verify_findings
+        if verify_findings:
+            add("record_unverifiable", record,
+                "record does not verify by recomputation: "
+                + ",".join(verify_findings))
+        record_hash = record.get("record_hash")
+        if isinstance(record_hash, str) \
+                and record_hash in seen_hashes:
+            add("duplicate_record", record,
+                "same record_hash appears more than once in "
+                "the ledger")
+        if isinstance(record_hash, str):
+            seen_hashes[record_hash] = record
+        recipient_name = ((record.get("recipient") or {})
+                          .get("name")
+                          if isinstance(record.get("recipient"),
+                                        dict) else None)
+        identity = (record.get("envelope_hash"),
+                    str(recipient_name or "").lower(),
+                    record.get("channel"))
+        prior = by_identity.get(identity)
+        if prior is not None and prior.get("record_hash") != \
+                record_hash:
+            chained = record.get("replay_of_record_hash") == \
+                prior.get("record_hash") or prior.get(
+                    "replay_of_record_hash") == record_hash
+            add("replay_chain" if chained
+                else "duplicate_delivery_identity", record,
+                "another record already covers this envelope/"
+                "recipient/channel"
+                + (" as its replay predecessor" if chained
+                   else " with no replay chain between them"))
+        elif prior is None:
+            by_identity[identity] = record
+        sender_name = ((record.get("sender") or {}).get("name")
+                       if isinstance(record.get("sender"), dict)
+                       else None)
+        stream_key = (str(sender_name or "").lower(),
+                      record.get("sequence"))
+        prior_env = by_sequence.get(stream_key)
+        if prior_env is not None and prior_env != \
+                record.get("envelope_hash"):
+            add("sequence_conflict", record,
+                "sender/sequence already names a different "
+                "envelope_hash in this ledger")
+        elif prior_env is None:
+            by_sequence[stream_key] = record.get(
+                "envelope_hash")
+        proof = record.get("proof") or {}
+        if evidence != "live" and (
+                proof_level not in (None, "encoded")
+                or proof.get("handed_off")
+                or proof.get("received")
+                or proof.get("applied")):
+            add("fixture_proof_claim", record,
+                "non-live evidence claims proof past encoded; "
+                "fixture is never live")
+        allowed = _RECONCILE_PROOF_BY_STATUS.get(
+            status, ())
+        if status in _RECONCILE_PROOF_BY_STATUS \
+                and proof_level not in allowed:
+            add("status_proof_mismatch", record,
+                f"status {status} cannot carry proof "
+                f"{proof_level}")
+        ack = record.get("ack") or {}
+        if proof_level in ("received", "applied") and not (
+                isinstance(ack, dict) and ack.get("valid")
+                and ack.get("receipt_hash")):
+            add("live_proof_without_ack", record,
+                "received/applied proof without a verified "
+                "ack receipt on the record")
+        delivered = record.get("delivered_chunks") or []
+        failed = record.get("failed_chunks") or []
+        if delivered and failed:
+            add("partial_delivery", record,
+                f"{len(delivered)} chunk(s) delivered, "
+                f"{len(failed)} failed; partial is named, "
+                "never rounded up")
+        chunk_count = record.get("chunk_count")
+        if status in ("applied", "received", "handed_off",
+                      "pending_ack") and isinstance(
+                          chunk_count, int) and (
+                len(delivered) != chunk_count or failed):
+            add("chunk_coverage_incomplete", record,
+                "complete-delivery status but delivered "
+                "chunks do not cover the chunk count")
+        dead = record.get("dead_letter")
+        if status in _DEAD_LETTER_STATUSES and not isinstance(
+                dead, dict):
+            add("dead_letter_missing", record,
+                "dead-lettered status carries no dead-letter "
+                "entry; the replay plan is lost")
+        if isinstance(dead, dict) and status not in \
+                _DEAD_LETTER_STATUSES:
+            add("dead_letter_unexpected", record,
+                "dead-letter entry on a record that is not "
+                "dead-lettered")
+        if isinstance(dead, dict) and sorted(
+                dead.get("failed_chunks") or []) != sorted(
+                    failed):
+            add("dead_letter_chunks_mismatch", record,
+                "dead-letter failed_chunks disagree with the "
+                "record")
+        if status in ("pending_ack",
+                      "ack_timeout_pending_retry"):
+            deadline = _parse_iso(record.get("ack_deadline"))
+            updated = _parse_iso(record.get("updated_at"))
+            overdue = deadline is not None and now > deadline
+            aged = updated is not None and (
+                now - updated).total_seconds() > stale
+            if overdue or aged:
+                add("stale_pending_ack", record,
+                    "pending ack past its deadline/stale "
+                    "threshold; named, not auto-retried by "
+                    "a read")
+        envelope = envelope_by_hash.get(
+            record.get("envelope_hash"))
+        if envelopes and envelope is None:
+            add("envelope_mismatch", record,
+                "no supplied envelope matches this record's "
+                "envelope_hash")
+        elif envelope is not None:
+            env_recipient = _identity(
+                envelope.get("recipient"))
+            if env_recipient is None or \
+                    env_recipient["name"].lower() != \
+                    str(recipient_name or "").lower():
+                add("envelope_mismatch", record,
+                    "supplied envelope recipient disagrees "
+                    "with the delivery record")
+            expires = _parse_iso(envelope.get("expires_at"))
+            if expires is not None and now >= expires \
+                    and status in (
+                        "pending_ack",
+                        "ack_timeout_pending_retry"):
+                add("envelope_expired_pending", record,
+                    "envelope expired while delivery is "
+                    "still pending; re-encode, never replay "
+                    "an expired envelope")
+        rows.append({
+            "record_hash": record_hash,
+            "envelope_hash": record.get("envelope_hash"),
+            "envelope_id": record.get("envelope_id"),
+            "sequence": record.get("sequence"),
+            "sender": sender_name,
+            "recipient": recipient_name,
+            "channel": record.get("channel"),
+            "status": status,
+            "evidence_class": evidence,
+            "proof_level": proof_level,
+            "effective_proof_level": (
+                "encoded" if evidence != "live"
+                else proof_level),
+            "delivered_chunks": len(delivered),
+            "failed_chunks": len(failed),
+            "chunk_count": chunk_count,
+            "receipt_count": len(record.get("receipts")
+                                 or []),
+            "verified": verified,
+            "dead_lettered": isinstance(dead, dict)})
+    if expected:
+        covered = {(str(r["recipient"] or "").lower(),
+                    r["channel"], r["envelope_hash"])
+                   for r in rows}
+        covered_any = {(str(r["recipient"] or "").lower(),
+                        r["channel"]) for r in rows}
+        for target in expected:
+            key = (target["recipient"].lower(),
+                   target["channel"],
+                   target["envelope_hash"])
+            hit = key in covered if target["envelope_hash"] \
+                else key[:2] in covered_any
+            if not hit:
+                findings.append({
+                    "kind": "expected_target_missing",
+                    "severity": _RECONCILE_FINDING_SEVERITY[
+                        "expected_target_missing"],
+                    "record_hash": None,
+                    "envelope_hash": target["envelope_hash"],
+                    "recipient": target["recipient"],
+                    "channel": target["channel"],
+                    "detail": "expected delivery target has "
+                              "no record in the ledger"})
+        wanted = {(t["recipient"].lower(), t["channel"])
+                  for t in expected}
+        for row in rows:
+            if (str(row["recipient"] or "").lower(),
+                    row["channel"]) not in wanted:
+                findings.append({
+                    "kind": "unexpected_record",
+                    "severity": _RECONCILE_FINDING_SEVERITY[
+                        "unexpected_record"],
+                    "record_hash": row["record_hash"],
+                    "envelope_hash": row["envelope_hash"],
+                    "recipient": row["recipient"],
+                    "channel": row["channel"],
+                    "detail": "record outside the expected "
+                              "target set"})
+    findings.sort(key=lambda f: (
+        _RECONCILE_SEVERITIES.index(f["severity"]), f["kind"],
+        str(f["record_hash"] or ""), f["detail"]))
+    severity_counts = {sev: 0 for sev in _RECONCILE_SEVERITIES}
+    for finding in findings:
+        severity_counts[finding["severity"]] += 1
+    if severity_counts["critical"] or severity_counts["high"]:
+        verdict = "reconcile_broken"
+    elif findings:
+        verdict = "reconcile_warnings"
+    else:
+        verdict = "reconcile_clean"
+    return {
+        "schema": _RECONCILE_SCHEMA,
+        "audited_at": _iso(now),
+        "params": {"stale_after_seconds": stale,
+                   "expected": expected,
+                   "envelope_hashes": sorted(
+                       envelope_by_hash)},
+        "summary": {"records": len(records),
+                    "verified_records": sum(
+                        1 for r in rows if r["verified"]),
+                    "by_status": status_counts,
+                    "by_proof_level": proof_counts,
+                    "by_evidence_class": evidence_counts,
+                    "severity_counts": severity_counts,
+                    "finding_kinds": sorted(
+                        {f["kind"] for f in findings})},
+        "rows": rows, "findings": findings,
+        "verdict": verdict}
+
+
+def board_delivery_reconcile(spec: Any, clock: Any = None
+                             ) -> dict[str, Any]:
+    """Pure read: reconcile a board delivery ledger.
+
+    Re-verifies every caller-owned record by recomputation and
+    names ledger-level discrepancies (duplicate identities,
+    sequence conflicts, fixture proof claims, proof without a
+    verified ack, dead-letter pairing, stale pending acks,
+    expected-target completeness) in a closed vocabulary.
+    Sends nothing, mutates nothing, upgrades no proof.
+    """
+    parsed, problem = _reconcile_inputs(spec, clock)
+    if problem:
+        return _err("bad_input", problem)
+    assert parsed is not None
+    core = _board_delivery_reconcile_core(parsed)
+    reconcile_hash = _hash(core)
+    lines = ["# Board delivery reconcile", "",
+             f"- verdict: `{core['verdict']}`",
+             f"- records: {core['summary']['records']}  "
+             f"verified: "
+             f"{core['summary']['verified_records']}",
+             "- severities: " + ", ".join(
+                 f"{sev}="
+                 f"{core['summary']['severity_counts'][sev]}"
+                 for sev in _RECONCILE_SEVERITIES),
+             f"- reconcile_hash: `{reconcile_hash}`", ""]
+    for finding in core["findings"][:50]:
+        lines.append(
+            f"- [{finding['severity']}] {finding['kind']} "
+            f"{_reconcile_escape(finding['recipient'] or '-')}"
+            f"/{_reconcile_escape(finding['channel'] or '-')}"
+            f": {_reconcile_escape(finding['detail'])}")
+    if len(core["findings"]) > 50:
+        lines.append(f"- ... {len(core['findings']) - 50} "
+                     "more findings in JSON")
+    lines.append("")
+    lines.append("Read-only reconcile; no external send was "
+                 "made, no proof was upgraded and fixture "
+                 "evidence is never live. Merge is not "
+                 "authorised.")
+    return {"ok": True, "action": "board_delivery_reconcile",
+            **core, "reconcile_hash": reconcile_hash,
+            "digest_markdown": "\n".join(lines),
+            "finding_kinds_vocabulary": list(
+                _RECONCILE_FINDING_SEVERITY),
+            "severities": list(_RECONCILE_SEVERITIES),
+            "external_send_performed": False,
+            "summary_text": (
+                f"Board delivery reconcile "
+                f"{core['verdict']}: "
+                f"{core['summary']['records']} record(s), "
+                f"{len(core['findings'])} finding(s). Merge "
+                "is not authorised."),
+            "merge_authorized": False, "gain_claimed": False}
+
+
+def board_delivery_reconcile_verify(spec: Any,
+                                    clock: Any = None
+                                    ) -> dict[str, Any]:
+    """Pure read: re-derive a reconcile and name any drift."""
+    coerced, problem = _coerce(spec, "transport", {})
+    if problem:
+        return _err("bad_input", problem)
+    if not isinstance(coerced, dict):
+        return _err("bad_input", "transport must be an object")
+    supplied = coerced.get("reconcile") or coerced.get("audit")
+    if not isinstance(supplied, dict) or supplied.get(
+            "schema") != _RECONCILE_SCHEMA:
+        return _err(
+            "bad_input",
+            f"reconcile must be a {_RECONCILE_SCHEMA} object "
+            "from board_delivery_reconcile")
+    core_fields = ("schema", "audited_at", "params", "summary",
+                   "rows", "findings", "verdict")
+    supplied_core = {field: supplied.get(field)
+                     for field in core_fields}
+    mismatches = []
+    try:
+        self_hash_ok = supplied.get("reconcile_hash") == \
+            _hash(supplied_core)
+    except (TypeError, ValueError):
+        self_hash_ok = False
+    if not self_hash_ok:
+        mismatches.append("reconcile_hash_mismatch")
+    recorded = supplied.get("params") or {}
+    if not isinstance(recorded, dict) or _parse_iso(
+            supplied.get("audited_at")) is None:
+        return _err("bad_input",
+                    "reconcile params/audited_at malformed")
+    replay_spec = {
+        "records": coerced.get("records"),
+        "record": coerced.get("record"),
+        "envelopes": coerced.get("envelopes"),
+        "envelope": coerced.get("envelope"),
+        "expected": recorded.get("expected") or [],
+        "stale_after_seconds": recorded.get(
+            "stale_after_seconds", 3600),
+        "now": supplied["audited_at"]}
+    parsed, problem = _reconcile_inputs(replay_spec, clock)
+    if problem:
+        return _err("bad_input", problem)
+    assert parsed is not None
+    rederived = _board_delivery_reconcile_core(parsed)
+    if sorted({e.get("envelope_hash")
+               for e in parsed["envelopes"]
+               if isinstance(e.get("envelope_hash"), str)}) \
+            != (recorded.get("envelope_hashes") or []):
+        mismatches.append("envelope_set_changed")
+    if rederived["findings"] != supplied.get("findings"):
+        mismatches.append("findings_mismatch")
+    if rederived["rows"] != supplied.get("rows"):
+        mismatches.append("rows_mismatch")
+    if rederived["verdict"] != supplied.get("verdict"):
+        mismatches.append("verdict_mismatch")
+    rederived_hash = _hash(rederived)
+    if rederived_hash != supplied.get("reconcile_hash") \
+            and "reconcile_hash_mismatch" not in mismatches:
+        mismatches.append("reconcile_hash_mismatch")
+    return {"ok": True,
+            "action": "board_delivery_reconcile_verify",
+            "verified": not mismatches,
+            "mismatches": mismatches,
+            "reconcile_hash": supplied.get("reconcile_hash"),
+            "rederived_reconcile_hash": rederived_hash,
+            "verdict": supplied.get("verdict"),
+            "rederived_verdict": rederived["verdict"],
+            "external_send_performed": False,
+            "summary": ("Reconcile verifies against the "
+                        "supplied records"
+                        if not mismatches else
+                        "Reconcile does NOT verify: "
+                        + ",".join(mismatches))
+            + ". Merge is not authorised.",
+            "merge_authorized": False, "gain_claimed": False}
+
+
 def _now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -5101,6 +5662,14 @@ _ASK_ROUTES = (
     ("recall", re.compile(
         r"\b(recall|remembered|learned|last time|"
         r"what did we learn)\b")),
+    ("board_delivery_reconcile_verify", re.compile(
+        r"\b(verify (the )?board delivery reconcile|"
+        r"verify (the )?delivery reconcile)\b")),
+    ("board_delivery_reconcile", re.compile(
+        r"\b(reconcile (the )?board delivery|"
+        r"board delivery reconcile|"
+        r"delivery reconcile|board delivery "
+        r"observability)\b")),
     ("board_delivery_replay_plan", re.compile(
         r"\b(board delivery replay|delivery replay plan|"
         r"replay plan for (the )?board|dead[- ]letter replay)\b")),
@@ -5189,7 +5758,9 @@ def _ask(text: str, snapshot: Any, gap: Any, evidence: Any,
     if route in ("board_delivery_deliver",
                  "board_delivery_status",
                  "board_delivery_replay_plan",
-                 "board_delivery_ack"):
+                 "board_delivery_ack",
+                 "board_delivery_reconcile",
+                 "board_delivery_reconcile_verify"):
         payload = transport if transport is not None \
             else evidence
         if route == "board_delivery_deliver":
@@ -5198,6 +5769,11 @@ def _ask(text: str, snapshot: Any, gap: Any, evidence: Any,
             return board_delivery_ack(payload, clock)
         if route == "board_delivery_replay_plan":
             return board_delivery_replay_plan(payload, clock)
+        if route == "board_delivery_reconcile":
+            return board_delivery_reconcile(payload, clock)
+        if route == "board_delivery_reconcile_verify":
+            return board_delivery_reconcile_verify(
+                payload, clock)
         return board_delivery_status(payload, clock)
     if route in ("board_transport_encode",
                  "board_transport_decode",
@@ -5241,7 +5817,9 @@ def self_evolving_dev(action: str = "status", text: str = "",
     board_transport_encode|board_transport_decode|
     board_transport_receipt|board_delivery_deliver|
     board_delivery_status|board_delivery_replay_plan|
-    board_delivery_ack|verify|remember|recall|ask.
+    board_delivery_ack|board_delivery_reconcile|
+    board_delivery_reconcile_verify|verify|remember|recall|
+    ask.
     ``sender``/``clock`` are code-injected seams for board
     delivery only; they are never accepted from JSON data.
     Structured
@@ -5283,7 +5861,10 @@ def self_evolving_dev(action: str = "status", text: str = "",
                             "board_delivery_deliver",
                             "board_delivery_status",
                             "board_delivery_replay_plan",
-                            "board_delivery_ack", "verify",
+                            "board_delivery_ack",
+                            "board_delivery_reconcile",
+                            "board_delivery_reconcile_verify",
+                            "verify",
                             "remember", "recall", "ask"],
                 "live_sources": sorted(_LIVE_TEMPLATES),
                 "get_actions": list(_GET_ACTIONS),
@@ -5359,6 +5940,14 @@ def self_evolving_dev(action: str = "status", text: str = "",
         return board_delivery_ack(
             transport if transport is not None else evidence,
             clock)
+    if action == "board_delivery_reconcile":
+        return board_delivery_reconcile(
+            transport if transport is not None else evidence,
+            clock)
+    if action == "board_delivery_reconcile_verify":
+        return board_delivery_reconcile_verify(
+            transport if transport is not None else evidence,
+            clock)
     if action == "verify":
         receipt_value, problem = _coerce(receipt, "receipt", {})
         if problem:
@@ -5386,6 +5975,8 @@ def self_evolving_dev(action: str = "status", text: str = "",
                 "board_transport_receipt|"
                 "board_delivery_deliver|board_delivery_status|"
                 "board_delivery_replay_plan|board_delivery_ack|"
+                "board_delivery_reconcile|"
+                "board_delivery_reconcile_verify|"
                 "verify|remember|recall|ask")
 
 
@@ -5437,6 +6028,14 @@ def register(registry: Any) -> None:
             "replay plan, fixture evidence never advances "
             "proof past encoded; status/replay-plan pure "
             "reads over POST, deliver/ack POST writes), "
+            "reconcile a whole board delivery ledger as a "
+            "pure read (every record re-verified by "
+            "recomputation; duplicate identities, sequence "
+            "conflicts, fixture proof claims, proof without "
+            "a verified ack, dead-letter pairing, stale "
+            "pending acks and expected-target gaps named in "
+            "a closed vocabulary; verify re-derives and "
+            "names drift; observation upgrades no proof), "
             "verify unsigned tamper-evidence receipts, and "
             "recall hash-chained "
             "learned lessons. Plain words: 'what capability gaps "
@@ -5466,6 +6065,8 @@ def register(registry: Any) -> None:
                 "board_delivery_status",
                 "board_delivery_replay_plan",
                 "board_delivery_ack",
+                "board_delivery_reconcile",
+                "board_delivery_reconcile_verify",
                 "verify", "remember", "recall", "ask")
         },
         needs_brain=False,
@@ -5497,6 +6098,7 @@ def register(registry: Any) -> None:
                         "review.board-delivery-record",
                         "review.board-delivery-receipts",
                         "review.board-dead-letter",
+                        "review.board-delivery-reconcile",
                         "memory.lessons"],
             "cost": ["local", "net.out"],
             "latency": ["local", "network"],
@@ -5513,7 +6115,10 @@ def register(registry: Any) -> None:
                       "board_delivery_deliver|"
                       "board_delivery_status|"
                       "board_delivery_replay_plan|"
-                      "board_delivery_ack|verify|"
+                      "board_delivery_ack|"
+                      "board_delivery_reconcile|"
+                      "board_delivery_reconcile_verify|"
+                      "verify|"
                       "remember|recall|ask",
             "text": "str — plain-word request or recall query",
             "snapshot": "object|JSON — {tools, goals, "
@@ -5613,8 +6218,19 @@ def register(registry: Any) -> None:
                          "envelope?, now?} pure reads; "
                          "board_delivery_ack: {record, "
                          "envelope, ack} verified ack, late "
-                         "ack named ack_timeout; merge never "
-                         "authorised",
+                         "ack named ack_timeout; "
+                         "board_delivery_reconcile: {records "
+                         "[<=256], envelopes?, expected? "
+                         "[{recipient, channel, "
+                         "envelope_hash?}], "
+                         "stale_after_seconds?, now?} pure "
+                         "read over POST, closed-vocabulary "
+                         "findings, hash receipt + escaped "
+                         "digest; "
+                         "board_delivery_reconcile_verify: "
+                         "{reconcile, records, envelopes?} "
+                         "re-derives and names drift; merge "
+                         "never authorised",
             "limit": "int — gaps/lessons returned, 1..50",
         },
         examples=[
@@ -5631,6 +6247,8 @@ def register(registry: Any) -> None:
             "deliver the board envelope",
             "board delivery status",
             "board delivery replay plan",
+            "reconcile board delivery",
+            "verify board delivery reconcile",
             "what did we learn last time",
         ],
     )
