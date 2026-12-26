@@ -583,6 +583,29 @@ class RegistryMeasurementTests(unittest.TestCase):
                     "audit-watch-delivery-audit-watch-"
                     "delivery-audit-watch-delivery-audit-"
                     "watch-delivery-audit-watch"),
+                # Delivery audit-watch delivery audit-
+                # watch delivery audit-watch delivery
+                # (stacked PR #473): delivery over hash-
+                # verified watch receipts, injected
+                # sender only, count totals re-derived,
+                # CLI plan/verify sender_not_injected.
+                "delegated_ceiling_pin_audit_watch_"
+                "delivery_audit_watch_delivery_audit_"
+                "watch_delivery_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_"
+                "delivery_audit_watch_delivery_audit_"
+                "watch_delivery_audit_watch_delivery=" + (
+                    "delivery-audit-watch-delivery-audit-"
+                    "watch-delivery-audit-watch-delivery-"
+                    "owed:exact-head-artifact"
+                    if SCHEMA_HANDLER_CEILING[
+                        "undeclared_delegated"]
+                    is None else
+                    "idempotent-audit-watch-delivery-audit-"
+                    "watch-delivery-audit-watch-delivery-"
+                    "audit-watch-delivery-audit-watch-"
+                    "delivery-audit-watch-delivery-audit-"
+                    "watch-delivery-audit-watch-delivery"),
                 f"tools={len(reg._tools)} expected={TOOL_CENSUS}",
                 f"needs_brain={counted} expected={NEEDS_BRAIN_CENSUS}",
                 f"needs_brain_split_pre_walk={pre_walk_split}",
