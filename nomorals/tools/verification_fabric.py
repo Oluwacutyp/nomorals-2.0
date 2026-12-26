@@ -51,6 +51,18 @@ named debt: freshness requires latest outcome ``passed`` at a
 proven level (fixture/live), current contract hash, and an
 in-age, non-future timestamp — a fresh timestamp alone is
 never proof.
+
+The live registry proof sweep resolves the real registry itself
+(``names()``/``get()``, failed modules named instead of a partial
+registry presented whole), binds each selected tool to its
+resolved handler identity, and executes only eligible handlers
+under cap/offset/deadline bounds — live only for allowlisted or
+author-opted-in tools through registry dispatch, fixture for an
+injected registry, never relabeled, injected specs refused on
+the live surface. Per-case capability rungs are guarded: a case
+whose declared ``capability_for`` rung is not a local read rung
+is skipped by name, never executed to earn proof, and an
+all-guarded tool earns no proof at all.
 """
 
 from __future__ import annotations
@@ -79,6 +91,7 @@ DEFAULT_TOTAL_BUDGET_S = 30
 MAX_RESULT_BYTES = 262_144
 MAX_STRING = 512
 MAX_SWEEP_TOOLS = 2048
+DEFAULT_LIVE_SWEEP_CAP = 128
 MAX_SWEEP_DEADLINE_S = 300
 MAX_LEDGER_ENTRIES = 100_000
 MAX_PROOF_AGE_S = 315_360_000
@@ -367,7 +380,7 @@ def normalize_spec(spec: Any) -> dict[str, Any]:
             "metadata", "annotations", "needs_brain", "fn",
             "output_schema", "result_protocol", "effects",
             "deprecated", "version", "replaced_by", "lease_needs",
-            "cancellation")}
+            "cancellation", "handler", "func", "title")}
         resolved = None
         resolver = getattr(spec, "resolved_annotations", None)
         if callable(resolver):
@@ -473,7 +486,13 @@ def normalize_spec(spec: Any) -> dict[str, Any]:
         "lease_needs": raw.get("lease_needs"),
         "cancellation": str(raw.get("cancellation") or ""),
         "malformed": malformed,
-        "fn": raw.get("fn"),
+        "title": str(raw.get("title") or ""),
+        # ToolSpec.fn is canonical; handler/func/callable are
+        # resolution aliases for live-like registries.
+        "fn": (raw.get("fn") if callable(raw.get("fn")) else
+               next((raw[a] for a in ("handler", "func",
+                                      "callable")
+                     if callable(raw.get(a))), raw.get("fn"))),
     }
 
 
@@ -553,13 +572,18 @@ def _opted_in(s: dict[str, Any]) -> bool:
         and verification.get("execute") is True
 
 
-def safety_class(spec: Any) -> dict[str, Any]:
+def safety_class(spec: Any, *,
+                 guarded: bool = False) -> dict[str, Any]:
     """Execution is earned, never assumed. Every blocker is named.
 
     ``safe_to_execute`` is the classification gate (fixture and
     live alike). ``live_execution_allowed`` additionally requires
     the allowlist or an author opt-in, because declarations alone
     do not make repeated generated/fuzzed execution safe.
+    ``guarded`` records that the caller also vetoes per-case
+    capability rungs; it never bypasses a blocker — a declared
+    non-read action rung blocks the tool outright on this fabric,
+    guard or no guard.
     """
     s = normalize_spec(spec)
     blockers: list[str] = []
@@ -626,6 +650,10 @@ def safety_class(spec: Any) -> dict[str, Any]:
         "blockers": blockers,
         "live_execution_allowed": not live_blockers,
         "live_blockers": live_blockers,
+        "strong_action_rungs": sorted({
+            cap for cap in s["action_capabilities"].values()
+            if cap not in READ_CAPABILITIES}),
+        "guarded": guarded,
     }
 
 
@@ -1180,6 +1208,12 @@ def _gen_value(schema: dict[str, Any], rng: random.Random,
     enum = schema.get("enum")
     if isinstance(enum, list) and enum:
         return copy.deepcopy(rng.choice(enum))
+    if "default" in schema and rng.random() < 0.5 \
+            and not _validate_value(schema["default"], schema):
+        # A declared default is a known-good value from the live
+        # contract; half the cases exercise it, half explore.
+        # An invalid default is never generated.
+        return copy.deepcopy(schema["default"])
     for branch in ("anyOf", "oneOf"):
         options = schema.get(branch)
         if isinstance(options, list) and options:
@@ -1609,7 +1643,14 @@ class _Budget:
 def _execute_run(s: dict[str, Any], runner: Callable[..., Any],
                  proof_level: str, *, seed: int, count: int,
                  deadline_s: int, total_budget_s: int,
-                 implementation: dict) -> dict[str, Any]:
+                 implementation: dict,
+                 args_guard: Callable[[dict[str, Any]],
+                                      str | None] | None = None,
+                 ) -> dict[str, Any]:
+    # args_guard may veto a generated case by name (live sweep
+    # per-case capability rung): vetoed cases are skipped,
+    # counted and named, never executed, never a finding.
+
     safety = safety_class(s)
     generated = generate_cases(s, seed=seed, count=count)
     if not generated.get("ok"):
@@ -1630,7 +1671,17 @@ def _execute_run(s: dict[str, Any], runner: Callable[..., Any],
                       "were generated; proof covers fewer cases "
                       "than requested"})
     stopped = ""
+    guarded = 0
     for index, case in enumerate(generated["cases"]):
+        if args_guard is not None:
+            veto = args_guard(copy.deepcopy(case))
+            if veto:
+                guarded += 1
+                rows.append({"case": index, "args": case,
+                             "outcome": "guarded_skip",
+                             "guard": str(veto)[:300],
+                             "elapsed_ms": 0})
+                continue
         first = budget.call(runner, case, deadline_s)
         if first is None:
             stopped = "total_budget_exhausted"
@@ -1703,20 +1754,26 @@ def _execute_run(s: dict[str, Any], runner: Callable[..., Any],
         s, "run", seed, rows, findings, proof_level,
         bounds=bounds, requested=count, shortfall=shortfall,
         implementation=implementation, safety=safety)
+    executed_cases = len(rows) - guarded
     return {
         "ok": True, "tool": s["name"], "seed": seed,
-        "cases_requested": count, "cases_run": len(rows),
+        "cases_requested": count, "cases_run": executed_cases,
+        "cases_generated": len(rows), "cases_guarded": guarded,
         "shortfall": shortfall, "stopped": stopped,
         "findings": findings, "rows": _public_rows(rows),
         "receipt": receipt, "proof_level": proof_level,
-        "passed": not findings, "safety": safety,
-        "bounds": bounds,
+        # Nothing executed is not a pass, however clean the
+        # guard log reads.
+        "passed": bool(executed_cases) and not findings,
+        "safety": safety, "bounds": bounds,
     }
 
 
 def run_cases(spec: Any, fn: Callable[..., Any] | None = None, *,
               seed: int = 1, count: int = 8, deadline_s: int = 5,
               total_budget_s: int = DEFAULT_TOTAL_BUDGET_S,
+              args_guard: Callable[[dict[str, Any]],
+                                   str | None] | None = None,
               ) -> dict[str, Any]:
     """Fixture property run. Proof level is derived: always
     ``fixture`` here, whatever the spec claims. Live proof is
@@ -1742,7 +1799,8 @@ def run_cases(spec: Any, fn: Callable[..., Any] | None = None, *,
     return _execute_run(
         s, runner, "fixture", seed=seed, count=count,
         deadline_s=deadline_s, total_budget_s=total_budget_s,
-        implementation=_implementation_identity(runner, s))
+        implementation=_implementation_identity(runner, s),
+        args_guard=args_guard)
 
 
 # ------------------------------------------------------------------
@@ -2312,6 +2370,348 @@ def _live_runner(registry: Any, s: dict[str, Any],
 # Registry sweep: deterministic, bounded, reservation-first
 # ------------------------------------------------------------------
 
+def _build_live_registry() -> Any:
+    """The one provenance seam: only a registry obtained here
+    (the cached live registry, built via register_builtins)
+    earns ``proof_level="live"``; anything injected by a caller
+    is fixture proof, never relabeled."""
+    return _live_registry()
+
+
+def _handler_identity(fn: Any) -> dict[str, Any]:
+    if not callable(fn):
+        return {"handler_resolved": False, "handler": None,
+                "handler_sha256": None}
+    module = str(getattr(fn, "__module__", "") or "")
+    qualname = str(getattr(fn, "__qualname__", "")
+                   or getattr(fn, "__name__", "")
+                   or type(fn).__name__)
+    identity = f"{module}.{qualname}" if module else qualname
+    return {"handler_resolved": True, "handler": identity,
+            # Identity binding, not a code hash: it proves which
+            # callable was resolved, not that its body is unchanged.
+            "handler_sha256": _sha({"handler": identity})}
+
+
+def _capability_for(raw_spec: Any, normalized: dict[str, Any],
+                    args: dict[str, Any]) -> str:
+    """Declared rung for one call, mirroring ToolSpec.capability_for
+    (action:sub, action, @param~regex, @param, *, headline)."""
+    method = getattr(raw_spec, "capability_for", None)
+    if callable(method):
+        return str(method(dict(args)) or "")
+    rungs = normalized.get("action_capabilities") or {}
+    if not rungs:
+        return normalized["capability"]
+    action = str(args.get("action") or "").strip().lower()
+    sub = str(args.get("sub") or "").strip().lower()
+    if action and sub and f"{action}:{sub}" in rungs:
+        return rungs[f"{action}:{sub}"]
+    if action and action in rungs:
+        return rungs[action]
+    for key, rung in rungs.items():
+        if not key.startswith("@"):
+            continue
+        param, tilde, pattern = key[1:].partition("~")
+        value = args.get(param)
+        if tilde:
+            if value is not None and re.search(
+                    pattern, str(value), re.IGNORECASE):
+                return rung
+        elif value is True or (
+                value is not None
+                and str(value).strip().lower()
+                not in ("", "false", "0", "none")):
+            return rung
+    return rungs.get("*") or normalized["capability"]
+
+
+def resolve_registry(registry: Any) -> dict[str, Any]:
+    """Resolve specs + handlers through the registry's public API.
+
+    ``names()``/``get()`` are the contract; ``_tools`` is only a
+    fallback for registry-like objects without them. Failed
+    modules are read through ``failed_modules()`` when present so
+    a partial registry is named partial, never presented whole.
+    A name that does not resolve to a spec stays in the sweep as
+    an unresolved row with blockers, not a crash or a silent drop.
+    """
+    names_fn = getattr(registry, "names", None)
+    get_fn = getattr(registry, "get", None)
+    tools_map = getattr(registry, "_tools", None)
+    if callable(names_fn):
+        names = list(names_fn())
+        source = "names()/get()"
+    elif isinstance(tools_map, dict):
+        names = sorted(tools_map)
+        source = "_tools fallback (no names() API)"
+    elif isinstance(registry, dict):
+        names = sorted(registry)
+        source = "dict registry"
+    else:
+        raise ValueError(
+            "registry object exposes neither names() nor _tools; "
+            "cannot resolve live specs")
+    if len(set(names)) != len(names):
+        raise ValueError(
+            "registry names() returned duplicates; refused, "
+            "selection must be unambiguous")
+    specs: dict[str, dict[str, Any]] = {}
+    raw_specs: dict[str, Any] = {}
+    unresolved: list[dict[str, str]] = []
+    for name in names:
+        raw = None
+        error = ""
+        try:
+            if callable(get_fn):
+                raw = get_fn(name)
+            elif isinstance(tools_map, dict):
+                raw = tools_map.get(name)
+            elif isinstance(registry, dict):
+                raw = registry.get(name)
+        except Exception as exc:  # noqa: BLE001 - named per tool
+            error = f"{type(exc).__name__}: {exc}"[:300]
+        if raw is None:
+            unresolved.append({
+                "tool": str(name),
+                "error": error or "get() returned no spec"})
+            raw = {"name": str(name), "description": "",
+                   "capability": "", "fn": None,
+                   "needs_brain": None, "annotations": {}}
+        raw_specs[str(name)] = raw
+        specs[str(name)] = normalize_spec(raw)
+    failed: list[dict[str, str]] | None = None
+    failed_fn = getattr(registry, "failed_modules", None)
+    if callable(failed_fn):
+        try:
+            failed = [{
+                "module": str(entry.get("module", ""))[:200],
+                "error": str(entry.get("error", ""))[:300],
+            } for entry in list(failed_fn() or [])
+                if isinstance(entry, dict)]
+        except Exception as exc:  # noqa: BLE001 - named, not hidden
+            failed = [{"module": "<failed_modules()>",
+                       "error": f"{type(exc).__name__}: {exc}"[:300]}]
+    incidents = None
+    incidents_fn = getattr(registry, "incident_counts", None)
+    if callable(incidents_fn):
+        try:
+            counts = incidents_fn()
+            if isinstance(counts, dict):
+                incidents = {str(k): int(v)
+                             for k, v in counts.items()}
+        except Exception:  # noqa: BLE001 - optional telemetry
+            incidents = None
+    return {
+        "names": [str(n) for n in names], "specs": specs,
+        "raw_specs": raw_specs, "unresolved": unresolved,
+        "failed_modules": failed, "incident_counts": incidents,
+        "resolution_source": source,
+    }
+
+
+def _blocker_kind(blocker: str) -> str:
+    for prefix, kind in (
+            ("read_only", "read_only_undeclared"),
+            ("capability ", "capability_not_read_rung"),
+            ("action ", "strong_action_rungs"),
+            ("live execution requires", "live_not_opted_in"),
+            ("verify_fabric never", "self_execution"),
+            ("malformed", "malformed_spec"),
+            ("effects ", "mutating_effects"),
+            ("annotations contradict", "annotation_contradiction"),
+            ("tool requires confirmation", "confirmation_required"),
+            ("needs_brain", "needs_brain_undeclared_or_true"),
+            ("declared destructive", "destructive"),
+            ("tool is deprecated", "deprecated"),
+            ("action_capabilities", "strong_action_rungs"),
+            ("no callable handler", "no_handler"),
+            ("contract findings", "contract_findings"),
+            ("handler unresolved", "handler_unresolved")):
+        if blocker.startswith(prefix):
+            return kind
+    return "other"
+
+
+def live_registry_sweep(
+        registry: Any = None, *, execute: bool = False,
+        seed: int = 1, count: int = 4, deadline_s: int = 5,
+        sweep_deadline_s: int = 60,
+        cap: int = DEFAULT_LIVE_SWEEP_CAP, offset: int = 0,
+        names: Any = None, ledger: Any = None,
+        append_ledger: bool = False, now: str | None = None,
+        _monotonic: Callable[[], float] = time.monotonic,
+        ) -> dict[str, Any]:
+    """Bounded proof sweep over a resolved registry.
+
+    With no ``registry`` the real registry is built here and
+    executed handlers earn ``proof_level="live"``. An injected
+    registry executes the same way but earns ``fixture`` — the
+    provenance is recorded, never upgraded. Only safety-eligible
+    tools execute (per-case capability rungs guarded); the rest
+    are contract-only with named blockers and proof ``unknown``.
+    ``append_ledger`` records one ledger entry per selected tool
+    and requires an executing sweep plus a ledger; refusing both
+    misuses beats silently dropping or inventing entries.
+    Adapted to the fixed fabric: live execution is only for
+    allowlisted/author-opted-in tools dispatched through
+    ``ToolRegistry.call`` (a merely safe live tool stays
+    contract-only), declared non-read action rungs block a tool
+    outright, and the per-case guard additionally vetoes any
+    case whose declared ``capability_for`` rung is not a local
+    read rung. Ledger entries ride action ``sweep_run`` (the
+    ledger's executed-outcome label rule); the sweep surface
+    itself is labelled live_sweep/live_sweep_run.
+    """
+    if append_ledger and not execute:
+        raise ValueError(
+            "append_ledger requires execute=True; a contract "
+            "sweep records nothing")
+    if append_ledger and ledger is None:
+        raise ValueError(
+            "append_ledger=True needs a ledger to append to; "
+            "refused rather than silently dropping entries")
+    provenance = ("live_registry" if registry is None
+                  else "injected_registry")
+    proof_level = "live" if registry is None else "fixture"
+    if registry is None:
+        registry = _build_live_registry()
+    resolved = resolve_registry(registry)
+    specs = resolved["specs"]
+    unresolved = {row["tool"]: row["error"]
+                  for row in resolved["unresolved"]}
+    guards: dict[str, Any] = {}
+    row_extra: dict[str, Any] = {}
+    provenance_fn = getattr(registry, "needs_brain_provenance",
+                            None)
+    for name, normalized in specs.items():
+        raw = resolved["raw_specs"][name]
+
+        def guard(args: dict[str, Any], _raw: Any = raw,
+                  _norm: dict[str, Any] = normalized,
+                  ) -> str | None:
+            try:
+                rung = _capability_for(_raw, _norm, args)
+            except Exception as exc:  # noqa: BLE001 - veto named
+                return (f"capability_for raised "
+                        f"{type(exc).__name__}: {exc}; case "
+                        "skipped, not executed")[:300]
+            if rung not in READ_CAPABILITIES:
+                return (f"case capability rung {rung!r} is not "
+                        "a read rung; skipped, not executed")
+            return None
+
+        guards[name] = guard
+        extra = _handler_identity(normalized["fn"])
+        extra["needs_brain_declared"] = normalized["needs_brain"]
+        if name in unresolved:
+            extra["handler_resolved"] = False
+            extra["resolution_error"] = unresolved[name]
+        if callable(provenance_fn):
+            try:
+                source, evidence = provenance_fn(name)
+                extra["needs_brain_provenance"] = {
+                    "source": str(source),
+                    "evidence": str(evidence)[:300]}
+            except Exception:  # noqa: BLE001 - optional seam
+                extra["needs_brain_provenance"] = {
+                    "source": "unreported", "evidence": ""}
+        row_extra[name] = extra
+    # Unresolved names must read as blockers, not just findings.
+    for name in unresolved:
+        row_extra[name]["blockers_extra"] = [
+            f"handler unresolved: {unresolved[name]}"]
+    fingerprint = _sha([{
+        "tool": name,
+        "contract_hash": contract_hash(specs[name]),
+        "handler": row_extra[name]["handler"],
+    } for name in sorted(specs)])
+    sweep = sweep_registry(
+        specs, seed=seed, count=count, deadline_s=deadline_s,
+        sweep_deadline_s=sweep_deadline_s, cap=cap,
+        offset=offset, names=names, execute=execute,
+        ledger=ledger if append_ledger else None, now=now,
+        live_registry=(registry
+                       if provenance == "live_registry"
+                       else None),
+        known_capabilities=getattr(
+            registry, "_capability_extensions", set()),
+        _monotonic=_monotonic, _guards=guards,
+        _row_extra=row_extra,
+        _action_label=("live_sweep_run" if execute
+                       else "live_sweep"))
+    for row in sweep["rows"]:
+        extra_blockers = row.pop("blockers_extra", [])
+        if extra_blockers:
+            row["blockers"] = extra_blockers + row["blockers"]
+            row["eligible_to_execute"] = False
+    failed = resolved["failed_modules"]
+    histogram: dict[str, int] = {}
+    for row in sweep["rows"]:
+        for blocker in row["blockers"]:
+            kind = _blocker_kind(blocker)
+            histogram[kind] = histogram.get(kind, 0) + 1
+    summary = {
+        "registry_tools": len(specs),
+        "handlers_resolved": sum(
+            1 for extra in row_extra.values()
+            if extra["handler_resolved"]),
+        "unresolved": len(unresolved),
+        "failed_modules": (len(failed) if failed is not None
+                           else None),
+        "registry_complete": (not failed
+                              if failed is not None else None),
+        "selected": sweep["selected"],
+        "truncated": sweep["truncated"],
+        "next_offset": sweep["next_offset"],
+        "eligible_to_execute": sweep["eligible_to_execute"],
+        "executed": sweep["executed"],
+        "by_outcome": sweep["by_outcome"],
+        "by_proof_level": sweep["by_proof_level"],
+        "blocker_histogram": dict(sorted(histogram.items())),
+        "ledger_appended": sum(
+            1 for row in sweep["rows"] if "ledger_seq" in row),
+    }
+    receipt_hash = _sha({
+        "provenance": provenance,
+        "registry_fingerprint": fingerprint,
+        "seed": seed, "execute": bool(execute),
+        "summary": summary,
+        "sweep_receipt_sha256": sweep["sweep_receipt_sha256"]})
+    return {
+        **sweep,
+        "provenance": provenance,
+        "registry": {
+            "tools": len(specs),
+            "fingerprint_sha256": fingerprint,
+            "resolution_source": resolved["resolution_source"],
+            "failed_modules": (failed[:64]
+                               if failed is not None else None),
+            "failed_modules_truncated": (
+                max(0, len(failed) - 64)
+                if failed is not None else None),
+            "incident_counts": resolved["incident_counts"],
+            "unresolved": resolved["unresolved"][:64],
+        },
+        "summary": summary,
+        "live_sweep_receipt_sha256": receipt_hash,
+        "honesty": (
+            f"provenance {provenance}: executed proof is "
+            f"{proof_level}, contract-only proof stays unknown, "
+            "fixture is never relabeled live; "
+            + ("failed registry modules are named above and "
+               "proof covers resolved tools only"
+               if failed else
+               "no failed registry modules reported"
+               if failed is not None else
+               "registry does not report failed modules; "
+               "completeness is unreported, not assumed")
+            + "; handler_sha256 binds handler identity, "
+              "not handler code"),
+    }
+
+
+
 def sweep_registry(specs: Any, *, seed: int = 1, count: int = 4,
                    deadline_s: int = 5, sweep_deadline_s: int = 60,
                    cap: int = MAX_SWEEP_TOOLS, offset: int = 0,
@@ -2320,6 +2720,9 @@ def sweep_registry(specs: Any, *, seed: int = 1, count: int = 4,
                    now: str | None = None,
                    known_capabilities: Any = None,
                    _monotonic: Callable[[], float] = time.monotonic,
+                   _guards: dict[str, Any] | None = None,
+                   _row_extra: dict[str, Any] | None = None,
+                   _action_label: str | None = None,
                    ) -> dict[str, Any]:
     """Deterministic bounded sweep over registry tools.
 
@@ -2438,6 +2841,8 @@ def sweep_registry(specs: Any, *, seed: int = 1, count: int = 4,
                 "blockers": blockers,
                 "executed": False, "proof_level": "unknown",
             }
+            if _row_extra and name in _row_extra:
+                row.update(_row_extra[name])
             remaining = sweep_deadline_s - (_monotonic() - started)
             if not contract["contract_clean"]:
                 row["outcome"] = "contract_findings"
@@ -2469,8 +2874,11 @@ def sweep_registry(specs: Any, *, seed: int = 1, count: int = 4,
                     spec, runner, proof_level, seed=seed,
                     count=count, deadline_s=deadline_s,
                     total_budget_s=remaining,
-                    implementation=implementation)
+                    implementation=implementation,
+                    args_guard=(_guards or {}).get(name))
                 row["cases_run"] = run.get("cases_run", 0)
+                row["cases_guarded"] = run.get(
+                    "cases_guarded", 0)
                 row["run_findings"] = [
                     f["code"] for f in run.get("findings", [])]
                 if not run.get("receipt"):
@@ -2480,6 +2888,14 @@ def sweep_registry(specs: Any, *, seed: int = 1, count: int = 4,
                     row["findings"] = sorted(
                         set(row["findings"])
                         | set(row["run_findings"]))
+                elif not run.get("cases_run"):
+                    # Every generated case was guard-vetoed:
+                    # nothing executed, no proof earned.
+                    row["outcome"] = "contract_only"
+                    row["execution_refused"] = sorted({
+                        r.get("guard", "guarded")
+                        for r in run.get("rows", [])
+                        if r.get("outcome") == "guarded_skip"})
                 else:
                     row["executed"] = True
                     row["proof_level"] = proof_level
@@ -2526,9 +2942,23 @@ def sweep_registry(specs: Any, *, seed: int = 1, count: int = 4,
         for row in rows:
             by_outcome[row["outcome"]] += 1
             by_proof[row["proof_level"]] += 1
+        action_label = _action_label or (
+            "sweep_run" if execute else "sweep")
         return {
             "ok": True, "organ": "verification_fabric",
-            "action": "sweep_run" if execute else "sweep",
+            "action": action_label,
+            "sweep_receipt_sha256": _sha({
+                "action": action_label, "seed": seed,
+                "execute": bool(execute), "offset": offset,
+                "cap": cap, "count": count,
+                "rows": [{
+                    "tool": r["tool"],
+                    "contract_hash": r["contract_hash"],
+                    "outcome": r["outcome"],
+                    "proof_level": r["proof_level"],
+                    "executed": r["executed"],
+                    "receipt_sha256": r["receipt_sha256"],
+                } for r in rows]}),
             "mode": "live" if live else "fixture",
             "seed": seed, "execute": bool(execute),
             "registry_tools": total,
@@ -3443,6 +3873,22 @@ def parse_plain(text: str) -> dict[str, Any] | None:
         if cap_match:
             parsed["cap"] = int(cap_match.group(1))
         return parsed
+    if re.search(r"\blive\b", cleaned) \
+            and re.search(r"\bsweep\b", cleaned):
+        # "live" names the registry, not execution: only an
+        # affirmative run/execute verb executes, and negation
+        # or plan-only wording wins over it.
+        parsed_live: dict[str, Any] = {
+            "action": "live_sweep_run"
+            if _plain_execute(cleaned) else "live_sweep",
+            "seed": seed}
+        cap_match = re.search(r"cap\s+(\d+)", cleaned)
+        if cap_match:
+            parsed_live["cap"] = int(cap_match.group(1))
+        offset_match = re.search(r"offset\s+(\d+)", cleaned)
+        if offset_match:
+            parsed_live["offset"] = int(offset_match.group(1))
+        return parsed_live
     if re.search(r"\bsweep\b", cleaned):
         execute = _plain_execute(cleaned)
         cap_match = re.search(r"cap\s+(\d+)", cleaned)
@@ -3487,11 +3933,11 @@ def parse_plain(text: str) -> dict[str, Any] | None:
 
 
 READ_ACTIONS = ("status", "contract", "generate", "mutate",
-                "sweep", "ledger_summary", "ledger_latest",
-                "ledger_stale", "ledger_export",
+                "sweep", "live_sweep", "ledger_summary",
+                "ledger_latest", "ledger_stale", "ledger_export",
                 "ledger_paydown_plan")
-EXECUTE_ACTIONS = ("run", "fuzz", "sweep_run", "ledger_import",
-                   "ledger_paydown_run")
+EXECUTE_ACTIONS = ("run", "fuzz", "sweep_run", "live_sweep_run",
+                   "ledger_import", "ledger_paydown_run")
 ACTIONS = READ_ACTIONS + EXECUTE_ACTIONS + ("ask",)
 EXECUTING_ACTIONS = frozenset(EXECUTE_ACTIONS)
 
@@ -3514,9 +3960,10 @@ def resolve_action(action: str = "status", text: str = "",
             return _err(
                 "could not parse plain words; try 'verify tool "
                 "<name> seed 7', 'fuzz <name>', 'contract check "
-                "<name>', 'sweep registry proofs', 'proof "
-                "ledger summary', 'stale proofs', or 'proof "
-                "status'")
+                "<name>', 'sweep registry proofs', 'live "
+                "registry proof sweep', 'run live registry "
+                "proof sweep cap 32', 'proof ledger summary', "
+                "'stale proofs', or 'proof status'")
         if normalized not in ("ask", "status") \
                 and parsed["action"] != normalized:
             return _err(
@@ -3526,7 +3973,7 @@ def resolve_action(action: str = "status", text: str = "",
         resolved = {"ok": True, "action": parsed["action"],
                     "tool": parsed.get("tool", tool),
                     "seed": parsed.get("seed", seed)}
-        for key in ("cap", "max_age_s"):
+        for key in ("cap", "max_age_s", "offset"):
             if key in parsed:
                 resolved[key] = parsed[key]
         return resolved
@@ -3577,6 +4024,7 @@ def verification_fabric(action: str = "status", *, tool: str = "",
                         specs: Any = None, names: Any = None,
                         ledger: Any = None,
                         ledger_data: Any = None,
+                        append_ledger: bool = True,
                         now: str | None = None,
                         ) -> dict[str, Any]:
     """Verification fabric surface.
@@ -3594,6 +4042,7 @@ def verification_fabric(action: str = "status", *, tool: str = "",
         tool = resolved.get("tool", tool)
         seed = resolved.get("seed", seed)
         cap = resolved.get("cap", cap)
+        offset = resolved.get("offset", offset)
         max_age_s = resolved.get("max_age_s", max_age_s)
         if action == "status":
             return {
@@ -3627,7 +4076,9 @@ def verification_fabric(action: str = "status", *, tool: str = "",
                     "max_sweep_deadline_s":
                         MAX_SWEEP_DEADLINE_S,
                     "max_ledger_entries": MAX_LEDGER_ENTRIES,
-                    "max_paydown_batch": MAX_PAYDOWN_BATCH},
+                    "max_paydown_batch": MAX_PAYDOWN_BATCH,
+                    "default_live_sweep_cap":
+                        DEFAULT_LIVE_SWEEP_CAP},
                 "registry_cached": "registry" in _REGISTRY_CACHE,
                 "honesty": (
                     "unsafe/unallowlisted tools contract-only, "
@@ -3638,6 +4089,27 @@ def verification_fabric(action: str = "status", *, tool: str = "",
                     "unauthenticated recorded claims (unkeyed "
                     "hash chain), import extend-only"),
             }
+        if action in ("live_sweep", "live_sweep_run"):
+            if specs is not None or spec is not None:
+                return _err(
+                    "live sweep resolves the live registry "
+                    "itself; injected specs are fixture proof — "
+                    "use sweep/sweep_run for them, never "
+                    "relabeled live")
+            book = ledger if ledger is not None else _LEDGER
+            execute_live = action == "live_sweep_run"
+            # Absent cap defaults to the bounded live batch;
+            # an explicit cap is refused above MAX_SWEEP_TOOLS,
+            # never clamped.
+            return live_registry_sweep(
+                execute=execute_live, seed=seed, count=count,
+                deadline_s=deadline_s,
+                sweep_deadline_s=sweep_deadline_s,
+                cap=(DEFAULT_LIVE_SWEEP_CAP if cap is None
+                     else cap),
+                offset=offset, names=names, ledger=book,
+                append_ledger=bool(append_ledger)
+                and execute_live, now=now)
         if action in ("sweep", "sweep_run", "ledger_summary",
                       "ledger_latest", "ledger_stale",
                       "ledger_export", "ledger_import",
@@ -3846,19 +4318,27 @@ def register(registry: Any) -> None:
             "(plan_hash-bound, expected_plan_hash checked) "
             "where only executed passed proof on the current "
             "contract leaves debt and non-passing rows remain "
-            "debt on replan. This tool is not read-only: "
-            "run/fuzz/sweep_run/ledger_paydown_run execute "
+            "debt on replan, and a live registry proof sweep "
+            "that resolves the real registry and its handlers "
+            "(failed modules named, per-case capability rungs "
+            "guarded, proof live only for executed allowlisted/"
+            "opted-in live handlers, fixture never relabeled). "
+            "This tool is not read-only: "
+            "run/fuzz/sweep_run/live_sweep_run/"
+            "ledger_paydown_run execute "
             "other tools and append ledger entries, "
             "ledger_import extends the ledger. "
             "action=<status|contract|generate|run|fuzz|mutate|"
-            "ask|sweep|sweep_run|ledger_summary|ledger_latest|"
-            "ledger_stale|ledger_export|ledger_import|"
-            "ledger_paydown_plan|ledger_paydown_run>; plain "
-            "words via text='verify tool <name> seed 7', 'fuzz "
-            "<name>', 'sweep registry proofs', 'proof ledger "
-            "summary', 'plan stale proof paydown', or 'run pay "
-            "down stale proofs' (negation/plan-only never "
-            "executes). Caps refuse, never clamp."),
+            "ask|sweep|sweep_run|live_sweep|live_sweep_run|"
+            "ledger_summary|ledger_latest|ledger_stale|"
+            "ledger_export|ledger_import|ledger_paydown_plan|"
+            "ledger_paydown_run>; plain words via text='verify "
+            "tool <name> seed 7', 'fuzz <name>', 'sweep "
+            "registry proofs', 'live registry proof sweep', "
+            "'run live registry proof sweep cap 32', 'proof "
+            "ledger summary', 'plan stale proof paydown', or "
+            "'run pay down stale proofs' (negation/plan-only "
+            "never executes). Caps refuse, never clamp."),
         capability=Capability.VERIFY_RUN,
         annotations={"read_only": False, "destructive": False,
                      "idempotent": False, "open_world": True},
@@ -3882,6 +4362,7 @@ def register(registry: Any) -> None:
                       sweep_deadline_s: int = 60,
                       max_age_s: int = 604_800,
                       expected_plan_hash: str = "",
+                      append_ledger: bool = True,
                       ledger_data: dict[str, Any] | None = None,
                       ) -> dict[str, Any]:
         return verification_fabric(
@@ -3891,4 +4372,5 @@ def register(registry: Any) -> None:
             sweep_deadline_s=sweep_deadline_s,
             max_age_s=max_age_s,
             expected_plan_hash=expected_plan_hash or None,
+            append_ledger=append_ledger,
             ledger_data=ledger_data)

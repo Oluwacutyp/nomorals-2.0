@@ -7,14 +7,16 @@ import inspect
 import time
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 from unittest.mock import patch
 
 from nomorals.tools import verification_fabric as fabric
 from nomorals.tools.verification_fabric import (
     EXECUTE_ACTIONS, ProofLedger, chain_receipts, contract_check,
     contract_hash, fuzz_tool, generate_cases, method_gate,
-    minimize_case, mutate_contracts, normalize_spec, parse_plain,
-    proof_paydown_plan, proof_paydown_run, resolve_action,
+    live_registry_sweep, minimize_case, mutate_contracts,
+    normalize_spec, parse_plain, proof_paydown_plan,
+    proof_paydown_run, resolve_action, resolve_registry,
     run_cases, safety_class, sweep_registry,
     verification_fabric, verify_chain,
 )
@@ -1314,9 +1316,11 @@ class PaydownTests(unittest.TestCase):
         self.assertEqual(
             parse_plain("sweep registry proofs, do not run it")
             ["action"], "sweep")
+        # "live" names the registry (live_sweep read), it
+        # never executes by itself.
         self.assertEqual(
             parse_plain("live sweep registry proofs")["action"],
-            "sweep")
+            "live_sweep")
         # Striker B3 residual: autocorrect/hyphenated and
         # modal negations must plan, never execute, for both
         # paydown and sweep. Curly apostrophe is U+2019.
@@ -1356,6 +1360,16 @@ class PaydownTests(unittest.TestCase):
         self.assertEqual(
             parse_plain("run sweep registry proofs")["action"],
             "sweep_run")
+        # B3 x live_sweep: negated live sweep is the read,
+        # never live_sweep_run; affirmative hyphenated runs.
+        for text in ("don’t run live sweep",
+                     "no-run live registry proof sweep",
+                     "cannot execute live sweep"):
+            self.assertEqual(
+                parse_plain(text)["action"], "live_sweep", text)
+        self.assertEqual(
+            parse_plain("run-live-sweep")["action"],
+            "live_sweep_run")
 
     def test_ledger_capacity_precheck_before_execution(self):
         from unittest import mock
@@ -1432,6 +1446,314 @@ class PaydownTests(unittest.TestCase):
         self.assertEqual(out["remaining_debt_total"], 4)
         self.assertEqual(len(out["debt_beyond_batch"]), 4)
         self.assertEqual(book.summary()["entries"], 1)
+
+
+
+class _LiveSpec:
+    """Live-like ToolSpec: flat parameters, kind-derived
+    annotations, per-action capability rungs."""
+
+    def __init__(self, name, fn, **over):
+        self.name = name
+        self.fn = fn
+        self.description = over.get("description", f"{name} tool.")
+        self.capability = over.get("capability", "mem.read")
+        self.parameters = over.get("parameters", {})
+        self.confirm = over.get("confirm", False)
+        self.kind = over.get("kind", "query")
+        self.metadata = over.get("metadata", {})
+        self.annotations = over.get("annotations", {})
+        self.needs_brain = over.get("needs_brain", False)
+        self.action_capabilities = over.get(
+            "action_capabilities", {})
+        self.deprecated = over.get("deprecated", False)
+        self.replaced_by = over.get("replaced_by", "")
+        self.version = over.get("version", "1")
+        self.result_protocol = "dict_ok"
+        self.output_schema = {}
+        self.title = name
+        if over.get("no_capability_for"):
+            self.capability_for = None
+
+    def resolved_annotations(self):
+        merged = {"read_only": self.kind in ("query", "read"),
+                  "destructive": False, "idempotent": True,
+                  "open_world": False}
+        merged.update(self.annotations)
+        return merged
+
+    def capability_for(self, kwargs):
+        action = str((kwargs or {}).get("action") or "").lower()
+        return self.action_capabilities.get(
+            action, self.capability)
+
+
+class _LiveRegistry:
+    """Live-like registry: names()/get() public API, failed
+    modules and needs-brain provenance reported."""
+
+    def __init__(self, specs, ghost=()):
+        self._specs = dict(specs)
+        self._ghost = list(ghost)
+
+    def names(self):
+        return sorted(list(self._specs) + self._ghost)
+
+    def get(self, name):
+        return self._specs.get(name)
+
+    def failed_modules(self):
+        return [{"module": "nomorals.tools.broken_mod",
+                 "error": "ImportError: nope"}]
+
+    def incident_counts(self):
+        return {"module_failed": 1}
+
+    def call(self, name, actor=None, capabilities=None,
+             **kwargs):
+        # ToolRegistry.call seam: live execution dispatches
+        # here, never calls the raw fn directly.
+        spec = self._specs[name]
+        return SimpleNamespace(ok=True, value=spec.fn(**kwargs))
+
+    def needs_brain_provenance(self, name):
+        spec = self._specs.get(name)
+        if spec is not None and spec.needs_brain is not None:
+            return ("declared", "declared at registration")
+        return ("undeclared", "never declared, not yet derived")
+
+
+def _live_registry(calls):
+    def alpha(word="", times=1):
+        calls.append(("alpha_echo", word))
+        return {"ok": True, "text": " ".join([word] * times)}
+
+    def delta(action="read"):
+        calls.append(("delta_actions", action))
+        return {"ok": True, "action": action}
+
+    def never(name):
+        def handler(**kwargs):
+            calls.append((name, kwargs))
+            return {"ok": True}
+        return handler
+
+    specs = {
+        "alpha_echo": _LiveSpec(
+            "alpha_echo", alpha,
+            metadata={"verification": {"execute": True}},
+            parameters={
+                "word": {"type": "string", "maxLength": 16,
+                         "required": True},
+                "times": {"type": "integer", "minimum": 1,
+                          "maximum": 3, "default": 1}}),
+        "beta_writer": _LiveSpec(
+            "beta_writer", never("beta_writer"),
+            capability="fs.write", kind="write",
+            annotations={"read_only": False}),
+        "delta_actions": _LiveSpec(
+            "delta_actions", delta, no_capability_for=True,
+            parameters={"action": {
+                "type": "string", "enum": ["read", "wipe"],
+                "required": True}},
+            action_capabilities={"read": "mem.read",
+                                 "wipe": "fs.delete"}),
+        "gamma_brain": _LiveSpec(
+            "gamma_brain", never("gamma_brain"),
+            needs_brain=None),
+        "zeta_old": _LiveSpec(
+            "zeta_old", never("zeta_old"), deprecated=True,
+            replaced_by="alpha_echo"),
+    }
+    return _LiveRegistry(specs, ghost=["epsilon_ghost"])
+
+
+class LiveRegistrySweepTests(unittest.TestCase):
+    def test_injected_registry_fixture_never_live(self):
+        calls = []
+        book = ProofLedger()
+        out = live_registry_sweep(
+            _live_registry(calls), execute=True, seed=3, count=8,
+            cap=16, ledger=book, append_ledger=True)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["provenance"], "injected_registry")
+        rows = {r["tool"]: r for r in out["rows"]}
+        self.assertEqual(rows["alpha_echo"]["outcome"], "passed")
+        self.assertEqual(rows["alpha_echo"]["proof_level"],
+                         "fixture")
+        self.assertTrue(rows["alpha_echo"]["handler_resolved"])
+        self.assertIn("alpha", rows["alpha_echo"]["handler"])
+        # Declared non-read rung blocks the tool outright on
+        # the fixed fabric (guard is defense-in-depth, never a
+        # bypass): contract-only, unknown, wipe never armed.
+        self.assertEqual(rows["delta_actions"]["outcome"],
+                         "contract_only")
+        self.assertEqual(rows["delta_actions"]["proof_level"],
+                         "unknown")
+        self.assertIn("fs.delete",
+                      " ".join(rows["delta_actions"]["blockers"]))
+        self.assertNotIn(("delta_actions", "wipe"), calls)
+        self.assertNotIn(("delta_actions", "read"), calls)
+        for name in ("beta_writer", "gamma_brain", "zeta_old",
+                     "epsilon_ghost", "delta_actions"):
+            self.assertEqual(rows[name]["proof_level"], "unknown",
+                             name)
+            self.assertFalse(rows[name]["executed"], name)
+            self.assertTrue(rows[name]["blockers"], name)
+        self.assertFalse(rows["epsilon_ghost"]
+                         ["handler_resolved"])
+        self.assertEqual(out["summary"]["registry_complete"],
+                         False)
+        self.assertEqual(out["registry"]["failed_modules"][0]
+                         ["module"], "nomorals.tools.broken_mod")
+        self.assertEqual(out["summary"]["unresolved"], 1)
+        self.assertEqual(out["summary"]["ledger_appended"], 6)
+        self.assertEqual(book.summary()["entries"], 6)
+        latest = book.latest_per_tool()
+        self.assertEqual(latest["alpha_echo"]["proof_level"],
+                         "fixture")
+        self.assertEqual(latest["beta_writer"]["proof_level"],
+                         "unknown")
+        self.assertEqual(
+            len(out["registry"]["fingerprint_sha256"]), 64)
+        self.assertEqual(len(out["live_sweep_receipt_sha256"]),
+                         64)
+        again = live_registry_sweep(_live_registry([]), cap=16)
+        self.assertEqual(
+            again["registry"]["fingerprint_sha256"],
+            out["registry"]["fingerprint_sha256"])
+
+    def test_live_surface_live_only_for_executed(self):
+        from nomorals.tools import verification_fabric as fabric
+        calls = []
+        book = ProofLedger()
+        with mock.patch.object(
+                fabric, "_build_live_registry",
+                return_value=_live_registry(calls)):
+            out = verification_fabric(
+                "live_sweep_run", cap=16, count=8, seed=3,
+                ledger=book)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["provenance"], "live_registry")
+        rows = {r["tool"]: r for r in out["rows"]}
+        self.assertEqual(rows["alpha_echo"]["proof_level"],
+                         "live")
+        self.assertEqual(rows["delta_actions"]["proof_level"],
+                         "unknown")
+        for name in ("beta_writer", "gamma_brain", "zeta_old",
+                     "epsilon_ghost", "delta_actions"):
+            self.assertEqual(rows[name]["proof_level"], "unknown",
+                             name)
+        refused = verification_fabric(
+            "live_sweep_run", specs=_registry(), ledger=book)
+        self.assertFalse(refused["ok"])
+        self.assertIn("never relabeled", refused["error"])
+        self.assertEqual(
+            parse_plain("live registry proof sweep cap 9"),
+            {"action": "live_sweep", "seed": 1, "cap": 9})
+        self.assertEqual(
+            parse_plain(
+                "run live registry proof sweep cap 9 offset 2 "
+                "seed 7"),
+            {"action": "live_sweep_run", "seed": 7, "cap": 9,
+             "offset": 2})
+        self.assertIn("live_sweep", fabric.READ_ACTIONS)
+        self.assertIn("live_sweep_run", fabric.EXECUTE_ACTIONS)
+
+    def test_bounds_paging_and_deadline(self):
+        out = live_registry_sweep(
+            _live_registry([]), cap=2, offset=1)
+        self.assertEqual([r["tool"] for r in out["rows"]],
+                         ["beta_writer", "delta_actions"])
+        self.assertEqual(out["truncated"], 3)
+        self.assertEqual(out["next_offset"], 3)
+        self.assertEqual(out["executed"], 0)
+        for kwargs in ({"cap": 0}, {"cap": 10_000},
+                       {"offset": -1}, {"count": 10_000},
+                       {"sweep_deadline_s": 0},
+                       {"names": ["ghost_tool"]}):
+            with self.assertRaises(ValueError, msg=str(kwargs)):
+                live_registry_sweep(_live_registry([]), **kwargs)
+        ticks = iter([0.0] + [100.0] * 20)
+        out = live_registry_sweep(
+            _live_registry([]), execute=True, cap=1,
+            sweep_deadline_s=10,
+            _monotonic=lambda: next(ticks))
+        self.assertEqual(out["rows"][0]["outcome"],
+                         "deadline_skipped")
+        self.assertEqual(out["rows"][0]["proof_level"], "unknown")
+
+    def test_ledger_append_option_and_read_sweep(self):
+        calls = []
+        book = ProofLedger()
+        out = live_registry_sweep(
+            _live_registry(calls), execute=True, cap=16, count=2,
+            ledger=book, append_ledger=False)
+        self.assertEqual(out["summary"]["ledger_appended"], 0)
+        self.assertEqual(book.summary()["entries"], 0)
+        with self.assertRaises(ValueError):
+            live_registry_sweep(
+                _live_registry([]), ledger=book,
+                append_ledger=True)
+        with self.assertRaises(ValueError):
+            live_registry_sweep(
+                _live_registry([]), execute=True,
+                append_ledger=True)
+        calls.clear()
+        out = live_registry_sweep(_live_registry(calls), cap=16)
+        self.assertEqual(out["executed"], 0)
+        self.assertEqual(calls, [])
+        self.assertEqual(out["by_proof_level"]["unknown"], 6)
+        self.assertEqual(out["eligible_to_execute"], 1)
+
+    def test_flat_required_resolved_annotations_and_rungs(self):
+        registry = _live_registry([])
+        resolved = resolve_registry(registry)
+        alpha = resolved["specs"]["alpha_echo"]
+        self.assertEqual(alpha["required"], ["word"])
+        self.assertTrue(alpha["resolved_annotations"]["read_only"])
+        cases = generate_cases(alpha, seed=5, count=6)["cases"]
+        self.assertTrue(all("word" in case for case in cases))
+        delta = resolved["specs"]["delta_actions"]
+        unguarded = safety_class(delta)
+        self.assertFalse(unguarded["safe_to_execute"])
+        self.assertIn("fs.delete",
+                      unguarded["strong_action_rungs"])
+        # Guarded introspection never bypasses the blocker.
+        guarded = safety_class(delta, guarded=True)
+        self.assertFalse(guarded["safe_to_execute"])
+        self.assertTrue(guarded["guarded"])
+        self.assertEqual(normalize_spec(alpha)["required"],
+                         ["word"])
+
+    def test_all_cases_guarded_earns_no_proof(self):
+        calls = []
+
+        def wipe_only(action="wipe"):
+            calls.append(action)
+            return {"ok": True}
+
+        class _DynamicSpec(_LiveSpec):
+            def capability_for(self, kwargs):
+                # Declared rungs read safe; the dynamic rung
+                # for this case does not. The guard must veto.
+                return "fs.delete"
+
+        registry = _LiveRegistry({"wipe_tool": _DynamicSpec(
+            "wipe_tool", wipe_only, parameters={"action": {
+                "type": "string", "enum": ["wipe"],
+                "required": True}},
+            action_capabilities={"wipe": "mem.read"})})
+        out = live_registry_sweep(
+            registry, execute=True, cap=4, count=4)
+        row = out["rows"][0]
+        self.assertEqual(row["outcome"], "contract_only")
+        self.assertFalse(row["executed"])
+        self.assertEqual(row["proof_level"], "unknown")
+        self.assertIn("fs.delete",
+                      " ".join(row["execution_refused"]))
+        self.assertEqual(calls, [])
+        self.assertEqual(out["summary"]["executed"], 0)
 
 
 if __name__ == "__main__":
