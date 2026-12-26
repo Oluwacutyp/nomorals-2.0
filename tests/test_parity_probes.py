@@ -16,6 +16,7 @@ from nomorals.tools.parity_probes import (
     _doh_alert_status, _doh_cache_clear,
     _doh_delivery_ack, _doh_delivery_attempt,
     _doh_delivery_chain_verify, _doh_delivery_plan,
+    _doh_delivery_audit, _doh_delivery_audit_verify,
     _doh_delivery_status,
     _doh_cache_observability,
     _doh_cache_stats, _public_host,
@@ -1292,3 +1293,159 @@ class DohDeliveryTests(unittest.TestCase):
         self.assertEqual(cleared["deliveries"], [])
         self.assertEqual(cleared["receipts"], [])
         self.assertEqual(cleared["counters"]["planned"], 0)
+
+
+class DohDeliveryAuditTests(unittest.TestCase):
+    """DoH delivery audit: read-only closed findings over
+    delivery state, stale/encoded bounds, dead letters,
+    fixture labelling, chain validity, verify re-derives.
+    Mirrored verbatim in the sibling organ's suite."""
+
+    def setUp(self):
+        _doh_cache_clear()
+        self.now = [3000.0]
+        self.recorded = [0]
+        result = _doh_alert_evaluate(
+            now=self.now[0], observability=self.snap([
+                self.event("private_reanswer",
+                           "private_reanswer")]))
+        self.alert_id = result["fired"][0]["alert_id"]
+
+    def event(self, kind, reason, host="audit-secret.example"):
+        self.recorded[0] += 1
+        return {"seq": self.recorded[0], "kind": kind,
+                "host_hash": hashlib.sha256(
+                    host.encode()).hexdigest()[:16],
+                "families": [4], "reason_kind": reason,
+                "at_monotonic": self.now[0]}
+
+    def snap(self, events):
+        self.recorded[0] += 1
+        return {"events": events,
+                "events_recorded": self.recorded[0],
+                "hit_ratio_basis": {"hits": 0, "misses": 0,
+                                    "negative_hits": 0}}
+
+    def plan(self, **overrides):
+        kwargs = {"channel": "telegram",
+                  "recipient_ref": "chat-audit-secret",
+                  "authorize": True, "now": self.now[0]}
+        kwargs.update(overrides)
+        return _doh_delivery_plan(self.alert_id, **kwargs)
+
+    def test_empty_audit_clean_and_verify(self):
+        out = _doh_delivery_audit(now=self.now[0])
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["status"], "clean")
+        self.assertEqual(out["findings"], [])
+        self.assertFalse(out["fixed"])
+        self.assertTrue(_doh_delivery_audit_verify(
+            out, now=self.now[0])["ok"])
+
+    def test_planned_counts_no_leakage(self):
+        self.plan()
+        out = _doh_delivery_audit(now=self.now[0])
+        self.assertEqual(out["deliveries"], 1)
+        self.assertEqual(out["by_state"], {"planned": 1})
+        self.assertEqual(out["by_proof_level"], {"encoded": 1})
+        self.assertEqual(out["by_channel"], {"telegram": 1})
+        blob = json.dumps(out)
+        self.assertNotIn("chat-audit-secret", blob)
+        self.assertNotIn("audit-secret.example", blob)
+        self.assertTrue(out["receipt_chain_valid"])
+
+    def test_stale_and_encoded_bounds(self):
+        planned = self.plan()
+        fresh = _doh_delivery_audit(
+            now=self.now[0] + 899, stale_after_s=900)
+        self.assertEqual(fresh["findings"], [])
+        stale = _doh_delivery_audit(
+            now=self.now[0] + 901, stale_after_s=900)
+        self.assertIn("delivery_stale", stale["findings"])
+        self.assertIn("encoded_proof_stale", stale["findings"])
+        self.assertEqual(
+            stale["stale_delivery_ids"],
+            [planned["delivery"]["delivery_id"]])
+        self.assertEqual(stale["status"], "attention")
+        self.assertFalse(stale["ok"])
+
+    def test_acked_received_not_stale(self):
+        planned = self.plan()
+        delivery_id = planned["delivery"]["delivery_id"]
+        _doh_delivery_attempt(
+            delivery_id, authorize=True, now=self.now[0],
+            sender=lambda *a: {"ok": True,
+                               "proof_level": "received"})
+        out = _doh_delivery_audit(
+            now=self.now[0] + 5000, stale_after_s=900)
+        self.assertNotIn("delivery_stale", out["findings"])
+        self.assertNotIn("encoded_proof_stale", out["findings"])
+
+    def test_bounds_refuse_named(self):
+        for bad, kind in (
+                (-1, "stale_after_negative"),
+                (True, "stale_after_not_finite_number"),
+                (float("inf"), "stale_after_not_finite_number"),
+                (999999, "stale_after_cap_exceeded")):
+            out = _doh_delivery_audit(
+                now=self.now[0], stale_after_s=bad)
+            self.assertEqual(out["error_kind"], kind, bad)
+            self.assertFalse(out["external_send_performed"])
+
+    def test_fixture_labelled_in_audit(self):
+        planned = self.plan()
+        delivery_id = planned["delivery"]["delivery_id"]
+        _doh_delivery_attempt(
+            delivery_id, authorize=True, now=self.now[0],
+            sender_kind="fixture",
+            sender=lambda *a: {"ok": True,
+                               "proof_level": "handed_off"})
+        out = _doh_delivery_audit(now=self.now[0])
+        self.assertIn("fixture_delivery_present",
+                      out["findings"])
+        self.assertEqual(out["fixture_delivery_ids"],
+                         [delivery_id])
+
+    def test_dead_letter_finding(self):
+        planned = self.plan()
+        delivery_id = planned["delivery"]["delivery_id"]
+        _doh_delivery_attempt(
+            delivery_id, authorize=True, now=self.now[0],
+            sleeper=lambda seconds: None,
+            sender=lambda *a: {"ok": False,
+                               "error_kind": "timeout"})
+        out = _doh_delivery_audit(now=self.now[0] + 60)
+        self.assertIn("dead_letter_present", out["findings"])
+        self.assertGreaterEqual(out["dead_letters"], 1)
+
+    def test_verify_tamper_and_stale(self):
+        self.plan()
+        out = _doh_delivery_audit(now=self.now[0])
+        for mutate in (
+                lambda r: r.update(findings=["dead_letter_present"]),
+                lambda r: r.update(fixed=True),
+                lambda r: r.update(resolved=True),
+                lambda r: r.update(
+                    external_send_performed=True),
+                lambda r: r.update(audit_id="0" * 16),
+                lambda r: r.update(surprise=1)):
+            forged = dict(out)
+            mutate(forged)
+            self.assertFalse(_doh_delivery_audit_verify(
+                forged, now=self.now[0])["ok"], forged)
+        self.assertFalse(_doh_delivery_audit_verify(
+            "nope", now=self.now[0])["ok"])
+        self.plan(channel="whatsapp",
+                  recipient_ref="other-secret")
+        self.assertFalse(_doh_delivery_audit_verify(
+            out, now=self.now[0])["ok"])
+
+    def test_audit_read_only(self):
+        self.plan()
+        before = _doh_delivery_status(now=self.now[0])
+        _doh_delivery_audit(now=self.now[0] + 5000)
+        after = _doh_delivery_status(now=self.now[0])
+        self.assertEqual(before["deliveries"],
+                         after["deliveries"])
+        self.assertEqual(before["receipts"], after["receipts"])
+        self.assertEqual(before["counters"], after["counters"])
