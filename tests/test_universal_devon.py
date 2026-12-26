@@ -1069,5 +1069,143 @@ class UniversalDevonTests(unittest.TestCase):
                          "delivery_delivery_delivery_audit")
 
 
+    def test_ddddd_audit_recount_sent_vs_plan_only(self):
+        plan = self._delivery_delivery_delivery_delivery_delivery()
+        inner = self._delivery_delivery_delivery_delivery()
+        sent = universal_devon(
+            action="deliver_delivery_delivery_delivery_delivery",
+            receipts=[inner, inner],
+            sender=lambda e: "ok", authorize=True)
+        out = universal_devon(
+            action="delivery_delivery_delivery_delivery_delivery_audit",
+            receipts=[plan, sent])
+        self.assertEqual(out["kind"],
+                         "universal_devon_delivery_delivery_"
+                         "delivery_delivery_delivery_audit")
+        self.assertEqual(out["deliveries"], 2)
+        self.assertEqual(out["sent_recounted"], 1)
+        self.assertEqual(out["plan_only_recounted"], 1)
+        self.assertEqual(out["unknown_recounted"], 0)
+        self.assertEqual(out["critical"], [])
+        self.assertIsNotNone(out["events_total"])
+        self.assertIsNotNone(out["critical_total"])
+        self.assertTrue(out["receipt_hash"])
+        self.assertFalse(out["external_send_claimed"])
+        self.assertFalse(out["fixed_claimed"])
+        self.assertFalse(out["gating_authorized"])
+        self.assertFalse(out["fixture_counts_as_live"])
+
+    def test_ddddd_audit_forged_unknown_hash_flags(self):
+        plan = self._delivery_delivery_delivery_delivery_delivery()
+        forged = dict(plan, fixed_claimed=True,
+                      external_send_claimed=True,
+                      gating_authorized=True,
+                      fixture_counts_as_live=True,
+                      fixture=True, live=True,
+                      sender_result_hash="x")
+        sent = universal_devon(
+            action="deliver_delivery_delivery_delivery_delivery",
+            receipts=[self._delivery_delivery_delivery_delivery()],
+            sender=lambda e: "ok", authorize=True)
+        sent_no_hash = dict(sent, sender_result_hash=None)
+        out = universal_devon(
+            action="delivery_delivery_delivery_delivery_delivery_audit",
+            receipts=[forged, sent_no_hash, {}])
+        self.assertEqual(out["unknown_recounted"], 1)
+        for name in ("delivery_0_fixed_claimed_forged",
+                     "delivery_0_external_send_claimed_forged",
+                     "delivery_0_gating_authorized_forged",
+                     "delivery_0_fixture_counts_as_live_forged",
+                     "delivery_0_fixture_claimed_live",
+                     "delivery_0_plan_only_with_sender_hash",
+                     "delivery_0_hash_mismatch",
+                     "delivery_1_sent_without_sender_hash",
+                     "delivery_2_sent_state_unknown",
+                     "delivery_2_envelope_missing"):
+            self.assertIn(name, out["critical"])
+        self.assertFalse(out["fixed_claimed"])
+        self.assertFalse(out["gating_authorized"])
+        self.assertFalse(out["external_send_claimed"])
+
+    def test_ddddd_audit_key_mismatch_dupes_null_totals(self):
+        d = self._delivery_delivery_delivery_delivery_delivery()
+        env = dict(d["envelope"], critical_count=99)
+        out = universal_devon(
+            action="delivery_delivery_delivery_delivery_delivery_audit",
+            receipts=[dict(d, envelope=env,
+                           delivery_key="tampered")])
+        self.assertIn("delivery_0_delivery_key_mismatch",
+                      out["critical"])
+        self.assertIn("delivery_0_delivery_key_receipt_mismatch",
+                      out["critical"])
+        dup = universal_devon(
+            action="delivery_delivery_delivery_delivery_delivery_audit",
+            receipts=[d, d])
+        self.assertEqual(dup["duplicate_delivery_keys"], 1)
+        self.assertIn("duplicate_delivery_keys_present",
+                      dup["critical"])
+        for rows in ([], [{}]):
+            empty = universal_devon(
+                action="delivery_delivery_delivery_delivery_delivery_audit",
+                receipts=rows)
+            self.assertIsNone(empty["events_total"])
+            self.assertIsNone(empty["critical_total"])
+
+    def test_ddddd_watch_sealed_zero_closed_events(self):
+        d = self._delivery_delivery_delivery_delivery_delivery()
+        clean = universal_devon(
+            action="delivery_delivery_delivery_delivery_delivery_watch",
+            receipts=[d])
+        self.assertEqual(clean["kind"],
+                         "universal_devon_delivery_delivery_"
+                         "delivery_delivery_delivery_watch")
+        self.assertEqual(clean["events"], ["no_change"])
+        self.assertEqual(clean["thresholds"],
+                         {"critical": 0,
+                          "duplicate_delivery_keys": 0})
+        self.assertFalse(clean["thresholds_caller_tunable"])
+        self.assertEqual(clean["unknown_recounted"], 0)
+        self.assertEqual(clean["plan_only_recounted"], 1)
+        dirty = universal_devon(
+            action="delivery_delivery_delivery_delivery_delivery_watch",
+            receipts=[d, d, {}])
+        closed = {"critical_deliveries_present",
+                  "duplicate_delivery_keys_present",
+                  "delivery_sent_state_unknown", "no_change"}
+        self.assertTrue(set(dirty["events"]) <= closed)
+        self.assertIn("duplicate_delivery_keys_present",
+                      dirty["events"])
+        self.assertIn("delivery_sent_state_unknown",
+                      dirty["events"])
+        self.assertEqual(dirty["unknown_recounted"], 1)
+        for out in (clean, dirty):
+            self.assertFalse(out["external_send_claimed"])
+            self.assertFalse(out["fixed_claimed"])
+            self.assertFalse(out["gating_authorized"])
+            self.assertFalse(out["fixture_counts_as_live"])
+            self.assertTrue(out["audit_hash"])
+            self.assertTrue(out["receipt_hash"])
+
+    def test_ddddd_audit_watch_plain_words(self):
+        d = self._delivery_delivery_delivery_delivery_delivery()
+        out = universal_devon(
+            query="audit the universal devon delivery "
+                  "delivery delivery delivery delivery",
+            receipts=[d])
+        self.assertEqual(out["action"], "delivery_delivery_delivery_delivery_delivery_audit")
+        out2 = universal_devon(
+            query="watch the universal devon delivery "
+                  "delivery delivery delivery delivery",
+            receipts=[d])
+        self.assertEqual(out2["action"], "delivery_delivery_delivery_delivery_delivery_watch")
+        self.assertEqual(out2["events"], ["no_change"])
+        out3 = universal_devon(
+            query="audit the universal devon delivery "
+                  "delivery delivery delivery",
+            receipts=[self._delivery_delivery_delivery_delivery()])
+        self.assertEqual(out3["action"],
+                         "delivery_delivery_delivery_delivery_audit")
+
+
 if __name__ == "__main__":
     unittest.main()
