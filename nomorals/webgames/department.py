@@ -616,32 +616,55 @@ def browser_posture() -> dict[str, Any]:
 
 
 def validate_config(config: Any) -> dict[str, Any]:
-    """Validate a RunConfig-shaped object; every problem named."""
+    """Validate a RunConfig-shaped object; every problem named.
+
+    Garbage types are problems, never int()/str() laundering —
+    ``"false"`` is not a boolean and ``True`` is not an amount
+    (wave 221).
+    """
     problems: list[str] = []
-    target = str(getattr(config, "target", "") or "").strip()
-    if not target:
-        problems.append("target handle empty")
-    if int(getattr(config, "amount", 0) or 0) <= 0:
-        problems.append("amount must be positive")
-    if int(getattr(config, "slots", 0) or 0) < 1:
-        problems.append("slots must be >= 1")
-    max_slots = int(getattr(config, "max_slots", 0) or 0)
-    if max_slots and int(getattr(config, "slots", 0)) > max_slots:
+    from .runner import clean_handle
+
+    try:
+        target = clean_handle(getattr(config, "target", None))
+    except ValueError:
+        target = ""
+        problems.append("target handle empty or invalid")
+    values: dict[str, Any] = {}
+    for name, minimum in (("amount", 1), ("slots", 1),
+                          ("max_slots", 0), ("daily_cap", 0)):
+        value = getattr(config, name, None)
+        if isinstance(value, bool) or not isinstance(value, int) \
+                or value < minimum:
+            problems.append(
+                f"{name} must be a whole number >= {minimum}"
+                + (" (0 = unlimited)" if minimum == 0 else ""))
+            values[name] = value if isinstance(value, int) \
+                and not isinstance(value, bool) else None
+        else:
+            values[name] = value
+    for name in ("headless", "keep_profiles"):
+        if not isinstance(getattr(config, name, None), bool):
+            problems.append(f"{name} must be a boolean")
+    if values["max_slots"] and values["slots"] is not None \
+            and values["slots"] > values["max_slots"]:
         problems.append("slots exceeds max_slots ceiling")
-    if int(getattr(config, "daily_cap", 0) or 0) < 0:
-        problems.append("daily_cap must be >= 0 (0 = unlimited)")
     return {"ok": not problems, "problems": problems,
-            "target": target,
-            "amount": getattr(config, "amount", None),
-            "slots": getattr(config, "slots", None),
-            "max_slots": max_slots,
-            "daily_cap": getattr(config, "daily_cap", None)}
+            "target": target, **values}
 
 
 def runner_status(home: str | Path) -> dict[str, Any]:
     from .runner import get_runner
 
-    runner = get_runner(Path(home))
+    if not isinstance(home, (str, Path)) or not str(home).strip():
+        return {"ok": False,
+                "error": "webgames home must be a non-blank path",
+                "error_kind": "bad_input"}
+    try:
+        runner = get_runner(Path(home))
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc),
+                "error_kind": "refused"}
     return {"ok": True, "status": runner.status(),
             "config": validate_config(runner.config)}
 

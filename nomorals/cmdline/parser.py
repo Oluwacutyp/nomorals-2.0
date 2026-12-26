@@ -9640,12 +9640,20 @@ def _build_cmd_webgame_207(sub: Any, _shared: dict[str, Any]) -> None:
     webgame_cmd.add_argument(
         "webgame_action", nargs="?", default="status",
         choices=["status", "start", "stop", "provision", "target",
-                 "amount", "slots", "maxslots", "cap"],
+                 "amount", "slots", "maxslots", "cap", "home",
+                 "actions", "counters"],
         help="status: runner state (default); start/stop/provision; "
-             "target/amount/slots/maxslots/cap take a value")
+             "target/amount/slots/maxslots/cap take a value; "
+             "home/actions/counters are composed reads")
     webgame_cmd.add_argument("value", nargs="?", default="",
                              help="new target handle, amount, slot count, "
                                   "ceiling, or daily cap")
+    webgame_cmd.add_argument("--limit", dest="webgame_limit",
+                             type=int, default=None,
+                             help="actions/counters page size")
+    webgame_cmd.add_argument("--offset", dest="webgame_offset",
+                             type=int, default=None,
+                             help="actions/counters offset (default 0)")
     webgame_cmd.add_argument("--json", action="store_true",
                              help="Output as JSON")
 

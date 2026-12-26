@@ -9,6 +9,7 @@ cached, so later accounts never need a browser for it.
 from __future__ import annotations
 
 import json
+import math
 import os
 import random
 import string
@@ -105,11 +106,19 @@ def register(account: Account, *, root: Path, slot: int,
         user = body.get("user") if isinstance(body.get("user"), dict) \
             else {}
         raw_id = user.get("id") or body.get("id")
-        account.user_id = str(raw_id) if raw_id not in (None, "") else ""
+        account.user_id = (str(raw_id) if isinstance(
+            raw_id, (str, int)) and not isinstance(raw_id, bool)
+            and str(raw_id) else "")
         if not account.user_id:
             account.note = "register ok but no user id in response"
-        account.cookies = {c["name"]: c["value"] for c in ctx.cookies()}
-        account.user_agent = page.evaluate("navigator.userAgent")
+        account.cookies = {
+            c["name"]: c["value"] for c in ctx.cookies()
+            if isinstance(c, dict)
+            and isinstance(c.get("name"), str)
+            and isinstance(c.get("value"), str)}
+        agent = page.evaluate("navigator.userAgent")
+        if isinstance(agent, str) and agent:
+            account.user_agent = agent
         account.state = "registered" if account.user_id else "register_failed"
         return account
 
@@ -118,6 +127,8 @@ _CACHE_LOCK = threading.Lock()
 
 
 def _read_payload_cache(cache: Path) -> dict[str, Any] | None:
+    if cache.is_symlink():
+        return None
     try:
         data = json.loads(cache.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -168,12 +179,16 @@ def capture_payload(account: Account, *, root: Path, slot: int,
         if cached is not None:
             return cached
         cache.parent.mkdir(parents=True, exist_ok=True)
-        tmp = cache.with_name(
-            f".{cache.name}.{os.getpid()}."
-            f"{threading.get_ident()}.tmp")
+        import tempfile
+        fd, tmp_name = tempfile.mkstemp(
+            dir=cache.parent, prefix=f".{cache.name}.",
+            suffix=".tmp")
+        tmp = Path(tmp_name)
         try:
-            tmp.write_text(json.dumps(body, indent=1),
-                           encoding="utf-8")
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(json.dumps(body, indent=1))
+                handle.flush()
+                os.fsync(handle.fileno())
             tmp.replace(cache)
         finally:
             if tmp.exists():
@@ -230,24 +245,26 @@ def qualify(account: Account, payload: dict[str, Any], *,
 
 def gift(account: Account, to_id: str, amount: int = GIFT_AMOUNT, *,
          proxy: str = "", timeout: float = 20.0) -> dict[str, Any]:
-    if not str(to_id or "").strip() or str(to_id) == "None":
+    if not isinstance(to_id, str) or not to_id.strip() \
+            or to_id.strip() == "None":
         return {"ok": False, "reason": "no target id"}
-    if isinstance(amount, bool) or int(amount) <= 0:
+    if isinstance(amount, bool) or not isinstance(amount, int) \
+            or amount <= 0:
         return {"ok": False, "reason": "amount must be positive"}
-    amount = int(amount)
     client = account.client(timeout=timeout, proxy=proxy)
     try:
         resp = client.post(f"{BASE}/api/send",
                            data=json.dumps({"to": to_id, "amount": amount}),
                            headers={"Content-Type": "application/json"})
     except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "reason": f"{type(exc).__name__}: {exc}"[:90]}
+        return {"ok": False,
+                "reason": f"gift request failed ({type(exc).__name__})"}
     if resp.status in (200, 201):
         account.state = "gifted"
         return {"ok": True, "body": (resp.text or "")[:200]}
     account.state = "gift_failed"
     account.note = f"http {resp.status}"
-    return {"ok": False, "reason": f"http {resp.status} {(resp.text or '')[:90]}"}
+    return {"ok": False, "reason": f"http {resp.status}"}
 
 
 def fetch_balance(account: Account, *, proxy: str = "",
@@ -264,7 +281,8 @@ def fetch_balance(account: Account, *, proxy: str = "",
     for key in ("money", "balance", "cash"):
         value = user.get(key)
         if isinstance(value, (int, float)) \
-                and not isinstance(value, bool):
+                and not isinstance(value, bool) \
+                and math.isfinite(float(value)):
             return int(value)
     return None
 
@@ -272,6 +290,9 @@ def fetch_balance(account: Account, *, proxy: str = "",
 def resolve_target(handle: str, *, proxy: str = "",
                    timeout: float = 20.0) -> str | None:
     """Handle -> user id, via the players endpoint (needs a live session)."""
+    if not isinstance(handle, str) or not handle.strip():
+        return None
+    handle = handle.strip().lstrip("@")
     client = HttpClient(timeout=timeout, proxy_url=proxy)
     for method, kw in (("GET", {"params": {"q": handle}}),
                        ("POST", {"data": json.dumps({"q": handle})})):
@@ -286,8 +307,13 @@ def resolve_target(handle: str, *, proxy: str = "",
         for row in rows:
             if not isinstance(row, dict):
                 continue
-            if str(row.get("username", "")).lower() == handle.lower():
+            username = row.get("username")
+            if isinstance(username, str) \
+                    and username.lower() == handle.lower():
                 raw_id = row.get("id")
+                if isinstance(raw_id, bool) or not isinstance(
+                        raw_id, (str, int)):
+                    continue
                 # A missing id is not the string "None": that used
                 # to be cached as a resolved target and every
                 # gift went to a nonexistent user.

@@ -22,9 +22,12 @@ into department learning under its true label (fail-open;
 from __future__ import annotations
 
 import json
+import math
 import os
 import random
+import re
 import shutil
+import tempfile
 import threading
 import time
 from dataclasses import dataclass
@@ -38,7 +41,8 @@ from . import life_sim
 from .driver import Wall, mint  # noqa: F401  (mint: driver surface)
 
 _log = get_logger(__name__)
-__all__ = ["RunConfig", "Runner", "get_runner", "max_slots_setting"]
+__all__ = ["RunConfig", "Runner", "clean_handle", "get_runner",
+           "max_slots_setting"]
 
 
 # Registration only (slice 33): max_slots_setting() already reads
@@ -52,12 +56,63 @@ def max_slots_setting() -> int:
 
     The old 1–8 clamp was a hard constant; the ceiling is now a setting
     with unlimited as the default, per the no-caps rule.  A value of 0
-    means the owner never set a ceiling.
+    means the owner never set a ceiling.  A garbage or negative
+    setting raises instead of silently becoming 0 — that laundering
+    removed the owner's ceiling without a word (wave 221).
     """
-    try:
-        return max(0, int(os.environ.get("NM_WEBGAMES_MAX_SLOTS", "0") or 0))
-    except ValueError:
+    raw = (os.environ.get("NM_WEBGAMES_MAX_SLOTS") or "").strip()
+    if not raw:
         return 0
+    if not re.fullmatch(r"\+?\d+", raw):
+        raise ValueError(
+            "NM_WEBGAMES_MAX_SLOTS must be a whole number >= 0 "
+            "(0 = unlimited)")
+    return int(raw)
+
+
+_HANDLE_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
+
+
+def clean_handle(value: Any) -> str:
+    """A target handle, strictly: one optional ``@``, no spaces,
+    slashes or control characters — never ``str()``-laundered."""
+    if not isinstance(value, str):
+        raise ValueError("target needs a handle")
+    handle = value.strip()
+    if handle.startswith("@"):
+        handle = handle[1:]
+    if not handle or not _HANDLE_RE.match(handle):
+        raise ValueError("target needs a handle")
+    return handle
+
+
+def _strict_int(name: str, value: Any, minimum: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) \
+            or value < minimum:
+        raise ValueError(f"{name} must be a whole number >= {minimum}")
+    return value
+
+
+def _strict_bool(name: str, value: Any) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError(f"{name} must be a boolean")
+    return value
+
+
+def _strict_delay(value: Any) -> tuple[float, float]:
+    if isinstance(value, (str, bytes)) \
+            or not isinstance(value, (list, tuple)) \
+            or len(value) != 2:
+        raise ValueError("delay must be a (low, high) pair")
+    lo, hi = value
+    for part in (lo, hi):
+        if isinstance(part, bool) \
+                or not isinstance(part, (int, float)) \
+                or not math.isfinite(float(part)) or float(part) < 0:
+            raise ValueError("delay bounds must be finite numbers >= 0")
+    if float(hi) < float(lo):
+        raise ValueError("delay high bound must be >= the low bound")
+    return (float(lo), float(hi))
 
 
 @dataclass
@@ -68,23 +123,28 @@ class RunConfig:
     headless: bool = True
     daily_cap: int = 0            # 0 = unlimited
     delay: tuple[float, float] = (2.0, 5.0)
-    max_slots: int = 0            # 0 = unlimited (see max_slots_setting)
+    # None = take NM_WEBGAMES_MAX_SLOTS; an explicit 0 is the
+    # owner's "unlimited" and is never overridden by the setting
+    # (the falsy-zero laundering wave 221 root-fixed).
+    max_slots: int | None = None
     keep_profiles: bool = False   # remove per-account browser profiles
 
     def __post_init__(self) -> None:
-        if not self.max_slots:
+        if self.max_slots is None:
             self.max_slots = max_slots_setting()
-        self.target = str(self.target or "").strip().lstrip("@") \
-            or "death4all"
-        self.amount = max(1, int(self.amount))
-        self.slots = max(1, int(self.slots))
-        self.daily_cap = max(0, int(self.daily_cap))
-        lo, hi = self.delay
-        self.delay = (max(0.0, float(lo)), max(float(lo), float(hi)))
+        self.max_slots = _strict_int("max_slots", self.max_slots, 0)
+        self.target = clean_handle(self.target)
+        self.amount = _strict_int("amount", self.amount, 1)
+        self.slots = _strict_int("slots", self.slots, 1)
+        self.daily_cap = _strict_int("daily_cap", self.daily_cap, 0)
+        self.headless = _strict_bool("headless", self.headless)
+        self.keep_profiles = _strict_bool(
+            "keep_profiles", self.keep_profiles)
+        self.delay = _strict_delay(self.delay)
 
     def slots_allowed(self, wanted: int) -> int:
         """Clamp a requested slot count to the configured ceiling."""
-        wanted = max(1, int(wanted))
+        wanted = _strict_int("slots", wanted, 1)
         if self.max_slots:
             return min(wanted, self.max_slots)
         return wanted
@@ -98,13 +158,15 @@ class RunConfig:
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> "RunConfig":
-        known = {k: raw[k] for k in (
-            "target", "amount", "slots", "headless", "daily_cap",
-            "max_slots", "keep_profiles") if k in raw}
-        delay = raw.get("delay")
-        if isinstance(delay, (list, tuple)) and len(delay) == 2:
-            known["delay"] = (float(delay[0]), float(delay[1]))
-        return cls(**known)
+        if not isinstance(raw, dict):
+            raise ValueError("webgames config must be an object")
+        keys = ("target", "amount", "slots", "headless",
+                "daily_cap", "delay", "max_slots", "keep_profiles")
+        unknown = sorted(set(raw) - set(keys))
+        if unknown:
+            raise ValueError(
+                f"unknown webgames config keys: {unknown}")
+        return cls(**{k: raw[k] for k in keys if k in raw})
 
 
 def _record(action: str, success: bool, *, detail: str = "",
@@ -127,9 +189,16 @@ def _record(action: str, success: bool, *, detail: str = "",
 class Runner:
     def __init__(self, home: Path,
                  config: RunConfig | None = None) -> None:
-        self.home = Path(home)
+        if not isinstance(home, (str, os.PathLike)) \
+                or not str(home).strip():
+            raise ValueError("webgames home must be a non-blank path")
+        if config is not None and not isinstance(config, RunConfig):
+            raise ValueError("webgames config must be a RunConfig")
+        self.home = Path(os.path.expanduser(os.fspath(home).strip()))
         self.root = self.home / "data" / "webgames"
-        self.root.mkdir(parents=True, exist_ok=True)
+        # Reads create nothing (wave 221): the old mkdir here made
+        # every status read mint data/webgames/ on disk.  The root
+        # is created by the first durable write instead.
         self.cache = self.root / "save_payload.json"
         self._lock = threading.Lock()
         self._pool_lock = threading.Lock()
@@ -144,6 +213,9 @@ class Runner:
             "gifted_day": date.today().isoformat(),
             "gift_reserved": 0}
         self._pool: Any = None
+        self.state_corrupt = False
+        self.quarantined_name: str | None = None
+        self._corrupt_bytes: bytes | None = None
         persisted = self._load_state()
         if config is not None:
             self.config = config
@@ -157,55 +229,135 @@ class Runner:
     def _state_path(self) -> Path:
         return self.root / "state.json"
 
+    def _check_no_symlink(self) -> None:
+        for part in (self.home / "data", self.root,
+                     self._state_path, self.root / "accounts.jsonl"):
+            if part.is_symlink():
+                raise ValueError(
+                    "webgames state path is a symlink; refusing "
+                    "to follow it")
+
     def _load_state(self) -> RunConfig | None:
-        """Restore config + counters; corrupt state is named, not fatal."""
+        """Restore config + counters.
+
+        Corrupt state is named (``state_corrupt``), its bytes are
+        kept for quarantine-by-name on the next save, and it is
+        never silently emptied or overwritten (wave 221).  A
+        symlinked state path is refused outright.
+        """
+        self._check_no_symlink()
         try:
-            raw = json.loads(self._state_path.read_text(
-                encoding="utf-8"))
+            raw_bytes = self._state_path.read_bytes()
         except FileNotFoundError:
             return None
-        except Exception as exc:  # noqa: BLE001 - fresh start, logged
-            _log.warning("webgames state unreadable (%s); starting "
-                         "fresh", exc)
+        except OSError:
+            self.state_corrupt = True
             return None
-        stats = raw.get("stats") or {}
-        for key in ("created", "gifted", "failed", "walls", "value",
-                    "gifted_today"):
-            if isinstance(stats.get(key), int):
-                self._stats[key] = stats[key]
-        if isinstance(stats.get("gifted_day"), str):
-            self._stats["gifted_day"] = stats["gifted_day"]
+        try:
+            raw = json.loads(raw_bytes.decode("utf-8"))
+            if not isinstance(raw, dict):
+                raise ValueError("state must be an object")
+            unknown = sorted(set(raw) - {"config", "stats"})
+            if unknown:
+                raise ValueError(f"unknown state keys: {unknown}")
+            stats = raw.get("stats", {})
+            if not isinstance(stats, dict):
+                raise ValueError("state stats must be an object")
+            bad_stats = sorted(set(stats) - {
+                "created", "gifted", "failed", "walls", "value",
+                "gifted_today", "gifted_day"})
+            if bad_stats:
+                raise ValueError(f"unknown stat keys: {bad_stats}")
+            for key in ("created", "gifted", "failed", "walls",
+                        "value", "gifted_today"):
+                if key in stats:
+                    self._stats[key] = _strict_int(
+                        key, stats[key], 0)
+            if "gifted_day" in stats:
+                day = stats["gifted_day"]
+                if not isinstance(day, str):
+                    raise ValueError("gifted_day must be a date")
+                date.fromisoformat(day)
+                self._stats["gifted_day"] = day
+            cfg = raw.get("config")
+            config = (RunConfig.from_dict(cfg)
+                      if cfg is not None else None)
+        except (ValueError, UnicodeDecodeError):
+            self.state_corrupt = True
+            self._corrupt_bytes = raw_bytes
+            self._stats.update({
+                "created": 0, "gifted": 0, "failed": 0, "walls": 0,
+                "value": 0, "gifted_today": 0,
+                "gifted_day": date.today().isoformat()})
+            _log.warning("webgames state corrupt; named and kept "
+                         "for quarantine on the next save")
+            return None
         # target_id is deliberately not restored: handles can be
         # re-registered to a different id while we were down.
         self._roll_day_locked()
-        cfg = raw.get("config")
-        return RunConfig.from_dict(cfg) if isinstance(cfg, dict) else None
+        return config
+
+    def _quarantine_corrupt_locked(self) -> None:
+        if self._corrupt_bytes is None:
+            return
+        for suffix in ("", "-1", "-2", "-3", "-4", "-5"):
+            target = self.root / f"state.json.corrupt{suffix}"
+            if target.is_symlink() or target.exists():
+                continue
+            fd = os.open(target, os.O_WRONLY | os.O_CREAT
+                         | os.O_EXCL, 0o600)
+            try:
+                os.write(fd, self._corrupt_bytes)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            self.quarantined_name = target.name
+            self._corrupt_bytes = None
+            self.state_corrupt = False
+            return
+        raise OSError("webgames corrupt state could not be "
+                      "quarantined by name")
 
     def _persist_state(self) -> None:
-        """Atomic config+stats write (unique tmp, replace)."""
+        """Atomic config+stats write; raises on failure.
+
+        The old shape swallowed OSError, so configure() claimed a
+        durable change that never landed.  Corrupt bytes are
+        quarantined by name first, never overwritten silently.
+        """
+        self._check_no_symlink()
+        self.root.mkdir(parents=True, exist_ok=True)
+        self._check_no_symlink()
         with self._lock:
             payload = {"config": self.config.to_dict(),
                        "stats": {k: v for k, v in self._stats.items()
                                  if k not in ("target_id",
                                               "gift_reserved")}}
-        tmp = self.root / f".state.{os.getpid()}." \
-            f"{threading.get_ident()}.tmp"
+            self._quarantine_corrupt_locked()
+        fd, tmp_name = tempfile.mkstemp(
+            dir=self.root, prefix=".state.", suffix=".tmp")
+        tmp = Path(tmp_name)
         try:
-            tmp.write_text(json.dumps(payload, indent=1),
-                           encoding="utf-8")
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(json.dumps(payload, indent=1))
+                handle.flush()
+                os.fsync(handle.fileno())
             tmp.replace(self._state_path)
-        except OSError as exc:
-            _log.warning("webgames state persist failed: %s", exc)
+        except OSError:
             try:
                 tmp.unlink()
             except OSError:
                 pass
+            raise
 
     def configure(self, **changes: Any) -> dict[str, Any]:
         """Apply config changes durably (chat/tool/CLI surface).
 
-        A target change invalidates the resolved target id.
-        Unknown keys raise — a typo must not silently no-op.
+        Every change validates before anything mutates, and a
+        failed persist rolls the whole change back — no partial
+        config, no silent laundering of 0/negative/"false"
+        (wave 221).  A target change invalidates the resolved
+        target id.  Unknown keys raise.
         """
         known = {"target", "amount", "slots", "headless",
                  "daily_cap", "delay", "max_slots", "keep_profiles"}
@@ -213,28 +365,50 @@ class Runner:
         if unknown:
             raise ValueError(
                 f"unknown webgames config keys: {sorted(unknown)}")
+        clean: dict[str, Any] = {}
+        if "target" in changes:
+            clean["target"] = clean_handle(changes["target"])
+        if "amount" in changes:
+            clean["amount"] = _strict_int("amount", changes["amount"], 1)
+        if "slots" in changes:
+            clean["slots"] = _strict_int("slots", changes["slots"], 1)
+        if "daily_cap" in changes:
+            clean["daily_cap"] = _strict_int(
+                "daily_cap", changes["daily_cap"], 0)
+        if "max_slots" in changes:
+            clean["max_slots"] = _strict_int(
+                "max_slots", changes["max_slots"], 0)
+        if "headless" in changes:
+            clean["headless"] = _strict_bool(
+                "headless", changes["headless"])
+        if "keep_profiles" in changes:
+            clean["keep_profiles"] = _strict_bool(
+                "keep_profiles", changes["keep_profiles"])
+        if "delay" in changes:
+            clean["delay"] = _strict_delay(changes["delay"])
         with self._lock:
-            if "target" in changes:
-                target = str(changes["target"] or "").strip().lstrip("@")
-                if not target:
-                    raise ValueError("target handle required")
-                changes["target"] = target
-                self._stats["target_id"] = ""
-            if "amount" in changes:
-                changes["amount"] = max(1, int(changes["amount"]))
-            if "slots" in changes:
-                changes["slots"] = self.config.slots_allowed(
-                    int(changes["slots"]))
-            if "daily_cap" in changes:
-                changes["daily_cap"] = max(0, int(changes["daily_cap"]))
-            if "max_slots" in changes:
-                changes["max_slots"] = max(0, int(changes["max_slots"]))
-                if changes["max_slots"] and \
-                        self.config.slots > changes["max_slots"]:
-                    self.config.slots = changes["max_slots"]
-            for key, value in changes.items():
+            snapshot = self.config.to_dict()
+            old_target_id = self._stats["target_id"]
+            ceiling = clean.get("max_slots", self.config.max_slots)
+            if "slots" in clean and ceiling:
+                clean["slots"] = min(clean["slots"], ceiling)
+            if ceiling and self.config.slots > ceiling \
+                    and "slots" not in clean:
+                clean["slots"] = ceiling
+            for key, value in clean.items():
                 setattr(self.config, key, value)
-        self._persist_state()
+            if "target" in clean:
+                self._stats["target_id"] = ""
+        try:
+            self._persist_state()
+        except Exception:
+            with self._lock:
+                for key, value in snapshot.items():
+                    if key == "delay":
+                        value = tuple(value)
+                    setattr(self.config, key, value)
+                self._stats["target_id"] = old_target_id
+            raise
         return self.status()
 
     # ── stats helpers (lock-held mutation only) ─────────────────────
@@ -405,12 +579,16 @@ class Runner:
             try:
                 result = life_sim.gift(account, target_id,
                                     self.config.amount, proxy=proxy)
-                gifted = bool(result.get("ok"))
+                gifted = result.get("ok") is True
             finally:
                 self._release_gift(gifted=gifted)
             if gifted:
-                self._persist(account)
-                self._persist_state()
+                try:
+                    self._persist(account)
+                    self._persist_state()
+                except Exception:  # noqa: BLE001 - gift already moved
+                    _log.warning("webgames gift persist failed",
+                                 exc_info=True)
                 _record("gift", True)
             else:
                 self._bump("failed")
@@ -418,15 +596,29 @@ class Runner:
                         detail=str(result.get("reason", "gift failed")))
         finally:
             if not self.config.keep_profiles:
-                shutil.rmtree(
-                    self.root / "profiles" / f"slot-{profile_key}",
-                    ignore_errors=True)
+                profile = (self.root / "profiles"
+                           / f"slot-{profile_key}")
+                # Never rmtree through a symlink: that deletes
+                # the link target's contents, not the profile.
+                if not profile.is_symlink():
+                    shutil.rmtree(profile, ignore_errors=True)
 
     def _persist(self, account: life_sim.Account) -> None:
         path = self.root / "accounts.jsonl"
+        self._check_no_symlink()
+        self.root.mkdir(parents=True, exist_ok=True)
+        self._check_no_symlink()
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+        if hasattr(os, "O_NOFOLLOW"):
+            flags |= os.O_NOFOLLOW
         with self._lock:
-            with open(path, "a", encoding="utf-8") as f:
-                f.write(json.dumps(account.as_dict()) + "\n")
+            fd = os.open(path, flags, 0o600)
+            try:
+                os.write(fd, (json.dumps(account.as_dict())
+                              + "\n").encode("utf-8"))
+                os.fsync(fd)
+            finally:
+                os.close(fd)
 
     # ── control ─────────────────────────────────────────────────────
     def _prune_threads_locked(self) -> None:
@@ -456,6 +648,10 @@ class Runner:
 
     def stop(self, timeout: float = 0.0) -> dict[str, Any]:
         """Stop the current generation.  ``timeout`` > 0 joins."""
+        if isinstance(timeout, bool) \
+                or not isinstance(timeout, (int, float)) \
+                or not math.isfinite(float(timeout)) or timeout < 0:
+            raise ValueError("stop timeout must be a finite number >= 0")
         with self._lock:
             self._prune_threads_locked()
             threads = list(self._threads)
@@ -465,9 +661,16 @@ class Runner:
             deadline = time.monotonic() + timeout
             for thread in threads:
                 thread.join(max(0.0, deadline - time.monotonic()))
-        self._persist_state()
+        persisted = True
+        try:
+            self._persist_state()
+        except Exception:  # noqa: BLE001 - stopped, but say so
+            persisted = False
+            _log.warning("webgames stop persist failed",
+                         exc_info=True)
         _record("stop", True)
         return {"stopped": True, "slots": len(threads),
+                "state_persisted": persisted,
                 "alive": sum(1 for t in threads if t.is_alive())}
 
     def status(self) -> dict[str, Any]:
@@ -483,6 +686,11 @@ class Runner:
                 "slots": self.config.slots,
                 "max_slots": self.config.max_slots,
                 "daily_cap": self.config.daily_cap,
+                "headless": self.config.headless,
+                "keep_profiles": self.config.keep_profiles,
+                "delay": list(self.config.delay),
+                "state_corrupt": self.state_corrupt,
+                "quarantined": self.quarantined_name,
                 "generation": self._generation,
                 **stats}
 
@@ -493,12 +701,28 @@ _RUNNERS_LOCK = threading.Lock()
 
 def get_runner(home: Path,
                config: RunConfig | None = None) -> Runner:
-    key = str(home)
+    """The one runner per resolved home.
+
+    Relative, ``~`` and symlinked spellings of the same home used
+    to mint duplicate runners with split counters; the key is
+    the resolved path now.  A config for a live runner applies
+    through configure() (validated, persisted, rollback) instead
+    of silently swapping the object (wave 221).
+    """
+    if not isinstance(home, (str, os.PathLike)) \
+            or not str(home).strip():
+        raise ValueError("webgames home must be a non-blank path")
+    if config is not None and not isinstance(config, RunConfig):
+        raise ValueError("webgames config must be a RunConfig")
+    resolved = Path(os.path.expanduser(
+        os.fspath(home).strip())).resolve(strict=False)
+    key = str(resolved)
     with _RUNNERS_LOCK:
         runner = _RUNNERS.get(key)
         if runner is None:
-            runner = Runner(home, config)
+            runner = Runner(resolved, config)
             _RUNNERS[key] = runner
-        elif config is not None:
-            runner.config = config
+        elif config is not None \
+                and config.to_dict() != runner.config.to_dict():
+            runner.configure(**config.to_dict())
         return runner

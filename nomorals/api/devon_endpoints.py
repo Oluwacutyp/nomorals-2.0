@@ -579,6 +579,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/scene-project", "devon_scene_project"),
     ("GET", "/v1/devon/publicface", "devon_publicface"),
     ("POST", "/v1/devon/publicface", "devon_publicface"),
+    ("GET", "/v1/devon/webgame", "devon_webgame"),
+    ("POST", "/v1/devon/webgame", "devon_webgame"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -830,6 +832,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/scene-project": "Scene project create/open/import_uproject/add_scene/add_take/add_rig/add_asset/remove/set_default/export/bind_show/drop/save + reads (JSON {action, query, name, kind, entry, scene, take, show, description, category, root, path, output, copy, delete_file, asset_kind, limit, offset}; writes POST-only so file paths never ride a query string, create/import default under NM_HOME/projects never the cwd, \"false\"/0 is not a boolean and copy=false is a real link, corrupt/unsealed manifest or config and symlinked source/project/export 403, no project/entry/file 404, already-exists/duplicate 403, unwritable 503, organ failure 502)",
     "GET /v1/devon/publicface": "Publicface status/home/actions/packs/pages/page/public reads paged (?action=pages&limit=2&offset=2 | ?action=page&target=<id> | ?action=public&pack=jamb-tutor; reads create nothing, no page 404, ambiguous id prefix 400, damaged store named and a page in damaged rows 403, provenance the owner's own pages, no filesystem path or server endpoint echoed)",
     "POST /v1/devon/publicface": "Publicface draft/approve/publish/unpublish/remove/scan + reads (JSON {action, query, target, pack, title, text, slug, page_status, approve, limit, offset}; writes POST-only so page content never rides a query string, limit 0 refused and never widened, \"false\"/0/1 is not the owner's approval and approve without approve=true is 403, private-data markers or a slug already public 403, corrupt store bytes quarantined by name on save and a symlinked store 403, no page 404, unwritable store 503, organ failure 502)",
+    "GET /v1/devon/webgame": "Webgame status/home/actions/counters/target/amount/slots/maxslots/cap reads paged (?action=actions&limit=2&offset=2 | ?action=counters | ?action=target; a setter with no value reads, reads create nothing, damaged state named in status, provenance the owner's own runner config/counters, minted accounts never listed, no filesystem path echoed outside home)",
+    "POST /v1/devon/webgame": "Webgame target/amount/slots/maxslots/cap/start/stop/provision + reads (JSON {action, query, value, limit, offset}; writes POST-only so a target handle or a start never rides a query string, value is one handle or whole number and never char-split, amount/slots 0 and negative cap/maxslots refused and never laundered to 1/unlimited, maxslots/cap 0 is real unlimited, corrupt state bytes quarantined by name on save and a symlinked state path 403, unwritable state/browser provision 503, organ failure 502)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -10138,6 +10142,89 @@ class DevonEndpoints:
                                 or "publicface_failed"),
                             str(out.get("error")
                                 or "publicface failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_webgame(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 221: composed webgame query; GET reads only
+        # (status/home/actions/counters and value-less setter
+        # reads), setters with a value and start/stop/provision
+        # POST-only so a target handle or a start never rides a
+        # query string. Home = NM_HOME or ~/.nomorals; state is
+        # <home>/data/webgames/state.json. Validation runs
+        # before the runner/store/browser is touched; reads
+        # create nothing.
+        from types import SimpleNamespace
+        from nomorals.tools.webgames import (
+            webgame_is_write, webgame_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = {"action", "query", "value", "limit", "offset"}
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(
+                400, "bad_input",
+                f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None \
+                and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input",
+                            "action must be a string")
+        action = str(raw_action or "status").strip().lower() \
+            .replace("-", "_")
+        if not is_post and "value" in src:
+            raise HttpError(
+                400, "bad_input",
+                "value is POST-only and never rides a query string")
+        if not is_post and webgame_is_write(action) and action in (
+                "start", "stop", "provision"):
+            raise HttpError(
+                400, "bad_input",
+                f"webgame {action} is POST-only")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0)):
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                fields[name_] = default
+                continue
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                fields[name_] = int(raw)
+            except (TypeError, ValueError):
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name_} must be an integer") from None
+            if isinstance(raw, str) and str(
+                    fields[name_]) != raw.strip().lstrip("+"):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+        raw_query = src.get("query")
+        if raw_query is not None and not isinstance(raw_query, str):
+            raise HttpError(400, "bad_input",
+                            "query must be a string")
+        fields["query"] = raw_query or ""
+        if "value" in src:
+            fields["value"] = src.get("value")
+        home = os.path.expanduser(
+            (os.environ.get("NM_HOME") or "").strip()
+            or "~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(
+            home_path=home))
+        out = webgame_query(action=action, context=context,
+                            **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "unavailable": 503,
+                      "upstream": 502}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "webgame_failed"),
+                            str(out.get("error")
+                                or "webgame failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_hashcrack(self, request: Request) -> tuple[int, str, bytes]:

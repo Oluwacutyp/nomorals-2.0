@@ -6509,14 +6509,19 @@ class RuntimeSystemMixin:
 
         from ...webgames import handle_game
 
-        home: Any = "."
-        try:
-            home = str(self.settings.home_path)
-        except Exception:  # noqa: BLE001 — fall back to context home
-            home = getattr(self.context, "home", None) or "."
-        text = handle_game(tail or "status", SimpleNamespace(home=home))
-        verb = (tail or "").split(None, 1)[0].lower() \
-            if (tail or "").split() else "status"
+        # Wave 221: delegate to webgame_query, whose home seam
+        # is context > NM_HOME > ~/.nomorals — never the cwd
+        # the old "." fallback farmed from.  The runtime keeps
+        # settings beside the context, so hand both over.
+        context = SimpleNamespace(
+            settings=getattr(self, "settings", None) or getattr(
+                self.context, "settings", None),
+            home=getattr(self.context, "home", None))
+        text = handle_game(
+            tail if isinstance(tail, str) and tail.strip()
+            else "status", context)
+        verb = tail.split(None, 1)[0].lower() \
+            if isinstance(tail, str) and tail.split() else "status"
         if verb in ("help", "?"):
             return text
         from ...social.chat.tgbot_buttons import (

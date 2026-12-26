@@ -145,10 +145,20 @@ def _profile_dir(root: Path, slot: int,
     or storage fingerprint from a reused slot profile.  Keys are
     sanitized to one path component — never a traversal.
     """
-    key = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(profile_key or ""))
+    if isinstance(slot, bool) or not isinstance(slot, int) or slot < 0:
+        raise ValueError("profile slot must be a whole number >= 0")
+    if not isinstance(profile_key, str):
+        raise ValueError("profile key must be a string")
+    key = re.sub(r"[^A-Za-z0-9_.-]+", "_", profile_key)
     key = key.strip(".") or str(slot)
+    if root.is_symlink():
+        raise ValueError("webgames profile root is a symlink")
     path = root / f"slot-{key}"
+    if path.is_symlink():
+        raise ValueError("webgames profile dir is a symlink")
     path.mkdir(parents=True, exist_ok=True)
+    if path.is_symlink():
+        raise ValueError("webgames profile dir is a symlink")
     return path
 
 
@@ -206,7 +216,8 @@ def mint(url: str, *, root: Path, slot: int, proxy: str | None = None,
         return _mint_in_profile(url, profile, proxy=proxy,
                                 headless=headless, timeout=timeout)
     finally:
-        shutil.rmtree(profile, ignore_errors=True)
+        if not profile.is_symlink():
+            shutil.rmtree(profile, ignore_errors=True)
 
 
 def _mint_in_profile(url: str, profile: Path, *,
