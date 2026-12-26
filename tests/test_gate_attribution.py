@@ -1224,3 +1224,359 @@ def test_repair_dispatch_cli_exit_codes(tmp_path):
         "head_sha": HEAD40, "workflow": "ci"}))
     assert main(["repair-dispatch-status", "--dispatch",
                  str(dispatch_path), "--run", str(run_path)]) == 2
+
+
+# --- repair outcome verification successor (stacked on dispatch) ---
+
+from nomorals.tools.gate_attribution import (
+    handle_outcome_endpoint,
+    render_outcome_markdown,
+    repair_outcome_index,
+    verify_outcome_receipt_chain,
+    verify_repair_outcome,
+    verify_rollback_packet,
+)
+
+OUTCOME_INDEX = LEDGER.parent / "gate-repair-outcome.json"
+OUTCOME_NOW = "2026-12-26T12:00:00+00:00"
+ROLLBACK_OK = {"ledger_entry_present": True,
+               "successor_branch_preserved": True,
+               "auto_delete": False}
+
+
+def live_dispatch():
+    return dispatch_happy(
+        [], dispatcher=fixture_dispatcher([], label="live"))
+
+
+def completed_run(**overrides):
+    payload = {"id": 4242, "status": "completed",
+               "conclusion": "success", "head_sha": HEAD40,
+               "workflow": "ci",
+               "head_branch":
+                   layering_lane()["successor_branch"],
+               "completed_at": "2026-12-26T11:00:00Z"}
+    payload.update(overrides)
+    return payload
+
+
+def outcome_happy(**overrides):
+    kwargs = dict(
+        head_runs=[run("ci / layering (gate)", "success")],
+        base_runs=[run("ci / layering (gate)", "failure")],
+        base_sha="b" * 40,
+        ledger_entry=owned_debt("ci / layering (gate)",
+                                "merlin-seam"),
+        rollback_state=dict(ROLLBACK_OK),
+        now=OUTCOME_NOW, today=TODAY)
+    kwargs.update(overrides)
+    dispatch = kwargs.pop("dispatch", None) or live_dispatch()
+    run_payload = kwargs.pop("run_payload", None) \
+        or completed_run()
+    return verify_repair_outcome(dispatch, run_payload, **kwargs)
+
+
+def test_outcome_live_completed_success_retirement_eligible():
+    report = outcome_happy()
+    assert report["verdict"] == "retirement_eligible"
+    assert report["retirement_eligible"] is True
+    assert report["retirement"]["action"] == \
+        "delete_entry_in_reviewed_pr"
+    assert report["auto_delete"] is False
+    assert report["blockers"] == []
+    assert report["classification"] == "completed_success"
+    assert report["evidence_label"] == "live"
+    assert report["live"] is True
+    assert report["fresh"] is True
+    assert report["evidence_age_s"] == 3600
+    assert report["comparison"]["gate_classification"] == "fixed"
+    assert report["head_evidence"]["state"] == "pass"
+    assert report["base_evidence"]["state"] == "fail"
+    assert "nothing was deleted" in report["plain_word"]
+    assert "Retirement eligible: True" in \
+        render_outcome_markdown(report)
+
+
+def test_outcome_fixture_dispatch_never_retires():
+    report = outcome_happy(dispatch=dispatch_happy([]))
+    assert report["retirement_eligible"] is False
+    assert report["evidence_label"] == "fixture"
+    assert report["live"] is False
+    assert any(b.startswith("fixture_evidence_never_retires")
+               for b in report["blockers"])
+    assert report["retirement"]["action"] == "keep_entry"
+
+
+def test_outcome_pending_skipped_cancelled_failing_never_retire():
+    cases = [
+        ({"status": "queued", "conclusion": None}, "queued"),
+        ({"status": "in_progress", "conclusion": None},
+         "in_progress"),
+        ({"status": "completed", "conclusion": "skipped"},
+         "completed_skipped"),
+        ({"status": "completed", "conclusion": "cancelled"},
+         "completed_cancelled"),
+        ({"status": "completed", "conclusion": "failure"},
+         "completed_failure"),
+        ({"status": "completed", "conclusion": "neutral"},
+         "completed_neutral"),
+        ({"status": "completed", "conclusion": None},
+         "unknown"),
+    ]
+    for payload, expected in cases:
+        report = outcome_happy(
+            run_payload=completed_run(**payload))
+        assert report["classification"] == expected, payload
+        assert report["retirement_eligible"] is False
+        assert any(
+            b.startswith("run_not_completed_success")
+            for b in report["blockers"]), payload
+
+
+def test_outcome_stale_future_undated_evidence_never_retires():
+    stale = outcome_happy(run_payload=completed_run(
+        completed_at="2026-12-01T00:00:00Z"))
+    assert stale["retirement_eligible"] is False
+    assert stale["fresh"] is False
+    assert any(b.startswith("stale_evidence")
+               for b in stale["blockers"])
+    future = outcome_happy(run_payload=completed_run(
+        completed_at="2026-12-27T00:00:00Z"))
+    assert future["retirement_eligible"] is False
+    assert any(b.startswith("evidence_from_future")
+               for b in future["blockers"])
+    undated_payload = completed_run()
+    del undated_payload["completed_at"]
+    undated = outcome_happy(run_payload=undated_payload)
+    assert undated["retirement_eligible"] is False
+    assert any(b.startswith("evidence_time_missing")
+               for b in undated["blockers"])
+    with pytest.raises(InvalidInput):
+        outcome_happy(max_evidence_age_s=0)
+    with pytest.raises(InvalidInput):
+        outcome_happy(max_evidence_age_s=True)
+
+
+def test_outcome_mismatched_binding_never_retires():
+    cases = [
+        ({"head_sha": "b" * 40}, "head_mismatch"),
+        ({"workflow": "measurement"}, "workflow_mismatch"),
+        ({"head_branch": "main"}, "branch_mismatch"),
+        ({"id": 9999}, "run_id_mismatch"),
+    ]
+    for overrides, prefix in cases:
+        report = outcome_happy(
+            run_payload=completed_run(**overrides))
+        assert report["retirement_eligible"] is False
+        assert any(b.startswith(prefix)
+                   for b in report["blockers"]), overrides
+    blocked = dispatch_happy([], authorized=False)
+    report = outcome_happy(dispatch=blocked)
+    assert report["retirement_eligible"] is False
+    assert any(b.startswith("dispatch_not_dispatched")
+               for b in report["blockers"])
+
+
+def test_outcome_recomputes_gate_evidence_not_prior_verdict():
+    # Green workflow, but the exact gate still fails on head.
+    failing = outcome_happy(
+        head_runs=[run("ci / layering (gate)", "failure")])
+    assert failing["retirement_eligible"] is False
+    assert any(b.startswith("head_gate_not_passing")
+               for b in failing["blockers"])
+    assert any(b.startswith("comparison_not_fixed")
+               for b in failing["blockers"])
+    # Gate absent from the head snapshot: absence keeps it.
+    absent = outcome_happy(
+        head_runs=[run("ci / other (gate)", "success")])
+    assert absent["retirement_eligible"] is False
+    assert absent["comparison"]["gate_classification"] == \
+        "missing_on_head"
+    # No snapshots at all: a green workflow alone proves nothing.
+    missing = outcome_happy(head_runs=None, base_runs=None)
+    assert missing["retirement_eligible"] is False
+    assert any(b.startswith("check_run_evidence_missing")
+               for b in missing["blockers"])
+    # Still-passing (base also green) is eligible evidence.
+    still = outcome_happy(
+        base_runs=[run("ci / layering (gate)", "success")])
+    assert still["comparison"]["gate_classification"] == \
+        "still_passing"
+    assert still["retirement_eligible"] is True
+
+
+def test_outcome_ledger_entry_mismatch_refused():
+    report = outcome_happy(ledger_entry=owned_debt(
+        "ci / layering (gate)", "someone-else"))
+    assert report["retirement_eligible"] is False
+    assert any(b.startswith("ledger_entry_mismatch")
+               for b in report["blockers"])
+    report = outcome_happy(ledger_entry=owned_debt(
+        "ci / other (gate)", "merlin-seam"))
+    assert report["retirement_eligible"] is False
+    assert any(b.startswith("ledger_entry_mismatch")
+               for b in report["blockers"])
+
+
+def test_outcome_rollback_verification_gates_retirement():
+    unverified = outcome_happy(rollback_state=None)
+    assert unverified["retirement_eligible"] is False
+    assert unverified["rollback_verification"]["ready"] is False
+    assert any(b.startswith("rollback_not_verified_ready")
+               for b in unverified["blockers"])
+    gone = outcome_happy(rollback_state=dict(
+        ROLLBACK_OK, ledger_entry_present=False))
+    assert gone["retirement_eligible"] is False
+    assert "already absent" in \
+        gone["rollback_verification"]["reason"]
+    unpreserved = outcome_happy(rollback_state=dict(
+        ROLLBACK_OK, successor_branch_preserved=False))
+    assert unpreserved["retirement_eligible"] is False
+    ready = outcome_happy()
+    packet = ready["rollback_verification"]
+    assert packet["ready"] is True
+    assert packet["auto_rollback"] is False
+    assert verify_rollback_packet(packet)["valid"] is True
+    forged = dict(packet, ready=False)
+    assert verify_rollback_packet(forged)["valid"] is False
+    with pytest.raises(InvalidInput):
+        outcome_happy(rollback_state=dict(
+            ROLLBACK_OK, auto_delete=True))
+    with pytest.raises(InvalidInput):
+        outcome_happy(rollback_state=dict(
+            ROLLBACK_OK, ledger_entry_present=1))
+
+
+def test_outcome_owner_handoff_packet_names_next_action():
+    report = outcome_happy()
+    packet = report["handoff_packet"]
+    assert packet["owner"] == "merlin-seam"
+    assert packet["gate"] == "ci / layering (gate)"
+    assert packet["head_sha"] == HEAD40
+    assert packet["retirement_eligible"] is True
+    assert "separately reviewed PR" in packet["next_action"]
+    assert "revert" in packet["next_action"]
+    assert packet["auto_delete"] is False
+    assert len(packet["packet_sha256"]) == 64
+    kept = outcome_happy(dispatch=dispatch_happy([]))
+    kept_packet = kept["handoff_packet"]
+    assert kept_packet["retirement_eligible"] is False
+    assert kept_packet["blockers"]
+    assert "entry stays" in kept_packet["next_action"]
+
+
+def test_outcome_receipt_chain_and_tamper_refused():
+    first = outcome_happy()
+    assert first["receipt"]["seq"] == 1
+    assert first["receipt"]["prev_receipt_sha256"] == \
+        first["receipt"]["chain_anchor_sha256"]
+    second = outcome_happy(prior_receipts=first["receipts"])
+    assert second["receipt"]["seq"] == 2
+    assert second["receipt"]["prev_receipt_sha256"] == \
+        first["receipt"]["receipt_sha256"]
+    chain = verify_outcome_receipt_chain(second["receipts"])
+    assert chain["valid"] is True
+    assert chain["chain_head_sha256"] == \
+        second["chain_head_sha256"]
+    forged = [dict(r) for r in second["receipts"]]
+    forged[0] = dict(forged[0], verdict="retirement_eligible",
+                     gate="ci / other (gate)")
+    assert verify_outcome_receipt_chain(forged)["valid"] \
+        is False
+    with pytest.raises(InvalidInput):
+        outcome_happy(prior_receipts=forged)
+    tampered_dispatch = live_dispatch()
+    tampered_dispatch["receipt"] = dict(
+        tampered_dispatch["receipt"], head_sha="c" * 40)
+    with pytest.raises(InvalidInput):
+        outcome_happy(dispatch=tampered_dispatch)
+
+
+def test_outcome_endpoint_get_read_only_post_verifies():
+    payload = {
+        "dispatch": live_dispatch(), "run": completed_run(),
+        "head_runs": [run("ci / layering (gate)", "success")],
+        "base_runs": [run("ci / layering (gate)", "failure")],
+        "base_sha": "b" * 40,
+        "ledger_entry": owned_debt("ci / layering (gate)",
+                                   "merlin-seam"),
+        "rollback_state": dict(ROLLBACK_OK),
+        "now": OUTCOME_NOW}
+    get = handle_outcome_endpoint("GET", payload)
+    assert get["status_code"] == 200
+    assert get["read_only"] is True
+    assert "stale" in get["body"]["never_retires"]
+    assert get["body"]["auto_delete"] is False
+    for method in ("PUT", "DELETE", ""):
+        assert handle_outcome_endpoint(
+            method, payload)["status_code"] == 405
+    post = handle_outcome_endpoint("POST", payload)
+    assert post["status_code"] == 200
+    assert post["body"]["retirement_eligible"] is True
+    kept = handle_outcome_endpoint("POST", dict(
+        payload, run=completed_run(status="queued",
+                                   conclusion=None)))
+    assert kept["status_code"] == 409
+    assert kept["body"]["retirement_eligible"] is False
+
+
+def test_committed_outcome_index_and_cli_exit_codes(tmp_path):
+    index = json.loads(OUTCOME_INDEX.read_text(encoding="utf-8"))
+    dispatch_index = json.loads(
+        DISPATCH_INDEX.read_text(encoding="utf-8"))
+    assert index["schema"] == "gate-repair-outcome-index/v1"
+    assert index["status"] == "awaiting_completed_run_evidence"
+    assert index["total_lanes"] == 7
+    assert index["verified"] == 0
+    assert index["retirement_eligible"] == 0
+    assert index["auto_delete"] is False
+    assert index["source_receipt_sha256"] == \
+        dispatch_index["receipt_sha256"]
+    prev = dispatch_index["receipt_sha256"]
+    for item in index["outcomes"]:
+        assert item["status"] == \
+            "awaiting_completed_run_evidence"
+        assert item["live"] is False
+        assert item["retirement_eligible"] is False
+        assert item["evidence_needed"]
+        assert item["prev_receipt_sha256"] == prev
+        prev = item["receipt_sha256"]
+    assert repair_outcome_index(dispatch_index)[
+        "receipt_sha256"] == index["receipt_sha256"]
+    # CLI: index regenerates (0); eligible outcome exits 0;
+    # pending evidence exits 2 and keeps the entry.
+    out, md = tmp_path / "o.json", tmp_path / "o.md"
+    assert main(["repair-outcome", "--dispatch-index",
+                 str(DISPATCH_INDEX), "--out", str(out)]) == 0
+    assert json.loads(out.read_text())["total_lanes"] == 7
+    dispatch_path = tmp_path / "d.json"
+    run_path = tmp_path / "r.json"
+    head_path, base_path = tmp_path / "h.json", tmp_path / "b.json"
+    entry_path, rollback_path = (tmp_path / "e.json",
+                                 tmp_path / "rb.json")
+    dispatch_path.write_text(json.dumps(live_dispatch()))
+    run_path.write_text(json.dumps(completed_run()))
+    head_path.write_text(json.dumps({"check_runs": [
+        run("ci / layering (gate)", "success")]}))
+    base_path.write_text(json.dumps({"check_runs": [
+        run("ci / layering (gate)", "failure")]}))
+    entry_path.write_text(json.dumps(owned_debt(
+        "ci / layering (gate)", "merlin-seam")))
+    rollback_path.write_text(json.dumps(ROLLBACK_OK))
+    argv = ["repair-outcome", "--dispatch", str(dispatch_path),
+            "--run", str(run_path), "--head", str(head_path),
+            "--base", str(base_path), "--base-sha", "b" * 40,
+            "--ledger-entry", str(entry_path),
+            "--rollback-state", str(rollback_path),
+            "--now", OUTCOME_NOW, "--today", "2026-12-26",
+            "--out", str(out), "--markdown", str(md)]
+    assert main(argv) == 0
+    assert json.loads(out.read_text())[
+        "retirement_eligible"] is True
+    assert "Gate repair outcome" in md.read_text()
+    run_path.write_text(json.dumps(completed_run(
+        status="queued", conclusion=None)))
+    assert main(argv) == 2
+    assert json.loads(out.read_text())[
+        "retirement_eligible"] is False
+    assert main(["repair-outcome"]) == 3

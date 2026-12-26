@@ -100,6 +100,18 @@ the organ never cancels CI, merges or mutates workflow files.
 Endpoint parity: GET is read-only, dispatch is POST-only
 (``handle_dispatch_endpoint``), with a plain-word summary per report.
 
+``repair-outcome`` is the outcome-verification successor: it
+ingests completed-run evidence bound to the dispatch receipt
+(exact head, workflow, branch, run id), recomputes retirement
+eligibility from fresh head-vs-base exact-gate evidence instead
+of trusting a prior verdict, and keeps the entry for stale,
+pending, skipped, cancelled, failing, neutral, fixture or
+mismatched evidence, each named.  Eligibility still deletes
+nothing — deletion is a separately reviewed PR, ``auto_delete``
+stays false — and the owner handoff packet plus rollback
+verification name the next action and the undo path.  Outcome
+receipts are hash-chained from the dispatch receipt.
+
 Exit codes: 0 clear (with or without recorded debt), 2 blocked,
 3 invalid input.  Repair-execute: 0 dry-run planned or retirement
 eligible, 2 blocked/stopped/not retired, 3 invalid input.  Snapshots may be a bare list, ``{"check_runs": [...]}``,
@@ -1784,6 +1796,629 @@ def repair_dispatch_index(
     return index
 
 
+# ------------------------------------------------------------------
+# Gate repair outcome verification successor (stacked on dispatch).
+#
+# Dispatch proved a workflow was queued for an exact head; this
+# section proves what the completed run actually means.  It
+# ingests completed-run evidence bound to the dispatch receipt
+# (exact head, workflow, branch, run id), recomputes retirement
+# eligibility from head-vs-base check-run evidence instead of
+# trusting any prior verdict, and refuses retirement for stale,
+# pending, skipped, cancelled, failing, neutral, fixture or
+# mismatched evidence by name.  Eligibility is still only a
+# decision: the ledger entry is deleted in a separately reviewed
+# PR, auto_delete stays false, and the owner handoff packet plus
+# rollback verification name exactly how that deletion is undone.
+# ------------------------------------------------------------------
+
+OUTCOME_SCHEMA = "gate-repair-outcome-verification/v1"
+OUTCOME_INDEX_SCHEMA = "gate-repair-outcome-index/v1"
+MAX_OUTCOME_RECEIPTS = 512
+DEFAULT_OUTCOME_MAX_EVIDENCE_AGE_S = 604_800
+_OUTCOME_FUTURE_SKEW_S = 300
+
+
+def _parse_run_time(value: Any, field: str):
+    if not isinstance(value, str) or not value:
+        raise InvalidInput(f"{field} must be ISO text, got {value!r}")
+    try:
+        parsed = datetime.datetime.fromisoformat(
+            value.replace("Z", "+00:00"))
+    except ValueError:
+        raise InvalidInput(
+            f"{field} is not ISO time: {value!r}") from None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+    return parsed
+
+
+def _verify_outcome_chain(receipts: Any) -> list[dict[str, Any]]:
+    if receipts is None:
+        return []
+    if not isinstance(receipts, list) \
+            or len(receipts) > MAX_OUTCOME_RECEIPTS:
+        raise InvalidInput(
+            f"outcome receipts must be a list of at most "
+            f"{MAX_OUTCOME_RECEIPTS}; refused, never truncated")
+    prev = None
+    for index, receipt in enumerate(receipts):
+        # Seq 1 chains from the dispatch receipt it verifies
+        # (its chain anchor); later receipts chain from the
+        # prior outcome receipt.
+        expected_prev = (
+            receipt.get("chain_anchor_sha256")
+            if index == 0 and isinstance(receipt, dict)
+            else prev)
+        if not isinstance(receipt, dict) \
+                or receipt.get("schema") != OUTCOME_SCHEMA \
+                or receipt.get("seq") != index + 1 \
+                or not expected_prev \
+                or receipt.get("prev_receipt_sha256") \
+                != expected_prev:
+            raise InvalidInput(
+                f"outcome chain broken at receipt {index}")
+        body = {k: v for k, v in receipt.items()
+                if k != "receipt_sha256"}
+        if receipt.get("receipt_sha256") != _canonical_sha(body):
+            raise InvalidInput(
+                f"outcome receipt {index} hash mismatch; "
+                "tampered outcome history is refused")
+        prev = receipt["receipt_sha256"]
+    return list(receipts)
+
+
+def verify_outcome_receipt_chain(receipts: Any) -> dict[str, Any]:
+    """Public chain check: valid, or the first broken receipt."""
+    try:
+        chain = _verify_outcome_chain(receipts)
+    except InvalidInput as exc:
+        return {"valid": False, "broken": str(exc), "receipts": 0,
+                "chain_head_sha256": None}
+    return {"valid": True, "broken": None,
+            "receipts": len(chain),
+            "chain_head_sha256": (
+                chain[-1]["receipt_sha256"] if chain
+                else "genesis")}
+
+
+def _rollback_verification(*, eligible: bool, gate: str,
+                           owner: str, branch: str,
+                           state: Any) -> dict[str, Any]:
+    """Verify the undo path from supplied state, never assume it.
+
+    ``state`` names the world as the operator found it:
+    ``ledger_entry_present`` and ``successor_branch_preserved``
+    (strict bools) and ``auto_delete`` (must be exactly false).
+    Rollback is ready only when the entry still exists to keep
+    or restore and nothing auto-deletes; a missing entry before
+    a reviewed deletion PR is a named defect, not a retirement.
+    """
+    if state is None:
+        return {
+            "verified": False, "ready": False,
+            "reason": "rollback state not supplied; undo path "
+                      "is unverified and retirement must not "
+                      "proceed on an assumed rollback",
+            "action": "supply ledger_entry_present, "
+                      "successor_branch_preserved and "
+                      "auto_delete=false from the live tree",
+            "auto_delete": False}
+    if not isinstance(state, dict) or set(state) != {
+            "ledger_entry_present",
+            "successor_branch_preserved", "auto_delete"}:
+        raise InvalidInput(
+            "rollback state must name exactly "
+            "ledger_entry_present, successor_branch_preserved "
+            "and auto_delete")
+    for field in ("ledger_entry_present",
+                  "successor_branch_preserved"):
+        _strict_bool(state[field], f"rollback {field}")
+    if state["auto_delete"] is not False:
+        raise InvalidInput(
+            "rollback auto_delete must be exactly false")
+    entry_present = state["ledger_entry_present"]
+    branch_preserved = state["successor_branch_preserved"]
+    ready = entry_present and branch_preserved
+    if not entry_present:
+        reason = ("ledger entry is already absent before any "
+                  "reviewed deletion PR; that is a defect to "
+                  "restore, never a retirement this organ "
+                  "claims")
+    elif not branch_preserved:
+        reason = ("successor branch is not preserved; the "
+                  "repair commit cannot be reverted or "
+                  "re-dispatched until it is restored")
+    elif eligible:
+        reason = ("entry present and branch preserved: "
+                  "deleting the entry in a reviewed PR is "
+                  "undone by reverting that PR, restoring the "
+                  "exact entry; the repair branch stays for "
+                  "re-dispatch")
+    else:
+        reason = ("entry present and branch preserved: "
+                  "keeping the entry needs no rollback, and "
+                  "the lane can be re-dispatched on the same "
+                  "branch after the named blocker is fixed")
+    packet = {
+        "verified": True, "ready": ready, "reason": reason,
+        "gate": gate, "owner": owner, "branch": branch,
+        "ledger_entry_present": entry_present,
+        "successor_branch_preserved": branch_preserved,
+        "undo": ("revert the reviewed ledger-deletion PR to "
+                 "restore the entry verbatim"
+                 if eligible else
+                 "no deletion to undo; entry stays in the "
+                 "ledger"),
+        "auto_rollback": False, "auto_delete": False}
+    packet["packet_sha256"] = _canonical_sha(packet)
+    return packet
+
+
+def verify_rollback_packet(packet: Any) -> dict[str, Any]:
+    """Recompute a rollback packet hash; name tampering."""
+    if not isinstance(packet, dict) \
+            or "packet_sha256" not in packet:
+        return {"valid": False, "broken_at": "packet_sha256"}
+    body = {k: v for k, v in packet.items()
+            if k != "packet_sha256"}
+    if _canonical_sha(body) != packet["packet_sha256"]:
+        return {"valid": False, "broken_at": "packet_sha256"}
+    return {"valid": True, "broken_at": None,
+            "packet_sha256": packet["packet_sha256"],
+            "ready": packet.get("ready") is True}
+
+
+def verify_repair_outcome(
+    dispatch_report: dict[str, Any], run: Any, *,
+    head_runs: Any = None, base_runs: Any = None,
+    base_sha: str | None = None,
+    ledger_entry: Any = None,
+    rollback_state: Any = None,
+    prior_receipts: Any = None,
+    max_evidence_age_s: int = DEFAULT_OUTCOME_MAX_EVIDENCE_AGE_S,
+    now: Any = None, today: datetime.date | None = None,
+) -> dict[str, Any]:
+    """Recompute retirement eligibility from completed-run evidence.
+
+    Eligible only when every rung holds at once: the dispatch
+    receipt verifies and was a live (never fixture) dispatch,
+    the run is ``completed_success`` bound to the exact
+    dispatched head/workflow/branch/run-id, the run evidence is
+    fresh (completed within ``max_evidence_age_s``, not from
+    the future), the head check-run snapshot proves the exact
+    gate passing, the head-vs-base comparison classifies it
+    ``fixed`` or ``still_passing``, a supplied ledger entry
+    matches the lane gate/owner, and rollback is verified
+    ready.  Stale, pending, skipped, cancelled, failing,
+    neutral, unknown, fixture or mismatched evidence keeps the
+    entry, each named.  This organ deletes nothing:
+    ``auto_delete`` is false and deletion is a reviewed PR.
+    """
+    if not isinstance(dispatch_report, dict) \
+            or dispatch_report.get("schema") != DISPATCH_SCHEMA \
+            or not verify_dispatch_receipt(
+                dispatch_report.get("receipt"))["valid"]:
+        raise InvalidInput(
+            "dispatch report with a valid receipt required")
+    if not isinstance(run, dict):
+        raise InvalidInput("workflow run payload must be an object")
+    if not isinstance(max_evidence_age_s, int) \
+            or isinstance(max_evidence_age_s, bool) \
+            or not 0 < max_evidence_age_s <= 31_536_000:
+        raise InvalidInput(
+            "max_evidence_age_s must be an integer in "
+            "1..31536000; refused, never clamped")
+    chain = _verify_outcome_chain(prior_receipts)
+    receipt = dispatch_report["receipt"]
+    moment = (_parse_run_time(now, "now") if isinstance(now, str)
+              else now or datetime.datetime.now(
+                  datetime.timezone.utc))
+    today = today or moment.date()
+    classification = classify_dispatch_run(run)
+    blockers: list[str] = []
+
+    if dispatch_report.get("status") != "dispatched":
+        blockers.append(
+            "dispatch_not_dispatched: outcome needs a "
+            f"dispatched receipt, not "
+            f"{dispatch_report.get('status')!r}")
+    evidence_label = dispatch_report.get("evidence_label")
+    if evidence_label != "live":
+        blockers.append(
+            f"fixture_evidence_never_retires: dispatch "
+            f"evidence is {evidence_label!r}, not live; a "
+            "fixture run can never retire debt")
+    run_head = run.get("head_sha") or run.get("headSha")
+    if run_head != receipt["head_sha"]:
+        blockers.append(
+            f"head_mismatch: run head {run_head!r} is not the "
+            f"dispatched exact head {receipt['head_sha']!r}; "
+            "evidence for another head proves nothing here")
+    run_workflow = run.get("workflow") or run.get("name") \
+        or run.get("path")
+    if run_workflow not in (
+            receipt["workflow"], receipt["workflow_file"],
+            f".github/workflows/{receipt['workflow_file']}"):
+        blockers.append(
+            f"workflow_mismatch: run workflow "
+            f"{run_workflow!r} is not the dispatched "
+            f"{receipt['workflow']!r}")
+    run_branch = run.get("head_branch") or run.get("branch")
+    if run_branch is not None \
+            and run_branch != receipt["branch"]:
+        blockers.append(
+            f"branch_mismatch: run branch {run_branch!r} is "
+            f"not the lane successor branch "
+            f"{receipt['branch']!r}")
+    run_id = run.get("id") or run.get("run_id")
+    dispatched_run_id = dispatch_report.get("run_id")
+    if dispatched_run_id is not None and run_id is not None \
+            and str(run_id) != str(dispatched_run_id):
+        blockers.append(
+            f"run_id_mismatch: run {run_id!r} is not the "
+            f"dispatched run {dispatched_run_id!r}")
+    if classification != "completed_success":
+        blockers.append(
+            f"run_not_completed_success: run is "
+            f"{classification}; stale, pending, skipped, "
+            "cancelled, failing or neutral runs never "
+            "retire debt")
+
+    completed_raw = run.get("completed_at") \
+        or run.get("updated_at")
+    evidence_age_s = None
+    fresh = False
+    if completed_raw is None:
+        blockers.append(
+            "evidence_time_missing: run carries no "
+            "completed_at/updated_at; undated evidence is "
+            "stale by default and never retires")
+    else:
+        completed = _parse_run_time(
+            completed_raw, "run completed_at")
+        evidence_age_s = int(
+            (moment - completed).total_seconds())
+        if evidence_age_s < -_OUTCOME_FUTURE_SKEW_S:
+            blockers.append(
+                f"evidence_from_future: run completed "
+                f"{-evidence_age_s}s after now, beyond the "
+                f"{_OUTCOME_FUTURE_SKEW_S}s skew allowance")
+        elif evidence_age_s > max_evidence_age_s:
+            blockers.append(
+                f"stale_evidence: run completed "
+                f"{evidence_age_s}s ago, beyond the "
+                f"{max_evidence_age_s}s freshness bound; "
+                "re-dispatch on the exact head instead of "
+                "retiring on old green")
+        else:
+            fresh = True
+
+    head_evidence = _snapshot_summary(
+        extract_check_runs(head_runs)
+        if head_runs is not None else None,
+        receipt["gate"], receipt["head_sha"])
+    base_evidence = _snapshot_summary(
+        extract_check_runs(base_runs)
+        if base_runs is not None else None,
+        receipt["gate"], base_sha)
+    comparison = None
+    if head_runs is None or base_runs is None:
+        blockers.append(
+            "check_run_evidence_missing: head and base "
+            "check-run snapshots are both required to "
+            "recompute retirement; a green workflow alone "
+            "does not prove the exact gate")
+    else:
+        head_list = extract_check_runs(head_runs)
+        base_list = extract_check_runs(base_runs)
+        if not head_list:
+            blockers.append(
+                "head_snapshot_empty: no head check runs; "
+                "absence of proof keeps the entry")
+        else:
+            report = compare(
+                head_list, base_list, today=today,
+                head_sha=receipt["head_sha"],
+                base_sha=base_sha)
+            gate_row = next(
+                (g for g in report["gates"]
+                 if g["gate"] == receipt["gate"]), None)
+            comparison = {
+                "verdict": report["verdict"],
+                "gate_classification": (
+                    gate_row["classification"] if gate_row
+                    else "missing_on_head"),
+                "head_state": (gate_row["head_state"]
+                               if gate_row else "missing"),
+                "base_state": (gate_row["base_state"]
+                               if gate_row else None),
+                "attribution_receipt_sha256":
+                    report["receipt_sha256"]}
+            if head_evidence.get("state") != "pass":
+                blockers.append(
+                    f"head_gate_not_passing: exact gate "
+                    f"state is "
+                    f"{head_evidence.get('state')!r}; pending, "
+                    "skipped, missing, unknown or failing "
+                    "evidence never retires debt")
+            if comparison["gate_classification"] not in (
+                    "fixed", "still_passing"):
+                blockers.append(
+                    "comparison_not_fixed: head-vs-base "
+                    "classifies the gate "
+                    f"{comparison['gate_classification']!r}, "
+                    "not fixed or still_passing")
+
+    if ledger_entry is not None:
+        entries = validate_ledger(
+            {"schema": LEDGER_SCHEMA,
+             "entries": [ledger_entry]})
+        entry = entries[0]
+        if entry["gate"] != receipt["gate"] \
+                or entry["owner"] != dispatch_report.get(
+                    "owner"):
+            blockers.append(
+                "ledger_entry_mismatch: supplied entry "
+                f"gate/owner {entry['gate']!r}/"
+                f"{entry['owner']!r} does not match the "
+                "lane; retiring another owner's entry is "
+                "refused")
+    else:
+        entry = None
+
+    eligible = not blockers
+    rollback = _rollback_verification(
+        eligible=eligible, gate=receipt["gate"],
+        owner=dispatch_report.get("owner"),
+        branch=receipt["branch"], state=rollback_state)
+    if eligible and not rollback["ready"]:
+        eligible = False
+        blockers.append(
+            "rollback_not_verified_ready: " + rollback["reason"])
+        rollback = _rollback_verification(
+            eligible=False, gate=receipt["gate"],
+            owner=dispatch_report.get("owner"),
+            branch=receipt["branch"], state=rollback_state)
+
+    verdict = ("retirement_eligible" if eligible
+               else "not_retired_keep_entry")
+    handoff = {
+        "owner": dispatch_report.get("owner"),
+        "gate": receipt["gate"], "lane_id": receipt["lane_id"],
+        "branch": receipt["branch"],
+        "head_sha": receipt["head_sha"], "base_sha": base_sha,
+        "workflow": receipt["workflow"], "run_id": run_id,
+        "run_classification": classification,
+        "evidence_label": evidence_label,
+        "evidence_age_s": evidence_age_s, "fresh": fresh,
+        "comparison": comparison,
+        "retirement_eligible": eligible,
+        "blockers": blockers,
+        "next_action": (
+            "delete the ledger entry in a separately "
+            "reviewed PR citing this outcome receipt; "
+            "revert that PR to roll back"
+            if eligible else
+            "owner fixes the named blockers and re-dispatches "
+            "on the exact head; the entry stays in the "
+            "ledger"),
+        "rollback": rollback,
+        "auto_delete": False}
+    handoff["packet_sha256"] = _canonical_sha(handoff)
+    outcome_receipt = {
+        "schema": OUTCOME_SCHEMA, "seq": len(chain) + 1,
+        "lane_id": receipt["lane_id"], "gate": receipt["gate"],
+        "owner": dispatch_report.get("owner"),
+        "workflow": receipt["workflow"],
+        "branch": receipt["branch"],
+        "head_sha": receipt["head_sha"],
+        "dispatch_receipt_sha256": receipt["receipt_sha256"],
+        "run_id": run_id, "classification": classification,
+        "evidence_label": evidence_label,
+        "verdict": verdict,
+        "retirement_eligible": eligible,
+        "blockers": blockers,
+        "handoff_packet_sha256": handoff["packet_sha256"],
+        "checked_at": moment.isoformat(),
+        "prev_receipt_sha256": (
+            chain[-1]["receipt_sha256"] if chain
+            else receipt["receipt_sha256"]),
+        "auto_delete": False}
+    outcome_receipt["chain_anchor_sha256"] = (
+        receipt["receipt_sha256"])
+    outcome_receipt["receipt_sha256"] = _canonical_sha(
+        outcome_receipt)
+    receipts = chain + [outcome_receipt]
+    report: dict[str, Any] = {
+        "schema": OUTCOME_SCHEMA, "verdict": verdict,
+        "lane_id": receipt["lane_id"], "gate": receipt["gate"],
+        "owner": dispatch_report.get("owner"),
+        "workflow": receipt["workflow"],
+        "branch": receipt["branch"],
+        "head_sha": receipt["head_sha"], "base_sha": base_sha,
+        "run_id": run_id, "classification": classification,
+        "evidence_label": evidence_label,
+        "live": evidence_label == "live",
+        "evidence_age_s": evidence_age_s, "fresh": fresh,
+        "max_evidence_age_s": max_evidence_age_s,
+        "head_evidence": head_evidence,
+        "base_evidence": base_evidence,
+        "comparison": comparison,
+        "ledger_entry_gate": entry["gate"] if entry else None,
+        "blockers": blockers,
+        "retirement": {
+            "eligible": eligible, "auto_delete": False,
+            "action": ("delete_entry_in_reviewed_pr"
+                       if eligible else "keep_entry"),
+            "reason": (
+                "live completed-success run on the exact "
+                "dispatched head, fresh evidence, exact gate "
+                "passing head-vs-base, rollback verified"
+                if eligible else
+                "; ".join(blockers))},
+        "retirement_eligible": eligible,
+        "handoff_packet": handoff,
+        "rollback_verification": rollback,
+        "receipt": outcome_receipt, "receipts": receipts,
+        "chain_head_sha256": outcome_receipt["receipt_sha256"],
+        "auto_delete": False,
+        "checked_at": moment.isoformat()}
+    report["plain_word"] = render_outcome_plain(report)
+    report["report_receipt_sha256"] = _canonical_sha(
+        {k: v for k, v in report.items()
+         if k != "plain_word"})
+    return report
+
+
+def render_outcome_plain(report: dict[str, Any]) -> str:
+    return (
+        f"gate repair outcome for {report['gate']} on "
+        f"{report['branch']}@{report['head_sha'][:12]}: "
+        f"{report['verdict']} (run "
+        f"{report['classification']}, evidence "
+        f"{report.get('evidence_label') or 'none'}); stale, "
+        "pending, skipped, cancelled or fixture evidence "
+        "never retires debt, and nothing was deleted")
+
+
+def render_outcome_markdown(report: dict[str, Any]) -> str:
+    lines = [
+        f"## Gate repair outcome: `{report['verdict']}`", "",
+        f"Gate `{report['gate']}` · owner `{report['owner']}` "
+        f"· lane `{report['lane_id']}` · workflow "
+        f"`{report['workflow']}` · branch "
+        f"`{report['branch']}` · head `{report['head_sha']}` "
+        f"· run `{report.get('run_id')}` "
+        f"({report['classification']}) · evidence "
+        f"`{report.get('evidence_label') or 'none'}` · "
+        f"receipt `{report['receipt']['receipt_sha256'][:12]}`"
+        " · auto-delete: never", "",
+        f"Retirement eligible: "
+        f"{report['retirement_eligible']} — "
+        f"{report['retirement']['reason']}", "",
+        f"Next action: "
+        f"{report['handoff_packet']['next_action']}",
+        f"Rollback ready: "
+        f"{report['rollback_verification']['ready']} — "
+        f"{report['rollback_verification']['reason']}",
+        "Stale, pending, skipped, cancelled, failing or "
+        "fixture evidence never retires debt.",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def handle_outcome_endpoint(
+    method: str, payload: Any = None,
+) -> dict[str, Any]:
+    """Endpoint parity: GET descriptor, POST verifies outcome.
+
+    Verification is a pure recomputation over supplied evidence;
+    it performs no external action and deletes nothing.  GET
+    never verifies, whatever the payload carries.
+    """
+    method = str(method or "").upper()
+    if method == "GET":
+        return {"status_code": 200, "read_only": True, "body": {
+            "schema": OUTCOME_SCHEMA,
+            "verify_method": "POST", "get_is_read_only": True,
+            "binding": "dispatch receipt + exact head/workflow/"
+                       "branch/run-id + fresh completed run + "
+                       "head-vs-base exact-gate evidence",
+            "never_retires": ["stale", "pending", "skipped",
+                              "cancelled", "failing",
+                              "neutral", "fixture",
+                              "mismatched"],
+            "retirement": "eligible only; deletion in a "
+                          "separately reviewed PR",
+            "auto_delete": False}}
+    if method != "POST":
+        return {"status_code": 405, "read_only": True, "body": {
+            "schema": OUTCOME_SCHEMA,
+            "error": f"method_not_allowed:{method or 'empty'}: "
+                     "outcome verification is POST-only and "
+                     "GET is read-only",
+            "auto_delete": False}}
+    if not isinstance(payload, dict):
+        raise InvalidInput("POST outcome payload must be an object")
+    report = verify_repair_outcome(
+        payload.get("dispatch"), payload.get("run"),
+        head_runs=payload.get("head_runs"),
+        base_runs=payload.get("base_runs"),
+        base_sha=payload.get("base_sha"),
+        ledger_entry=payload.get("ledger_entry"),
+        rollback_state=payload.get("rollback_state"),
+        prior_receipts=payload.get("prior_receipts"),
+        max_evidence_age_s=payload.get(
+            "max_evidence_age_s",
+            DEFAULT_OUTCOME_MAX_EVIDENCE_AGE_S),
+        now=payload.get("now"))
+    return {"status_code": 200 if report["retirement_eligible"]
+            else 409, "read_only": True, "body": report}
+
+
+def repair_outcome_index(
+    dispatch_index: dict[str, Any],
+) -> dict[str, Any]:
+    """Planned outcome verification for every dispatched lane.
+
+    Seeded from the dispatch index: every lane awaits completed
+    run evidence, zero retirement eligible, hash-chained across
+    lanes.  A plan, not a claim — no run has been ingested.
+    """
+    if not isinstance(dispatch_index, dict) \
+            or dispatch_index.get("schema") \
+            != DISPATCH_INDEX_SCHEMA:
+        raise InvalidInput(
+            f"dispatch index schema must be "
+            f"{DISPATCH_INDEX_SCHEMA!r}")
+    prev_sha256 = dispatch_index.get("receipt_sha256")
+    entries = []
+    for item in dispatch_index.get("dispatches") or []:
+        planned = {
+            "lane_id": item["lane_id"], "gate": item["gate"],
+            "owner": item["owner"],
+            "workflow": item["workflow"],
+            "branch": item["branch"],
+            "head_sha": item["head_sha"],
+            "head_binding": item.get("head_binding"),
+            "dispatch_receipt_sha256":
+                item["receipt_sha256"],
+            "status": "awaiting_completed_run_evidence",
+            "classification": None, "evidence_label": None,
+            "live": False, "retirement_eligible": False,
+            "auto_delete": False,
+            "evidence_needed": [
+                "live completed-success run bound to the "
+                "exact dispatched head/workflow/branch",
+                "fresh run evidence within the age bound",
+                "head and base check-run snapshots proving "
+                "the exact gate fixed or still passing",
+                "verified rollback state (entry present, "
+                "branch preserved, auto_delete false)"],
+            "prev_receipt_sha256": prev_sha256}
+        planned["receipt_sha256"] = _canonical_sha(planned)
+        prev_sha256 = planned["receipt_sha256"]
+        entries.append(planned)
+    index: dict[str, Any] = {
+        "schema": OUTCOME_INDEX_SCHEMA,
+        "source_schema": DISPATCH_INDEX_SCHEMA,
+        "source_receipt_sha256":
+            dispatch_index.get("receipt_sha256"),
+        "head_sha": dispatch_index.get("head_sha"),
+        "base_sha": dispatch_index.get("base_sha"),
+        "status": "awaiting_completed_run_evidence",
+        "auto_delete": False, "total_lanes": len(entries),
+        "verified": 0, "retirement_eligible": 0,
+        "never_retires": ["stale", "pending", "skipped",
+                          "cancelled", "failing", "neutral",
+                          "fixture", "mismatched"],
+        "outcomes": entries,
+        "receipt_head_sha256": prev_sha256}
+    index["receipt_sha256"] = _canonical_sha(index)
+    return index
+
+
 def _load_json(path: str) -> Any:
     try:
         return json.loads(Path(path).read_text(encoding="utf-8"))
@@ -1848,6 +2483,22 @@ def main(argv: list[str] | None = None) -> int:
     status_cmd.add_argument("--run", required=True)
     status_cmd.add_argument("--poll-attempt", type=int, default=0)
     status_cmd.add_argument("--out")
+    outcome_cmd = sub.add_parser("repair-outcome")
+    outcome_cmd.add_argument("--dispatch-index")
+    outcome_cmd.add_argument("--dispatch")
+    outcome_cmd.add_argument("--run")
+    outcome_cmd.add_argument("--head")
+    outcome_cmd.add_argument("--base")
+    outcome_cmd.add_argument("--base-sha")
+    outcome_cmd.add_argument("--ledger-entry")
+    outcome_cmd.add_argument("--rollback-state")
+    outcome_cmd.add_argument("--prior")
+    outcome_cmd.add_argument("--max-evidence-age-s", type=int,
+                             default=DEFAULT_OUTCOME_MAX_EVIDENCE_AGE_S)
+    outcome_cmd.add_argument("--now")
+    outcome_cmd.add_argument("--today")
+    outcome_cmd.add_argument("--out")
+    outcome_cmd.add_argument("--markdown")
     args = parser.parse_args(argv)
 
     try:
@@ -1981,6 +2632,59 @@ def main(argv: list[str] | None = None) -> int:
                   f"{status_report['classification']} — "
                   f"{status_report['detail']}")
             return 0 if status_report["may_feed_retirement_decision"] else 2
+        if args.command == "repair-outcome":
+            if args.dispatch_index:
+                index = repair_outcome_index(
+                    _load_json(args.dispatch_index))
+                if args.out:
+                    Path(args.out).write_text(
+                        json.dumps(index, indent=2) + "\n",
+                        encoding="utf-8")
+                print(f"gate repair outcome index: "
+                      f"{index['total_lanes']} lanes awaiting "
+                      f"completed run evidence, "
+                      f"{index['retirement_eligible']} retirement "
+                      f"eligible, receipt "
+                      f"{index['receipt_sha256'][:12]}")
+                return 0
+            if not args.dispatch or not args.run:
+                raise InvalidInput(
+                    "repair-outcome needs --dispatch-index, or "
+                    "--dispatch and --run")
+            priors = []
+            if args.prior:
+                prior_payload = _load_json(args.prior)
+                priors = (prior_payload
+                          if isinstance(prior_payload, list)
+                          else prior_payload.get("receipts") or [])
+            report = verify_repair_outcome(
+                _load_json(args.dispatch), _load_json(args.run),
+                head_runs=(_load_json(args.head)
+                           if args.head else None),
+                base_runs=(_load_json(args.base)
+                           if args.base else None),
+                base_sha=args.base_sha,
+                ledger_entry=(_load_json(args.ledger_entry)
+                              if args.ledger_entry else None),
+                rollback_state=(
+                    _load_json(args.rollback_state)
+                    if args.rollback_state else None),
+                prior_receipts=priors,
+                max_evidence_age_s=args.max_evidence_age_s,
+                now=args.now,
+                today=_parse_date(args.today, "--today")
+                if args.today else None)
+            if args.out:
+                Path(args.out).write_text(
+                    json.dumps(report, indent=2) + "\n",
+                    encoding="utf-8")
+            markdown = render_outcome_markdown(report)
+            if args.markdown:
+                Path(args.markdown).write_text(
+                    markdown, encoding="utf-8")
+            print(markdown, end="")
+            print(report["plain_word"])
+            return 0 if report["retirement_eligible"] else 2
         entries = validate_ledger(_load_json(args.debt)) if args.debt else []
         report = compare(
             extract_check_runs(_load_json(args.head)),
