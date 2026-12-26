@@ -369,6 +369,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/card-arena", "devon_card_arena"),
     ("GET", "/v1/devon/search-everything", "devon_search_everything"),
     ("POST", "/v1/devon/search-everything", "devon_search_everything"),
+    ("GET", "/v1/devon/septorch", "devon_septorch"),
+    ("POST", "/v1/devon/septorch", "devon_septorch"),
     ("POST", "/v1/devon/translate", "devon_translate"),
     ("GET", "/v1/devon/anime", "devon_anime"),
     ("GET", "/v1/devon/shows", "devon_shows"),
@@ -766,6 +768,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
     "GET /v1/devon/search-everything": "Federated search status/sources/search/retrieve/ask paged (?action=search&q=tide&sources=memory,books&fusion=rrf&limit=5&offset=5 | ?action=ask&text=search+everything+for+tide; provenance per hit, searched/skipped named, caps refused not clamped; private sources only with the bearer token, loopback/no-token is public-only audience_restricted; canary proof is POST-only, never GET, so the seeded token stays out of URLs/logs)",
     "POST /v1/devon/search-everything": "Federated search (JSON {action, q, text, sources, types, fusion, mode, limit, offset, since, before, parallel, diversify, deadline_s}; private sources only with the bearer token, loopback/no-token public-only; {action:canary, canary} DM canary proof receipt POST-only, token-only; HTTP has no memory manager so proof_kind=rung_down by construction over HTTP, live only via the brain/tool surface)",
+    "GET /v1/devon/septorch": "Septorch status/state/balance/market/quote/shop/land/inflation/cbn/leaderboard/verify reads (?action=balance&player=Anu | ?action=market | ?action=shop; play NGN, live named rungs, down named)",
+    "POST /v1/devon/septorch": "Septorch join/deposit/withdraw/safe/transfer/buy/sell/long/short/close/quick_buy/ticket_buy/land_buy/land_sell/rent/nuke/insurance/bunker/icu + reads (JSON {action, player, target, symbol, amount, qty, leverage, item, country, op_id}; leverage cap 5x refused, op_id dedupes, real_money=false)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
@@ -2929,6 +2933,51 @@ class DevonEndpoints:
             code = "bad_input" if status == 400 else "card_arena_failed"
             raise HttpError(status, code,
                             str(out.get("error") or "card arena failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_septorch(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools.septorch import (
+            septorch_is_write, septorch_query)
+
+        # GET reads only; money/war writes POST-only so player and
+        # target never ride a query string. Caps live in the organ.
+        params = dict(request.query)
+        is_post = request.handler.command == "POST"
+        if is_post:
+            params.update(request.json())
+        action = str(params.get("action") or "status").strip()
+        if not is_post and septorch_is_write(action):
+            raise HttpError(405, "method_not_allowed",
+                            f"septorch {action} is POST-only")
+        numbers = {}
+        for name, default in (("amount", 0), ("qty", 0),
+                              ("leverage", 1)):
+            raw = params.get(name, default)
+            if isinstance(raw, bool):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be a number")
+            try:
+                numbers[name] = float(raw)
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be a number") from None
+        out = septorch_query(
+            action=action,
+            player=str(params.get("player") or ""),
+            target=str(params.get("target") or ""),
+            symbol=str(params.get("symbol") or ""),
+            amount=numbers["amount"], qty=numbers["qty"],
+            leverage=numbers["leverage"],
+            item=str(params.get("item") or ""),
+            country=str(params.get("country") or ""),
+            op_id=str(params.get("op_id") or ""))
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "not_joined": 404, "refused": 403,
+                      "insufficient": 402}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status, str(out.get("error_kind")),
+                            str(out.get("error") or "septorch failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_anime(self, request: Request) -> tuple[int, str, bytes]:

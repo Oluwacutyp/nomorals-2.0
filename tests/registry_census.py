@@ -128,7 +128,9 @@ from __future__ import annotations
 #: 1189 after 6b places wiring (+ places brain tool over the
 #: OSM federation composition, declared needs_brain=False,
 #: graph dimensions author-declared; PR #424 drain rebase).
-TOOL_CENSUS = 1189
+#: 1190 after Septorch game (+ septorch tool, declared
+#: needs_brain=False, graph author-declared; direct-main batch).
+TOOL_CENSUS = 1190
 
 #: Tools whose derived needs-brain flag is set, same registry.
 #: Slice 42 fixed the voice_status derivation (it used to raise
@@ -181,7 +183,7 @@ NEEDS_BRAIN_CENSUS = 83
 #: Places parity: +1 declared-False (13 -> 14), undeclared
 #: ceiling unchanged (1189 - 8 - 14 = 1167).
 NEEDS_BRAIN_DECLARED_TRUE = 8
-NEEDS_BRAIN_DECLARED_FALSE = 14
+NEEDS_BRAIN_DECLARED_FALSE = 15
 NEEDS_BRAIN_DERIVED_TRUE_CEILING = 75
 NEEDS_BRAIN_UNDECLARED_CEILING = 1167
 
@@ -247,12 +249,12 @@ NEEDS_BRAIN_UNDECLARED_CEILING = 1167
 #: 15 -> 16) and every unknown ceiling unchanged; surfaces
 #: declared 3 + derived 1186 (1105 brain + 81 internal).
 GRAPH_DECLARED = {
-    "inputs": 3,
-    "outputs": 3,
-    "cost": 3,
-    "latency": 3,
-    "idempotency": 16,
-    "surfaces": 3,
+    "inputs": 4,
+    "outputs": 4,
+    "cost": 4,
+    "latency": 4,
+    "idempotency": 17,
+    "surfaces": 4,
 }
 GRAPH_UNKNOWN_CEILING = {
     "inputs": 129,

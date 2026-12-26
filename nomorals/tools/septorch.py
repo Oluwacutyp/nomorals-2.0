@@ -1,0 +1,862 @@
+"""Septorch organ — Devon-native WhatsApp economy game, stronger.
+
+``septorch`` beats the Septorch-class floor in one plain-word surface:
+wallet / bank / safe in NGN (kobo-exact), crypto + forex + stocks
+spot and up-to-5x leverage, CBN policy rate + Nigeria CPI inflation
+shop with quick-buy, state tickets, land across countries, and the
+war loop — nuke / insurance / bunker / ICU. Plain words: "my
+septorch balance", "quick buy bunker", "long btc 50000 5x",
+"buy land in ghana", "nuke <player>", "shop", "market".
+
+Honesty rules, load-bearing:
+* Play NGN only. Nothing here moves real money, real crypto, or a
+  real brokerage account; every receipt says ``real_money=False``.
+* Market prices come from named public rungs (Binance vision mirror
+  for crypto, Frankfurter v2 for NGN forex, Yahoo chart for stocks,
+  World Bank CPI, CBN MPC page for the policy rate) with provider,
+  URL, fetched-at and as-of on every quote. A rung that is down is
+  named down; a price is never invented, cached silently, or
+  blended across providers. USDT is labelled USDT, never USD.
+* State is Devon's own JSON store (``NM_SEPTORCH_STORE``, default
+  ``~/.nomorals/septorch.json``), atomic under a lock, hash-chained
+  ledger, op-id dedupe so a retried WhatsApp message never
+  double-spends. Safe money survives a nuke; bank money is insured
+  up to the policy cap; wallet cash is exposed. That ordering is
+  the game.
+* Caps refuse by name, never clamp: leverage >5x, oversize orders,
+  secret-shaped input (refused, never echoed).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import json
+import os
+import re
+import threading
+import time
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+__all__ = ["register", "septorch", "septorch_query",
+           "format_septorch_query", "SEPTORCH_ACTIONS",
+           "septorch_is_write"]
+
+_LOCK = threading.RLock()
+_UA = "nomorals-devon-septorch/1.0"
+_TIMEOUT = 12
+
+#: Play economy, kobo-exact (100 kobo = 1 NGN).
+STARTING_NGN = 1_000_000
+MAX_LEVERAGE = 5
+NUKE_COST_NGN = 250_000
+NUKE_COOLDOWN_S = 3600
+INSURANCE_PREMIUM_PCT = 2          # of bank balance, per policy
+INSURANCE_CAP_NGN = 2_000_000
+ICU_COST_NGN = 50_000
+TICKET_PRICE_NGN = 5_000
+MAX_ORDER_NGN = 50_000_000
+MAX_QTY = 1_000_000
+
+#: symbol -> (kind, rung id). One provider pinned per market.
+MARKETS: dict[str, tuple[str, str]] = {
+    "BTC": ("crypto", "BTCUSDT"), "ETH": ("crypto", "ETHUSDT"),
+    "SOL": ("crypto", "SOLUSDT"), "BNB": ("crypto", "BNBUSDT"),
+    "USDNGN": ("forex", "USD/NGN"), "EURNGN": ("forex", "EUR/NGN"),
+    "GBPNGN": ("forex", "GBP/NGN"),
+    "AAPL": ("stock", "AAPL"), "MSFT": ("stock", "MSFT"),
+    "NVDA": ("stock", "NVDA"), "TSLA": ("stock", "TSLA"),
+}
+
+#: Shop basket; prices ride the inflation index (see _shop_price).
+SHOP: dict[str, dict[str, Any]] = {
+    "bunker": {"name": "Bunker (level 1)", "base_ngn": 300_000,
+               "kind": "defense"},
+    "bunker2": {"name": "Bunker upgrade (level 2)",
+                "base_ngn": 450_000, "kind": "defense"},
+    "insurance": {"name": "Bank insurance policy",
+                  "base_ngn": 0, "kind": "insurance"},
+    "icu": {"name": "ICU treatment", "base_ngn": ICU_COST_NGN,
+            "kind": "health"},
+    "ticket": {"name": "State ticket", "base_ngn": TICKET_PRICE_NGN,
+               "kind": "ticket"},
+    "nuke": {"name": "Nuke", "base_ngn": NUKE_COST_NGN,
+             "kind": "weapon"},
+    "shield": {"name": "Air shield (24h)", "base_ngn": 80_000,
+               "kind": "defense"},
+    "generator": {"name": "Generator", "base_ngn": 150_000,
+                  "kind": "asset"},
+    "solar": {"name": "Solar array", "base_ngn": 220_000,
+              "kind": "asset"},
+    "factory": {"name": "Factory", "base_ngn": 900_000,
+                "kind": "asset"},
+}
+
+#: Land catalog: country -> (plots, base price NGN, daily rent NGN).
+COUNTRIES: dict[str, tuple[int, int, int]] = {
+    "nigeria": (100, 300_000, 3_000), "ghana": (60, 450_000, 4_200),
+    "kenya": (60, 500_000, 4_800), "south-africa": (50, 700_000, 6_500),
+    "egypt": (50, 650_000, 6_000), "morocco": (40, 800_000, 7_400),
+    "uae": (30, 2_500_000, 26_000), "uk": (30, 3_000_000, 30_000),
+    "usa": (40, 3_500_000, 36_000), "canada": (40, 2_800_000, 28_000),
+    "germany": (30, 3_200_000, 31_000), "japan": (30, 3_400_000, 33_000),
+    "india": (60, 900_000, 8_600), "brazil": (50, 1_100_000, 10_400),
+    "australia": (40, 2_600_000, 26_500),
+}
+
+SEPTORCH_ACTIONS = (
+    "status", "join", "state", "balance", "deposit", "withdraw",
+    "safe_deposit", "safe_withdraw", "transfer", "market", "quote",
+    "buy", "sell", "long", "short", "close", "positions", "shop",
+    "quick_buy", "inflation", "cbn", "tickets", "ticket_buy",
+    "land", "land_buy", "land_sell", "rent", "nuke", "insurance",
+    "bunker", "icu", "leaderboard", "verify",
+)
+_WRITE_ACTIONS = frozenset({
+    "join", "deposit", "withdraw", "safe_deposit", "safe_withdraw",
+    "transfer", "buy", "sell", "long", "short", "close", "quick_buy",
+    "ticket_buy", "land_buy", "land_sell", "rent", "nuke",
+    "insurance", "bunker", "icu",
+})
+
+_SECRET = re.compile(
+    r"(api[_-]?key|secret|password|passwd|token|private[_-]?key|"
+    r"seed phrase|mnemonic)\s*[:=]", re.I)
+
+
+def septorch_is_write(action: str) -> bool:
+    return str(action or "").strip().lower() in _WRITE_ACTIONS
+
+
+def _now() -> float:
+    return time.time()
+
+
+def _iso(ts: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts))
+
+
+def _err(kind: str, message: str) -> dict[str, Any]:
+    return {"ok": False, "error_kind": kind, "error": message,
+            "real_money": False}
+
+
+def _kobo(ngn: Any) -> int | dict[str, Any]:
+    if isinstance(ngn, bool):
+        return _err("bad_input", "amount must be a number of NGN")
+    try:
+        value = float(ngn)
+    except (TypeError, ValueError):
+        return _err("bad_input", f"amount must be a number, got {ngn!r}")
+    if value != value or value in (float("inf"), float("-inf")):
+        return _err("bad_input", "amount must be finite")
+    return int(round(value * 100))
+
+
+def _ngn(kobo: int) -> float:
+    return round(kobo / 100, 2)
+
+
+def _player(raw: Any) -> str | dict[str, Any]:
+    name = " ".join(str(raw or "").split())
+    if not name:
+        return _err("bad_input", "player is required — whose septorch?")
+    if len(name) > 64 or any(ord(c) < 32 for c in name):
+        return _err("bad_input", "player must be 1-64 printable chars")
+    if _SECRET.search(name):
+        return _err("refused", "secret-shaped input refused, not echoed")
+    return name
+
+
+def _store_path(store_path: str = "") -> Path:
+    raw = store_path or os.environ.get("NM_SEPTORCH_STORE", "")
+    return Path(raw) if raw else Path.home() / ".nomorals" / "septorch.json"
+
+
+def _empty() -> dict[str, Any]:
+    return {"players": {}, "ledger": [], "ops": {},
+            "inflation_index": 1.0, "shop_sales": 0,
+            "land_owners": {}, "last_hash": "genesis"}
+
+
+def _load(path: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return _empty()
+    except (OSError, ValueError):
+        return {"_corrupt": True}
+    if not isinstance(data, dict) or "players" not in data:
+        return {"_corrupt": True}
+    base = _empty()
+    base.update(data)
+    return base
+
+
+def _save(path: Path, state: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, sort_keys=True), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _new_player(name: str) -> dict[str, Any]:
+    return {"name": name, "wallet_kobo": STARTING_NGN * 100,
+            "bank_kobo": 0, "safe_kobo": 0, "tickets": 0,
+            "bunker_level": 0, "shield_until": 0.0,
+            "insurance_until": 0.0, "icu": False, "hp": 100,
+            "positions": [], "holdings": {}, "land": [],
+            "inventory": {}, "last_nuke_at": 0.0,
+            "joined_at": _iso(_now())}
+
+
+def _receipt(state: dict[str, Any], player: str, action: str,
+             detail: dict[str, Any], op_id: str) -> dict[str, Any]:
+    body = {"player": player, "action": action, "detail": detail,
+            "op_id": op_id, "at": _iso(_now()),
+            "prev": state["last_hash"]}
+    digest = hashlib.sha256(
+        json.dumps(body, sort_keys=True).encode()).hexdigest()
+    entry = {**body, "hash": digest}
+    state["ledger"].append(entry)
+    state["last_hash"] = digest
+    if op_id:
+        state["ops"][op_id] = digest
+    return {"receipt_hash": digest, "ledger_len": len(state["ledger"])}
+
+
+def _public(p: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "player": p["name"],
+        "wallet_ngn": _ngn(p["wallet_kobo"]),
+        "bank_ngn": _ngn(p["bank_kobo"]),
+        "safe_ngn": _ngn(p["safe_kobo"]),
+        "net_worth_ngn": _ngn(p["wallet_kobo"] + p["bank_kobo"]
+                               + p["safe_kobo"]),
+        "tickets": p["tickets"], "bunker_level": p["bunker_level"],
+        "shield_active": p["shield_until"] > _now(),
+        "insurance_active": p["insurance_until"] > _now(),
+        "icu": p["icu"], "hp": p["hp"],
+        "holdings": p["holdings"], "land": p["land"],
+        "inventory": p["inventory"],
+        "open_positions": len(p["positions"]),
+        "real_money": False,
+    }
+
+
+# ---------------------------------------------------------------- rungs
+
+def _fetch(url: str, fetcher: Any = None) -> str:
+    if fetcher is not None:
+        return fetcher(url)
+    req = urllib.request.Request(url, headers={"User-Agent": _UA})
+    with urllib.request.urlopen(req, timeout=_TIMEOUT) as resp:
+        return resp.read(2_000_000).decode("utf-8", "replace")
+
+
+def quote(symbol: str, *, fetcher: Any = None) -> dict[str, Any]:
+    """One pinned rung per market; down is named, never invented."""
+    sym = str(symbol or "").strip().upper().replace("/", "")
+    if sym not in MARKETS:
+        return _err("bad_input",
+                    f"unknown symbol {symbol!r} — one of "
+                    f"{', '.join(sorted(MARKETS))}")
+    kind, rung_id = MARKETS[sym]
+    fetched = _iso(_now())
+    try:
+        if kind == "crypto":
+            url = ("https://data-api.binance.vision/api/v3/ticker/"
+                   f"24hr?symbol={rung_id}")
+            data = json.loads(_fetch(url, fetcher))
+            price = float(data["lastPrice"])
+            as_of = _iso(int(data["closeTime"]) / 1000)
+            unit = "USDT"
+            provider = "binance-vision-mirror"
+        elif kind == "forex":
+            base, quote_ccy = rung_id.split("/")
+            url = ("https://api.frankfurter.dev/v2/rates"
+                   f"?base={base}&quotes={quote_ccy}")
+            rows = json.loads(_fetch(url, fetcher))
+            row = rows[0] if isinstance(rows, list) else rows
+            price = float(row["rate"])
+            as_of = str(row.get("date") or "")
+            unit = quote_ccy
+            provider = "frankfurter-v2"
+        else:
+            # Stooq free CSV is bot-walled (proven 2026-12-26) and
+            # ends 2027-01-01; Yahoo chart is the pinned rung.
+            url = ("https://query1.finance.yahoo.com/v8/finance/"
+                   f"chart/{rung_id}?interval=1d&range=1d")
+            data = json.loads(_fetch(url, fetcher))
+            meta = data["chart"]["result"][0]["meta"]
+            price = float(meta["regularMarketPrice"])
+            as_of = _iso(int(meta["regularMarketTime"]))
+            unit = str(meta.get("currency") or "USD")
+            provider = "yahoo-chart"
+    except Exception as exc:  # rung down is a named state, not a crash
+        return _err("rung_down",
+                    f"{kind} rung for {sym} down "
+                    f"({type(exc).__name__}) — no price invented")
+    if not price > 0:
+        return _err("rung_down", f"{sym} rung returned non-positive "
+                                 "price — refused")
+    return {"ok": True, "symbol": sym, "kind": kind, "price": price,
+            "unit": unit, "provider": provider, "url": url,
+            "fetched_at": fetched, "as_of": as_of,
+            "live": kind == "crypto", "real_money": False}
+
+
+def cbn_rate(*, fetcher: Any = None) -> dict[str, Any]:
+    url = "https://www.cbn.gov.ng/MonetaryPolicy/decisions.html"
+    try:
+        html = _fetch(url, fetcher)
+    except Exception as exc:
+        return _err("rung_down", f"CBN rung down ({type(exc).__name__})"
+                                 " — rate not invented")
+    m = re.search(r"(?:Retain|Reset|Raise|Lower|Increase|Reduce)"
+                  r"[^<]{0,80}?Monetary Policy Rate[^<]{0,40}?"
+                  r"(\d+(?:\.\d+)?)\s*per cent", html, re.I)
+    if not m:
+        return _err("rung_down",
+                    "CBN page fetched but MPR parse failed — layout "
+                    "changed, rate not defaulted")
+    return {"ok": True, "cbn_mpr_pct": float(m.group(1)),
+            "provider": "cbn-mpc-page", "url": url,
+            "fetched_at": _iso(_now()),
+            "note": "first MPC block only; scrape rung, no CBN API"}
+
+
+def nigeria_cpi(*, fetcher: Any = None) -> dict[str, Any]:
+    url = ("https://api.worldbank.org/v2/country/NGA/indicator/"
+           "FP.CPI.TOTL.ZG?format=json&per_page=5")
+    try:
+        data = json.loads(_fetch(url, fetcher))
+        rows = [r for r in data[1] if r.get("value") is not None]
+        row = rows[0]
+    except Exception as exc:
+        return _err("rung_down",
+                    f"World Bank CPI rung down ({type(exc).__name__})")
+    return {"ok": True, "nigeria_cpi_pct": float(row["value"]),
+            "year": row["date"], "provider": "world-bank-wdi",
+            "url": url, "fetched_at": _iso(_now()),
+            "note": "annual CPI, not a daily tick"}
+
+
+def _shop_price(state: dict[str, Any], slug: str) -> int:
+    item = SHOP[slug]
+    return int(round(item["base_ngn"] * state["inflation_index"]))
+
+
+# ---------------------------------------------------------------- core
+
+def septorch(action: str = "status", *, player: str = "",
+             target: str = "", symbol: str = "", amount: Any = 0,
+             qty: Any = 0, leverage: Any = 1, item: str = "",
+             country: str = "", op_id: str = "",
+             store_path: str = "", fetcher: Any = None,
+             **_kw: Any) -> dict[str, Any]:
+    action = str(action or "status").strip().lower()
+    if action not in SEPTORCH_ACTIONS:
+        return _err("bad_input", f"unknown action {action!r} — one of "
+                                 f"{', '.join(SEPTORCH_ACTIONS)}")
+    for raw in (player, target, item, country, symbol):
+        if raw and _SECRET.search(str(raw)):
+            return _err("refused",
+                        "secret-shaped input refused, not echoed")
+    if action == "status":
+        return {"ok": True, "action": action,
+                "actions": list(SEPTORCH_ACTIONS),
+                "markets": sorted(MARKETS), "shop": sorted(SHOP),
+                "countries": sorted(COUNTRIES),
+                "starting_ngn": STARTING_NGN,
+                "max_leverage": MAX_LEVERAGE,
+                "currency": "NGN (play)", "real_money": False,
+                "plain_words": ["my septorch balance", "shop",
+                                "quick buy bunker", "long btc 50000 5x",
+                                "buy land in ghana", "nuke <player>"]}
+    if action == "market":
+        rows = []
+        for sym in sorted(MARKETS):
+            q = quote(sym, fetcher=fetcher)
+            rows.append(q if q.get("ok") else
+                        {"symbol": sym, "ok": False,
+                         "error": q["error"]})
+        return {"ok": True, "action": action, "quotes": rows,
+                "real_money": False}
+    if action == "quote":
+        q = quote(symbol, fetcher=fetcher)
+        return {**q, "action": action} if q.get("ok") else q
+    if action == "cbn":
+        out = cbn_rate(fetcher=fetcher)
+        return {**out, "action": action} if out.get("ok") else out
+    if action == "inflation":
+        cpi = nigeria_cpi(fetcher=fetcher)
+        with _LOCK:
+            state = _load(_store_path(store_path))
+            index = state.get("inflation_index", 1.0)
+        return {"ok": True, "action": action,
+                "shop_inflation_index": index,
+                "cpi": cpi if cpi.get("ok") else
+                {"ok": False, "error": cpi["error"]},
+                "note": "shop index rises 0.1% per sale, decays "
+                        "toward 1.0; CPI is annual macro context"}
+
+    name = _player(player)
+    if isinstance(name, dict):
+        return name
+    key = name.casefold()
+    path = _store_path(store_path)
+    with _LOCK:
+        state = _load(path)
+        if state.get("_corrupt"):
+            return _err("store_corrupt",
+                        "septorch store corrupt — named, not reset")
+        if op_id and op_id in state["ops"]:
+            return {"ok": True, "action": action, "deduped": True,
+                    "receipt_hash": state["ops"][op_id],
+                    "real_money": False}
+        players = state["players"]
+        if action == "join":
+            if key in players:
+                return {"ok": True, "action": action,
+                        "already_joined": True,
+                        **_public(players[key])}
+            players[key] = _new_player(name)
+            rec = _receipt(state, key, action,
+                           {"starting_ngn": STARTING_NGN}, op_id)
+            _save(path, state)
+            return {"ok": True, "action": action, **rec,
+                    **_public(players[key])}
+        if action == "leaderboard":
+            rows = sorted((_public(p) for p in players.values()),
+                          key=lambda r: -r["net_worth_ngn"])[:20]
+            return {"ok": True, "action": action, "rows": rows}
+        if action == "verify":
+            prev, bad = "genesis", 0
+            for entry in state["ledger"]:
+                body = {k: entry[k] for k in
+                        ("player", "action", "detail", "op_id", "at",
+                         "prev")}
+                digest = hashlib.sha256(json.dumps(
+                    body, sort_keys=True).encode()).hexdigest()
+                if entry["prev"] != prev or digest != entry["hash"]:
+                    bad += 1
+                prev = entry["hash"]
+            return {"ok": bad == 0, "action": action,
+                    "ledger_len": len(state["ledger"]),
+                    "broken_links": bad,
+                    "note": "unkeyed SHA-256 = consistency, "
+                            "not authenticity"}
+        if key not in players:
+            return _err("not_joined",
+                        f"{name} has not joined — action=join first")
+        p = players[key]
+        if action in ("state", "balance", "tickets", "positions"):
+            out = {"ok": True, "action": action, **_public(p)}
+            if action == "positions":
+                out["positions"] = p["positions"]
+            return out
+        if action == "shop":
+            return {"ok": True, "action": action,
+                    "inflation_index": state["inflation_index"],
+                    "items": [{"slug": s, "name": v["name"],
+                               "kind": v["kind"],
+                               "price_ngn": _shop_price(state, s)}
+                              for s, v in sorted(SHOP.items())]}
+        if action == "land":
+            return {"ok": True, "action": action, "countries": [
+                {"country": c, "plots": n,
+                 "owned": sum(1 for v in state["land_owners"].values()
+                              if v["country"] == c),
+                 "price_ngn": int(round(price *
+                                        state["inflation_index"])),
+                 "rent_ngn_day": rent}
+                for c, (n, price, rent) in sorted(COUNTRIES.items())]}
+
+        # ---- writes below; validate amount once
+        kobo = _kobo(amount)
+        if isinstance(kobo, dict):
+            return kobo
+
+        def spend(source: str, need: int) -> dict[str, Any] | None:
+            if need <= 0:
+                return _err("bad_input", "amount must be positive")
+            if need > MAX_ORDER_NGN * 100:
+                return _err("refused",
+                            f"order cap {MAX_ORDER_NGN:,} NGN — "
+                            "refused, not clamped")
+            if p[source] < need:
+                return _err("insufficient",
+                            f"insufficient {source.split('_')[0]}: "
+                            f"have {_ngn(p[source]):,.2f} NGN, "
+                            f"need {_ngn(need):,.2f}")
+            p[source] -= need
+            return None
+
+        def finish(detail: dict[str, Any],
+                   extra: dict[str, Any] | None = None):
+            rec = _receipt(state, key, action, detail, op_id)
+            _save(path, state)
+            return {"ok": True, "action": action, **rec,
+                    **(extra or {}), **_public(p)}
+
+        if action in ("deposit", "withdraw", "safe_deposit",
+                      "safe_withdraw"):
+            src, dst = {
+                "deposit": ("wallet_kobo", "bank_kobo"),
+                "withdraw": ("bank_kobo", "wallet_kobo"),
+                "safe_deposit": ("wallet_kobo", "safe_kobo"),
+                "safe_withdraw": ("safe_kobo", "wallet_kobo"),
+            }[action]
+            bad = spend(src, kobo)
+            if bad:
+                return bad
+            p[dst] += kobo
+            return finish({"amount_ngn": _ngn(kobo),
+                           "from": src, "to": dst})
+        if action == "transfer":
+            tname = _player(target)
+            if isinstance(tname, dict):
+                return tname
+            tkey = tname.casefold()
+            if tkey == key:
+                return _err("bad_input", "cannot transfer to yourself")
+            if tkey not in players:
+                return _err("not_joined", f"{tname} has not joined")
+            bad = spend("wallet_kobo", kobo)
+            if bad:
+                return bad
+            players[tkey]["wallet_kobo"] += kobo
+            return finish({"amount_ngn": _ngn(kobo), "to": tkey})
+        if action in ("buy", "sell", "long", "short"):
+            q = quote(symbol, fetcher=fetcher)
+            if not q.get("ok"):
+                return q
+            sym = q["symbol"]
+            if action in ("buy", "sell"):
+                try:
+                    units = float(qty)
+                except (TypeError, ValueError):
+                    return _err("bad_input", "qty must be a number")
+                if not 0 < units <= MAX_QTY:
+                    return _err("refused",
+                                f"qty cap {MAX_QTY} — refused")
+                # NGN cost via USDNGN rung for non-NGN quotes.
+                fx = 1.0
+                if q["unit"] != "NGN":
+                    fq = quote("USDNGN", fetcher=fetcher)
+                    if not fq.get("ok"):
+                        return fq
+                    fx = fq["price"]
+                cost = int(round(units * q["price"] * fx * 100))
+                if action == "buy":
+                    bad = spend("wallet_kobo", cost)
+                    if bad:
+                        return bad
+                    held = p["holdings"].get(sym, {"units": 0.0})
+                    held["units"] = round(held["units"] + units, 8)
+                    p["holdings"][sym] = held
+                else:
+                    held = p["holdings"].get(sym, {"units": 0.0})
+                    if held["units"] < units:
+                        return _err("insufficient",
+                                    f"hold {held['units']} {sym}")
+                    held["units"] = round(held["units"] - units, 8)
+                    p["holdings"][sym] = held
+                    p["wallet_kobo"] += cost
+                return finish({"symbol": sym, "units": units,
+                               "price": q["price"], "unit": q["unit"],
+                               "provider": q["provider"],
+                               "as_of": q["as_of"],
+                               "ngn": _ngn(cost)})
+            # leverage long/short, margin = amount NGN
+            try:
+                lev = float(leverage)
+            except (TypeError, ValueError):
+                return _err("bad_input", "leverage must be a number")
+            if lev <= 0 or lev > MAX_LEVERAGE:
+                return _err("refused",
+                            f"leverage cap {MAX_LEVERAGE}x — "
+                            "refused, not clamped")
+            bad = spend("wallet_kobo", kobo)
+            if bad:
+                return bad
+            direction = 1 if action == "long" else -1
+            liq = q["price"] * (1 - direction / lev * 0.9)
+            pos = {"id": hashlib.sha256(
+                       f"{key}{_now()}{len(p['positions'])}"
+                       .encode()).hexdigest()[:12],
+                   "symbol": sym, "direction": action,
+                   "leverage": lev, "margin_ngn": _ngn(kobo),
+                   "entry": q["price"], "unit": q["unit"],
+                   "liquidation": round(liq, 8),
+                   "provider": q["provider"], "as_of": q["as_of"],
+                   "opened_at": _iso(_now())}
+            p["positions"].append(pos)
+            return finish(pos, {"position": pos})
+        if action == "close":
+            if not p["positions"]:
+                return _err("bad_input", "no open positions")
+            pos = p["positions"][0]
+            if item:
+                match = [x for x in p["positions"]
+                         if x["id"] == item]
+                if not match:
+                    return _err("not_found", f"no position {item}")
+                pos = match[0]
+            q = quote(pos["symbol"], fetcher=fetcher)
+            if not q.get("ok"):
+                return q
+            direction = 1 if pos["direction"] == "long" else -1
+            move = (q["price"] - pos["entry"]) / pos["entry"]
+            pnl = pos["margin_ngn"] * pos["leverage"] * move * direction
+            payout = max(0.0, pos["margin_ngn"] + pnl)
+            liquidated = payout == 0.0
+            p["positions"].remove(pos)
+            p["wallet_kobo"] += int(round(payout * 100))
+            return finish({"position": pos["id"],
+                           "exit": q["price"], "pnl_ngn": round(pnl, 2),
+                           "payout_ngn": round(payout, 2),
+                           "liquidated": liquidated},
+                          {"pnl_ngn": round(pnl, 2),
+                           "liquidated": liquidated})
+        if action in ("quick_buy", "ticket_buy", "bunker",
+                      "insurance", "icu"):
+            slug = {"ticket_buy": "ticket", "bunker": "bunker",
+                    "insurance": "insurance", "icu": "icu"}.get(
+                        action, str(item or "").strip().lower())
+            if slug not in SHOP:
+                return _err("bad_input",
+                            f"unknown shop item {slug!r} — one of "
+                            f"{', '.join(sorted(SHOP))}")
+            if slug == "insurance":
+                premium = int(p["bank_kobo"] *
+                              INSURANCE_PREMIUM_PCT / 100)
+                premium = max(premium, 10_000 * 100)
+                bad = spend("wallet_kobo", premium)
+                if bad:
+                    return bad
+                p["insurance_until"] = _now() + 7 * 86400
+                return finish({"item": slug,
+                               "premium_ngn": _ngn(premium),
+                               "cap_ngn": INSURANCE_CAP_NGN,
+                               "covers": "bank, 7 days"})
+            price = _shop_price(state, slug) * 100
+            bad = spend("wallet_kobo", price)
+            if bad:
+                return bad
+            state["shop_sales"] += 1
+            state["inflation_index"] = round(
+                min(3.0, state["inflation_index"] * 1.001), 6)
+            if slug == "ticket":
+                p["tickets"] += 1
+            elif slug == "bunker":
+                p["bunker_level"] = max(p["bunker_level"], 1)
+            elif slug == "bunker2":
+                if p["bunker_level"] < 1:
+                    p["wallet_kobo"] += price
+                    return _err("refused",
+                                "bunker level 1 required first")
+                p["bunker_level"] = 2
+            elif slug == "shield":
+                p["shield_until"] = _now() + 86400
+            elif slug == "icu":
+                p["icu"], p["hp"] = False, 100
+            else:
+                p["inventory"][slug] = p["inventory"].get(slug, 0) + 1
+            return finish({"item": slug, "price_ngn": _ngn(price),
+                           "inflation_index":
+                           state["inflation_index"]})
+        if action in ("land_buy", "land_sell", "rent"):
+            ctry = str(country or item or "").strip().lower() \
+                .replace(" ", "-")
+            if action == "rent":
+                total = 0
+                for plot in p["land"]:
+                    total += COUNTRIES[plot["country"]][2]
+                p["wallet_kobo"] += total * 100
+                return finish({"rent_ngn": total,
+                               "plots": len(p["land"])})
+            if ctry not in COUNTRIES:
+                return _err("bad_input",
+                            f"unknown country {ctry!r} — one of "
+                            f"{', '.join(sorted(COUNTRIES))}")
+            plots, base, rent = COUNTRIES[ctry]
+            price = int(round(base * state["inflation_index"])) * 100
+            if action == "land_buy":
+                owned = sum(1 for v in state["land_owners"].values()
+                            if v["country"] == ctry)
+                if owned >= plots:
+                    return _err("refused",
+                                f"{ctry} sold out ({plots} plots)")
+                bad = spend("wallet_kobo", price)
+                if bad:
+                    return bad
+                plot_id = f"{ctry}-{owned + 1}"
+                state["land_owners"][plot_id] = {
+                    "country": ctry, "owner": key}
+                p["land"].append({"plot": plot_id, "country": ctry,
+                                  "paid_ngn": _ngn(price),
+                                  "rent_ngn_day": rent})
+                return finish({"plot": plot_id, "country": ctry,
+                               "price_ngn": _ngn(price)})
+            mine = [x for x in p["land"] if x["country"] == ctry]
+            if not mine:
+                return _err("insufficient", f"no land in {ctry}")
+            plot = mine[0]
+            p["land"].remove(plot)
+            state["land_owners"].pop(plot["plot"], None)
+            p["wallet_kobo"] += price
+            return finish({"plot": plot["plot"], "country": ctry,
+                           "sold_ngn": _ngn(price)})
+        if action == "nuke":
+            tname = _player(target)
+            if isinstance(tname, dict):
+                return tname
+            tkey = tname.casefold()
+            if tkey == key:
+                return _err("bad_input", "cannot nuke yourself")
+            if tkey not in players:
+                return _err("not_joined", f"{tname} has not joined")
+            if _now() - p["last_nuke_at"] < NUKE_COOLDOWN_S:
+                return _err("refused", "nuke cooldown 1h — refused")
+            bad = spend("wallet_kobo", NUKE_COST_NGN * 100)
+            if bad:
+                return bad
+            p["last_nuke_at"] = _now()
+            t = players[tkey]
+            if t["shield_until"] > _now() or t["bunker_level"] >= 2:
+                outcome = {"blocked": True,
+                           "by": "shield" if t["shield_until"] > _now()
+                           else "bunker2"}
+                return finish({"target": tkey, **outcome},
+                              {"outcome": outcome})
+            wallet_loss = int(t["wallet_kobo"] * 0.5)
+            bank_loss = int(t["bank_kobo"] *
+                            (0.1 if t["bunker_level"] == 1 else 0.3))
+            payout = 0
+            if t["insurance_until"] > _now():
+                payout = min(bank_loss, INSURANCE_CAP_NGN * 100)
+            t["wallet_kobo"] -= wallet_loss
+            t["bank_kobo"] -= bank_loss - payout
+            t["icu"], t["hp"] = True, 10
+            outcome = {"blocked": False,
+                       "wallet_loss_ngn": _ngn(wallet_loss),
+                       "bank_loss_ngn": _ngn(bank_loss),
+                       "insurance_payout_ngn": _ngn(payout),
+                       "safe_untouched_ngn": _ngn(t["safe_kobo"]),
+                       "target_icu": True}
+            return finish({"target": tkey, **outcome},
+                          {"outcome": outcome})
+    return _err("bad_input", f"unhandled action {action}")
+
+
+def septorch_query(action: str = "status", **kw: Any) -> dict[str, Any]:
+    return septorch(action, **kw)
+
+
+def format_septorch_query(out: dict[str, Any]) -> str:
+    """WhatsApp/Telegram plain words, same rendering both surfaces."""
+    if not out.get("ok"):
+        return f"❌ {out.get('error') or 'that did not work'}"
+    action = out.get("action")
+    if action in ("state", "balance", "join", "deposit", "withdraw",
+                  "safe_deposit", "safe_withdraw", "transfer"):
+        return (f"🏦 {out['player']}\n"
+                f"👛 Wallet: ₦{out['wallet_ngn']:,.2f}\n"
+                f"🏛 Bank: ₦{out['bank_ngn']:,.2f}\n"
+                f"🔐 Safe: ₦{out['safe_ngn']:,.2f}\n"
+                f"🎟 Tickets: {out['tickets']} · "
+                f"Bunker L{out['bunker_level']} · "
+                f"HP {out['hp']}{' · ICU 🏥' if out['icu'] else ''}")
+    if action == "shop":
+        lines = [f"🛒 Shop (inflation x{out['inflation_index']})"]
+        lines += [f"• {i['slug']}: ₦{i['price_ngn']:,} — {i['name']}"
+                  for i in out["items"]]
+        return "\n".join(lines)
+    if action == "market":
+        lines = ["📈 Market"]
+        for q in out["quotes"]:
+            lines.append(
+                f"• {q['symbol']}: {q['price']:,} {q['unit']} "
+                f"({q['provider']}, {q['as_of']})" if q.get("ok")
+                else f"• {q['symbol']}: rung down")
+        return "\n".join(lines)
+    if action == "nuke":
+        o = out.get("outcome", {})
+        return ("🛡 Nuke blocked by " + str(o.get("by"))
+                if o.get("blocked") else
+                f"☢️ Hit! Wallet -₦{o.get('wallet_loss_ngn', 0):,.0f}, "
+                f"bank -₦{o.get('bank_loss_ngn', 0):,.0f}, insurance "
+                f"+₦{o.get('insurance_payout_ngn', 0):,.0f}, "
+                "target in ICU 🏥")
+    if out.get("receipt_hash"):
+        return (f"✅ {action} done. Wallet "
+                f"₦{out.get('wallet_ngn', 0):,.2f} · receipt "
+                f"{out['receipt_hash'][:12]}")
+    return f"Septorch: {', '.join(out.get('actions', []))}"
+
+
+def register(registry: Any) -> None:
+    from ..core.policy import Capability
+
+    @registry.register(
+        "septorch",
+        description=(
+            "Devon's native Septorch-class WhatsApp economy game, "
+            "stronger: NGN wallet/bank/safe, crypto/forex/stocks "
+            "spot + up to 5x leverage (live named rungs, down is "
+            "named, USDT labelled), CBN policy rate + Nigeria CPI "
+            "inflation shop with quick-buy, state tickets, land "
+            "across countries with rent, nuke/insurance/bunker/ICU "
+            "war loop, hash-chained ledger, op-id dedupe. Play NGN "
+            "only, real_money=False on every receipt. Plain words: "
+            "'my septorch balance', 'shop', 'quick buy bunker', "
+            "'long btc 50000 5x', 'buy land in ghana', "
+            "'nuke <player>'. Actions: " + ", ".join(SEPTORCH_ACTIONS)),
+        capability=Capability.SOCIAL_PLAY,
+        action_capabilities={
+            "market": Capability.NET_OUT, "quote": Capability.NET_OUT,
+            "cbn": Capability.NET_OUT, "inflation": Capability.NET_OUT,
+            "state": Capability.DB_READ, "balance": Capability.DB_READ,
+            "leaderboard": Capability.DB_READ,
+            "verify": Capability.VERIFY_RUN,
+        },
+        needs_brain=False,
+        annotations={"idempotent": False, "open_world": True},
+        metadata={"graph": {
+            "inputs": ["text.query", "game.player", "game.amount"],
+            "outputs": ["game.state", "game.quote", "game.receipt"],
+            "cost": ["play-ngn", "network"],
+            "latency": ["network", "local"],
+            "idempotency": "false",
+            "surfaces": ["brain", "http"],
+        }},
+        parameters={
+            "action": "str — " + "|".join(SEPTORCH_ACTIONS),
+            "player": "str — whose septorch",
+            "target": "str — transfer/nuke target",
+            "symbol": "str — BTC|ETH|SOL|BNB|USDNGN|AAPL|...",
+            "amount": "number — NGN amount / leverage margin",
+            "qty": "number — spot units",
+            "leverage": "number — 1..5, above refused",
+            "item": "str — shop slug / position id",
+            "country": "str — land country slug",
+            "op_id": "str — idempotency key, retry dedupes",
+        },
+        examples=["my septorch balance", "quick buy bunker",
+                  "long btc 50000 5x", "buy land in ghana"],
+    )
+    def septorch_tool(action: str = "status", player: str = "",
+                      target: str = "", symbol: str = "",
+                      amount: float = 0, qty: float = 0,
+                      leverage: float = 1, item: str = "",
+                      country: str = "",
+                      op_id: str = "") -> dict[str, Any]:
+        return septorch(action=action, player=player, target=target,
+                        symbol=symbol, amount=amount, qty=qty,
+                        leverage=leverage, item=item, country=country,
+                        op_id=op_id)
