@@ -72,6 +72,11 @@ from nomorals.tools.parity_missing import (
     _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_execute,
     _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt_verify,
     _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_spec,
+    _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit,
+    _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_verify,
+    _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch,
+    _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify,
+    _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_spec,
     _doh_delivery_audit_watch_delivery_audit_watch_delivery_verify,
     _doh_delivery_audit_watch_digest,
     _doh_delivery_status,
@@ -3643,6 +3648,569 @@ class DohDeliveryAuditWatchDeliveryAuditWatchDeliveryAuditWatchDeliveryAuditWatc
 
 
 
+class DohDeliveryAuditWatchDeliveryAuditWatchDeliveryAuditWatchDeliveryAuditWatchDeliveryAuditWatchDeliveryAuditWatchDeliveryAuditTests(
+        unittest.TestCase):
+    """Audit-watch delivery over PR338/PR339 receipts.
+
+    Mirrored verbatim in the sibling organ's suite.
+    Injected sender only, strict-bool authorize,
+    sealed spec/thresholds incl.
+    require_no_retry_attempts re-derived in
+    audit-watch intact/digest/spec, dedupe/
+    cooldown, bounded retry/dead-letter,
+    receipt-only, fixture != live, ack != fixed.
+    """
+
+    def setUp(self):
+        _doh_cache_clear()
+        self.now = [4000.0]
+        self.recorded = [0]
+        result = _doh_alert_evaluate(
+            now=self.now[0], observability=self.snap([
+                self.event("private_reanswer",
+                           "private_reanswer")]))
+        self.alert_id = result["fired"][0]["alert_id"]
+        self._chain = None
+
+    def event(self, kind, reason, host="watch-secret.example"):
+        self.recorded[0] += 1
+        return {"seq": self.recorded[0], "kind": kind,
+                "host_hash": hashlib.sha256(
+                    host.encode()).hexdigest()[:16],
+                "families": [4], "reason_kind": reason,
+                "at_monotonic": self.now[0]}
+
+    def snap(self, events):
+        self.recorded[0] += 1
+        return {"events": events,
+                "events_recorded": self.recorded[0],
+                "hit_ratio_basis": {"hits": 0, "misses": 0,
+                                    "negative_hits": 0}}
+
+    def chain(self):
+        if self._chain is not None:
+            return self._chain
+        planned = _doh_delivery_plan(
+            self.alert_id, channel="telegram",
+            recipient_ref="ops-secret-recipient",
+            authorize=True, now=self.now[0])
+        prev = _doh_delivery_audit(now=self.now[0])
+        _doh_delivery_attempt(
+            planned["delivery"]["delivery_id"], authorize=True,
+            now=self.now[0], sleeper=lambda seconds: None,
+            sender=lambda *a: {"ok": False,
+                               "error_kind": "timeout"})
+        watch = _doh_delivery_audit_watch(
+            prev, now=self.now[0] + 60)
+        self.assertEqual(watch["status"], "alert", watch)
+        plan = _doh_delivery_audit_watch_delivery_plan(
+            watch, authorize=True, channel="digest",
+            recipient_ref="ops-secret-recipient",
+            chunk_chars=64, now=10000.0)
+        watch2 = _doh_delivery_audit_watch_delivery_audit_watch(
+            None, [], plan, watch)
+        self.assertEqual(watch2["status"], "alert", watch2)
+        plan2 = _doh_delivery_audit_watch_delivery_audit_watch_delivery_plan(
+            watch2, authorize=True, channel="digest",
+            recipient_ref="ops-secret-recipient",
+            chunk_chars=128, now=10000.0)
+        receipt2 = _doh_delivery_audit_watch_delivery_audit_watch_delivery_execute(
+            plan2, watch2, authorize=True,
+            sender=lambda t, i, c: "ack", sender_kind="host",
+            now=10000.0)
+        self.assertEqual(receipt2["status"],
+                         "sender_acknowledged", receipt2)
+        self._chain = (watch2, plan2, receipt2)
+        return self._chain
+
+    def audit_watch_alert(self):
+        watch, plan, _r = self.chain()
+        out = _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch(
+            None, [], plan, watch)
+        self.assertEqual(out["status"], "alert", out)
+        return out
+
+    def audit_watch_changed(self):
+        watch, plan, receipt = self.chain()
+        prev = _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit(
+            [], plan, watch)
+        out = _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch(
+            prev, [receipt], plan, watch)
+        self.assertEqual(out["status"], "changed", out)
+        return out
+
+    def audit_watch_quiet(self):
+        watch, plan, receipt = self.chain()
+        changed = self.audit_watch_changed()
+        out = _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch(
+            changed["current_audit"], [receipt], plan, watch)
+        self.assertEqual(out["status"], "quiet", out)
+        return out
+
+    def plan2(self, watch, previous=None, **overrides):
+        kwargs = dict(authorize=True, channel="digest",
+                      recipient_ref="ops-secret-recipient",
+                      chunk_chars=128, now=10000.0)
+        kwargs.update(overrides)
+        return _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_plan(
+            watch, previous, **kwargs)
+
+    def execute2(self, plan, watch, sender, kind="host"):
+        return _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_execute(
+            plan, watch, authorize=True, sender=sender,
+            sender_kind=kind, now=10000.0)
+
+
+    def execute3(self, plan, watch, sender, kind="host",
+                 now=10000.0):
+        return _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_execute(
+            plan, watch, authorize=True, sender=sender,
+            sender_kind=kind, now=now)
+
+    def chain3(self):
+        watch = self.audit_watch_alert()
+        plan = self.plan2(watch)
+        receipt = self.execute3(
+            plan, watch, lambda t, i, c: "ack")
+        self.assertEqual(receipt["status"],
+                         "sender_acknowledged", receipt)
+        return watch, plan, receipt
+
+
+    def audit_watch2_alert(self):
+        watch, plan, _r = self.chain3()
+        out = _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch(None, [], plan, watch)
+        self.assertEqual(out["status"], "alert", out)
+        return out
+
+    def audit_watch2_changed(self):
+        watch, plan, receipt = self.chain3()
+        prev = _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit([], plan, watch)
+        out = _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch(prev, [receipt], plan, watch)
+        self.assertEqual(out["status"], "changed", out)
+        return out
+
+    def audit_watch2_quiet(self):
+        watch, plan, receipt = self.chain3()
+        changed = self.audit_watch2_changed()
+        out = _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch(changed["current_audit"],
+                        [receipt], plan, watch)
+        self.assertEqual(out["status"], "quiet", out)
+        return out
+
+    def plan3(self, watch, previous=None, **overrides):
+        kwargs = dict(authorize=True, channel="digest",
+                      recipient_ref="ops-secret-recipient",
+                      chunk_chars=128, now=10000.0)
+        kwargs.update(overrides)
+        return _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_plan(watch, previous, **kwargs)
+
+    def execute4(self, plan, watch, sender, kind="host",
+                 now=10000.0, authorize=True):
+        return _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_execute(plan, watch, authorize=authorize,
+                           sender=sender, sender_kind=kind,
+                           now=now)
+
+
+    def clean_chain(self):
+        watch = self.audit_watch2_alert()
+        plan = self.plan3(watch)
+        self.assertEqual(plan["status"], "planned", plan)
+        receipt = self.execute4(
+            plan, watch, lambda t, i, c: "ack-%d" % i)
+        self.assertEqual(receipt["status"],
+                         "sender_acknowledged", receipt)
+        return watch, plan, receipt
+
+
+    def audit_watch3_alert(self):
+        watch, plan, _r = self.clean_chain()
+        out = _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch(None, [], plan, watch)
+        self.assertEqual(out["status"], "alert", out)
+        self.assertIn("require_no_dead_letter",
+                      out["thresholds"])
+        return out
+
+    def audit_watch3_changed(self):
+        watch, plan, receipt = self.clean_chain()
+        prev = _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit([], plan, watch)
+        out = _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch(prev, [receipt], plan, watch)
+        self.assertEqual(out["status"], "changed", out)
+        return out
+
+    def audit_watch3_quiet(self):
+        watch, plan, receipt = self.clean_chain()
+        changed = self.audit_watch3_changed()
+        out = _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch(changed["current_audit"],
+                         [receipt], plan, watch)
+        self.assertEqual(out["status"], "quiet", out)
+        return out
+
+    def plan4(self, watch, previous=None, **overrides):
+        kwargs = dict(authorize=True, channel="digest",
+                      recipient_ref="ops-secret-recipient",
+                      chunk_chars=128, now=10000.0)
+        kwargs.update(overrides)
+        return _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_plan(watch, previous, **kwargs)
+
+    def execute5(self, plan, watch, sender, kind="host",
+                 now=10000.0, authorize=True):
+        return _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_execute(plan, watch, authorize=authorize,
+                        sender=sender, sender_kind=kind,
+                        now=now)
+
+
+    def delivery_chain(self, **plan_overrides):
+        watch = self.audit_watch3_alert()
+        plan = self.plan4(watch, **plan_overrides)
+        self.assertEqual(plan["status"], "planned", plan)
+        receipt = self.execute5(
+            plan, watch, lambda t, i, c: "ack-%d" % i)
+        self.assertEqual(receipt["status"],
+                         "sender_acknowledged", receipt)
+        return watch, plan, receipt
+
+
+    def audit_watch4_alert(self):
+        watch, plan, _r = self.delivery_chain()
+        out = _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch(None, [], plan, watch)
+        self.assertEqual(out["status"], "alert", out)
+        self.assertIn("require_no_retry_attempts",
+                      out["thresholds"])
+        return out
+
+    def audit_watch4_changed(self):
+        watch, plan, receipt = self.delivery_chain()
+        prev = _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit([], plan, watch)
+        out = _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch(
+            prev, [receipt], plan, watch)
+        self.assertEqual(out["status"], "changed", out)
+        return out
+
+    def audit_watch4_quiet(self):
+        watch, plan, receipt = self.delivery_chain()
+        changed = self.audit_watch4_changed()
+        out = _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch(
+            changed["current_audit"], [receipt],
+            plan, watch)
+        self.assertEqual(out["status"], "quiet", out)
+        return out
+
+    def plan5(self, watch, previous=None, **overrides):
+        kwargs = dict(authorize=True, channel="digest",
+                      recipient_ref="ops-secret-recipient",
+                      chunk_chars=128, now=10000.0)
+        kwargs.update(overrides)
+        return _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_plan(watch, previous, **kwargs)
+
+    def execute6(self, plan, watch, sender, kind="host",
+                 now=10000.0, authorize=True):
+        return _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_execute(
+            plan, watch, authorize=authorize,
+            sender=sender, sender_kind=kind, now=now)
+
+
+    def delivery_chain2(self, **plan_overrides):
+        watch = self.audit_watch4_alert()
+        plan = self.plan5(watch, **plan_overrides)
+        self.assertEqual(plan["status"], "planned", plan)
+        receipt = self.execute6(
+            plan, watch, lambda t, i, c: "ack-%d" % i)
+        self.assertEqual(receipt["status"],
+                         "sender_acknowledged", receipt)
+        return watch, plan, receipt
+
+    def test_clean_audit_watch_quiet_not_fixed(self):
+        watch, plan, receipt = self.delivery_chain2()
+        audit = _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit([receipt], plan, watch)
+        self.assertEqual(audit["status"], "clean", audit)
+        self.assertTrue(audit["ok"])
+        self.assertEqual(audit["findings"], [])
+        self.assertEqual(audit["retry_attempts_total"], 0)
+        self.assertEqual(audit["dead_letter_chunks_total"], 0)
+        self.assertFalse(audit["fixed"])
+        self.assertFalse(audit["external_send_performed"])
+        self.assertNotIn("ops-secret", json.dumps(audit))
+        self.assertNotIn("ack-0", json.dumps(audit))
+        self.assertTrue(_doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_verify(
+            audit, [receipt], plan, watch)["ok"])
+        prev = _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit([], plan, watch)
+        changed = _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch(prev, [receipt], plan, watch)
+        self.assertEqual(changed["status"], "changed", changed)
+        self.assertIn("host_acknowledged_gained",
+                      changed["events"])
+        self.assertTrue(_doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify(
+            changed, prev, [receipt], plan, watch)["ok"])
+        quiet = _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch(changed["current_audit"],
+                          [receipt], plan, watch)
+        self.assertEqual(quiet["status"], "quiet", quiet)
+        self.assertFalse(quiet["fixed"])
+        self.assertIn("require_no_retry_attempts",
+                      quiet["thresholds"])
+
+    def test_fixture_only_and_claimed_live_critical(self):
+        watch = self.audit_watch4_alert()
+        plan = self.plan5(watch)
+        fixture = self.execute6(
+            plan, watch, lambda t, i, c: "fixture-ack",
+            kind="fixture")
+        audit = _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit([fixture], plan, watch)
+        self.assertEqual(audit["status"], "attention", audit)
+        self.assertIn("only_fixture_delivery",
+                      audit["findings"])
+        self.assertIn("no_host_acknowledged_delivery",
+                      audit["findings"])
+        self.assertIn("fixture_delivery_present",
+                      audit["findings"])
+        _w2, _p2, host = self.delivery_chain2()
+        fixture2 = self.execute6(
+            _p2, _w2, lambda t, i, c: "fixture-ack",
+            kind="fixture")
+        mixed = _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit([host, fixture2], _p2, _w2)
+        self.assertEqual(mixed["status"], "attention",
+                         mixed)
+        self.assertIn("fixture_delivery_present",
+                      mixed["findings"])
+        self.assertNotIn(
+            "no_host_acknowledged_delivery",
+            mixed["findings"])
+        alert = _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch(None, [host, fixture2],
+                          _p2, _w2)
+        self.assertEqual(alert["status"], "alert", alert)
+        self.assertIn("fixture_delivery_present",
+                      alert["events"])
+        relaxed = _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch(
+            None, [host, fixture2], _p2, _w2,
+            require_no_fixture_delivery=False)
+        self.assertEqual(relaxed["status"], "changed",
+                         relaxed)
+        self.assertTrue(_doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify(
+            relaxed, None, [host, fixture2],
+            _p2, _w2)["ok"])
+        self.assertEqual(_doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch(
+            None, [host], _p2, _w2,
+            require_no_fixture_delivery=1)["error_kind"],
+            "require_no_fixture_delivery_must_be_bool")
+        forged = dict(fixture,
+                      proof_level="sender_acknowledged",
+                      external_send_performed=True)
+        audit = _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit([forged], plan, watch)
+        self.assertIn("fixture_claimed_live",
+                      audit["critical_findings"])
+        self.assertIn("receipt_tampered", audit["findings"])
+        _w, plan, receipt = self.delivery_chain2()
+        claimed = dict(receipt, fixed=True)
+        audit = _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit([claimed], plan, _w)
+        self.assertIn("ack_claimed_fixed",
+                      audit["critical_findings"])
+
+    def test_tamper_secret_no_echo_and_caps(self):
+        watch, plan, receipt = self.delivery_chain2()
+        forged = dict(receipt, token="secret-marker-value")
+        audit = _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit([forged], plan, watch)
+        self.assertIn("receipt_tampered",
+                      audit["critical_findings"])
+        self.assertNotIn("secret-marker-value",
+                         json.dumps(audit))
+        clean = _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit([receipt], plan, watch)
+        softened = dict(clean, status="attention",
+                        findings=["dead_letter_present"],
+                        token="secret-marker-value")
+        checked = _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_verify(softened, [receipt], plan, watch)
+        self.assertFalse(checked["ok"])
+        self.assertNotIn("secret-marker-value",
+                         json.dumps(checked))
+        self.assertEqual(_doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit(
+            "nope", plan, watch)["error_kind"],
+            "receipts_not_a_list")
+        self.assertEqual(_doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit(
+            [receipt] * 65, plan, watch)["error_kind"],
+            "receipt_count_cap_exceeded")
+        bad_plan = dict(plan, fixed=True)
+        self.assertEqual(_doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit(
+            [receipt], bad_plan, watch)["error_kind"],
+            "plan_tampered")
+
+    def test_dedupe_ack_replay_cooldown(self):
+        watch, plan, receipt = self.delivery_chain2()
+        second = self.execute6(
+            plan, watch, lambda t, i, c: "ack2-%d" % i,
+            now=20000.0)
+        audit = _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit([receipt, second], plan, watch)
+        self.assertIn(
+            "duplicate_host_acknowledged_delivery",
+            audit["critical_findings"])
+        self.assertIn("multiple_host_attempts",
+                      audit["findings"])
+        replay = self.execute6(
+            plan, watch, lambda t, i, c: "ack-%d" % i,
+            now=20000.0)
+        audit = _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit([receipt, replay], plan, watch)
+        self.assertIn("duplicate_ack_hash_set",
+                      audit["critical_findings"])
+        soon = self.execute6(
+            plan, watch, lambda t, i, c: "soon-%d" % i,
+            now=10100.0)
+        audit = _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit([receipt, soon], plan, watch)
+        self.assertIn("cooldown_violation",
+                      audit["critical_findings"])
+        audit = _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit([receipt, receipt], plan, watch)
+        self.assertIn("duplicate_receipt_id",
+                      audit["findings"])
+
+    def test_partial_failed_dead_letter_completeness(self):
+        watch = self.audit_watch4_alert()
+        plan = self.plan5(watch, max_attempts=2)
+        self.assertGreaterEqual(plan["chunk_count"], 2)
+
+        def fail_second(text, index, count):
+            if index == 0:
+                return "ack-0"
+            raise RuntimeError("boom-secret-marker")
+
+        partial = self.execute6(plan, watch, fail_second)
+        self.assertEqual(partial["status"], "partial", partial)
+        audit = _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit([partial], plan, watch)
+        for finding in ("partial_delivery_present",
+                        "dead_letter_present",
+                        "acknowledged_chunk_gap",
+                        "no_host_acknowledged_delivery"):
+            self.assertIn(finding, audit["findings"])
+        self.assertEqual(audit["dead_letter_chunks_total"], 1)
+        self.assertNotIn("boom-secret-marker",
+                         json.dumps(audit))
+        out = _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch(None, [partial], plan, watch)
+        self.assertEqual(out["status"], "alert", out)
+        self.assertIn("dead_letter_present", out["events"])
+
+        def always_fail(text, index, count):
+            raise RuntimeError("boom-secret-marker")
+
+        failed = self.execute6(plan, watch, always_fail)
+        self.assertEqual(failed["status"], "failed", failed)
+        audit = _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit([failed], plan, watch)
+        self.assertIn("failed_delivery_present",
+                      audit["findings"])
+        self.assertIn("dead_letter_present", audit["findings"])
+
+    def test_retry_attempts_finding_and_sealed_threshold(self):
+        watch = self.audit_watch4_alert()
+        plan = self.plan5(watch, max_attempts=2)
+        seen = {"n": 0}
+
+        def flaky_once(text, index, count):
+            if index == 0 and seen["n"] == 0:
+                seen["n"] += 1
+                raise RuntimeError("boom-secret-marker")
+            return "ack-%d" % index
+
+        receipt = self.execute6(plan, watch, flaky_once)
+        self.assertEqual(receipt["status"],
+                         "sender_acknowledged", receipt)
+        audit = _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit([receipt], plan, watch)
+        self.assertEqual(audit["status"], "attention", audit)
+        self.assertIn("retry_attempts_present",
+                      audit["findings"])
+        self.assertNotIn("retry_attempts_present",
+                         audit["critical_findings"])
+        self.assertEqual(audit["retry_attempts_total"], 1)
+        self.assertTrue(_doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_verify(
+            audit, [receipt], plan, watch)["ok"])
+        alert = _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch(None, [receipt], plan, watch)
+        self.assertEqual(alert["status"], "alert", alert)
+        self.assertIn("retry_attempts_present",
+                      alert["events"])
+        relaxed = _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch(
+            None, [receipt], plan, watch,
+            require_no_retry_attempts=False)
+        self.assertEqual(relaxed["status"], "changed", relaxed)
+        self.assertTrue(_doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify(
+            relaxed, None, [receipt], plan, watch)["ok"])
+        forged = copy.deepcopy(relaxed)
+        forged["thresholds"][
+            "require_no_retry_attempts"] = True
+        self.assertFalse(_doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_verify(
+            forged, None, [receipt], plan, watch)["ok"])
+        self.assertEqual(_doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch(
+            None, [receipt], plan, watch,
+            require_no_retry_attempts=1)["error_kind"],
+            "require_no_retry_attempts_must_be_bool")
+
+    def test_watch_previous_and_threshold_caps(self):
+        watch, plan, receipt = self.delivery_chain2()
+        prev = _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit([], plan, watch)
+        forged_prev = dict(prev, token="secret-marker-value")
+        out = _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch(forged_prev, [receipt], plan, watch)
+        self.assertEqual(out["error_kind"],
+                         "previous_audit_tampered")
+        self.assertNotIn("secret-marker-value",
+                         json.dumps(out))
+        other_watch = self.audit_watch4_changed()
+        other_plan = self.plan5(other_watch)
+        other_prev = _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit([], other_plan, other_watch)
+        out = _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch(other_prev, [receipt], plan, watch)
+        self.assertEqual(out["error_kind"],
+                         "previous_audit_plan_mismatch")
+        for kwargs, kind in (
+                (dict(max_tampered=True),
+                 "max_tampered_not_int"),
+                (dict(max_tampered=-1),
+                 "max_tampered_negative"),
+                (dict(max_tampered=65),
+                 "max_tampered_cap_exceeded"),
+                (dict(require_host_acknowledged=1),
+                 "require_host_acknowledged_must_be_bool"),
+                (dict(require_no_dead_letter=1),
+                 "require_no_dead_letter_must_be_bool")):
+            out = _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch(None, [receipt], plan, watch,
+                            **kwargs)
+            self.assertEqual(out["error_kind"], kind, kwargs)
+            self.assertFalse(out["external_send_performed"])
+
+    def test_sealed_audit_spec_surfaces(self):
+        spec = _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_spec()
+        self.assertEqual(spec["status"], "sealed")
+        self.assertEqual(spec["http_delivery"],
+                         "sender_not_injected")
+        self.assertEqual(spec["audit_surface"],
+                         "GET pure read")
+        self.assertEqual(spec["watch_surface"],
+                         "GET pure read")
+        self.assertEqual(spec["verify_surface"],
+                         "GET pure read")
+        self.assertEqual(spec["spec_surface"],
+                         "GET pure read")
+        self.assertEqual(spec["delivery_surface"],
+                         "POST only")
+        self.assertEqual(spec["delivery"],
+                         "injected_sender_only")
+        self.assertIn("retry_attempts_present",
+                      spec["findings"])
+        self.assertIn("retry_attempts_present",
+                      spec["watch_events"])
+        self.assertIn("dead_letter_present",
+                      spec["findings"])
+        self.assertIn("fixture_claimed_live",
+                      spec["critical_findings"])
+        self.assertIn("ack_claimed_fixed",
+                      spec["critical_findings"])
+        self.assertIn("require_no_retry_attempts",
+                      spec["audit_watch_thresholds"])
+        self.assertIn("fixture_delivery_present",
+                      spec["findings"])
+        self.assertIn("fixture_delivery_present",
+                      spec["watch_events"])
+        self.assertIn("require_no_fixture_delivery",
+                      spec["audit_watch_thresholds"])
+        self.assertFalse(spec["fixture_is_live"])
+        self.assertFalse(spec["ack_is_fixed"])
+        self.assertFalse(spec["watch_is_fixed"])
+        self.assertFalse(spec["cleared_is_fixed"])
+        self.assertFalse(spec["external_send_performed"])
+        self.assertIn("consistency", spec["hash_meaning"])
+
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -5008,15 +5576,15 @@ class DohDeliveryAuditWatchTests(unittest.TestCase):
 
 class DohDeliveryAuditWatchDeliveryAuditWatchDeliveryAuditWatchDeliveryAuditWatchDeliveryAuditWatchDeliveryAuditWatchDeliveryTests(
         unittest.TestCase):
-    """Audit-watch delivery over PR338/PR339 receipts.
+    """Delivery audit + audit-watch over PR355/PR356 receipts.
 
     Mirrored verbatim in the sibling organ's suite.
-    Injected sender only, strict-bool authorize,
-    sealed spec/thresholds incl.
-    require_no_retry_attempts re-derived in
-    audit-watch intact/digest/spec, dedupe/
-    cooldown, bounded retry/dead-letter,
-    receipt-only, fixture != live, ack != fixed.
+    Hash-chain/envelope recomputation, ack/nack/
+    partial/dead-letter/retry/fixture completeness,
+    dedupe/cooldown/ack-replay, fixture-as-live and
+    ack-as-fixed critical, secret refusal no echo,
+    caps refuse named, sealed thresholds incl.
+    require_no_fixture_delivery, receipt-only.
     """
 
     def setUp(self):
