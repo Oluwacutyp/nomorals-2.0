@@ -2669,5 +2669,348 @@ class TestGalleryPublishAudit(unittest.TestCase):
         self.assertFalse(audited["published"])
 
 
+
+class TestGalleryAuditWatch(unittest.TestCase):
+    def _gallery(self, **kw):
+        return TestGalleryPublishAudit()._gallery(**kw)
+
+    def _watch(self, out, packet=None, manifest=None, **kw):
+        return world_render(
+            action="gallery_audit_watch",
+            publish_packet=packet if packet is not None
+            else out["publish_packet"],
+            gallery_manifest=manifest if manifest is not None
+            else out["gallery_manifest"], **kw)
+
+    def test_baseline_no_change_verify_receipt_only(self):
+        out = self._gallery(gallery_formats=["gif", "avi"])
+        first = self._watch(out, gallery_watch_label="drop")
+        self.assertTrue(first["ok"], first)
+        self.assertEqual(first["event_names"], ["baseline"])
+        self.assertEqual(first["delivery"],
+                         "receipt_only_no_external_send")
+        self.assertFalse(first["deployed"])
+        self.assertFalse(first["published"])
+        self.assertEqual(first["publish_status"],
+                         "not_published")
+        second = self._watch(
+            out, previous_gallery_watch=first["watch_receipt"],
+            gallery_watch_label="drop")
+        self.assertEqual(second["event_names"], ["no_change"])
+        self.assertEqual(second["previous_hash"],
+                         first["watch_hash"])
+        verified = world_render(
+            action="gallery_audit_watch_verify",
+            gallery_watch_receipt=second["watch_receipt"])
+        self.assertTrue(verified["valid"], verified)
+        self.assertEqual(verified["event_names"], ["no_change"])
+        self.assertFalse(verified["published"])
+        # Bare prior audit receipt is a baseline snapshot.
+        audit = world_render(
+            action="gallery_audit",
+            publish_packet=out["publish_packet"],
+            gallery_manifest=out["gallery_manifest"])
+        third = self._watch(
+            out, previous_gallery_watch=audit["audit_receipt"])
+        self.assertEqual(third["event_names"], ["no_change"])
+        # Watch from a supplied audit receipt alone.
+        fourth = world_render(
+            action="gallery_audit_watch",
+            audit_receipt=audit["audit_receipt"])
+        self.assertEqual(fourth["event_names"], ["baseline"])
+
+    def test_new_finding_and_resolved(self):
+        out = self._gallery(gallery_formats=["gif", "avi"])
+        first = self._watch(out)
+        manifest = json.loads(json.dumps(
+            out["gallery_manifest"]))
+        manifest["entries"][0]["width"] = 999
+        second = self._watch(
+            out, manifest=manifest,
+            previous_gallery_watch=first["watch_receipt"])
+        self.assertIn("new_finding", second["event_names"])
+        third = self._watch(
+            out, previous_gallery_watch=second["watch_receipt"])
+        self.assertIn("finding_resolved", third["event_names"])
+        verified = world_render(
+            action="gallery_audit_watch_verify",
+            gallery_watch_receipt=third)
+        self.assertTrue(verified["valid"], verified)
+
+    def test_forged_claim_alarms_every_poll(self):
+        out = self._gallery(gallery_formats=["gif", "avi"])
+        packet = json.loads(json.dumps(out["publish_packet"]))
+        packet["deployed"] = True
+        packet["published"] = True
+        packet["publish_status"] = "live"
+        core = {k: v for k, v in packet.items()
+                if k != "packet_hash"}
+        packet["packet_hash"] = kernel._hash(core)
+        first = self._watch(out, packet=packet)
+        self.assertIn("forged_claim", first["event_names"])
+        self.assertIn("baseline", first["event_names"])
+        self.assertFalse(first["valid"])
+        self.assertFalse(first["deployed"])
+        self.assertFalse(first["published"])
+        second = self._watch(
+            out, packet=packet,
+            previous_gallery_watch=first["watch_receipt"])
+        self.assertEqual(second["event_names"], ["forged_claim"])
+
+    def test_provision_regression_and_required(self):
+        with mock.patch.object(kernel.shutil, "which",
+                               return_value=None):
+            unprovisioned = self._gallery()
+        self.assertEqual(unprovisioned["unavailable_formats"],
+                         ["webm", "mp4"])
+        # Required format missing at baseline is named.
+        first = self._watch(
+            unprovisioned,
+            gallery_watch_require_formats="webm,gif")
+        baseline = next(e for e in first["events"]
+                        if e["event"] == "baseline")
+        self.assertEqual(
+            baseline["missing_required_formats"], ["webm"])
+        # Exported -> unavailable regression: baseline over a
+        # gif+avi gallery, then a manifest where avi is gone
+        # from exported (packet alone re-audited honestly).
+        out = self._gallery(gallery_formats=["gif", "avi"])
+        if "avi" not in out["exported_formats"]:
+            self.skipTest("avi not exported here")
+        base = self._watch(out)
+        shrunk = self._gallery(gallery_formats=["gif"])
+        second = self._watch(
+            shrunk,
+            previous_gallery_watch=base["watch_receipt"])
+        self.assertIn("provision_regression",
+                      second["event_names"])
+        event = next(e for e in second["events"]
+                     if e["event"] == "provision_regression")
+        self.assertIn("avi", event["regressed_formats"])
+        # Required-but-missing on a later poll alarms too.
+        third = self._watch(
+            shrunk,
+            previous_gallery_watch=base["watch_receipt"],
+            gallery_watch_require_formats="avi")
+        self.assertIn("provision_regression",
+                      third["event_names"])
+
+    def test_rung_down_carries_then_recovered(self):
+        out = self._gallery(gallery_formats=["gif", "avi"])
+        first = self._watch(out)
+        down = world_render(
+            action="gallery_audit_watch",
+            previous_gallery_watch=first["watch_receipt"])
+        self.assertEqual(down["event_names"], ["rung_down"])
+        self.assertTrue(down["rung_down"])
+        self.assertEqual(down["snapshot"], first["snapshot"])
+        verified = world_render(
+            action="gallery_audit_watch_verify",
+            gallery_watch_receipt=down["watch_receipt"])
+        self.assertTrue(verified["valid"], verified)
+        back = self._watch(
+            out, previous_gallery_watch=down["watch_receipt"])
+        self.assertIn("recovered", back["event_names"])
+        # Tampered current audit receipt is rung_down.
+        audit = world_render(
+            action="gallery_audit",
+            publish_packet=out["publish_packet"],
+            gallery_manifest=out["gallery_manifest"])
+        forged = dict(audit["audit_receipt"], verdict="critical",
+                      severity_counts={
+                          s: 0 for s in kernel.AUDIT_SEVERITIES})
+        down2 = world_render(
+            action="gallery_audit_watch", audit_receipt=forged,
+            previous_gallery_watch=first["watch_receipt"])
+        self.assertEqual(down2["event_names"], ["rung_down"])
+
+    def test_previous_tamper_spec_secret_inapplicable(self):
+        out = self._gallery(gallery_formats=["gif"])
+        first = self._watch(out)
+        forged = dict(first["watch_receipt"],
+                      event_names=["no_change"])
+        refused = self._watch(
+            out, previous_gallery_watch=forged)
+        self.assertFalse(refused["ok"])
+        self.assertIn("tampered state refused",
+                      refused["error"])
+        for kw in ({"gallery_watch_label": "x" * 81},
+                   {"gallery_watch_finding_severities": "bogus"},
+                   {"gallery_watch_require_formats": "mov"},
+                   {"gallery_watch_require_formats": "gif,gif"}):
+            refused = self._watch(out, **kw)
+            self.assertFalse(refused["ok"], kw)
+        secret = "token=" + "d" * 24
+        refused = self._watch(out, gallery_watch_label=secret)
+        self.assertFalse(refused["ok"])
+        self.assertNotIn("d" * 24, refused["error"])
+        changed = self._watch(
+            out, previous_gallery_watch=first["watch_receipt"],
+            gallery_watch_require_formats="gif")
+        self.assertTrue(changed["spec_changed"])
+        for kw in (dict(action="gallery", preset="bouncing",
+                        previous_gallery_watch="{}"),
+                   dict(action="gallery_audit",
+                        publish_packet=out["publish_packet"],
+                        gallery_manifest=out["gallery_manifest"],
+                        gallery_watch_receipt="{}"),
+                   dict(action="gallery_audit_watch",
+                        publish_packet=out["publish_packet"],
+                        gallery_manifest=out["gallery_manifest"],
+                        frame_count=4)):
+            refused = world_render(**kw)
+            self.assertFalse(refused["ok"], kw)
+            self.assertIn("refused, never", refused["error"])
+        # Forged deployed on watch verify is a finding.
+        bad = dict(first["watch_receipt"], deployed=True)
+        core = {k: v for k, v in bad.items()
+                if k != "watch_hash"}
+        bad["watch_hash"] = kernel._hash(core)
+        verified = world_render(
+            action="gallery_audit_watch_verify",
+            gallery_watch_receipt=bad)
+        self.assertFalse(verified["valid"])
+        self.assertIn("deployed_claim_forged",
+                      verified["findings"])
+
+    def test_plain_describe_register_endpoint(self):
+        for text in ("watch gallery audit",
+                     "watch the publish packet audit",
+                     "gallery audit watch"):
+            self.assertEqual(parse_ask(text)["action"],
+                             "gallery_audit_watch", text)
+        self.assertEqual(
+            parse_ask("verify watch gallery audit")["action"],
+            "gallery_audit_watch_verify")
+        self.assertEqual(
+            parse_ask("audit publish packet")["action"],
+            "gallery_audit")
+        out = self._gallery(gallery_formats=["gif", "avi"])
+        asked = world_render(
+            action="ask", text="watch gallery audit",
+            publish_packet=out["publish_packet"],
+            gallery_manifest=out["gallery_manifest"])
+        self.assertEqual(asked["event_names"], ["baseline"])
+        described = world_render(action="describe")
+        for action in ("gallery_audit_watch",
+                       "gallery_audit_watch_verify"):
+            self.assertIn(action, described["actions"])
+        self.assertIn("gallery_audit_watch",
+                      described["contracts"])
+        self.assertIn(
+            "forged_claim",
+            described["caps"]["gallery_audit_watch_events"])
+        import pathlib
+        endpoint = pathlib.Path(
+            "nomorals/api/devon_endpoints.py").read_text()
+        self.assertIn("gallery_audit_watch", endpoint)
+        self.assertIn(
+            'previous_gallery_watch=params.get(',
+            endpoint)
+        from nomorals.api.devon_endpoints import (
+            DevonEndpoints, HttpError)
+        handler = DevonEndpoints.__new__(DevonEndpoints)
+
+        class FakeRequest:
+            def __init__(self, command, query, body=None):
+                self.query = query
+                self.handler = type(
+                    "H", (), {"command": command})
+                self._body = body or {}
+
+            def json(self):
+                return self._body
+
+        status, _ctype, payload = \
+            handler.h_devon_world_render(FakeRequest(
+                "POST", {}, {
+                    "action": "gallery_audit_watch",
+                    "publish_packet": out["publish_packet"],
+                    "gallery_manifest":
+                        out["gallery_manifest"]}))
+        self.assertEqual(status, 200)
+        first = json.loads(payload)
+        self.assertEqual(first["event_names"], ["baseline"])
+        status, _ctype, payload = \
+            handler.h_devon_world_render(FakeRequest(
+                "POST", {}, {
+                    "action": "gallery_audit_watch_verify",
+                    "gallery_watch_receipt":
+                        first["watch_receipt"]}))
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(payload)["valid"])
+        # GET pure-read: payload POST-only refused; bare GET
+        # watch is a named rung_down receipt, publishes nil.
+        for query in ({"action": "gallery_audit_watch",
+                       "publish_packet": "{}"},
+                      {"action": "gallery_audit_watch",
+                       "previous_gallery_watch": "{}"},
+                      {"action": "gallery_audit_watch_verify",
+                       "gallery_watch_receipt": "{}"}):
+            with self.assertRaises(HttpError) as caught:
+                handler.h_devon_world_render(
+                    FakeRequest("GET", query))
+            self.assertEqual(caught.exception.status, 400)
+            self.assertIn("POST-only",
+                          caught.exception.message)
+        status, _ctype, payload = \
+            handler.h_devon_world_render(FakeRequest(
+                "GET", {"action": "gallery_audit_watch"}))
+        self.assertEqual(status, 200)
+        bare = json.loads(payload)
+        self.assertEqual(bare["event_names"], ["rung_down"])
+        self.assertFalse(bare["published"])
+        # Register parity: MEM_READ, receipt output, JSON strs.
+        captured = {}
+
+        class Registry:
+            def register(self, name, **kw):
+                captured.update(kw)
+                captured["name"] = name
+
+                def deco(fn):
+                    captured["func"] = fn
+                    return fn
+                return deco
+
+        import enum
+        import sys
+        import types
+        policy = types.ModuleType("nomorals.core.policy")
+        policy.Capability = enum.Enum(
+            "Capability", ["MEDIA", "MEM_READ"])
+        core = types.ModuleType("nomorals.core")
+        core.policy = policy
+        saved = {name: sys.modules.get(name) for name in
+                 ("nomorals.core", "nomorals.core.policy")}
+        sys.modules["nomorals.core"] = core
+        sys.modules["nomorals.core.policy"] = policy
+        try:
+            kernel.register(Registry())
+        finally:
+            for name, module in saved.items():
+                if module is None:
+                    sys.modules.pop(name, None)
+                else:
+                    sys.modules[name] = module
+        for action in ("gallery_audit_watch",
+                       "gallery_audit_watch_verify"):
+            self.assertEqual(
+                captured["action_capabilities"][action].name,
+                "MEM_READ")
+        self.assertIn("previous_gallery_watch",
+                      captured["parameters"])
+        self.assertIn(
+            "render.gallery_audit_watch_receipt",
+            captured["metadata"]["graph"]["outputs"])
+        watched = captured["func"](
+            action="gallery_audit_watch",
+            publish_packet=json.dumps(out["publish_packet"]),
+            gallery_manifest=json.dumps(
+                out["gallery_manifest"]))
+        self.assertEqual(watched["event_names"], ["baseline"])
+        self.assertFalse(watched["published"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -36,7 +36,8 @@ color, depth-sorts by z, and projects through the camera.
 
 Actions: describe | validate | simulate | render | replay | ask |
 bridge | frames | animate | gallery |
-gallery_verify | gallery_audit | gallery_audit_verify.
+gallery_verify | gallery_audit | gallery_audit_verify |
+gallery_audit_watch | gallery_audit_watch_verify.
 Bridge converts a living_world
 snapshot/status payload (or a world id when that organ is in tree)
 into a kernel scene; frames renders successive snapshots as
@@ -85,8 +86,14 @@ thumbnail binding, unavailable naming, forged deployed/
 published as critical findings in a closed vocabulary, secret/
 path echo refusal, escaped digest, hash-bound audit receipt;
 gallery_audit_verify recomputes that receipt (and re-audits
-when packet+manifest ride along). Plain words: "audit publish
-packet" / "audit bouncing balls gallery" with the packet.
+when packet+manifest ride along). gallery_audit_watch compares
+one audit poll against caller-owned previous receipt
+hash-verified strict under sealed/hashed thresholds
+(baseline/no_change/new_finding/finding_resolved/
+provision_regression/forged_claim/recovered/rung_down),
+receipt-only, verify re-derives. Plain words: "audit publish
+packet" / "audit bouncing balls gallery" / "watch gallery
+audit" with the packet (POST-only).
 Plain words build procedural scenes from a seed: "render a bouncing
 ball scene", "make a solar system seed 7", "render a city skyline
 at night", "simulate rain over a skyline for 120 steps as ascii",
@@ -131,7 +138,8 @@ ENGINE_VERSION = "world-kernel/1"
 ACTIONS = ("describe", "validate", "simulate", "render",
            "replay", "ask", "bridge", "frames", "animate",
            "gallery", "gallery_verify", "gallery_audit",
-           "gallery_audit_verify")
+           "gallery_audit_verify", "gallery_audit_watch",
+           "gallery_audit_watch_verify")
 ANIMATION_FORMATS = ("animated_svg", "ascii_filmstrip",
                      "json_manifest", "gif", "png_sequence",
                      "avi", "wav", "webm", "mp4")
@@ -4750,6 +4758,495 @@ def _gallery_audit_verify(receipt: Any, packet: Any = None,
                      "cannot issue"}
 
 
+# ------------------------------------------------------------------
+# Gallery audit watch: one gallery_audit poll compared against
+# caller-owned previous state.  Previous receipt hash-verified
+# strict (tampered state refused named), thresholds sealed into
+# a hashed spec, result receipt-only: no scheduler, no
+# persistence, no publish/deploy, no external send.  A forged
+# deployed/published claim alarms every poll; provision
+# regression (exported -> unavailable) is named, never rounded
+# up; the unkeyed hash proves internal consistency only.
+# Packet/manifest/receipt payloads stay POST-only.
+# ------------------------------------------------------------------
+
+GALLERY_AUDIT_WATCH_FORMAT = "world-gallery-audit-watch/1"
+GALLERY_AUDIT_WATCH_EVENTS = (
+    "baseline", "no_change", "new_finding", "finding_resolved",
+    "provision_regression", "forged_claim", "recovered",
+    "rung_down")
+MAX_GALLERY_WATCH_LABEL = 80
+_FORGED_CLAIM_CODES = frozenset({
+    "deployed_claim_forged", "published_claim_forged",
+    "publish_status_claim_forged", "provision_claimed_encoded",
+    "unavailable_payload_present"})
+
+
+def _gallery_watch_spec(label: Any, severities: Any,
+                        require_formats: Any) -> dict[str, Any]:
+    if label is None:
+        label = ""
+    if not isinstance(label, str) \
+            or len(label.strip()) > MAX_GALLERY_WATCH_LABEL:
+        raise ValueError(
+            "gallery_watch_label must be a string of "
+            f"<= {MAX_GALLERY_WATCH_LABEL} chars")
+    if _audit_secret_field(label, "gallery_watch_label") \
+            or re.search(
+                r"(?i)\b(?:token|password|passwd|secret|"
+                r"api[_-]?key)\s*[:=]\s*\S{8,}", label):
+        raise ValueError(
+            "gallery_watch_label carries a secret or path; "
+            "refused and never echoed")
+    if severities is None or severities == "":
+        chosen = ["critical", "high"]
+    elif isinstance(severities, str):
+        chosen = [p.strip() for p in severities.split(",")
+                  if p.strip()]
+    elif isinstance(severities, (list, tuple)):
+        chosen = list(severities)
+    else:
+        chosen = []
+    if not chosen or len(set(chosen)) != len(chosen) or any(
+            s not in AUDIT_SEVERITIES for s in chosen):
+        raise ValueError(
+            "gallery_watch_finding_severities must be a "
+            "duplicate-free subset of "
+            f"{list(AUDIT_SEVERITIES)}")
+    if require_formats is None or require_formats == "":
+        required: list[str] = []
+    elif isinstance(require_formats, str):
+        required = [p.strip() for p in
+                    require_formats.split(",") if p.strip()]
+    elif isinstance(require_formats, (list, tuple)):
+        required = list(require_formats)
+    else:
+        required = ["__invalid__"]
+    required = [_GALLERY_ALIASES.get(f, f) for f in required]
+    if len(set(required)) != len(required) or any(
+            f not in GALLERY_FORMATS for f in required):
+        raise ValueError(
+            "gallery_watch_require_formats must be a "
+            "duplicate-free subset of "
+            f"{list(GALLERY_FORMATS)}")
+    spec = {
+        "label": label.strip(),
+        "finding_severities": [
+            s for s in AUDIT_SEVERITIES if s in chosen],
+        "require_formats": [
+            f for f in GALLERY_FORMATS if f in required],
+    }
+    spec["spec_hash"] = _hash(spec)
+    return spec
+
+
+def _gallery_watch_snapshot(receipt: dict) -> dict[str, Any]:
+    by_code: dict[str, int] = {}
+    for row in receipt.get("findings") or []:
+        if isinstance(row, dict) and row.get("code"):
+            by_code[row["code"]] = by_code.get(row["code"], 0) + 1
+    return {
+        "audit_hash": receipt.get("audit_hash"),
+        "packet_hash": receipt.get("packet_hash"),
+        "gallery_manifest_hash":
+            receipt.get("gallery_manifest_hash"),
+        "chain_hash": receipt.get("chain_hash"),
+        "verdict": receipt.get("verdict"),
+        "valid": receipt.get("valid"),
+        "severity_counts": dict(
+            receipt.get("severity_counts") or {}),
+        "findings_by_code": by_code,
+        "exported_formats": list(
+            receipt.get("exported_formats") or []),
+        "unavailable_formats": list(
+            receipt.get("unavailable_formats") or []),
+        "entries_checked": receipt.get("entries_checked"),
+        "payloads_rehashed": receipt.get("payloads_rehashed"),
+        "total_export_bytes": receipt.get("total_export_bytes"),
+        "forged_claim": any(
+            by_code.get(c, 0) > 0 for c in _FORGED_CLAIM_CODES),
+        "deployed": False, "published": False,
+    }
+
+
+def _validate_gallery_watch_snapshot(snap: Any) -> dict | None:
+    if not isinstance(snap, dict):
+        return None
+    by_code = snap.get("findings_by_code")
+    counts = snap.get("severity_counts")
+    if not isinstance(by_code, dict) \
+            or not isinstance(counts, dict):
+        return None
+    derived = {sev: 0 for sev in AUDIT_SEVERITIES}
+    for code, n in by_code.items():
+        if code not in AUDIT_FINDING_SEVERITY \
+                or isinstance(n, bool) \
+                or not isinstance(n, int) or not 0 < n <= 100_000:
+            return None
+        derived[AUDIT_FINDING_SEVERITY[code]] += n
+    if counts != derived:
+        return None
+    verdict = ("critical" if derived["critical"]
+               else "failed" if derived["high"]
+               else "warnings" if derived["medium"]
+               or derived["low"] else "clean")
+    if snap.get("verdict") != verdict \
+            or snap.get("valid") is not (
+                verdict in ("clean", "warnings")):
+        return None
+    for field in ("exported_formats", "unavailable_formats"):
+        value = snap.get(field)
+        if not isinstance(value, list) or any(
+                f not in GALLERY_FORMATS for f in value) \
+                or len(set(value)) != len(value):
+            return None
+    if set(snap["exported_formats"]) & set(
+            snap["unavailable_formats"]):
+        return None
+    if snap.get("forged_claim") is not any(
+            by_code.get(c, 0) > 0 for c in _FORGED_CLAIM_CODES):
+        return None
+    if snap.get("deployed") is not False \
+            or snap.get("published") is not False:
+        return None
+    if not isinstance(snap.get("audit_hash"), str) \
+            or not re.fullmatch(r"[0-9a-f]{64}",
+                                snap["audit_hash"]):
+        return None
+    return snap
+
+
+def _parse_previous_gallery_watch(previous: Any
+                                  ) -> tuple[dict | None,
+                                              str | None]:
+    previous, problem = _audit_unwrap(
+        previous, "previous_gallery_watch")
+    if problem:
+        return None, problem
+    if isinstance(previous, dict) and isinstance(
+            previous.get("watch_receipt"), dict):
+        previous = previous["watch_receipt"]
+    if not isinstance(previous, dict):
+        return None, ("previous_gallery_watch must be an "
+                      "object or its JSON")
+    field = _audit_secret_field(
+        previous, "previous_gallery_watch")
+    if field:
+        return None, (f"{field} carries a secret or "
+                      "filesystem path; refused, never echoed")
+    if previous.get("kind") == GALLERY_AUDIT_WATCH_FORMAT:
+        core = {k: v for k, v in previous.items()
+                if k != "watch_hash"}
+        if _hash(core) != previous.get("watch_hash"):
+            return None, ("previous_gallery_watch receipt "
+                          "hash mismatch; tampered state "
+                          "refused, never compared unverified")
+        snap = _validate_gallery_watch_snapshot(
+            previous.get("snapshot"))
+        if snap is None and not previous.get("rung_down"):
+            return None, ("previous_gallery_watch snapshot "
+                          "inconsistent with the closed "
+                          "finding vocabulary; refused")
+        return {"snapshot": snap,
+                "previous_hash": previous["watch_hash"],
+                "spec_hash": (previous.get("spec") or {}).get(
+                    "spec_hash"),
+                "rung_down": bool(previous.get("rung_down"))}, None
+    if previous.get("kind") == "world-gallery-audit/1" \
+            or isinstance(previous.get("audit_receipt"), dict):
+        receipt = previous.get("audit_receipt") or previous
+        verified = _gallery_audit_verify(receipt)
+        if not verified.get("valid"):
+            return None, ("previous_gallery_watch audit "
+                          "receipt does not recompute "
+                          f"({', '.join(verified['findings'])}); "
+                          "refused, never compared unverified")
+        snap = _gallery_watch_snapshot(receipt)
+        if _validate_gallery_watch_snapshot(snap) is None:
+            return None, ("previous_gallery_watch audit "
+                          "snapshot inconsistent; refused")
+        return {"snapshot": snap,
+                "previous_hash": receipt["audit_hash"],
+                "spec_hash": None, "rung_down": False}, None
+    return None, ("previous_gallery_watch carries no "
+                  f"{GALLERY_AUDIT_WATCH_FORMAT} or "
+                  "world-gallery-audit/1 receipt; refused")
+
+
+def _gallery_watch_events(spec: dict, prev: dict | None,
+                          snap: dict | None,
+                          rung_reason: str | None
+                          ) -> list[dict[str, Any]]:
+    events: list[dict[str, Any]] = []
+
+    def emit(name: str, **detail: Any) -> None:
+        assert name in GALLERY_AUDIT_WATCH_EVENTS, name
+        events.append({"event": name, **detail})
+
+    if rung_reason is not None or snap is None:
+        emit("rung_down", reason=rung_reason or "no_current_audit",
+             comparison_claimed=False,
+             carried_snapshot=prev is not None
+             and prev.get("snapshot") is not None)
+        return events
+    if snap["forged_claim"]:
+        emit("forged_claim",
+             codes=sorted(c for c in _FORGED_CLAIM_CODES
+                          if snap["findings_by_code"].get(c)),
+             note="deployed/published/provision claim forged; "
+                  "alarms every poll, never echoed as fact")
+    missing_required = [f for f in spec["require_formats"]
+                        if f not in snap["exported_formats"]]
+    if prev is None or prev.get("snapshot") is None:
+        if prev is not None and prev.get("rung_down") \
+                and snap["verdict"] == "clean" \
+                and not snap["forged_claim"] \
+                and not missing_required:
+            emit("recovered",
+                 note="previous poll rung-down, audit clean "
+                      "again; no baseline was carried")
+        else:
+            emit("baseline", verdict=snap["verdict"],
+                 exported_formats=snap["exported_formats"],
+                 unavailable_formats=
+                 snap["unavailable_formats"],
+                 missing_required_formats=missing_required,
+                 note="first comparable poll; caller owns "
+                      "this receipt as previous state")
+        return events
+    before = prev["snapshot"]
+    gated = set(spec["finding_severities"])
+    new_codes, resolved_codes, below = [], [], []
+    for code in sorted(set(before["findings_by_code"])
+                       | set(snap["findings_by_code"])):
+        was = before["findings_by_code"].get(code, 0)
+        now_n = snap["findings_by_code"].get(code, 0)
+        # Info honesty rows (provision_required_honest) are
+        # state, not findings to alarm/resolve on.
+        if AUDIT_FINDING_SEVERITY[code] == "info":
+            continue
+        if now_n > was:
+            row = {"code": code,
+                   "severity": AUDIT_FINDING_SEVERITY[code],
+                   "was": was, "now": now_n}
+            (new_codes if row["severity"] in gated
+             else below).append(row)
+        elif now_n < was:
+            resolved_codes.append(
+                {"code": code, "was": was, "now": now_n})
+    if new_codes:
+        emit("new_finding", findings=new_codes,
+             below_severity=below)
+    if resolved_codes:
+        emit("finding_resolved", findings=resolved_codes)
+    regressed = [f for f in before["exported_formats"]
+                 if f in snap["unavailable_formats"]
+                 or f not in snap["exported_formats"]]
+    newly_missing = [f for f in missing_required
+                     if f in before["exported_formats"]]
+    if regressed or newly_missing:
+        emit("provision_regression",
+             regressed_formats=sorted(set(regressed)),
+             missing_required_formats=missing_required,
+             note="a format that exported before is now "
+                  "unavailable/absent; named, never rounded "
+                  "up to exported")
+    elif missing_required:
+        emit("provision_regression",
+             regressed_formats=[],
+             missing_required_formats=missing_required,
+             note="required format not exported at the "
+                  "sealed spec; provision honesty, not a "
+                  "renamed container")
+    if prev.get("rung_down") and snap["verdict"] == "clean" \
+            and not snap["forged_claim"] \
+            and not missing_required:
+        emit("recovered",
+             note="previous poll rung-down, audit verdict "
+                  "clean and forged claim cleared")
+    if not events:
+        emit("no_change", verdict=snap["verdict"],
+             exported_formats=snap["exported_formats"],
+             unavailable_formats=snap["unavailable_formats"],
+             below_severity_new=below,
+             note="no gated change; unavailable formats "
+                  "stay named, deployed/published false")
+    return events
+
+
+def _gallery_audit_watch(packet: Any, manifest: Any,
+                         audit_receipt: Any,
+                         previous_gallery_watch: Any,
+                         label: Any, severities: Any,
+                         require_formats: Any
+                         ) -> dict[str, Any]:
+    try:
+        spec = _gallery_watch_spec(label, severities,
+                                   require_formats)
+    except ValueError as exc:
+        return _bad(str(exc))
+    prev = None
+    if previous_gallery_watch not in (None, ""):
+        prev, problem = _parse_previous_gallery_watch(
+            previous_gallery_watch)
+        if problem:
+            return _bad(problem)
+    snap = None
+    rung_reason = None
+    receipt = None
+    if audit_receipt not in (None, ""):
+        verified = _gallery_audit_verify(
+            audit_receipt, packet, manifest)
+        raw = audit_receipt
+        if isinstance(raw, dict) and isinstance(
+                raw.get("audit_receipt"), dict):
+            raw = raw["audit_receipt"]
+        raw, problem = _audit_unwrap(raw, "audit_receipt")
+        if problem or not verified.get("ok") \
+                or not verified.get("valid"):
+            rung_reason = "current_audit_hash_inconsistent"
+        else:
+            receipt = raw
+    elif packet not in (None, ""):
+        audit = _gallery_audit(packet, manifest)
+        if not audit.get("ok"):
+            rung_reason = "current_audit_underivable"
+        else:
+            receipt = audit["audit_receipt"]
+    else:
+        rung_reason = "no_current_audit_supplied_post_only_packet"
+    if receipt is not None:
+        snap = _gallery_watch_snapshot(receipt)
+        if _validate_gallery_watch_snapshot(snap) is None:
+            snap = None
+            rung_reason = "current_audit_snapshot_inconsistent"
+    events = _gallery_watch_events(spec, prev, snap, rung_reason)
+    event_names = [e["event"] for e in events]
+    carried = snap
+    if carried is None and prev is not None:
+        carried = prev.get("snapshot")
+    spec_changed = bool(
+        prev is not None and prev.get("spec_hash")
+        and prev["spec_hash"] != spec["spec_hash"])
+    core = {
+        "kind": GALLERY_AUDIT_WATCH_FORMAT,
+        "spec": spec,
+        "previous_hash": prev["previous_hash"] if prev else None,
+        "previous_snapshot":
+            prev.get("snapshot") if prev else None,
+        "previous_rung_down":
+            bool(prev and prev.get("rung_down")),
+        "snapshot": carried,
+        "rung_down": rung_reason is not None,
+        "rung_reason": rung_reason,
+        "spec_changed": spec_changed,
+        "events": events, "event_names": event_names,
+        "delivery": "receipt_only_no_external_send",
+        "deployed": False, "published": False,
+        "publish_status": "not_published",
+        "proof": "receipt-only comparison over caller-supplied "
+                 "audit evidence; unkeyed hash consistency, "
+                 "not authenticity, deployment or publication",
+    }
+    receipt_out = {**core, "watch_hash": _hash(core)}
+    return {"ok": True, "action": "gallery_audit_watch",
+            "valid": rung_reason is None
+            and not (carried or {}).get("forged_claim"),
+            "events": events, "event_names": event_names,
+            "event_vocabulary":
+                list(GALLERY_AUDIT_WATCH_EVENTS),
+            "snapshot": carried,
+            "previous_hash": core["previous_hash"],
+            "spec": spec, "spec_changed": spec_changed,
+            "rung_down": rung_reason is not None,
+            "watch_receipt": receipt_out,
+            "watch_hash": receipt_out["watch_hash"],
+            "delivery": "receipt_only_no_external_send",
+            "deployed": False, "published": False,
+            "publish_status": "not_published",
+            "digest": ("gallery audit watch: "
+                       + ", ".join(event_names)
+                       + "; receipt-only, deployed=false "
+                         "published=false"),
+            "proof": core["proof"]}
+
+
+def _gallery_audit_watch_verify(watch_receipt: Any
+                                ) -> dict[str, Any]:
+    """Re-derive a watch receipt: hash, spec seal, snapshot
+    consistency, events recomputed from bound snapshots."""
+    receipt, problem = _audit_unwrap(
+        watch_receipt, "gallery_watch_receipt")
+    if problem:
+        return _bad(problem)
+    if isinstance(receipt, dict) and isinstance(
+            receipt.get("watch_receipt"), dict):
+        receipt = receipt["watch_receipt"]
+    if not isinstance(receipt, dict) \
+            or receipt.get("kind") != GALLERY_AUDIT_WATCH_FORMAT:
+        return _bad(
+            "gallery_watch_receipt must be a "
+            f"{GALLERY_AUDIT_WATCH_FORMAT} from "
+            "action=gallery_audit_watch (POST-only)")
+    field = _audit_secret_field(receipt, "gallery_watch_receipt")
+    if field:
+        return _bad(
+            f"{field} carries a secret or filesystem path; "
+            "verify refuses and never echoes it")
+    findings: list[str] = []
+    core = {k: v for k, v in receipt.items()
+            if k != "watch_hash"}
+    if _hash(core) != receipt.get("watch_hash"):
+        findings.append("watch_hash_mismatch")
+    spec = receipt.get("spec") or {}
+    sealed = {k: v for k, v in spec.items()
+              if k != "spec_hash"}
+    if spec.get("spec_hash") != _hash(sealed):
+        findings.append("spec_seal_mismatch")
+    if receipt.get("deployed") is not False:
+        findings.append("deployed_claim_forged")
+    if receipt.get("published") is not False:
+        findings.append("published_claim_forged")
+    if receipt.get("publish_status") != "not_published":
+        findings.append("publish_status_claim_forged")
+    if receipt.get("delivery") != "receipt_only_no_external_send":
+        findings.append("delivery_claim_forged")
+    snap = receipt.get("snapshot")
+    if snap is not None \
+            and _validate_gallery_watch_snapshot(snap) is None:
+        findings.append("snapshot_inconsistent")
+    prev_snap = receipt.get("previous_snapshot")
+    if prev_snap is not None \
+            and _validate_gallery_watch_snapshot(
+                prev_snap) is None:
+        findings.append("previous_snapshot_inconsistent")
+    if not findings:
+        prev = None
+        if receipt.get("previous_hash") is not None:
+            prev = {"snapshot": prev_snap,
+                    "previous_hash": receipt["previous_hash"],
+                    "spec_hash": None,
+                    "rung_down": bool(
+                        receipt.get("previous_rung_down"))}
+        current = None if receipt.get("rung_down") else snap
+        events = _gallery_watch_events(
+            spec, prev, current, receipt.get("rung_reason"))
+        if events != receipt.get("events") or [
+                e["event"] for e in events] != receipt.get(
+                    "event_names"):
+            findings.append("events_do_not_rederive")
+    valid = not findings
+    return {"ok": True, "action": "gallery_audit_watch_verify",
+            "valid": valid, "findings": findings,
+            "event_names": receipt.get("event_names"),
+            "watch_hash": receipt.get("watch_hash"),
+            "deployed": False, "published": False,
+            "publish_status": "not_published",
+            "proof": "watch receipt re-derived; deployment "
+                     "requires a host receipt this organ "
+                     "cannot issue"}
+
+
 def _run_gallery(animate_one, formats, *, poster_index,
                  thumbnail_width, thumbnail_height, title,
                  fps, pixel_width, pixel_height):
@@ -4904,6 +5401,17 @@ def parse_ask(text: str) -> dict[str, Any]:
     if low in ("describe world kernel", "world kernel contracts",
                "what can world render do"):
         return {"action": "describe"}
+    if re.search(r"\bwatch\b", low) and (
+            re.search(r"\bgallery\b", low)
+            or re.search(r"\bpublish\b", low)
+            or re.search(r"\bpacket\b", low)) and (
+            re.search(r"\baudit\b", low)
+            or re.search(r"\bgallery\b", low)):
+        # Watch names the action; packet/previous payloads
+        # ride POST-only, plain words publish nothing.
+        if re.search(r"\b(verify|recompute)\b", low):
+            return {"action": "gallery_audit_watch_verify"}
+        return {"action": "gallery_audit_watch"}
     if re.search(r"\baudit\b", low) and (
             re.search(r"\bgallery\b", low)
             or re.search(r"\bpublish\b", low)
@@ -5170,7 +5678,12 @@ def world_render(action: str = "describe", scene: Any = None,
                  publish_title: str | None = None,
                  publish_packet: Any = None,
                  gallery_manifest: Any = None,
-                 audit_receipt: Any = None
+                 audit_receipt: Any = None,
+                 previous_gallery_watch: Any = None,
+                 gallery_watch_receipt: Any = None,
+                 gallery_watch_label: Any = None,
+                 gallery_watch_finding_severities: Any = None,
+                 gallery_watch_require_formats: Any = None
                  ) -> dict[str, Any]:
     # steps=None (or -1 from tool/HTTP surfaces) means the action
     # default: 120 for scene actions, 0 for bridge/frames/animate
@@ -5185,7 +5698,8 @@ def world_render(action: str = "describe", scene: Any = None,
         steps = 0 if action in BRIDGE_ACTIONS + (
             "animate", "gallery", "gallery_verify",
             "gallery_audit",
-            "gallery_audit_verify") else 120
+            "gallery_audit_verify", "gallery_audit_watch",
+            "gallery_audit_watch_verify") else 120
     if action == "ask":
         parsed = parse_ask(text)
         if parsed.get("ok") is False:
@@ -5205,7 +5719,15 @@ def world_render(action: str = "describe", scene: Any = None,
             ("publish_title", publish_title),
             ("publish_packet", publish_packet),
             ("gallery_manifest", gallery_manifest),
-            ("audit_receipt", audit_receipt))
+            ("audit_receipt", audit_receipt),
+            ("previous_gallery_watch",
+             previous_gallery_watch),
+            ("gallery_watch_receipt", gallery_watch_receipt),
+            ("gallery_watch_label", gallery_watch_label),
+            ("gallery_watch_finding_severities",
+             gallery_watch_finding_severities),
+            ("gallery_watch_require_formats",
+             gallery_watch_require_formats))
             if value is not None and value != ""}
         return world_render(**{**parsed, **extra,
                                "cols": cols, "rows": rows})
@@ -5257,6 +5779,10 @@ def world_render(action: str = "describe", scene: Any = None,
                              list(AUDIT_SEVERITIES),
                          "audit_finding_codes": sorted(
                              AUDIT_FINDING_SEVERITY),
+                         "gallery_audit_watch_events":
+                             list(GALLERY_AUDIT_WATCH_EVENTS),
+                         "max_gallery_watch_label":
+                             MAX_GALLERY_WATCH_LABEL,
                          "verify_timeout_s": VERIFY_TIMEOUT_S},
                 "animation_formats": list(ANIMATION_FORMATS),
                 "mp4": _provision_contract("mp4"),
@@ -5378,6 +5904,22 @@ def world_render(action: str = "describe", scene: Any = None,
                                      "with packet+manifest); "
                                      "deployed/published "
                                      "always False",
+                    "gallery_audit_watch":
+                        "one gallery_audit poll vs "
+                        "caller-owned previous receipt "
+                        "hash-verified strict, thresholds "
+                        "sealed/hashed (label, finding "
+                        "severities, required formats), "
+                        "events baseline/no_change/"
+                        "new_finding/finding_resolved/"
+                        "provision_regression/forged_claim/"
+                        "recovered/rung_down, receipt-only "
+                        "no scheduler/persistence/publish/"
+                        "external send, "
+                        "gallery_audit_watch_verify "
+                        "re-derives; packet/manifest/"
+                        "previous/receipt POST-only, "
+                        "deployed/published always False",
                     "provision": "webm (libvpx-vp9+libopus) "
                                  "and mp4 (libx264+aac) probe "
                                  "ffmpeg/ffprobe version + "
@@ -5431,18 +5973,43 @@ def world_render(action: str = "describe", scene: Any = None,
                     f"action=gallery, not action={action!r} "
                     "(refused, never silently ignored)")
     if action not in ("gallery_verify", "gallery_audit",
-                      "gallery_audit_verify") and (
+                      "gallery_audit_verify",
+                      "gallery_audit_watch",
+                      "gallery_audit_watch_verify") and (
             publish_packet not in (None, "")
             or gallery_manifest not in (None, "")):
         return _bad("publish_packet/gallery_manifest only "
                     "apply to action=gallery_verify/"
-                    "gallery_audit/gallery_audit_verify, not "
+                    "gallery_audit/gallery_audit_verify/"
+                    "gallery_audit_watch, not "
                     f"action={action!r} (refused, never "
                     "silently ignored)")
-    if action != "gallery_audit_verify" and audit_receipt \
-            not in (None, ""):
+    if action not in ("gallery_audit_verify",
+                      "gallery_audit_watch") \
+            and audit_receipt not in (None, ""):
         return _bad("audit_receipt only applies to "
-                    "action=gallery_audit_verify, not "
+                    "action=gallery_audit_verify/"
+                    "gallery_audit_watch, not "
+                    f"action={action!r} (refused, never "
+                    "silently ignored)")
+    if action != "gallery_audit_watch" and (
+            previous_gallery_watch not in (None, "")
+            or gallery_watch_label not in (None, "")
+            or gallery_watch_finding_severities
+            not in (None, "")
+            or gallery_watch_require_formats
+            not in (None, "")):
+        return _bad("previous_gallery_watch/"
+                    "gallery_watch_label/"
+                    "gallery_watch_finding_severities/"
+                    "gallery_watch_require_formats only "
+                    "apply to action=gallery_audit_watch, "
+                    f"not action={action!r} (refused, never "
+                    "silently ignored)")
+    if action != "gallery_audit_watch_verify" and \
+            gallery_watch_receipt not in (None, ""):
+        return _bad("gallery_watch_receipt only applies to "
+                    "action=gallery_audit_watch_verify, not "
                     f"action={action!r} (refused, never "
                     "silently ignored)")
     if action == "gallery_verify":
@@ -5452,6 +6019,15 @@ def world_render(action: str = "describe", scene: Any = None,
     if action == "gallery_audit_verify":
         return _gallery_audit_verify(
             audit_receipt, publish_packet, gallery_manifest)
+    if action == "gallery_audit_watch":
+        return _gallery_audit_watch(
+            publish_packet, gallery_manifest, audit_receipt,
+            previous_gallery_watch, gallery_watch_label,
+            gallery_watch_finding_severities,
+            gallery_watch_require_formats)
+    if action == "gallery_audit_watch_verify":
+        return _gallery_audit_watch_verify(
+            gallery_watch_receipt)
     if action in ("animate", "gallery"):
         if action == "gallery" and animation_format \
                 != "animated_svg":
@@ -5884,12 +6460,20 @@ def register(registry: Any) -> None:
             "deployed/published critical, closed finding "
             "vocabulary, secret/path echo refused, escaped "
             "digest, hash receipt; gallery_audit_verify "
-            "recomputes the receipt. Plain words: 'audit "
-            "publish packet'. "
+            "recomputes the receipt. gallery_audit_watch "
+            "compares one audit poll vs caller-owned "
+            "previous receipt hash-verified strict under "
+            "sealed/hashed thresholds (baseline/no_change/"
+            "new_finding/finding_resolved/"
+            "provision_regression/forged_claim/recovered/"
+            "rung_down), receipt-only, verify re-derives. "
+            "Plain words: 'audit publish packet', 'watch "
+            "gallery audit'. "
             "Actions: describe|validate|simulate|"
             "render|replay|ask|bridge|frames|animate|"
             "gallery|gallery_verify|gallery_audit|"
-            "gallery_audit_verify. Local "
+            "gallery_audit_verify|gallery_audit_watch|"
+            "gallery_audit_watch_verify. Local "
             "deterministic simulation, never observation."),
         capability=Capability.MEDIA,
         action_capabilities={
@@ -5906,6 +6490,9 @@ def register(registry: Any) -> None:
             "gallery_verify": Capability.MEM_READ,
             "gallery_audit": Capability.MEM_READ,
             "gallery_audit_verify": Capability.MEM_READ,
+            "gallery_audit_watch": Capability.MEM_READ,
+            "gallery_audit_watch_verify":
+                Capability.MEM_READ,
         },
         needs_brain=False,
         annotations={"idempotent": True, "open_world": False},
@@ -5929,7 +6516,8 @@ def register(registry: Any) -> None:
                         "render.poster",
                         "render.thumbnail",
                         "render.publish_packet",
-                        "render.gallery_audit_receipt"],
+                        "render.gallery_audit_receipt",
+                        "render.gallery_audit_watch_receipt"],
             "cost": ["local"],
             "latency": ["local"],
             "idempotency": "true",
@@ -5939,7 +6527,9 @@ def register(registry: Any) -> None:
             "action": "str — describe|validate|simulate|render|"
                       "replay|ask|bridge|frames|animate|gallery|"
                       "gallery_verify|gallery_audit|"
-                      "gallery_audit_verify",
+                      "gallery_audit_verify|"
+                      "gallery_audit_watch|"
+                      "gallery_audit_watch_verify",
             "scene": "str — scene JSON (entities/lights/camera/"
                      "bounds/gravity/time)",
             "preset": "str — bouncing|orbit|skyline|rain|pendulum|"
@@ -6013,6 +6603,18 @@ def register(registry: Any) -> None:
                              "recompute (gallery_audit_"
                              "verify); valid never means "
                              "deployed/published",
+            "previous_gallery_watch":
+                "str — previous watch/audit receipt JSON "
+                "(gallery_audit_watch, POST-only)",
+            "gallery_watch_receipt":
+                "str — watch receipt JSON to re-derive "
+                "(gallery_audit_watch_verify, POST-only)",
+            "gallery_watch_label":
+                "str — watch label <=80 (sealed in spec)",
+            "gallery_watch_finding_severities":
+                "str — csv severities gating new_finding",
+            "gallery_watch_require_formats":
+                "str — csv formats that must stay exported",
         },
         examples=["render a bouncing ball scene",
                   "make a solar system seed 7",
@@ -6028,7 +6630,8 @@ def register(registry: Any) -> None:
                   "export bouncing balls as mp4",
                   "export bouncing balls gallery",
                   "publish packet for bouncing balls",
-                  "audit publish packet"],
+                  "audit publish packet",
+                  "watch gallery audit"],
     )
     def world_render_tool(
             action: str = "describe", scene: str = "",
@@ -6052,7 +6655,13 @@ def register(registry: Any) -> None:
             publish_title: str = "",
             publish_packet: str = "",
             gallery_manifest: str = "",
-            audit_receipt: str = "") -> dict[str, Any]:
+            audit_receipt: str = "",
+            previous_gallery_watch: str = "",
+            gallery_watch_receipt: str = "",
+            gallery_watch_label: str = "",
+            gallery_watch_finding_severities: str = "",
+            gallery_watch_require_formats: str = ""
+            ) -> dict[str, Any]:
         return world_render(
             action=action, scene=scene or None, preset=preset,
             seed=seed, steps=steps, format=format, text=text,
@@ -6075,4 +6684,13 @@ def register(registry: Any) -> None:
             publish_title=publish_title or None,
             publish_packet=publish_packet or None,
             gallery_manifest=gallery_manifest or None,
-            audit_receipt=audit_receipt or None)
+            audit_receipt=audit_receipt or None,
+            previous_gallery_watch=
+            previous_gallery_watch or None,
+            gallery_watch_receipt=
+            gallery_watch_receipt or None,
+            gallery_watch_label=gallery_watch_label or None,
+            gallery_watch_finding_severities=
+            gallery_watch_finding_severities or None,
+            gallery_watch_require_formats=
+            gallery_watch_require_formats or None)
