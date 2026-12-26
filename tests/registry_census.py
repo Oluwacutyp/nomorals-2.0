@@ -366,6 +366,19 @@ GRAPH_UNKNOWN_CEILING = {
 #: --apply/--write/--out, never writes the census, and never
 #: raises a ceiling; unkeyed sha256 is consistency, not
 #: authenticity, named in every ledger.
+#: Ceiling-pin audit watch (stacked on PR #135): the pin is still
+#: owed, so the ceiling stays None. What lands instead is
+#: nomorals/tools/ceiling_pin_audit_watch.py, the watch over the
+#: PR #135 ledger: a sealed spec (watch id, optional plan,
+#: stale/burst thresholds, enabled events), caller-owned previous
+#: receipt hash-verified before it is trusted, and eight derived
+#: events - baseline, no_change, new_entry, replay_attempt,
+#: tamper_detected, chain_break, stale_trail, recovered - with
+#: last-good state never moving backward. Delivery is
+#: receipt-only (no external send, no --send/--apply/--write/
+#: --out), verify re-derives every field, the census is never
+#: written, and no ceiling is ever raised; unkeyed sha256 is
+#: consistency, not authenticity, named in every receipt.
 SCHEMA_DELEGATED_BASELINE_TOOLS = 16
 SCHEMA_DELEGATED_BASELINE_PARAMS = 171
 SCHEMA_HANDLER_CEILING = {
