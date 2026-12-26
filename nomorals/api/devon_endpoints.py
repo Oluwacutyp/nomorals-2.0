@@ -367,6 +367,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("GET", "/v1/devon/radio", "devon_radio"),
     ("GET", "/v1/devon/card-arena", "devon_card_arena"),
     ("POST", "/v1/devon/card-arena", "devon_card_arena"),
+    ("GET", "/v1/devon/search-everything", "devon_search_everything"),
+    ("POST", "/v1/devon/search-everything", "devon_search_everything"),
     ("POST", "/v1/devon/translate", "devon_translate"),
     ("GET", "/v1/devon/anime", "devon_anime"),
     ("GET", "/v1/devon/shows", "devon_shows"),
@@ -700,6 +702,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/news": "News headlines/search/trending/sources composed from live RSS + topic rung (?category=tech | ?action=search&q=Dangote | ?action=trending | ?action=sources)",
     "GET /v1/devon/radio": "Live radio stations by place/genre/name (?place=Lagos | ?action=search&q=afrobeats | ?action=genres | ?action=places | ?action=near&lat=6.5&lon=3.4 | ?action=station&q=<name>)",
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
+    "GET /v1/devon/search-everything": "Federated search status/sources/search/retrieve/ask paged (?action=search&q=tide&sources=memory,books&fusion=rrf&limit=5&offset=5 | ?action=ask&text=search+everything+for+tide; provenance per hit, searched/skipped named, caps refused not clamped; private sources only with the bearer token, loopback/no-token is public-only audience_restricted)",
+    "POST /v1/devon/search-everything": "Federated search (JSON {action, q, text, sources, types, fusion, mode, limit, offset, since, before, parallel, diversify, deadline_s}; private sources only with the bearer token, loopback/no-token public-only)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
@@ -996,6 +1000,18 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/commitments": "Commitments add/kept/broken/cancel/extract/supersede/correct/note + reads (JSON {action, query, promisee, state, commitment_id, what, deadline, evidence, text, sender, hours, limit, offset}; writes POST-only so promise text, evidence and extracted messages never ride a query string, limit 0 refused and never widened while deadline 0 is a real instant and hours 0 means every open item, garbage types and fields that do not belong to the action named, unparseable deadline refused never silently dropped, symlinked store 403, corrupt store bytes quarantined by name on write, unwritable store 503, organ failure 502)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
+
+
+def _search_everything_http_audience(token: str,
+                                     authorization: str) -> str:
+    """Private federated sources over HTTP only for the bearer
+    token holder. Loopback callers bypass the token gate (the box
+    is the trust boundary for routing), but loopback alone is not
+    a MEM_READ principal: no token presented = restricted,
+    public sources only, private named audience_restricted."""
+    if token and authorization == f"Bearer {token}":
+        return "private"
+    return "restricted"
 
 
 class Request:
@@ -2663,6 +2679,62 @@ class DevonEndpoints:
             raise HttpError(status, code,
                             str(out.get("error")
                                 or "radio failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_search_everything(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import search_everything as search_tool
+
+        # GET reads (status/sources/search/retrieve/ask); query text
+        # in GET is the caller's choice, POST JSON keeps it out of
+        # logs. Caps/refusals live in the organ, never clamped here.
+        params = dict(request.query)
+        if request.handler.command == "POST":
+            body = request.json()
+            params.update({k: v if isinstance(v, (bool, int)) else str(v)
+                           for k, v in body.items()})
+        numbers: dict[str, int] = {}
+        for name, default in (("limit", 10), ("offset", 0),
+                              ("deadline_s", 30)):
+            raw = params.get(name)
+            try:
+                numbers[name] = int(raw) if raw not in (None, "") else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer, got {raw!r}") from None
+        def flag(name: str) -> bool:
+            raw = params.get(name, False)
+            if isinstance(raw, bool):
+                return raw
+            if str(raw).lower() in ("1", "true", "yes"):
+                return True
+            if str(raw).lower() in ("0", "false", "no", ""):
+                return False
+            raise HttpError(400, "bad_input", f"{name} must be a boolean")
+        audience = _search_everything_http_audience(
+            self.config.token,
+            request.headers.get("Authorization") or "")
+        out = search_tool.search_everything(
+            audience=audience,
+            action=str(params.get("action") or "status").strip(),
+            query=str(params.get("q") or params.get("query") or "").strip(),
+            text=str(params.get("text") or "").strip(),
+            sources=params.get("sources") or "",
+            types=params.get("types") or "",
+            fusion=str(params.get("fusion") or "").strip(),
+            mode=str(params.get("mode") or "hybrid").strip(),
+            limit=numbers["limit"], offset=numbers["offset"],
+            since=str(params.get("since") or "").strip(),
+            before=str(params.get("before") or "").strip(),
+            parallel=flag("parallel"), diversify=flag("diversify"),
+            deadline_s=numbers["deadline_s"])
+        if not out.get("ok"):
+            status = {"bad_input": 400,
+                      "audience_restricted": 403}.get(
+                          str(out.get("error_kind")), 502)
+            code = str(out.get("error_kind")) if status in (400, 403) \
+                else "search_everything_failed"
+            raise HttpError(status, code,
+                            str(out.get("error") or "search failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_card_arena(self, request: Request) -> tuple[int, str, bytes]:
