@@ -49,7 +49,7 @@ Legend (ARCHITECTURE.md §12, verbatim): ✅ implemented & tested · 🟡 implem
 status, not a claim that the full suite has been run green — a full sharded
 pytest run is still owed (see [`docs/SUITE_RUNTIME.md`](docs/SUITE_RUNTIME.md)).
 
-**61,273 test functions across 3,095 test files** (61,154/3,094 on main, +119/+1 world-render+bridge+animation+video+audio+webm/mp4+export-gallery+publish-audit+gallery-audit-watch+gallery-audit-watch-delivery+gallery-audit-watch-delivery-audit+gallery-audit-watch-delivery-audit-watch delta-derived); `grep -rhE '^\\s*(async )?def test_' tests | wc -l`;
+**61,283 test functions across 3,095 test files** (61,154/3,094 on main, +119/+1 world-render+bridge+animation+video+audio+webm/mp4+export-gallery+publish-audit+gallery-audit-watch+gallery-audit-watch-delivery+gallery-audit-watch-delivery-audit+gallery-audit-watch-delivery-audit-watch+gallery-audit-watch-delivery-audit-watch-delivery-audit-watch-delivery (hash-verified watch tamper rung-down sender not called, allowlisted masked/hashed targets, sealed policy spec, strict-bool authorize, injected sender only tool/endpoint plan-only named, dedupe/cooldown forged-exempt, hash-chained ack/nack/partial/dead-letter, delivery POST-only verify GET pure-read, deployed/published always false) delta-derived CI-unproven); `grep -rhE '^\\s*(async )?def test_' tests | wc -l`;
 `tests/test_stale_numbers.py` re-derives this and every other count
 quoted here, so a stale number fails the suite). `python3 -m pytest tests`
 — the suite runs offline by default (network calls are mocked); see `tests/taxonomy.py` for the unit/integration/live tier map and the `NM_RUN_INTEGRATION=1` gate for live tests. Suite shape is recorded in [`docs/SUITE_RUNTIME.md`](docs/SUITE_RUNTIME.md).

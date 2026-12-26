@@ -324,5 +324,7 @@ executed 61,972, passed 60,881, failed 0, errors 0,
 skipped 1,091.** Recorded green at wave-80 tree; live proof
 with Stephanie still owed (WA buttons tap, sparks, arena).
 
-Census 61,263 test functions / 3,095 test files; commands 1016
+Census 61,273 test functions / 3,095 test files; commands 1016
 (566 public), parity missing 0.
+
+Gallery delivery audit-watch delivery audit-watch delivery (stacked on #235): hash-verified watch receipt tamper rung-down sender not called, channel allowlist masked/hashed targets, sealed policy spec, strict-bool authorize, injected sender only tool/endpoint plan-only named, dedupe/cooldown forged-exempt, hash-chained ack/nack/partial/dead-letter, delivery POST-only verify GET pure-read, deployed/published always false, ack never fixed, fixture never live, unkeyed sha256 consistency not authenticity; census unchanged 1188/83 delta-derived CI-unproven.
