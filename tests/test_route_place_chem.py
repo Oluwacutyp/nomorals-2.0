@@ -1087,5 +1087,381 @@ class TestTransitReroute(unittest.TestCase):
             "docs/TRANSIT_REROUTE.md").read_bytes()
         self.assertGreater(len(docs), 10_000)
 
+
+def _watch_fetch(state):
+    """Injected MOTIS pool whose disruption state the test
+    flips between polls: base / u2_cancelled / u2_slipped /
+    new_alert / info_alert / empty / rung_down."""
+    def fetch(url, timeout_s=25, post_data=None):
+        if state == "rung_down":
+            raise RuntimeError("plan rung unreachable")
+        if "/plan" not in url:
+            return fake_fetch(url, timeout_s, post_data)
+        if state == "empty":
+            return {"itineraries": []}
+        def place(name, stop_id):
+            return {"name": name, "stopId": stop_id,
+                    "lat": 52.52, "lon": 13.40,
+                    "tz": "Europe/Berlin",
+                    "modes": ["METRO", "TRAM"],
+                    "vertexType": "TRANSIT"}
+        a = place("Hauptbahnhof", "de_x:hbf")
+        b = place("Alexanderplatz", "de_x:alex")
+        mid = place("Friedrichstr", "de_x:friedrich")
+
+        def leg(route, trip, start, end, sched_end=None,
+                realtime=False, cancelled=False, alerts=None):
+            return {"mode": "METRO",
+                    "routeShortName": route,
+                    "routeId": "route-" + route,
+                    "tripId": trip, "headsign": "East",
+                    "agencyName": "Agency", "duration": 1080,
+                    "distance": None, "realTime": realtime,
+                    "cancelled": cancelled,
+                    "startTime": start, "endTime": end,
+                    "scheduledStartTime": start,
+                    "scheduledEndTime": sched_end or end,
+                    "from": a, "to": b,
+                    "intermediateStops": [mid],
+                    "alerts": alerts or []}
+
+        def itin(end, legs):
+            return {"duration": 1080, "transfers": 0,
+                    "startTime": "2026-12-28T10:00:00Z",
+                    "endTime": end, "legs": legs}
+        severe = {"cause": "TECHNICAL_PROBLEM",
+                  "effect": "NO_SERVICE",
+                  "severityLevel": "SEVERE",
+                  "headerText": "S5 suspended",
+                  "descriptionText": "No trains",
+                  "impactPeriod": [{
+                      "start": "2026-12-28T00:00:00Z",
+                      "end": "2026-12-29T00:00:00Z"}],
+                  "communicationPeriod": []}
+        warning = {"cause": "CONSTRUCTION",
+                   "effect": "DETOUR",
+                   "severityLevel": "WARNING",
+                   "headerText": "M5 detour",
+                   "descriptionText": "Via other track",
+                   "impactPeriod": [],
+                   "communicationPeriod": []}
+        info = dict(warning, severityLevel="INFO",
+                    headerText="M5 note")
+        u2 = leg("U2", "trip-U2", "2026-12-28T10:00:00Z",
+                 "2026-12-28T10:18:00Z",
+                 cancelled=(state == "u2_cancelled"))
+        if state == "u2_slipped":
+            u2 = leg("U2", "trip-U2",
+                     "2026-12-28T10:00:00Z",
+                     "2026-12-28T10:30:00Z",
+                     sched_end="2026-12-28T10:18:00Z",
+                     realtime=True)
+        m5_alerts = []
+        if state == "new_alert":
+            m5_alerts = [warning]
+        elif state == "info_alert":
+            m5_alerts = [info]
+        return {"itineraries": [
+            itin(u2["endTime"], [u2]),
+            itin("2026-12-28T10:12:00Z",
+                 [leg("S5", "trip-S5",
+                      "2026-12-28T10:00:00Z",
+                      "2026-12-28T10:12:00Z",
+                      alerts=[severe])]),
+            itin("2026-12-28T11:00:00Z",
+                 [leg("M5", "trip-M5",
+                      "2026-12-28T10:00:00Z",
+                      "2026-12-28T11:00:00Z",
+                      alerts=m5_alerts)])]}
+    return fetch
+
+
+class TestTransitRerouteWatch(unittest.TestCase):
+    def watch(self, state="base", **kw):
+        kw.setdefault("action", "transit_reroute_watch")
+        kw.setdefault(
+            "points", "52.5251,13.3694;52.5200,13.4050")
+        kw.setdefault("depart_at", "2026-12-28T10:00:00Z")
+        kw.setdefault("fetch", _watch_fetch(state))
+        return call(**kw)
+
+    def test_baseline_no_change_and_receipt_binds(self):
+        import json as _json
+        first = self.watch(watched_routes="U2")
+        self.assertTrue(first["ok"], first)
+        self.assertEqual(first["event_names"],
+                         ["baseline_established"])
+        self.assertEqual(
+            first["delivery"],
+            "receipt_only_no_external_send")
+        self.assertFalse(
+            first["watch_state"]["persistence_claimed"])
+        self.assertEqual(first["watch_state"]["owner"],
+                         "caller")
+        best = first["current_snapshot"]["best"]
+        self.assertEqual(best["label"], "U2")
+        self.assertIn("provenance", best)
+        receipt = first["receipt"]
+        self.assertEqual(receipt["delivery"],
+                         "receipt_only_no_external_send")
+        # identical second poll against the stored receipt
+        second = self.watch(
+            watched_routes="U2",
+            previous=_json.dumps(receipt))
+        self.assertTrue(second["ok"], second)
+        self.assertEqual(second["event_names"],
+                         ["no_change"])
+        self.assertFalse(second["change_detected"])
+        self.assertFalse(second["spec_changed_named"])
+        self.assertEqual(
+            second["receipt"]["previous_hash"],
+            second["previous_hash"])
+        # a tampered receipt is refused named, never compared
+        forged = _json.loads(_json.dumps(receipt))
+        forged["snapshot"]["best"]["arrival"] = \
+            "2026-12-28T09:00:00Z"
+        refused = self.watch(previous=_json.dumps(forged))
+        self.assertFalse(refused["ok"])
+        self.assertIn("hash mismatch", refused["error"])
+        # a bare transit_reroute result is a valid previous
+        reroute = call(
+            action="transit_reroute",
+            points="52.5251,13.3694;52.5200,13.4050",
+            depart_at="2026-12-28T10:00:00Z",
+            fetch=_watch_fetch("base"))
+        third = self.watch(previous=_json.dumps(reroute))
+        self.assertTrue(third["ok"], third)
+        self.assertEqual(third["event_names"], ["no_change"])
+
+    def test_watched_cancelled_and_best_changed(self):
+        import json as _json
+        first = self.watch(watched_routes="U2",
+                           alert_severities="SEVERE")
+        second = self.watch(
+            "u2_cancelled", watched_routes="U2",
+            alert_severities="SEVERE",
+            previous=_json.dumps(first["receipt"]))
+        self.assertIn("watched_cancelled",
+                      second["event_names"])
+        self.assertIn("best_changed", second["event_names"])
+        hit = [e for e in second["events"]
+               if e["event"] == "watched_cancelled"][0]
+        self.assertEqual(
+            hit["hits"][0]["cancel_reason_kinds"],
+            ["leg_cancelled_by_feed"])
+        self.assertTrue(
+            hit["hits"][0]
+            ["previous_best_matched_named"])
+        self.assertIn("provenance", hit)
+        self.assertEqual(
+            second["current_snapshot"]["best"]["label"],
+            "M5")
+        self.assertEqual(
+            second["watched_status"][0]["status"],
+            "present_in_pool")
+        # absence from the pool is named, not a cancellation
+        absent = self.watch(
+            watched_routes="ZZ9",
+            alert_severities="SEVERE",
+            previous=_json.dumps(first["receipt"]))
+        self.assertNotIn("watched_cancelled",
+                         absent["event_names"])
+        self.assertEqual(
+            absent["watched_status"][0]["status"],
+            "absent_from_pool_named")
+        self.assertTrue(
+            absent["watched_status"][0]
+            ["absence_is_not_cancellation_named"])
+
+    def test_arrival_slipped_and_delay_threshold(self):
+        import json as _json
+        first = self.watch()
+        slipped = self.watch(
+            "u2_slipped",
+            previous=_json.dumps(first["receipt"]))
+        self.assertIn("arrival_slipped",
+                      slipped["event_names"])
+        event = [e for e in slipped["events"]
+                 if e["event"] == "arrival_slipped"][0]
+        self.assertEqual(event["arrival_slip_s"], 720)
+        self.assertEqual(
+            set(event["triggers_named"]),
+            {"arrival_slip", "delay_threshold"})
+        self.assertEqual(
+            event["current_best_max_leg_delay_s"], 720)
+        # thresholds above the slip suppress the event named
+        quiet = self.watch(
+            "u2_slipped", arrival_slip_minutes=20,
+            watch_delay_minutes=20,
+            previous=_json.dumps(first["receipt"]))
+        self.assertNotIn("arrival_slipped",
+                         quiet["event_names"])
+
+    def test_new_alert_severity_threshold(self):
+        import json as _json
+        first = self.watch()
+        alerted = self.watch(
+            "new_alert",
+            previous=_json.dumps(first["receipt"]))
+        self.assertIn("new_alert", alerted["event_names"])
+        event = [e for e in alerted["events"]
+                 if e["event"] == "new_alert"][0]
+        self.assertEqual(
+            event["alerts"][0]["severity_level"], "WARNING")
+        self.assertIn("provenance", event["alerts"][0])
+        # an INFO alert under a WARNING floor is counted
+        # named below threshold, never fired
+        quiet = self.watch(
+            "info_alert",
+            previous=_json.dumps(first["receipt"]))
+        self.assertNotIn("new_alert", quiet["event_names"])
+        self.assertEqual(
+            quiet["new_alerts_below_threshold_named"], 1)
+
+    def test_recovered_empty_and_all_disrupted_distinct(self):
+        import json as _json
+        empty = self.watch("empty")
+        self.assertTrue(empty["empty_named"])
+        self.assertFalse(empty["all_disrupted_named"])
+        self.assertIsNone(
+            empty["current_snapshot"]["best"])
+        recovered = self.watch(
+            previous=_json.dumps(empty["receipt"]))
+        self.assertIn("recovered", recovered["event_names"])
+        self.assertIn("best_changed",
+                      recovered["event_names"])
+        first = self.watch()
+        gone = self.watch(
+            "empty",
+            previous=_json.dumps(first["receipt"]))
+        self.assertTrue(gone["empty_named"])
+        self.assertIn("best_changed", gone["event_names"])
+        self.assertNotIn("no_change", gone["event_names"])
+        blocked = self.watch(
+            cancelled_stops="de_x:friedrich",
+            previous=_json.dumps(first["receipt"]))
+        self.assertTrue(blocked["all_disrupted_named"])
+        self.assertFalse(blocked["empty_named"])
+        self.assertIsNone(
+            blocked["current_snapshot"]["best"])
+        self.assertEqual(
+            len(blocked["current_snapshot"]
+                ["excluded_identities"]), 3)
+
+    def test_rung_down_distinct_then_recovered(self):
+        import json as _json
+        first = self.watch()
+        down = self.watch(
+            "rung_down",
+            previous=_json.dumps(first["receipt"]))
+        self.assertTrue(down["ok"], down)
+        self.assertEqual(down["event_names"], ["rung_down"])
+        self.assertTrue(down["rung_down_named"])
+        self.assertFalse(down["empty_named"])
+        self.assertFalse(down["all_disrupted_named"])
+        self.assertIsNone(down["current_snapshot"])
+        self.assertIsNone(down["current_reroute"])
+        self.assertIn("unreachable",
+                      down["rung_error_named"])
+        event = down["events"][0]
+        self.assertFalse(
+            event["comparison_claimed_named"])
+        self.assertEqual(
+            event["previous_best_carried_named"]["label"],
+            "U2")
+        back = self.watch(
+            previous=_json.dumps(down["receipt"]))
+        self.assertIn("recovered", back["event_names"])
+
+    def test_caps_vocab_window_and_timezone_refuse(self):
+        import json as _json
+        base = dict(action="transit_reroute_watch",
+                    points="52.5,13.3;52.52,13.4",
+                    fetch=_watch_fetch("base"))
+        self.assertFalse(call(**base)["ok"])  # no depart_at
+        self.assertFalse(call(
+            depart_at="2026-12-28T10:00:00", **base)["ok"])
+        self.assertFalse(self.watch(limit=11)["ok"])
+        self.assertFalse(self.watch(
+            depart_window_end="2026-12-28T09:00:00Z")["ok"])
+        self.assertFalse(self.watch(
+            depart_window_end="2026-12-28T12:00:00")["ok"])
+        self.assertFalse(self.watch(
+            depart_window_end="2026-12-31T10:00:00Z")["ok"])
+        ok_window = self.watch(
+            depart_window_end="2026-12-28T12:00:00Z")
+        self.assertTrue(ok_window["ok"], ok_window)
+        self.assertFalse(self.watch(
+            watch_delay_minutes=1441)["ok"])
+        self.assertFalse(self.watch(
+            arrival_slip_minutes=-1)["ok"])
+        bad = self.watch(
+            alert_severity_threshold="CATASTROPHIC")
+        self.assertFalse(bad["ok"])
+        self.assertIn("vocabulary", bad["error"])
+        self.assertFalse(self.watch(
+            watched_routes=",".join(
+                f"R{i}" for i in range(21)))["ok"])
+        self.assertFalse(self.watch(
+            watched_trips="has space")["ok"])
+        self.assertFalse(self.watch(
+            previous="not json")["ok"])
+        self.assertFalse(self.watch(
+            previous=_json.dumps({"nope": 1}))["ok"])
+        naive = {"best": {
+            "identity_hash": "x", "label": "U2",
+            "routes": ["U2"], "trip_ids": [],
+            "arrival": "2026-12-28T10:18:00",
+            "departure": "2026-12-28T10:00:00Z"},
+            "excluded_identities": [], "alerts": []}
+        refused = self.watch(previous=_json.dumps(naive))
+        self.assertFalse(refused["ok"])
+        self.assertIn("timezone", refused["error"])
+        huge = {"best": None,
+                "excluded_identities": ["x"] * 201,
+                "alerts": []}
+        self.assertFalse(self.watch(
+            previous=_json.dumps(huge))["ok"])
+
+    def test_plain_words_status_and_docs(self):
+        parsed = parse_ask(
+            "watch reroute from Berlin Hauptbahnhof to "
+            "Alexanderplatz avoiding route S5")
+        self.assertEqual(parsed["action"],
+                         "transit_reroute_watch")
+        self.assertEqual(parsed["cancelled_routes"], "S5")
+        self.assertEqual(parsed["destination"],
+                         "Alexanderplatz")
+        watched = parse_ask(
+            "watch route S5 from Berlin Hauptbahnhof to "
+            "Alexanderplatz")
+        self.assertEqual(watched["action"],
+                         "transit_reroute_watch")
+        self.assertEqual(watched["watched_routes"], "S5")
+        status = call(action="status")
+        self.assertIn("transit_reroute_watch",
+                      status["actions"])
+        self.assertEqual(len(status["actions"]), 26)
+        self.assertIn("watched_cancelled",
+                      status["watch_events"])
+        self.assertEqual(
+            status["watch_delivery"],
+            "receipt_only_no_external_send")
+        self.assertIn(
+            "transit_reroute_watch",
+            call(action="sources")["sources"])
+        import pathlib
+        docs = pathlib.Path(
+            "docs/TRANSIT_REROUTE_WATCH.md").read_bytes()
+        self.assertGreater(len(docs), 10_000)
+        endpoint = pathlib.Path(
+            "nomorals/api/devon_endpoints.py").read_text()
+        self.assertIn("transit_reroute_watch", endpoint)
+        self.assertIn("previous", endpoint)
+        organ = pathlib.Path(
+            "nomorals/tools/route_place_chem.py").read_text()
+        self.assertIn("geo.transit_reroute_watch", organ)
+
+
 if __name__ == "__main__":
     unittest.main()
