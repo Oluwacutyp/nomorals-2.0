@@ -78,7 +78,7 @@ DEPARTMENT = "context"
 SCHEMA = "nomorals.context.department/v1"
 PROFILE_KINDS = ("termux", "mobile", "embedded", "vps", "pc",
                  "workstation")
-MODULES = ('budget', 'cache', 'caps', 'compress', 'department', 'engine', 'scope', 'sections', 'snapshots', 'waste')
+MODULES = ('budget', 'cache', 'caps', 'compress', 'department', 'engine', 'query', 'scope', 'sections', 'snapshots', 'waste')
 CAPABILITIES = ('assembly', 'budgeting', 'capability_invariant_budget', 'compression', 'compaction', 'scope_isolation', 'leakage_audit', 'snapshot', 'cache_planning', 'waste_detection', 'ordering', 'token_counting', 'parallel_building', 'learning', 'metrics', 'doctor')
 
 
@@ -138,6 +138,10 @@ SPECIALISTS: tuple[Specialist, ...] = (
                ('env-knobs',),
                'nomorals.context.caps.CONTEXT_CAPS',
                'Registered NM_CONTEXT_* knobs with verified 0-semantics; owner override unlimited, no hard caps.'),
+    Specialist('parity-query', 'query', ('assembly', 'scope_isolation', 'snapshot'),
+               ('validated-query',),
+               'nomorals.context.query.context_query',
+               'One validated parity surface: catalog counts create nothing, content/records/writes tenant+owner scoped, corrupt/symlinked snapshot store refused, never emptied.'),
     Specialist('department', 'department', ('parallel_building', 'learning', 'metrics', 'doctor'),
                ('priority-lanes', 'department-learning'),
                'nomorals.context.department.build_many',
@@ -368,6 +372,10 @@ def record_context_outcome(action: str, success: bool, *,
     success), stale=failure, permission never success.  Fail-open:
     a learning failure never breaks the work.
     """
+    if not isinstance(action, str) or not action.strip():
+        raise ValueError("action must be a non-empty string")
+    if not isinstance(success, bool):
+        raise ValueError("success must be a boolean")
     label = status or ("success" if success else "failure")
     _METRICS.record(action, success, latency_ms=latency_ms, label=label)
     if not _learning_enabled():

@@ -691,6 +691,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/retrieval", "devon_retrieval"),
     ("GET", "/v1/devon/files", "devon_files"),
     ("POST", "/v1/devon/files", "devon_files"),
+    ("GET", "/v1/devon/context", "devon_context"),
+    ("POST", "/v1/devon/context", "devon_context"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -998,6 +1000,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/retrieval": "Retrieval upsert/upsert_many/remove/clear/import/outcome_record/proof/command/dispatch + department/health/metrics/learning/qa/store/doctor/backends/caps/documents/document/search/batch_search/tokenize/chunk/embed/fuse/rerank/evaluate/export scoped reads (JSON {action, text, contains, query, name, detail, doc_id, doc, docs, queries, texts, qrels, rankings, weights, items, payload, mode, success, diversify, replace, chunk, latency_ms, min_score, mmr_lambda, top, k, chunk_chars, chunk_overlap, workers, tenant_id, owner_id, limit, offset}; content/filters/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, top/chunk_chars 0 unlimited and min_score/latency_ms 0 honoured and workers 0 sized to the work, missing index reads empty labelled missing and reads create nothing, symlinked/corrupt index refused/unavailable never emptied or overwritten, NM_RETRIEVAL_INDEX override not honoured on this surface)",
     "GET /v1/devon/files": "Files status/home/actions/help/specialists/capabilities/catalog reads paged (?action=specialists&limit=2; catalog reads create nothing and open no store, reply/items stripped on GET, counts only, provenance files organ, no path/ref/text echoed; /v1/devon/files is the file-class organ, not /v1/devon/filesystem)",
     "POST /v1/devon/files": "Files shelve/unshelve/pack/unpack/send/ingest/index/dedupe/verify/kind_register/kind_unregister/outcome_record/proof/command/dispatch + department/health/metrics/learning/qa/store/doctor/kinds/shelves/list/downloads/info/packinfo/search/exhibit scoped reads (JSON {action, text, contains, query, name, detail, ref, refs, dest, shelf, title, container, platform, chat_id, caption, kind, extensions, success, latency_ms, workers, tenant_id, owner_id, limit, offset}; refs/filters/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, latency_ms 0 honoured and workers 0 sized to the work, missing store reads empty labelled missing and reads create nothing, symlinked/corrupt index refused/unavailable never emptied or overwritten, send needs a live tool caller refused in words, kind registry process-local named not persisted)",
+    "GET /v1/devon/context": "Context status/home/actions/help/specialists/capabilities/catalog reads paged (?action=specialists&limit=2; catalog reads create nothing and open no store, reply/items stripped on GET, counts only, provenance context organ, no path/content/record echoed)",
+    "POST /v1/devon/context": "Context snapshot_save/snapshot_delete/snapshot_prune/build_many/outcome_record/proof/command/dispatch + department/health/metrics/learning/qa/store/doctor/sections/profiles/caps/sizing/snapshots/snapshot/snapshot_load/diff/budget/tokens/build/cache_plan/waste/compress/compact/scope_check scoped reads (JSON {action, text, contains, query, name, detail, other, profile, profile_kind, ordering, mode, chat_key, platform, kind, sender_id, focus, sections, records, history, rooms, keep, budget_tokens, max_tokens, keep_last_n, keep_n, breakpoints, workers, success, is_owner_chat, owner_override, latency_ms, tenant_id, owner_id, limit, offset}; content/records/filters/tenant POST-only never a query string, tenant+owner scoping fail-closed, own-room scope gate with cross-room snapshot restore refused, garbage/false/bare-string types named, budget_tokens 0 invariant and keep_last_n/keep_n/breakpoints/max_tokens/latency_ms 0 honoured as named and workers 0 sized to the work, missing snapshot store reads empty labelled missing and reads create nothing, symlinked/corrupt snapshot refused/unavailable never emptied or overwritten or pruned)",
     "GET /v1/devon/paper-reader": "Paper-reader status/home/actions/styles/list/show/findings/questions/cite reads paged (?action=list&limit=2&offset=2 | ?action=findings&reading_id=<id> | ?action=cite&reading_id=<id>&style=bibtex; stored readings only, reads create nothing and check no scholarly source, every finding quoted verbatim from the paper, unknown reading 404, provenance named)",
     "POST /v1/devon/paper-reader": "Paper-reader read/explain/ask/paraphrase/explain_span + reads (JSON {action, query, reading_id, question, text, style, limit, offset}; content actions POST-only so pasted text, a question or a span never rides a query string, read/explain ingest from the open-access or arXiv PDF, the abstract, pasted text or a local file and store the reading, ask logs the question, style apa|mla|chicago|bibtex, no paper/reading/span 404, question the paper does not cover 403, unwritable store 503, dead paper source 502)",
     "GET /v1/devon/paper-record": "Paper-record status/home/actions/intents/list/show/influential/feeds reads paged (?action=list&limit=2&offset=2 | ?action=influential&record_id=<id> | ?action=intents; stored records and watched topics only, reads create nothing and check no scholarly source, TLDR is Semantic Scholar's own or generated locally and stored, unknown record 404, provenance named)",
@@ -13778,6 +13782,61 @@ class DevonEndpoints:
             raise HttpError(status, str(out.get("error_kind") or "files_failed"), str(out.get("error") or "files failed")[:400])
         return 200, "application/json", _json_bytes(_files_public(out, include_content=is_post))
 
+    def h_devon_context(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 277: composed context query; GET catalog reads only,
+        # content/records/writes POST-only, tenant+owner fail-closed.
+        from types import SimpleNamespace
+        from nomorals.context.query import (
+            GET_READS, context_is_write, context_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = set(['action', 'text', 'args', 'contains', 'query', 'name', 'detail', 'other', 'profile', 'profile_kind', 'ordering', 'mode', 'chat_key', 'platform', 'kind', 'sender_id', 'focus', 'sections', 'records', 'history', 'rooms', 'keep', 'budget_tokens', 'max_tokens', 'keep_last_n', 'keep_n', 'breakpoints', 'workers', 'success', 'is_owner_chat', 'owner_override', 'latency_ms', 'tenant_id', 'owner_id', 'actor_id', 'limit', 'offset'])
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(400, "bad_input", f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input", "action must be a string")
+        action = str(raw_action or "status").strip().lower().replace("-", "_")
+        if not is_post:
+            for name_ in allowed - {"action","limit","offset"}:
+                if name_ in src:
+                    raise HttpError(400, "bad_input", f"{name_} is POST-only and never rides a query string")
+            if context_is_write(action) or action not in GET_READS:
+                raise HttpError(400, "bad_input", f"context {action} is POST-only")
+        fields: dict[str, Any] = {}
+        for name_, default in [['limit', 20], ['offset', 0], ['workers', None], ['budget_tokens', None], ['max_tokens', None], ['keep_last_n', None], ['keep_n', None], ['breakpoints', None]]:
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                if default is not None: fields[name_] = default
+                continue
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer")
+            try: fields[name_] = int(raw)
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer") from None
+            if isinstance(raw, str) and str(fields[name_]) != raw.strip().lstrip("+"):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer")
+        for name_ in ['latency_ms']:
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                continue
+            if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+                raise HttpError(400, "bad_input", f"{name_} must be a number")
+            fields[name_] = raw
+        for name_ in allowed - {"action"} - {n for n,_ in [['limit', 20], ['offset', 0], ['workers', None], ['budget_tokens', None], ['max_tokens', None], ['keep_last_n', None], ['keep_n', None], ['breakpoints', None]]} - set(['latency_ms']):
+            if name_ in src: fields[name_] = src.get(name_)
+        home = os.path.expanduser((os.environ.get("NM_HOME") or "").strip() or (os.environ.get("NOMORALS_HOME") or "").strip() or "~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(home_path=home),
+                                  actor="owner")
+        out = context_query(action=action, context=context, **fields)
+        if not out.get("ok"):
+            status = {"bad_input":400,"not_found":404,"refused":403,"unavailable":503,"upstream":502}.get(str(out.get("error_kind")),502)
+            raise HttpError(status, str(out.get("error_kind") or "context_failed"), str(out.get("error") or "context failed")[:400])
+        return 200, "application/json", _json_bytes(_context_public(out, include_content=is_post))
+
     def h_devon_family(self, request: Request) -> tuple[int, str, bytes]:
         # Wave 234: composed family query; GET reads only, add/revoke/role/item_add/item_share/item_delete/check/safety_set/export POST-only so a name, body, check text, term or export never rides a query string. Owner-context roster authority; root <home>/family (NM_FAMILY_ROOT honoured); reads create nothing; paths/terms never leave on GET.
         from types import SimpleNamespace
@@ -15306,6 +15365,22 @@ def _files_public(value: Any, *, include_content: bool) -> Any:
         return out
     if isinstance(value, list):
         return [_files_public(item, include_content=include_content) for item in value]
+    return value
+
+def _context_public(value: Any, *, include_content: bool) -> Any:
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            if key in ("home", "root", "path", "tenant_id",
+                       "owner_id", "api_key", "secret", "token",
+                       "password", "authorization"):
+                continue
+            if not include_content and key in ['reply', 'items', 'text', 'lines', 'build', 'dashboard', 'cache_plan', 'render', 'waste', 'compressed', 'boundary', 'scope', 'leakage', 'snapshot', 'diff', 'deleted', 'catalog', 'health', 'doctor', 'metrics', 'learning', 'qa', 'store', 'proof', 'outcome', 'sizing', 'table']:
+                continue
+            out[key] = _context_public(item, include_content=include_content)
+        return out
+    if isinstance(value, list):
+        return [_context_public(item, include_content=include_content) for item in value]
     return value
 
 def _family_public(value: Any, *, include_content: bool) -> Any:
