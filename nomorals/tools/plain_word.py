@@ -38,6 +38,7 @@ Honesty rules, enforced in code:
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import math
@@ -46,8 +47,11 @@ from datetime import datetime, timezone
 from collections import Counter
 from typing import Any
 
-__all__ = ["authorized_goal_execution",
+__all__ = ["apply_learned_lifecycle",
+           "authorized_goal_execution",
            "learned_chain_lifecycle",
+           "learned_store_fingerprint",
+           "verify_learned_apply_receipt",
            "learned_chain_reuse_audit",
            "plain_chain_spec_fingerprint",
            "brain_validate_dry_run", "compile_intent",
@@ -1611,7 +1615,8 @@ def _parse_time(value: Any) -> datetime | None:
 def learned_chain_lifecycle(
         plan: Any, specs: Any, learned_store: Any = None,
         goal: str = "", have: Any = (), authorize: Any = False,
-        policy: Any = None, as_of: Any = None) -> dict[str, Any]:
+        policy: Any = None, as_of: Any = None,
+        _decision_sink: list | None = None) -> dict[str, Any]:
     """Propose learned-chain promotion, quarantine or retirement.
 
     Proposal-only: this never mutates a store, executes a chain,
@@ -1823,6 +1828,8 @@ def learned_chain_lifecycle(
             "age_days": round(age_days, 3)
             if age_days is not None else None,
             "reasons": reasons})
+    if _decision_sink is not None:
+        _decision_sink.extend(decisions)
     counts = Counter(row["decision"] for row in decisions)
     if audit["plan_blockers"]:
         status = "blocked_plan"
@@ -1879,6 +1886,294 @@ def learned_chain_lifecycle(
     return receipt
 
 
+def _typed_canonical(value: Any, depth: int = 0) -> Any:
+    """Type-tagged canonical form so 1, 1.0, True and "1" differ."""
+    if depth > 12:
+        raise ValueError("store nested too deeply to fingerprint")
+    if value is None or isinstance(value, bool):
+        return ["bool" if isinstance(value, bool) else "null", value]
+    if isinstance(value, int):
+        return ["int", value]
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError("store carries a non-finite number")
+        return ["float", repr(value)]
+    if isinstance(value, str):
+        return ["str", value]
+    if isinstance(value, (list, tuple)):
+        return ["list", [_typed_canonical(v, depth + 1)
+                         for v in value]]
+    if isinstance(value, dict):
+        items = []
+        for key in sorted(value, key=lambda k: (str(type(k)), str(k))):
+            items.append([_typed_canonical(key, depth + 1),
+                          _typed_canonical(value[key], depth + 1)])
+        return ["dict", items]
+    raise ValueError(
+        f"store carries an unfingerprintable {type(value).__name__}")
+
+
+def learned_store_fingerprint(learned_store: Any) -> str | None:
+    """Hash-bind a learned store's exact entries, values hashed.
+
+    Returns None for an absent/malformed/unfingerprintable store.
+    The fingerprint lets an approval bind the exact store state it
+    reviewed; any drift between proposal and apply changes it.
+    """
+    entries, error = _learned_entries(learned_store)
+    if entries is None or error:
+        return None
+    try:
+        return _sha(_typed_canonical(entries))
+    except ValueError:
+        return None
+
+
+_APPLY_STATUS = {"promote_preferred": "preferred",
+                 "quarantine": "quarantined",
+                 "retire": "retired"}
+
+
+def _approval_error(approval: Any, lifecycle_id: str,
+                    fingerprint: str | None) -> str | None:
+    if approval is None:
+        return "approval_absent"
+    if not isinstance(approval, dict) or set(approval) != {
+            "approved", "lifecycle_id", "approver",
+            "store_fingerprint"}:
+        return "approval_malformed"
+    if approval["approved"] is not True:
+        return "approval_not_granted"
+    approver = approval["approver"]
+    if not isinstance(approver, str) or not approver.strip() \
+            or len(approver) > 200:
+        return "approver_invalid"
+    problems = []
+    if approval["lifecycle_id"] != lifecycle_id:
+        problems.append("approval_lifecycle_mismatch")
+    if fingerprint is None \
+            or approval["store_fingerprint"] != fingerprint:
+        problems.append("approval_store_mismatch")
+    return problems or None
+
+
+def apply_learned_lifecycle(
+        plan: Any, specs: Any, learned_store: Any = None,
+        goal: str = "", have: Any = (), authorize: Any = False,
+        policy: Any = None, as_of: Any = None,
+        approval: Any = None, dry_run: Any = True) -> dict[str, Any]:
+    """Apply an approved learned-chain lifecycle proposal to a copy.
+
+    The host/brain applier PR97's proposal receipt names. Nothing
+    applies unless every gate holds: strict ``authorize=True``, a
+    strict approval binding the exact ``lifecycle_id`` and the
+    exact store fingerprint reviewed (any store drift since the
+    proposal refuses), an explicit timezone-aware ``as_of``, and
+    ``dry_run=False``. The caller's store is never mutated: the
+    receipt carries ``updated_store`` (a deep copy with a
+    ``lifecycle`` stamp on promoted/quarantined/retired entries)
+    for the host to persist atomically itself —
+    ``store_persisted`` is always False here. Re-applying the
+    same lifecycle is idempotent. Keep/not-applicable entries and
+    non-object entries are preserved untouched and named.
+    """
+    if not isinstance(dry_run, bool):
+        return _err("bad_input", "dry_run must be a strict boolean")
+    if as_of is None or _parse_time(as_of) is None:
+        return _err("bad_input",
+                    "apply requires an explicit timezone-aware "
+                    "as_of; applied_at is never invented")
+    decisions: list[dict[str, Any]] = []
+    proposal = learned_chain_lifecycle(
+        plan, specs, learned_store=learned_store, goal=goal,
+        have=have, authorize=authorize, policy=policy, as_of=as_of,
+        _decision_sink=decisions)
+    if not proposal.get("ok"):
+        return proposal
+    entries, store_error = _learned_entries(learned_store)
+    fingerprint = learned_store_fingerprint(learned_store)
+    approval_problem = _approval_error(
+        approval, proposal["lifecycle_id"], fingerprint)
+    blockers: list[dict[str, str]] = []
+    if authorize is not True:
+        blockers.append({"kind": "not_authorized",
+                         "detail": "strict authorize=True required; "
+                                   "proposal preview applies nothing"})
+    for problem in ([approval_problem]
+                    if isinstance(approval_problem, str)
+                    else approval_problem or []):
+        blockers.append({"kind": problem,
+                         "detail": "approval must bind approved=true, "
+                                   "the exact lifecycle_id, a named "
+                                   "approver and the exact current "
+                                   "store_fingerprint"})
+    if proposal["status"] in ("blocked_plan", "store_absent",
+                              "store_malformed"):
+        blockers.append({"kind": proposal["status"],
+                         "detail": "lifecycle proposal is not "
+                                   "applicable in this state"})
+    if entries is not None and fingerprint is None:
+        blockers.append({"kind": "store_unfingerprintable",
+                         "detail": "store cannot be hash-bound; "
+                                   "apply refused, never guessed"})
+    updated = copy.deepcopy(entries) if entries is not None else None
+    rows: list[dict[str, Any]] = []
+    applied = already = unchanged = unapplied = 0
+    for row in decisions:
+        decision = row["decision"]
+        outcome = "unchanged"
+        if decision in _APPLY_STATUS:
+            entry = updated[row["index"]] if updated else None
+            if not isinstance(entry, dict):
+                outcome = "unapplied_non_object"
+                unapplied += 1
+            else:
+                stamp = entry.get("lifecycle")
+                if isinstance(stamp, dict) \
+                        and stamp.get("lifecycle_id") == \
+                        proposal["lifecycle_id"] \
+                        and stamp.get("decision") == decision:
+                    outcome = "already_applied"
+                    already += 1
+                elif blockers or dry_run:
+                    outcome = "would_apply"
+                else:
+                    previous = stamp.get("status") \
+                        if isinstance(stamp, dict) else None
+                    entry["lifecycle"] = {
+                        "status": _APPLY_STATUS[decision],
+                        "decision": decision,
+                        "lifecycle_id": proposal["lifecycle_id"],
+                        "applied_at": proposal["as_of"],
+                        "approver": approval["approver"].strip(),
+                        "reason_kinds": [r["kind"] for r in
+                                         row["reasons"]],
+                        "previous_status": previous}
+                    outcome = "applied"
+                    applied += 1
+        else:
+            unchanged += 1
+        rows.append({"index": row["index"],
+                     "learned_id": row["learned_id"],
+                     "decision": decision, "outcome": outcome})
+    if blockers:
+        status = "blocked"
+    elif dry_run:
+        status = "dry_run_ready"
+    elif applied:
+        status = "applied_to_copy"
+    elif already and not unapplied:
+        status = "already_applied"
+    else:
+        status = "no_changes"
+    receipt: dict[str, Any] = {
+        "ok": True, "action": "learned_apply",
+        "schema": "plain-word-learned-chain-apply/1",
+        "status": status, "executed": False, "invoked": [],
+        "dry_run": dry_run,
+        "applied": status == "applied_to_copy",
+        "store_mutated": False, "store_persisted": False,
+        "reuse_authorized": False,
+        "lifecycle_id": proposal["lifecycle_id"],
+        "audit_id": proposal["audit_id"],
+        "plan_hash": proposal["plan_hash"],
+        "as_of": proposal["as_of"],
+        "approver": approval["approver"].strip()
+        if isinstance(approval, dict)
+        and isinstance(approval.get("approver"), str)
+        and approval["approver"].strip()
+        and len(approval["approver"]) <= 200 else None,
+        "store_fingerprint_before": fingerprint,
+        "store_fingerprint_after":
+            learned_store_fingerprint(updated)
+            if status == "applied_to_copy" else fingerprint,
+        "entries_considered": len(decisions),
+        "applied_count": applied, "already_applied_count": already,
+        "unchanged_count": unchanged, "unapplied_count": unapplied,
+        "decision_counts": proposal["decision_counts"],
+        "rows": rows[:_MAX_LEARNED_ROWS],
+        "rows_truncated": max(0, len(rows) - _MAX_LEARNED_ROWS),
+        "blockers": blockers,
+        "updated_store": updated
+        if status == "applied_to_copy" else None,
+        "next_actions": [
+            "host persists updated_store atomically itself; "
+            "nothing was written here",
+            "preferred chains still need brain validate + "
+            "dry-run before any reuse"],
+        "honesty": "apply-to-copy only; caller store untouched, "
+                   "nothing persisted or executed, approval binds "
+                   "the exact proposal and store state",
+    }
+    receipt["apply_id"] = _sha({
+        "schema": receipt["schema"], "status": status,
+        "lifecycle_id": receipt["lifecycle_id"],
+        "before": fingerprint,
+        "after": receipt["store_fingerprint_after"],
+        "approver": receipt["approver"], "dry_run": dry_run,
+        "counts": [applied, already, unchanged, unapplied],
+        "rows": rows, "blockers": blockers})
+    return receipt
+
+
+def verify_learned_apply_receipt(
+        receipt: Any, store_after: Any = None) -> dict[str, Any]:
+    """Re-derive an apply receipt's binding; tamper fails named.
+
+    Consistency only: the receipt is an unkeyed hash, so this
+    proves internal binding and (when ``store_after`` is given)
+    that the store matches the receipt's after-fingerprint —
+    never that an approval was genuine.
+    """
+    findings: list[str] = []
+    if not isinstance(receipt, dict):
+        return {"ok": False, "findings": ["receipt_not_object"]}
+    if receipt.get("schema") != "plain-word-learned-chain-apply/1":
+        findings.append("schema_mismatch")
+    if receipt.get("store_persisted") is not False \
+            or receipt.get("executed") is not False \
+            or receipt.get("reuse_authorized") is not False:
+        findings.append("forged_authority_claim")
+    status = receipt.get("status")
+    if status not in ("blocked", "dry_run_ready", "applied_to_copy",
+                      "already_applied", "no_changes"):
+        findings.append("status_unknown")
+    if (status == "applied_to_copy") != (receipt.get("applied")
+                                         is True):
+        findings.append("applied_flag_inconsistent")
+    if status == "applied_to_copy" and (
+            receipt.get("dry_run") is not False
+            or not receipt.get("applied_count")):
+        findings.append("applied_without_gates")
+    if store_after is not None and learned_store_fingerprint(
+            store_after) != receipt.get("store_fingerprint_after"):
+        findings.append("store_after_mismatch")
+    expected = _sha({
+        "schema": receipt.get("schema"), "status": status,
+        "lifecycle_id": receipt.get("lifecycle_id"),
+        "before": receipt.get("store_fingerprint_before"),
+        "after": receipt.get("store_fingerprint_after"),
+        "approver": receipt.get("approver"),
+        "dry_run": receipt.get("dry_run"),
+        "counts": [receipt.get("applied_count"),
+                   receipt.get("already_applied_count"),
+                   receipt.get("unchanged_count"),
+                   receipt.get("unapplied_count")],
+        "rows": receipt.get("rows")
+        if not receipt.get("rows_truncated") else None,
+        "blockers": receipt.get("blockers")})
+    # Truncated receipts bind rows the verifier cannot see; the
+    # apply_id is then unverifiable here and named, not passed.
+    if receipt.get("rows_truncated"):
+        findings.append("rows_truncated_unverifiable")
+    elif expected != receipt.get("apply_id"):
+        findings.append("apply_id_mismatch")
+    return {"ok": not findings, "findings": findings,
+            "honesty": "consistency/binding only; unkeyed hash, "
+                       "approval authenticity not proven"}
+
+
+
 _DEFAULT_SPECS: list[Any] | None = None
 
 
@@ -1900,16 +2195,17 @@ def plain_word(action: str = "status", text: str = "",
                policy: Any = None, allow_derived: Any = False,
                allow_widening: Any = False,
                learned_store: Any = None,
-               as_of: Any = None) -> dict[str, Any]:
+               as_of: Any = None,
+               approval: Any = None) -> dict[str, Any]:
     act = str(action or "status").strip().lower()
     if act not in {"status", "compile", "render", "parity",
                    "handoff", "brain_check", "goal_execution",
                    "learned_audit",
-                   "learned_lifecycle"}:
+                   "learned_lifecycle", "learned_apply"}:
         return _err("bad_input",
                     "action must be status|compile|render|parity|"
                     f"handoff|brain_check|goal_execution|learned_audit|"
-                    f"learned_lifecycle, "
+                    f"learned_lifecycle|learned_apply, "
                     f"got {act!r}")
     if act == "status":
         return {"ok": True, "action": "status",
@@ -1946,6 +2242,16 @@ def plain_word(action: str = "status", text: str = "",
             plan, spec_list, learned_store=learned_store,
             goal=goal, have=have, authorize=authorize,
             policy=policy, as_of=as_of)
+    if act == "learned_apply":
+        # Preview only on the tool surface, ever: approval binding
+        # is validated and outcomes named, but applying to a copy
+        # is the host/brain library call
+        # apply_learned_lifecycle(..., dry_run=False).
+        return apply_learned_lifecycle(
+            plan, spec_list, learned_store=learned_store,
+            goal=goal, have=have, authorize=authorize,
+            policy=policy, as_of=as_of, approval=approval,
+            dry_run=True)
     if act == "goal_execution":
         # No runner on the tool surface, ever: this returns the
         # awaiting/blocked receipt. The brain layer executes via
@@ -2020,6 +2326,7 @@ def register(registry: Any) -> None:
             "goal_execution": Capability.AGENT_PLAN,
             "learned_audit": Capability.AGENT_PLAN,
             "learned_lifecycle": Capability.AGENT_PLAN,
+            "learned_apply": Capability.AGENT_PLAN,
         },
         needs_brain=False,
         annotations={"idempotent": True, "read_only": True,
@@ -2032,14 +2339,15 @@ def register(registry: Any) -> None:
                         "plan.brain_check",
                         "plan.goal_execution_receipt",
                         "plan.learned_chain_audit",
-                        "plan.learned_chain_lifecycle"],
+                        "plan.learned_chain_lifecycle",
+                        "plan.learned_chain_apply"],
             "cost": ["local"],
             "latency": ["local"],
             "idempotency": "true",
             "surfaces": ["brain", "http", "telegram", "whatsapp"],
         }},
         parameters={
-            "action": "str — status|compile|render|parity|handoff|brain_check|goal_execution|learned_audit|learned_lifecycle",
+            "action": "str — status|compile|render|parity|handoff|brain_check|goal_execution|learned_audit|learned_lifecycle|learned_apply",
             "text": "str — plain-word utterance (cap 2000 chars, "
                     "8 clauses)",
             "surface": "str — plain|telegram|whatsapp|http|brain",
