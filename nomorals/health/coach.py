@@ -288,6 +288,9 @@ _HRV_MIN_DAYS = 7
 def progress_bar(score: float, width: int = 12) -> str:
     """████░░░░ 62 — tiny readiness bar. Pure; never raises."""
     try:
+        if isinstance(score, bool) or isinstance(width, bool) \
+                or not isinstance(width, int) or width < 0:
+            return ""
         frac = max(0.0, min(1.0, float(score) / 100.0))
         fill = int(round(frac * width))
         return "█" * fill + "░" * (width - fill)
@@ -305,6 +308,9 @@ def sleep_need(*, recent_avg_hours: float | None = None,
     not a fixed 7–9h band. Pure; never raises.
     """
     try:
+        if isinstance(recent_avg_hours, bool) or isinstance(
+                workouts_48h, bool) or isinstance(debt_nights, bool):
+            return 8.0
         need = 8.0
         if recent_avg_hours is not None and recent_avg_hours < 8.0:
             need += min(1.5, (8.0 - recent_avg_hours) * 0.5)
@@ -321,6 +327,8 @@ def sleep_score_vs_need(hours: float, need: float) -> float:
     gentle penalty for big oversleep. Pure; never raises.
     """
     try:
+        if isinstance(hours, bool) or isinstance(need, bool):
+            return 0.0
         h, n = max(0.0, float(hours)), max(1.0, float(need))
         if h >= n - 0.5:
             return 100.0

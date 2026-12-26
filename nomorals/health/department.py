@@ -24,7 +24,8 @@ import time
 from typing import Any, Callable, Iterable, Sequence
 
 __all__ = [
-    "DEPARTMENT", "PIPELINE", "SPECIALISTS", "TOOL_SPEC",
+    "CAPABILITIES", "DEPARTMENT", "PIPELINE", "SPECIALISTS",
+    "TOOL_SPEC",
     "capability_matrix", "department_status", "doctor",
     "evolution_targets", "health", "learning_stats", "main",
     "metrics", "parallel_map", "qa_self_check", "record_outcome",
@@ -69,7 +70,19 @@ SPECIALISTS: dict[str, dict[str, str]] = {
         "responsibility": "failure ledger readers"},
     "corporation": {"module": "nomorals.health.department",
         "responsibility": "specialists registry, metrics, health, learning/evolution, QA, standalone proof"},
+    "parity_query": {"module": "nomorals.health.query",
+        "responsibility": "one validated parity surface: catalog counts create nothing, health content tenant+owner scoped, corrupt/symlinked store refused never emptied; timeline writes stay on service/timeline surfaces"},
 }
+
+CAPABILITIES = (
+    "timeline", "coach", "drift", "patterns", "previsit",
+    "nutrition", "form", "training", "challenges",
+    "interventions", "expose", "limits", "service",
+    "failures", "sleep_scoring", "readiness",
+    "measurement_parsing", "note_parsing", "joint_angle",
+    "plan_generation", "parity_query", "learning",
+    "metrics", "doctor",
+)
 
 #: Pipeline stages work travels, intake to evolution.
 PIPELINE: tuple[dict[str, Any], ...] = (
@@ -117,6 +130,10 @@ def resolve_workers(workers: int | None = None, *,
     """Lane width: explicit > owner env ``NM_HEALTH_WORKERS``
     (``0`` = unlimited, sized to the work) > CPU-scaled default.
     Profile sizing adapts width only; capability never shrinks."""
+    for label, val in (("workers", workers), ("items", items)):
+        if val is not None and (isinstance(val, bool)
+                                or not isinstance(val, int)):
+            raise ValueError(f"{label} must be a whole number")
     chosen = workers
     if chosen is None:
         raw = (os.environ.get(_ENV) or "").strip()
@@ -139,6 +156,8 @@ def sizing(profile_kind: str = "") -> dict[str, Any]:
     """Profile-aware sizing with capability invariants: every
     profile runs the same specialists/pipeline; only lane width
     adapts, and the owner override is unlimited."""
+    if profile_kind is not None and not isinstance(profile_kind, str):
+        raise ValueError("profile_kind must be a string")
     return {"department": DEPARTMENT, "profile": profile_kind or "auto",
             "workers": resolve_workers(),
             "owner_override_env": _ENV,
@@ -206,6 +225,21 @@ def record_health_outcome(action: str, success: bool, *,
     errored/failure/stale are failure; denied is the access path
     (never incompetence, never success); permission is never
     success. Fail-open — learning never breaks the work."""
+    if not isinstance(action, str) or not action.strip():
+        raise ValueError("action must be a non-empty string")
+    if not isinstance(success, bool):
+        raise ValueError("success must be a boolean")
+    if detail is not None and not isinstance(detail, str):
+        raise ValueError("detail must be a string")
+    if latency_ms is not None and (
+            isinstance(latency_ms, bool)
+            or not isinstance(latency_ms, (int, float))
+            or latency_ms != latency_ms
+            or latency_ms in (float("inf"), float("-inf"))
+            or latency_ms < 0):
+        raise ValueError("latency_ms must be a number >= 0")
+    if status is not None and not isinstance(status, str):
+        raise ValueError("status must be a string")
     label = status or ("success" if success else "failure")
     if _suppressed.get():
         # Suppressed = inner/QA-probe call: no double-record, and
@@ -267,6 +301,9 @@ def learning_stats() -> dict[str, Any]:
 
 
 def evolution_targets(limit: int = 10) -> list[dict[str, Any]]:
+    if isinstance(limit, bool) or not isinstance(limit, int) \
+            or limit < 0:
+        raise ValueError("limit must be a whole number >= 0")
     try:
         from ..core.department_learning import evolution_targets as _t
         return list(_t(limit, department=DEPARTMENT))
@@ -293,6 +330,10 @@ def parallel_map(items: Iterable[Any], fn: Callable[[Any], Any], *,
     ``core.lanes.PriorityLaneExecutor`` (one system, no parallel
     executor truth). Results in input order; first failure in
     input order raises. ``workers=0`` = unlimited (owner)."""
+    if isinstance(items, (str, bytes, dict)) or items is None:
+        raise ValueError(
+            "items must be a list (a bare string is never "
+            "char-split)")
     seq = list(items)
     if len(seq) <= 1:
         return [fn(item) for item in seq]
@@ -315,6 +356,14 @@ def speed_proof(items: int = 24, *, sleep_s: float = 0.02,
                 workers: int | None = None) -> dict[str, Any]:
     """Serial vs parallel lanes on identical latency-bound work,
     plus owner-lane wait under background saturation. Measured."""
+    if isinstance(items, bool) or not isinstance(items, int) \
+            or items < 1:
+        raise ValueError(
+            "items must be a whole number >= 1 (0 is named, "
+            "never defaulted)")
+    if isinstance(sleep_s, bool) or not isinstance(
+            sleep_s, (int, float)) or sleep_s < 0:
+        raise ValueError("sleep_s must be a number >= 0")
     def work(n: int) -> int:
         time.sleep(sleep_s)
         return n * n
@@ -388,6 +437,18 @@ def run_health_batch(requests: Sequence[dict[str, Any]], *,
     per lane from ``timeline_factory``; same-chat writes serialise
     on their key). Results in input order."""
     from .service import health_action
+    if isinstance(requests, (str, bytes, dict)) or requests is None:
+        raise ValueError(
+            "requests must be a list of objects (a bare "
+            "string is never char-split)")
+    rows = list(requests)
+    if any(not isinstance(r, dict) for r in rows):
+        raise ValueError("each request must be an object")
+    for r in rows:
+        for key in ("days", "limit"):
+            if key in r and (isinstance(r[key], bool)
+                             or not isinstance(r[key], int)):
+                raise ValueError(f"{key} must be a whole number")
 
     def _one(request: dict[str, Any]) -> dict[str, Any]:
         timeline = timeline_factory() if timeline_factory else None
@@ -404,7 +465,7 @@ def run_health_batch(requests: Sequence[dict[str, Any]], *,
                 timeline.close()
 
     return parallel_map(
-        list(requests), _one, workers=workers,
+        rows, _one, workers=workers,
         key_fn=lambda r: str(r.get("chat_key") or r.get("action")))
 
 
@@ -519,7 +580,22 @@ def self_proof() -> dict[str, Any]:
 def run_health_department(action: str, args: str = "",
                           **kwargs: Any) -> dict[str, Any]:
     """One dispatch surface for CLI/tool/chat composition roots."""
-    act = (action or "health").strip().lower()
+    if action is not None and not isinstance(action, str):
+        return {"ok": False, "error_kind": "bad_input",
+                "error": "action must be a string"}
+    if args is not None and not isinstance(args, str):
+        return {"ok": False, "error_kind": "bad_input",
+                "error": "args must be a string"}
+    act = (action or "health").strip().lower().replace("-", "_")
+    if act not in ("health", "status", "metrics", "learning",
+                   "targets", "qa", "proof", "speed"):
+        from .query import HEALTH_QUERY_ACTIONS, health_query
+        if act in HEALTH_QUERY_ACTIONS:
+            kwargs.setdefault("tenant_id", "local-tool")
+            kwargs.setdefault("owner_id", "owner")
+            if args and "text" not in kwargs:
+                kwargs["text"] = args
+            return health_query(act, **kwargs)
     started = time.perf_counter()
     try:
         if act == "health":
@@ -531,8 +607,14 @@ def run_health_department(action: str, args: str = "",
         elif act == "learning":
             result = {"ok": True, "learning": learning_stats()}
         elif act == "targets":
-            result = {"ok": True, "targets": evolution_targets(
-                int(kwargs.get("limit", 10)))}
+            _limit = kwargs.get("limit", 10)
+            if isinstance(_limit, bool) or not isinstance(
+                    _limit, int) or _limit < 0:
+                return {"ok": False, "error_kind": "bad_input",
+                        "error": "limit must be a whole "
+                                 "number >= 0"}
+            result = {"ok": True,
+                      "targets": evolution_targets(_limit)}
         elif act == "qa":
             qa = qa_self_check()
             result = {"ok": qa["ok"], "qa": qa}

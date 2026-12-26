@@ -13,3 +13,15 @@ Standalone: `python -m nomorals.health [demo|doctor|health|json]`
 Owner override: `NM_HEALTH_WORKERS=0` = unlimited lane width.
 Surface: `run_health_department(action)`, `register_tool(registry)`,
 service actions `department|metrics|learning|qa`.
+
+Parity surface (wave 290): `nomorals.health.query` one
+validated composition — catalog reads create nothing and
+open no timeline, health content and writes tenant+owner
+scoped POST-only at `GET|POST /v1/devon/health`,
+`python -m nomorals.health` CLI (legacy demo|doctor|health|
+json verbs preserved), plain `health <verb>`, brain
+`health_department` parity delegation. Tap walk:
+`python -m nomorals.health actions` →
+`python -m nomorals.health sleep --hours 6` →
+`python -m nomorals.health measurement --text 120/80`.
+Tested+pushed, not live-proven.

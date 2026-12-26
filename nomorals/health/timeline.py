@@ -604,7 +604,10 @@ def parse_health_note(text: str) -> dict[str, Any]:
     Returns {"event_type": ..., "text": <verbatim>, "severity": ...}.
     The original text is ALWAYS preserved verbatim.
     """
-    raw = (text or "").strip()
+    if not isinstance(text, str):
+        return {"event_type": "note", "text": "",
+                "severity": None}
+    raw = text.strip()
     body = raw
     # strip a leading "log:" / "health log:" prefix
     m = _re.match(r"^(?:health\s+)?log\s*:\s*(.+)$", body, _re.IGNORECASE)
@@ -674,7 +677,14 @@ _SPARK = "▁▂▃▄▅▆▇█"
 def sparkline(values: list[float]) -> str:
     """Tiny ASCII trend chart. Pure; never raises."""
     try:
-        vals = [float(v) for v in values if v is not None]
+        if isinstance(values, (str, bytes, dict)) \
+                or values is None:
+            return ""
+        vals = [float(v) for v in values
+                if v is not None and not isinstance(v, bool)]
+        if len(vals) != len([v for v in values
+                             if v is not None]):
+            return ""
         if not vals:
             return ""
         if len(vals) == 1:
@@ -703,7 +713,9 @@ def parse_measurement(value: str, unit: str = "") -> list[tuple[str, float,
     "62 bpm" heart rate. Returns [] when nothing parses. Pure.
     """
     out: list[tuple[str, float, str]] = []
-    text = f"{value or ''} {unit or ''}".strip()
+    if not isinstance(value, str) or not isinstance(unit, str):
+        return out
+    text = f"{value} {unit}".strip()
     if not text:
         return out
     try:

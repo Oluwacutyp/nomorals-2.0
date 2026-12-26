@@ -255,7 +255,9 @@ _MUSCLE_MAP: dict[str, tuple[str, ...]] = {
 
 def muscle_groups_for(key: str) -> tuple[str, ...]:
     """Muscle groups an exercise key trains. Pure; never raises."""
-    return _MUSCLE_MAP.get((key or "").lower(), ())
+    if not isinstance(key, str):
+        return ()
+    return _MUSCLE_MAP.get(key.lower(), ())
 
 
 @dataclass
@@ -468,15 +470,17 @@ def _build_day(kind: str, equipment: str, phase: str,
 def generate_plan(goal: str, equipment: str = "full",
                   weeks: int = 12) -> TrainingPlan:
     """Text-to-structured-plan. Never raises; unknown goal → general."""
-    goal = (goal or "general").lower().strip().replace(" ", "-")
+    goal = (goal.lower().strip().replace(" ", "-")
+            if isinstance(goal, str) and goal.strip()
+            else "general")
     if goal not in _GOAL_WEEKS:
         goal = "general"
-    equipment = (equipment or "full").lower().strip()
+    equipment = (equipment.lower().strip()
+                 if isinstance(equipment, str)
+                 and equipment.strip() else "full")
     if equipment not in EQUIPMENT:
         equipment = "full"
-    try:
-        weeks = int(weeks)
-    except (TypeError, ValueError):
+    if isinstance(weeks, bool) or not isinstance(weeks, int):
         weeks = 12
     weeks = max(2, min(24, weeks))
     sched: dict[str, str] = {}

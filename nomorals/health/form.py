@@ -220,6 +220,9 @@ def joint_angle(a: tuple[float, float, float],
     """Angle at B (degrees) for points A→B→C. Pure; never raises."""
     try:
         import math
+        if any(isinstance(v, bool) for pt in (a, b, c)
+               for v in pt[:2]):
+            return None
         ax, ay = a[0] - b[0], a[1] - b[1]
         cx, cy = c[0] - b[0], c[1] - b[1]
         dot = ax * cx + ay * cy
