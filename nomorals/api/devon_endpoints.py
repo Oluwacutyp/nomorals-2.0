@@ -573,6 +573,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/mesh", "devon_mesh"),
     ("GET", "/v1/devon/show", "devon_show"),
     ("POST", "/v1/devon/show", "devon_show"),
+    ("GET", "/v1/devon/requirements", "devon_requirements"),
+    ("POST", "/v1/devon/requirements", "devon_requirements"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -818,6 +820,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/mesh": "Mesh register/heartbeat/deregister/labels/dispatch/dispatch_many/poll/task_heartbeat/complete/fail/cancel/wait/retry_dead/prune/retarget/reclaim/reap/peer_add/peer_remove/shard_attach/shard_submit/shard_get/shard_ownership/shard_membership/shard_rebalance/shard_retry_outbox + reads (JSON {action, query, node, name, platform, capabilities, labels, info, task_type, payload, payloads, origin_node, target_node, priority, delay, max_attempts, dedupe_key, expire_after, target_capabilities, target_labels, retry_policy, max_depth, batch, wait, lease_seconds, job_id, result, error, retry, lease_token, detail, extend_seconds, stale_after, prune_after, retarget, to_node, hub_url, token, timeout, peers, peer_node, peer_url, probe, key, owner, force_owner, force, limit, offset}; writes POST-only so payloads, results, labels and hub credentials never ride a query string and tasks are never claimed from a GET, priority/delay/wait/timeout 0 are real while batch/max_attempts/expire_after/stale_after 0 are refused and never widened, a bare-string capabilities never char-splits and \"false\" is not a boolean, hub-unsupported actions answer 503 instead of silently dropping labels/dedupe, no node/task 404, auth/stale-lease/terminal 403, hub unreachable/corrupt store 503, organ failure 502)",
     "GET /v1/devon/show": "Live show status/home/actions/states/phases/shows/show/events/demos/latest reads paged (?action=shows&limit=2&offset=2 | ?action=events&name=<show> | ?action=status&name=<show>; registry reads create no show, rig or cloudcam, journal drops counted, no show/latest 404, provenance the owner's own takes, rig and stream; /v1/devon/shows is the podcast organ, a different department)",
     "POST /v1/devon/show": "Live show create/start/pause/resume/stop/tick/run/export/web/serve/unserve/attach_rig/attach_cloudcam/load_take/drop + reads (JSON {action, query, name, rig, cloudcam, cloudcam_source, endpoint, path, take, fps, render_dir, export_path, output, title, host, port, ticks, interval_s, max_frames, width, height, overwrite, limit, offset}; writes POST-only so a take path, frames-file path, endpoint and output path never ride a query string, fps/ticks/max_frames/width/height 0 refused and never widened while port/interval_s 0 are real, \"false\" is not a boolean, a bad take or unknown rig/cloudcam never replaces a live show and web export writes atomically, no show/session/take 404, bad transition/no rig/no poses/symlinked take or output 403, missing Pillow or unwritable/bind-failed output 503, organ failure 502)",
+    "GET /v1/devon/requirements": "Requirements status/home/actions/kinds/flags/link_kinds/analyses/analysis/requirements/requirement/graph/clusters/orphans/contradictions/flagged reads paged (?action=analyses&limit=2&offset=2 | ?action=requirements&analysis_id=<id>&kind=functional | ?action=graph&analysis_id=<id>; reads create nothing, no analysis/requirement 404, corrupt stored analysis 403, provenance the owner's own specification with verbatim spans, contradictions are labelled brain judgments)",
+    "POST /v1/devon/requirements": "Requirements analyze/corpus/report + reads (JSON {action, query, analysis_id, requirement_id, kind, flag, text, path, paths, doc_ref, use_lsa, min_score, limit, offset}; writes POST-only so spec text and file paths never ride a query string, paths is a list and never char-split, \"false\" is not a boolean, min_score 0 is real, a corpus validates every file before parsing any so a partial corpus stores nothing, corrupt store bytes quarantined by name on save, no file/analysis 404, symlinked spec/corpus/report or corrupt row 403, unwritable report 503, organ failure 502)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -9824,6 +9828,118 @@ class DevonEndpoints:
                                 or "show_failed"),
                             str(out.get("error")
                                 or "show failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_requirements(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 218: composed requirements query; GET reads only
+        # (status/home/actions/kinds/flags/link_kinds/analyses/
+        # analysis/requirements/requirement/graph/clusters/
+        # orphans/contradictions/flagged), analyze/corpus/report
+        # POST-only so spec text and file paths never ride a
+        # query string. Home = NM_HOME or ~/.nomorals.
+        # Validation runs before any store or file is touched;
+        # reads create nothing.
+        from types import SimpleNamespace
+        from nomorals.tools.requirements import (
+            requirements_is_write, requirements_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = {"action", "query", "analysis_id",
+                   "requirement_id", "kind", "flag", "text",
+                   "path", "paths", "doc_ref", "use_lsa",
+                   "min_score", "limit", "offset"}
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(
+                400, "bad_input",
+                f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None \
+                and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input",
+                            "action must be a string")
+        action = str(raw_action or "status").strip().lower() \
+            .replace("-", "_")
+        if not is_post and requirements_is_write(action):
+            raise HttpError(
+                400, "bad_input",
+                f"requirements {action} is POST-only")
+        if not is_post:
+            content = sorted(set(src) - {
+                "action", "query", "analysis_id",
+                "requirement_id", "kind", "flag", "min_score",
+                "limit", "offset"})
+            if content:
+                raise HttpError(
+                    400, "bad_input",
+                    f"{', '.join(content)} is POST-only and never "
+                    "rides a query string")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0)):
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                fields[name_] = default
+                continue
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                fields[name_] = int(raw)
+            except (TypeError, ValueError):
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name_} must be an integer") from None
+            if isinstance(raw, str) and str(
+                    fields[name_]) != raw.strip().lstrip("+"):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+        raw_score = src.get("min_score")
+        if raw_score is None or raw_score == "":
+            fields["min_score"] = None
+        elif isinstance(raw_score, bool):
+            raise HttpError(400, "bad_input",
+                            "min_score must be a number")
+        elif isinstance(raw_score, str):
+            try:
+                fields["min_score"] = float(raw_score)
+            except ValueError:
+                raise HttpError(
+                    400, "bad_input",
+                    "min_score must be a number") from None
+        elif isinstance(raw_score, (int, float)):
+            fields["min_score"] = raw_score
+        else:
+            raise HttpError(400, "bad_input",
+                            "min_score must be a number")
+        for name_ in ("query", "analysis_id", "requirement_id",
+                      "kind", "flag", "doc_ref"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            fields[name_] = raw or ""
+        for name_ in ("text", "path", "paths", "use_lsa"):
+            if name_ in src:
+                fields[name_] = src.get(name_)
+        home = os.path.expanduser(
+            (os.environ.get("NM_HOME") or "").strip()
+            or "~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(
+            home_path=home))
+        out = requirements_query(action=action, context=context,
+                                 **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "unavailable": 503,
+                      "upstream": 502}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "requirements_failed"),
+                            str(out.get("error")
+                                or "requirements failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_hashcrack(self, request: Request) -> tuple[int, str, bytes]:

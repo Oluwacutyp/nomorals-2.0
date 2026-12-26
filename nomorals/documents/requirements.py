@@ -38,10 +38,11 @@ shape below is still the only evidence-backed reading.
 
 from __future__ import annotations
 
-import contextlib
 import json
 import math
+import os
 import re
+import tempfile
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -372,6 +373,52 @@ def _content_words(text: str) -> list[str]:
             if len(w) >= 3 and w not in _STOPWORDS]
 
 
+# ── strict shape validation (wave 218) ─────────────────────────────────
+# Stored/brain rows are data, not instructions: a garbage type, an
+# unknown kind, a bare string where a list belongs, "false" where a
+# boolean belongs, or a NaN score is refused by name instead of being
+# laundered into a plausible row (unknown flag -> "ambiguous", unknown
+# link -> "similar", bool("false") -> True were the old silent lies).
+
+def _req_str(data: dict[str, Any], key: str, default: str = "") -> str:
+    value = data.get(key, default)
+    if not isinstance(value, str):
+        raise ValueError(f"requirements row field {key} must be a string")
+    return value
+
+
+def _req_int(data: dict[str, Any], key: str, default: int = 0) -> int:
+    value = data.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"requirements row field {key} must be an integer")
+    return value
+
+
+def _req_float(data: dict[str, Any], key: str,
+               default: float = 0.0) -> float:
+    value = data.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) \
+            or not math.isfinite(float(value)):
+        raise ValueError(f"requirements row field {key} must be a finite number")
+    return float(value)
+
+
+def _req_bool(data: dict[str, Any], key: str,
+              default: bool = False) -> bool:
+    value = data.get(key, default)
+    if not isinstance(value, bool):
+        raise ValueError(f"requirements row field {key} must be a boolean")
+    return value
+
+
+def _req_rows(data: dict[str, Any], key: str) -> list[dict[str, Any]]:
+    value = data.get(key, [])
+    if not isinstance(value, list) or not all(
+            isinstance(row, dict) for row in value):
+        raise ValueError(f"requirements row field {key} must be a list of objects")
+    return value
+
+
 # ── shapes ───────────────────────────────────────────────────────────────
 
 @dataclass
@@ -391,13 +438,14 @@ class Span:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Span:
-        return cls(
-            section=str(data.get("section", "") or ""),
-            page=int(data.get("page", 0) or 0),
-            start=int(data.get("start", 0) or 0),
-            end=int(data.get("end", 0) or 0),
-            text=str(data.get("text", "") or ""),
-        )
+        if not isinstance(data, dict):
+            raise ValueError("span must be an object")
+        start, end = _req_int(data, "start"), _req_int(data, "end")
+        page = _req_int(data, "page")
+        if start < 0 or end < start or page < 0:
+            raise ValueError("span offsets must satisfy 0 <= start <= end")
+        return cls(section=_req_str(data, "section"), page=page,
+                   start=start, end=end, text=_req_str(data, "text"))
 
 
 @dataclass
@@ -413,9 +461,12 @@ class QualityFlag:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> QualityFlag:
-        kind = str(data.get("kind", "") or "")
-        return cls(kind=kind if kind in FLAG_KINDS else "ambiguous",
-                   evidence=str(data.get("evidence", "") or ""))
+        if not isinstance(data, dict):
+            raise ValueError("quality flag must be an object")
+        kind = _req_str(data, "kind")
+        if kind not in FLAG_KINDS:
+            raise ValueError("unknown quality flag kind in stored row")
+        return cls(kind=kind, evidence=_req_str(data, "evidence"))
 
 
 @dataclass
@@ -437,16 +488,21 @@ class RequirementLink:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> RequirementLink:
-        kind = str(data.get("kind", "similar") or "similar")
-        method = str(data.get("method", "tfidf_cosine") or "tfidf_cosine")
-        return cls(
-            to=str(data.get("to", "") or ""),
-            kind=kind if kind in LINK_KINDS else "similar",
-            score=float(data.get("score", 0.0) or 0.0),
-            method=method if method in LINK_METHODS else "tfidf_cosine",
-            judgment=bool(data.get("judgment", False)),
-            reason=str(data.get("reason", "") or ""),
-        )
+        if not isinstance(data, dict):
+            raise ValueError("requirement link must be an object")
+        kind = _req_str(data, "kind", "similar")
+        method = _req_str(data, "method", "tfidf_cosine")
+        if kind not in LINK_KINDS:
+            raise ValueError("unknown link kind in stored row")
+        if method not in LINK_METHODS:
+            raise ValueError("unknown link method in stored row")
+        score = _req_float(data, "score")
+        if not 0.0 <= score <= 1.0:
+            raise ValueError("link score must be between 0 and 1")
+        return cls(to=_req_str(data, "to"), kind=kind, score=score,
+                   method=method,
+                   judgment=_req_bool(data, "judgment"),
+                   reason=_req_str(data, "reason"))
 
 
 @dataclass
@@ -474,19 +530,22 @@ class Requirement:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Requirement:
-        kind = str(data.get("kind", "unknown") or "unknown")
-        span = data.get("span") or {}
+        if not isinstance(data, dict):
+            raise ValueError("requirement must be an object")
+        kind = _req_str(data, "kind", "unknown")
+        if kind not in REQUIREMENT_KINDS:
+            raise ValueError("unknown requirement kind in stored row")
+        span = data.get("span", {})
         return cls(
-            id=str(data.get("id", "") or ""),
-            doc_ref=str(data.get("doc_ref", "") or ""),
-            span=Span.from_dict(span) if isinstance(span, dict) else Span(),
-            text=str(data.get("text", "") or ""),
-            kind=kind if kind in REQUIREMENT_KINDS else "unknown",
+            id=_req_str(data, "id"),
+            doc_ref=_req_str(data, "doc_ref"),
+            span=Span.from_dict(span),
+            text=_req_str(data, "text"),
+            kind=kind,
             quality_flags=[QualityFlag.from_dict(f) for f in
-                           data.get("quality_flags", [])
-                           if isinstance(f, dict)],
+                           _req_rows(data, "quality_flags")],
             links=[RequirementLink.from_dict(ln) for ln in
-                   data.get("links", []) if isinstance(ln, dict)],
+                   _req_rows(data, "links")],
         )
 
 
@@ -501,7 +560,7 @@ class RequirementAnalysis:
     doc_ref: str = ""
     doc_title: str = ""
     doc_revision: int = 0
-    created_at: float = 0.0
+    created_at: float | None = None
     requirements: list[Requirement] = field(default_factory=list)
     rung: str = "code"
     brain_rung: str = ""
@@ -512,7 +571,9 @@ class RequirementAnalysis:
     def __post_init__(self) -> None:
         if not self.analysis_id:
             self.analysis_id = ulid_now()
-        if not self.created_at:
+        # None means "now"; an explicit 0.0 is a real stored
+        # timestamp and is never widened to now (falsy-zero fix).
+        if self.created_at is None:
             self.created_at = time.time()
 
     @property
@@ -527,20 +588,27 @@ class RequirementAnalysis:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> RequirementAnalysis:
+        if not isinstance(data, dict):
+            raise ValueError("analysis must be an object")
+        summary = data.get("summary", {})
+        if not isinstance(summary, dict):
+            raise ValueError("analysis summary must be an object")
+        created = _req_float(data, "created_at")
+        if created < 0:
+            raise ValueError("analysis created_at must be >= 0")
         return cls(
-            analysis_id=str(data.get("analysis_id", "") or ulid_now()),
-            doc_ref=str(data.get("doc_ref", "") or ""),
-            doc_title=str(data.get("doc_title", "") or ""),
-            doc_revision=int(data.get("doc_revision", 0) or 0),
-            created_at=float(data.get("created_at", 0.0) or 0.0),
+            analysis_id=_req_str(data, "analysis_id") or ulid_now(),
+            doc_ref=_req_str(data, "doc_ref"),
+            doc_title=_req_str(data, "doc_title"),
+            doc_revision=_req_int(data, "doc_revision"),
+            created_at=created,
             requirements=[Requirement.from_dict(r) for r in
-                          data.get("requirements", [])
-                          if isinstance(r, dict)],
-            rung=str(data.get("rung", "code") or "code"),
-            brain_rung=str(data.get("brain_rung", "") or ""),
-            summary=dict(data.get("summary", {}) or {}),
-            ok=bool(data.get("ok", True)),
-            error=str(data.get("error", "") or ""),
+                          _req_rows(data, "requirements")],
+            rung=_req_str(data, "rung", "code") or "code",
+            brain_rung=_req_str(data, "brain_rung"),
+            summary=dict(summary),
+            ok=_req_bool(data, "ok", True),
+            error=_req_str(data, "error"),
         )
 
 
@@ -549,6 +617,9 @@ class RequirementGraph:
     similarities / contradictions as edges."""
 
     def __init__(self, requirements: list[Requirement]) -> None:
+        if isinstance(requirements, (str, bytes)) or not all(
+                isinstance(r, Requirement) for r in requirements):
+            raise ValueError("graph needs a list of Requirement rows")
         self.requirements = list(requirements)
         self.by_id: dict[str, Requirement] = {
             r.id: r for r in self.requirements}
@@ -588,6 +659,11 @@ class RequirementGraph:
         """Connected components over ``similar`` links at >= min_score
         (single-link clustering, deterministic order). Singletons are
         not clusters — a requirement that stands alone is not a group."""
+        if isinstance(min_score, bool) or not isinstance(
+                min_score, (int, float)) \
+                or not math.isfinite(float(min_score)) \
+                or not 0.0 <= float(min_score) <= 1.0:
+            raise ValueError("min_score must be a number between 0 and 1")
         parent: dict[str, str] = {r.id: r.id for r in self.requirements}
 
         def find(x: str) -> str:
@@ -778,6 +854,10 @@ def extract_requirements(doc: Document,
     in document order, the counter running past explicit ids so ids
     never collide.
     """
+    if not isinstance(doc, Document):
+        raise ValueError("extract_requirements needs a Document")
+    if doc_ref is not None and not isinstance(doc_ref, str):
+        raise ValueError("doc_ref must be a string")
     ref = doc_ref or doc.id or ""
     text = full_text(doc)
     requirements: list[Requirement] = []
@@ -855,9 +935,11 @@ def verify_spans(analysis: RequirementAnalysis,
     for req in analysis.requirements:
         got = text[req.span.start:req.span.end]
         if got != req.text or req.span.text != req.text:
+            # Named by id and offsets only — the requirement text
+            # itself is the owner's content, never echoed in a problem.
             problems.append(
                 f"{req.id}: span {req.span.start}:{req.span.end} "
-                f"reads {got!r}, expected {req.text!r}")
+                "is not verbatim")
     return problems
 
 # ── similarity: TF-IDF cosine + latent semantics ─────────────────────────
@@ -975,6 +1057,11 @@ def score_links(requirements: list[Requirement], *,
     Existing links are replaced (re-scoring is idempotent). Returns
     a note dict: which methods ran and why LSA skipped, if it did.
     """
+    if not isinstance(use_lsa, bool):
+        raise ValueError("use_lsa must be a boolean")
+    if isinstance(requirements, (str, bytes)) or not all(
+            isinstance(r, Requirement) for r in requirements):
+        raise ValueError("score_links needs a list of Requirement rows")
     for req in requirements:
         req.links = [ln for ln in req.links if ln.kind == "contradicts"]
     if len(requirements) < 2:
@@ -1006,6 +1093,12 @@ def score_links(requirements: list[Requirement], *,
             mine = set(_content_words(req.text))
             for other in requirements:
                 if other.id == req.id:
+                    continue
+                # One depends link per target: an explicit citation
+                # (0.95) already covers the verb heuristic (0.7) —
+                # the old code appended both for the same pair.
+                if any(ln.to == other.id and ln.kind == "depends"
+                       for ln in req.links):
                     continue
                 shared = mine & set(_content_words(other.text))
                 shared.discard(_stem("system"))
@@ -1084,7 +1177,13 @@ def _brain_pass(analysis: RequirementAnalysis, doc_text: str,
     by_id = {r.id: r for r in analysis.requirements}
     applied = {"reclassified": 0, "contradictions": 0, "recovered": 0}
     dropped = {"reclassified": 0, "contradictions": 0, "recovered": 0}
-    for item in data.get("reclassify", []) or []:
+
+    def _brain_rows(key: str) -> list[Any]:
+        value = data.get(key, [])
+        # A bare string is never char-split into rows.
+        return value if isinstance(value, list) else []
+
+    for item in _brain_rows("reclassify"):
         if not isinstance(item, dict):
             continue
         req = by_id.get(str(item.get("id", "") or ""))
@@ -1095,7 +1194,7 @@ def _brain_pass(analysis: RequirementAnalysis, doc_text: str,
         if req.kind != kind:
             req.kind = kind
             applied["reclassified"] += 1
-    for item in data.get("contradictions", []) or []:
+    for item in _brain_rows("contradictions"):
         if not isinstance(item, dict):
             continue
         a = by_id.get(str(item.get("a", "") or ""))
@@ -1104,11 +1203,14 @@ def _brain_pass(analysis: RequirementAnalysis, doc_text: str,
         if a is None or b is None or a.id == b.id or not reason:
             dropped["contradictions"] += 1
             continue
-        try:
-            conf = float(item.get("confidence", 0.8) or 0.8)
-        except (TypeError, ValueError):
-            conf = 0.8
-        conf = min(1.0, max(0.0, conf))
+        raw_conf = item.get("confidence", 0.8)
+        if isinstance(raw_conf, bool) or not isinstance(
+                raw_conf, (int, float)) \
+                or not math.isfinite(float(raw_conf)):
+            dropped["contradictions"] += 1
+            continue
+        # Confidence 0 is real — never widened to the 0.8 default.
+        conf = min(1.0, max(0.0, float(raw_conf)))
         if any(ln.to == b.id and ln.kind == "contradicts"
                for ln in a.links):
             continue
@@ -1117,7 +1219,7 @@ def _brain_pass(analysis: RequirementAnalysis, doc_text: str,
             method="brain", judgment=True, reason=reason))
         applied["contradictions"] += 1
     covered = [(r.span.start, r.span.end) for r in analysis.requirements]
-    for item in data.get("missed", []) or []:
+    for item in _brain_rows("missed"):
         if not isinstance(item, dict):
             continue
         text = str(item.get("text", "") or "").strip()
@@ -1156,6 +1258,10 @@ def _summarize_run(analysis: RequirementAnalysis,
                    documents: int, link_note: dict[str, Any]) -> None:
     graph = RequirementGraph(analysis.requirements)
     summary = graph.summary()
+    # Re-summarising after the brain rung must not erase its ledger.
+    for key in ("brain_applied", "brain_dropped"):
+        if key in analysis.summary:
+            summary[key] = analysis.summary[key]
     summary["documents"] = documents
     summary["rung"] = analysis.rung
     summary["link_methods"] = link_note.get("methods", [])
@@ -1189,25 +1295,44 @@ def analyze_document(*, text: str | None = None,
     spec), ``path`` (a file the document engine parses), or
     ``document`` (an already-parsed Document). Never raises: intake
     failures return an analysis with ``ok=False`` and a named error."""
+    if doc_ref is not None and not isinstance(doc_ref, str):
+        raise ValueError("doc_ref must be a string")
+    if not isinstance(use_lsa, bool):
+        raise ValueError("use_lsa must be a boolean")
+    if llm_fn is not None and not callable(llm_fn):
+        raise ValueError("llm_fn must be callable")
     analysis = RequirementAnalysis(doc_ref=doc_ref or "")
     try:
-        given = [bool(text), bool(path), document is not None]
+        # Presence, not truthiness: text="" is an intake attempt that
+        # refuses by name, never a silent fall-through to another rung.
+        given = [text is not None, path is not None,
+                 document is not None]
         if sum(given) != 1:
             raise ValueError("analyze needs exactly one of "
                              "text= / path= / document=")
         if document is not None:
+            if not isinstance(document, Document):
+                raise ValueError("document must be a Document")
             doc = document
             ref = doc_ref or doc.id or ""
             doc_text = full_text(doc)
         elif path is not None:
-            p = Path(str(path))
-            if not p.exists():
-                raise FileNotFoundError(f"no such file: {path}")
+            if not isinstance(path, (str, os.PathLike)) \
+                    or not str(path).strip():
+                raise ValueError("path must be a non-blank file path")
+            p = Path(os.fspath(path))
+            if p.is_symlink():
+                raise ValueError(
+                    "spec path is a symlink; pass the real file")
+            if not p.is_file():
+                # Named, never echoed: the owner's path stays theirs.
+                raise FileNotFoundError("no such file")
             doc = _parse_path(p)
             ref = doc_ref or str(path)
             doc_text = full_text(doc)
         else:
-            assert text is not None
+            if not isinstance(text, str) or not text.strip():
+                raise ValueError("text must be a non-blank spec")
             doc = new_document(format="text", title="pasted spec")
             doc.sections = [Section(level=1, heading="", text=text)]
             ref = doc_ref or "pasted spec"
@@ -1218,7 +1343,7 @@ def analyze_document(*, text: str | None = None,
         return analysis
     except Exception as exc:  # noqa: BLE001 — analysis never raises
         analysis.ok = False
-        analysis.error = f"intake failed: {type(exc).__name__}: {exc}"
+        analysis.error = f"intake failed: {type(exc).__name__}"
         return analysis
     analysis.doc_ref = ref
     analysis.doc_title = doc.title or ""
@@ -1226,11 +1351,26 @@ def analyze_document(*, text: str | None = None,
     analysis.requirements = extract_requirements(doc, doc_ref=ref)
     link_note = score_links(analysis.requirements, use_lsa=use_lsa)
     _finish(analysis, doc_text, llm_fn, 1, link_note)
-    if store is not None:
-        with contextlib.suppress(Exception):  # noqa: BLE001 — the
-            # analysis stands even if the store write fails
-            store.save(analysis)
+    _store_analysis(analysis, store)
     return analysis
+
+
+def _store_analysis(analysis: RequirementAnalysis,
+                    store: RequirementStore | None) -> None:
+    """Persist when a store is given; a failed write is named in the
+    summary (``stored``/``store_error``), never silently swallowed —
+    the analysis stands, but nobody is told it was saved when it
+    was not."""
+    if store is None:
+        analysis.summary["stored"] = False
+        return
+    try:
+        store.save(analysis)
+    except Exception as exc:  # noqa: BLE001 — named, kept
+        analysis.summary["stored"] = False
+        analysis.summary["store_error"] = type(exc).__name__
+    else:
+        analysis.summary["stored"] = True
 
 
 def analyze_corpus(documents: list[Document], *,
@@ -1244,6 +1384,16 @@ def analyze_corpus(documents: list[Document], *,
     two directives that contradict each other surface in one graph.
     A brain judgment naming an id that does not exist in the pool is
     dropped (the brain rung validates every id)."""
+    if isinstance(documents, (str, bytes, Document)) or not isinstance(
+            documents, (list, tuple)) or not documents or not all(
+            isinstance(d, Document) for d in documents):
+        raise ValueError(
+            "corpus needs a non-empty list of Documents")
+    if not isinstance(use_lsa, bool):
+        raise ValueError("use_lsa must be a boolean")
+    if llm_fn is not None and not callable(llm_fn):
+        raise ValueError("llm_fn must be callable")
+    documents = list(documents)
     analysis = RequirementAnalysis(
         doc_ref="corpus:" + ",".join(d.id for d in documents))
     pooled: list[Requirement] = []
@@ -1256,19 +1406,49 @@ def analyze_corpus(documents: list[Document], *,
     link_note = score_links(analysis.requirements, use_lsa=use_lsa)
     _finish(analysis, "\n\n".join(texts), llm_fn, len(documents),
             link_note)
-    if store is not None:
-        with contextlib.suppress(Exception):  # noqa: BLE001 — the
-            # analysis stands even if the store write fails
-            store.save(analysis)
+    _store_analysis(analysis, store)
     return analysis
 
 
 # ── store ────────────────────────────────────────────────────────────────
 
 def _default_home(home: str | Path | None) -> Path:
-    if home:
-        return Path(home)
+    """Explicit home, then a non-blank NM_HOME, then ~/.nomorals.
+    A blank NM_HOME is no home at all — never a relative folder
+    named spaces — and the env seam is honoured at all (the old
+    code ignored NM_HOME entirely)."""
+    if home is not None and str(home).strip():
+        if not isinstance(home, (str, os.PathLike)):
+            raise ValueError("home must be a path")
+        return Path(os.fspath(home).strip()).expanduser()
+    env = (os.environ.get("NM_HOME") or "").strip()
+    if env:
+        return Path(env).expanduser()
     return Path("~/.nomorals").expanduser()
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    """Write atomically beside the target; refuse symlinks so a
+    planted link can never redirect the owner's store/report."""
+    if path.is_symlink() or path.parent.is_symlink():
+        raise ValueError("refusing to write through a symlink")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.parent.is_symlink():
+        raise ValueError("refusing to write through a symlink")
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 class RequirementStore:
@@ -1277,64 +1457,125 @@ class RequirementStore:
     Atomic writes (temp file + replace). A stored analysis round-trips
     through :meth:`RequirementAnalysis.to_dict`, so a saved run can be
     re-read, re-rendered, and re-reported without re-analyzing.
+
+    A corrupt store is never silently emptied and overwritten: the
+    damage is named (``corrupt``), the original bytes are quarantined
+    beside it on the next save (``quarantined`` names the file), and
+    corrupt rows are counted (``corrupt_ids``) instead of reading as
+    absent. Reads create nothing.
     """
 
     def __init__(self, path: str | Path = "") -> None:
-        self.path = str(path) if path else str(
+        if path and not isinstance(path, (str, os.PathLike)):
+            raise ValueError("store path must be a path")
+        self.path = str(path) if str(path).strip() else str(
             _default_home(None) / "data" / STORE_FILENAME)
         self._data: dict[str, Any] = {"analyses": {}}
+        self.corrupt = False
+        self.quarantined = ""
+        self.corrupt_ids: list[str] = []
         self._load()
 
     def _load(self) -> None:
-        try:
-            raw = Path(self.path).read_text(encoding="utf-8")
-            data = json.loads(raw)
-            if isinstance(data, dict) and isinstance(
-                    data.get("analyses"), dict):
-                self._data["analyses"] = data["analyses"]
-        except (OSError, ValueError):
-            self._data = {"analyses": {}}
-
-    def _save(self) -> None:
         path = Path(self.path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self._data, indent=2),
-                       encoding="utf-8")
-        tmp.replace(path)
+        if path.is_symlink():
+            self.corrupt = True
+            return
+        try:
+            raw = path.read_bytes()
+        except FileNotFoundError:
+            return
+        except OSError:
+            self.corrupt = True
+            return
+        try:
+            data = json.loads(raw.decode("utf-8"))
+            if not isinstance(data, dict) or not isinstance(
+                    data.get("analyses"), dict):
+                raise ValueError("store shape")
+        except (ValueError, UnicodeDecodeError):
+            self.corrupt = True
+            return
+        self._data["analyses"] = data["analyses"]
+        for analysis_id, row in data["analyses"].items():
+            try:
+                RequirementAnalysis.from_dict(row)
+            except Exception:  # noqa: BLE001 — counted, named by id
+                self.corrupt_ids.append(str(analysis_id))
+
+    def _quarantine(self) -> None:
+        """Preserve corrupt bytes beside the store before any save
+        replaces them; if preservation fails the save refuses."""
+        path = Path(self.path)
+        if not self.corrupt or not path.exists() or path.is_symlink():
+            if path.is_symlink():
+                raise ValueError(
+                    "requirements store is a symlink; refusing to write")
+            return
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        target = path.with_name(
+            f"{path.name}.corrupt-{stamp}-{os.getpid()}")
+        if target.exists() or target.is_symlink():
+            raise ValueError("quarantine target already exists")
+        target.write_bytes(path.read_bytes())
+        self.quarantined = target.name
+        self.corrupt = False
 
     def save(self, analysis: RequirementAnalysis) -> None:
-        self._data["analyses"][analysis.analysis_id] = analysis.to_dict()
-        self._save()
+        if not isinstance(analysis, RequirementAnalysis):
+            raise ValueError("save needs a RequirementAnalysis")
+        self._quarantine()
+        # Build-then-commit: a failed write rolls the in-memory
+        # store back too, so memory and disk never disagree.
+        new_data = {"analyses": dict(self._data["analyses"])}
+        new_data["analyses"][analysis.analysis_id] = analysis.to_dict()
+        _atomic_write(Path(self.path),
+                      json.dumps(new_data, indent=2))
+        self._data = new_data
+        if analysis.analysis_id in self.corrupt_ids:
+            self.corrupt_ids.remove(analysis.analysis_id)
 
     def get(self, analysis_id: str) -> RequirementAnalysis | None:
-        row = self._data["analyses"].get(analysis_id or "")
-        if not isinstance(row, dict):
+        if not isinstance(analysis_id, str):
+            raise ValueError("analysis_id must be a string")
+        row = self._data["analyses"].get(analysis_id)
+        if row is None:
             return None
-        try:
-            return RequirementAnalysis.from_dict(row)
-        except Exception:  # noqa: BLE001 — a corrupt row reads as absent
-            return None
+        # A corrupt row raises by name (ValueError from the strict
+        # shapes) instead of reading as absent.
+        return RequirementAnalysis.from_dict(row)
 
     def list(self) -> list[dict[str, Any]]:
         rows = []
-        for row in self._data["analyses"].values():
-            if isinstance(row, dict):
-                reqs = row.get("requirements", [])
-                rows.append({
-                    "analysis_id": str(row.get("analysis_id") or ""),
-                    "doc_ref": str(row.get("doc_ref") or ""),
-                    "doc_title": str(row.get("doc_title") or ""),
-                    "requirements": len(reqs) if isinstance(reqs, list)
-                                    else 0,
-                    "created_at": row.get("created_at", 0.0),
-                })
+        for analysis_id, row in self._data["analyses"].items():
+            if str(analysis_id) in self.corrupt_ids \
+                    or not isinstance(row, dict):
+                continue
+            reqs = row.get("requirements", [])
+            rows.append({
+                "analysis_id": str(row.get("analysis_id") or analysis_id),
+                "doc_ref": row.get("doc_ref")
+                if isinstance(row.get("doc_ref"), str) else "",
+                "doc_title": row.get("doc_title")
+                if isinstance(row.get("doc_title"), str) else "",
+                "requirements": len(reqs) if isinstance(reqs, list)
+                                else 0,
+                "created_at": row.get("created_at", 0.0),
+            })
+        rows.sort(key=lambda r: (r["created_at"]
+                                 if isinstance(r["created_at"],
+                                               (int, float))
+                                 and not isinstance(
+                                     r["created_at"], bool)
+                                 else 0.0,
+                                 r["analysis_id"]))
         return rows
 
 
 def open_requirements_store(home: str | Path | None = None
                             ) -> RequirementStore:
-    """Open (creating if needed) the durable analysis store."""
+    """Open the durable analysis store (reads create nothing; the
+    file lands on the first save)."""
     return RequirementStore(_default_home(home) / "data" / STORE_FILENAME)
 
 
@@ -1440,9 +1681,14 @@ def write_report(analysis: RequirementAnalysis,
                  home: str | Path | None = None) -> Path:
     """Write the report markdown under
     <home>/data/requirements_reports/<analysis_id>.md and return its
-    path."""
+    path. The id is a file name, never a path: traversal refuses,
+    symlinks refuse, and the write is atomic."""
+    if not isinstance(analysis, RequirementAnalysis):
+        raise ValueError("write_report needs a RequirementAnalysis")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*",
+                        analysis.analysis_id or ""):
+        raise ValueError("analysis_id is not a safe report name")
     root = _default_home(home) / "data" / REPORT_DIRNAME
-    root.mkdir(parents=True, exist_ok=True)
     path = root / f"{analysis.analysis_id}.md"
-    path.write_text(render_report_markdown(analysis), encoding="utf-8")
+    _atomic_write(path, render_report_markdown(analysis))
     return path
