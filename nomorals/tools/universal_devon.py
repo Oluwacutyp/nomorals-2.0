@@ -1922,6 +1922,164 @@ def delivery_delivery_delivery_delivery_delivery_delivery_delivery_verify(
             "live": False, "fixture": False}
 
 
+def _deliver_seven_delivery_watch(
+        receipts: Any = None, sender: Any = None,
+        authorize: Any = None) -> dict[str, Any]:
+    """Summary-only delivery of the PR881 delivery audit watch.
+
+    Wraps the delivery-delivery-delivery-delivery-delivery-
+    delivery-delivery watch/audit recount over PR872 delivery
+    receipts. Injected sender only, strict-bool authorize=True;
+    no sender, non-True authorize, or non-callable sender is
+    plan-only named. Registry/HTTP cannot inject a sender, so
+    plan-only there. A dirty watch delivers an advisory
+    summary, never a gate. external_send_claimed/fixed_claimed/
+    gating_authorized/fixture_counts_as_live False always;
+    fixture never counts as live; ack/watch never means fixed.
+    The unkeyed sha256 delivery key proves internal consistency
+    only, never authenticity or a live external send.
+    """
+    watch_fn = (
+        delivery_delivery_delivery_delivery_delivery_delivery_delivery_watch)
+    watch = watch_fn(receipts)
+    if not watch.get("ok"):
+        return watch
+    audit_fn = (
+        delivery_delivery_delivery_delivery_delivery_delivery_delivery_audit)
+    audit = audit_fn(receipts)
+    if not audit.get("ok"):
+        return audit
+    envelope = {
+        "kind": ("universal_devon_delivery_delivery_delivery_"
+                 "delivery_delivery_delivery_delivery_delivery_"
+                 "envelope"),
+        "events": list(watch["events"]),
+        "critical_count": watch["critical_count"],
+        "sent_recounted": watch["sent_recounted"],
+        "plan_only_recounted": watch["plan_only_recounted"],
+        "deliveries": audit["deliveries"],
+        "unknown_recounted": watch["unknown_recounted"],
+        "events_total": audit["events_total"],
+        "critical_total": audit["critical_total"],
+        "duplicate_delivery_keys": audit["duplicate_delivery_keys"],
+        "audit_hash": audit["receipt_hash"],
+        "watch_hash": watch["receipt_hash"],
+        "summary_only": True, "inline_receipts": [],
+    }
+    envelope["delivery_key"] = _hash(envelope)
+    sent, sender_hash = False, None
+    if authorize is not True:
+        reason = "authorize_not_strict_true_plan_only"
+    elif sender is None:
+        reason = "no_sender_injected_plan_only"
+    elif not callable(sender):
+        reason = "sender_not_callable_plan_only"
+    else:
+        result = sender(dict(envelope))
+        sender_hash = _hash({"sender_result": repr(result)})
+        sent, reason = True, "injected_sender_called_once"
+    receipt = {
+        "kind": ("universal_devon_delivery_delivery_delivery_"
+                 "delivery_delivery_delivery_delivery_delivery"),
+        "envelope": envelope,
+        "delivery_key": envelope["delivery_key"],
+        "sent_to_injected_sender": sent, "plan_only": not sent,
+        "reason": reason, "sender_result_hash": sender_hash,
+        "external_send_claimed": False, "fixed_claimed": False,
+        "gating_authorized": False,
+        "fixture_counts_as_live": False, "silent_skips": 0,
+        "live": False, "fixture": False,
+    }
+    receipt["receipt_hash"] = _hash(receipt)
+    return {"ok": True,
+            "action": ("deliver_delivery_delivery_delivery_delivery_"
+                       "delivery_delivery_delivery"),
+            **receipt}
+
+
+def _deliver_seven_delivery_verify(
+        receipt: Any = None) -> dict[str, Any]:
+    """Re-derive receipt + delivery_key; refuse forged claims.
+
+    Forged external-send/fixed/gating/fixture-live claims,
+    wrong receipt/envelope kind, inline receipts, a missing
+    summary-only marker, silent_skips other than zero,
+    sent-without-sender-hash and plan-only-with-sender-hash
+    are critical. The unkeyed hash proves internal consistency
+    only, never authenticity. Secret-bearing receipts are
+    refused, not echoed. Verify sends, fixes, and gates
+    nothing, and never claims fixture counts as live.
+    """
+    try:
+        rec = _parse(receipt, {})
+    except (ValueError, TypeError):
+        return _err("bad_input", "receipt must be JSON object")
+    if not isinstance(rec, dict) or "receipt_hash" not in rec:
+        return _err("bad_input", "delivery receipt_hash required")
+    if _secret_scan(rec):
+        return _err("refused",
+                    "secret-bearing input refused, not echoed")
+    body = {k: v for k, v in rec.items()
+            if k not in ("ok", "action", "receipt_hash")}
+    critical = []
+    if _hash(body) != rec["receipt_hash"]:
+        critical.append("receipt_hash_mismatch")
+    if rec.get("kind") != ("universal_devon_delivery_delivery_delivery_"
+                           "delivery_delivery_delivery_delivery_delivery"):
+        critical.append("receipt_kind_mismatch")
+    if rec.get("silent_skips") != 0:
+        critical.append("silent_skips_not_zero")
+    env = rec.get("envelope")
+    if isinstance(env, dict):
+        env_body = {k: v for k, v in env.items()
+                    if k != "delivery_key"}
+        if _hash(env_body) != env.get("delivery_key"):
+            critical.append("delivery_key_mismatch")
+        if rec.get("delivery_key") != env.get("delivery_key"):
+            critical.append("delivery_key_receipt_mismatch")
+        if env.get("kind") != ("universal_devon_delivery_delivery_delivery_"
+                               "delivery_delivery_delivery_delivery_delivery_"
+                               "envelope"):
+            critical.append("envelope_kind_mismatch")
+        if env.get("inline_receipts"):
+            critical.append("inline_receipts_present")
+        if env.get("summary_only") is not True:
+            critical.append("summary_only_missing")
+    else:
+        critical.append("envelope_missing")
+    for field in ("external_send_claimed", "fixed_claimed",
+                  "gating_authorized", "fixture_counts_as_live"):
+        if rec.get(field):
+            critical.append(f"{field}_forged")
+    if rec.get("fixture") and rec.get("live"):
+        critical.append("fixture_claimed_live")
+    if rec.get("sent_to_injected_sender") and \
+            not rec.get("sender_result_hash"):
+        critical.append("sent_without_sender_hash")
+    if rec.get("plan_only") and rec.get("sender_result_hash"):
+        critical.append("plan_only_with_sender_hash")
+    return {"ok": True,
+            "action": ("deliver_delivery_delivery_delivery_delivery_"
+                       "delivery_delivery_delivery_verify"),
+            "valid": not critical, "critical": critical,
+            "hash_consistency_only": True,
+            "external_send_claimed": False, "fixed_claimed": False,
+            "gating_authorized": False,
+            "fixture_counts_as_live": False,
+            "silent_skips": 0,
+            "live": False, "fixture": False}
+
+
+# Long public names exceed the 79-char line ceiling as defs;
+# bind them as aliases of the short internal definitions.
+globals()[("deliver_delivery_delivery_delivery_"
+           "delivery_delivery_delivery_delivery_watch")] = \
+    _deliver_seven_delivery_watch
+globals()[("deliver_delivery_delivery_delivery_"
+           "delivery_delivery_delivery_delivery_verify")] = \
+    _deliver_seven_delivery_verify
+
+
 _ACTIONS = ("status", "birth", "coverage", "ultralight", "think",
             "plan", "verify", "corpus", "audit", "watch",
             "deliver", "deliver_verify",
@@ -1957,7 +2115,11 @@ _ACTIONS = ("status", "birth", "coverage", "ultralight", "think",
             "delivery_delivery_delivery_delivery_"
             "delivery_delivery_delivery_watch",
             "delivery_delivery_delivery_delivery_"
-            "delivery_delivery_delivery_verify")
+            "delivery_delivery_delivery_verify",
+            "deliver_delivery_delivery_delivery_"
+            "delivery_delivery_delivery_delivery",
+            "deliver_delivery_delivery_delivery_"
+            "delivery_delivery_delivery_delivery_verify")
 
 
 def universal_devon(action: str = "status", query: str = "",
@@ -1985,6 +2147,11 @@ def universal_devon(action: str = "status", query: str = "",
             act = "think"
         elif "corpus" in q or "held" in q:
             act = "corpus"
+        elif q.startswith("deliver") and \
+                "delivery delivery delivery delivery delivery " \
+                "delivery delivery" in q:
+            act = ("deliver_delivery_delivery_delivery_"
+                   "delivery_delivery_delivery_delivery")
         elif q.startswith("deliver") and \
                 "delivery delivery delivery delivery delivery " \
                 "delivery" in q:
@@ -2108,7 +2275,10 @@ def universal_devon(action: str = "status", query: str = "",
                              "delivery_audit",
                              "universal_devon_delivery_delivery_"
                              "delivery_delivery_delivery_delivery_"
-                             "delivery_watch"],
+                             "delivery_watch",
+                             "universal_devon_delivery_delivery_"
+                             "delivery_delivery_delivery_delivery_"
+                             "delivery_delivery"],
                 "silent_skips": 0, "live": False, "fixture": False}
     if act == "birth":
         return tool_birth(goal, gap, proposed_tool, proof, registry_names)
@@ -2216,6 +2386,17 @@ def universal_devon(action: str = "status", query: str = "",
         verify2_fn = (
         delivery_delivery_delivery_delivery_delivery_delivery_delivery_verify)
         return verify2_fn(receipt)
+    if act == ("deliver_delivery_delivery_delivery_"
+               "delivery_delivery_delivery_delivery"):
+        deliver2_fn = (
+        _deliver_seven_delivery_watch)
+        return deliver2_fn(receipts, sender=sender,
+                           authorize=authorize)
+    if act == ("deliver_delivery_delivery_delivery_"
+               "delivery_delivery_delivery_delivery_verify"):
+        verify3_fn = (
+        _deliver_seven_delivery_verify)
+        return verify3_fn(receipt)
     if act == "plan":
         cov = scenario_coverage(scenarios)
         if not cov.get("ok"):
@@ -2307,7 +2488,11 @@ def register(registry: Any) -> None:
                       "delivery_delivery_delivery_delivery_"
                       "delivery_delivery_delivery_watch|"
                       "delivery_delivery_delivery_delivery_"
-                      "delivery_delivery_delivery_verify",
+                      "delivery_delivery_delivery_verify|"
+                      "deliver_delivery_delivery_delivery_"
+                      "delivery_delivery_delivery_delivery|"
+                      "deliver_delivery_delivery_delivery_"
+                      "delivery_delivery_delivery_delivery_verify",
             "query": "str — plain words",
             "goal": "str", "gap": "str — named capability gap",
             "proposed_tool": "JSON {name}",
@@ -2365,7 +2550,10 @@ def register(registry: Any) -> None:
                   "delivery delivery delivery delivery delivery",
                   "verify the universal devon delivery delivery "
                   "delivery delivery delivery delivery delivery "
-                  "audit"],
+                  "audit",
+                  "deliver the universal devon delivery delivery "
+                  "delivery delivery delivery delivery delivery "
+                  "watch"],
     )
     def universal_devon_tool(action: str = "status", query: str = "",
                              goal: str = "", gap: str = "",
