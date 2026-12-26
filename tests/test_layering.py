@@ -355,6 +355,12 @@ LAYERS: dict[str, int] = {
     "self_improvement": 5,
     "compat": 1,
     "organs_bus": 0,
+    # toolbirth/ is the tool-birth runtime (Wave 251 slice 1: need
+    # ledger, spec gate, receipt chain; imports nothing from the
+    # project yet). Later slices compose execbox/skills/verification
+    # (L4) into births, so the package is L5 composition; importer
+    # api (L7). High-radius layering entry: branch + reviewer + CI.
+    "toolbirth": 5,
     # Wave-14: former flat modules grown into department packages;
     # measured layers match their MODULE_PINS (museum_failures
     # imports core only -> L1; tier0_rollback imports nothing and is
