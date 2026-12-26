@@ -15,7 +15,6 @@ __all__ = [
 
 import argparse
 import json
-import sys
 from typing import Any
 
 from ..emit import _emit

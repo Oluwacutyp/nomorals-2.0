@@ -271,7 +271,9 @@ def run_family_cli(argv: list[str], root: Any = None) -> tuple[int, Any]:
             # Wave 59: same owner-config handler as chat /family
             # safety (CLI parity, one implementation).
             from ...social.chat.owner_config_command import (
-                OwnerConfigContext, handle_owner_config_command)
+                OwnerConfigContext,
+                handle_owner_config_command,
+            )
             has_owner = any(m.get("role") == "owner"
                             and m.get("status") == "active"
                             for m in household.list_members(

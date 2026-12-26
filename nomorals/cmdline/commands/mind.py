@@ -12,7 +12,6 @@ import time
 from typing import Any
 
 
-
 def _cmd_mind(args: argparse.Namespace, context: Any) -> int:
     """`nm mind [status]` — inspect CoreMind's persisted state.
 

@@ -14,13 +14,13 @@ import argparse
 import json
 import os
 import sys
-from typing import Any
 from pathlib import Path
+from typing import Any
+
+from ...compat import feature_report, native_section, report_as_text
 from ...llm.brain import brain_for
 from ...version import __version__
-from ...compat import feature_report, native_section, report_as_text
 from ..emit import _emit
-
 
 
 def _sparks_live_ledger(settings: Any) -> Any:
@@ -57,8 +57,10 @@ def _cmd_doctor(args: argparse.Namespace, settings: Any) -> int:
         # alone so the verdict is one screenshot on the RDP and
         # the exit code is the verdict.
         from ...community.sparks_proof import (
-            render_sparks_proof, run_sparks_live_proof,
-            sparks_exit_code)
+            render_sparks_proof,
+            run_sparks_live_proof,
+            sparks_exit_code,
+        )
 
         sim_only = bool(getattr(args, "sim_only", False))
         try:
@@ -96,12 +98,11 @@ def _cmd_doctor(args: argparse.Namespace, settings: Any) -> int:
     except Exception:  # noqa: BLE001 - doctor must always report
         report["native"] = {"overall": "unknown", "kernels": {},
                             "compiler": None, "fallback": "pure-python"}
-    from ...storage.db import Database
-
     # Executor worker count, surfaced so a "why is this slow?" question has
     # a measured answer. Pure helper: no pool is constructed. Effective is
     # 0 when pools are off (termux profile) regardless of the formula.
     from ...agents.runtime import default_process_workers
+    from ...storage.db import Database
 
     db = Database(settings.db_path)
     # Doctor is READ-ONLY by default: it reports migration status and
@@ -609,7 +610,6 @@ def _cmd_setup(args: argparse.Namespace, context: Any) -> int:
 
 
 def _cmd_setup_interactive(args: argparse.Namespace, context: Any) -> int:
-    import os
     from pathlib import Path
 
     def _ask(prompt: str = "") -> str:

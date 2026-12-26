@@ -31,7 +31,6 @@ import json
 import re
 from typing import Any
 
-
 # ── HTTP status helpers ──────────────────────────────────────────────────────
 #: Status codes worth matching out of a free-text error message, for errors
 #: that did not come through :func:`nomorals.core.http.http_error` (which

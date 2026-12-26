@@ -42,13 +42,12 @@ __all__ = [
 import argparse
 from typing import Any
 
-from ..emit import _emit
 from ...llm.benchmarks import BenchmarkDB, seed_synthetic
 from ...llm.broker import ModelBroker
 from ...llm.capabilities import capability_from
-from ...llm.lifecycle import (LifecycleError, ManagedModel,
-                               ModelLifecycle, card_for_model)
+from ...llm.lifecycle import LifecycleError, ManagedModel, ModelLifecycle, card_for_model
 from ...llm.providers.mock import MockProvider
+from ..emit import _emit
 
 
 def _lifecycle(context: Any) -> ModelLifecycle:
@@ -269,9 +268,6 @@ def _cmd_models_setup(args: argparse.Namespace, context: Any, broker: ModelBroke
                       lifecycle: ModelLifecycle, repo: str,
                       gguf_file: str = "") -> int:
     """Full pipeline: register → download → verify → promote → boot contract."""
-    import os
-    import time
-    from pathlib import Path
 
     model_id = repo.replace("/", "__")
     print(f"setting up {repo} as the local brain…")
@@ -350,6 +346,7 @@ def _download_specific_gguf(lifecycle: ModelLifecycle, model: ManagedModel,
                             repo: str, gguf_file: str) -> ManagedModel:
     """Download one named GGUF from the repo instead of the first match."""
     from pathlib import Path
+
     from ...llm.download import HuggingFaceDownloader
 
     lifecycle.models_dir.mkdir(parents=True, exist_ok=True)

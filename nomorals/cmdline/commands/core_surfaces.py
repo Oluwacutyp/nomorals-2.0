@@ -39,9 +39,12 @@ def _cmd_core(args: Any, settings: Any) -> int:
     if action == "audit":
         try:
             from ...core.command_inventory import inventory
-            from ...social.chat.control import (CONTROL_COMMANDS,
-                                               GAME_COMMANDS, LIST_GROUPS,
-                                               PUBLIC_COMMANDS)
+            from ...social.chat.control import (
+                CONTROL_COMMANDS,
+                GAME_COMMANDS,
+                LIST_GROUPS,
+                PUBLIC_COMMANDS,
+            )
             from ..dispatch import _COMMANDS
 
             classified = {name for _g, names in LIST_GROUPS for name in names}

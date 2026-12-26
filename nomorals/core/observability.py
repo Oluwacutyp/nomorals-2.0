@@ -36,9 +36,9 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Callable, Deque, Iterator
 
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from .failures import record_failure
 from .limits import env_limit, tail
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 __all__ = [
     "HealthCheck",

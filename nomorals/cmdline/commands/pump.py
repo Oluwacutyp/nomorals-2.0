@@ -12,8 +12,7 @@ from typing import Any
 def _cmd_pump(args: Any, context: Any) -> int:
     """Route `nm pump` subcommands.  Intelligence only — the desk
     never trades, holds no keys, signs nothing."""
-    from ...agents.pumpdesk import (PumpDesk, render_calls,
-                                    render_dossier, render_status)
+    from ...agents.pumpdesk import PumpDesk, render_calls, render_dossier, render_status
 
     desk = PumpDesk(context)
     action = args.pump_action

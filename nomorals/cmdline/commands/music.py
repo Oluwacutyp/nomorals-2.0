@@ -212,8 +212,11 @@ def _cmd_music(args: argparse.Namespace, context: Any) -> int:
     # ── synth backend ────────────────────────────────────────────────────
     if action == "soundfont":
         from ...media.synth_backend import (
-            choose_synth, find_soundfont, install_soundfont,
-            soundfont_offer)
+            choose_synth,
+            find_soundfont,
+            install_soundfont,
+            soundfont_offer,
+        )
         sub = (topic or "").strip().lower()
         if sub == "install":
             offer = soundfont_offer()

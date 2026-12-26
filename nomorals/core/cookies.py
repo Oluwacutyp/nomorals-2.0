@@ -534,7 +534,6 @@ class CookieLab:
             _log.debug("cookie ingest failed: %s", exc)
         # archive the report via the decoder report store
         try:
-            from .decoder import save_report
             from dataclasses import dataclass as _dc
 
             @_dc

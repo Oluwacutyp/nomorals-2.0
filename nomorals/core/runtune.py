@@ -41,10 +41,13 @@ import os
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 
-from .profile import (
-    EnvironmentProfile, LiveSignals, detect_live_signals, resolve_profile,
-)
 from .config import _settings_to_dict
+from .profile import (
+    EnvironmentProfile,
+    LiveSignals,
+    detect_live_signals,
+    resolve_profile,
+)
 
 __all__ = [
     "RuntimeTune", "SizingEnvelope", "build_tune", "KNOWN_KINDS",
@@ -565,7 +568,7 @@ class RuntimeTune:
         provenance, and the profile truth: this is the *environment*
         profile; the switchable per-person profile is a separate
         entity (``nm profile``)."""
-        from .style import paint, supports_color, kv_lines, header
+        from .style import header, kv_lines, paint, supports_color
 
         if color is None:
             color = supports_color()
@@ -1160,8 +1163,7 @@ def record_profile_outcome(action: str, success: bool, *,
 def learning_stats() -> dict[str, Any]:
     """This department's learning ledger + evolution targets."""
     try:
-        from .department_learning import (
-            department_learning_stats, evolution_targets)
+        from .department_learning import department_learning_stats, evolution_targets
         return {"stats": department_learning_stats("profile-runtime"),
                 "evolution_targets": [
                     t for t in evolution_targets()
@@ -1264,6 +1266,7 @@ def speed_proof(reps: int = 200) -> dict[str, Any]:
     and parallel-safe (independent tunes, no shared queue)."""
     import statistics
     import time as _time
+
     from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
     tunes = _canonical_tunes()
     prof, live = tunes["pc"].profile, tunes["pc"].live

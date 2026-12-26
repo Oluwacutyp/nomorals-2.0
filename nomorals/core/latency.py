@@ -87,7 +87,7 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 __all__ = [
     "PING_TARGET_MS", "CAPABILITY_INVARIANTS", "KNOWN_PROFILES",

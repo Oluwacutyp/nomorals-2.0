@@ -12,8 +12,7 @@ from typing import Any
 
 def _cmd_desk(args: Any, context: Any) -> int:
     """Route `nm desk` subcommands.  Analysis only — never places bets."""
-    from ...agents.betdesk import (BettingDesk, render_collect,
-                                   render_library, render_status)
+    from ...agents.betdesk import BettingDesk, render_collect, render_library, render_status
 
     desk = BettingDesk(context)
     action = args.desk_action

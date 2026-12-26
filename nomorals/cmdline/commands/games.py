@@ -11,10 +11,10 @@ __all__ = [
 
 import argparse
 import sys
-from typing import Any
 from pathlib import Path
-from ..emit import _emit
+from typing import Any
 
+from ..emit import _emit
 
 
 def _cmd_arena(args: argparse.Namespace, context: Any) -> int:

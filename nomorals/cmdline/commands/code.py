@@ -13,9 +13,8 @@ __all__ = [
 import argparse
 import json
 import sys
-from typing import Any
 from pathlib import Path
-
+from typing import Any
 
 
 def _cmd_code(args: argparse.Namespace, context: Any) -> int:
@@ -152,7 +151,7 @@ def _critic_verdict(context: Any, diff_text: str) -> tuple[str, list[str]]:
     if not diff_text.strip():
         return "no changes — nothing to review", []
     try:
-        from ...agents.coding import CodingAgent, _DIFF_REVIEW_FOCUS
+        from ...agents.coding import _DIFF_REVIEW_FOCUS, CodingAgent
 
         agent = CodingAgent(context)
         flaws = agent._review_flaws(

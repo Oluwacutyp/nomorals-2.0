@@ -20,7 +20,6 @@ import json
 import sqlite3
 import threading
 import time
-import traceback
 from dataclasses import dataclass, field
 from typing import Any
 

@@ -22,7 +22,6 @@ rates on the digests the decoder hands us.
 """
 from __future__ import annotations
 
-import itertools
 import re
 import time
 from typing import Any, Generator, Iterable, List, Sequence

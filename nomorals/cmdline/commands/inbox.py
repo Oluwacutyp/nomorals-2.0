@@ -10,8 +10,8 @@ import argparse
 import json
 import sys
 from typing import Any
-from .improve import _inbox_obj
 
+from .improve import _inbox_obj
 
 
 def _cmd_inbox(args: argparse.Namespace, context: Any) -> int:

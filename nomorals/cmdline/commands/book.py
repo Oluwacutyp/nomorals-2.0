@@ -9,8 +9,8 @@ __all__ = [
 import argparse
 import sys
 from typing import Any
-from ..emit import _emit
 
+from ..emit import _emit
 
 
 def _cmd_book(args: argparse.Namespace, context: Any) -> int:

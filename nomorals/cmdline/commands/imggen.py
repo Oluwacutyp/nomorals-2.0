@@ -224,7 +224,7 @@ def _cmd_imggen_lora_train(args: argparse.Namespace, context) -> int:
         from ...media.imggen.data import ImageFolderDataset
         from ...media.imggen.lora import inject_lora
         from ...media.imggen.pipeline import load_native_checkpoint
-        from ...media.imggen.train import TrainConfig, train
+        from ...media.imggen.train import TrainConfig
     except Exception as exc:  # noqa: BLE001
         return _err(str(exc))
     if not TORCH_AVAILABLE:

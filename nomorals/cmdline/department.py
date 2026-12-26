@@ -152,8 +152,7 @@ def record_cmdline_outcome(action: str, success: bool, **kwargs: Any
 def learning_stats() -> dict[str, Any]:
     """Shared department-learning stats + evolution targets."""
     try:
-        from ..core.department_learning import (
-            department_learning_stats, evolution_targets)
+        from ..core.department_learning import department_learning_stats, evolution_targets
         return {"stats": department_learning_stats(DEPARTMENT),
                 "evolution_targets": [
                     t for t in evolution_targets()
@@ -222,6 +221,7 @@ def speed_proof(reps: int = 50) -> dict[str, Any]:
     command surface: the census rides along.
     """
     import statistics
+
     from .dispatch import dispatch_many, run_command_string
     from .parser import parse_cli_args
     parse_cli_args(["fx", "1", "USD"])  # warm cache (console shape)

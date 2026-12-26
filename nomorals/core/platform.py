@@ -74,7 +74,7 @@ class Platform:
     def describe(self, *, color: bool | None = None,
                  theme: Any = None) -> str:
         """A styled one-screen summary of this platform."""
-        from .style import paint, supports_color, status_dot, kv_lines
+        from .style import kv_lines, paint, supports_color
 
         if color is None:
             color = supports_color()

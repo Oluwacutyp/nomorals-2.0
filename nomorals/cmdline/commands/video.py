@@ -62,7 +62,7 @@ def _ok(msg: str) -> int:
 
 
 def _cmd_generate(args: argparse.Namespace, context) -> int:
-    from ...media.videogen import generate, VideogenError
+    from ...media.videogen import VideogenError, generate
     try:
         res = generate(
             args.prompt, backend=args.backend, mode=args.mode,
@@ -316,7 +316,7 @@ def _cmd_list(args: argparse.Namespace, context) -> int:
 
 
 def _cmd_chain(args: argparse.Namespace, context) -> int:
-    from ...media.videogen import chain_scenes, VideogenError
+    from ...media.videogen import VideogenError, chain_scenes
     try:
         scenes = json.loads(open(args.scenes_file).read())
     except Exception as exc:  # noqa: BLE001
@@ -334,7 +334,7 @@ def _cmd_chain(args: argparse.Namespace, context) -> int:
 
 
 def _motion_lyric(args) -> int:
-    from ...media.motion_studio import studio, MotionStudioError
+    from ...media.motion_studio import MotionStudioError, studio
     lyrics = args.lyrics
     if lyrics.startswith("@"):
         try:
@@ -354,7 +354,7 @@ def _motion_lyric(args) -> int:
 
 
 def _motion_visual(args) -> int:
-    from ...media.motion_studio import studio, MotionStudioError
+    from ...media.motion_studio import MotionStudioError, studio
     try:
         path = studio.make_music_visualizer(
             args.audio, out=args.out or None,
@@ -370,7 +370,7 @@ def _motion_visual(args) -> int:
 
 
 def _motion_slideshow(args) -> int:
-    from ...media.motion_studio import studio, MotionStudioError
+    from ...media.motion_studio import MotionStudioError, studio
     images = [i for i in (args.images or "").split(",") if i]
     try:
         path = studio.make_slideshow(
@@ -386,7 +386,7 @@ def _motion_slideshow(args) -> int:
 
 
 def _motion_trailer(args) -> int:
-    from ...media.motion_studio import studio, MotionStudioError
+    from ...media.motion_studio import MotionStudioError, studio
     clips = [c for c in (args.clips or "").split(",") if c]
     try:
         path = studio.make_trailer(
@@ -402,7 +402,7 @@ def _motion_trailer(args) -> int:
 
 
 def _motion_grade(args) -> int:
-    from ...media.motion_studio import grading, MotionStudioError
+    from ...media.motion_studio import MotionStudioError, grading
     try:
         path = grading.grade(args.file, out=args.out or None,
                              preset=args.preset)
@@ -414,7 +414,7 @@ def _motion_grade(args) -> int:
 
 
 def _motion_export(args) -> int:
-    from ...media.motion_studio import grading, MotionStudioError
+    from ...media.motion_studio import MotionStudioError, grading
     try:
         path = grading.export(args.file, out=args.out or None,
                               format=args.format)
@@ -456,7 +456,11 @@ def _motion_project(args) -> int:
 def _cmd_formats(args: argparse.Namespace, context) -> int:
     """``nm video formats`` — the §1.5b format registry on the CLI."""
     from ...media.edit_engine.formats import (
-        FormatError, formats_data, resolve_format, scaffold_format)
+        FormatError,
+        formats_data,
+        resolve_format,
+        scaffold_format,
+    )
     action = getattr(args, "formats_action", None) or "list"
     try:
         if action == "list":
@@ -511,9 +515,9 @@ def _motion_moves(args) -> int:
 
 
 def _motion_presets(args) -> int:
+    from ...media.motion_studio.grading import list_grades
     from ...media.motion_studio.typography import list_presets as lyric_p
     from ...media.motion_studio.visualizer import list_presets as viz_p
-    from ...media.motion_studio.grading import list_grades
     print("lyric presets:")
     for p in lyric_p():
         print(f"  {p['name']:16} {p['label']}")

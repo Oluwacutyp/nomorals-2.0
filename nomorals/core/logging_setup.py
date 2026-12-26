@@ -25,13 +25,11 @@ import logging
 import logging.handlers
 import os
 import queue as _queue
-import random
 import re
 import sys
 import threading
-import time
 from pathlib import Path
-from typing import Any, Iterable, Iterator
+from typing import Any, Iterable
 
 __all__ = [
     "LogCapture",

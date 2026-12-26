@@ -13,11 +13,16 @@ import sys
 from typing import Any
 
 
-
 def _cmd_owner(args: argparse.Namespace, context: Any) -> int:
     """Owner identity seal: bake / verify the passphrase proof in code."""
-    from ...core.owner import (OWNER_IDENTITIES, bake_seal, is_owner_identity,
-                             make_seal, seal_configured, verify_owner)
+    from ...core.owner import (
+        OWNER_IDENTITIES,
+        bake_seal,
+        is_owner_identity,
+        make_seal,
+        seal_configured,
+        verify_owner,
+    )
 
     action = args.owner_action or "whoami"
     if action == "whoami":

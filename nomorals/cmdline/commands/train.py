@@ -9,7 +9,6 @@ __all__ = [
 from ..emit import _emit
 
 
-
 def _cmd_train(args, context):
     """Training control: honest backend listing, or one real pipeline run."""
     import dataclasses

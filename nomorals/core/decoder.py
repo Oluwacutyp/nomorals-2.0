@@ -50,7 +50,6 @@ import contextlib
 import contextvars
 import hashlib
 import html
-from urllib.parse import unquote as _url_unquote
 import json
 import math
 import os
@@ -64,6 +63,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote as _url_unquote
 
 from .limits import cap_value, register_cap
 

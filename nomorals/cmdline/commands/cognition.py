@@ -12,7 +12,6 @@ __all__ = [
 ]
 
 import argparse
-import sys
 from typing import Any
 
 from ..emit import _emit

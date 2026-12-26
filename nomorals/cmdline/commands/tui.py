@@ -36,6 +36,7 @@ import sys
 import threading
 from types import SimpleNamespace
 from typing import Any
+
 from ...llm.brain import brain_for
 
 #: TUI input modes.
@@ -130,7 +131,7 @@ def _route_partner_text(context: Any, state: Any, text: str) -> bool | None:
 
 def _cmd_tui(args: argparse.Namespace, context: Any) -> int:
     """Interactive terminal UI. Commands are dispatched against the context."""
-    from ...tui import TuiState, run as run_tui
+    from ...tui import TuiState
     from ...tui.app import TuiApp
 
     state = TuiState(status=f"profile {context.settings.profile}")

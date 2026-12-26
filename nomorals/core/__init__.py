@@ -5,12 +5,18 @@ Nothing in this subpackage may import from any other ``nomorals`` subpackage.
 
 from __future__ import annotations
 
+# Wave-50 naming: hidden pre-rename import alias for the
+# latency department (registered here so latency.py stays a
+# stdlib-only leaf with no sys import of its own).
+import sys as _sys
+
+from . import latency as _latency  # noqa: F401
 from .errors import (
-    NoMoralsError,
     BudgetExceeded,
     CapabilityDenied,
     ConfigError,
     ModelError,
+    NoMoralsError,
     NotFound,
     PaymentRequired,
     ProviderError,
@@ -21,14 +27,8 @@ from .errors import (
 )
 from .events import Event, EventBus
 from .ids import new_id, new_short_id, ulid_now
-from .result import Err, Ok, Outcome, outcome_from
 from .policy import Capability, CapabilitySet, Policy, PolicyDecision
-# Wave-50 naming: hidden pre-rename import alias for the
-# latency department (registered here so latency.py stays a
-# stdlib-only leaf with no sys import of its own).
-import sys as _sys
-
-from . import latency as _latency  # noqa: F401
+from .result import Err, Ok, Outcome, outcome_from
 
 _sys.modules.setdefault(__name__ + ".wave48_latency", _latency)
 

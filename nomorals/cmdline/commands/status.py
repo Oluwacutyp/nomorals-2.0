@@ -8,9 +8,9 @@ __all__ = [
 
 import argparse
 from typing import Any
+
 from ...version import __version__
 from ..emit import _emit
-
 
 
 def _status_section(name: str, fn: Any) -> tuple[dict[str, Any], list[str]]:

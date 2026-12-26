@@ -33,9 +33,9 @@ import threading
 import time
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Callable, Iterable, Protocol, Sequence, TypeVar, runtime_checkable
+from typing import Any, Callable, Iterable, Protocol, TypeVar, runtime_checkable
 
-from .errors import NoMoralsError, ProviderUnavailable, RateLimited, TimeoutError_, classify
+from .errors import NoMoralsError, TimeoutError_
 
 __all__ = [
     "BackoffPolicy",

@@ -11,12 +11,18 @@ import sys
 from typing import Any
 
 
-
 def _cmd_bet(args: argparse.Namespace, context: Any) -> int:
     """Route `nm bet` subcommands.  Analysis only — never places bets."""
-    from ...agents.sports_bet import (BetStore, Fixture, OddsSnapshot, backtest,
-                                    fixture_digest, render_analysis,
-                                    render_backtest, synthetic_history)
+    from ...agents.sports_bet import (
+        BetStore,
+        Fixture,
+        OddsSnapshot,
+        backtest,
+        fixture_digest,
+        render_analysis,
+        render_backtest,
+        synthetic_history,
+    )
 
     store = BetStore()
     action = args.bet_action

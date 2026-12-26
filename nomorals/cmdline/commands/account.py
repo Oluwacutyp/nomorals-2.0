@@ -53,7 +53,9 @@ def _cmd_account(args: argparse.Namespace, context: Any) -> int:
         # config (CLI parity, one implementation).  Config only —
         # no vault unlock needed, no account mutated.
         from ...social.chat.owner_config_command import (
-            OwnerConfigContext, handle_owner_config_command)
+            OwnerConfigContext,
+            handle_owner_config_command,
+        )
         tail = "config " + " ".join(
             getattr(args, "config_args", None) or [])
         result = handle_owner_config_command(

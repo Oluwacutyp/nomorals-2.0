@@ -156,7 +156,7 @@ class ErrorSystem:
     def format_health(self, *, color: bool | None = None,
                       theme: Any = None) -> str:
         """A styled one-screen health report for chat and dashboards."""
-        from .style import paint, supports_color, status_dot, header
+        from .style import header, paint, status_dot, supports_color
 
         if color is None:
             color = supports_color()

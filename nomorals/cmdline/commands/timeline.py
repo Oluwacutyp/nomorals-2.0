@@ -9,7 +9,6 @@ __all__ = [
 import json
 
 
-
 def _render_timeline_row(row: dict) -> str:
     """One human-readable timeline line: ts, topic, ids, key facts."""
     import datetime as _dt

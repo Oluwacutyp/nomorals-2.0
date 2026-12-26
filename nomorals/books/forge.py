@@ -18,14 +18,13 @@ import time
 from pathlib import Path
 from typing import Any
 
-from ..llm.brain import Brain, brain_for
 from ..core.logging_setup import get_logger
-from .failures import record_failure
-from .model import (STATUS_BUILT, STATUS_SENT, STATUS_WRITTEN, Book, BookError,
-                    count_words, slugify)
+from ..llm.brain import brain_for
 from . import limits
 from . import outline as outline_mod
 from . import write as write_mod
+from .failures import record_failure
+from .model import STATUS_BUILT, STATUS_SENT, STATUS_WRITTEN, Book, BookError, slugify
 
 _log = get_logger(__name__)
 
@@ -255,6 +254,7 @@ def plan_book(topic: str, notes: str, context: Any,
         return None
     try:
         import json as _json
+
         from ..llm.base import Message, SamplingParams
         prompt = (
             f"You are planning a book. Topic: {topic[:400]}\n"

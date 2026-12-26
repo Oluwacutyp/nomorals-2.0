@@ -85,19 +85,18 @@ import re
 import shutil
 import threading
 import time
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from ..core.logging_setup import get_logger
 from ..storage.atomic_write import atomic_write_json
-from .bible import (ArcRecap, BibleBuilder, BibleCharacter,
-                    PlotThread, StoryBible)
 from . import limits
+from .bible import ArcRecap, BibleBuilder, BibleCharacter, PlotThread, StoryBible
 from .continuation import StoryContinuer
 from .model import Book, count_words, slugify
-from .reader import FollowedStory, ReaderError, StoryReader
+from .reader import FollowedStory, StoryReader
 from .sources import Chapter as SourceChapter
 
 _log = get_logger(__name__)

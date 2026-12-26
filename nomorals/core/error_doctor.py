@@ -45,7 +45,6 @@ import linecache
 import os
 import re
 import sys
-import traceback
 from typing import Any
 
 __all__ = ["diagnose", "diagnosis_to_text", "format_diagnosis"]
@@ -890,7 +889,7 @@ def format_diagnosis(diag: dict[str, Any], *, color: bool | None = None,
     ``verbose=True`` — the traceback frames plus any chained cause.
     ``color=None`` auto-detects the terminal.
     """
-    from .style import paint, supports_color, styled_box, header
+    from .style import header, paint, supports_color
 
     if color is None:
         color = supports_color()

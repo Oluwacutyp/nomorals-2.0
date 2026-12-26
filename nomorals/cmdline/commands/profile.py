@@ -47,9 +47,8 @@ def _cmd_profile(args: argparse.Namespace, context: Any) -> int:
     action = (getattr(args, "profile_action", None) or "list").lower()
     if action in ("meanings", "gaps", "doctor", "health",
                   "capability"):
-        from ...core.runtune import (
-            CAPABILITY_INVARIANTS, health as _health,
-            profile_department_gap)
+        from ...core.runtune import CAPABILITY_INVARIANTS, profile_department_gap
+        from ...core.runtune import health as _health
         as_json = bool(getattr(args, "json", False))
         if action == "meanings":
             data = profile_department_gap()["meanings"]
@@ -100,8 +99,7 @@ def _cmd_profile(args: argparse.Namespace, context: Any) -> int:
         # one: effective tune + live signals + sizing envelope +
         # provenance (core.profile_visible).  Capability invariants
         # hold across profiles; only scheduling width adapts.
-        from ...core.profile_visible import (
-            profile_runtime_report, profile_summary)
+        from ...core.profile_visible import profile_runtime_report, profile_summary
         settings = getattr(context, "settings", None)
         if bool(getattr(args, "json", False)):
             print(json.dumps(profile_summary(settings=settings),
@@ -109,8 +107,7 @@ def _cmd_profile(args: argparse.Namespace, context: Any) -> int:
             return 0
         print(profile_runtime_report(settings=settings))
         try:
-            from ...agents.partner.command_lanes import (
-                sizing_from_settings)
+            from ...agents.partner.command_lanes import sizing_from_settings
             sizing = sizing_from_settings(settings)
             print(f"command lanes: fast {sizing.fast_workers} "
                   f"(owner reserve {sizing.fast_reserve}), brain "

@@ -9,10 +9,10 @@ __all__ = [
 import argparse
 import sys
 from typing import Any
-from ...llm.brain import brain_for
-from ..emit import _emit
 
 from ...core.logging_setup import get_logger
+from ...llm.brain import brain_for
+from ..emit import _emit
 
 _log = get_logger(__name__)
 
@@ -20,7 +20,7 @@ _log = get_logger(__name__)
 
 def _cmd_swarm(args: argparse.Namespace, context: Any) -> int:
     """Route `nm swarm` to roles / run / debate."""
-    from ...agents.debate import Debate, Issue, WorkArtifact
+    from ...agents.debate import Debate
     from ...agents.fanout import fan_in, fan_out
     from ...agents.role_specs import default_registry
 
@@ -148,9 +148,9 @@ def _cmd_swarm(args: argparse.Namespace, context: Any) -> int:
 
 
 def _work_from_json(text: str, brief: str) -> "WorkArtifact":
-    from ...agents.debate import WorkArtifact
-
     import json as _json
+
+    from ...agents.debate import WorkArtifact
 
     try:
         data = _json.loads(text)
@@ -165,9 +165,9 @@ def _work_from_json(text: str, brief: str) -> "WorkArtifact":
 
 
 def _critique_from_json(text: str) -> "Critique":
-    from ...agents.debate import Critique, Issue
-
     import json as _json
+
+    from ...agents.debate import Critique, Issue
 
     try:
         data = _json.loads(text)

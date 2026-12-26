@@ -32,7 +32,7 @@ import sys
 import threading
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any
 
 # stdlib logger under the same name core.logging_setup.get_logger
 # would return — importing logging_setup (and style/emit/parser) is
@@ -839,8 +839,7 @@ def _get_shared_dispatcher() -> Any:
         except Exception:  # noqa: BLE001 - sizing falls back to base
             settings = None
         try:
-            from ..agents.partner.command_lanes import (
-                CommandLaneDispatcher)
+            from ..agents.partner.command_lanes import CommandLaneDispatcher
             _shared_dispatcher = CommandLaneDispatcher(
                 settings=settings)
         except Exception:  # noqa: BLE001 - light fallback below

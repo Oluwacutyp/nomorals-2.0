@@ -34,7 +34,6 @@ Everything is deterministic pure Python over the text in front of it.
 
 from __future__ import annotations
 
-import math
 import re
 import statistics
 from collections import Counter

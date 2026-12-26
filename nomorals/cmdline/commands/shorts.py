@@ -210,7 +210,7 @@ def _cmd_post(args: argparse.Namespace, context) -> int:
 
 def _cmd_niches(args: argparse.Namespace, context) -> int:
     try:
-        from ...media.contentops.niches import list_niches, get_niche
+        from ...media.contentops.niches import get_niche, list_niches
 
         for name in list_niches():
             plugin = get_niche(name)

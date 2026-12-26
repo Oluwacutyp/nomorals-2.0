@@ -24,10 +24,8 @@ import argparse
 import json
 import sys
 import time
-from typing import Any
 from pathlib import Path
-
-
+from typing import Any
 
 _VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v", ".flv", ".wmv"}
 
