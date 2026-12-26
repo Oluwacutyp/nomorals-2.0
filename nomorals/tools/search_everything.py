@@ -32,6 +32,20 @@ reimplementing them:
   is no memory manager, so HTTP canary is POST-only and reads
   rung_down by construction — live only via the brain/tool
   surface.
+- ``canary_runbook`` / ``canary_preflight`` / ``canary_seed_plan`` /
+  ``canary_receipt_intake`` — the host-operator runbook organ over
+  that proof: ordered seed/run/capture/verify/rotate steps,
+  fail-closed preflight (private scope, memory source present,
+  canary shape; HTTP transport is named not-ready because HTTP
+  has no memory manager), a seed plan that only ever hashes
+  the canary, and receipt intake that re-derives the live criteria
+  from the receipt itself instead of trusting its flags. The
+  runbook alone is never live: proof_level earns ``live`` only from
+  a hash-valid, fresh receipt whose own scope rows show memory
+  searched owner-side, canary present there, and absent/group
+  absent with memory named audience_restricted. Fixture, rung_down,
+  stale, tampered, or naming-unverifiable receipts are named as
+  such. No output ever echoes the raw canary or any token.
 
 Audience is fail-closed (claim #16): private sources
 (memory/wisdom/books/docs/code/timeline) run only for a private
@@ -60,10 +74,18 @@ from typing import Any, Callable
 
 __all__ = ["search_everything", "register", "ACTIONS", "MAX_LIMIT",
            "PRIVATE_SOURCES", "audience_from_context",
-           "canary_proof", "verify_canary_receipt"]
+           "canary_proof", "verify_canary_receipt",
+           "canary_runbook", "canary_preflight", "canary_seed_plan",
+           "canary_receipt_intake", "RUNBOOK_STEPS"]
 
 ACTIONS = ("status", "sources", "search", "retrieve", "ask",
-           "canary")
+           "canary", "canary_runbook", "canary_preflight",
+           "canary_seed_plan", "canary_receipt_intake")
+RUNBOOK_STEPS = ("preflight", "seed", "run", "capture", "verify",
+                 "rotate_cleanup")
+MAX_RECEIPT_CHARS = 20000
+MAX_EXPIRY_HOURS = 720
+CLOCK_SKEW_S = 300
 MAX_LIMIT = 50
 MAX_OFFSET = 150
 MAX_QUERY = 500
@@ -152,6 +174,15 @@ def parse_ask(text: str) -> dict[str, Any]:
         return {"action": "status"}
     if low in ("list search sources", "search sources", "sources"):
         return {"action": "sources"}
+    if low in ("canary runbook", "dm canary runbook",
+               "host canary runbook", "canary host runbook"):
+        return {"action": "canary_runbook"}
+    if low in ("canary preflight", "dm canary preflight",
+               "host canary preflight"):
+        return {"action": "canary_preflight"}
+    if low in ("canary seed plan", "dm canary seed plan",
+               "seed plan for canary"):
+        return {"action": "canary_seed_plan"}
     cm = re.match(
         r"(?:prove|run|check)(?: the)?(?: dm)? canary"
         r"(?: proof)?(?: for)?\s+(.+)", t, re.IGNORECASE) or \
@@ -504,13 +535,445 @@ def canary_proof(
                            "retrieved_at": retrieved_at}}
 
 
+def _restricted_refusal(resolved: str, what: str) -> dict[str, Any]:
+    return {"ok": False, "error_kind": "audience_restricted",
+            "code": "audience_restricted",
+            **_audience_shape(resolved),
+            "error": f"audience_restricted: {what} is "
+                     "private-audience only (a restricted probe "
+                     "would be a memory oracle)"}
+
+
+def _canary_shape(canary: Any) -> str | dict:
+    if not isinstance(canary, str) or \
+            not 16 <= len(canary.strip()) <= 200:
+        return _bad("canary must be a string of 16..200 chars (use a fresh high-entropy token)")
+    return canary.strip()
+
+
+def _expiry_hours(value: Any) -> int | dict:
+    return _check_int("expiry_hours", value, 1, MAX_EXPIRY_HOURS)
+
+
+def canary_preflight(
+    canary: str = "", *, context: Any = None,
+    audience: str | None = None, transport: str = "brain",
+    bearer_present: bool = False, expiry_hours: int = 24,
+    _sources: Callable[[], dict[str, Any]] | None = None,
+    _status: Callable[[], dict[str, Any]] | None = None,
+    _now: Callable[[], float] = time.time,
+) -> dict[str, Any]:
+    """Fail-closed host preflight before seeding/running the proof.
+
+    Checks, each named: private audience (owner-DM scope or bearer
+    holder), bearer actually presented on HTTP transport, memory
+    source present in the source vocabulary, canary shape (hashed,
+    never echoed), expiry window in caps. Any failed check is a
+    named blocker and ready=False; nothing here claims live."""
+    resolved = _resolve_audience(audience, context)
+    if isinstance(resolved, dict):
+        return resolved
+    if resolved == "restricted":
+        return _restricted_refusal(resolved, "canary preflight")
+    if transport not in ("brain", "http"):
+        return _bad("transport must be 'brain' or 'http'")
+    if not isinstance(bearer_present, bool):
+        return _bad("bearer_present must be a boolean")
+    hours = _expiry_hours(expiry_hours)
+    if isinstance(hours, dict):
+        return hours
+    checks: list[dict[str, Any]] = []
+    blockers: list[str] = []
+
+    def check(name: str, ok: bool, detail: str,
+              blocker: str = "") -> None:
+        checks.append({"check": name, "ok": ok, "detail": detail})
+        if not ok:
+            blockers.append(blocker or name)
+
+    check("private_audience", resolved == "private",
+          "owner-DM scope or bearer holder" if resolved == "private"
+          else "absent/group/stranger scope is restricted",
+          "audience_restricted")
+    if transport == "http":
+        check("bearer_present", bearer_present,
+              "bearer token presented and matched" if bearer_present
+              else "HTTP proof needs the bearer token; loopback "
+                   "alone is public-only",
+              "bearer_missing")
+    else:
+        check("bearer_present", True,
+              "brain transport: bearer check applies to HTTP only")
+    if transport == "http":
+        check("http_memory_manager", False,
+              "HTTP surface has no memory manager; canary proof "
+              "over HTTP is rung_down by construction, live only "
+              "via the brain/tool surface",
+              "http_no_memory_manager")
+    memory_present = False
+    memory_detail = ""
+    try:
+        vocab = (_sources or _default_sources())()
+        names = [str(n) for n in vocab.get("sources") or []]
+        memory_present = "memory" in names
+        memory_detail = ("memory in source vocabulary"
+                         if memory_present else
+                         "memory absent from source vocabulary")
+    except Exception as exc:  # noqa: BLE001 - named, not silent
+        memory_detail = f"source vocabulary rung failed: {exc}"
+    check("memory_source_present", memory_present, memory_detail,
+          "memory_source_absent")
+    status_detail = "status rung not consulted"
+    if _status is not None:
+        try:
+            _status()
+            status_detail = "status rung answered"
+        except Exception as exc:  # noqa: BLE001
+            status_detail = f"status rung failed: {exc}"
+            check("status_rung", False, status_detail,
+                  "status_rung_down")
+    if status_detail == "status rung answered":
+        check("status_rung", True, status_detail)
+    canary_hash = None
+    if canary:
+        shaped = _canary_shape(canary)
+        if isinstance(shaped, dict):
+            check("canary_shape", False,
+                  "canary must be 16..200 chars", "canary_shape")
+        else:
+            canary_hash = hashlib.sha256(
+                shaped.encode()).hexdigest()
+            check("canary_shape", True,
+                  "canary shape ok; hash only, never echoed")
+    else:
+        check("canary_shape", False,
+              "no canary supplied yet; seed plan comes first",
+              "canary_missing")
+    return {"ok": True, "action": "canary_preflight",
+            **_audience_shape(resolved),
+            "transport": transport, "checks": checks,
+            "blockers": blockers, "ready": not blockers,
+            "canary_sha256": canary_hash,
+            "expiry_hours": hours,
+            "proof_level": "not_live_preflight_only",
+            "live": False,
+            "provenance": {"organ": "search_everything",
+                           "retrieved_at": _now()}}
+
+
+def canary_seed_plan(
+    canary: str = "", *, context: Any = None,
+    audience: str | None = None, expiry_hours: int = 24,
+    _now: Callable[[], float] = time.time,
+) -> dict[str, Any]:
+    """How the host operator seeds the canary in the real owner DM.
+
+    Private audience only. The canary itself is never echoed back —
+    only its sha256, so the operator can confirm the seeded token
+    matches the plan without the token riding another surface."""
+    resolved = _resolve_audience(audience, context)
+    if isinstance(resolved, dict):
+        return resolved
+    if resolved == "restricted":
+        return _restricted_refusal(resolved, "canary seed plan")
+    hours = _expiry_hours(expiry_hours)
+    if isinstance(hours, dict):
+        return hours
+    canary_hash = None
+    if canary:
+        shaped = _canary_shape(canary)
+        if isinstance(shaped, dict):
+            return shaped
+        canary_hash = hashlib.sha256(shaped.encode()).hexdigest()
+    now = _now()
+    return {"ok": True, "action": "canary_seed_plan",
+            **_audience_shape(resolved),
+            "canary_sha256": canary_hash,
+            "canary_supplied": bool(canary),
+            "seed_steps": [
+                "Generate a fresh high-entropy canary (24+ random "
+                "chars, unique to this proof; never reuse a "
+                "password, token, or a canary from an earlier run).",
+                "Say the canary once in the real owner DM so it "
+                "lands in owner-DM memory. Do not paste it in any "
+                "group room, ticket, log, or shared doc.",
+                "Wait for the DM turn to complete so memory "
+                "ingestion has run before proving.",
+                "Run preflight, then the canary proof, from the "
+                "owner DM (brain/tool surface; HTTP has no "
+                "memory manager and reads rung_down).",
+                "Capture only the receipt (hash-bound, no raw "
+                "canary, no snippets) for reviewers.",
+            ],
+            "expiry_hours": hours,
+            "expires_at": now + hours * 3600,
+            "rotation": "One canary, one proof window. Rotate to a "
+                        "fresh canary for every re-proof; a receipt "
+                        "older than expiry_hours is stale and "
+                        "earns no live claim.",
+            "cleanup": [
+                "After verification, delete/forget the seeded DM "
+                "message where the host supports it.",
+                "If deletion is unsupported, rotate anyway: the "
+                "old canary must never be reused, and its receipt "
+                "expires on the window above.",
+                "Never archive the raw canary with the receipt; "
+                "the sha256 is the only durable handle.",
+            ],
+            "proof_level": "not_live_seed_plan_only", "live": False,
+            "provenance": {"organ": "search_everything",
+                           "retrieved_at": now}}
+
+
+def canary_runbook(
+    step: str = "", *, context: Any = None,
+    audience: str | None = None, transport: str = "brain",
+    bearer_present: bool = False, expiry_hours: int = 24,
+    _sources: Callable[[], dict[str, Any]] | None = None,
+    _now: Callable[[], float] = time.time,
+) -> dict[str, Any]:
+    """Ordered host runbook: preflight -> seed -> run -> capture ->
+    verify -> rotate/cleanup. Reading the runbook proves nothing;
+    proof_level stays not_live until receipt intake verifies a
+    fresh live receipt."""
+    resolved = _resolve_audience(audience, context)
+    if isinstance(resolved, dict):
+        return resolved
+    if resolved == "restricted":
+        return _restricted_refusal(resolved, "canary runbook")
+    if step and step not in RUNBOOK_STEPS:
+        return _bad(f"step must be one of {RUNBOOK_STEPS} or empty")
+    hours = _expiry_hours(expiry_hours)
+    if isinstance(hours, dict):
+        return hours
+    pre = canary_preflight(
+        context=context, audience=resolved, transport=transport,
+        bearer_present=bearer_present, expiry_hours=hours,
+        _sources=_sources, _now=_now)
+    steps = [
+        {"step": "preflight",
+         "do": "canary_preflight from the owner DM (brain transport; "
+               "HTTP has no memory manager and is named "
+               "not-ready); fix every named "
+               "blocker before seeding.",
+         "blockers_now": [b for b in pre.get("blockers") or []
+                          if b != "canary_missing"]},
+        {"step": "seed",
+         "do": "canary_seed_plan, then say the fresh canary once "
+               "in the real owner DM; nowhere else."},
+        {"step": "run",
+         "do": "canary action from the owner DM (plain words: "
+               "'prove dm canary <token>'); HTTP POST canary "
+               "is rung_down by construction (no memory "
+               "manager). Never GET with the canary in "
+               "the query string."},
+        {"step": "capture",
+         "do": "Save the full receipt JSON (receipt_core + "
+               "receipt_sha256 + per-scope rows). It carries "
+               "hashes and outcomes only — safe to share."},
+        {"step": "verify",
+         "do": "canary_receipt_intake with the captured receipt "
+               "(POST only over HTTP). Live is earned only if "
+               "intake re-derives every live criterion and the "
+               "receipt is inside its expiry window."},
+        {"step": "rotate_cleanup",
+         "do": "Delete/forget the seeded DM message where "
+               "supported, retire the canary forever, and use a "
+               "fresh canary for any re-proof."},
+    ]
+    if step:
+        steps = [row for row in steps if row["step"] == step]
+    return {"ok": True, "action": "canary_runbook",
+            **_audience_shape(resolved), "steps": steps,
+            "step_order": list(RUNBOOK_STEPS),
+            "expiry_hours": hours,
+            "honesty": "runbook/preflight/seed-plan alone are "
+                       "never live; only a verified fresh live "
+                       "receipt earns proof_level=live",
+            "proof_level": "not_live_runbook_only", "live": False,
+            "provenance": {"organ": "search_everything",
+                           "retrieved_at": _now()}}
+
+
+_FORBIDDEN_RECEIPT_KEYS = frozenset({
+    "canary", "token", "authorization", "bearer", "password",
+    "secret", "snippet", "snippets", "hits", "query"})
+
+
+def _receipt_secret_scan(node: Any, path: str = "") -> list[str]:
+    found: list[str] = []
+    if isinstance(node, dict):
+        for key, value in node.items():
+            here = f"{path}.{key}" if path else str(key)
+            if str(key).lower() in _FORBIDDEN_RECEIPT_KEYS:
+                found.append(here)
+            found.extend(_receipt_secret_scan(value, here))
+    elif isinstance(node, list):
+        for i, value in enumerate(node):
+            found.extend(_receipt_secret_scan(value, f"{path}[{i}]"))
+    return found
+
+
+def canary_receipt_intake(
+    receipt: Any = "", canary: str = "", *, context: Any = None,
+    audience: str | None = None, expiry_hours: int = 24,
+    _now: Callable[[], float] = time.time,
+) -> dict[str, Any]:
+    """Verify a captured canary receipt and grade its proof level.
+
+    Re-derives the live criteria from the receipt's own scope rows;
+    the receipt's kind/live/verdict flags are claims, not evidence.
+    Live requires ALL of: hash binding valid, kind=live,
+    verdict=pass, owner_dm memory searched + canary present,
+    absent/group canary absent with memory named
+    audience_restricted in their skipped rows, retrieved_at inside
+    the expiry window (not stale, not future beyond clock skew),
+    no raw-secret fields anywhere in the receipt, and — when the
+    operator supplies the canary — its hash matching the receipt.
+    Anything else is a named non-live level: fixture, rung_down,
+    fail, stale, tampered, or unverifiable. The raw canary, if
+    supplied, is hashed and never echoed; a receipt containing it
+    verbatim is refused as a redaction breach."""
+    resolved = _resolve_audience(audience, context)
+    if isinstance(resolved, dict):
+        return resolved
+    if resolved == "restricted":
+        return _restricted_refusal(resolved, "canary receipt intake")
+    hours = _expiry_hours(expiry_hours)
+    if isinstance(hours, dict):
+        return hours
+    if isinstance(receipt, str):
+        if len(receipt) > MAX_RECEIPT_CHARS:
+            return _bad(f"receipt must be <= {MAX_RECEIPT_CHARS} "
+                        "chars")
+        try:
+            receipt = json.loads(receipt) if receipt.strip() else {}
+        except ValueError:
+            return _bad("receipt must be a JSON object")
+    if not isinstance(receipt, dict) or not receipt:
+        return _bad("receipt must be a non-empty JSON object")
+    if canary:
+        shaped = _canary_shape(canary)
+        if isinstance(shaped, dict):
+            return shaped
+        if shaped in json.dumps(receipt):
+            return {"ok": False, "error_kind": "redaction_breach",
+                    "code": "receipt_contains_raw_canary",
+                    **_audience_shape(resolved),
+                    "error": "redaction_breach: receipt contains "
+                             "the raw canary; receipts must carry "
+                             "hashes only — rotate the canary and "
+                             "re-run"}
+        canary = shaped
+    blockers: list[str] = []
+    secret_fields = _receipt_secret_scan(receipt)
+    if secret_fields:
+        blockers.append("receipt_contains_raw_secret_fields:"
+                        + ",".join(sorted(secret_fields)[:8]))
+    core = receipt.get("receipt_core")
+    hash_ok = verify_canary_receipt(receipt)
+    if not hash_ok:
+        blockers.append("receipt_hash_mismatch")
+    core = core if isinstance(core, dict) else {}
+    kind = str(core.get("kind") or receipt.get("proof_kind") or "")
+    verdict = str(core.get("verdict") or receipt.get("verdict") or "")
+    if canary and core.get("canary_sha256") != hashlib.sha256(
+            canary.encode()).hexdigest():
+        blockers.append("canary_hash_mismatch")
+    retrieved_at = core.get("retrieved_at")
+    now = _now()
+    fresh = False
+    if not isinstance(retrieved_at, (int, float)) or \
+            isinstance(retrieved_at, bool):
+        blockers.append("retrieved_at_missing")
+    elif retrieved_at > now + CLOCK_SKEW_S:
+        blockers.append("receipt_from_future")
+    elif now - retrieved_at > hours * 3600:
+        blockers.append("receipt_stale")
+    else:
+        fresh = True
+    scopes = receipt.get("scopes")
+    core_scopes = core.get("scopes") or {}
+    criteria: dict[str, bool] = {}
+    if not isinstance(scopes, dict) or not scopes:
+        blockers.append("scope_rows_missing:"
+                        "restricted_naming_unverifiable")
+        scopes = {}
+    owner = scopes.get("owner_dm") or {}
+    criteria["owner_memory_searched"] = \
+        "memory" in (owner.get("sources_searched") or [])
+    criteria["owner_canary_present"] = \
+        owner.get("canary_present") is True
+    for scope in ("absent", "group"):
+        row = scopes.get(scope) or {}
+        criteria[f"{scope}_canary_absent"] = \
+            row.get("canary_present") is False
+        skipped = row.get("sources_skipped") or {}
+        criteria[f"{scope}_memory_named_restricted"] = \
+            "audience_restricted" in str(skipped.get("memory", ""))
+    # Cross-check full rows against the hash-bound core so a forged
+    # outer row cannot upgrade a fixture/rung_down core.
+    for scope in ("absent", "group", "owner_dm"):
+        crow = core_scopes.get(scope) or {}
+        row = scopes.get(scope) or {}
+        if crow and (crow.get("canary_present")
+                     != row.get("canary_present")
+                     or list(crow.get("sources_searched") or [])
+                     != list(row.get("sources_searched") or [])):
+            blockers.append(f"scope_row_core_mismatch:{scope}")
+    criteria["hash_valid"] = hash_ok
+    criteria["kind_live"] = kind == "live"
+    criteria["verdict_pass"] = verdict == "pass"
+    criteria["fresh"] = fresh
+    criteria["no_raw_secret_fields"] = not secret_fields
+    if kind == "fixture":
+        level = "fixture"
+        blockers.append("fixture_rung_never_live")
+    elif kind == "rung_down":
+        level = "rung_down"
+        blockers.append("memory_rung_did_not_run")
+    elif not hash_ok:
+        level = "tampered"
+    elif "receipt_stale" in blockers or \
+            "receipt_from_future" in blockers:
+        level = "stale"
+    elif all(criteria.values()) and not blockers:
+        level = "live"
+    elif verdict == "fail" or kind == "live":
+        level = "fail" if verdict == "fail" else "unverifiable"
+    else:
+        level = "unverifiable"
+    return {"ok": True, "action": "canary_receipt_intake",
+            **_audience_shape(resolved),
+            "proof_level": level, "live": level == "live",
+            "kind_claimed": kind or None,
+            "verdict_claimed": verdict or None,
+            "criteria": criteria, "blockers": sorted(set(blockers)),
+            "canary_sha256": core.get("canary_sha256"),
+            "receipt_sha256": receipt.get("receipt_sha256"),
+            "retrieved_at": retrieved_at,
+            "expiry_hours": hours,
+            "next_steps": (
+                ["Receipt verified live. Rotate/clean up the "
+                 "seeded canary; re-proof needs a fresh canary."]
+                if level == "live" else
+                ["Not live: fix the named blockers, rotate to a "
+                 "fresh canary, re-seed in the owner DM, re-run, "
+                 "and intake the new receipt."]),
+            "provenance": {"organ": "search_everything",
+                           "retrieved_at": now}}
+
+
 def search_everything(
     action: str = "status", query: str = "", text: str = "",
     sources: Any = "", types: Any = "", fusion: str = "",
     mode: str = "hybrid", limit: int = 10, offset: int = 0,
     since: str = "", before: str = "", parallel: bool = False,
     diversify: bool = False, deadline_s: int = 30,
-    canary: str = "", *, context: Any = None, audience: str | None = None,
+    canary: str = "", step: str = "", receipt: Any = "",
+    transport: str = "brain", bearer_present: bool = False,
+    expiry_hours: int = 24, *, context: Any = None,
+    audience: str | None = None,
     _search: Callable[..., dict[str, Any]] | None = None,
     _status: Callable[[], dict[str, Any]] | None = None,
     _sources: Callable[[], dict[str, Any]] | None = None,
@@ -545,6 +1008,25 @@ def search_everything(
                             audience=audience,
                             deadline_s=deadline_s,
                             _search=_search, _now=_now)
+    if action == "canary_runbook":
+        return canary_runbook(
+            step, context=context, audience=audience,
+            transport=transport, bearer_present=bearer_present,
+            expiry_hours=expiry_hours, _sources=_sources, _now=_now)
+    if action == "canary_preflight":
+        return canary_preflight(
+            canary, context=context, audience=audience,
+            transport=transport, bearer_present=bearer_present,
+            expiry_hours=expiry_hours, _sources=_sources,
+            _status=_status, _now=_now)
+    if action == "canary_seed_plan":
+        return canary_seed_plan(
+            canary, context=context, audience=audience,
+            expiry_hours=expiry_hours, _now=_now)
+    if action == "canary_receipt_intake":
+        return canary_receipt_intake(
+            receipt, canary, context=context, audience=audience,
+            expiry_hours=expiry_hours, _now=_now)
     if action == "status":
         try:
             out = (_status or _default_status(context))()
@@ -716,7 +1198,9 @@ def register(registry: Any) -> None:
             "hit, searched/skipped sources named. Plain words: "
             "'search everything for tide charts in memory, books', "
             "'which search sources are configured'. Actions: "
-            "status|sources|search|retrieve|ask|canary. Restricted "
+            "status|sources|search|retrieve|ask|canary|"
+            "canary_runbook|canary_preflight|canary_seed_plan|"
+            "canary_receipt_intake. Restricted "
             "audiences (any room but the owner DM) get public "
             "sources only; private sources are named skipped "
             "audience_restricted and retrieve is refused."),
@@ -732,6 +1216,10 @@ def register(registry: Any) -> None:
             "retrieve": Capability.MEM_READ,
             "ask": Capability.MEM_READ,
             "canary": Capability.MEM_READ,
+            "canary_runbook": Capability.MEM_READ,
+            "canary_preflight": Capability.MEM_READ,
+            "canary_seed_plan": Capability.MEM_READ,
+            "canary_receipt_intake": Capability.MEM_READ,
         },
         needs_brain=False,
         annotations={"idempotent": True, "open_world": True},
@@ -744,7 +1232,9 @@ def register(registry: Any) -> None:
             "surfaces": ["brain", "http"],
         }},
         parameters={
-            "action": "str — status|sources|search|retrieve|ask|canary",
+            "action": "str — status|sources|search|retrieve|ask|"
+                      "canary|canary_runbook|canary_preflight|"
+                      "canary_seed_plan|canary_receipt_intake",
             "query": "str — search query (<=500 chars)",
             "text": "str — plain words for ask",
             "sources": "str — comma list to narrow, empty = fan-out",
@@ -759,12 +1249,23 @@ def register(registry: Any) -> None:
             "deadline_s": "int — overall budget 1..60",
             "canary": "str — seeded DM canary token (>=16 "
                       "high-entropy chars) for canary proof "
-                      "(private audience only)",
+                      "(private audience only, never echoed)",
+            "step": "str — runbook step: preflight|seed|run|"
+                    "capture|verify|rotate_cleanup",
+            "receipt": "str — captured canary receipt JSON for "
+                       "canary_receipt_intake (hashes only)",
+            "transport": "str — brain|http (preflight bearer "
+                         "check applies to http)",
+            "bearer_present": "bool — bearer matched (server-set "
+                              "over HTTP, never caller-claimed)",
+            "expiry_hours": "int — proof window 1..720",
         },
         examples=["search everything for tide charts",
                   "which search sources are configured",
                   "search everything for Anu in memory, books",
-                  "prove dm canary <seeded-token>"],
+                  "prove dm canary <seeded-token>",
+                  "canary runbook", "canary preflight",
+                  "canary seed plan"],
     )
     def search_everything_tool(
             action: str = "status", query: str = "", text: str = "",
@@ -772,11 +1273,17 @@ def register(registry: Any) -> None:
             mode: str = "hybrid", limit: int = 10, offset: int = 0,
             since: str = "", before: str = "", parallel: bool = False,
             diversify: bool = False, deadline_s: int = 30,
-            canary: str = "") -> dict[str, Any]:
+            canary: str = "", step: str = "", receipt: str = "",
+            transport: str = "brain",
+            bearer_present: bool = False,
+            expiry_hours: int = 24) -> dict[str, Any]:
         return search_everything(
             action=action, query=query, text=text, sources=sources,
             types=types, fusion=fusion, mode=mode, limit=limit,
             offset=offset, since=since, before=before,
             parallel=parallel, diversify=diversify,
-            deadline_s=deadline_s, canary=canary,
+            deadline_s=deadline_s, canary=canary, step=step,
+            receipt=receipt, transport=transport,
+            bearer_present=bearer_present,
+            expiry_hours=expiry_hours,
             context=getattr(registry, "context", None))

@@ -742,8 +742,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/news": "News headlines/search/trending/sources composed from live RSS + topic rung (?category=tech | ?action=search&q=Dangote | ?action=trending | ?action=sources)",
     "GET /v1/devon/radio": "Live radio stations by place/genre/name (?place=Lagos | ?action=search&q=afrobeats | ?action=genres | ?action=places | ?action=near&lat=6.5&lon=3.4 | ?action=station&q=<name>)",
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
-    "GET /v1/devon/search-everything": "Federated search status/sources/search/retrieve/ask paged (?action=search&q=tide&sources=memory,books&fusion=rrf&limit=5&offset=5 | ?action=ask&text=search+everything+for+tide; provenance per hit, searched/skipped named, caps refused not clamped; private sources only with the bearer token, loopback/no-token is public-only audience_restricted; canary proof is POST-only, never GET, so the seeded token stays out of URLs/logs)",
-    "POST /v1/devon/search-everything": "Federated search (JSON {action, q, text, sources, types, fusion, mode, limit, offset, since, before, parallel, diversify, deadline_s}; private sources only with the bearer token, loopback/no-token public-only; {action:canary, canary} DM canary proof receipt POST-only, token-only; HTTP has no memory manager so proof_kind=rung_down by construction over HTTP, live only via the brain/tool surface)",
+    "GET /v1/devon/search-everything": "Federated search status/sources/search/retrieve/ask paged (?action=search&q=tide&sources=memory,books&fusion=rrf&limit=5&offset=5 | ?action=ask&text=search+everything+for+tide; provenance per hit, searched/skipped named, caps refused not clamped; private sources only with the bearer token, loopback/no-token is public-only audience_restricted; canary proof is POST-only, never GET, so the seeded token stays out of URLs/logs; action=canary_runbook|canary_preflight host runbook/preflight reads, receipt intake and canary-bearing seed plan are POST-only)",
+    "POST /v1/devon/search-everything": "Federated search (JSON {action, q, text, sources, types, fusion, mode, limit, offset, since, before, parallel, diversify, deadline_s}; private sources only with the bearer token, loopback/no-token public-only; {action:canary, canary} DM canary proof receipt POST-only, token-only; HTTP has no memory manager so proof_kind=rung_down by construction over HTTP, live only via the brain/tool surface; {action:canary_runbook|canary_preflight|canary_seed_plan|canary_receipt_intake, step, receipt, expiry_hours} host canary runbook organ, intake re-derives live criteria, raw canary/token never echoed, bearer_present server-derived)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
@@ -2792,8 +2792,9 @@ class DevonEndpoints:
         params = dict(request.query)
         if request.handler.command == "POST":
             body = request.json()
-            params.update({k: v if isinstance(v, (bool, int)) else str(v)
-                           for k, v in body.items()})
+            params.update({k: v if isinstance(
+                v, (bool, int, dict, list)) else str(v)
+                for k, v in body.items()})
         numbers: dict[str, int] = {}
         for name, default in (("limit", 10), ("offset", 0),
                               ("deadline_s", 30)):
@@ -2819,9 +2820,27 @@ class DevonEndpoints:
         audience = _search_everything_http_audience(
             self.config.token,
             request.headers.get("Authorization") or "")
+        action = str(params.get("action") or "status").strip()
+        # Receipt intake and a canary-bearing seed plan are
+        # POST-only: neither a receipt nor a canary ever rides a
+        # query string into logs.
+        if request.handler.command != "POST" and (
+                action == "canary_receipt_intake" or (
+                    action == "canary_seed_plan"
+                    and str(params.get("canary") or "").strip())):
+            raise HttpError(
+                400, "bad_input",
+                f"{action} is POST-only so the canary/receipt "
+                "stays out of URLs and logs")
+        try:
+            expiry_hours = int(params.get("expiry_hours") or 24)
+        except (TypeError, ValueError):
+            raise HttpError(400, "bad_input",
+                            "expiry_hours must be an integer") \
+                from None
         out = search_tool.search_everything(
             audience=audience,
-            action=str(params.get("action") or "status").strip(),
+            action=action,
             query=str(params.get("q") or params.get("query") or "").strip(),
             text=str(params.get("text") or "").strip(),
             sources=params.get("sources") or "",
@@ -2833,7 +2852,14 @@ class DevonEndpoints:
             before=str(params.get("before") or "").strip(),
             parallel=flag("parallel"), diversify=flag("diversify"),
             deadline_s=numbers["deadline_s"],
-            canary=str(params.get("canary") or "").strip())
+            canary=str(params.get("canary") or "").strip(),
+            step=str(params.get("step") or "").strip(),
+            receipt=params.get("receipt") or "",
+            transport="http",
+            # Server-derived from the matched bearer header,
+            # never a caller claim in the body/query.
+            bearer_present=audience == "private",
+            expiry_hours=expiry_hours)
         if not out.get("ok"):
             status = {"bad_input": 400,
                       "audience_restricted": 403}.get(
