@@ -545,6 +545,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/video-brief", "devon_video_brief"),
     ("GET", "/v1/devon/shorts", "devon_shorts"),
     ("POST", "/v1/devon/shorts", "devon_shorts"),
+    ("GET", "/v1/devon/scriptgen", "devon_scriptgen"),
+    ("POST", "/v1/devon/scriptgen", "devon_scriptgen"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -762,6 +764,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/video-brief": "Video-brief parse/brief + reads (JSON {action, query, ref, brief_id, source, window_s, abstractive, limit, offset}; parse/brief POST-only so a YouTube link or local path never rides a query string, brief takes captions first with ASR fallback, sections aligned to transcript timestamps and stores the brief, source captions|asr, no file/brief/transcript 404, non-file path 403, unwritable store 503, dead acquisition rung 502)",
     "GET /v1/devon/shorts": "Shorts status/home/actions/niches/styles/footage/voices/platforms/jobs/latest/show/rungs reads paged (?action=jobs&limit=2&offset=2 | ?action=rungs&job_id=<id> | ?action=niches; stored jobs only, reads create nothing and render nothing, every rung named honestly, unknown job 404, job with no run yet 403, provenance named)",
     "POST /v1/devon/shorts": "Shorts plan/make/publish + reads (JSON {action, query, topic, niche, style, footage, voice, platform, job_id, job_status, path, limit, offset}; plan/make/publish POST-only so a topic or video path never rides a query string, make renders a narrated vertical short through the factory, publish posts through official APIs OAuth-configured only, no job/video 404, non-file path/job with no run 403, unwritable store/no publisher 503, render/publish failure 502)",
+    "GET /v1/devon/scriptgen": "Scriptgen status/home/actions/kinds/fields/services/generated/latest/show/lines reads paged (?action=kinds&limit=2&offset=2 | ?action=fields&kind=backup | ?action=lines&name=nightly.sh&limit=5; generated scripts only, reads create nothing and render nothing, previews/lines scrubbed so webhook tokens are never echoed, unknown script 404, symlink/directory/non-text script 403, provenance named)",
+    "POST /v1/devon/scriptgen": "Scriptgen validate/generate + reads (JSON {action, query, kind, name, config, ext, limit, offset}; validate/generate POST-only so a config that may carry a webhook token never rides a query string, every render validated with bash -n or compile before it lands in workspace/generated, unknown kind/config field 400, no script 404, symlink/directory script 403, unwritable folder/no bash validator 503, organ failure 502)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -8364,6 +8368,81 @@ class DevonEndpoints:
                                 or "shorts_failed"),
                             str(out.get("error")
                                 or "shorts failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_scriptgen(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 204: composed scriptgen query; GET reads only
+        # (status/home/actions/kinds/fields/services/generated/
+        # latest/show/lines), validate/generate POST-only so a
+        # config that may carry a webhook token never rides a
+        # query string. Workspace = <NM_HOME>/workspace, the
+        # same generated folder the brain tools write.
+        # Validation runs before the folder is touched.
+        from types import SimpleNamespace
+        from nomorals.tools.scriptgen import (
+            scriptgen_is_write, scriptgen_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = {"action", "query", "kind", "name", "config",
+                   "ext", "limit", "offset"}
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(
+                400, "bad_input",
+                f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None \
+                and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input",
+                            "action must be a string")
+        action = str(raw_action or "status").strip().lower() \
+            .replace("-", "_")
+        if not is_post and scriptgen_is_write(action):
+            raise HttpError(
+                400, "bad_input",
+                f"scriptgen {action} is POST-only")
+        if not is_post and src.get("config") is not None:
+            raise HttpError(
+                400, "bad_input",
+                "config is POST-only and never rides a "
+                "query string")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0)):
+            raw = src.get(name_)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                fields[name_] = int(raw) \
+                    if raw not in (None, "") else default
+            except (TypeError, ValueError):
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name_} must be an integer") from None
+        for name_ in ("query", "kind", "name", "ext"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            fields[name_] = raw or ""
+        home = os.environ.get("NM_HOME") or os.path.expanduser(
+            "~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(
+            workspace_dir=os.path.join(home, "workspace")))
+        out = scriptgen_query(action=action, config=src.get("config"),
+                              context=context, **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "unavailable": 503,
+                      "upstream": 502}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "scriptgen_failed"),
+                            str(out.get("error")
+                                or "scriptgen failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_hashcrack(self, request: Request) -> tuple[int, str, bytes]:
