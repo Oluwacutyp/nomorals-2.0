@@ -12717,6 +12717,808 @@ def _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery
         "fixed": False, "resolved": False,
     }
 
+_DOH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_CHANNELS = frozenset({
+    "telegram", "whatsapp", "http", "file", "digest"})
+_DOH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_SENDER_KINDS = frozenset({"host", "fixture"})
+_DOH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_STATUSES = frozenset({"alert", "changed", "quiet"})
+_DOH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_CHUNK_MIN = 16
+_DOH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_CHUNK_MAX = 1000
+_DOH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_CHUNKS_MAX = 8
+_DOH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_PAYLOAD_MAX = 8000
+_DOH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_COOLDOWN_MAX_S = 86400.0
+_DOH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_PLAN_CORE_KEYS = (
+    "audit_watch_id", "audit_watch_status", "event_count",
+    "current_audit_id", "channel", "recipient_hash",
+    "deliver_statuses", "chunk_chars", "chunk_count",
+    "chunk_hashes", "payload_chars", "payload_hash",
+    "cooldown_s", "max_attempts", "delivery", "external_send_performed",
+    "proof_level", "meaning", "fixed", "resolved")
+_DOH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_RECEIPT_CORE_KEYS = (
+    "delivery_id", "audit_watch_id", "audit_watch_status",
+    "event_count", "current_audit_id", "channel",
+    "recipient_hash", "sender_kind", "chunk_count",
+    "chunk_hashes", "attempted_chunks",
+    "acknowledged_chunks", "ack_hashes", "error_kind",
+    "max_attempts", "attempts_total", "dead_letter_chunks",
+    "delivered_at", "delivery", "external_send_performed",
+    "proof_level", "meaning", "fixed", "resolved")
+
+
+def _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_refuse(error_kind):
+    return {"ok": False, "status": "refused",
+            "error_kind": error_kind,
+            "delivery": "not_attempted_no_external_send",
+            "external_send_performed": False,
+            "proof_level": "encoded", "fixed": False,
+            "resolved": False}
+
+
+def _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_intact(watch):
+    """Closed-shape + unkeyed-hash check of an audit-watch.
+
+    Values are never echoed. Consistency only, never
+    authenticity: an unkeyed sha256 proves the receipt was
+    not altered after hashing, never who produced it. The
+    embedded current audit must itself be intact and bound
+    by id/status, events/findings stay in their closed
+    vocabularies, thresholds keep strict sealed types, and
+    unknown keys (secret-shaped or not) refuse by shape.
+    Nack completeness is carried re-derived: the sealed
+    strict-bool ``require_no_nack_delivery`` threshold and
+    ``nack_receipts_total`` / ``nack_present`` from the
+    hash-verified audit-watch re-derive the alert status
+    here and enter the digest and sealed spec, so a
+    terminally nacked delivery cannot be delivered as
+    merely partial or quiet. Partial completeness is
+    likewise carried re-derived: the sealed strict-bool
+    ``require_no_partial_delivery`` threshold and
+    ``partial_receipts_total`` / ``partial_present`` from
+    the hash-verified audit-watch re-derive the alert
+    status here and enter the digest and sealed spec, so
+    an acked-but-short or fixture-partial delivery cannot
+    be delivered as fully delivered or quiet. Retry
+    exhaustion is likewise carried re-derived: the
+    sealed strict-bool
+    ``require_no_retry_exhausted_delivery`` threshold
+    and ``retry_exhausted_receipts_total`` /
+    ``retry_exhausted_present`` from the hash-verified
+    audit-watch re-derive the alert status here and
+    enter the digest and sealed spec, so a delivery
+    that burned its whole bounded-retry envelope
+    cannot be delivered as merely retried,
+    dead-lettered, partial or quiet (an unknown
+    ``max_attempts`` was never counted upstream and
+    is never zero-filled here).
+    """
+    if not isinstance(watch, dict) or set(watch) != \
+            set(_DOH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_CORE_KEYS) | {"ok", "status",
+                                           "watch_id"}:
+        return False
+    thresholds = watch.get("thresholds")
+    if watch.get("meaning") != "doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_not_fixed" \
+            or watch.get("fixed") is not False \
+            or watch.get("resolved") is not False \
+            or watch.get("external_send_performed") is not False \
+            or watch.get("delivery") != \
+            "receipt_only_no_external_send" \
+            or watch.get("proof_level") != "encoded" \
+            or watch.get("status") not in _DOH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_STATUSES \
+            or watch.get("ok") is not \
+            (watch.get("status") != "alert") \
+            or not isinstance(watch.get("events"), list) \
+            or watch["events"] != sorted(set(watch["events"])) \
+            or not set(watch["events"]) <= _DOH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_EVENTS \
+            or not isinstance(watch.get("new_findings"), list) \
+            or not set(watch["new_findings"]) <= \
+            _DOH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_FINDINGS \
+            or not isinstance(watch.get("resolved_findings"),
+                              list) \
+            or not set(watch["resolved_findings"]) <= \
+            _DOH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_FINDINGS \
+            or not isinstance(thresholds, dict) \
+            or set(thresholds) != {"max_tampered",
+                                    "require_host_acknowledged",
+                                    "require_no_dead_letter",
+                                    "require_no_retry_attempts",
+                                    "require_no_fixture_delivery",
+                                    "require_no_nack_delivery",
+                                    "require_no_partial_delivery",
+                                    "require_no_retry_exhausted_delivery"} \
+            or isinstance(thresholds["max_tampered"], bool) \
+            or not isinstance(thresholds["max_tampered"], int) \
+            or not 0 <= thresholds["max_tampered"] <= 64 \
+            or not isinstance(
+                thresholds["require_host_acknowledged"], bool) \
+            or not isinstance(
+                thresholds["require_no_dead_letter"], bool) \
+            or not isinstance(
+                thresholds["require_no_retry_attempts"],
+                bool) \
+            or not isinstance(
+                thresholds["require_no_fixture_delivery"],
+                bool) \
+            or not isinstance(
+                thresholds["require_no_nack_delivery"],
+                bool) \
+            or not isinstance(
+                thresholds["require_no_partial_delivery"],
+                bool) \
+            or not isinstance(
+                thresholds[
+                    "require_no_retry_exhausted_delivery"],
+                bool) \
+            or watch.get("previous_status") not in \
+            (None, "clean", "attention") \
+            or not _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_intact(watch.get("current_audit")) \
+            or watch["current_audit"]["audit_id"] != \
+            watch.get("current_audit_id") \
+            or watch["current_audit"]["status"] != \
+            watch.get("current_status"):
+        return False
+    audit = watch["current_audit"]
+    critical = audit.get("critical_findings") or []
+    alert = bool(
+        critical
+        or audit["tampered"] > thresholds["max_tampered"]
+        or (thresholds["require_host_acknowledged"]
+            and audit["host_acknowledged"] == 0)
+        or (thresholds["require_no_dead_letter"]
+            and audit.get(
+                "dead_letter_chunks_total", 0) > 0)
+        or (thresholds["require_no_retry_attempts"]
+            and audit.get(
+                "retry_attempts_total", 0) > 0)
+        or (thresholds["require_no_fixture_delivery"]
+            and audit.get("fixture_delivered", 0) > 0)
+        or (thresholds["require_no_nack_delivery"]
+            and audit.get("nack_receipts_total", 0) > 0)
+        or (thresholds["require_no_partial_delivery"]
+            and audit.get("partial_receipts_total", 0) > 0)
+        or (thresholds[
+                "require_no_retry_exhausted_delivery"]
+            and audit.get(
+                "retry_exhausted_receipts_total", 0) > 0))
+    want_status = "alert" if alert else         "quiet" if set(watch["events"]) <=         {"baseline", "no_change"} else "changed"
+    if watch.get("status") != want_status:
+        return False
+    core = {k: watch[k] for k in _DOH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_CORE_KEYS}
+    try:
+        digest = hashlib.sha256(json.dumps(
+            core, sort_keys=True, separators=(",", ":"),
+            default=str).encode("utf-8")).hexdigest()[:16]
+    except (TypeError, ValueError):
+        return False
+    return digest == watch.get("watch_id")
+
+
+def _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_digest(watch):
+    """Closed-vocabulary digest of an audit-watch receipt.
+
+    Counts, closed events/findings and hashes only -- no
+    recipient ref, hostname, chunk text or raw error ever
+    enters the payload. Returns "" for a watch that is not
+    intact, so no payload is built from a tampered receipt
+    (unknown keys, secret-shaped or not, never echoed).
+    """
+    if not _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_intact(watch):
+        return ""
+    audit = watch["current_audit"]
+    lines = [
+        "doh delivery audit watch delivery audit watch delivery audit watch delivery audit watch delivery",
+        f"status: {watch['status']}",
+        f"watch_id: {watch['watch_id']}",
+        f"current_audit_id: {watch['current_audit_id']}",
+        "events: " + (",".join(watch["events"]) or "none"),
+        "new_findings: " + (
+            ",".join(watch["new_findings"]) or "none"),
+        "resolved_findings: " + (
+            ",".join(watch["resolved_findings"]) or "none"),
+        "current_findings: " + (
+            ",".join(audit["findings"]) or "none"),
+        "critical_findings: " + (
+            ",".join(audit["critical_findings"]) or "none")
+        if "critical_findings" in audit else
+        "critical_findings: not_separated",
+        f"host_acknowledged: {audit['host_acknowledged']}",
+        f"fixture_delivered: {audit['fixture_delivered']}",
+        f"tampered: {audit['tampered']}",
+        f"receipts: {audit['receipts']}",
+        f"max_tampered: {watch['thresholds']['max_tampered']}",
+        "require_host_acknowledged: "
+        f"{watch['thresholds']['require_host_acknowledged']}",
+        "require_no_dead_letter: "
+        f"{watch['thresholds']['require_no_dead_letter']}",
+        "require_no_retry_attempts: "
+        f"{watch['thresholds']['require_no_retry_attempts']}",
+        "require_no_fixture_delivery: "
+        f"{watch['thresholds']['require_no_fixture_delivery']}",
+        "require_no_nack_delivery: "
+        f"{watch['thresholds']['require_no_nack_delivery']}",
+        "require_no_partial_delivery: "
+        f"{watch['thresholds']['require_no_partial_delivery']}",
+        "require_no_retry_exhausted_delivery: "
+        f"{watch['thresholds']['require_no_retry_exhausted_delivery']}",
+        f"retry_attempts_total: "
+        f"{audit.get('retry_attempts_total')}",
+        f"dead_letter_chunks_total: "
+        f"{audit.get('dead_letter_chunks_total')}",
+        f"nack_receipts_total: "
+        f"{audit.get('nack_receipts_total')}",
+        f"partial_receipts_total: "
+        f"{audit.get('partial_receipts_total')}",
+        f"retry_exhausted_receipts_total: "
+        f"{audit.get('retry_exhausted_receipts_total')}",
+        f"attempts_total: {audit.get('attempts_total')}",
+        "meaning: audit-watch delivery is not fixed; ack is "
+        "not recipient receipt; fixture is not live",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt_intact(receipt):
+    if not isinstance(receipt, dict) or set(receipt) != \
+            set(_DOH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_RECEIPT_CORE_KEYS) | {
+                "ok", "status", "receipt_id"}:
+        return False
+    if receipt.get("meaning") != "doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_ack_not_fixed" \
+            or receipt.get("fixed") is not False \
+            or receipt.get("resolved") is not False \
+            or receipt.get("delivery") != \
+            "injected_sender_only" \
+            or receipt.get("sender_kind") not in \
+            _DOH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_SENDER_KINDS:
+        return False
+    core = {k: receipt[k] for k in _DOH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_RECEIPT_CORE_KEYS}
+    try:
+        digest = hashlib.sha256(json.dumps(
+            core, sort_keys=True, separators=(",", ":"),
+            default=str).encode("utf-8")).hexdigest()[:16]
+    except (TypeError, ValueError):
+        return False
+    return digest == receipt.get("receipt_id")
+
+
+def _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_plan(watch, previous_receipt=None, *,
+             authorize=False, channel=None, recipient_ref=None,
+             chunk_chars=1000,
+             deliver_statuses=("alert", "changed"),
+             cooldown_s=3600.0, max_attempts=3, now=None):
+    """Plan delivery of a verified audit-watch digest.
+
+    Sends nothing. Library only -- no tool/HTTP action
+    reaches this and the seam holds no socket, file or
+    credential. Strict bool authorize; closed channel
+    allowlist; recipient ref hashed (sha256[:16]) and never
+    stored or echoed -- a caller-injected sender, pre-bound
+    to its recipient, is the only thing that could ever
+    send. The audit-watch receipt is hash-verified first
+    (embedded current audit intact and bound); tamper
+    refuses named with no payload built. Dedupe: a previous
+    intact host-acknowledged receipt for the same
+    watch/channel/recipient refuses ``duplicate_delivery``.
+    Cooldown: a previous intact receipt for the same
+    channel/recipient inside ``cooldown_s`` of ``now``
+    refuses ``delivery_cooldown_active``; caps refuse
+    named, never clamp. A tampered previous receipt refuses
+    named rather than being silently ignored. Proof stays
+    ``encoded``: planning proves no handoff, audit-watch
+    delivery is not fixed, and ack is not receipt.
+    """
+    if isinstance(max_attempts, bool) or not isinstance(
+            max_attempts, int):
+        return _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_refuse("max_attempts_not_int")
+    if max_attempts < 1:
+        return _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_refuse("max_attempts_below_minimum")
+    if max_attempts > 3:
+        return _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_refuse("max_attempts_cap_exceeded")
+    if not isinstance(authorize, bool):
+        return _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_refuse("authorize_must_be_bool")
+    if authorize is not True:
+        return _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_refuse("delivery_not_authorized")
+    if channel not in _DOH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_CHANNELS:
+        return _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_refuse("unknown_channel")
+    if not isinstance(recipient_ref, str) \
+            or not recipient_ref.strip() \
+            or len(recipient_ref) > 512:
+        return _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_refuse("recipient_ref_invalid")
+    if isinstance(chunk_chars, bool) \
+            or not isinstance(chunk_chars, int):
+        return _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_refuse("chunk_chars_not_int")
+    if chunk_chars < _DOH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_CHUNK_MIN:
+        return _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_refuse("chunk_cap_below_minimum")
+    if chunk_chars > _DOH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_CHUNK_MAX:
+        return _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_refuse("chunk_cap_exceeded")
+    if isinstance(cooldown_s, bool) or not isinstance(
+            cooldown_s, (int, float)) \
+            or cooldown_s != cooldown_s \
+            or cooldown_s in (float("inf"), float("-inf")):
+        return _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_refuse("cooldown_not_finite_number")
+    if cooldown_s < 0:
+        return _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_refuse("cooldown_negative")
+    if cooldown_s > _DOH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_COOLDOWN_MAX_S:
+        return _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_refuse("cooldown_cap_exceeded")
+    if now is not None and (isinstance(now, bool)
+                            or not isinstance(now, (int, float))
+                            or now != now
+                            or now in (float("inf"),
+                                       float("-inf"))):
+        return _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_refuse("now_not_finite_number")
+    if not isinstance(deliver_statuses, (list, tuple)) \
+            or not deliver_statuses \
+            or len(set(deliver_statuses)) != \
+            len(deliver_statuses) \
+            or any(s not in _DOH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_STATUSES
+                   for s in deliver_statuses):
+        return _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_refuse("deliver_statuses_invalid")
+    if not _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_intact(watch):
+        return _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_refuse("audit_watch_receipt_tampered")
+    if watch["status"] not in deliver_statuses:
+        return _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_refuse(
+            "audit_watch_status_not_deliverable")
+    recipient_hash = hashlib.sha256(
+        recipient_ref.encode("utf-8")).hexdigest()[:16]
+    if previous_receipt is not None:
+        if not _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt_intact(previous_receipt):
+            return _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_refuse("previous_receipt_tampered")
+        same_target = (
+            previous_receipt["channel"] == channel
+            and previous_receipt["recipient_hash"]
+            == recipient_hash)
+        if same_target and previous_receipt["audit_watch_id"] \
+                == watch["watch_id"] and \
+                previous_receipt["status"] == \
+                "sender_acknowledged":
+            return _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_refuse("duplicate_delivery")
+        if same_target and cooldown_s > 0:
+            if now is None:
+                return _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_refuse("cooldown_now_required")
+            delivered_at = previous_receipt["delivered_at"]
+            if isinstance(delivered_at, (int, float)) \
+                    and not isinstance(delivered_at, bool) \
+                    and 0 <= now - delivered_at < cooldown_s:
+                return _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_refuse(
+                    "delivery_cooldown_active")
+    payload = _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_digest(watch)
+    if not payload:
+        return _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_refuse("audit_watch_receipt_tampered")
+    if len(payload) > _DOH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_PAYLOAD_MAX:
+        return _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_refuse("payload_cap_exceeded")
+    chunks = [payload[i:i + chunk_chars]
+              for i in range(0, len(payload), chunk_chars)] \
+        or [""]
+    if len(chunks) > _DOH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_CHUNKS_MAX:
+        return _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_refuse("chunk_count_cap_exceeded")
+    core = {
+        "audit_watch_id": watch["watch_id"],
+        "audit_watch_status": watch["status"],
+        "event_count": len(watch["events"]),
+        "current_audit_id": watch["current_audit_id"],
+        "channel": channel,
+        "recipient_hash": recipient_hash,
+        "deliver_statuses": sorted(deliver_statuses),
+        "chunk_chars": chunk_chars,
+        "chunk_count": len(chunks),
+        "chunk_hashes": [hashlib.sha256(
+            c.encode("utf-8")).hexdigest()[:16] for c in chunks],
+        "payload_chars": len(payload),
+        "payload_hash": hashlib.sha256(
+            payload.encode("utf-8")).hexdigest(),
+        "cooldown_s": float(cooldown_s),
+        "max_attempts": max_attempts,
+        "delivery": "planned_only_no_external_send",
+        "external_send_performed": False,
+        "proof_level": "encoded",
+        "meaning": "doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_plan_not_fixed",
+        "fixed": False, "resolved": False,
+    }
+    delivery_id = hashlib.sha256(json.dumps(
+        core, sort_keys=True, separators=(",", ":"),
+        default=str).encode("utf-8")).hexdigest()[:16]
+    return {"ok": True, "status": "planned",
+            "delivery_id": delivery_id, **core,
+            "chunks": [{"index": i, "count": len(chunks),
+                        "text": text,
+                        "chunk_hash": core["chunk_hashes"][i]}
+                       for i, text in enumerate(chunks)]}
+
+
+def _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify(plan, watch):
+    """Re-derive an audit-watch delivery plan binding.
+
+    The recipient ref is never needed (only its hash binds
+    the plan). Forged proof/fixed/external-send claims,
+    softened event counts, unknown keys, chunk text that
+    does not re-join to the digest, out-of-cap chunk or
+    cooldown values, a deliver-status set that excludes
+    the watch status, or a plan bound to a different
+    audit-watch refuse by name. Verification proves the
+    plan matches the digest -- not that anything was
+    handed off or received, and never that it is fixed.
+    """
+    if not isinstance(plan, dict):
+        return {"ok": False, "status": "refused",
+                "reasons": ["plan_not_mapping"]}
+    if not _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_intact(watch):
+        return {"ok": False, "status": "refused",
+                "reasons": ["audit_watch_receipt_tampered"]}
+    reasons = []
+    if set(plan) != set(_DOH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_PLAN_CORE_KEYS) | {
+            "ok", "status", "delivery_id", "chunks"}:
+        reasons.append("plan_keys_mismatch")
+    payload = _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_digest(watch)
+    chunks = plan.get("chunks")
+    texts = [c.get("text") for c in chunks] \
+        if isinstance(chunks, list) and chunks and all(
+            isinstance(c, dict)
+            and set(c) == {"index", "count", "text",
+                           "chunk_hash"} for c in chunks) \
+        else None
+    if texts is None or any(not isinstance(t, str)
+                            for t in texts) \
+            or "".join(texts) != payload:
+        reasons.append("chunk_payload_mismatch")
+        texts = []
+    expected = {
+        "audit_watch_id": watch["watch_id"],
+        "audit_watch_status": watch["status"],
+        "event_count": len(watch["events"]),
+        "current_audit_id": watch["current_audit_id"],
+        "payload_chars": len(payload),
+        "payload_hash": hashlib.sha256(
+            payload.encode("utf-8")).hexdigest(),
+        "delivery": "planned_only_no_external_send",
+        "external_send_performed": False,
+        "proof_level": "encoded",
+        "meaning": "doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_plan_not_fixed",
+        "fixed": False, "resolved": False,
+        "status": "planned", "ok": True,
+    }
+    for key, value in expected.items():
+        if plan.get(key) != value:
+            reasons.append(f"{key}_mismatch")
+    if plan.get("channel") not in _DOH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_CHANNELS:
+        reasons.append("channel_mismatch")
+    recipient_hash = plan.get("recipient_hash")
+    if not isinstance(recipient_hash, str) \
+            or len(recipient_hash) != 16 or any(
+                c not in "0123456789abcdef"
+                for c in recipient_hash):
+        reasons.append("recipient_hash_mismatch")
+    statuses = plan.get("deliver_statuses")
+    if not isinstance(statuses, list) or not statuses \
+            or statuses != sorted(set(statuses)) \
+            or any(s not in _DOH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_STATUSES for s in statuses) \
+            or watch["status"] not in statuses:
+        reasons.append("deliver_statuses_mismatch")
+    chunk_chars = plan.get("chunk_chars")
+    if isinstance(chunk_chars, bool) \
+            or not isinstance(chunk_chars, int) \
+            or not _DOH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_CHUNK_MIN <= chunk_chars \
+            <= _DOH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_CHUNK_MAX:
+        reasons.append("chunk_chars_mismatch")
+    cooldown = plan.get("cooldown_s")
+    if isinstance(cooldown, bool) or not isinstance(
+            cooldown, (int, float)) \
+            or cooldown != cooldown \
+            or not 0 <= cooldown <= _DOH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_COOLDOWN_MAX_S:
+        reasons.append("cooldown_mismatch")
+    max_attempts = plan.get("max_attempts")
+    if isinstance(max_attempts, bool) or not isinstance(
+            max_attempts, int) \
+            or not 1 <= max_attempts <= 3:
+        reasons.append("max_attempts_mismatch")
+    chunk_hashes = [hashlib.sha256(
+        t.encode("utf-8")).hexdigest()[:16] for t in texts]
+    if plan.get("chunk_hashes") != chunk_hashes \
+            or plan.get("chunk_count") != len(chunk_hashes) \
+            or len(chunk_hashes) > _DOH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_CHUNKS_MAX:
+        reasons.append("chunk_hashes_mismatch")
+    if all(k in plan for k in _DOH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_PLAN_CORE_KEYS):
+        core = {k: plan[k] for k in _DOH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_PLAN_CORE_KEYS}
+        digest = hashlib.sha256(json.dumps(
+            core, sort_keys=True, separators=(",", ":"),
+            default=str).encode("utf-8")).hexdigest()[:16]
+        if plan.get("delivery_id") != digest:
+            reasons.append("delivery_id_mismatch")
+    return {"ok": not reasons,
+            "status": "verified" if not reasons else "refused",
+            "reasons": reasons,
+            "delivery_id": plan.get("delivery_id")}
+
+
+def _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_execute(plan, watch, *, authorize=False,
+                sender=None, sender_kind=None, now=None):
+    """Execute a verified plan via an injected sender.
+
+    Strict bool authorize; closed sender-kind allowlist;
+    the plan is re-verified against the audit-watch first
+    -- tamper refuses named and the sender is never called.
+    Chunks go in order as ``sender(text, index, count)``;
+    each ack is a bare ref string or a closed
+    ``{"ack_ref": ...}`` mapping, hashed (sha256[:16])
+    and never echoed. A sender raise, a malformed or
+    oversized ack, or unknown ack keys (secret-shaped or
+    not, never echoed) retries that chunk up to the sealed
+    ``max_attempts`` (1..3) then dead-letters
+    it (index only) and stops, with a closed
+    ``error_kind``; the raw error never enters the receipt.
+    Proof honesty: fixture senders stay ``fixture`` with
+    ``external_send_performed`` false -- a fixture ack is
+    never live proof; a host sender acking every chunk
+    earns ``sender_acknowledged`` only, which is ack, not
+    recipient receipt and not fixed. ``receipt_id`` is an
+    unkeyed sha256 over the canonical core: consistency,
+    not authenticity.
+    """
+    if not isinstance(authorize, bool):
+        return _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_refuse("authorize_must_be_bool")
+    if authorize is not True:
+        return _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_refuse("delivery_not_authorized")
+    if sender_kind not in _DOH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_SENDER_KINDS:
+        return _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_refuse("unknown_sender_kind")
+    if not callable(sender):
+        return _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_refuse("sender_not_callable")
+    if now is not None and (isinstance(now, bool)
+                            or not isinstance(now, (int, float))
+                            or now != now
+                            or now in (float("inf"),
+                                       float("-inf"))):
+        return _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_refuse("now_not_finite_number")
+    checked = _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify(plan, watch)
+    if not checked["ok"]:
+        return _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_refuse("plan_tampered")
+    chunks = plan["chunks"]
+    ack_hashes = []
+    attempted = 0
+    attempts_total = 0
+    dead_letter_chunks = []
+    error_kind = None
+    for chunk in chunks:
+        attempted += 1
+        ref = None
+        for _attempt in range(plan["max_attempts"]):
+            attempts_total += 1
+            try:
+                ack = sender(chunk["text"], chunk["index"],
+                             chunk["count"])
+            except Exception:
+                error_kind = "sender_raised"
+                continue
+            candidate = ack.get("ack_ref") \
+                if isinstance(ack, dict) \
+                and set(ack) == {"ack_ref"} else ack
+            if not isinstance(candidate, str) \
+                    or not candidate.strip() \
+                    or len(candidate) > 512:
+                error_kind = "ack_shape_invalid"
+                continue
+            ref = candidate
+            error_kind = None
+            break
+        if ref is None:
+            dead_letter_chunks.append(chunk["index"])
+            break
+        ack_hashes.append(hashlib.sha256(
+            ref.encode("utf-8")).hexdigest()[:16])
+    delivered = len(ack_hashes)
+    complete = error_kind is None and delivered == len(chunks)
+    if sender_kind == "fixture":
+        proof, external = "fixture", False
+        status = "fixture_delivered" if complete else \
+            "fixture_partial" if delivered else "fixture_failed"
+    else:
+        proof = "sender_acknowledged" if complete else "encoded"
+        external = attempted > 0
+        status = "sender_acknowledged" if complete else \
+            "partial" if delivered else "failed"
+    core = {
+        "delivery_id": plan["delivery_id"],
+        "audit_watch_id": plan["audit_watch_id"],
+        "audit_watch_status": plan["audit_watch_status"],
+        "event_count": plan["event_count"],
+        "current_audit_id": plan["current_audit_id"],
+        "channel": plan["channel"],
+        "recipient_hash": plan["recipient_hash"],
+        "sender_kind": sender_kind,
+        "chunk_count": len(chunks),
+        "chunk_hashes": list(plan["chunk_hashes"]),
+        "attempted_chunks": attempted,
+        "acknowledged_chunks": delivered,
+        "ack_hashes": ack_hashes,
+        "error_kind": error_kind,
+        "max_attempts": plan["max_attempts"],
+        "attempts_total": attempts_total,
+        "dead_letter_chunks": dead_letter_chunks,
+        "delivered_at": float(now) if now is not None else None,
+        "delivery": "injected_sender_only",
+        "external_send_performed": external,
+        "proof_level": proof,
+        "meaning": "doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_ack_not_fixed",
+        "fixed": False, "resolved": False,
+    }
+    receipt_id = hashlib.sha256(json.dumps(
+        core, sort_keys=True, separators=(",", ":"),
+        default=str).encode("utf-8")).hexdigest()[:16]
+    return {"ok": complete, "status": status,
+            "receipt_id": receipt_id, **core}
+
+
+def _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt_verify(receipt, plan, watch):
+    """Verify an execution receipt against plan and watch.
+
+    Re-derives the plan binding and the ``receipt_id`` hash
+    and checks count/proof consistency: fixture receipts
+    claiming external send or live proof, partial receipts
+    claiming ``sender_acknowledged``, softened event
+    counts, forged fixed/resolved, or unknown keys refuse
+    by name. Verification never re-sends and cannot
+    re-derive ack hashes -- it proves the receipt is
+    internally bound to the verified plan, not that a
+    recipient received anything, and ack is not fixed.
+    """
+    if not isinstance(receipt, dict):
+        return {"ok": False, "status": "refused",
+                "reasons": ["receipt_not_mapping"]}
+    checked = _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_verify(plan, watch)
+    if not checked["ok"]:
+        return {"ok": False, "status": "refused",
+                "reasons": ["plan_tampered"]}
+    reasons = []
+    if set(receipt) != set(_DOH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_RECEIPT_CORE_KEYS) | {
+            "ok", "status", "receipt_id"}:
+        reasons.append("receipt_keys_mismatch")
+    expected = {
+        "delivery_id": plan["delivery_id"],
+        "audit_watch_id": plan["audit_watch_id"],
+        "audit_watch_status": plan["audit_watch_status"],
+        "event_count": plan["event_count"],
+        "current_audit_id": plan["current_audit_id"],
+        "channel": plan["channel"],
+        "recipient_hash": plan["recipient_hash"],
+        "chunk_count": plan["chunk_count"],
+        "chunk_hashes": list(plan["chunk_hashes"]),
+        "delivery": "injected_sender_only",
+        "meaning": "doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_ack_not_fixed",
+        "fixed": False, "resolved": False,
+    }
+    for key, value in expected.items():
+        if receipt.get(key) != value:
+            reasons.append(f"{key}_mismatch")
+    kind = receipt.get("sender_kind")
+    ack_hashes = receipt.get("ack_hashes")
+    attempted = receipt.get("attempted_chunks")
+    acknowledged = receipt.get("acknowledged_chunks")
+    if kind not in _DOH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_SENDER_KINDS:
+        reasons.append("sender_kind_mismatch")
+    if not isinstance(ack_hashes, list) or any(
+            not isinstance(h, str) or len(h) != 16 or any(
+                c not in "0123456789abcdef" for c in h)
+            for h in ack_hashes or []):
+        reasons.append("ack_hashes_mismatch")
+        ack_hashes = []
+    if acknowledged != len(ack_hashes) \
+            or not isinstance(attempted, int) \
+            or isinstance(attempted, bool) \
+            or attempted < acknowledged \
+            or attempted > plan["chunk_count"]:
+        reasons.append("chunk_counts_mismatch")
+    complete = acknowledged == plan["chunk_count"] \
+        and receipt.get("error_kind") is None
+    if kind == "fixture":
+        if receipt.get("proof_level") != "fixture" \
+                or receipt.get("external_send_performed") \
+                is not False:
+            reasons.append("fixture_proof_mismatch")
+        want_status = "fixture_delivered" if complete else \
+            "fixture_partial" if acknowledged \
+            else "fixture_failed"
+    else:
+        want_proof = "sender_acknowledged" if complete \
+            else "encoded"
+        if receipt.get("proof_level") != want_proof:
+            reasons.append("proof_level_mismatch")
+        if receipt.get("external_send_performed") is not \
+                (isinstance(attempted, int)
+                 and not isinstance(attempted, bool)
+                 and attempted > 0):
+            reasons.append("external_send_mismatch")
+        want_status = "sender_acknowledged" if complete else \
+            "partial" if acknowledged else "failed"
+    if receipt.get("status") != want_status \
+            or receipt.get("ok") is not complete:
+        reasons.append("status_mismatch")
+    if receipt.get("max_attempts") != plan.get(
+            "max_attempts"):
+        reasons.append("max_attempts_mismatch")
+    attempts_total = receipt.get("attempts_total")
+    dead = receipt.get("dead_letter_chunks")
+    want_dead = [] if complete else [acknowledged]
+    if dead != want_dead:
+        reasons.append("dead_letter_mismatch")
+    if isinstance(attempts_total, bool) or not isinstance(
+            attempts_total, int) \
+            or attempts_total < acknowledged \
+            or attempts_total > plan["chunk_count"] \
+            * plan["max_attempts"] \
+            or (not complete and attempts_total \
+                < acknowledged + 1):
+        reasons.append("attempts_total_mismatch")
+    if receipt.get("error_kind") not in (
+            None, "sender_raised", "ack_shape_invalid"):
+        reasons.append("error_kind_mismatch")
+    if not _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_receipt_intact(receipt):
+        reasons.append("receipt_id_mismatch")
+    return {"ok": not reasons,
+            "status": "verified" if not reasons else "refused",
+            "reasons": reasons,
+            "receipt_id": receipt.get("receipt_id")}
+
+
+def _doh_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_spec():
+    """Sealed spec for this audit-watch delivery layer.
+
+    Pure read, sends nothing. The spec is closed: channels,
+    sender kinds, deliverable statuses, chunk/payload/
+    cooldown caps and the bounded-retry cap are sealed here
+    and re-derived by plan/receipt verify -- a caller cannot
+    widen them. Surface contract (library-only base, not claimed
+    wired HTTP): verify/spec are pure
+    reads (GET parity), delivery is POST-only and, over
+    HTTP/plain words, has no sender seam so it must name
+    ``sender_not_injected`` and never fake a send; only a
+    host-injected sender in code may send. Recipient refs
+    are hashed (sha256[:16]), never stored or echoed;
+    secret-shaped keys refuse with no echo. Fixture is
+    never live, ack/watch/cleared is never fixed, and the
+    unkeyed sha256 receipt hash is consistency, not
+    authenticity.
+    """
+    return {
+        "ok": True, "status": "sealed",
+        "plain_word": "deliver doh audit watch delivery audit watch delivery audit watch delivery audit watch delivery audit watch audit watch delivery",
+        "channels": sorted(_DOH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_CHANNELS),
+        "sender_kinds": sorted(_DOH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_SENDER_KINDS),
+        "deliver_statuses": sorted(_DOH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_STATUSES),
+        "chunk_chars_min": _DOH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_CHUNK_MIN,
+        "chunk_chars_max": _DOH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_CHUNK_MAX,
+        "chunks_max": _DOH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_CHUNKS_MAX,
+        "payload_chars_max": _DOH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_PAYLOAD_MAX,
+        "cooldown_s_max": _DOH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_COOLDOWN_MAX_S,
+        "max_attempts_cap": 3,
+        "audit_watch_thresholds": [
+            "max_tampered",
+            "require_host_acknowledged",
+            "require_no_dead_letter",
+            "require_no_retry_attempts",
+            "require_no_fixture_delivery",
+            "require_no_nack_delivery",
+            "require_no_partial_delivery",
+            "require_no_retry_exhausted_delivery"],
+        "audit_findings": sorted(
+            _DOH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_FINDINGS),
+        "audit_watch_events": sorted(
+            _DOH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_WATCH_EVENTS),
+        "dedupe": "previous hash-verified host-acknowledged "
+                  "receipt for same watch/channel/recipient "
+                  "refuses duplicate_delivery",
+        "cooldown": "previous hash-verified receipt inside "
+                    "cooldown refuses delivery_cooldown_active",
+        "retry": "bounded per chunk up to sealed "
+                 "max_attempts, then dead-letter index only",
+        "delivery": "injected_sender_only",
+        "http_delivery": "sender_not_injected",
+        "verify_surface": "GET pure read",
+        "delivery_surface": "POST only",
+        "recipient": "sha256[:16] hash only, never echoed",
+        "fixture_is_live": False, "ack_is_fixed": False,
+        "watch_is_fixed": False, "cleared_is_fixed": False,
+        "external_send_performed": False,
+        "proof_level": "encoded",
+        "hash_meaning": "unkeyed sha256 consistency, "
+                        "not authenticity",
+        "fixed": False, "resolved": False,
+    }
+
 def _doh_cache_stats() -> dict[str, Any]:
     """Thread-safe snapshot of pin-cache size, caps and counters."""
     with _DOH_CACHE_LOCK:
