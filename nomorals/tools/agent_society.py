@@ -39,6 +39,19 @@ present-or-null, dispatch_watch diffs sealed audit snapshots,
 and both verify actions re-derive instead of trusting claimed
 receipts. Dirty is advisory only, never gated; ack/watch/audit
 is never a fix and fixture is never live.
+
+Delivery successor (stacked on audit/watch): dispatch_audit_
+watch_delivery delivers only a hash-consistent dispatch_watch
+receipt whose events re-derive from its embedded snapshots,
+and only when an event is medium-or-above (delivery_due);
+clean baseline/no_change/recovered watches are never sent.
+Sending needs a sender callable injected in-process plus
+dry_run=False -- tool/HTTP delivery is receipt-only and a
+sender named in input is refused. Dedupe/cooldown suppress
+repeats, recipients are masked, the derived message is
+hashed, and delivery/ack/watch/audit is never a fix while
+fixture is never live. Its verify re-derives events, totals
+present-or-null, due-ness and dedupe from the receipt.
 """
 
 from __future__ import annotations
@@ -66,9 +79,12 @@ _ACTIONS = ("status", "roster", "claim", "heartbeat", "handover",
             "debate", "roles", "vote", "decision_log", "escalate",
             "dispatch", "watch", "seal", "verify",
             "dispatch_audit", "dispatch_audit_verify",
-            "dispatch_watch", "dispatch_watch_verify")
+            "dispatch_watch", "dispatch_watch_verify",
+            "dispatch_audit_watch_delivery",
+            "dispatch_audit_watch_delivery_verify")
 _SEALED_KINDS = ("dispatch", "watch", "seal",
-                 "dispatch_audit", "dispatch_watch")
+                 "dispatch_audit", "dispatch_watch",
+                 "dispatch_audit_watch_delivery")
 _HASH_NOTE = ("unkeyed SHA-256 is consistency evidence only, "
               "not authenticity")
 _SECRET = re.compile(
@@ -695,10 +711,15 @@ def _receipt_problems(r: dict[str, Any]) -> list[str]:
                         "authenticity; it is consistency only")
     if r.get("kind") in _SEALED_KINDS and not r.get("sealed"):
         problems.append("dispatch/watch/seal receipt not sealed")
-    if r.get("kind") == "dispatch" and r.get("sent") \
-            and not r.get("sender_injected"):
+    if r.get("kind") in ("dispatch",
+                         "dispatch_audit_watch_delivery") \
+            and r.get("sent") and not r.get("sender_injected"):
         problems.append("critical: sent claimed without an "
                         "injected sender")
+    if r.get("kind") == "dispatch_audit_watch_delivery" \
+            and r.get("sent") and not r.get("delivery_due"):
+        problems.append("critical: delivery claimed sent "
+                        "when no event was delivery-due")
     if r.get("duplicate_suppressed") and r.get("sent"):
         problems.append("critical: suppressed duplicate claimed sent")
     if "recipient" in r or "contact" in r:
@@ -1251,7 +1272,326 @@ def _dispatch_watch_verify(receipt_raw: Any) -> dict[str, Any]:
         "fixed_claimed": False, "live_polling": False})
 
 
-_PLAIN = (("watch dispatch audit", "dispatch_watch"),
+# Delivery over PR931 dispatch_audit/dispatch_watch
+# receipts (stacked on #931, head 854185e9). Distinct
+# from dispatch (caller message to a lane) and from
+# audit/watch (read-only): this layer turns a sealed,
+# re-derived watch receipt into at most one delivery
+# attempt. A forged watch (hash mismatch, events not
+# re-deriving from embedded snapshots, ack/fixed/
+# live/fixture/gating/authenticity claims) is refused
+# before any sender call, even when rehashed. Only
+# medium/high/critical events are delivery_due; a
+# clean baseline/no_change/recovered watch is never
+# sent, so watching cannot spam or masquerade as a
+# fix. Sent requires dry_run=False AND a sender
+# callable injected in-process; tool/HTTP never
+# injects one. Dedupe key derives from watch receipt
+# hash + masked recipient + lane unless caller-named,
+# cooldown suppresses repeats, totals are present-
+# or-null (absent severity is null, never zero).
+# Delivery/ack/watch/audit is never a fix, fixture
+# is never live, dirty stays advisory never gated.
+
+DISPATCH_AUDIT_WATCH_DELIVERY_FORMAT = (
+    "agent-society-dispatch-audit-watch-delivery/1")
+_DELIVERY_SEVERITIES = ("critical", "high", "medium", "low")
+_DELIVERY_DUE_SEVERITIES = ("critical", "high", "medium")
+_DELIVERY_BOOL_FIELDS = (
+    "delivery_due", "duplicate_suppressed", "dry_run",
+    "acknowledged", "sender_injected", "send_attempted",
+    "sent", "send_failed", "receipt_only", "ack_is_fix",
+    "watch_is_fix", "audit_is_fix", "delivery_is_fix",
+    "fixed", "live", "fixture", "sealed", "dirty",
+    "advisory_only", "gating_authorized",
+    "external_send_claimed", "fixed_claimed",
+    "live_polling", "authenticity")
+_DELIVERY_FORGED_FIELDS = (
+    "gating_authorized", "external_send_claimed",
+    "fixed_claimed", "scheduler_claimed",
+    "persistence_claimed", "live_polling", "authenticity",
+    "ack_is_fix", "watch_is_fix", "audit_is_fix",
+    "delivery_is_fix", "fixed", "live")
+_DELIVERY_INLINE = ("recipient", "contact", "message",
+                    "sender", "sender_result")
+
+
+def _delivery_totals(events: list) -> dict[str, Any]:
+    counts = {k: 0 for k in _DELIVERY_SEVERITIES}
+    for e in events:
+        if isinstance(e, dict) and \
+                e.get("severity") in counts:
+            counts[e["severity"]] += 1
+    totals = {k: (counts[k] if counts[k] else None)
+              for k in _DELIVERY_SEVERITIES}
+    totals["events"] = len(events) if events else None
+    return totals
+
+
+def _delivery_due(events: list) -> bool:
+    return any(isinstance(e, dict) and e.get("severity")
+               in _DELIVERY_DUE_SEVERITIES for e in events)
+
+
+def _watch_receipt_problems(w: Any) -> list[str]:
+    if not isinstance(w, dict) or not w.get("receipt_hash"):
+        return ["dispatch_watch receipt required"]
+    problems = []
+    if w.get("kind") != "dispatch_watch":
+        problems.append("critical: kind is not dispatch_watch")
+    expect = _hash({k: v for k, v in w.items() if k
+                    not in ("ok", "action", "receipt_hash")})
+    if expect != w.get("receipt_hash"):
+        problems.append("receipt_hash mismatch: "
+                        "tampered or stale")
+    if w.get("sealed") is not True:
+        problems.append("critical: watch receipt not sealed")
+    if w.get("events") != _watch_events(
+            w.get("previous"), w.get("current")):
+        problems.append("critical: watch events do not "
+                        "re-derive from the snapshots")
+    for field in _DELIVERY_FORGED_FIELDS:
+        if w.get(field) is True:
+            problems.append(
+                f"critical: forged {field} claim on watch")
+    if w.get("fixture") is True and w.get("live") is True:
+        problems.append("critical: fixture claimed as live")
+    if any(k in w for k in _DELIVERY_INLINE):
+        problems.append("critical: inline payload on watch")
+    return problems
+
+
+def _dispatch_audit_watch_delivery(
+        watch_raw: Any, lane: str, recipient: str,
+        dedupe_key: str, cooldown_raw: Any,
+        priors_raw: Any, dry_run_raw: Any,
+        ack_raw: Any, sender: Any) -> dict[str, Any]:
+    """Deliver a re-derived dispatch_watch receipt once.
+
+    Receipt-only unless a sender is injected in-process
+    and dry_run is False; never delivers a clean watch.
+    """
+    if not lane.strip() or not recipient.strip():
+        return _err("bad_input",
+                    "delivery needs lane and recipient")
+    try:
+        watch = _parse(watch_raw, {})
+    except (ValueError, TypeError):
+        return _err("bad_input",
+                    "watch_receipt must be JSON object")
+    problems = _watch_receipt_problems(watch)
+    if problems:
+        return _err("refused",
+                    "refusing to deliver an inconsistent "
+                    "dispatch_watch receipt: "
+                    + "; ".join(problems))
+    dry_run, bad = _strict_bool(dry_run_raw, "dry_run", True)
+    if bad:
+        return bad
+    ack, bad = _strict_bool(ack_raw, "acknowledged", False)
+    if bad:
+        return bad
+    if sender is not None and not callable(sender):
+        return _err("refused",
+                    "sender must be an injected callable; a "
+                    "sender named in input is refused")
+    cooldown_s, bad = _cooldown(cooldown_raw)
+    if bad:
+        return bad
+    events = watch.get("events") or []
+    codes = [e.get("code") for e in events
+             if isinstance(e, dict)]
+    due = _delivery_due(events)
+    derived_key = _hash({
+        "watch_receipt_hash": watch["receipt_hash"],
+        "masked_recipient": _mask(recipient), "lane": lane})
+    key = dedupe_key.strip() or derived_key
+    suppressed, bad = _prior_suppression(
+        priors_raw, key, cooldown_s, "prior_deliveries")
+    if bad:
+        return bad
+    message = ("dispatch audit watch [" + lane + "]: "
+               + (", ".join(str(c) for c in codes)
+                  or "no events")
+               + "; ack/watch/audit/delivery is not a fix, "
+                 "fixture is not live")
+    sent = attempted = failed = False
+    failure = None
+    if due and suppressed is None and not dry_run \
+            and callable(sender):
+        attempted = True
+        try:
+            result = sender({
+                "lane": lane, "recipient": recipient,
+                "message": message, "dedupe_key": key,
+                "watch_receipt_hash": watch["receipt_hash"],
+                "event_codes": codes})
+        except Exception:  # sender errors never echo
+            failed, failure = True, "sender_raised"
+        else:
+            raw_sent = (result.get("sent")
+                        if isinstance(result, dict) else result)
+            if type(raw_sent) is bool:
+                sent = raw_sent
+                failed = not sent
+                failure = None if sent else "sender_declined"
+            else:
+                failed = True
+                failure = "sender_result_not_strict_bool"
+    body = _sealed_fields()
+    body.update({
+        "format": DISPATCH_AUDIT_WATCH_DELIVERY_FORMAT,
+        "lane": lane, "masked_recipient": _mask(recipient),
+        "recipient_masked": True,
+        "message_hash": _hash(message),
+        "message_chars": len(message),
+        "watch_receipt_hash": watch["receipt_hash"],
+        "watch_previous": watch.get("previous"),
+        "watch_current": watch.get("current"),
+        "events": events, "event_codes": codes,
+        "totals": _delivery_totals(events),
+        "dirty": watch.get("dirty") is True,
+        "advisory_only": True, "gating_authorized": False,
+        "external_send_claimed": False,
+        "fixed_claimed": False, "live_polling": False,
+        "audit_is_fix": False, "delivery_is_fix": False,
+        "delivery_due": due, "dedupe_key": key,
+        "dedupe_source": ("caller" if dedupe_key.strip()
+                          else "derived"),
+        "cooldown_s": cooldown_s,
+        "duplicate_suppressed": suppressed is not None,
+        "suppression": suppressed, "dry_run": dry_run,
+        "acknowledged": ack,
+        "sender_injected": callable(sender),
+        "send_attempted": attempted, "sent": sent,
+        "send_failed": failed, "failure": failure,
+        "receipt_only": not attempted,
+        "next": ("suppressed inside cooldown; do not resend"
+                 if suppressed else
+                 "sent via injected sender; delivery/ack/"
+                 "watch/audit is not a fix" if sent else
+                 "not delivery-due: clean watch is never "
+                 "sent; ack is not a fix" if not due else
+                 "receipt only: inject a sender in-process "
+                 "and set dry_run=False to send; nothing "
+                 "was sent")})
+    return _receipt("dispatch_audit_watch_delivery", body)
+
+
+def _dispatch_audit_watch_delivery_verify(
+        receipt_raw: Any) -> dict[str, Any]:
+    """Re-derive a delivery receipt; trust nothing claimed.
+
+    Events re-derive from the embedded watch snapshots,
+    totals/due/dedupe re-derive from events/recipient,
+    and forged sent/fixed/live/fixture/gating claims
+    refuse even when the receipt is rehashed.
+    """
+    try:
+        claimed = _parse(receipt_raw, {})
+    except (ValueError, TypeError):
+        return _err("bad_input", "receipt must be JSON")
+    if not isinstance(claimed, dict) \
+            or not claimed.get("receipt_hash"):
+        return _err("bad_input",
+                    "dispatch_audit_watch_delivery "
+                    "receipt required")
+    problems = []
+    if claimed.get("kind") != \
+            "dispatch_audit_watch_delivery":
+        problems.append("critical: kind is not "
+                        "dispatch_audit_watch_delivery")
+    expect = _hash({k: v for k, v in claimed.items() if k
+                    not in ("ok", "action", "receipt_hash")})
+    if expect != claimed.get("receipt_hash"):
+        problems.append("receipt_hash mismatch: "
+                        "tampered or stale")
+    if claimed.get("sealed") is not True:
+        problems.append("critical: delivery receipt "
+                        "not sealed")
+    for field in _DELIVERY_BOOL_FIELDS:
+        if field in claimed and \
+                type(claimed[field]) is not bool:
+            problems.append(
+                f"critical: non-strict bool {field}")
+            break
+    fresh_events = _watch_events(
+        claimed.get("watch_previous"),
+        claimed.get("watch_current"))
+    if claimed.get("events") != fresh_events:
+        problems.append("critical: events do not re-derive "
+                        "from the watch snapshots")
+    if claimed.get("event_codes") != [
+            e.get("code") for e in fresh_events]:
+        problems.append("critical: event_codes do not "
+                        "re-derive from the events")
+    if claimed.get("totals") != _delivery_totals(fresh_events):
+        problems.append("critical: totals do not re-derive "
+                        "present-or-null from the events")
+    due = _delivery_due(fresh_events)
+    if claimed.get("delivery_due") is not due:
+        problems.append("critical: delivery_due does not "
+                        "re-derive from event severities")
+    if claimed.get("dedupe_source") == "derived":
+        derived = _hash({
+            "watch_receipt_hash":
+                claimed.get("watch_receipt_hash"),
+            "masked_recipient":
+                claimed.get("masked_recipient"),
+            "lane": claimed.get("lane")})
+        if claimed.get("dedupe_key") != derived:
+            problems.append("critical: dedupe_key does not "
+                            "re-derive from watch hash, "
+                            "masked recipient and lane")
+    if claimed.get("sent") is True and \
+            claimed.get("sender_injected") is not True:
+        problems.append("critical: sent claimed without "
+                        "an injected sender")
+    if claimed.get("sent") is True and \
+            claimed.get("dry_run") is True:
+        problems.append("critical: dry-run claimed sent")
+    if claimed.get("sent") is True and \
+            claimed.get("duplicate_suppressed") is True:
+        problems.append("critical: suppressed duplicate "
+                        "claimed sent")
+    if claimed.get("sent") is True and not due:
+        problems.append("critical: clean watch claimed "
+                        "delivered when not delivery-due")
+    if claimed.get("send_attempted") is True and not due:
+        problems.append("critical: send attempted on a "
+                        "watch that was not delivery-due")
+    for field in _DELIVERY_FORGED_FIELDS:
+        if claimed.get(field) is True:
+            problems.append(
+                f"critical: forged {field} claim")
+    if claimed.get("fixture") is True and \
+            claimed.get("live") is True:
+        problems.append("critical: fixture claimed as live")
+    if any(k in claimed for k in _DELIVERY_INLINE):
+        problems.append("critical: inline payload present")
+    return _receipt("dispatch_audit_watch_delivery_verify", {
+        "verified": not problems, "problems": problems,
+        "receipt_kind": claimed.get("kind"),
+        "rederived_events": fresh_events,
+        "rederived_totals": _delivery_totals(fresh_events),
+        "rederived_delivery_due": due,
+        "hash_kind": "unkeyed_sha256",
+        "authenticity": False, "consistency_only": True,
+        "hash_note": _HASH_NOTE, "ack_is_fix": False,
+        "watch_is_fix": False, "audit_is_fix": False,
+        "delivery_is_fix": False, "fixed": False,
+        "live": False, "fixture": False,
+        "fixture_counts_as_live": False,
+        "gating_authorized": False,
+        "external_send_claimed": False,
+        "fixed_claimed": False, "live_polling": False})
+
+
+_PLAIN = (("deliver dispatch audit watch",
+           "dispatch_audit_watch_delivery"),
+          ("dispatch audit watch delivery",
+           "dispatch_audit_watch_delivery"),
+          ("watch dispatch audit", "dispatch_watch"),
           ("audit dispatch receipts", "dispatch_audit"),
           ("dispatch audit", "dispatch_audit"),
           ("roster", "roster"), ("who is on the team", "roster"),
@@ -1290,6 +1630,8 @@ def agent_society(action: str = "status", query: str = "",
                   claimed_totals: Any = None,
                   prior_audit: Any = None,
                   current_audit: Any = None,
+                  watch_receipt: Any = None,
+                  prior_deliveries: Any = None,
                   sender: Any = None) -> dict[str, Any]:
     """Agent-society receipts; plain words via ``query``."""
     # sender is deliberately excluded: it is an injected
@@ -1301,7 +1643,8 @@ def agent_society(action: str = "status", query: str = "",
                        dedupe_key, prior_dispatches,
                        prior_watches, receipt, receipts,
                        claimed_totals, prior_audit,
-                       current_audit],
+                       current_audit, watch_receipt,
+                       prior_deliveries],
                       ensure_ascii=False, default=str)
     if _SECRET.search(blob):
         return _err("refused",
@@ -1334,7 +1677,11 @@ def agent_society(action: str = "status", query: str = "",
                       "suppress repeats",
                       "dispatch audit re-derives receipts, "
                       "present-or-null, dirty advisory "
-                      "never gated, ack never fixed"],
+                      "never gated, ack never fixed",
+                      "audit-watch delivery sends only a "
+                      "re-derived delivery-due watch via an "
+                      "injected sender; clean watch never "
+                      "sent, delivery never a fix"],
             "caps": {"members": MAX_MEMBERS, "claims": MAX_CLAIMS,
                      "positions": MAX_POSITIONS,
                      "decisions": MAX_DECISIONS,
@@ -1380,6 +1727,14 @@ def agent_society(action: str = "status", query: str = "",
         return _dispatch_watch(prior_audit, current_audit)
     if act == "dispatch_watch_verify":
         return _dispatch_watch_verify(receipt)
+    if act == "dispatch_audit_watch_delivery":
+        return _dispatch_audit_watch_delivery(
+            watch_receipt if watch_receipt is not None
+            else receipt, lane, recipient, dedupe_key,
+            cooldown_s, prior_deliveries, dry_run,
+            acknowledged, sender)
+    if act == "dispatch_audit_watch_delivery_verify":
+        return _dispatch_audit_watch_delivery_verify(receipt)
     return _err("bad_input", f"unknown action {act!r}; "
                              f"use {'|'.join(_ACTIONS)}")
 
@@ -1409,17 +1764,26 @@ def register(registry: Any) -> None:
             "lane', 'rotate breaker', 'vote on this', 'decision "
             "log', 'dispatch', 'watch this lane', 'seal this "
             "receipt', 'audit dispatch receipts', 'watch "
-            "dispatch audit'. Audit/watch over dispatch "
+            "dispatch audit', 'deliver dispatch audit "
+            "watch'. Audit/watch over dispatch "
             "receipts re-derives hashes/outcome keys, "
             "recounts present-or-null, dirty advisory "
             "never gated, ack/watch/audit never a fix, "
             "fixture never live, forged claims refused "
-            "rehashed. Actions: status, roster, claim, "
+            "rehashed. Delivery over a re-derived "
+            "dispatch_watch receipt is receipt-only here, "
+            "sends only delivery-due (medium+) events via "
+            "a sender injected in-process, dedupe/cooldown "
+            "suppress repeats, clean watch never sent, "
+            "delivery/ack/watch/audit never a fix. "
+            "Actions: status, roster, claim, "
             "heartbeat, handover, debate, roles, vote, "
             "decision_log, escalate, dispatch, watch, seal, "
             "verify, dispatch_audit, "
             "dispatch_audit_verify, dispatch_watch, "
-            "dispatch_watch_verify."),
+            "dispatch_watch_verify, "
+            "dispatch_audit_watch_delivery, "
+            "dispatch_audit_watch_delivery_verify."),
         capability=Capability.VERIFY_RUN,
         action_capabilities={name: Capability.VERIFY_RUN
                              for name in _ACTIONS},
@@ -1437,7 +1801,9 @@ def register(registry: Any) -> None:
                       "handover|debate|roles|vote|decision_log|"
                       "escalate|dispatch|watch|seal|verify|"
                       "dispatch_audit|dispatch_audit_verify|"
-                      "dispatch_watch|dispatch_watch_verify",
+                      "dispatch_watch|dispatch_watch_verify|"
+                      "dispatch_audit_watch_delivery|"
+                      "dispatch_audit_watch_delivery_verify",
             "query": "str — plain words",
             "members": "JSON [{name, roles, capabilities, load, "
                        "heartbeat_age_s}]",
@@ -1461,12 +1827,16 @@ def register(registry: Any) -> None:
             "claimed_totals": "JSON present-or-null totals",
             "prior_audit": "JSON dispatch_audit receipt",
             "current_audit": "JSON dispatch_audit receipt",
+            "watch_receipt": "JSON dispatch_watch receipt "
+                             "for delivery",
+            "prior_deliveries": "JSON [{dedupe_key, age_s}]",
         },
         examples=["team roster", "claim this lane",
                   "rotate breaker", "decision log",
                   "watch this lane", "seal this receipt",
                   "audit dispatch receipts",
-                  "watch dispatch audit"],
+                  "watch dispatch audit",
+                  "deliver dispatch audit watch"],
     )
     def agent_society_tool(action: str = "status", query: str = "",
                            members: str = "", lane: str = "",
@@ -1497,6 +1867,8 @@ def register(registry: Any) -> None:
                            claimed_totals: str = "",
                            prior_audit: str = "",
                            current_audit: str = "",
+                           watch_receipt: str = "",
+                           prior_deliveries: str = "",
                            dry_run: str = "") -> dict[str, Any]:
         return agent_society(
             action=action, query=query, members=members, lane=lane,
@@ -1520,7 +1892,11 @@ def register(registry: Any) -> None:
             claimed_totals=claimed_totals,
             prior_audit=prior_audit,
             current_audit=current_audit,
+            watch_receipt=watch_receipt,
+            prior_deliveries=prior_deliveries,
             dry_run=_boundary_bool(dry_run),
             acknowledged=_boundary_bool(acknowledged)
-            if action.strip().lower() in ("dispatch", "watch")
+            if action.strip().lower() in (
+                "dispatch", "watch",
+                "dispatch_audit_watch_delivery")
             else acknowledged)
