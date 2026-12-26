@@ -30,6 +30,32 @@ def _cmd_immune(args: Any, context: Any) -> int:
               "       nm immune gate [spawned growth]",
               file=sys.stderr)
         return 2
+    from ...immune.query import IMMUNE_QUERY_ACTIONS, immune_query
+
+    _legacy = ("status", "scan", "antibodies", "corpus", "feeds",
+               "mark-fp", "quarantine", "disarm", "arrest",
+               "fever", "drift", "casefile", "gate", "help",
+               "department", "metrics", "learning", "qa")
+    if words[0].replace("-", "_") in IMMUNE_QUERY_ACTIONS and \
+            words[0] not in _legacy:
+        # Parity actions delegate to the query; the local CLI is
+        # the owner-sovereign surface (like the owner-gated chat
+        # verbs), so scope is the local owner. Legacy verbs keep
+        # the control_immune shapes (and its injected teeth).
+        result = immune_query(
+            words[0], text=" ".join(words[1:]), context=context,
+            tenant_id="local-cli", owner_id="owner")
+        if getattr(args, "json", False):
+            import json as _json
+
+            print(_json.dumps(result, indent=2, default=str))
+        elif result.get("ok"):
+            from ...immune.query import format_immune_query
+
+            print(format_immune_query(result))
+        else:
+            print(str(result.get("error")), file=sys.stderr)
+        return 0 if result.get("ok") else 2
     from ...immune.chat import control_immune
 
     # Same organ-bus event sink the chat surface injects (AA-42):

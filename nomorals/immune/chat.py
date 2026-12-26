@@ -374,6 +374,7 @@ def control_immune(tail: str, context: Any = None, chat: Any = None,
         _learn_immune(verb, False, f"errored: {exc}", "errored", started)
         return f"Immune hit an error ({exc})."
     known = verb in ("help", "status", "scan", "antibodies", "corpus",
+                     "actions", "specialists", "capabilities", "home",
                      "feeds", "mark-fp", "quarantine", "disarm",
                      "arrest", "fever", "drift", "casefile", "gate",
                      "department", "metrics", "learning", "qa")
@@ -420,6 +421,27 @@ def _control_immune(tail: str, *, chat_key: str = "",
                     label_fn: Any = None,
                     revoke_fn: Any = None,
                     kill_fn: Any = None) -> str:
+    raw0 = (tail or "").strip()
+    verb0 = (raw0.split() or ["help"])[0].lower()
+    if not raw0 or verb0 == "help":
+        # Help creates nothing: no per-chat state, no shared
+        # store/monitor construction on a read of the usage text.
+        return IMMUNE_USAGE()
+    if verb0 in ("actions", "specialists", "capabilities", "home"):
+        from .query import format_immune_query, immune_query
+
+        return format_immune_query(immune_query(verb0,
+                                                context=context))
+    if verb0 in ("department", "metrics", "learning", "qa"):
+        from .department import run_immune_department, suppress_learning
+        with suppress_learning():
+            data = run_immune_department(
+                {"department": "health"}.get(verb0, verb0))
+        return f"immune {verb0}: {'ok' if data.get('ok') else 'failed'}"
+    if verb0 not in ("status", "scan", "antibodies", "corpus",
+                     "feeds", "mark-fp", "quarantine", "disarm",
+                     "arrest", "fever", "drift", "casefile", "gate"):
+        return IMMUNE_USAGE()
     state = get_immune_state(chat_key)
     if event_sink is not None:
         state.event_sink = event_sink
