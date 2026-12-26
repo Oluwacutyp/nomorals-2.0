@@ -222,3 +222,36 @@ payloads POST-only; delivery stays POST-only GET 405.
 Fixture is never live, ack/watch is never fixed, receipt-only,
 no sender called, no external send claimed. Counts
 delta-derived (+14 tests), CI-unproven.
+
+## Delivery of audit-watch over PR775 receipts (stacked on #775)
+
+Gallery delivery-of-audit-watch+verify (stacked on #775): delivery-of-audit-watch + verify over PR775 audit-watch receipts on world_render closing audit-watch -> delivery, summary-only injected sender (hashes/masked target/closed summary only, never raw target or rendered payload), strict-bool authorize exactly True, plan-only named with no sender or unauthorized, dirty audit-watch snapshot advisory only never a gate, tampered watch rung-down sender not called, dedupe/cooldown over hash-verified prior, bounded retry/dead-letter, partial named, hash-chained receipts, deployed/published/external_send_claimed/fixed_claimed always false, delivery POST-only GET 405, verify GET pure-read report POST-only, secret/path refusal by code only never echoed, caps refuse named never clamp, fixture!=live ack/watch!=fixed, receipt-only no external send claimed, unkeyed sha256 consistency not authenticity; census unchanged 1188/83, counts delta-derived (+14 tests) CI-unproven, ceilings never raised. Duplicate gallery chain: PR159 duplicate vs PR162 canonical, team call preserved, PR159/PR162 untouched, do not close/reconcile.
+
+The delivery layer encodes hash-verified PR775 audit-watch
+events for allowlisted channels with masked/hashed targets
+and a sealed policy spec. A sender attempt happens only
+through a summary-only injected sender seam: the sender
+receives hashes, the masked target and the closed summary
+only, never the raw target and never the rendered
+payload/body, and only when authorize is exactly True
+(strict bool; truthy values refused, sender not called).
+With no sender injected or without authorization the
+surface is plan-only named (plan_only_no_sender /
+plan_only_unauthorized), nothing sent and nothing claimed
+sent. A dirty audit-watch snapshot (clean=false, findings
+present) is advisory only and never gates encoding or a
+sender attempt. Tampered watch receipts rung down named
+before any sender call; dedupe/cooldown run over the
+caller-owned hash-verified prior chain (forged prior
+refused, never exempted into a resend); bounded
+retry/dead-letter and partial delivery are named;
+receipts are hash-chained with proof encoded != handed_off
+!= received != acked. Every envelope, receipt, report and
+verify output carries deployed=false, published=false,
+external_send_claimed=false and fixed_claimed=false.
+Delivery is POST-only (GET 405 any casing, plain-word
+deliver GET 405); verify is a GET pure read with the
+report POST-only and re-derives envelopes from the watch
+receipt and policy. Fixture is never live, ack/watch is
+never fixed, receipt-only, no external send claimed.
+Counts delta-derived (+14 tests), CI-unproven.
