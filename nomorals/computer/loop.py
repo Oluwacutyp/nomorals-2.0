@@ -389,23 +389,33 @@ class LLMDecider:
 
 def parse_action_reply(reply: str) -> Action | None:
     """Parse an LLMDecider reply into an Action (None = done)."""
+    if not isinstance(reply, str):
+        raise DeciderError("the decider's reply must be text")
     obj = _first_json_object(reply or "")
     if obj is None:
         raise DeciderError(
-            f"the decider's reply carried no JSON object: "
-            f"{(reply or '')[:200]!r}")
+            "the decider's reply carried no JSON object")
+    if "done" in obj and not isinstance(obj["done"], bool):
+        raise DeciderError(
+            "decider done must be a boolean ('false' is "
+            "never a completion verdict)")
     if obj.get("done"):
         return None
     raw = obj.get("action")
     if not isinstance(raw, dict):
-        raise DeciderError(f"decider reply has no action object: {obj!r}")
-    kind = str(raw.get("kind") or "")
-    if kind not in ACTION_METHODS and kind != "wait":
-        raise DeciderError(f"decider named an unknown action kind {kind!r}")
-    args = raw.get("args")
+        raise DeciderError("decider reply has no action object")
+    kind = raw.get("kind")
+    if not isinstance(kind, str) or (
+            kind not in ACTION_METHODS and kind != "wait"):
+        raise DeciderError("decider named an unknown action kind")
+    args = raw.get("args", {})
     if not isinstance(args, dict):
-        args = {}
-    return Action(kind=kind, args=args, note=str(obj.get("note") or ""))
+        raise DeciderError(
+            "decider action args must be a JSON object "
+            "(a bare string is never args)")
+    note = obj.get("note") or ""
+    return Action(kind=kind, args=args,
+                  note=note if isinstance(note, str) else "")
 
 
 def _first_json_object(text: str) -> dict[str, Any] | None:
@@ -480,6 +490,11 @@ def run_task(manager: SessionManager, rec: SessionRecord, goal: str,
     gate closing mid-run — ends the run with that reason. Nothing
     is retried silently, ever.
     """
+    if isinstance(max_steps, bool) or not isinstance(
+            max_steps, int) or max_steps < 0:
+        raise ValueError(
+            "max_steps must be a whole number >= 0 "
+            "(0 = no steps, budget-exhausted)")
     max_steps = max(0, int(max_steps))
     report = RunReport(goal=goal, session_id=rec.id, status="failed",
                        started_at=time.time())

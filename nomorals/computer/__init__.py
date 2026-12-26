@@ -26,7 +26,7 @@ runtime), never imported from agents/.
 from __future__ import annotations
 
 __all__ = ["service", "sessions", "loop", "protocol", "provision",
-           "screen_join", "watch", "failures", "department"]
+           "screen_join", "watch", "failures", "department", "query"]
 
 
 def __getattr__(name: str):

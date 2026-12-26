@@ -330,6 +330,15 @@ class ComputerService:
     def act(self, kind: str, args: dict[str, Any] | None = None,
             session_id: str = "") -> dict[str, Any]:
         """One gated action by kind (click/type/key/launch/...)."""
+        if not isinstance(kind, str) or not kind.strip():
+            return {"ok": False,
+                    "error": "act needs a kind (click|type|key|...)"}
+        if args is not None and not isinstance(args, dict):
+            return {"ok": False,
+                    "error": "act args must be a JSON object "
+                             "(a bare string is never args)"}
+        if not isinstance(session_id, str):
+            return {"ok": False, "error": "session must be a string"}
         try:
             rec = self._resolve(session_id)
             action = loop.Action(kind=kind, args=args or {})
@@ -341,10 +350,10 @@ class ComputerService:
                         "error": "wait is a loop step, not a single act"}
             if kind not in loop.ACTION_METHODS:
                 self._record("act", False,
-                             detail=f"errored: unknown kind {kind!r}",
+                             detail="errored: unknown kind",
                              status="errored")
                 return {"ok": False,
-                        "error": f"unknown action kind {kind!r}; use "
+                        "error": "unknown action kind; use "
                                  + "|".join(sorted(loop.ACTION_METHODS))}
             method, params = loop.action_to_call(action)
             result = self.manager.act(rec, method, params)
@@ -366,6 +375,15 @@ class ComputerService:
             vision_fn: Callable[[bytes, str], str] | None = None,
             ) -> dict[str, Any]:
         """A brain-directed run toward ``goal`` on a session."""
+        if not isinstance(goal, str) or not goal.strip():
+            return {"ok": False, "error": "run needs a goal"}
+        if isinstance(max_steps, bool) or not isinstance(
+                max_steps, int) or max_steps < 0:
+            return {"ok": False,
+                    "error": "max_steps must be a whole number "
+                             ">= 0 (0 = no steps)"}
+        if not isinstance(session_id, str):
+            return {"ok": False, "error": "session must be a string"}
         fn = complete_fn or self._complete_fn()
         if fn is None:
             self._record("run", False,

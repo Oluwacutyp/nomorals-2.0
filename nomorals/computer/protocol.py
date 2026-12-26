@@ -61,6 +61,12 @@ class DriverClient:
 
     def __init__(self, command: list[str], env: dict[str, str] | None = None,
                  name: str = "desktop-bridge") -> None:
+        if isinstance(command, (str, bytes, dict)) or not command \
+                or any(not isinstance(part, str) or not part
+                       for part in command):
+            raise ValueError(
+                "driver command must be a list of strings "
+                "(a bare string is never char-split)")
         self.command = [str(part) for part in command]
         self.env = env
         self.name = name
@@ -184,10 +190,13 @@ class DriverClient:
     def call(self, method: str, params: dict[str, Any] | None = None,
              timeout: float = 30.0) -> dict[str, Any]:
         """One request → its result dict. Raises DriverError/DriverDied."""
-        if method not in METHODS:
-            raise DriverError(f"unknown driver method {method!r}")
+        if not isinstance(method, str) or method not in METHODS:
+            raise DriverError("unknown driver method")
         if params is not None and not isinstance(params, dict):
             raise DriverError("driver params must be a JSON object")
+        if isinstance(timeout, bool) or not isinstance(
+                timeout, (int, float)) or timeout < 0:
+            raise DriverError("driver timeout must be a number >= 0")
         if self._closed:
             raise DriverDied(f"{self.name} is closed")
         if self._proc is None:

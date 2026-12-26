@@ -14,7 +14,9 @@ desktop to the brain for a goal under the verified control loop.
 The personal-surface gate binds here exactly as in chat: a sticky
 owner stop, an owner takeover, or a degraded brain (this context's
 model power not fully healthy) makes acting refuse — watching
-(perceive/status) always works.
+(perceive/status) always works. Wave 288: parity verbs / parity
+fields delegate to nomorals.computer.query (redacted, scoped);
+legacy verbs with legacy fields keep their exact shapes.
 """
 
 from __future__ import annotations
@@ -53,7 +55,7 @@ def register(registry: Any) -> None:
         ),
         capability=Capability.EXEC_SHELL,
         parameters={
-            "action": "str — status|open|close|sessions|perceive|act|run|takeover|handback|stop|resume|health|metrics|learning|targets|qa|capabilities|specialists|doctor|demo|speed-proof|fairness",
+            "action": "str — status|open|close|sessions|perceive|act|run|takeover|handback|stop|resume|health|metrics|learning|targets|qa|capabilities|specialists|doctor|demo|speed-proof|fairness|home|actions|help|catalog|department|store|sizing|pipeline|protocol|action_kinds|availability|journal|failures|windows|outcome_record|proof|command|dispatch (parity fields limit/offset/contains/tenant_id/owner_id/home delegate to the redacted query)",
             "session": "str — session id (default: latest open session)",
             "kind": "str — for act: click|move|drag|scroll|key|type|launch|focus|close_window|kill",
             "args": "str — for act: JSON object of action args, e.g. {\"x\": 100, \"y\": 50} or {\"text\": \"hello\"} or {\"keys\": \"ctrl+l\"} or {\"argv\": [\"xterm\"]}",
@@ -63,10 +65,79 @@ def register(registry: Any) -> None:
         },
     )
     def computer(action: str = "status", session: str = "",
-                 kind: str = "", args: str = "", goal: str = "",
+                 kind: str = "", args: Any = "", goal: str = "",
                  mission: str = "", max_steps: int = 25,
-                 **_: Any) -> dict[str, Any]:
+                 **extra: Any) -> dict[str, Any]:
+        if not isinstance(action, str):
+            return {"ok": False, "error_kind": "bad_input",
+                    "error": "action must be a string"}
+        for label, val in (("session", session), ("kind", kind),
+                           ("goal", goal), ("mission", mission)):
+            if not isinstance(val, str):
+                return {"ok": False, "error_kind": "bad_input",
+                        "error": f"{label} must be a string"}
+        if isinstance(max_steps, bool) or not isinstance(
+                max_steps, int) or max_steps < 0:
+            return {"ok": False, "error_kind": "bad_input",
+                    "error": "max_steps must be a whole number "
+                             ">= 0 (0 = no steps)"}
         verb = (action or "status").strip().lower()
+        parity_fields = {
+            "text", "contains", "query", "name", "detail",
+            "profile_kind", "state", "mode", "event", "site",
+            "success", "latency_ms", "workers", "items", "home",
+            "tenant_id", "owner_id", "actor_id", "limit",
+            "offset"}
+        legacy = {
+            "status", "open", "close", "sessions", "perceive",
+            "act", "run", "takeover", "handback", "stop",
+            "resume", "health", "metrics", "learning", "targets",
+            "qa", "capabilities", "specialists", "doctor", "demo",
+            "speed-proof", "fairness"}
+        if verb not in legacy or parity_fields & set(extra) \
+                or isinstance(args, dict):
+            from ..computer.query import (
+                COMPUTER_QUERY_ACTIONS, computer_query)
+            act = verb.replace("-", "_")
+            act = {"demo": "proof", "fairness": "speed_proof",
+                   "speed_proof": "speed_proof"}.get(act, act)
+            if act not in COMPUTER_QUERY_ACTIONS:
+                return {"ok": False,
+                        "error": "unknown computer action",
+                        "actions": sorted(legacy)
+                        + list(COMPUTER_QUERY_ACTIONS)}
+            fields = dict(extra)
+            fields.setdefault("tenant_id", "local-tool")
+            fields.setdefault("owner_id", "owner")
+            if session:
+                fields.setdefault("session", session)
+            if kind:
+                fields.setdefault("kind", kind)
+            if goal:
+                fields.setdefault("goal", goal)
+            if mission:
+                fields.setdefault("mission", mission)
+            if act == "run":
+                fields.setdefault("max_steps", max_steps)
+            if args:
+                if isinstance(args, dict):
+                    fields.setdefault("args", args)
+                elif isinstance(args, str):
+                    try:
+                        fields.setdefault("args", json.loads(args))
+                    except ValueError:
+                        return {"ok": False,
+                                "error": "args is not valid JSON"}
+                else:
+                    return {"ok": False, "error_kind": "bad_input",
+                            "error": "args must be a JSON object"}
+            return computer_query(
+                act, context=getattr(registry, "context", None),
+                **fields)
+        if extra:
+            return {"ok": False, "error_kind": "bad_input",
+                    "error": "unknown field(s): "
+                             + ", ".join(sorted(extra))}
         if verb in ("health", "metrics", "learning", "targets", "qa",
                     "capabilities", "specialists", "doctor", "demo",
                     "speed-proof", "fairness"):
@@ -88,6 +159,9 @@ def register(registry: Any) -> None:
         if verb == "act":
             parsed: dict[str, Any] = {}
             if args:
+                if not isinstance(args, str):
+                    return {"ok": False,
+                            "error": "args must be a JSON object"}
                 try:
                     decoded = json.loads(args)
                 except ValueError as exc:
@@ -104,8 +178,7 @@ def register(registry: Any) -> None:
         if verb == "run":
             if not goal:
                 return {"ok": False, "error": "run needs a goal"}
-            return svc.run(goal, session,
-                           max_steps=max(1, int(max_steps or 25)))
+            return svc.run(goal, session, max_steps=max_steps)
         if verb == "takeover":
             return svc.takeover(session, by="owner via tool")
         if verb == "handback":
@@ -114,4 +187,4 @@ def register(registry: Any) -> None:
             return svc.stop(session)
         if verb == "resume":
             return svc.resume(session)
-        return {"ok": False, "error": f"unknown computer action {verb!r}"}
+        return {"ok": False, "error": "unknown computer action"}

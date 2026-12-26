@@ -97,6 +97,8 @@ def record_failure(site: str, exc: BaseException) -> None:
 
 def recent_failures(limit: int = 20) -> list[Failure]:
     """Newest-first slice of the ring."""
+    if isinstance(limit, bool) or not isinstance(limit, int):
+        raise ValueError("limit must be a whole number")
     with _lock:
         _ensure_loaded()
         return list(reversed(_ledger))[: max(0, int(limit))]
@@ -122,6 +124,8 @@ def clear_failures() -> None:
 
 def format_failures(limit: int = 8) -> str:
     """Plain-words rendering for status surfaces."""
+    if isinstance(limit, bool) or not isinstance(limit, int):
+        raise ValueError("limit must be a whole number")
     rows = recent_failures(limit)
     if not rows:
         return "no computer failures recorded."

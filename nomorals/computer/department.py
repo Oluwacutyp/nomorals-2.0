@@ -89,6 +89,7 @@ from ..core.lanes import (
 )
 
 __all__ = [
+    "CAPABILITIES",
     "DEPARTMENT",
     "PIPELINE",
     "SPECIALISTS",
@@ -116,6 +117,14 @@ __all__ = [
 ]
 
 DEPARTMENT = "computer"
+
+CAPABILITIES = (
+    "persistent_sessions", "driver_protocol", "control_loop",
+    "self_provisioning", "watch_stream", "screen_join",
+    "failure_ledger", "service_facade", "parallel_lanes",
+    "owner_gate", "parity_query", "learning", "metrics",
+    "doctor", "standalone_proof",
+)
 _log = logging.getLogger(__name__)
 
 #: The corporation: sub-department -> (module, responsibility).
@@ -172,6 +181,16 @@ SPECIALISTS: dict[str, dict[str, str]] = {
         "module": "nomorals.computer.department",
         "responsibility": "qa_self_check, doctor, standalone "
                           "self_proof, speed/fairness proofs"},
+    "parity_query": {"module": "nomorals.computer.query",
+                     "responsibility": "one validated parity "
+                                       "surface: catalog counts "
+                                       "create/probe nothing, "
+                                       "session/act content "
+                                       "tenant+owner scoped, "
+                                       "corrupt/symlinked store "
+                                       "refused never emptied, "
+                                       "owner gate preserved, "
+                                       "nothing faked"},
     "corporation": {
         "module": "nomorals.computer.department",
         "responsibility": "specialists registry, pipeline, "
@@ -276,6 +295,17 @@ def record_computer_outcome(action: str, success: bool, *,
     access-path slice, never as incompetence or success; a stale /
     budget-exhausted run is failure; permission is never success).
     Fail-open — learning never breaks driving."""
+    if not isinstance(action, str) or not action.strip():
+        raise ValueError("action must be a non-empty string")
+    if not isinstance(success, bool):
+        raise ValueError("success must be a boolean")
+    if latency_ms is not None and (
+            isinstance(latency_ms, bool)
+            or not isinstance(latency_ms, (int, float))
+            or latency_ms != latency_ms
+            or latency_ms in (float("inf"), float("-inf"))
+            or latency_ms < 0):
+        raise ValueError("latency_ms must be a number >= 0")
     _count(action, success, latency_ms,
            error="" if success else detail)
     if _suppressed.get():
@@ -331,6 +361,8 @@ def evolution_targets(limit: int = 10) -> list[dict[str, Any]]:
     """Ranked evolution targets for this department from the shared
     contract, falling back to the local ledger's failing actions
     (never invented evidence)."""
+    if isinstance(limit, bool) or not isinstance(limit, int):
+        raise ValueError("limit must be a whole number")
     try:
         targets = list(_shared_evolution_targets(limit, "computer"))
         if targets:
@@ -362,6 +394,10 @@ def resolve_workers(workers: int | None = None, *,
     sized to the work) > profile-aware runtime tune sizing > CPU
     count.  Capability never shrinks with the profile; only the
     scheduling width adapts."""
+    for label, val in (("workers", workers), ("items", items)):
+        if val is not None and (isinstance(val, bool)
+                                or not isinstance(val, int)):
+            raise ValueError(f"{label} must be a whole number")
     chosen: int | None = workers
     if chosen is None:
         raw = (os.environ.get("NM_COMPUTER_WORKERS") or "").strip()
@@ -530,6 +566,14 @@ def speed_proof(items: int = 24, *, sleep_s: float = 0.02) -> dict[str, Any]:
 
     Handler latency is sleep-simulated IO (driver round-trips are
     latency-bound); lanes parallelise it — measured, not asserted."""
+    if isinstance(items, bool) or not isinstance(items, int) \
+            or items < 2:
+        raise ValueError(
+            "speed_proof: items must be a whole number >= 2 "
+            "(0/1 named, never defaulted)")
+    if isinstance(sleep_s, bool) or not isinstance(
+            sleep_s, (int, float)) or sleep_s < 0:
+        raise ValueError("speed_proof: sleep_s must be >= 0")
     sessions = max(2, min(12, items // 2 or 2))
     work = [(f"desk-{i % sessions}", i) for i in range(items)]
     ordered: dict[str, list[int]] = {}
@@ -1014,7 +1058,31 @@ def self_proof(*, sessions: int = 8, per_session: int = 6,
 
 def run_computer_department(action: str = "health",
                             **kwargs: Any) -> dict[str, Any]:
-    """One dispatcher for the department tool surface."""
+    """One dispatcher for the department tool surface.
+
+    Legacy department verbs with no kwargs keep their exact
+    shapes; parity verbs (wave 288) delegate to
+    nomorals.computer.query under the local owner scope."""
+    if not isinstance(action, str):
+        return {"ok": False, "error_kind": "bad_input",
+                "error": "action must be a string"}
+    act = action.strip().lower().replace("-", "_")
+    if act in ("health", "status", "metrics", "learning",
+               "targets", "capabilities", "specialists", "qa",
+               "doctor", "demo", "proof", "speed_proof",
+               "fairness") and not kwargs:
+        pass  # legacy shapes below, unchanged
+    else:
+        from .query import COMPUTER_QUERY_ACTIONS, computer_query
+        if act in COMPUTER_QUERY_ACTIONS:
+            kwargs.setdefault("tenant_id", "local-tool")
+            kwargs.setdefault("owner_id", "owner")
+            return computer_query(act, **kwargs)
+        if kwargs:
+            return {"ok": False,
+                    "error": "unknown computer department action",
+                    "actions": list(TOOL_SPEC["actions"])
+                    + list(COMPUTER_QUERY_ACTIONS)}
     verb = (action or "health").strip().lower().replace("_", "-")
     if verb in ("health", "status"):
         return {"ok": True, "health": health()}
@@ -1039,8 +1107,11 @@ def run_computer_department(action: str = "health",
         return {"ok": True, "proof": self_proof()}
     if verb in ("speed-proof", "fairness"):
         return {"ok": True, "speed_proof": speed_proof()}
-    return {"ok": False, "error": f"unknown action {action!r}",
-            "actions": list(TOOL_SPEC["actions"])}
+    from .query import COMPUTER_QUERY_ACTIONS
+    return {"ok": False,
+            "error": "unknown computer department action",
+            "actions": list(TOOL_SPEC["actions"])
+            + list(COMPUTER_QUERY_ACTIONS)}
 
 
 def register_tool(registry: Any) -> Any:

@@ -241,6 +241,8 @@ class ComputerSessionManager:
 
         Only the last chunk(s) are read — a years-long journal
         never makes a status read re-parse the whole file."""
+        if isinstance(limit, bool) or not isinstance(limit, int):
+            raise SessionError("journal limit must be a whole number")
         if limit <= 0:
             return []
         path = self.root / "journal.jsonl"
@@ -498,6 +500,10 @@ class ComputerSessionManager:
 
     def set_owner_stop(self, session_id: str, on: bool,
                        by: str = "owner") -> SessionRecord:
+        if not isinstance(on, bool):
+            raise SessionError(
+                "owner stop must be a boolean ('false' is "
+                "never a stop verdict)")
         rec = self._mutate(session_id, owner_stop=bool(on))
         self.journal("owner_stop_set" if on else "owner_stop_cleared",
                      session_id, by=by)
@@ -505,6 +511,10 @@ class ComputerSessionManager:
 
     def set_takeover(self, session_id: str, on: bool,
                      by: str = "owner") -> SessionRecord:
+        if not isinstance(on, bool):
+            raise SessionError(
+                "takeover must be a boolean ('false' is "
+                "never a takeover verdict)")
         rec = self._mutate(session_id, takeover=bool(on),
                            takeover_by=by if on else "")
         self.journal("takeover_started" if on else "takeover_handed_back",
