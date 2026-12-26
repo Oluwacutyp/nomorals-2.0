@@ -587,8 +587,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/radio": "Live radio stations by place/genre/name (?place=Lagos | ?action=search&q=afrobeats | ?action=genres | ?action=places | ?action=near&lat=6.5&lon=3.4 | ?action=station&q=<name>)",
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
-    "GET /v1/devon/team-os": "Team OS pure reads only: snapshot/train/verify/members/lanes/decisions (?action=snapshot|train|verify; reads sweep nothing, generate nothing and save nothing — the writing status board is POST-only)",
-    "POST /v1/devon/team-os": "Team OS mutations + writing status board (JSON {action, member, lane, title, department, departments, files, blocker_kind, detail, evidence, reason, to, decision, proposal, stance, argument, outcome, ref, depends_on, ttl_seconds, override, query}; member required, lane owner unless override=true recorded, blocked/landed lanes emit successor lanes)",
+    "GET /v1/devon/team-os": "Team OS pure reads only: snapshot/train/verify/members/lanes/decisions (?action=snapshot|train|verify; reads sweep nothing, generate nothing and save nothing — the writing status board and board export are POST-only)",
+    "POST /v1/devon/team-os": "Team OS mutations + writing status board + hash-verified board export/import + legacy claim migration (JSON {action, member, lane, title, department, departments, files, blocker_kind, detail, evidence, reason, to, decision, proposal, stance, argument, outcome, ref, depends_on, ttl_seconds, override, board, claims, dry_run, conflict_policy, source, create_members, emit_successors}; member required, lane owner unless override=true recorded, import/migration actor known to the board unless dry_run, blocked/landed lanes emit successor lanes)",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
     "GET /v1/devon/shows": "Devon shows list/show/episodes/rss/status paged (?action=list&limit=5&offset=5 | ?action=episodes&target=<show_id> | ?action=status)",
@@ -2500,7 +2500,9 @@ class DevonEndpoints:
                    "blocker_kind", "detail", "evidence", "reason",
                    "to", "decision", "proposal", "stance", "argument",
                    "outcome", "ref", "depends_on", "ttl_seconds",
-                   "override"}
+                   "override", "board", "claims", "dry_run",
+                   "conflict_policy", "source", "create_members",
+                   "emit_successors"}
         unknown = sorted(set(src) - allowed)
         if unknown:
             raise HttpError(
@@ -2530,7 +2532,7 @@ class DevonEndpoints:
                      "department", "blocker_kind", "detail",
                      "evidence", "reason", "to", "decision",
                      "proposal", "stance", "argument", "outcome",
-                     "ref"):
+                     "ref", "conflict_policy", "source"):
             raw = src.get(name)
             if name == "query" and raw is None:
                 raw = src.get("q")
@@ -2556,9 +2558,17 @@ class DevonEndpoints:
                 "ttl_seconds must be an integer") from None
         # Strict boolean: "false"/"true" strings are refused by the
         # organ, never coerced truthy here.
+        # board/claims ride as objects (or JSON text the organ
+        # parses); dry_run/create_members/emit_successors are
+        # strict booleans refused by the organ when not boolean.
         out = team_tool.team_os(
             action=action, ttl_seconds=ttl,
-            override=src.get("override", False), **fields)
+            override=src.get("override", False),
+            board=src.get("board"), claims=src.get("claims"),
+            dry_run=src.get("dry_run", False),
+            create_members=src.get("create_members", True),
+            emit_successors=src.get("emit_successors", True),
+            **fields)
         if not out.get("ok"):
             status = {"bad_input": 400, "not_found": 404,
                       "forbidden": 403, "conflict": 409,

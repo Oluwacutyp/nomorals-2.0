@@ -240,6 +240,161 @@ class TeamOSTests(unittest.TestCase):
         self.assertTrue(out["ok"], out)
         self.assertIn("idle_assignments", out)
 
+    def test_board_export_import_roundtrip_and_idempotent(self):
+        lane = self.claim(files=["nomorals/tools/team_os.py"])["lane"]["id"]
+        blocked = self.call("block", lane=lane, member="anu-muse",
+                            blocker_kind="ci", detail="queued")
+        self.assertTrue(blocked["ok"], blocked)
+        trained = self.call("train_add", ref="PR52",
+                            title="team os", lane=lane,
+                            member="anu-muse")
+        self.assertTrue(trained["ok"], trained)
+        exported = self.call("export_board")
+        self.assertTrue(exported["ok"], exported)
+        snapshot = exported["snapshot"]
+        self.assertEqual(snapshot["schema"], "team-os-board/1")
+        other = os.path.join(self.tmp.name, "other.json")
+        imported = team_os(action="import_board", board=snapshot,
+                           member="anu-muse", path=other,
+                           now=self.now)
+        self.assertTrue(imported["ok"], imported)
+        self.assertEqual(imported["imported"]["members"], 4)
+        self.assertGreaterEqual(imported["imported"]["lanes"], 4)
+        board = team_os(action="board", path=other, now=self.now)
+        self.assertIn(lane, board["blocked"])
+        self.assertEqual(board["merge_train"][0]["ref"], "PR52")
+        again = team_os(action="import_board", board=snapshot,
+                        member="anu-muse", path=other, now=self.now)
+        self.assertTrue(again["ok"], again)
+        self.assertEqual(again["imported"]["lanes"], 0)
+        self.assertGreater(again["skipped"]["lanes"], 0)
+        self.assertTrue(team_os(action="verify", path=other,
+                                now=self.now)["ok"])
+
+    def test_board_import_tamper_and_dry_run(self):
+        snapshot = self.call("export_board")["snapshot"]
+        tampered = json.loads(json.dumps(snapshot))
+        tampered["members"][0]["departments"] = ["forged"]
+        out = self.call("import_board", board=tampered)
+        self.assertFalse(out["ok"])
+        other = os.path.join(self.tmp.name, "dry.json")
+        dry = team_os(action="import_board", board=snapshot,
+                      dry_run=True, path=other, now=self.now)
+        self.assertTrue(dry["ok"], dry)
+        self.assertFalse(os.path.exists(other))
+
+    def test_board_import_conflict_policy(self):
+        lane = self.claim(title="original")["lane"]["id"]
+        snapshot = self.call("export_board")["snapshot"]
+        # Same lane id, different title, rehashed snapshot.
+        changed = json.loads(json.dumps(snapshot))
+        for item in changed["lanes"]:
+            if item["id"] == lane:
+                item["title"] = "changed elsewhere"
+        core = {k: v for k, v in changed.items()
+                if k != "snapshot_hash"}
+        import hashlib
+        changed["snapshot_hash"] = hashlib.sha256(json.dumps(
+            core, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        refused = self.call("import_board", board=changed)
+        self.assertFalse(refused["ok"])
+        skipped = self.call("import_board", board=changed,
+                            member="anu-muse",
+                            conflict_policy="skip")
+        self.assertTrue(skipped["ok"], skipped)
+        self.assertEqual(skipped["conflicts"][0]["id"], lane)
+
+    def test_legacy_claim_migration_varied_keys_and_successors(self):
+        claims = [
+            {"id": "old-1", "name": "Media hardening",
+             "assignee": "striker", "team": "media",
+             "paths": ["nomorals/tools/media.py"],
+             "status": "waiting", "blocker_type": "review",
+             "blocker_detail": "seam pending"},
+            {"external_id": "old-2", "task": "Graph tranche",
+             "owner": "new-muse", "area": "graph",
+             "status": "in progress", "files": []},
+            {"ref": "PR19", "summary": "Composition",
+             "member": "merlin", "department": "runtime",
+             "status": "merged"},
+        ]
+        out = self.call("migrate_claims", claims=claims,
+                        member="anu-muse", source="legacy-board")
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(len(out["migrated"]), 3)
+        self.assertGreaterEqual(len(out["successors"]), 5)
+        board = self.call("board")
+        names = {m["name"] for m in board["members"]}
+        self.assertIn("new-muse", names)
+        again = self.call("migrate_claims", claims=claims,
+                          member="anu-muse", source="legacy-board")
+        self.assertEqual(len(again["migrated"]), 0)
+        self.assertEqual(len(again["skipped"]), 3)
+
+    def test_legacy_claim_migration_dry_run_and_conflicts(self):
+        self.claim(files=["nomorals/tools/registry.py"])
+        claims = [{"id": "old-x", "title": "Registry rival",
+                   "owner": "merlin", "department": "runtime",
+                   "status": "active",
+                   "files": ["nomorals/tools/registry.py"]}]
+        dry = self.call("migrate_claims", claims=claims,
+                        dry_run=True, conflict_policy="skip")
+        self.assertTrue(dry["ok"], dry)
+        self.assertEqual(len(dry["conflicts"]), 1)
+        self.assertEqual(len(dry["migrated"]), 0)
+        refused = self.call("migrate_claims", claims=claims)
+        self.assertFalse(refused["ok"])
+        lanes = self.call("lanes")["lanes"]
+        self.assertFalse(any(lane.get("source_id") == "old-x"
+                             for lane in lanes))
+
+    def test_legacy_expired_active_claim_emits_handover(self):
+        claims = [{"id": "old-stale", "title": "Stale lane",
+                   "owner": "vrede", "department": "ci",
+                   "status": "active", "files": ["a.py"],
+                   "heartbeat_at": self.now - 7200,
+                   "expires_at": self.now - 3600}]
+        out = self.call("migrate_claims", claims=claims,
+                        member="anu-muse")
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["migrated"][0]["state"], "expired")
+        self.assertEqual(len(out["successors"]), 1)
+
+    def test_plain_export_board(self):
+        out = team_os(action="plain", query="export board",
+                      path=self.path, now=self.now)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["action"], "export_board")
+        self.assertIn("snapshot_hash", out)
+
+    def test_import_migrate_require_known_actor(self):
+        # Fix-head actor rule carried onto successor mutations:
+        # anonymous/ghost import+migration refused, dry_run plans
+        # mutate nothing, receipts name the true actor.
+        snapshot = self.call("export_board")["snapshot"]
+        for kw in ({}, {"member": "ghost"}):
+            refused = self.call("import_board", board=snapshot, **kw)
+            self.assertFalse(refused["ok"], refused)
+            refused = self.call(
+                "migrate_claims",
+                claims=[{"id": "x1", "title": "T", "owner": "merlin",
+                         "status": "merged"}], **kw)
+            self.assertFalse(refused["ok"], refused)
+        dry = self.call("import_board", board=snapshot, dry_run=True)
+        self.assertTrue(dry["ok"], dry)
+        out = self.call("migrate_claims", member="anu-muse",
+                        claims=[{"id": "x1", "title": "T",
+                                 "owner": "merlin",
+                                 "status": "merged"}])
+        self.assertTrue(out["ok"], out)
+        with open(self.path, encoding="utf-8") as fh:
+            receipts = json.load(fh)["receipts"]
+        receipt = [r for r in receipts
+                   if r["kind"] == "migrate_claims"][-1]
+        self.assertEqual(receipt["actor"], "anu-muse")
+        self.assertTrue(team_module.team_os_is_write("export_board"))
+
     def test_unknown_member_and_bad_ttl_refused(self):
         out = self.call("claim", member="ghost", title="x")
         self.assertFalse(out["ok"])
@@ -308,7 +463,8 @@ class TeamOSBreakerRegressionTests(unittest.TestCase):
             self.assertEqual(self.raw(), before, action)
         self.assertIn("snapshot", team_module.READ_ACTIONS)
         for write in ("status", "board", "claim", "land", "plain",
-                      "register", "train_land"):
+                      "register", "train_land", "export_board",
+                      "import_board", "migrate_claims"):
             self.assertTrue(team_module.team_os_is_write(write), write)
         board = self.call("board")
         self.assertFalse(board["read_only"])
@@ -329,7 +485,9 @@ class TeamOSBreakerRegressionTests(unittest.TestCase):
         with mock.patch.dict(os.environ,
                              {"NOMORALS_TEAM_OS_PATH": self.path}):
             for action in ("claim", "land", "block", "register",
-                           "board", "status", "plain", "train_land"):
+                           "board", "status", "plain", "train_land",
+                           "export_board", "import_board",
+                           "migrate_claims"):
                 with self.assertRaises(HttpError) as caught:
                     service.h_devon_team_os(request(
                         "GET", query={"action": action,

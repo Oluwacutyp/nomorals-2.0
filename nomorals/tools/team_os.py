@@ -30,16 +30,21 @@ default ``~/.nomorals/team_os.json``):
 
 Reads vs writes, truthfully declared: ``snapshot`` / ``train`` /
 ``verify`` / ``members`` / ``lanes`` / ``decisions`` never mutate and
-never save. ``status`` / ``board`` sweep expired claims, emit handover
-and expansion lanes and append receipts, so they are writes
-(``Capability.DB_WRITE``) and POST-only at the HTTP surface.
+never save. ``status`` / ``board`` / ``export_board`` sweep expired claims,
+emit handover and expansion lanes and append receipts, so they
+are writes (``Capability.DB_WRITE``) and POST-only at the HTTP
+surface. ``import_board`` / ``migrate_claims`` are writes too;
+their ``dry_run`` plans mutate nothing and are never saved.
 
 Actor rule: every lane mutation (heartbeat / block / unblock / land /
 release / handover) requires a registered acting ``member``; only the
 lane owner may act unless ``override=true`` (strict JSON boolean,
 never a truthy string) is passed, and the override is recorded in the
 receipt under the true actor. Train and debate mutations likewise
-require a registered member.
+require a registered member. Board import and claim migration
+(non-dry-run) require a named ``member`` known to the existing
+board or to the incoming snapshot/claims, receipted as actor;
+anonymous import/migration is refused.
 
 Bounds (the organ cannot brick itself): caps count *live* work —
 512 non-terminal lanes, 256 open decisions, 128 queued train entries.
@@ -72,6 +77,7 @@ handover successor instead of silently dying.
 from __future__ import annotations
 
 import contextlib
+import copy
 import hashlib
 import json
 import os
@@ -88,6 +94,8 @@ except ImportError:  # non-POSIX: in-process lock only (stated bound)
     fcntl = None  # type: ignore[assignment]
 
 SCHEMA = "team-os/1"
+BOARD_SCHEMA = "team-os-board/1"
+MAX_IMPORT_CLAIMS = 256
 MAX_MEMBERS = 32
 #: Live-work caps. Terminal history is archived/pruned separately, so
 #: reaching a cap never makes landing or expiring impossible.
@@ -611,7 +619,8 @@ def _new_lane(state: dict[str, Any], *, title: str, department: str,
             "files": files, "state": "unclaimed", "owner": None,
             "suggested_owner": suggested_owner, "parent": parent,
             "kind": kind, "roles": {}, "blocker": None,
-            "successors": [], "created_at": now,
+            "successors": [], "source_id": None,
+            "created_at": now,
             "heartbeat_at": None, "expires_at": None,
             "ttl_seconds": DEFAULT_TTL_SECONDS, "history": []}
     state["lanes"][lane_id] = lane
@@ -1212,12 +1221,511 @@ def _verify(state):
             "head_hash": prev, "anchor": anchor}
 
 
+def _board_snapshot(state, now):
+    board = _board(state, now)
+    core = {
+        "schema": BOARD_SCHEMA,
+        "exported_at": now,
+        "members": [state["members"][name]
+                    for name in sorted(state["members"])],
+        "lanes": [state["lanes"][lane_id]
+                  for lane_id in sorted(state["lanes"])],
+        "decisions": [state["decisions"][decision_id]
+                      for decision_id in sorted(state["decisions"])],
+        "train": copy.deepcopy(state["train"]),
+        "receipts": {
+            "count": len(state["receipts"]),
+            "head_hash": (state["receipts"][-1]["hash"]
+                          if state["receipts"] else "0" * 64),
+        },
+        "board": {
+            "idle_members": board["idle_members"],
+            "idle_assignments": board["idle_assignments"],
+            "blocked": board["blocked"],
+            "unclaimed_successors": board["unclaimed_successors"],
+            "open_decisions": board["open_decisions"],
+            "merge_train": board["merge_train"],
+        },
+    }
+    return {**core, "snapshot_hash": _hash(core)}
+
+
+def _export_board(state, params, now):
+    snapshot = _board_snapshot(state, now)
+    return {"snapshot": snapshot,
+            "snapshot_hash": snapshot["snapshot_hash"],
+            "members": len(snapshot["members"]),
+            "lanes": len(snapshot["lanes"]),
+            "decisions": len(snapshot["decisions"]),
+            "train": len(snapshot["train"])}
+
+
+def _object_param(value, field):
+    if isinstance(value, str):
+        if len(value) > 1_048_576:
+            raise TeamOSError(f"{field} exceeds 1048576 chars")
+        try:
+            value = json.loads(value)
+        except json.JSONDecodeError as exc:
+            raise TeamOSError(
+                f"{field} is not valid JSON: {exc.msg}") from None
+    return value
+
+
+def _bool_param(params, field, default):
+    value = params.get(field, default)
+    if not isinstance(value, bool):
+        raise TeamOSError(f"{field} must be boolean")
+    return value
+
+
+def _conflict_policy(params):
+    policy = _text(params.get("conflict_policy") or "refuse",
+                   "conflict_policy", limit=20).lower()
+    if policy not in ("refuse", "skip"):
+        raise TeamOSError("conflict_policy must be refuse|skip")
+    return policy
+
+
+def _board_actor(state, params, incoming_names=()):
+    """Named actor for board import/migration/sync: registered
+    on the existing board, or named on the incoming board being
+    bootstrapped into an empty store. Anonymous is refused and
+    the receipt names this true actor, never "team_os"."""
+    member = _text(params.get("member"), "member", limit=80)
+    if member not in state["members"] \
+            and member not in set(incoming_names):
+        raise TeamOSError(
+            f"member {member} is not registered on this board "
+            "or the incoming board; register first or name a "
+            "member the incoming board carries", "forbidden")
+    return member
+
+
+def _validated_snapshot(value):
+    snapshot = _object_param(value, "board")
+    if not isinstance(snapshot, dict) \
+            or snapshot.get("schema") != BOARD_SCHEMA:
+        raise TeamOSError(f"board schema must be {BOARD_SCHEMA}")
+    core = {key: item for key, item in snapshot.items()
+            if key != "snapshot_hash"}
+    if snapshot.get("snapshot_hash") != _hash(core):
+        raise TeamOSError("board snapshot_hash mismatch; refusing "
+                          "tampered or stale snapshot", "conflict")
+    for field, cap in (("members", MAX_MEMBERS),
+                       ("lanes", MAX_LANES + MAX_ARCHIVED_LANES),
+                       ("decisions",
+                        MAX_DECISIONS + MAX_ARCHIVED_DECISIONS),
+                       ("train", MAX_TRAIN + MAX_ARCHIVED_TRAIN)):
+        items = snapshot.get(field)
+        if not isinstance(items, list) or len(items) > cap \
+                or any(not isinstance(item, dict) for item in items):
+            raise TeamOSError(
+                f"board.{field} must be a list of <= {cap} objects")
+    return snapshot
+
+
+def _counter_floor(state, kind, item_id):
+    match = re.match(rf"^{kind}-(\d+)(?:-|$)", str(item_id))
+    if match:
+        state["counters"][kind] = max(
+            state["counters"].get(kind, 0), int(match.group(1)))
+
+
+def _import_board(state, params, now):
+    snapshot = _validated_snapshot(params.get("board"))
+    dry_run = _bool_param(params, "dry_run", False)
+    actor = None if dry_run else _board_actor(
+        state, params,
+        [item.get("name") for item in snapshot["members"]])
+    policy = _conflict_policy(params)
+    planned = copy.deepcopy(state)
+    imported = {"members": 0, "lanes": 0, "decisions": 0,
+                "train": 0}
+    skipped = {"members": 0, "lanes": 0, "decisions": 0,
+               "train": 0}
+    conflicts = []
+
+    def conflict(kind, item_id, detail):
+        entry = {"kind": kind, "id": item_id, "detail": detail}
+        if policy == "refuse":
+            raise TeamOSError(
+                f"board import conflict {kind} {item_id}: {detail}",
+                "conflict")
+        conflicts.append(entry)
+        skipped[kind] += 1
+
+    for raw in snapshot["members"]:
+        name = _text(raw.get("name"), "member", limit=80)
+        departments = raw.get("departments") or []
+        if not isinstance(departments, list) \
+                or len(departments) > 16:
+            raise TeamOSError("snapshot member departments invalid")
+        departments = [_text(item, "department", limit=80)
+                       for item in departments]
+        existing = planned["members"].get(name)
+        if existing is None:
+            if len(planned["members"]) >= MAX_MEMBERS:
+                conflict("members", name, "member cap reached")
+                continue
+            planned["members"][name] = {
+                "name": name, "departments": departments,
+                "joined_at": raw.get("joined_at", now)}
+            imported["members"] += 1
+        else:
+            merged = list(existing["departments"])
+            for department in departments:
+                if department not in merged:
+                    merged.append(department)
+            if len(merged) > 16:
+                conflict("members", name,
+                         "department union exceeds 16")
+                continue
+            if merged == existing["departments"]:
+                skipped["members"] += 1
+            else:
+                existing["departments"] = merged
+                imported["members"] += 1
+    for raw in snapshot["lanes"]:
+        lane_id = _text(raw.get("id"), "lane", limit=240)
+        lane = copy.deepcopy(raw)
+        lane.setdefault("files", [])
+        lane.setdefault("history", [])
+        lane.setdefault("successors", [])
+        lane.setdefault("roles", {})
+        lane.setdefault("blocker", None)
+        lane.setdefault("source_id", None)
+        if isinstance(lane.get("files"), list):
+            lane["files"] = _normalize_files(
+                [_text(item, "file", limit=300)
+                 for item in lane["files"]])
+        if lane.get("state") not in LANE_STATES \
+                or not isinstance(lane["files"], list) \
+                or len(lane["files"]) > MAX_FILES_PER_LANE:
+            raise TeamOSError(f"snapshot lane {lane_id} invalid")
+        existing = planned["lanes"].get(lane_id)
+        if existing is not None:
+            if existing == lane:
+                skipped["lanes"] += 1
+            else:
+                conflict("lanes", lane_id,
+                         "same lane id with different content")
+            continue
+        live = lane["state"] not in TERMINAL_LANE_STATES
+        held = sum(1 for item in planned["lanes"].values()
+                   if (item["state"]
+                       not in TERMINAL_LANE_STATES) == live)
+        if held >= (MAX_LANES if live
+                    else MAX_ARCHIVED_LANES):
+            conflict("lanes", lane_id, "lane cap reached")
+            continue
+        if lane["state"] in ("active", "blocked"):
+            overlaps = []
+            for other in _active_lanes(planned):
+                hits = _files_overlap(lane["files"], other["files"])
+                if hits:
+                    overlaps.append({"lane": other["id"],
+                                     "overlap": hits})
+            if overlaps:
+                conflict("lanes", lane_id,
+                         f"file claim overlaps {overlaps}")
+                continue
+        planned["lanes"][lane_id] = lane
+        _counter_floor(planned, "lane", lane_id)
+        imported["lanes"] += 1
+    for raw in snapshot["decisions"]:
+        decision_id = _text(raw.get("id"), "decision", limit=240)
+        existing = planned["decisions"].get(decision_id)
+        if existing is not None:
+            if existing == raw:
+                skipped["decisions"] += 1
+            else:
+                conflict("decisions", decision_id,
+                         "same decision id with different content")
+            continue
+        open_decision = raw.get("state") == "open"
+        held = sum(1 for item in planned["decisions"].values()
+                   if (item.get("state") == "open")
+                   == open_decision)
+        if held >= (MAX_DECISIONS if open_decision
+                    else MAX_ARCHIVED_DECISIONS):
+            conflict("decisions", decision_id, "decision cap reached")
+            continue
+        planned["decisions"][decision_id] = copy.deepcopy(raw)
+        _counter_floor(planned, "decision", decision_id)
+        imported["decisions"] += 1
+    for raw in snapshot["train"]:
+        ref = _text(raw.get("ref"), "ref", limit=200)
+        existing = next((entry for entry in planned["train"]
+                         if entry.get("ref") == ref), None)
+        if existing is not None:
+            if existing == raw:
+                skipped["train"] += 1
+            else:
+                conflict("train", ref,
+                         "same train ref with different content")
+            continue
+        queued = raw.get("state") == "queued"
+        held = sum(1 for item in planned["train"]
+                   if (item.get("state") == "queued") == queued)
+        if held >= (MAX_TRAIN if queued
+                    else MAX_ARCHIVED_TRAIN):
+            conflict("train", ref, "merge train cap reached")
+            continue
+        planned["train"].append(copy.deepcopy(raw))
+        imported["train"] += 1
+    result = {"dry_run": dry_run, "conflict_policy": policy,
+              "source_snapshot_hash": snapshot["snapshot_hash"],
+              "imported": imported, "skipped": skipped,
+              "conflicts": conflicts,
+              "board_counts": {
+                  "members": len(planned["members"]),
+                  "lanes": len(planned["lanes"]),
+                  "decisions": len(planned["decisions"]),
+                  "train": len(planned["train"])}}
+    try:
+        _validate_state(copy.deepcopy(planned))
+    except TeamOSError as exc:
+        raise TeamOSError(
+            f"board import would corrupt the store: {exc}",
+            "bad_input") from None
+    if not dry_run:
+        state.clear()
+        state.update(planned)
+        receipt = _receipt(
+            state, "import_board", actor,
+            {"source_snapshot_hash": snapshot["snapshot_hash"],
+             "imported": imported, "skipped": skipped,
+             "conflicts": conflicts}, now)
+        result["receipt_hash"] = receipt["hash"]
+    return result
+
+
+_LEGACY_STATES = {
+    "open": "active", "in_progress": "active", "active": "active",
+    "claimed": "active", "waiting": "blocked", "blocked": "blocked",
+    "done": "landed", "merged": "landed", "landed": "landed",
+    "abandoned": "released", "released": "released",
+    "stale": "expired", "expired": "expired",
+    "queued": "unclaimed", "todo": "unclaimed",
+    "unclaimed": "unclaimed",
+}
+
+
+def _first(raw, names):
+    for name in names:
+        if raw.get(name) not in (None, ""):
+            return raw[name]
+    return None
+
+
+def _legacy_claims(value):
+    raw = _object_param(value, "claims")
+    if isinstance(raw, dict):
+        raw = _first(raw, ("claims", "items", "lanes", "records"))
+    if not isinstance(raw, list) \
+            or not 1 <= len(raw) <= MAX_IMPORT_CLAIMS:
+        raise TeamOSError(
+            f"claims must be a list of 1..{MAX_IMPORT_CLAIMS}")
+    if any(not isinstance(item, dict) for item in raw):
+        raise TeamOSError("every legacy claim must be an object")
+    return raw
+
+
+def _migrate_claims(state, params, now):
+    claims = _legacy_claims(params.get("claims"))
+    dry_run = _bool_param(params, "dry_run", False)
+    create_members = _bool_param(params, "create_members", True)
+    emit_successors = _bool_param(params, "emit_successors", True)
+    policy = _conflict_policy(params)
+    source = _text(params.get("source") or "legacy-board",
+                   "source", limit=120)
+    claims_peek = claims
+    actor = None
+    if not dry_run:
+        incoming = {_first(raw, ("owner", "assignee", "member",
+                                 "agent"))
+                    for raw in claims_peek}
+        actor = _board_actor(state, params, incoming)
+    planned = copy.deepcopy(state)
+    migrated, skipped, conflicts, successor_ids = [], [], [], []
+
+    def conflict(source_id, detail):
+        if policy == "refuse":
+            raise TeamOSError(
+                f"claim migration conflict {source_id}: {detail}",
+                "conflict")
+        conflicts.append({"source_id": source_id, "detail": detail})
+
+    known_sources = {lane.get("source_id")
+                     for lane in planned["lanes"].values()
+                     if lane.get("source_id")}
+    for index, raw in enumerate(claims):
+        source_id = str(_first(
+            raw, ("source_id", "external_id", "id", "ref", "pr"))
+            or f"{source}:{index + 1}")[:240]
+        if source_id in known_sources:
+            skipped.append({"source_id": source_id,
+                            "reason": "already migrated"})
+            continue
+        title = _text(_first(raw, ("title", "name", "task",
+                                   "summary")), "title")
+        department = _text(
+            _first(raw, ("department", "team", "area")) or "general",
+            "department", limit=80)
+        owner_raw = _first(raw, ("owner", "assignee", "member",
+                                 "agent"))
+        owner = (_text(owner_raw, "member", limit=80)
+                 if owner_raw else None)
+        state_name = _LEGACY_STATES.get(
+            str(_first(raw, ("state", "status")) or "unclaimed")
+            .strip().lower().replace("-", "_").replace(" ", "_"))
+        if state_name is None:
+            conflict(source_id, "unknown legacy state")
+            continue
+        if state_name in ("active", "blocked") and not owner:
+            conflict(source_id, "active/blocked claim has no owner")
+            continue
+        if owner and owner not in planned["members"]:
+            if not create_members:
+                conflict(source_id, f"unknown member {owner}")
+                continue
+            if len(planned["members"]) >= MAX_MEMBERS:
+                conflict(source_id, "member cap reached")
+                continue
+            planned["members"][owner] = {
+                "name": owner, "departments": [department],
+                "joined_at": now}
+        files = _first(raw, ("files", "paths", "claimed_files")) or []
+        if isinstance(files, str):
+            files = [item.strip() for item in files.split(",")
+                     if item.strip()]
+        if not isinstance(files, list) \
+                or len(files) > MAX_FILES_PER_LANE:
+            raise TeamOSError(
+                f"claim {source_id} files must be <= "
+                f"{MAX_FILES_PER_LANE} paths")
+        files = _normalize_files(
+            [_text(item, "file", limit=300) for item in files])
+        if state_name in ("active", "blocked"):
+            overlaps = []
+            for other in _active_lanes(planned):
+                hits = _files_overlap(files, other["files"])
+                if hits:
+                    overlaps.append({"lane": other["id"],
+                                     "overlap": hits})
+            if overlaps:
+                conflict(source_id, f"file claim overlaps {overlaps}")
+                continue
+        ttl = raw.get("ttl_seconds", DEFAULT_TTL_SECONDS)
+        if not isinstance(ttl, int) or isinstance(ttl, bool) \
+                or not MIN_TTL_SECONDS <= ttl <= MAX_TTL_SECONDS:
+            raise TeamOSError(
+                f"claim {source_id} ttl_seconds out of bounds")
+        lane = _new_lane(
+            planned, title=title, department=department, files=files,
+            parent=None, kind="migrated-claim",
+            suggested_owner=owner, now=now)
+        heartbeat = raw.get("heartbeat_at", raw.get("updated_at"))
+        heartbeat = (float(heartbeat)
+                     if isinstance(heartbeat, (int, float))
+                     and not isinstance(heartbeat, bool)
+                     and heartbeat <= now else now)
+        expires = raw.get("expires_at")
+        expires = (float(expires)
+                   if isinstance(expires, (int, float))
+                   and not isinstance(expires, bool)
+                   else heartbeat + ttl)
+        lane.update({
+            "state": state_name,
+            "owner": owner if state_name != "unclaimed" else None,
+            "suggested_owner": owner,
+            "source_id": source_id,
+            "heartbeat_at": heartbeat if state_name in
+            ("active", "blocked") else None,
+            "expires_at": expires if state_name in
+            ("active", "blocked") else None,
+            "ttl_seconds": ttl,
+        })
+        lane["history"].append(
+            {"event": "migrated", "source": source,
+             "source_id": source_id, "at": now})
+        if lane["owner"]:
+            _assign_roles(planned, lane)
+        if state_name == "blocked":
+            kind = str(_first(raw, ("blocker_kind", "blocker_type"))
+                       or "unknown").lower()
+            if kind not in BLOCKER_KINDS:
+                kind = "unknown"
+            lane["blocker"] = {
+                "kind": kind,
+                "detail": _text(
+                    _first(raw, ("detail", "blocker_detail")) or "",
+                    "detail", required=False),
+                "since": heartbeat}
+            if emit_successors:
+                successor_ids.extend(
+                    child["id"] for child in _emit_successors(
+                        planned, lane, BLOCKER_SUCCESSORS[kind], now))
+        elif state_name == "landed" and emit_successors:
+            successor_ids.extend(
+                child["id"] for child in _emit_successors(
+                    planned, lane, LANDED_SUCCESSORS, now))
+        elif state_name in ("active", "blocked") and expires < now:
+            lane["state"] = "expired"
+            lane["history"].append(
+                {"event": "expired", "by": owner, "at": now})
+            child = _new_lane(
+                planned,
+                title=(f"Handover: take over '{title}' "
+                       f"(migrated claim expired under {owner})"),
+                department=department, files=list(files),
+                parent=lane["id"], kind="handover",
+                suggested_owner=_suggest_owner(
+                    planned, department, owner),
+                now=now)
+            lane["successors"].append(child["id"])
+            successor_ids.append(child["id"])
+        known_sources.add(source_id)
+        migrated.append({"source_id": source_id, "lane": lane["id"],
+                         "state": lane["state"], "owner": owner})
+    result = {"dry_run": dry_run, "conflict_policy": policy,
+              "source": source, "migrated": migrated,
+              "skipped": skipped, "conflicts": conflicts,
+              "successors": successor_ids,
+              "board_counts": {
+                  "members": len(planned["members"]),
+                  "lanes": len(planned["lanes"]),
+                  "decisions": len(planned["decisions"]),
+                  "train": len(planned["train"])}}
+    try:
+        _validate_state(copy.deepcopy(planned))
+    except TeamOSError as exc:
+        raise TeamOSError(
+            f"claim migration would corrupt the store: {exc}",
+            "bad_input") from None
+    if not dry_run:
+        state.clear()
+        state.update(planned)
+        receipt = _receipt(
+            state, "migrate_claims", actor,
+            {"source": source, "migrated": len(migrated),
+             "skipped": len(skipped), "conflicts": conflicts,
+             "successors": successor_ids}, now)
+        result["receipt_hash"] = receipt["hash"]
+    return result
+
+
+
+
 #: Plain words: command words are case-insensitive, captures keep
 #: their case (member names, titles, departments are never lowered).
 #: Lane mutations name their actor: "... by <member>".
 _PLAIN = (
     (re.compile(r"^(?:status board|board|who is idle|team status)$",
                 re.IGNORECASE), "board"),
+    (re.compile(r"^(?:export board|board snapshot)$",
+                re.IGNORECASE), "export_board"),
     (re.compile(r"^claim (?P<title>.+) for (?P<member>\S+)$",
                 re.IGNORECASE), "claim"),
     (re.compile(r"^heartbeat (?P<lane>\S+)"
@@ -1257,8 +1765,9 @@ def _plain(query: str) -> tuple[str, dict[str, Any]]:
             return action, params
     raise TeamOSError(
         "plain words not understood; try 'status board', 'who is "
-        "idle', 'claim <title> for <member>', 'heartbeat <lane> by "
-        "<member>', 'block <lane> on ci by <member>: <detail>', "
+        "idle', 'export board', 'claim <title> for <member>', "
+        "'heartbeat <lane> by <member>', "
+        "'block <lane> on ci by <member>: <detail>', "
         "'land <lane> by <member>: <evidence>', 'handover <lane> "
         "to <member> by <member>', 'register <member> departments "
         "<a,b>' (member names keep their case)")
@@ -1270,14 +1779,19 @@ _ACTIONS = {
     "release": _release, "handover": _handover,
     "propose": _propose, "position": _position, "decide": _decide,
     "train_add": _train_add, "train_land": _train_land,
+    "import_board": _import_board,
+    "migrate_claims": _migrate_claims,
 }
 
 #: Pure reads: never mutate, never save, safe on HTTP GET.
 READ_ACTIONS = ("snapshot", "train", "verify", "members", "lanes",
                 "decisions")
-#: Writes: status/board sweep and generate work, so they sit with
-#: the mutations and are POST-only at the HTTP surface.
-WRITE_ACTIONS = tuple(_ACTIONS) + ("status", "board", "plain")
+#: Writes: status/board/export_board sweep and generate work, so
+#: they sit with the mutations and are POST-only at the HTTP
+#: surface. import_board/migrate_claims are in _ACTIONS; their
+#: dry_run plans mutate nothing and are never saved.
+WRITE_ACTIONS = tuple(_ACTIONS) + ("status", "board",
+                                   "export_board", "plain")
 
 
 def team_os_is_write(action: Any) -> bool:
@@ -1294,6 +1808,10 @@ def team_os(action: str = "snapshot", query: str = "",
             to: str = "", decision: str = "", proposal: str = "",
             stance: str = "", argument: str = "", outcome: str = "",
             ref: str = "", depends_on: Any = None,
+            board: Any = None, claims: Any = None,
+            dry_run: bool = False, conflict_policy: str = "refuse",
+            source: str = "", create_members: bool = True,
+            emit_successors: bool = True,
             ttl_seconds: int = DEFAULT_TTL_SECONDS,
             override: Any = False, path: str | None = None,
             now: float | None = None) -> dict[str, Any]:
@@ -1302,7 +1820,10 @@ def team_os(action: str = "snapshot", query: str = "",
     ``action="plain"`` with ``query`` parses plain words. Mutations
     are receipted under the true actor; pure reads (``snapshot`` and
     friends) never mutate or save. ``status``/``board`` are writes:
-    they sweep expiries and generate successor/expansion lanes."""
+    they sweep expiries and generate successor/expansion lanes;
+    ``export_board`` likewise (it snapshots the writing board).
+    ``import_board``/``migrate_claims`` require a named member
+    known to the existing or incoming board unless ``dry_run``."""
     try:
         if not isinstance(action, str) or not action.strip():
             raise TeamOSError("action must be text")
@@ -1311,6 +1832,9 @@ def team_os(action: str = "snapshot", query: str = "",
         if not _is_int(ttl_seconds):
             raise TeamOSError("ttl_seconds must be an integer")
         action = action.strip().lower().replace("-", "_")
+        action = {"board_snapshot": "export_board",
+                  "claim_migration": "migrate_claims"}.get(
+                      action, action)
         moment = _now(now)
         params = {"member": member, "lane": lane, "title": title,
                   "department": department, "departments": departments,
@@ -1320,6 +1844,12 @@ def team_os(action: str = "snapshot", query: str = "",
                   "proposal": proposal, "stance": stance,
                   "argument": argument, "outcome": outcome,
                   "ref": ref, "depends_on": depends_on,
+                  "board": board, "claims": claims,
+                  "dry_run": dry_run,
+                  "conflict_policy": conflict_policy,
+                  "source": source,
+                  "create_members": create_members,
+                  "emit_successors": emit_successors,
                   "ttl_seconds": ttl_seconds, "override": override}
         if action == "plain":
             action, plain_params = _plain(query)
@@ -1349,11 +1879,17 @@ def team_os(action: str = "snapshot", query: str = "",
                     state = _load(store)
                     if action in ("status", "board"):
                         result = _board(state, moment)
+                    elif action == "export_board":
+                        result = _export_board(state, params,
+                                               moment)
                     else:
                         result = _ACTIONS[action](state, params,
                                                   moment)
-                    _archive(state)
-                    _save(store, state)
+                    if not (action in ("import_board",
+                                       "migrate_claims")
+                            and params.get("dry_run") is True):
+                        _archive(state)
+                        _save(store, state)
             else:
                 raise TeamOSError(
                     f"unknown action {action!r}; use one of "
@@ -1378,8 +1914,11 @@ def register(registry: Any) -> None:
             "Author/Reviewer/Breaker role rotation, debate proposals "
             "with strict-majority quorum and hash-chained decision "
             "receipts, merge-train state with computed readiness, a "
-            "pure-read snapshot, and a writing status board that "
-            "sweeps expiries and assigns every idle member a lane. "
+            "pure-read snapshot, a writing status board that "
+            "sweeps expiries and assigns every idle member a lane, "
+            "hash-verified board export/import, and legacy claim "
+            "migration (import/migration require a named member "
+            "known to the board unless dry_run). "
             "Blocked and landed lanes emit parallel successor lanes "
             "in the same mutation, so idle waiting is structurally "
             "impossible. Plain words: 'status board', 'who is idle', "
@@ -1399,14 +1938,18 @@ def register(registry: Any) -> None:
             "decisions": Capability.DB_READ,
             "status": Capability.DB_WRITE,
             "board": Capability.DB_WRITE,
+            "export_board": Capability.DB_WRITE,
         },
         needs_brain=False,
         annotations={"idempotent": False, "open_world": False},
         metadata={"graph": {
             "inputs": ["team.member", "team.lane-claim",
-                       "team.decision"],
+                       "team.decision", "team.board-snapshot",
+                       "team.legacy-claims"],
             "outputs": ["team.status-board", "team.successor-lane",
-                        "team.decision-receipt", "team.merge-train"],
+                        "team.decision-receipt", "team.merge-train",
+                        "team.board-snapshot",
+                        "team.claim-migration"],
             "cost": ["local"],
             "latency": ["local"],
             "idempotency": "false",
@@ -1415,9 +1958,10 @@ def register(registry: Any) -> None:
         parameters={
             "action": "str — register|claim|heartbeat|block|unblock|"
                       "land|release|handover|propose|position|decide|"
-                      "train_add|train_land|status|board (writes) | "
-                      "snapshot|train|verify|members|lanes|"
-                      "decisions (pure reads) | plain",
+                      "train_add|train_land|status|board|"
+                      "export_board|import_board|migrate_claims "
+                      "(writes) | snapshot|train|verify|members|"
+                      "lanes|decisions (pure reads) | plain",
             "query": "str — plain words for action=plain",
             "member": "str — acting member name (required for "
                       "mutations; lane owner unless override)",
@@ -1443,8 +1987,20 @@ def register(registry: Any) -> None:
             "override": "bool — strict boolean override (non-owner "
                         "lane action, register update, decide, "
                         "train_land), recorded in the receipt",
+            "board": "object|JSON — hash-verified board snapshot "
+                     "(import_board)",
+            "claims": "list|JSON — legacy claim records "
+                      "(migrate_claims)",
+            "dry_run": "bool — plan import/migration without "
+                       "mutating the store",
+            "conflict_policy": "str — refuse|skip",
+            "source": "str — legacy board/source name",
+            "create_members": "bool — create owners named by "
+                              "migrated claims",
+            "emit_successors": "bool — emit successors for "
+                               "migrated blocked/landed claims",
         },
-        examples=["status board", "who is idle",
+        examples=["status board", "who is idle", "export board",
                   "claim ci queue audit for Striker",
                   "block lane-3-ci-audit on ci by Striker: 59 runs",
                   "land lane-3-ci-audit by Striker: PR merged abc"],
@@ -1459,6 +2015,11 @@ def register(registry: Any) -> None:
                      proposal: str = "", stance: str = "",
                      argument: str = "", outcome: str = "",
                      ref: str = "", depends_on: Any = None,
+                     board: Any = None, claims: Any = None,
+                     dry_run: bool = False,
+                     conflict_policy: str = "refuse",
+                     source: str = "", create_members: bool = True,
+                     emit_successors: bool = True,
                      ttl_seconds: int = DEFAULT_TTL_SECONDS,
                      override: Any = False) -> dict[str, Any]:
         return team_os(
@@ -1469,5 +2030,8 @@ def register(registry: Any) -> None:
             evidence=evidence, reason=reason, to=to,
             decision=decision, proposal=proposal, stance=stance,
             argument=argument, outcome=outcome, ref=ref,
-            depends_on=depends_on, ttl_seconds=ttl_seconds,
-            override=override)
+            depends_on=depends_on, board=board, claims=claims,
+            dry_run=dry_run, conflict_policy=conflict_policy,
+            source=source, create_members=create_members,
+            emit_successors=emit_successors,
+            ttl_seconds=ttl_seconds, override=override)
