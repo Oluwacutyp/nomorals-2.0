@@ -9496,6 +9496,561 @@ def verify_alert_delivery_audit_watch_delivery_hardening_audit(
             "authority is minted."),
     }
 
+# --- Hardening audit-watch successor (stacked on #196).
+# One hardening-audit poll vs caller-owned previous receipt
+# hash-verified strict under sealed/hashed thresholds
+# (label, finding severities, finding growth).  Closed
+# events baseline/no_change/new_finding/finding_resolved/
+# finding_growth/fixture_as_live/ack_counted_as_fixed/
+# recovered/rung_down.  Receipt-only: sends nothing,
+# appends nothing, schedules nothing, mints no authority;
+# ack is never fixed, fixture is never live, proof levels
+# stay encoded != handed_off != received != acked in the
+# audited evidence, and the watch receipt hash is unkeyed
+# sha256 consistency, not authenticity.  Verify re-derives
+# the events from the bound snapshots + sealed spec.
+
+ALERT_DELIVERY_AUDIT_WATCH_DELIVERY_HARDENING_AUDIT_WATCH_FORMAT = (
+    "proof-alert-delivery-audit-watch-delivery-"
+    "hardening-audit-watch/1")
+HARDENING_AUDIT_WATCH_EVENTS = (
+    "baseline", "no_change", "new_finding",
+    "finding_resolved", "finding_growth",
+    "fixture_as_live", "ack_counted_as_fixed",
+    "recovered", "rung_down")
+MAX_HARDENING_AUDIT_WATCH_LABEL = 80
+
+
+def _hardening_audit_watch_spec(label, severities,
+                                finding_growth):
+    """Sealed thresholds; strict, never clamped."""
+    if label is None:
+        label = ""
+    if not isinstance(label, str) or len(
+            label.strip()) > MAX_HARDENING_AUDIT_WATCH_LABEL:
+        raise ValueError(
+            "hardening_audit_watch_label must be a string "
+            f"of <= {MAX_HARDENING_AUDIT_WATCH_LABEL} chars")
+    _refuse_secret_shaped(label, "hardening_audit_watch_label")
+    if severities is None or severities == "":
+        chosen = ["critical", "high"]
+    elif isinstance(severities, str):
+        chosen = [p.strip() for p in severities.split(",")
+                  if p.strip()]
+    elif isinstance(severities, (list, tuple)):
+        chosen = list(severities)
+    else:
+        chosen = []
+    if not chosen or len(set(chosen)) != len(chosen) or any(
+            s not in ALERT_SEVERITIES for s in chosen):
+        raise ValueError(
+            "hardening_audit_watch_finding_severities must "
+            "be a duplicate-free subset of "
+            f"{list(ALERT_SEVERITIES)}")
+    if finding_growth is None or finding_growth == "":
+        growth = 1
+    elif isinstance(finding_growth, bool) or not isinstance(
+            finding_growth, int) or not (
+            1 <= finding_growth <= 100_000):
+        raise ValueError(
+            "hardening_audit_watch_finding_growth must be "
+            "an integer 1..100000, refused, never clamped")
+    else:
+        growth = finding_growth
+    spec = {
+        "label": label.strip(),
+        "finding_severities": [
+            s for s in ALERT_SEVERITIES if s in chosen],
+        "finding_growth": growth,
+    }
+    spec["spec_hash"] = _sha(spec)
+    return spec
+
+
+def _hardening_audit_snapshot(receipt):
+    by_code = {}
+    for row in receipt.get("findings") or []:
+        if isinstance(row, dict) and row.get("code"):
+            by_code[row["code"]] = by_code.get(
+                row["code"], 0) + 1
+    return {
+        "audit_receipt_sha256":
+            receipt.get("audit_receipt_sha256"),
+        "report_receipt_sha256":
+            receipt.get("report_receipt_sha256"),
+        "watch_receipt_sha256":
+            receipt.get("watch_receipt_sha256"),
+        "chain_head_sha256":
+            receipt.get("chain_head_sha256"),
+        "clean": receipt.get("clean"),
+        "findings_by_code": by_code,
+        "severity_counts": dict(
+            receipt.get("severity_counts") or {}),
+        "outcome_counts": dict(
+            receipt.get("outcome_counts") or {}),
+        "outcomes_total": receipt.get("outcomes_total"),
+        "receipts_total": receipt.get("receipts_total"),
+        "prior_receipts": receipt.get("prior_receipts"),
+        "partial_delivery": receipt.get("partial_delivery"),
+        "bounds": dict(receipt.get("bounds") or {}),
+        "rederived_envelopes":
+            receipt.get("rederived_envelopes"),
+        "fixture_as_live":
+            by_code.get("fixture_as_live", 0) > 0,
+        "ack_counted_as_fixed":
+            by_code.get("ack_counted_as_fixed", 0) > 0,
+        "ack_is_not_fixed": True,
+        "fixed_claimed": False,
+        "external_send_claimed": False,
+    }
+
+
+def _validate_hardening_audit_snapshot(snap):
+    if not isinstance(snap, dict):
+        return None
+    by_code = snap.get("findings_by_code")
+    counts = snap.get("severity_counts")
+    outcomes = snap.get("outcome_counts")
+    if not isinstance(by_code, dict) or not isinstance(
+            counts, dict) or not isinstance(outcomes, dict):
+        return None
+    derived = {}
+    for code, n in by_code.items():
+        if code not in WATCH_DELIVERY_HARDENING_AUDIT_FINDINGS \
+                or isinstance(n, bool) or not isinstance(
+                    n, int) or not 0 < n <= 100_000:
+            return None
+        severity = WATCH_DELIVERY_HARDENING_AUDIT_FINDINGS[code]
+        derived[severity] = derived.get(severity, 0) + n
+    if counts != derived:
+        return None
+    if snap.get("clean") is not (not by_code):
+        return None
+    for status, n in outcomes.items():
+        if not isinstance(status, str) or isinstance(
+                n, bool) or not isinstance(n, int) \
+                or not 0 <= n <= 100_000:
+            return None
+    if snap.get("outcomes_total") != sum(outcomes.values()):
+        return None
+    for name in ("receipts_total", "prior_receipts"):
+        value = snap.get(name)
+        if isinstance(value, bool) or not isinstance(
+                value, int) or not 0 <= value <= 100_000:
+            return None
+    if snap["prior_receipts"] > snap["receipts_total"]:
+        return None
+    if not isinstance(snap.get("partial_delivery"), bool) \
+            or not isinstance(
+                snap.get("rederived_envelopes"), bool):
+        return None
+    if snap.get("fixture_as_live") is not (
+            by_code.get("fixture_as_live", 0) > 0):
+        return None
+    if snap.get("ack_counted_as_fixed") is not (
+            by_code.get("ack_counted_as_fixed", 0) > 0):
+        return None
+    if snap.get("ack_is_not_fixed") is not True \
+            or snap.get("fixed_claimed") is not False \
+            or snap.get("external_send_claimed") is not False:
+        return None
+    if not isinstance(snap.get("audit_receipt_sha256"), str) \
+            or not re.fullmatch(
+                r"[0-9a-f]{64}",
+                snap["audit_receipt_sha256"]):
+        return None
+    bounds = snap.get("bounds")
+    if not isinstance(bounds, dict) or set(bounds) != {
+            "cooldown_s", "max_attempts",
+            "retry_backoff_s", "fixture"}:
+        return None
+    return snap
+
+
+def _unwrap_hardening_receipt(value, where):
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            raise ValueError(
+                f"{where} must be an object or its JSON"
+            ) from None
+    if isinstance(value, dict):
+        for key in ("hardening_audit_watch_receipt",
+                    "hardening_audit_receipt", "watch_receipt"):
+            if isinstance(value.get(key), dict):
+                value = value[key]
+                break
+    return value
+
+
+def _parse_previous_hardening_audit_watch(previous):
+    previous = _unwrap_hardening_receipt(
+        previous, "previous_hardening_audit_watch")
+    if not isinstance(previous, dict):
+        raise ValueError(
+            "previous_hardening_audit_watch must be an "
+            "object or its JSON")
+    _refuse_secret_shaped(
+        previous, "previous_hardening_audit_watch")
+    fmt = previous.get("format")
+    if fmt == ALERT_DELIVERY_AUDIT_WATCH_DELIVERY_HARDENING_AUDIT_WATCH_FORMAT:
+        core = {k: v for k, v in previous.items()
+                if k != "watch_receipt_sha256"}
+        if _sha(core) != previous.get(
+                "watch_receipt_sha256"):
+            raise ValueError(
+                "previous_hardening_audit_watch receipt "
+                "hash mismatch; tampered state refused, "
+                "never compared unverified")
+        if previous.get("delivery") != \
+                "receipt_only_no_external_send" \
+                or previous.get("ack_is_not_fixed") is not True \
+                or previous.get("fixed_claimed") is not False \
+                or previous.get(
+                    "external_send_claimed") is not False:
+            raise ValueError(
+                "previous_hardening_audit_watch carries a "
+                "forged delivery/ack/fixed claim; refused")
+        snap = _validate_hardening_audit_snapshot(
+            previous.get("snapshot"))
+        if snap is None and not previous.get("rung_down"):
+            raise ValueError(
+                "previous_hardening_audit_watch snapshot "
+                "inconsistent; refused")
+        spec = previous.get("spec") or {}
+        return {"snapshot": snap,
+                "previous_hash":
+                    previous["watch_receipt_sha256"],
+                "spec_hash": spec.get("spec_hash"),
+                "rung_down": bool(previous.get("rung_down"))}
+    if fmt == ALERT_DELIVERY_AUDIT_WATCH_DELIVERY_HARDENING_AUDIT_FORMAT:
+        verified = verify_alert_delivery_audit_watch_delivery_hardening_audit(
+            previous)
+        if not verified.get("valid"):
+            raise ValueError(
+                "previous_hardening_audit_watch hardening-"
+                "audit receipt does not recompute "
+                f"({', '.join(verified['findings'])}); "
+                "refused, never compared unverified")
+        snap = _validate_hardening_audit_snapshot(
+            _hardening_audit_snapshot(previous))
+        if snap is None:
+            raise ValueError(
+                "previous_hardening_audit_watch audit "
+                "snapshot inconsistent; refused")
+        return {"snapshot": snap,
+                "previous_hash":
+                    previous["audit_receipt_sha256"],
+                "spec_hash": None, "rung_down": False}
+    raise ValueError(
+        "previous_hardening_audit_watch carries no "
+        f"{ALERT_DELIVERY_AUDIT_WATCH_DELIVERY_HARDENING_AUDIT_WATCH_FORMAT} "
+        f"or {ALERT_DELIVERY_AUDIT_WATCH_DELIVERY_HARDENING_AUDIT_FORMAT} "
+        "receipt; refused")
+
+
+def _hardening_audit_watch_events(spec, prev, snap,
+                                  rung_reason):
+    events = []
+
+    def emit(name, **detail):
+        assert name in HARDENING_AUDIT_WATCH_EVENTS, name
+        events.append({"event": name, **detail})
+
+    if rung_reason is not None or snap is None:
+        emit("rung_down",
+             reason=rung_reason or "no_current_audit",
+             comparison_claimed=False,
+             carried_snapshot=prev is not None
+             and prev.get("snapshot") is not None)
+        return events
+    if snap["fixture_as_live"]:
+        emit("fixture_as_live",
+             count=snap["findings_by_code"].get(
+                 "fixture_as_live", 0),
+             note="fixture counted as live in the "
+                  "hardening audit; alarms every poll, "
+                  "fixture is not live")
+    if snap["ack_counted_as_fixed"]:
+        emit("ack_counted_as_fixed",
+             count=snap["findings_by_code"].get(
+                 "ack_counted_as_fixed", 0),
+             note="ack counted as fixed in the hardening "
+                  "audit; alarms every poll, ack is "
+                  "never a fix")
+    if prev is None or prev.get("snapshot") is None:
+        if prev is not None and prev.get("rung_down") \
+                and snap["clean"]:
+            emit("recovered",
+                 note="previous poll rung-down, hardening "
+                      "audit clean again; no baseline "
+                      "was carried")
+        else:
+            emit("baseline", clean=snap["clean"],
+                 severity_counts=snap["severity_counts"],
+                 outcome_counts=snap["outcome_counts"],
+                 partial_delivery=snap["partial_delivery"],
+                 note="first comparable poll; caller owns "
+                      "this receipt as previous state")
+        return events
+    before = prev["snapshot"]
+    gated = set(spec["finding_severities"])
+    new_codes, resolved_codes, below = [], [], []
+    total_was = sum(before["findings_by_code"].values())
+    total_now = sum(snap["findings_by_code"].values())
+    for code in sorted(set(before["findings_by_code"])
+                       | set(snap["findings_by_code"])):
+        was = before["findings_by_code"].get(code, 0)
+        now_n = snap["findings_by_code"].get(code, 0)
+        if now_n > was:
+            row = {"code": code,
+                   "severity":
+                       WATCH_DELIVERY_HARDENING_AUDIT_FINDINGS[
+                           code],
+                   "was": was, "now": now_n}
+            (new_codes if row["severity"] in gated
+             else below).append(row)
+        elif now_n < was:
+            resolved_codes.append(
+                {"code": code, "was": was, "now": now_n})
+    if new_codes:
+        emit("new_finding", findings=new_codes,
+             below_severity=below)
+    if resolved_codes:
+        emit("finding_resolved", findings=resolved_codes)
+    growth = total_now - total_was
+    if growth >= spec["finding_growth"]:
+        emit("finding_growth", was=total_was, now=total_now,
+             growth=growth,
+             threshold=spec["finding_growth"],
+             note="hardening-audit findings grew at/above "
+                  "the sealed threshold; ack is not a fix")
+    if prev.get("rung_down") and snap["clean"]:
+        emit("recovered",
+             note="previous poll rung-down, hardening "
+                  "audit clean again")
+    if not events:
+        emit("no_change", clean=snap["clean"],
+             severity_counts=snap["severity_counts"],
+             outcome_counts=snap["outcome_counts"],
+             partial_delivery=snap["partial_delivery"],
+             below_severity_new=below,
+             note="no gated change; receipt-only, "
+                  "nothing sent")
+    return events
+
+
+def watch_alert_delivery_audit_watch_delivery_hardening_audit(
+        audit_receipt=None, report=None,
+        audit_watch_receipt=None, policy=None, *,
+        previous=None, label=None, severities=None,
+        finding_growth=None, prior_receipts=None,
+        prior_delivery=None, now=None, clock=None):
+    """Watch one hardening-audit poll; receipt-only."""
+    spec = _hardening_audit_watch_spec(
+        label, severities, finding_growth)
+    prev = None
+    if previous not in (None, ""):
+        prev = _parse_previous_hardening_audit_watch(previous)
+    snap = None
+    rung_reason = None
+    receipt = None
+    if audit_receipt not in (None, ""):
+        raw = _unwrap_hardening_receipt(
+            audit_receipt, "watch_delivery_hardening_audit_receipt")
+        try:
+            verified = verify_alert_delivery_audit_watch_delivery_hardening_audit(
+                raw, report=report,
+                audit_watch_receipt=audit_watch_receipt,
+                policy=policy, prior_receipts=prior_receipts,
+                prior_delivery=prior_delivery, now=now,
+                clock=clock)
+        except ValueError:
+            verified = {"valid": False}
+        if not verified.get("valid"):
+            rung_reason = "current_audit_hash_inconsistent"
+        else:
+            receipt = raw
+    elif report not in (None, ""):
+        try:
+            audit = audit_alert_delivery_audit_watch_delivery_hardening(
+                report,
+                audit_watch_receipt=audit_watch_receipt,
+                policy=policy, prior_receipts=prior_receipts,
+                prior_delivery=prior_delivery, now=now,
+                clock=clock)
+            receipt = audit["hardening_audit_receipt"]
+        except ValueError:
+            rung_reason = "current_audit_underivable"
+    else:
+        rung_reason = "no_current_hardening_audit_supplied"
+    if receipt is not None:
+        snap = _validate_hardening_audit_snapshot(
+            _hardening_audit_snapshot(receipt))
+        if snap is None:
+            rung_reason = "current_audit_snapshot_inconsistent"
+    events = _hardening_audit_watch_events(
+        spec, prev, snap, rung_reason)
+    event_names = [e["event"] for e in events]
+    carried = snap
+    if carried is None and prev is not None:
+        carried = prev.get("snapshot")
+    spec_changed = bool(
+        prev is not None and prev.get("spec_hash")
+        and prev["spec_hash"] != spec["spec_hash"])
+    core = {
+        "format":
+            ALERT_DELIVERY_AUDIT_WATCH_DELIVERY_HARDENING_AUDIT_WATCH_FORMAT,
+        "action":
+            "alert_delivery_audit_watch_delivery_"
+            "hardening_audit_watch",
+        "spec": spec,
+        "previous_hash":
+            prev["previous_hash"] if prev else None,
+        "previous_snapshot":
+            prev.get("snapshot") if prev else None,
+        "previous_rung_down":
+            bool(prev and prev.get("rung_down")),
+        "snapshot": carried,
+        "rung_down": rung_reason is not None,
+        "rung_reason": rung_reason,
+        "spec_changed": spec_changed,
+        "events": events, "event_names": event_names,
+        "delivery": "receipt_only_no_external_send",
+        "ack_is_not_fixed": True,
+        "fixed_claimed": False,
+        "external_send_claimed": False,
+        "scheduler_claimed": False,
+        "persistence_claimed": False,
+        "authority": "none: receipt-only hardening "
+                     "audit watch; unkeyed sha256 "
+                     "consistency only, not authenticity, "
+                     "ack is not a fix and fixture is "
+                     "not live",
+    }
+    receipt_out = {**core,
+                   "watch_receipt_sha256": _sha(core)}
+    return {"ok": True, "organ": "verification_fabric",
+            **receipt_out,
+            "hardening_audit_watch_receipt": receipt_out,
+            "valid": rung_reason is None
+            and not (carried or {}).get("fixture_as_live")
+            and not (carried or {}).get(
+                "ack_counted_as_fixed"),
+            "event_vocabulary":
+                list(HARDENING_AUDIT_WATCH_EVENTS),
+            "plain_summary": (
+                "hardening audit watch: "
+                + ", ".join(event_names)
+                + "; receipt-only, ack is not a fix, "
+                  "fixture is not live, watch sends "
+                  "nothing."),
+            "honesty": "comparison over caller-supplied "
+                       "hardening-audit evidence only; "
+                       "a clean watch proves internal "
+                       "consistency, not that a sender "
+                       "told the truth"}
+
+
+def verify_alert_delivery_audit_watch_delivery_hardening_audit_watch(
+        watch_receipt):
+    """Re-derive a hardening-audit-watch receipt."""
+    receipt = _unwrap_hardening_receipt(
+        watch_receipt, "hardening_audit_watch_receipt")
+    if not isinstance(receipt, dict) or receipt.get(
+            "format") != \
+            ALERT_DELIVERY_AUDIT_WATCH_DELIVERY_HARDENING_AUDIT_WATCH_FORMAT:
+        raise ValueError(
+            "hardening audit watch verify needs a "
+            f"{ALERT_DELIVERY_AUDIT_WATCH_DELIVERY_HARDENING_AUDIT_WATCH_FORMAT} "
+            "receipt; nothing is trusted without it")
+    _refuse_secret_shaped(receipt,
+                          "hardening audit watch receipt")
+    findings = []
+    core = {k: v for k, v in receipt.items() if k not in (
+        "watch_receipt_sha256", "ok", "organ",
+        "hardening_audit_watch_receipt", "valid",
+        "event_vocabulary", "plain_summary", "honesty")}
+    if _sha(core) != receipt.get("watch_receipt_sha256"):
+        findings.append("watch_receipt_hash_mismatch")
+    spec = receipt.get("spec") or {}
+    sealed = {k: v for k, v in spec.items()
+              if k != "spec_hash"}
+    if spec.get("spec_hash") != _sha(sealed):
+        findings.append("spec_seal_mismatch")
+    else:
+        try:
+            resealed = _hardening_audit_watch_spec(
+                spec.get("label"),
+                spec.get("finding_severities"),
+                spec.get("finding_growth"))
+            if resealed != spec:
+                findings.append("spec_outside_vocabulary")
+        except ValueError:
+            findings.append("spec_outside_vocabulary")
+    if receipt.get("delivery") != \
+            "receipt_only_no_external_send":
+        findings.append("delivery_claim_forged")
+    if receipt.get("ack_is_not_fixed") is not True:
+        findings.append("ack_counted_as_fixed")
+    for claim in ("fixed_claimed",
+                  "external_send_claimed",
+                  "scheduler_claimed",
+                  "persistence_claimed"):
+        if receipt.get(claim) is not False:
+            findings.append("forged_authority_claim")
+    authority = receipt.get("authority")
+    if not isinstance(authority, str) or not authority.startswith(
+            "none:"):
+        findings.append("forged_authority_claim")
+    snap = receipt.get("snapshot")
+    if snap is not None and \
+            _validate_hardening_audit_snapshot(snap) is None:
+        findings.append("snapshot_inconsistent")
+    prev_snap = receipt.get("previous_snapshot")
+    if prev_snap is not None and \
+            _validate_hardening_audit_snapshot(
+                prev_snap) is None:
+        findings.append("previous_snapshot_inconsistent")
+    if not findings:
+        prev = None
+        if receipt.get("previous_hash") is not None:
+            prev = {"snapshot": prev_snap,
+                    "previous_hash":
+                        receipt["previous_hash"],
+                    "spec_hash": None,
+                    "rung_down": bool(
+                        receipt.get("previous_rung_down"))}
+        current = None if receipt.get("rung_down") else snap
+        events = _hardening_audit_watch_events(
+            spec, prev, current, receipt.get("rung_reason"))
+        if events != receipt.get("events") or [
+                e["event"] for e in events] != receipt.get(
+                    "event_names"):
+            findings.append("events_do_not_rederive")
+    return {
+        "ok": True, "organ": "verification_fabric",
+        "action":
+            "alert_delivery_audit_watch_delivery_"
+            "hardening_audit_watch_verify",
+        "format":
+            ALERT_DELIVERY_AUDIT_WATCH_DELIVERY_HARDENING_AUDIT_WATCH_FORMAT,
+        "valid": not findings, "findings": findings,
+        "event_names": receipt.get("event_names"),
+        "watch_receipt_sha256":
+            receipt.get("watch_receipt_sha256"),
+        "ack_is_not_fixed": True, "fixed_claimed": False,
+        "authority": "none: recomputation proves internal "
+                     "consistency only, not authenticity "
+                     "or live delivery",
+        "plain_summary": (
+            "hardening audit watch receipt re-derives: "
+            f"valid={not findings}; ack is not a fix, "
+            "fixture is not live and no authority is "
+            "minted."),
+    }
+
 
 def _live_specs() -> dict[str, dict[str, Any]]:
     return resolve_registry(_build_live_registry())["specs"]
@@ -9533,6 +10088,19 @@ def parse_plain(text: str) -> dict[str, Any] | None:
         action = {"verify": "run", "test": "run", "fuzz": "fuzz",
                   "mutate": "mutate"}.get(verb, "contract")
         return {"action": action, "tool": tool, "seed": seed}
+    if "hardening audit watch" in cleaned:
+        # Hardening audit-watch is receipt-only over
+        # caller-owned previous state; plain words never
+        # send, schedule or authorize.
+        if "verify" in cleaned or "recompute" in cleaned:
+            return {"action":
+                    "alert_delivery_audit_watch_delivery_"
+                    "hardening_audit_watch_verify",
+                    "seed": seed}
+        return {"action":
+                "alert_delivery_audit_watch_delivery_"
+                "hardening_audit_watch",
+                "seed": seed}
     if "hardening" in cleaned and "audit" in cleaned \
             and "watch" in cleaned:
         # Hardening audit is a read over a caller-owned
@@ -9709,7 +10277,11 @@ READ_ACTIONS = ("status", "contract", "generate", "mutate",
                 "alert_delivery_audit_watch_delivery_"
                 "hardening_audit",
                 "alert_delivery_audit_watch_delivery_"
-                "hardening_audit_verify")
+                "hardening_audit_verify",
+                "alert_delivery_audit_watch_delivery_"
+                "hardening_audit_watch",
+                "alert_delivery_audit_watch_delivery_"
+                "hardening_audit_watch_verify")
 EXECUTE_ACTIONS = ("run", "fuzz", "sweep_run", "live_sweep_run",
                    "ledger_import", "ledger_paydown_run",
                    "alert_ack", "alert_deliver",
@@ -9856,6 +10428,16 @@ def verification_fabric(action: str = "status", *, tool: str = "",
                         watch_delivery_now: Any = None,
                         watch_delivery_hardening_audit_receipt:
                             Any = None,
+                        previous_hardening_audit_watch:
+                            Any = None,
+                        hardening_audit_watch_receipt:
+                            Any = None,
+                        hardening_audit_watch_label:
+                            Any = None,
+                        hardening_audit_watch_finding_severities:
+                            Any = None,
+                        hardening_audit_watch_finding_growth:
+                            Any = None,
                         delivery_clock: Any = None,
                         now: str | None = None) -> dict[str, Any]:
     try:
@@ -9947,7 +10529,11 @@ def verification_fabric(action: str = "status", *, tool: str = "",
                         MAX_WATCH_DELIVERY_COOLDOWN_S,
                     "watch_delivery_hardening_audit_"
                     "findings": dict(
-                        WATCH_DELIVERY_HARDENING_AUDIT_FINDINGS)},
+                        WATCH_DELIVERY_HARDENING_AUDIT_FINDINGS),
+                    "hardening_audit_watch_events": list(
+                        HARDENING_AUDIT_WATCH_EVENTS),
+                    "max_hardening_audit_watch_label":
+                        MAX_HARDENING_AUDIT_WATCH_LABEL},
                 "registry_cached": "registry" in _REGISTRY_CACHE,
                 "honesty": (
                     "unsafe/unallowlisted tools contract-only, "
@@ -9958,6 +10544,35 @@ def verification_fabric(action: str = "status", *, tool: str = "",
                     "unauthenticated recorded claims (unkeyed "
                     "hash chain), import extend-only"),
             }
+        if action == \
+                "alert_delivery_audit_watch_delivery_" \
+                "hardening_audit_watch":
+            return watch_alert_delivery_audit_watch_delivery_hardening_audit(
+                watch_delivery_hardening_audit_receipt,
+                report=watch_delivery_report,
+                audit_watch_receipt=audit_watch_receipt,
+                policy=delivery_policy,
+                previous=previous_hardening_audit_watch,
+                label=hardening_audit_watch_label,
+                severities=
+                hardening_audit_watch_finding_severities,
+                finding_growth=
+                hardening_audit_watch_finding_growth,
+                prior_receipts=watch_delivery_receipts,
+                prior_delivery=watch_delivery_prior,
+                now=watch_delivery_now or now,
+                clock=delivery_clock)
+        if action == \
+                "alert_delivery_audit_watch_delivery_" \
+                "hardening_audit_watch_verify":
+            if hardening_audit_watch_receipt is None:
+                return _err(
+                    "hardening audit watch verify needs "
+                    "the hardening_audit_watch_receipt to "
+                    "re-derive; nothing is trusted "
+                    "without it")
+            return verify_alert_delivery_audit_watch_delivery_hardening_audit_watch(
+                hardening_audit_watch_receipt)
         if action == \
                 "alert_delivery_audit_watch_delivery_" \
                 "hardening_audit":
@@ -10579,7 +11194,11 @@ def register(registry: Any) -> None:
             "alert_delivery_audit_watch_delivery_"
             "hardening_audit|"
             "alert_delivery_audit_watch_delivery_"
-            "hardening_audit_verify>; "
+            "hardening_audit_verify|"
+            "alert_delivery_audit_watch_delivery_"
+            "hardening_audit_watch|"
+            "alert_delivery_audit_watch_delivery_"
+            "hardening_audit_watch_verify>; "
             "plain words via "
             "text='verify tool <name> seed 7', 'fuzz <name>', "
             "'sweep registry proofs', 'live registry proof "
@@ -10592,7 +11211,8 @@ def register(registry: Any) -> None:
             "'proof alert delivery audit watch', or "
             "'proof alert delivery audit watch delivery "
             "plan', 'proof alert delivery audit watch "
-            "delivery hardening audit' "
+            "delivery hardening audit', 'proof alert delivery "
+            "hardening audit watch' "
             "(negation/plan-only never executes; "
             "dashboard/alerts/delivery-plan/audit/watch/"
             "watch-delivery-plan never "
