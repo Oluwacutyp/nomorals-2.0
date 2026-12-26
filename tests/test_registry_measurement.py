@@ -95,7 +95,10 @@ EXPECTED_ALIAS_LIKE_METADATA = {}
 # f214d89, artifact 17862791323; base list re-hashes to
 # fa26ce54...) plus that one name, 1187 names.
 EXPECTED_TOOL_NAMES_SHA256 = (
-    "d5a0fe2013d172904d83777d23ad1a78734e4025d7d71c1a055178ab5e412173")
+# Universal God Devon adds exactly universal_devon: hash
+# recomputed from measured 1187-name list (base re-hashes
+# d5a0fe20...) plus that one name, 1188 names.
+    "1c48593dcf749738fe847604a61babe66b75c76a21eea4158eab14adcdd104c6")
 EXPECTED_NEEDS_BRAIN_NAMES_SHA256 = (
     "0137970ade59cb2c64d1e56c3f39aa03b8318802522a8df1d7a95f3af4a92498")
 

@@ -367,6 +367,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("GET", "/v1/devon/radio", "devon_radio"),
     ("GET", "/v1/devon/card-arena", "devon_card_arena"),
     ("POST", "/v1/devon/card-arena", "devon_card_arena"),
+    ("GET", "/v1/devon/universal-devon", "devon_universal_devon"),
+    ("POST", "/v1/devon/universal-devon", "devon_universal_devon"),
     ("POST", "/v1/devon/translate", "devon_translate"),
     ("GET", "/v1/devon/anime", "devon_anime"),
     ("GET", "/v1/devon/shows", "devon_shows"),
@@ -675,6 +677,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/radio": "Live radio stations by place/genre/name (?place=Lagos | ?action=search&q=afrobeats | ?action=genres | ?action=places | ?action=near&lat=6.5&lon=3.4 | ?action=station&q=<name>)",
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
+    "GET /v1/devon/universal-devon": "Universal God Devon status/tool-birth/coverage/ultra-light/critical-thinker receipts, silent_skips=0, fixture never live (?action=status)",
+    "POST /v1/devon/universal-devon": "Universal God Devon birth/coverage/ultralight/think/plan/verify (JSON {action, goal, gap, proposed_tool, proof, scenarios, steps, alternatives})",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
     "GET /v1/devon/shows": "Devon shows list/show/episodes/rss/status paged (?action=list&limit=5&offset=5 | ?action=episodes&target=<show_id> | ?action=status)",
@@ -2654,6 +2658,38 @@ class DevonEndpoints:
             code = "bad_input" if status == 400 else "card_arena_failed"
             raise HttpError(status, code,
                             str(out.get("error") or "card arena failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_universal_devon(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import universal_devon as ud_tool
+
+        params = dict(request.query)
+        body: dict = {}
+        if request.handler.command == "POST":
+            body = request.json()
+            params.update({k: str(v) for k, v in body.items()
+                           if not isinstance(v, (list, dict))})
+        out = ud_tool.universal_devon(
+            action=(params.get("action") or "status").strip(),
+            query=(params.get("q") or params.get("query") or "").strip(),
+            goal=(params.get("goal") or "").strip(),
+            gap=(params.get("gap") or "").strip(),
+            proposed_tool=body.get("proposed_tool") or "",
+            proof=body.get("proof") or "",
+            registry_names=body.get("registry_names") or "",
+            scenarios=body.get("scenarios") or "",
+            steps=body.get("steps") or "",
+            question=(params.get("question") or "").strip(),
+            alternatives=body.get("alternatives") or "",
+            receipt=body.get("receipt") or "")
+        if not out.get("ok"):
+            status = {"bad_input": 400, "refused": 403}.get(
+                str(out.get("error_kind")), 502)
+            code = ("bad_input" if status == 400
+                    else "universal_devon_failed")
+            raise HttpError(status, code,
+                            str(out.get("error")
+                                or "universal devon failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_anime(self, request: Request) -> tuple[int, str, bytes]:
