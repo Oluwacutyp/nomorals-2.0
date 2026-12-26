@@ -760,8 +760,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/voicestudio": "VoiceStudio speak/transcribe/clone/design/dub/narrate + reads (JSON {action, query, text, voice, model, response_format, audio, video, language, name, description, sample_text, out, job_id, timeout, limit, offset}; content actions POST-only so text, a description, a sample or a file path never rides a query string, base URL environment-only, missing file 404, auth/unexposed operation 403, down backend/unwritable store 503, backend failure 502)",
     "GET /v1/devon/consensus": "Consensus status/home/actions/stances/depths/list/latest/show/meter/verdicts/papers/dissent reads paged (?action=list&limit=2&offset=2 | ?action=verdicts&review_id=<id>&stance=no | ?action=stances; stored reviews only, reads create nothing and check no scholarly source, every verdict quotes its paper, unknown review 404, non-yes/no review meter 403, provenance named)",
     "POST /v1/devon/consensus": "Consensus ask + reads (JSON {action, query, question, review_id, depth, stance, limit, offset}; ask POST-only so a research question never rides a query string, ask retrieves from OpenAlex/Semantic Scholar/arXiv keyless, classifies and weighs each paper and stores the review, depth quick|deep, no papers/review 404, unwritable store 503, dead scholarly source 502)",
-    "GET /v1/devon/world-render": "World-rendering kernel presets/plain words/living-world bridge/animate by id only (?action=render&preset=skyline&seed=3&format=ascii | ?action=ask&text=animate+bouncing+balls+24+frames | ?action=bridge&world=<slug>&format=ascii | ?action=animate&world=<slug>&frame_count=24 | ?action=gallery&preset=bouncing&frame_count=12 read-only export gallery+publish packet (deployed/published always false), ?action=gallery_audit pure-read audit action and ?action=gallery_audit_watch caller-owned receipt-only audit watch (packet/manifest/audit_receipt/previous_audit_receipt/watch_receipt payloads POST-only, never query); deterministic physics, hash receipts, replay; scene/snapshot payloads are POST-only and never ride a query string)",
-    "POST /v1/devon/world-render": "World-rendering kernel scene or living-world payload JSON ({action, scene:{entities,lights,camera,bounds,gravity,time,orbit_well,pendulum_anchor} | snapshot:{world,entities,events} for bridge or single-snapshot animate | snapshots:[...] for hash-chained frames/tick-sequence animate | world slug, preset, seed, steps, format, expected_frame_hash, expected_chain_hash, cols, rows, action=animate with animation_format animated_svg|ascii_filmstrip|json_manifest|gif (GIF89a base64)|png_sequence (PNG video manifest)|avi (RIFF mux DIB+PCM soundtrack)|wav (procedural soundtrack)|webm (VP9/Opus via probed ffmpeg provision, ffprobe-verified)|mp4 (H.264/AAC via probed ffmpeg provision, ffprobe-verified; unprovisioned provision_required, 501) frame_count/stride/fps/loop/pixel_width/pixel_height/audio/audio_sample_rate, action=gallery exports one frame chain as gif|webm|mp4|avi|png_sequence hash-bound manifest+poster+thumbnail+publish packet (unavailable formats named per entry provision_required, deployed/published always false), action=gallery_verify re-checks packet/manifest hashes without certifying deployment, action=gallery_audit read-only publish audit recomputes payload/container/dimension/duration/chain + provision honesty + poster/thumbnail binding (forged deployed/published critical, closed findings, secret/path echo refused, escaped digest, hash receipt), action=gallery_audit_verify recomputes audit receipt, action=gallery_audit_watch diffs fresh audit vs caller previous audit/watch receipt (hash-verified, closed events baseline/no_change/new_finding/finding_resolved/provision_drift/forged_publish_attempt/recovered, hash-bound watch receipt), action=gallery_audit_watch_verify re-derives watch receipt, gallery_formats/poster_index/thumbnail_width/thumbnail_height/publish_title/publish_packet/gallery_manifest/audit_receipt/previous_audit_receipt/watch_receipt}; unknown fields, float/bool integers, garbage loop, inapplicable params and over-budget work refuse named 400)",
+    "GET /v1/devon/world-render": "World-rendering kernel presets/plain words/living-world bridge/animate by id only (?action=render&preset=skyline&seed=3&format=ascii | ?action=ask&text=animate+bouncing+balls+24+frames | ?action=bridge&world=<slug>&format=ascii | ?action=animate&world=<slug>&frame_count=24 | ?action=gallery&preset=bouncing&frame_count=12 read-only export gallery+publish packet (deployed/published always false), ?action=gallery_audit pure-read audit action and ?action=gallery_audit_watch caller-owned receipt-only audit watch and ?action=gallery_audit_watch_delivery_verify pure-read delivery verify (packet/manifest/audit_receipt/previous_audit_receipt/watch_receipt/delivery payloads POST-only, never query; delivery itself is POST-only and plans only, no sender injected, ack != fixed); deterministic physics, hash receipts, replay; scene/snapshot payloads are POST-only and never ride a query string)",
+    "POST /v1/devon/world-render": "World-rendering kernel scene or living-world payload JSON ({action, scene:{entities,lights,camera,bounds,gravity,time,orbit_well,pendulum_anchor} | snapshot:{world,entities,events} for bridge or single-snapshot animate | snapshots:[...] for hash-chained frames/tick-sequence animate | world slug, preset, seed, steps, format, expected_frame_hash, expected_chain_hash, cols, rows, action=animate with animation_format animated_svg|ascii_filmstrip|json_manifest|gif (GIF89a base64)|png_sequence (PNG video manifest)|avi (RIFF mux DIB+PCM soundtrack)|wav (procedural soundtrack)|webm (VP9/Opus via probed ffmpeg provision, ffprobe-verified)|mp4 (H.264/AAC via probed ffmpeg provision, ffprobe-verified; unprovisioned provision_required, 501) frame_count/stride/fps/loop/pixel_width/pixel_height/audio/audio_sample_rate, action=gallery exports one frame chain as gif|webm|mp4|avi|png_sequence hash-bound manifest+poster+thumbnail+publish packet (unavailable formats named per entry provision_required, deployed/published always false), action=gallery_verify re-checks packet/manifest hashes without certifying deployment, action=gallery_audit read-only publish audit recomputes payload/container/dimension/duration/chain + provision honesty + poster/thumbnail binding (forged deployed/published critical, closed findings, secret/path echo refused, escaped digest, hash receipt), action=gallery_audit_verify recomputes audit receipt, action=gallery_audit_watch diffs fresh audit vs caller previous audit/watch receipt (hash-verified, closed events baseline/no_change/new_finding/finding_resolved/provision_drift/forged_publish_attempt/recovered, hash-bound watch receipt), action=gallery_audit_watch_verify re-derives watch receipt, action=gallery_audit_watch_deliver delivery seam over hash-verified watch receipt (allowlisted channels, sealed spec, strict-bool delivery_authorize, caller-owned prior_delivery dedupe/cooldown forged-exempt, hash-chained ack/nack receipts, bounded retry, partial/dead-letter/rung_down named; injected sender only, no built-in send, endpoint plans only, ack != fixed, fixture != live, deployed/published always false), action=gallery_audit_watch_delivery_verify re-derives delivery receipt, gallery_formats/poster_index/thumbnail_width/thumbnail_height/publish_title/publish_packet/gallery_manifest/audit_receipt/previous_audit_receipt/watch_receipt/delivery_spec/delivery_authorize/prior_delivery/delivery_now/delivery_receipt}; unknown fields, float/bool integers, garbage loop, inapplicable params and over-budget work refuse named 400)",
     "GET /v1/devon/video-brief": "Video-brief status/home/actions/sources/ref_kinds/list/latest/show/sections/key_points/limits reads paged (?action=list&limit=2&offset=2 | ?action=sections&brief_id=<id> | ?action=sources; stored briefs only, reads create nothing and fetch no transcript, every brief names its transcript source, unknown brief 404, stored non-brief 403, provenance named)",
     "POST /v1/devon/video-brief": "Video-brief parse/brief + reads (JSON {action, query, ref, brief_id, source, window_s, abstractive, limit, offset}; parse/brief POST-only so a YouTube link or local path never rides a query string, brief takes captions first with ASR fallback, sections aligned to transcript timestamps and stores the brief, source captions|asr, no file/brief/transcript 404, non-file path 403, unwritable store 503, dead acquisition rung 502)",
     "GET /v1/devon/shorts": "Shorts status/home/actions/niches/styles/footage/voices/platforms/jobs/latest/show/rungs reads paged (?action=jobs&limit=2&offset=2 | ?action=rungs&job_id=<id> | ?action=niches; stored jobs only, reads create nothing and render nothing, every rung named honestly, unknown job 404, job with no run yet 403, provenance named)",
@@ -8069,15 +8069,27 @@ class DevonEndpoints:
                             or "audit_receipt" in params
                             or "previous_audit_receipt"
                             in params
-                            or "watch_receipt" in params):
+                            or "watch_receipt" in params
+                            or "delivery_spec" in params
+                            or "delivery_authorize" in params
+                            or "prior_delivery" in params
+                            or "delivery_now" in params
+                            or "delivery_receipt" in params
+                            or params.get("action")
+                            == "gallery_audit_watch_deliver"):
             raise HttpError(
                 400, "bad_input",
                 "scene/snapshot/snapshots/publish_packet/"
                 "gallery_manifest/audit_receipt/"
-                "previous_audit_receipt/watch_receipt "
-                "payloads "
+                "previous_audit_receipt/watch_receipt/"
+                "delivery_spec/delivery_authorize/"
+                "prior_delivery/delivery_now/"
+                "delivery_receipt payloads and "
+                "action=gallery_audit_watch_deliver "
                 "are POST-only "
-                "and never ride a query string; GET bridges by "
+                "and never ride a query string; GET "
+                "gallery_audit_watch_delivery_verify is "
+                "pure-read and GET bridges by "
                 "world id (?action=bridge&world=<slug>)")
         allowed = {"action", "scene", "preset", "seed", "steps",
                    "format", "text", "expected_frame_hash",
@@ -8092,7 +8104,9 @@ class DevonEndpoints:
                    "publish_packet", "gallery_manifest",
                    "audit_receipt",
                    "previous_audit_receipt",
-                   "watch_receipt"}
+                   "watch_receipt", "delivery_spec",
+                   "delivery_authorize", "prior_delivery",
+                   "delivery_now", "delivery_receipt"}
         unknown = sorted((set(params) | set(body)) - allowed)
         if unknown:
             raise HttpError(
@@ -8113,7 +8127,8 @@ class DevonEndpoints:
                               ("audio_sample_rate", None),
                               ("poster_index", None),
                               ("thumbnail_width", None),
-                              ("thumbnail_height", None)):
+                              ("thumbnail_height", None),
+                              ("delivery_now", None)):
             raw = params.get(name)
             if raw in (None, ""):
                 numbers[name] = default
@@ -8185,6 +8200,17 @@ class DevonEndpoints:
             raise HttpError(
                 400, "bad_input",
                 f"audio must be a boolean, got {raw_audio!r}")
+        raw_authorize = params.get("delivery_authorize")
+        if raw_authorize in (None, ""):
+            delivery_authorize = None
+        elif isinstance(raw_authorize, bool):
+            delivery_authorize = raw_authorize
+        else:
+            raise HttpError(
+                400, "bad_input",
+                "delivery_authorize must be a strict "
+                "boolean; truthy values refuse named, "
+                "never coerced")
         out = kernel.world_render(
             action=strings["action"],
             scene=body.get("scene") if is_post else None,
@@ -8214,7 +8240,13 @@ class DevonEndpoints:
             audit_receipt=params.get("audit_receipt"),
             previous_audit_receipt=params.get(
                 "previous_audit_receipt"),
-            watch_receipt=params.get("watch_receipt"))
+            watch_receipt=params.get("watch_receipt"),
+            delivery_spec=params.get("delivery_spec"),
+            delivery_authorize=delivery_authorize,
+            prior_delivery=params.get("prior_delivery"),
+            delivery_now=numbers["delivery_now"],
+            delivery_receipt=params.get(
+                "delivery_receipt"))
         if not out.get("ok"):
             status = {"bad_input": 400,
                       "provision_required": 501}.get(
