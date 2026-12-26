@@ -709,6 +709,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/native", "devon_native"),
     ("GET", "/v1/devon/computer", "devon_computer"),
     ("POST", "/v1/devon/computer", "devon_computer"),
+    ("GET", "/v1/devon/codews", "devon_codews"),
+    ("POST", "/v1/devon/codews", "devon_codews"),
     ("GET", "/v1/devon/craft", "devon_craft"),
     ("POST", "/v1/devon/craft", "devon_craft"),
 ]
@@ -1036,6 +1038,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/native": "Native outcome_record/proof/verify/benchmark/command/dispatch + department/health/metrics/learning/qa/doctor/store/sizing/kernels/dot/normalize/topk/bpe_encode/mem_extract scoped reads (JSON {action, text, contains, query, name, detail, slot, vector, vectors, matrix, queries, pairs, words, merges, texts, k, n, dim, success, latency_ms, workers, tenant_id, owner_id, limit, offset}; vector/text content/filters/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, benchmark n/dim 0 named never defaulted and k/latency_ms 0 honoured and workers 0 sized to the work, missing store reads empty labelled missing and reads create nothing, symlinked/corrupt store refused/unavailable never emptied or overwritten, computes/verifies only - never builds, provisions, quarantines or resets a kernel)",
     "GET /v1/devon/computer": "Computer status/home/actions/help/specialists/capabilities/catalog reads paged (?action=specialists&limit=2; catalog reads create nothing and probe/provision no desktop, reply/items stripped on GET, counts only, provenance computer organ, no path/session/content echoed)",
     "POST /v1/devon/computer": "Computer outcome_record/proof/speed_proof/open/close/act/run/takeover/handback/stop/resume/command/dispatch + department/health/metrics/learning/qa/doctor/store/sizing/targets/pipeline/protocol/action_kinds/availability/sessions/journal/failures/perceive/windows scoped reads (JSON {action, text, contains, query, name, detail, session, kind, goal, mission, profile_kind, state, mode, event, site, args, success, latency_ms, workers, max_steps, items, tenant_id, owner_id, limit, offset}; session/goal/typed content/filters/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, x/y/latency_ms/max_steps 0 honoured and workers 0 sized to the work and speed items below 2 named, missing store reads empty labelled missing and reads create nothing, symlinked/corrupt store refused/unavailable never emptied/overwritten/quarantined, acting/run/perceive delegate to the real service under the owner stop/takeover/degraded-brain gate - unavailable/refused named, never a faked desktop action, no session id/display/mission/window title/frame path/goal echoed)",
+    "GET /v1/devon/codews": 'Codews status/home/actions/help/specialists/capabilities/catalog/formats/man_docs reads paged (?action=specialists&limit=2; catalog reads create nothing and open no repo/execute nothing, reply/items stripped on GET, counts only, provenance codews organ, no path/content/record echoed)',
+    "POST /v1/devon/codews": 'Codews outcome_record/proof/command/dispatch + department/health/metrics/learning/qa/doctor/store/sizing/compute/transform/detect/explain_parse/patch_review/patch_split scoped reads (JSON {action, text, contains, query, name, detail, operation, format_in, format_out, diff, command_text, profile_kind, success, latency_ms, workers, tenant_id, owner_id, limit, offset}; compute/transform/command/diff content/filters/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, compute 0 and latency_ms 0 honoured and workers 0 sized to the work, missing store reads empty labelled missing and catalog reads create nothing, symlinked/corrupt store refused/unavailable never emptied or overwritten, computes/formats/parses/reviews only - never applies a patch, commits, runs tests/builds or executes a command)',
     "GET /v1/devon/craft": "Craft status/home/actions/help/specialists/capabilities reads paged (?action=specialists&limit=2; catalog reads create nothing and open no store, reply/items stripped on GET, counts only, provenance craft organ, no path/content/record echoed)",
     "POST /v1/devon/craft": "Craft outcome_record/proof/command/dispatch + department/health/backends/learning/qa/doctor/store/levels/level/derive/seed_domains/seed_domain/occupations/occupation/presets/preset/compose scoped reads (JSON {action, text, contains, query, name, detail, goal, preset, domain, occupation, level, writes, live_knowledge, draft_knowledge, produced, tool_executed, operated, success, latency_ms, workers, tenant_id, owner_id, limit, offset}; goal/filters/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, latency_ms 0 honoured and workers 0 sized to the work, missing store reads empty labelled missing and reads create nothing, symlinked/corrupt ledger refused/unavailable never emptied or overwritten, no records earn no level, compose is a preview that opens nothing)",
     "GET /v1/devon/paper-reader": "Paper-reader status/home/actions/styles/list/show/findings/questions/cite reads paged (?action=list&limit=2&offset=2 | ?action=findings&reading_id=<id> | ?action=cite&reading_id=<id>&style=bibtex; stored readings only, reads create nothing and check no scholarly source, every finding quoted verbatim from the paper, unknown reading 404, provenance named)",
@@ -6488,6 +6492,62 @@ class DevonEndpoints:
             status = {"bad_input": 400, "not_found": 404, "refused": 403, "unavailable": 503, "upstream": 502}.get(str(out.get("error_kind")), 502)
             raise HttpError(status, str(out.get("error_kind") or "computer_failed"), str(out.get("error") or "computer failed")[:400])
         return 200, "application/json", _json_bytes(_computer_public(out, include_content=is_post))
+
+    def h_devon_codews(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 289: composed codews query; GET catalog reads
+        # only, content/writes POST-only, tenant+owner
+        # fail-closed.
+        from types import SimpleNamespace
+        from nomorals.codews.query import (
+            GET_READS, codews_is_write, codews_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = set(['action', 'text', 'contains', 'query', 'name', 'detail', 'operation', 'format_in', 'format_out', 'diff', 'command_text', 'profile_kind', 'success', 'latency_ms', 'workers', 'tenant_id', 'owner_id', 'actor_id', 'limit', 'offset'])
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(400, "bad_input", f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input", "action must be a string")
+        action = str(raw_action or "status").strip().lower().replace("-", "_")
+        if not is_post:
+            for name_ in allowed - {"action", "limit", "offset"}:
+                if name_ in src:
+                    raise HttpError(400, "bad_input", f"{name_} is POST-only and never rides a query string")
+            if codews_is_write(action) or action not in GET_READS:
+                raise HttpError(400, "bad_input", f"codews {action} is POST-only")
+        fields: dict[str, Any] = {}
+        for name_, default in [['limit', 20], ['offset', 0], ['workers', None]]:
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                if default is not None: fields[name_] = default
+                continue
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer")
+            try: fields[name_] = int(raw)
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer") from None
+            if isinstance(raw, str) and str(fields[name_]) != raw.strip().lstrip("+"):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer")
+        for name_ in ['latency_ms']:
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                continue
+            if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+                raise HttpError(400, "bad_input", f"{name_} must be a number")
+            fields[name_] = raw
+        for name_ in allowed - {"action"} - {n for n, _ in [['limit', 20], ['offset', 0], ['workers', None]]} - set(['latency_ms']):
+            if name_ in src: fields[name_] = src.get(name_)
+        home = os.path.expanduser((os.environ.get("NM_HOME") or "").strip() or (os.environ.get("NOMORALS_HOME") or "").strip() or "~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(home_path=home),
+                                  actor="owner")
+        out = codews_query(action=action, context=context, **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404, "refused": 403, "unavailable": 503, "upstream": 502}.get(str(out.get("error_kind")), 502)
+            raise HttpError(status, str(out.get("error_kind") or "codews_failed"), str(out.get("error") or "codews failed")[:400])
+        return 200, "application/json", _json_bytes(_codews_public(out, include_content=is_post))
 
     def h_devon_craftfonts(self, request: Request) -> tuple[int, str, bytes]:
         # Wave 167: composed craftfonts query; GET reads only,
@@ -16067,6 +16127,19 @@ def _computer_public(value: Any, *, include_content: bool) -> Any:
         return out
     if isinstance(value, list):
         return [_computer_public(item, include_content=include_content) for item in value]
+    return value
+def _codews_public(value: Any, *, include_content: bool) -> Any:
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            if key in ('home', 'root', 'path', 'tenant_id', 'owner_id', 'api_key', 'secret', 'token', 'password', 'authorization', 'store', 'appid', 'app_id'):
+                continue
+            if not include_content and key in ['reply', 'items', 'catalog', 'health', 'doctor', 'metrics', 'learning', 'qa', 'store', 'proof', 'outcome', 'commands', 'sizing', 'computation', 'transform', 'totals', 'operations']:
+                continue
+            out[key] = _codews_public(item, include_content=include_content)
+        return out
+    if isinstance(value, list):
+        return [_codews_public(item, include_content=include_content) for item in value]
     return value
 def _family_public(value: Any, *, include_content: bool) -> Any:
     """Endpoint view: paths/secrets never leave; on GET content

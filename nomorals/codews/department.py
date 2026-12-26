@@ -115,7 +115,8 @@ CAPABILITIES = (
     'symbolic_math', 'wolfram_query', 'shell_explain', 'explanation_store',
     'man_corpus', 'tldr_lookup', 'help_parse', 'text_beautify_minify',
     'text_validate', 'text_convert', 'json_repair', 'format_detect',
-    'batch_pipeline', 'learning', 'metrics', 'doctor'
+    'batch_pipeline', 'learning', 'metrics', 'doctor',
+    'parity_query'
 )
 
 
@@ -219,6 +220,15 @@ SPECIALISTS: tuple[Specialist, ...] = (
         'compute/patch/run/explain/textfmt real operations, evolution targets, '
         'metrics/observability.'),
     Specialist(
+        'parity-query', 'query',
+        ('parity_query',),
+        ('validated-composition',),
+        'nomorals.codews.query.codews_query',
+        'One validated parity surface: catalog counts create '
+        'nothing, caller content tenant+owner scoped, corrupt/'
+        'symlinked store refused never emptied; patch apply/'
+        'commit/test/build stay on workspace/runner surfaces.'),
+    Specialist(
         'quality-assurance', 'qa',
         ('doctor',),
         ('self-test', 'speed-proof'),
@@ -298,6 +308,8 @@ def codews_sizing(profile_kind: str = "") -> dict[str, Any]:
     without limit. The capability set returned alongside is the
     invariant — the same on Termux as on a workstation.
     """
+    if profile_kind is not None and not isinstance(profile_kind, str):
+        raise ValueError("profile_kind must be a string")
     kind = (profile_kind or "").strip().lower()
     cache_key = (kind, os.environ.get("NM_CODEWS_WORKERS", ""),
                  os.environ.get("NM_CODEWS_OWNER_RESERVE", ""))
@@ -476,6 +488,21 @@ def record_codews_outcome(action: str, success: bool, *,
     success), stale=failure, permission never success. Fail-open:
     a learning failure never breaks the real operation.
     """
+    if not isinstance(action, str) or not action.strip():
+        raise ValueError("action must be a non-empty string")
+    if not isinstance(success, bool):
+        raise ValueError("success must be a boolean")
+    if detail is not None and not isinstance(detail, str):
+        raise ValueError("detail must be a string")
+    if latency_ms is not None and (
+            isinstance(latency_ms, bool)
+            or not isinstance(latency_ms, (int, float))
+            or latency_ms != latency_ms
+            or latency_ms in (float("inf"), float("-inf"))
+            or latency_ms < 0):
+        raise ValueError("latency_ms must be a number >= 0")
+    if status is not None and not isinstance(status, str):
+        raise ValueError("status must be a string")
     label = status or ("success" if success else "failure")
     _METRICS.record(action, success, latency_ms=latency_ms, label=label)
     if not _learning_enabled():
@@ -532,9 +559,20 @@ class CircuitBreaker:
     def __init__(self, name: str, *, failure_threshold: int = 5,
                  reset_s: float = 30.0) -> None:
         """Create a breaker for backend ``name``."""
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("breaker name must be a string")
+        if isinstance(failure_threshold, bool) or not isinstance(
+                failure_threshold, int) or failure_threshold < 1:
+            raise ValueError(
+                "failure_threshold must be a whole number >= 1")
+        if isinstance(reset_s, bool) or not isinstance(
+                reset_s, (int, float)) or reset_s != reset_s \
+                or reset_s in (float("inf"), float("-inf")) \
+                or reset_s < 0:
+            raise ValueError("reset_s must be a number >= 0")
         self.name = name
-        self.failure_threshold = max(1, int(failure_threshold))
-        self.reset_s = max(0.0, float(reset_s))
+        self.failure_threshold = failure_threshold
+        self.reset_s = float(reset_s)
         self._lock = threading.Lock()
         self._failures = 0
         self._opened_at = 0.0
@@ -943,8 +981,11 @@ def _qa_checks() -> list[tuple[str, bool, str]]:
 
 def synthetic_jobs(count: int = 8) -> list[dict[str, Any]]:
     """Deterministic synthetic jobs across the specialists."""
+    if isinstance(count, bool) or not isinstance(count, int) \
+            or count < 0:
+        raise ValueError("count must be a whole number >= 0")
     jobs: list[dict[str, Any]] = []
-    for i in range(max(1, int(count))):
+    for i in range(count):
         kind = ("compute", "transform", "review", "explain")[i % 4]
         if kind == "compute":
             jobs.append({"kind": kind, "query": f"{i + 2} * {i + 3} + 1"})
@@ -967,9 +1008,18 @@ def run_job(job: dict[str, Any], *, home: Any = None,
     ``seam_latency_s`` simulates an I/O seam (Wolfram/tldr/prettier
     fetch) for the speed proof — labeled, never hidden.
     """
+    if not isinstance(job, dict):
+        raise ValueError(
+            "job must be an object (a bare string is never "
+            "char-split into jobs)")
+    if isinstance(seam_latency_s, bool) or not isinstance(
+            seam_latency_s, (int, float)) or seam_latency_s < 0:
+        raise ValueError("seam_latency_s must be a number >= 0")
     if seam_latency_s:
         time.sleep(seam_latency_s)
-    kind = str(job.get("kind") or "")
+    kind = job.get("kind") or ""
+    if not isinstance(kind, str):
+        raise ValueError("job kind must be a string")
     started = time.perf_counter()
     try:
         if kind == "compute":
@@ -1045,6 +1095,8 @@ def workspace_snapshot(root: str) -> dict[str, Any]:
     from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
     from .workspace import CodeWorkspace
 
+    if not isinstance(root, str) or not root.strip():
+        raise ValueError("root must be a non-empty string")
     ws = CodeWorkspace(root)
     started = time.perf_counter()
     try:
@@ -1072,9 +1124,22 @@ def workspace_snapshot(root: str) -> dict[str, Any]:
 def batch_jobs(jobs: Sequence[dict[str, Any]], **kwargs: Any
                ) -> list[dict[str, Any]]:
     """Run jobs on the shared pipeline lanes (per-key FIFO via keys)."""
+    if isinstance(jobs, (str, bytes, dict)) or jobs is None:
+        raise ValueError(
+            "jobs must be a list of job objects (a bare string "
+            "is never char-split)")
+    rows = list(jobs)
+    if any(not isinstance(job, dict) for job in rows):
+        raise ValueError("each job must be an object")
     keys = kwargs.pop("keys", None)
+    if keys is not None:
+        if isinstance(keys, (str, bytes, dict)):
+            raise ValueError("keys must match jobs one for one")
+        keys = list(keys)
+        if len(keys) != len(rows):
+            raise ValueError("keys must match jobs one for one")
     return get_pipeline().batch(
-        lambda job: run_job(job), list(jobs), keys=keys, **kwargs)
+        lambda job: run_job(job), rows, keys=keys, **kwargs)
 
 
 def self_test() -> dict[str, Any]:
@@ -1149,7 +1214,15 @@ def speed_proof(count: int = 24, *, workers: int = 8
     owner-interactive job is timed: it must not wait behind the
     backlog. Background still completes (aging).
     """
-    total = max(4, int(count))
+    if isinstance(count, bool) or not isinstance(count, int) \
+            or count < 1:
+        raise ValueError(
+            "count must be a whole number >= 1 (0 is named, "
+            "never defaulted)")
+    if isinstance(workers, bool) or not isinstance(workers, int) \
+            or workers < 1:
+        raise ValueError("workers must be a whole number >= 1")
+    total = max(4, count)
     jobs = synthetic_jobs(total)
     started = time.perf_counter()
     serial = [run_job(job, seam_latency_s=0.02) for job in jobs]
@@ -1247,7 +1320,11 @@ def run_codews_department(action: str, args: str = "",
     Raises ValueError on an unknown action (matching-tool pattern);
     known actions record success/failure into learning.
     """
-    act = (action or "").strip().lower()
+    if not isinstance(action, str) or not action.strip():
+        raise ValueError("action must be a non-empty string")
+    if args is not None and not isinstance(args, str):
+        raise ValueError("args must be a string")
+    act = action.strip().lower().replace("-", "_")
     tail = (args or "").strip()
     started = time.perf_counter()
     try:

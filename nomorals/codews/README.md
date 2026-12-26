@@ -74,3 +74,16 @@ never faked.
 Truly free: nothing filters or moralises what the owner
 computes, patches, explains or runs; controls are owner
 sovereignty, reliability and path-escape defence.
+
+Parity surface (wave 289): `nomorals.codews.query` one
+validated composition — catalog reads create nothing and
+open no repo/execute nothing, caller content and writes
+tenant+owner scoped POST-only at `GET|POST /v1/devon/codews`,
+`python -m nomorals.codews` CLI (legacy doctor|capabilities|
+compute|batch|snapshot|stats|self-test|demo|speed-proof|
+status|qa verbs preserved), plain `codews <verb>`, brain
+`codews_department` parity delegation. Tap walk:
+`python -m nomorals.codews actions` →
+`python -m nomorals.codews status --home ~/.nomorals` →
+`python -m nomorals.codews compute "0.1 + 0.2" --json-out`.
+Tested+pushed, not live-proven.
