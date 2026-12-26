@@ -8146,7 +8146,7 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
              "example": "/life add milestone | shipped the first Devon build | chat",
              "related": "/memories · /decisions · /family"},
     "prefs": {"what": "Learned taste — per-domain descriptor weights learned from explicit approve/disapprove signals, starting at zero. Teach it with like/dislike, rank candidates against what it learned, and pull owner feedback from the representation ledger with learn. State lives in the home's data/preferences.sqlite. Owner-only.",
-              "usage": "/prefs list | show <domain> | like <domain> | axis:value ... | dislike <domain> | axis:value ... | rank <domain> | <label>=axis:value,... | ... | signals [domain] [n] | learn",
+              "usage": "/prefs list | show <domain> | like <domain> | axis:value ... | dislike <domain> | axis:value ... | rank <domain> | <label>=axis:value,... | ... | signals [domain] [n] | learn | status | search <words> | weights [domain] | record <domain> approve|disapprove | axis:value | score <domain> | axis:value | clear <domain> | actions",
               "example": "/prefs like music | genre:afrobeats | energy:high",
               "related": "/review · /play · /dj"},
     "profile": {"what": "Switchable per-person profile — which person a chat runs as: the owner, a household member, Devon, or a custom profile, each with its own locale, timezone, model/provider override and verbosity. The active profile is per chat (default owner); switching one chat never touches another. Member profiles are views over the family roster plus that member's profile.json. Owner-only.",

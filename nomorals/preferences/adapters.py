@@ -88,6 +88,8 @@ def register_adapter(domain: str, adapter: Any) -> None:
     expose ``domain``.  Registration is the only way a new domain's
     item shape is taught; it never carries taste.
     """
+    if not isinstance(domain, str) or not domain.strip():
+        raise ValueError("adapter domain must be a non-blank string")
     if not hasattr(adapter, "describe") or not hasattr(adapter, "extract"):
         raise TypeError("adapter must provide describe() and extract(item)")
     with _REGISTRY_LOCK:

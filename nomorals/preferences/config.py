@@ -33,6 +33,7 @@ call so env changes apply without a restart.
 
 from __future__ import annotations
 
+import math
 import os
 from pathlib import Path
 
@@ -50,9 +51,13 @@ def _float(name: str, default: float) -> float:
     if not raw:
         return default
     try:
-        return float(raw)
+        value = float(raw)
     except ValueError:
         return default
+    # "nan"/"inf" parse as floats but would poison every weight
+    # they touch — a non-finite knob is garbage, named by falling
+    # back to the documented default, never applied.
+    return value if math.isfinite(value) else default
 
 
 def _int(name: str, default: int) -> int:
@@ -107,5 +112,9 @@ def store_path() -> Path:
     explicit = (os.environ.get("NM_PREFS_STORE") or "").strip()
     if explicit:
         return Path(os.path.expanduser(explicit))
-    home = (os.environ.get("NM_HOME") or "").strip() or "~/.nomorals"
+    # Blank NM_HOME falls through to the legacy NOMORALS_HOME and
+    # then ~/.nomorals — never the current directory.
+    home = ((os.environ.get("NM_HOME") or "").strip()
+            or (os.environ.get("NOMORALS_HOME") or "").strip()
+            or "~/.nomorals")
     return Path(os.path.expanduser(home)) / "data" / "preferences.sqlite"

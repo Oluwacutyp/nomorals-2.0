@@ -1017,6 +1017,9 @@ def batch_rank(jobs: Sequence[dict[str, Any]], **kwargs: Any
 
     shared = kwargs.pop("store", None)
     keys = kwargs.pop("keys", None)
+    if isinstance(jobs, str) or not isinstance(jobs, (list, tuple)) \
+            or any(not isinstance(j, dict) for j in jobs):
+        raise ValueError("batch jobs must be a list of objects")
     rows = list(jobs)
     if keys is None:
         keys = [f"{job.get('person_id') or 'owner'}:"
@@ -1054,6 +1057,15 @@ def batch_record(signals: Sequence[dict[str, Any]], *,
     from .feedback import record_signal
     from .store import PreferenceStore
 
+    if isinstance(signals, str) or not isinstance(
+            signals, (list, tuple)) or any(
+            not isinstance(s, dict) for s in signals):
+        raise ValueError("batch signals must be a list of objects")
+    for signal in signals:
+        if "approve" in signal and not isinstance(
+                signal["approve"], bool):
+            raise ValueError(
+                "batch approve must be a boolean")
     own = store is None
     store = store or PreferenceStore()
     rows = list(signals)
@@ -1277,8 +1289,11 @@ def run_preferences_department(action: str, args: str = "",
     Raises ValueError on an unknown action (matching-tool pattern);
     known actions record success/failure into learning.
     """
+    if action is not None and not isinstance(action, str):
+        raise ValueError("preferences department action must be "
+                         "a string")
     act = (action or "").strip().lower()
-    tail = (args or "").strip()
+    tail = args.strip() if isinstance(args, str) else ""
     started = time.perf_counter()
     try:
         if act == "department_status":
@@ -1307,7 +1322,7 @@ def run_preferences_department(action: str, args: str = "",
                     detail="unknown department action",
                     status="errored")
                 raise ValueError(
-                    f"unknown preferences department action {action!r} — "
+                    "unknown preferences department action — "
                     + " | ".join(TOOL_SPEC["department_actions"]))
     except ValueError:
         raise

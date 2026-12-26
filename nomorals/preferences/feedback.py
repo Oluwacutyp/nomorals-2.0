@@ -146,9 +146,17 @@ def record_signal(store: PreferenceStore, domain: str, item: Any,
     Items carrying no descriptor axes → logged, no weights touched.
     Returns ``{"recorded", "domain", "approve", "delta", "updates"}``.
     """
+    if not isinstance(approve, bool):
+        # "false" is truthy — a string verdict must never teach
+        # the store the opposite of what was said.
+        raise ValueError("approve must be a boolean")
+    if not isinstance(item, dict):
+        return {"recorded": False, "domain": domain,
+                "approve": approve, "delta": 0.0, "updates": {},
+                "reason": "item must be a dict"}
     if domain not in DOMAIN_DESCRIPTORS:
         _record_learning("record_signal", False,
-                         f"unknown domain {domain!r}", status="errored")
+                         "unknown domain", status="errored")
         return {"recorded": False, "domain": domain, "approve": bool(approve),
                 "delta": 0.0, "updates": {}, "reason": "unknown domain"}
     adapter = get_adapter(domain)
@@ -225,10 +233,16 @@ def suggest(store: PreferenceStore, domain: str,
     output contains exactly the input items, re-ordered.  Unknown
     domain or no candidates → ``[]``.
     """
+    if isinstance(candidates, str) or (
+            candidates is not None and not isinstance(
+                candidates, (list, tuple))):
+        # A bare string would char-split into fake candidates.
+        raise ValueError(
+            "candidates must be a list, not a bare string")
     if not candidates or domain not in DOMAIN_DESCRIPTORS:
         if candidates:
             _record_learning("suggest", False,
-                             f"unknown domain {domain!r}",
+                             "unknown domain",
                              status="errored")
         return []
     # Weights fetched ONCE for the named person. The old code called
@@ -271,6 +285,9 @@ def learn_from_representation(store: PreferenceStore,
     """
     if ledger_entries is None:
         return {"recorded": 0, "skipped": 0, "details": []}
+    if isinstance(ledger_entries, (str, bytes)):
+        raise ValueError(
+            "ledger entries must be a list, not a bare string")
     entries: list[Any] = []
     if isinstance(ledger_entries, list):
         entries = ledger_entries

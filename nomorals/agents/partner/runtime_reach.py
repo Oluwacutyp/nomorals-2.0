@@ -5969,35 +5969,6 @@ class RuntimeReachMixin:
             return "no event matching — /life list shows ids."
         return str(out.get("error") or "life failed")
 
-    def _prefs_store(self) -> Any:
-        """PreferenceStore on the durable home path (preferences wiring)."""
-        from ...preferences.store import PreferenceStore
-
-        data = self.context.settings.home_path / "data"
-        data.mkdir(parents=True, exist_ok=True)
-        return PreferenceStore(str(data / "preferences.sqlite"))
-
-    @staticmethod
-    def _prefs_parse_pairs(fields: list[str]) -> dict[str, Any] | None:
-        """``axis:value`` fields → item dict (repeat axis → list)."""
-        item: dict[str, Any] = {}
-        for field in fields:
-            if ":" not in field:
-                return None
-            axis, _, value = field.partition(":")
-            axis = axis.strip().lower()
-            value = value.strip()
-            if not axis or not value:
-                return None
-            if axis in item:
-                if isinstance(item[axis], list):
-                    item[axis].append(value)
-                else:
-                    item[axis] = [item[axis], value]
-            else:
-                item[axis] = value
-        return item
-
     def _control_profile(self, tail: str, *, chat_key: str = "") -> str:
         """Profiles: /profile list|show|switch|create|delete.
 
@@ -6081,197 +6052,247 @@ class RuntimeReachMixin:
     def _control_prefs(self, tail: str, *, chat_key: str = "") -> str:
         """Preferences: /prefs list|show|like|dislike|rank|signals|learn.
 
-        The audit gap R1-18 organ (nomorals/preferences/) had zero
-        consumers — Devon never learned what the owner likes. This
-        is its surface, and its first consumer: ``like``/``dislike``
-        record explicit approve/disapprove signals through
-        ``record_signal`` (approve +1.0, disapprove -1.5), and
-        ``rank`` re-orders owner-supplied candidates with
-        ``suggest`` — the feedback module's own contract (rank
-        supplied candidates, never invent them). Weights start at
-        zero and only move on real signals. ``learn`` pulls owner
-        feedback out of the representation ledger through
-        ``learn_from_representation``. State lives in
-        <home>/data/preferences.sqlite (the organ's own durable
-        store; the Mongo sidecar port is a cutover concern).
-        Owner-only: the kind is absent from PUBLIC_COMMANDS, so
-        caller_may_run denies non-owners before this runs.
+        Wave 229: every verb delegates to the one composed
+        ``preferences_query`` over the home's
+        data/preferences.sqlite; legacy text shapes are rebuilt
+        here, and plain-words parity verbs (status/actions/search/
+        weights/adapters/capabilities/config/health/record/score/
+        clear) speak the same query on Telegram and WhatsApp.
+        Reads create nothing; a like/dislike records an explicit
+        signal (approve/disapprove deltas are the owner's
+        ``NM_PREFS_*`` knobs, never hardcoded here); weights start
+        at zero and only move on real signals.  Owner-only: the
+        kind is absent from PUBLIC_COMMANDS, so caller_may_run
+        denies non-owners before this runs.
         """
-        from ...preferences.feedback import (
-            learn_from_representation,
-            record_signal,
-            suggest,
-        )
-        from ...preferences.store import DOMAIN_DESCRIPTORS
+        from ...preferences.query import preferences_query
+        from ...preferences.service import parse_pairs
 
         usage = ("usage: /prefs list | show <domain> | like <domain> "
                  "| axis:value ... | dislike <domain> | axis:value ... "
                  "| rank <domain> | <label>=axis:value,... | ... "
-                 "| signals [domain] [n] | learn")
+                 "| signals [domain] [n] | learn | status | search "
+                 "<words> | weights [domain] | record <domain> "
+                 "approve|disapprove | axis:value | score <domain> "
+                 "| axis:value | clear <domain> | actions")
         parts = (tail or "").strip().split(None, 1)
-        verb = parts[0].lower() if parts else "list"
+        verb = parts[0].lower().replace("-", "_") if parts else "list"
         rest = parts[1] if len(parts) > 1 else ""
-        try:
-            store = self._prefs_store()
-        except Exception as exc:  # noqa: BLE001 - prefs never break chat
-            return f"preferences unavailable: {exc}"
-        try:
-            if verb in ("list", ""):
-                lines = ["preferences (learned weights):"]
-                any_learned = False
-                for domain in store.domains():
-                    weights = store.get_weights(domain)
-                    learned = sum(
-                        1 for bucket in weights.values()
-                        for w in bucket.values() if w != 0.0)
-                    count = len(store.signals(domain))
-                    if learned:
-                        any_learned = True
-                    lines.append(f"  {domain}: {learned} learned "
-                                 f"weight(s), {count} signal(s)")
-                if not any_learned:
-                    lines.append("no learned weights yet — /prefs like "
-                                 "<domain> | axis:value ... teaches it.")
-                return "\n".join(lines)
-            if verb == "show":
-                domain = rest.strip().split()[0] if rest.strip() else ""
-                if domain not in DOMAIN_DESCRIPTORS:
-                    return ("unknown domain "
-                            f"{domain!r} — known: "
-                            + ", ".join(store.domains()))
-                descriptor = store.describe(domain) or {}
-                weights = store.get_weights(domain)
-                lines = [f"{domain} — "
-                         + ", ".join(descriptor.get("axes", []))]
-                shown = False
-                for axis in descriptor.get("axes", []):
-                    for value, weight in sorted(
-                            weights.get(axis, {}).items()):
-                        if weight != 0.0:
-                            lines.append(f"  {axis}:{value} "
-                                         f"{weight:+.1f}")
-                            shown = True
-                if not shown:
-                    lines.append("no learned weights yet — /prefs like "
-                                 f"{domain} | axis:value ... teaches it.")
-                return "\n".join(lines)
-            if verb in ("like", "dislike"):
-                fields = [f.strip() for f in rest.split("|")]
-                domain = fields[0] if fields else ""
-                if domain not in DOMAIN_DESCRIPTORS:
-                    return ("unknown domain "
-                            f"{domain!r} — known: "
-                            + ", ".join(store.domains())
-                            + "\n" + usage)
-                item = self._prefs_parse_pairs(fields[1:])
-                if not item:
-                    return ("usage: /prefs " + verb + " <domain> "
-                            "| axis:value [| axis:value ...]")
-                descriptor = store.describe(domain) or {}
-                unknown = [a for a in item
-                           if a not in descriptor.get("axes", [])]
-                if unknown:
-                    return ("unknown axis for " + domain + ": "
-                            + ", ".join(unknown) + " — known axes: "
-                            + ", ".join(descriptor.get("axes", [])))
-                result = record_signal(
-                    store, domain, item, verb == "like", source="chat")
-                lines = [f"recorded: {domain} — "
-                         + ("approve (+1.0)" if verb == "like"
-                            else "disapprove (-1.5)")]
-                for axis, values in sorted(
-                        result.get("updates", {}).items()):
-                    for value, weight in sorted(values.items()):
-                        lines.append(f"  {axis}:{value} now {weight:+.1f}")
-                if not result.get("updates"):
-                    lines.append("no known axes in the item — nothing "
-                                 "learned (signal logged).")
-                return "\n".join(lines)
-            if verb == "rank":
-                fields = [f.strip() for f in rest.split("|")]
-                domain = fields[0] if fields else ""
-                if domain not in DOMAIN_DESCRIPTORS:
-                    return ("unknown domain "
-                            f"{domain!r} — known: "
-                            + ", ".join(store.domains())
-                            + "\n" + usage)
-                if len(fields) < 2:
-                    return ("usage: /prefs rank <domain> "
-                            "| <label>=axis:value,... | ...")
-                candidates: list[dict[str, Any]] = []
-                for index, field in enumerate(fields[1:], 1):
-                    label, sep, axes_text = field.partition("=")
-                    if not sep:
-                        axes_text = label
-                        label = f"candidate {index}"
-                    pairs = [p.strip() for p in axes_text.split(",")
-                             if p.strip()]
-                    item = self._prefs_parse_pairs(pairs)
-                    if item is None:
-                        return ("bad candidate "
-                                f"{field!r} — use "
-                                "axis:value,axis:value")
-                    item["title"] = label.strip()
-                    candidates.append(item)
-                ranked = suggest(store, domain, candidates)
-                lines = [f"ranked ({domain}):"]
-                for position, row in enumerate(ranked, 1):
-                    item = row["item"]
-                    lines.append(f"  {position}. {item.get('title', '?')} "
-                                 f"— {row['score']:+.1f}")
-                return "\n".join(lines)
-            if verb == "signals":
-                domain = None
-                limit = 5
-                for token in rest.split():
-                    if token.isdigit():
-                        limit = max(1, int(token))
-                    elif domain is None:
-                        domain = token
-                if domain is not None and domain not in DOMAIN_DESCRIPTORS:
-                    return ("unknown domain "
-                            f"{domain!r} — known: "
-                            + ", ".join(store.domains()))
-                rows = store.signals(domain)
-                if not rows:
-                    return "no signals yet — /prefs like teaches it."
-                import datetime as _dt
-                import json as _json
 
-                wat = _dt.timezone(_dt.timedelta(hours=1))
-                lines = [f"signals ({len(rows)}"
-                         + (f" — {domain}" if domain else "") + "):"]
-                for row in rows[-limit:][::-1]:
-                    when = _dt.datetime.fromtimestamp(
-                        float(row.get("created_at") or 0),
-                        tz=wat).strftime("%Y-%m-%d %H:%M")
-                    verdict = ("approve" if row.get("approve")
-                               else "disapprove")
-                    item_text = _json.dumps(
-                        row.get("item") or {}, ensure_ascii=False)[:120]
-                    lines.append(f"  {when} {row.get('domain', '')} "
-                                 f"{verdict} {row.get('delta', 0.0):+.1f} "
-                                 f"[{row.get('source', '')}] {item_text}")
-                return "\n".join(lines)
-            if verb == "learn":
-                from ...cognition.representation import _ledger_for
+        def run(qaction: str, **fields: Any) -> dict[str, Any]:
+            return preferences_query(
+                qaction, context=self.context, limit=1_000_000,
+                **fields)
 
-                settings = getattr(self.context, "settings", None)
-                ledger = _ledger_for(settings)
-                result = learn_from_representation(
-                    store, ledger.recent(limit=200))
-                out = (f"learned from the representation ledger: "
-                       f"recorded {result.get('recorded', 0)}, "
-                       f"skipped {result.get('skipped', 0)}.")
-                if not result.get("recorded"):
-                    out += ("\n  nothing carried a preference domain + "
-                            "owner feedback yet — the ledger only learns "
-                            "once actions carry metadata.domain and "
-                            "feedback is recorded on them.")
-                return out
-            return usage
-        except (ValueError, KeyError) as exc:
-            return str(exc)
+        def failed(out: dict[str, Any]) -> str:
+            if out.get("error_kind") == "not_found":
+                return ("unknown domain — known: books, food, "
+                        "games, media, music, news, search, travel")
+            return str(out.get("error") or "preferences failed")
+
+        if verb in ("list", ""):
+            out = run("list")
+            if not out.get("ok"):
+                return failed(out)
+            lines = ["preferences (learned weights):"]
+            any_learned = False
+            for row in out["domains"]:
+                if row["learned_weights"]:
+                    any_learned = True
+                lines.append(
+                    f"  {row['domain']}: {row['learned_weights']} "
+                    f"learned weight(s), {row['signals']} signal(s)")
+            if not any_learned:
+                lines.append("no learned weights yet — /prefs like "
+                             "<domain> | axis:value ... teaches it.")
+            return "\n".join(lines)
+        if verb == "show":
+            domain = rest.strip().split()[0] if rest.strip() else ""
+            if not domain:
+                return usage
+            out = run("show", domain=domain)
+            if not out.get("ok"):
+                return failed(out)
+            lines = [f"{out['domain']} — " + ", ".join(out["axes"])]
+            shown = False
+            for axis in out["axes"]:
+                for value, weight in sorted(
+                        out["weights"].get(axis, {}).items()):
+                    if weight != 0.0:
+                        lines.append(f"  {axis}:{value} "
+                                     f"{weight:+.1f}")
+                        shown = True
+            if not shown:
+                lines.append("no learned weights yet — /prefs like "
+                             f"{out['domain']} | axis:value ... "
+                             "teaches it.")
+            return "\n".join(lines)
+        if verb in ("like", "dislike", "record", "score"):
+            fields = [f.strip() for f in rest.split("|")]
+            domain = fields[0] if fields else ""
+            approve = verb == "like"
+            pair_fields = fields[1:]
+            if verb == "record":
+                head = domain.split()
+                if len(head) != 2 or head[1].lower() not in (
+                        "approve", "disapprove", "like", "dislike"):
+                    return ("usage: /prefs record <domain> "
+                            "approve|disapprove | axis:value ...")
+                domain = head[0]
+                approve = head[1].lower() in ("approve", "like")
+            if not domain:
+                return usage
+            item = parse_pairs(pair_fields)
+            if not item:
+                return ("usage: /prefs " + verb + " <domain> "
+                        "| axis:value [| axis:value ...]")
+            # Legacy chat refusal: an axis the domain does not
+            # name is refused before anything is recorded (the
+            # service/brain noop shape stays theirs).
+            from ...preferences.store import DOMAIN_DESCRIPTORS
+
+            if verb in ("like", "dislike", "record") \
+                    and domain in DOMAIN_DESCRIPTORS:
+                axes = DOMAIN_DESCRIPTORS[domain]["axes"]
+                if any(key not in axes for key in item):
+                    return ("unknown axis for " + domain
+                            + " — known axes: " + ", ".join(axes))
+            qfields: dict[str, Any] = {"domain": domain, "item": item}
+            if verb == "record":
+                qfields.update(approve=approve, source="chat")
+            elif verb in ("like", "dislike"):
+                qfields["source"] = "chat"
+            out = run(verb, **qfields)
+            if not out.get("ok"):
+                return failed(out)
+            if verb == "score":
+                return str(out.get("reply") or "")
+            lines = [f"recorded: {out['domain']} — "
+                     + ("approve" if out["approve"]
+                        else "disapprove")
+                     + f" ({float(out['delta'] or 0):+.1f})"]
+            for axis, values in sorted(out["updates"].items()):
+                for value, weight in sorted(values.items()):
+                    lines.append(f"  {axis}:{value} now "
+                                 f"{weight:+.1f}")
+            if not out["updates"]:
+                lines.append("no known axes in the item — nothing "
+                             "learned (signal logged).")
+            return "\n".join(lines)
+        if verb == "rank":
+            fields = [f.strip() for f in rest.split("|")]
+            domain = fields[0] if fields else ""
+            if not domain or len(fields) < 2:
+                return ("usage: /prefs rank <domain> "
+                        "| <label>=axis:value,... | ...")
+            candidates: list[dict[str, Any]] = []
+            for index, field in enumerate(fields[1:], 1):
+                label, sep, axes_text = field.partition("=")
+                if not sep:
+                    axes_text = label
+                    label = f"candidate {index}"
+                pairs = [p.strip() for p in axes_text.split(",")
+                         if p.strip()]
+                item = parse_pairs(pairs)
+                if item is None:
+                    return ("bad candidate — use "
+                            "axis:value,axis:value")
+                item["title"] = label.strip()
+                candidates.append(item)
+            out = run("rank", domain=domain, candidates=candidates)
+            if not out.get("ok"):
+                return failed(out)
+            lines = [f"ranked ({out['domain']}):"]
+            for position, row in enumerate(out["ranked"], 1):
+                item = row["item"]
+                lines.append(f"  {position}. {item.get('title', '?')} "
+                             f"— {row['score']:+.1f}")
+            return "\n".join(lines)
+        if verb == "signals":
+            domain = None
+            limit = 5
+            for token in rest.split():
+                if token.isdigit():
+                    limit = int(token)
+                    if limit < 1:
+                        return usage
+                elif domain is None:
+                    domain = token
+                else:
+                    return usage
+            qfields = {"domain": domain} if domain else {}
+            out = run("signals", **qfields)
+            if not out.get("ok"):
+                return failed(out)
+            rows = out["signals"]
+            if not rows:
+                return "no signals yet — /prefs like teaches it."
+            import datetime as _dt
+            import json as _json
+
+            wat = _dt.timezone(_dt.timedelta(hours=1))
+            lines = [f"signals ({out['total']}"
+                     + (f" — {out['domain']}"
+                        if out.get("domain") else "") + "):"]
+            for row in rows[-limit:][::-1]:
+                when = _dt.datetime.fromtimestamp(
+                    float(row.get("created_at") or 0),
+                    tz=wat).strftime("%Y-%m-%d %H:%M")
+                verdict = ("approve" if row.get("approve")
+                           else "disapprove")
+                item_text = _json.dumps(
+                    row.get("item") or {}, ensure_ascii=False)[:120]
+                lines.append(f"  {when} {row.get('domain', '')} "
+                             f"{verdict} {row.get('delta', 0.0):+.1f} "
+                             f"[{row.get('source', '')}] {item_text}")
+            return "\n".join(lines)
+        if verb == "learn":
+            out = run("learn")
+            if not out.get("ok"):
+                return failed(out)
+            text = (f"learned from the representation ledger: "
+                    f"recorded {out.get('recorded', 0)}, "
+                    f"skipped {out.get('skipped', 0)}.")
+            if not out.get("recorded"):
+                text += ("\n  nothing carried a preference domain + "
+                         "owner feedback yet — the ledger only learns "
+                         "once actions carry metadata.domain and "
+                         "feedback is recorded on them.")
+            return text
+        if verb == "clear":
+            domain = rest.strip().split()[0] if rest.strip() else ""
+            if not domain:
+                return usage
+            # The chat verb itself is the owner's explicit erase
+            # intent; the query still requires confirm.
+            out = run("clear", domain=domain, confirm=True)
+            if not out.get("ok"):
+                return failed(out)
+            return str(out.get("reply") or "")
+        if verb == "search":
+            if not rest.strip():
+                return "usage: /prefs search <words>"
+            out = run("search", query=rest.strip())
+            if not out.get("ok"):
+                return failed(out)
+            return str(out.get("reply") or "")
+        if verb == "weights":
+            domain = rest.strip().split()[0] if rest.strip() else ""
+            out = run("weights",
+                      **({"domain": domain} if domain else {}))
+            if not out.get("ok"):
+                return failed(out)
+            return str(out.get("reply") or "")
+        if verb in ("status", "actions", "adapters",
+                    "capabilities", "config", "health", "metrics",
+                    "learning", "department", "qa", "doctor"):
+            out = run(verb, query=rest.strip()) \
+                if verb in ("actions", "adapters",
+                            "capabilities") else run(verb)
+            if not out.get("ok"):
+                return failed(out)
+            return str(out.get("reply") or "")
+        return usage
 
     def _presence_watch_store(self) -> Any:
         """PresenceWatchStore on the durable home path."""

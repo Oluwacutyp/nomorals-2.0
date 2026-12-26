@@ -29,6 +29,16 @@ them.
 - CLI / standalone: `python -m nomorals.preferences
   [doctor|capabilities|teach-rank|batch|stats|self-test|demo|
   speed-proof|status|qa]`.
+- Composed query (wave 229): `preferences_query` — 27 actions
+  (status/home/actions/list/search/show/weights/signals/adapters/
+  capabilities/config/health/metrics/learning/department/qa/doctor
+  reads paged, creating nothing; like/dislike/record/rank/
+  reader_rank/score/learn/clear/batch_record/batch_rank POST-only)
+  behind `GET/POST /v1/devon/preferences`, with the brain tool,
+  `nm prefs` CLI and `/prefs` chat board delegating to it.
+  Validation before the store; ambiguous domain/axis prefixes
+  named; corrupt JSON quarantined by name, corrupt SQLite named
+  and left untouched; per-person scoping fail-closed.
 
 ## Specialists
 

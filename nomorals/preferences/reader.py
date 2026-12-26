@@ -39,6 +39,7 @@ adopt the same one-call hook.
 from __future__ import annotations
 
 import logging
+import math
 import os
 import threading
 from typing import Any, Callable
@@ -135,7 +136,10 @@ def score_adjustment(domain: str, item: Any, *,
     its list; :func:`rank_candidates` handles that guard).
     """
     try:
-        effective_mode = (mode or config.reader_mode()).strip().lower()
+        effective_mode = (mode or config.reader_mode()).strip().lower() \
+            if isinstance(mode, str) or mode is None else ""
+        if effective_mode not in ("boost", "filter", "off"):
+            return 0.0  # garbage mode is no nudge, never boost
         if effective_mode == "off":
             return 0.0
         learned = preference_score(domain, item, store=store,
@@ -145,6 +149,12 @@ def score_adjustment(domain: str, item: Any, *,
         if effective_mode == "filter" \
                 and learned <= config.filter_threshold():
             return None
+        if weight is not None and (isinstance(weight, bool)
+                                   or not isinstance(
+                                       weight, (int, float))
+                                   or not math.isfinite(
+                                       float(weight))):
+            return 0.0
         scale = config.reader_weight() if weight is None else float(weight)
         adjustment = scale * learned
         clamp = config.reader_max_adj()
@@ -173,12 +183,18 @@ def rank_candidates(domain: str, candidates: list[Any], *,
     never returns an empty list for non-empty input.  Any failure
     returns the input order unchanged.
     """
-    items = list(candidates or [])
+    if isinstance(candidates, str) or not isinstance(
+            candidates, (list, tuple)):
+        return []  # bare string would char-split; garbage is empty
+    items = list(candidates)
     if len(items) < 2:
         return items
     try:
-        effective_mode = (mode or config.reader_mode()).strip().lower()
-        if effective_mode == "off" or domain not in DOMAIN_DESCRIPTORS:
+        effective_mode = (mode or config.reader_mode()).strip().lower() \
+            if isinstance(mode, str) or mode is None else ""
+        if effective_mode not in ("boost", "filter", "off") \
+                or effective_mode == "off" \
+                or domain not in DOMAIN_DESCRIPTORS:
             return items
         resolved = _resolve_store(store)
         if resolved is None:

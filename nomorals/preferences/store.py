@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import sqlite3
 import tempfile
@@ -156,6 +157,14 @@ def extract_axis_values(item: Any, domain: str) -> dict[str, list[str]]:
         values = raw if isinstance(raw, (list, tuple)) else [raw]
         seen: list[str] = []
         for value in values:
+            # A nested dict/list or a bool on an axis is garbage,
+            # never stringified into a learned value like
+            # "{'x': 1}" or "true".
+            if isinstance(value, (dict, list, tuple, bool)):
+                continue
+            if isinstance(value, float) \
+                    and not math.isfinite(value):
+                continue
             norm = _normalise_value(value)
             if norm and norm not in seen:
                 seen.append(norm)
@@ -192,6 +201,28 @@ CREATE TABLE IF NOT EXISTS preference_signals (
 #: item 3). A profile's person_id is its family person id, or
 #: "owner" / "devon" for the built-ins.
 DEFAULT_PERSON_ID = "owner"
+
+
+def _person_id(value: Any) -> str:
+    """One person's id, fail-closed: ``None`` is the owner
+    default, an explicitly blank or non-string id is refused —
+    never silently folded into the owner, which would leak one
+    person's taste into another's."""
+    if value is None:
+        return DEFAULT_PERSON_ID
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("person_id must be a non-blank string")
+    return value.strip()
+
+
+def _finite_delta(value: Any) -> float:
+    """A weight delta: finite, never a bool (``True`` is not
+    ``+1.0`` of taste) and never NaN/inf poisoning the store."""
+    if isinstance(value, bool) or not isinstance(
+            value, (int, float)) \
+            or not math.isfinite(float(value)):
+        raise ValueError("delta must be a finite number")
+    return float(value)
 
 
 class PreferenceStore:
@@ -343,6 +374,24 @@ class PreferenceStore:
             _log.debug("preferences person migration skipped: %s", exc)
 
     # ── JSON backend ─────────────────────────────────────────────
+    def _quarantine_corrupt(self) -> None:
+        """Preserve corrupt evidence by name instead of silently
+        starting empty and overwriting it on the next save."""
+        self.recovered_from_corruption = True
+        stamp = int(time.time())
+        for suffix in range(100):
+            backup = f"{self.path}.corrupt-{stamp}" + (
+                f"-{suffix}" if suffix else "")
+            if os.path.exists(backup):
+                continue
+            try:
+                os.replace(str(self.path), backup)
+                self.corrupt_backup = backup
+            except OSError:
+                self.corrupt_backup = ""
+            return
+        self.corrupt_backup = ""
+
     def _load_json(self) -> None:
         if not self.path:
             return
@@ -352,19 +401,32 @@ class PreferenceStore:
         except FileNotFoundError:
             return
         except (OSError, ValueError):
-            # Corrupt store: preserve the evidence instead of silently
-            # starting empty and overwriting it on the next save.
-            self.recovered_from_corruption = True
-            try:
-                backup = f"{self.path}.corrupt-{int(time.time())}"
-                os.replace(str(self.path), backup)
-                self.corrupt_backup = backup
-            except OSError:
-                self.corrupt_backup = ""
+            self._quarantine_corrupt()
             return
-        if not isinstance(raw, dict):
+        # A parseable but wrong-shaped store (a list, garbage
+        # weight leaves, non-list signals) is corrupt too: it is
+        # quarantined and named, never silently read as an empty
+        # taste store with fabricated zeros.
+        weights = raw.get("weights", {}) if isinstance(raw, dict) \
+            else None
+        signals = raw.get("signals", []) if isinstance(raw, dict) \
+            else None
+        shape_ok = isinstance(weights, dict) \
+            and isinstance(signals, list) \
+            and all(isinstance(s, dict) for s in signals)
+        if shape_ok:
+            stack = [weights]
+            while stack and shape_ok:
+                node = stack.pop()
+                if isinstance(node, dict):
+                    stack.extend(node.values())
+                elif isinstance(node, bool) or not isinstance(
+                        node, (int, float)) \
+                        or not math.isfinite(float(node)):
+                    shape_ok = False
+        if not shape_ok:
+            self._quarantine_corrupt()
             return
-        weights = raw.get("weights") or {}
         if isinstance(weights, dict):
             # Person-keyed shape: {person: {domain: {axis: {value: w}}}}.
             # Legacy shape (domain-keyed, pre-person_id) reads as the
@@ -388,9 +450,7 @@ class PreferenceStore:
                                     str(person), {}).setdefault(
                                     str(domain), {}).setdefault(
                                     str(axis), {})[str(value)] = float(weight)
-        signals = raw.get("signals") or []
-        if isinstance(signals, list):
-            self._signals = [s for s in signals if isinstance(s, dict)]
+        self._signals = list(signals)
 
     def _save_json(self) -> None:
         if not self._is_json or not self.path:
@@ -440,7 +500,7 @@ class PreferenceStore:
         """
         if domain not in DOMAIN_DESCRIPTORS:
             return {}
-        person = (person_id or DEFAULT_PERSON_ID).strip() or DEFAULT_PERSON_ID
+        person = _person_id(person_id)
         with self._lock:
             cached = self._weights_cache.get((domain, person))
             if cached is not None:
@@ -494,7 +554,7 @@ class PreferenceStore:
                    person_id: str = DEFAULT_PERSON_ID) -> float:
         """Weight for one (domain, axis, value).  0.0 when unseen."""
         norm = _normalise_value(value)
-        person = (person_id or DEFAULT_PERSON_ID).strip() or DEFAULT_PERSON_ID
+        person = _person_id(person_id)
         if self._is_json:
             with self._lock:
                 return float(self._weights.get(person, {}).get(domain, {})
@@ -520,13 +580,14 @@ class PreferenceStore:
         (returns the current weight, 0.0) — the store never learns a
         dimension the descriptor does not name.
         """
+        delta = _finite_delta(delta)
         descriptor = DOMAIN_DESCRIPTORS.get(domain)
         if descriptor is None or axis not in descriptor["axes"]:
             return 0.0
         norm = _normalise_value(value)
         if not norm:
             return 0.0
-        person = (person_id or DEFAULT_PERSON_ID).strip() or DEFAULT_PERSON_ID
+        person = _person_id(person_id)
         with self._lock:
             if self._is_json:
                 bucket = self._weights.setdefault(person, {}).setdefault(
@@ -567,11 +628,13 @@ class PreferenceStore:
         reverse). SQLite now does it in a single transaction; JSON
         in a single atomic save. Returns ``{axis: {value: new}}``.
         """
+        delta = _finite_delta(delta)
+        if not isinstance(approve, bool):
+            raise ValueError("approve must be a boolean")
         descriptor = DOMAIN_DESCRIPTORS.get(domain)
         if descriptor is None:
             return {}
-        person = (person_id or DEFAULT_PERSON_ID).strip() \
-            or DEFAULT_PERSON_ID
+        person = _person_id(person_id)
         clean: list[tuple[str, str]] = []
         for axis, axis_values in values.items():
             if axis not in descriptor["axes"]:
@@ -651,6 +714,8 @@ class PreferenceStore:
         ``_domain_summary`` used to load every signal row once per
         domain — 8 full scans to render one status frame.
         """
+        if person_id is not None:
+            person_id = _person_id(person_id)
         counts = {domain: 0 for domain in DOMAIN_DESCRIPTORS}
         if self._is_json:
             with self._lock:
@@ -691,7 +756,10 @@ class PreferenceStore:
     def log_signal(self, domain: str, item: Any, approve: bool,
                    delta: float, source: str = "",
                    person_id: str = DEFAULT_PERSON_ID) -> None:
-        person = (person_id or DEFAULT_PERSON_ID).strip() or DEFAULT_PERSON_ID
+        delta = _finite_delta(delta)
+        if not isinstance(approve, bool):
+            raise ValueError("approve must be a boolean")
+        person = _person_id(person_id)
         try:
             item_json = json.dumps(item, default=str, ensure_ascii=False)[:2000]
         except (TypeError, ValueError):
@@ -728,6 +796,8 @@ class PreferenceStore:
         ``person_id=None`` reads every person's signals (audit);
         the default is the owner's only.
         """
+        if person_id is not None:
+            person_id = _person_id(person_id)
         if self._is_json:
             with self._lock:
                 rows = list(self._signals)
@@ -813,7 +883,9 @@ class PreferenceStore:
                     if not isinstance(values, dict):
                         continue
                     for value, weight in values.items():
-                        if isinstance(weight, (int, float)):
+                        if isinstance(weight, (int, float)) \
+                                and not isinstance(weight, bool) \
+                                and math.isfinite(float(weight)):
                             store.update_weight(domain, axis, value,
                                                 float(weight), person)
         # Restore the signal log too — to_dict exports it, and a
@@ -837,11 +909,21 @@ class PreferenceStore:
                         " approve, delta, source, person_id, created_at)"
                         " VALUES (?, ?, ?, ?, ?, ?, ?)",
                         (str(entry.get("domain", "")), item_json,
-                         1 if entry.get("approve") else 0,
-                         float(entry.get("delta") or 0.0),
+                         1 if entry.get("approve") is True else 0,
+                         float(entry["delta"]) if isinstance(
+                             entry.get("delta"), (int, float))
+                         and not isinstance(entry.get("delta"), bool)
+                         and math.isfinite(float(entry["delta"]))
+                         else 0.0,
                          str(entry.get("source", "")),
                          str(entry.get("person_id") or person),
-                         float(entry.get("created_at") or time.time())))
+                         float(entry["created_at"]) if isinstance(
+                             entry.get("created_at"), (int, float))
+                         and not isinstance(
+                             entry.get("created_at"), bool)
+                         and math.isfinite(
+                             float(entry["created_at"]))
+                         else time.time()))
             store._conn.commit()
         return store
 
@@ -855,7 +937,7 @@ class PreferenceStore:
         """
         if domain not in DOMAIN_DESCRIPTORS:
             return {"weights": 0, "signals": 0}
-        person = (person_id or DEFAULT_PERSON_ID).strip() or DEFAULT_PERSON_ID
+        person = _person_id(person_id)
         with self._lock:
             if self._is_json:
                 weights = sum(len(v) for v in

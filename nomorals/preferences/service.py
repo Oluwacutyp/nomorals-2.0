@@ -39,9 +39,12 @@ VERBS = ("status", "list", "show", "like", "dislike", "record",
 
 def parse_pairs(fields: list[str]) -> dict[str, Any] | None:
     """``axis:value`` fields -> item dict (repeat axis -> list)."""
+    if isinstance(fields, str) or not isinstance(
+            fields, (list, tuple)):
+        return None
     item: dict[str, Any] = {}
     for field in fields:
-        if ":" not in field:
+        if not isinstance(field, str) or ":" not in field:
             return None
         axis, _, value = field.partition(":")
         axis, value = axis.strip().lower(), value.strip()
@@ -74,12 +77,24 @@ class PreferencesService:
         never pollute the owner's (profile-runtime Track B).
         """
         ensure_domain_adapters()
-        self.person_id = (person_id or DEFAULT_PERSON_ID).strip() \
-            or DEFAULT_PERSON_ID
+        # Fail-closed scoping: an explicitly blank or non-string
+        # person id is refused by name, never silently folded
+        # into the owner (that would leak one person's taste
+        # into another's).  Only None means the owner default.
+        if person_id is None:
+            person_id = DEFAULT_PERSON_ID
+        if not isinstance(person_id, str) or not person_id.strip():
+            raise ValueError(
+                "person_id must be a non-blank string")
+        self.person_id = person_id.strip()
         if store is not None:
             self.store = store
             self.path = getattr(store, "path", None)
         else:
+            if path is not None and (not isinstance(path, str)
+                                     or not path.strip()):
+                raise ValueError(
+                    "path must be a non-blank string")
             resolved = path or str(config.store_path())
             if resolved != ":memory:" and not resolved.endswith(".json"):
                 from pathlib import Path
@@ -88,9 +103,16 @@ class PreferencesService:
             self.path = resolved
 
     # ── helpers ──────────────────────────────────────────────────
+    @staticmethod
+    def _domain(domain: Any) -> str:
+        """A domain ref as text; garbage types read as unknown,
+        never crash on ``.strip`` and never echo back."""
+        return domain.strip().lower() \
+            if isinstance(domain, str) else ""
+
     def _unknown_domain(self, domain: str) -> dict[str, Any]:
         return {"ok": False,
-                "error": f"unknown domain {domain!r} — known: "
+                "error": "unknown domain — known: "
                          + ", ".join(sorted(DOMAIN_DESCRIPTORS)),
                 "domains": sorted(DOMAIN_DESCRIPTORS)}
 
@@ -175,7 +197,7 @@ class PreferencesService:
                             for d in domains]}
 
     def show(self, domain: str) -> dict[str, Any]:
-        domain = (domain or "").strip().lower()
+        domain = self._domain(domain)
         if domain not in DOMAIN_DESCRIPTORS:
             return self._unknown_domain(domain)
         summary = self._domain_summary(domain)
@@ -208,14 +230,22 @@ class PreferencesService:
 
     def record(self, domain: str, item: Any, approve: bool, *,
                source: str = "service") -> dict[str, Any]:
-        domain = (domain or "").strip().lower()
+        domain = self._domain(domain)
         if domain not in DOMAIN_DESCRIPTORS:
             return self._unknown_domain(domain)
         if not isinstance(item, dict) or not item:
             return {"ok": False,
                     "error": "item must be a non-empty dict of "
                              "axis:value pairs or a consumer item shape"}
-        result = record_signal(self.store, domain, item, bool(approve),
+        if not isinstance(approve, bool):
+            # "false" is truthy in Python — a string verdict must
+            # never teach the store the opposite of what was said.
+            return {"ok": False,
+                    "error": "approve must be a boolean"}
+        if not isinstance(source, str) or not source.strip():
+            return {"ok": False,
+                    "error": "source must be a non-blank string"}
+        result = record_signal(self.store, domain, item, approve,
                                source=source, person_id=self.person_id)
         verb = "approve" if approve else "disapprove"
         lines = [f"│ {verb} ({result['delta']:+.2f}) · {domain} · "
@@ -245,12 +275,22 @@ class PreferencesService:
     def rank(self, domain: str, candidates: list[Any], *,
              limit: int = 0) -> dict[str, Any]:
         """Rank supplied candidates by learned taste (never invents)."""
-        domain = (domain or "").strip().lower()
+        domain = self._domain(domain)
         if domain not in DOMAIN_DESCRIPTORS:
             return self._unknown_domain(domain)
-        rows = suggest(self.store, domain, list(candidates or []),
+        if isinstance(candidates, str) or not isinstance(
+                candidates, (list, tuple)):
+            return {"ok": False,
+                    "error": "candidates must be a list, "
+                             "not a bare string"}
+        if isinstance(limit, bool) or not isinstance(limit, int) \
+                or limit < 0:
+            return {"ok": False,
+                    "error": "limit must be an integer >= 0 "
+                             "(0 = configured/unlimited)"}
+        rows = suggest(self.store, domain, list(candidates),
                        person_id=self.person_id)
-        effective = int(limit or 0) or config.rank_limit()
+        effective = limit or config.rank_limit()
         shown = rows[:effective] if effective > 0 else rows
         lines = []
         for position, row in enumerate(shown, 1):
@@ -272,12 +312,17 @@ class PreferencesService:
                              "command": f"/prefs show {domain}"}]}
 
     def signals(self, domain: str = "", *, limit: int = 0) -> dict[str, Any]:
-        domain = (domain or "").strip().lower()
+        domain = self._domain(domain)
         if domain and domain not in DOMAIN_DESCRIPTORS:
             return self._unknown_domain(domain)
+        if isinstance(limit, bool) or not isinstance(limit, int) \
+                or limit < 0:
+            return {"ok": False,
+                    "error": "limit must be an integer >= 0 "
+                             "(0 = configured/unlimited)"}
         rows = self.store.signals(domain or None,
                                    person_id=self.person_id)
-        effective = int(limit or 0) or config.signals_limit()
+        effective = limit or config.signals_limit()
         shown = rows[-effective:] if effective > 0 else rows
         lines = [f"│ {len(rows)} signal(s)"
                  + (f" · {domain}" if domain else " · all domains")]
@@ -300,15 +345,22 @@ class PreferencesService:
 
     def learn(self, entries: list[Any] | Any | None = None) -> dict[str, Any]:
         """Learn from representation-ledger entries (or the live ledger)."""
+        if entries is not None and (isinstance(entries, str)
+                                    or not isinstance(
+                                        entries, (list, tuple))):
+            return {"ok": False,
+                    "error": "entries must be a list of ledger "
+                             "entries, not a bare string",
+                    "recorded": 0, "skipped": 0}
         if entries is None:
             try:
                 from ..cognition.representation import _ledger_for
                 ledger = _ledger_for(None)
                 entries = ledger.recent(limit=0) \
                     if _accepts_unlimited(ledger) else ledger.recent(limit=1000)
-            except Exception as exc:  # noqa: BLE001 - honest unavailable
+            except Exception:  # noqa: BLE001 - honest unavailable
                 return {"ok": False,
-                        "error": f"representation ledger unavailable: {exc}",
+                        "error": "representation ledger unavailable",
                         "recorded": 0, "skipped": 0}
         result = learn_from_representation(self.store, entries,
                                            person_id=self.person_id)
@@ -325,7 +377,7 @@ class PreferencesService:
                              "command": "/prefs list"}]}
 
     def clear(self, domain: str) -> dict[str, Any]:
-        domain = (domain or "").strip().lower()
+        domain = self._domain(domain)
         if domain not in DOMAIN_DESCRIPTORS:
             return self._unknown_domain(domain)
         removed = self.store.clear_domain(domain, self.person_id)

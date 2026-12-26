@@ -87,11 +87,23 @@ _DEPARTMENT_NAMES = (
 )
 __all__ += list(_DEPARTMENT_NAMES)
 
+# -- wave-229 composed query (lazy: query.py reaches the service
+# and department lazily, so importing the package stays cheap) --
+_QUERY_NAMES = (
+    "PREFERENCES_QUERY_ACTIONS", "preferences_is_write",
+    "preferences_query", "format_preferences_query",
+)
+__all__ += list(_QUERY_NAMES)
+
 
 def __getattr__(name: str):
-    """Lazy department surface (PEP 562)."""
+    """Lazy department/query surface (PEP 562)."""
     if name in _DEPARTMENT_NAMES:
         from . import department as _department
 
         return getattr(_department, name)
+    if name in _QUERY_NAMES:
+        from . import query as _query
+
+        return getattr(_query, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
