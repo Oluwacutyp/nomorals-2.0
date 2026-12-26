@@ -87,6 +87,15 @@ fix, and quiet-period suppressions are explicit and receipted.
 The output is a plain-word summary plus an escaped
 markdown/html/ascii digest only — no external send happens or
 is claimed, and an alert is a signal, never proof.
+
+Alert delivery/escalation turns a hash-verified digest into
+authorized envelopes for allowlisted channels and attempts
+delivery only through an operator-injected sender seam: the
+organ holds no credential and sends nothing itself, fixture
+delivery is never live, acknowledged alerts pause delivery
+without counting as fixed, unacknowledged critical/high alerts
+escalate through explicit age tiers, and every attempt is a
+hash-chained receipt with delivered envelopes never re-sent.
 """
 
 from __future__ import annotations
@@ -5525,6 +5534,611 @@ def render_proof_alerts(digest: dict[str, Any],
     return rendered
 
 
+# ------------------------------------------------------------------
+# Proof alert delivery / escalation successor (stacked on alerts).
+#
+# The alerts slice returns a digest only.  This slice turns a
+# hash-verified digest into authorized delivery envelopes for
+# allowlisted channels and, only through an operator-injected
+# sender seam, attempts delivery.  The organ itself holds no
+# credential, opens no socket and sends nothing: no sender, a
+# raising sender or an unlabelled sender result is a named
+# rung-down, and a fixture sender is labelled fixture, never live.
+# Acknowledged and suppressed alerts are not delivered (an ack
+# pauses delivery until it expires; it is still not a fix), and
+# unacknowledged critical/high alerts escalate through explicit
+# age tiers to wider allowlisted channels.  Every attempt —
+# delivered, failed, blocked, rung-down or duplicate-skipped — is
+# a hash-chained receipt; a delivered envelope is never re-sent.
+# ------------------------------------------------------------------
+
+ALERT_DELIVERY_FORMAT = (
+    "verification-fabric-proof-alert-delivery/1")
+ALERT_DELIVERY_RECEIPT_FORMAT = (
+    "verification-fabric-proof-alert-delivery-receipt/1")
+ALERT_CHANNEL_KINDS = ("team_chat", "email", "webhook_digest",
+                       "incident_queue")
+MAX_ALERT_CHANNELS = 16
+MAX_ALERT_ESCALATION_TIERS = 8
+MAX_ALERT_DELIVERY_RECEIPTS = 1024
+MAX_ALERT_ENVELOPES = 1024
+_ALERT_CHANNEL_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}\Z")
+
+
+def _strict_bool(value: Any, name: str) -> bool:
+    if type(value) is not bool:
+        raise ValueError(
+            f"{name} must be a strict bool, got {value!r}; "
+            "truthy values never authorize delivery")
+    return value
+
+
+def _verify_alert_digest(digest: Any) -> dict[str, Any]:
+    """Recompute a digest receipt; truncated/tampered is refused."""
+    if not isinstance(digest, dict) \
+            or digest.get("format") != ALERT_FORMAT \
+            or digest.get("ok") is not True:
+        raise ValueError(
+            f"delivery needs a {ALERT_FORMAT} digest object")
+    alerts = digest.get("alerts")
+    if not isinstance(alerts, list) \
+            or digest.get("alerts_total") != len(alerts) \
+            or digest.get("truncated") not in (0, None):
+        raise ValueError(
+            "delivery refuses a truncated alert digest: page "
+            "the full deduped set (alerts_total must equal the "
+            "alerts carried) so no alert is silently undelivered")
+    for alert in alerts:
+        if not isinstance(alert, dict) \
+                or not _is_hash(alert.get("dedupe_key")) \
+                or not _is_hash(alert.get("evidence_sha256")) \
+                or alert.get("rule") not in ALERT_RULES \
+                or alert.get("severity") not in ALERT_SEVERITIES \
+                or alert.get("status") not in (
+                    "active", "acknowledged", "suppressed"):
+            raise ValueError(
+                "digest alert is malformed; delivery refused")
+    expected = _sha({
+        "snapshot_hashes": digest.get("snapshot_hashes"),
+        "thresholds": digest.get("thresholds"),
+        "alerts": [{"dedupe_key": a["dedupe_key"],
+                    "rule": a["rule"],
+                    "severity": a["severity"],
+                    "status": a["status"],
+                    "occurrences": a.get("occurrences")}
+                   for a in alerts],
+        "ack_chain_head": (digest.get("acknowledgements") or {}
+                           ).get("chain_head_sha256"),
+        "suppression_receipts": [
+            w.get("suppression_receipt_sha256")
+            for w in digest.get("suppressions") or []],
+    })
+    if digest.get("digest_receipt_sha256") != expected:
+        raise ValueError(
+            "digest receipt hash mismatch; a tampered alert "
+            "digest is never delivered")
+    return digest
+
+
+def _delivery_policy(policy: Any) -> dict[str, Any]:
+    """Validate an allowlist policy; unknown keys are refused."""
+    if not isinstance(policy, dict):
+        raise ValueError(
+            "delivery policy must be an object naming "
+            "allowlisted channels")
+    unknown = set(policy) - {"channels", "escalation_tiers",
+                             "min_severity"}
+    if unknown:
+        raise ValueError(
+            f"unknown delivery policy keys {sorted(unknown)}; "
+            "refused, a typo must not widen delivery")
+    raw_channels = policy.get("channels")
+    if not isinstance(raw_channels, list) \
+            or not raw_channels \
+            or len(raw_channels) > MAX_ALERT_CHANNELS:
+        raise ValueError(
+            f"policy channels must be 1..{MAX_ALERT_CHANNELS} "
+            "allowlisted channel objects")
+    channels: dict[str, dict[str, Any]] = {}
+    for raw in raw_channels:
+        if not isinstance(raw, dict) or set(raw) - {
+                "channel_id", "kind", "target_ref",
+                "severities", "enabled"}:
+            raise ValueError(
+                "channel must name channel_id/kind/target_ref "
+                "and optionally severities/enabled only")
+        channel_id = raw.get("channel_id")
+        if not isinstance(channel_id, str) \
+                or not _ALERT_CHANNEL_ID.fullmatch(channel_id):
+            raise ValueError(
+                f"channel_id {channel_id!r} invalid")
+        if channel_id in channels:
+            raise ValueError(
+                f"duplicate channel_id {channel_id!r} refused")
+        if raw.get("kind") not in ALERT_CHANNEL_KINDS:
+            raise ValueError(
+                f"channel {channel_id} kind must be one of "
+                f"{ALERT_CHANNEL_KINDS}")
+        target = raw.get("target_ref")
+        if not isinstance(target, str) \
+                or not target.strip() or len(target) > 256:
+            raise ValueError(
+                f"channel {channel_id} target_ref must be a "
+                "1..256 character opaque reference")
+        severities = raw.get("severities",
+                             list(ALERT_SEVERITIES))
+        if not isinstance(severities, list) or not severities \
+                or any(s not in ALERT_SEVERITIES
+                       for s in severities) \
+                or len(set(severities)) != len(severities):
+            raise ValueError(
+                f"channel {channel_id} severities invalid")
+        enabled = raw.get("enabled", True)
+        _strict_bool(enabled, f"channel {channel_id} enabled")
+        channels[channel_id] = {
+            "channel_id": channel_id, "kind": raw["kind"],
+            "target_ref": target,
+            "target_ref_sha256": hashlib.sha256(
+                target.encode()).hexdigest(),
+            "severities": list(severities),
+            "enabled": enabled}
+    min_severity = policy.get("min_severity", "low")
+    if min_severity not in ALERT_SEVERITIES:
+        raise ValueError("min_severity invalid")
+    raw_tiers = policy.get("escalation_tiers") or []
+    if not isinstance(raw_tiers, list) \
+            or len(raw_tiers) > MAX_ALERT_ESCALATION_TIERS:
+        raise ValueError(
+            f"escalation_tiers must be at most "
+            f"{MAX_ALERT_ESCALATION_TIERS} tiers")
+    tiers = []
+    previous_after = -1
+    for index, raw in enumerate(raw_tiers):
+        if not isinstance(raw, dict) or set(raw) - {
+                "level", "after_s", "channel_ids",
+                "severities"}:
+            raise ValueError("escalation tier keys invalid")
+        if raw.get("level") != index + 1:
+            raise ValueError(
+                "escalation tier levels must be sequential "
+                "from 1; a skipped level is refused")
+        after = _bounded_int(raw.get("after_s"),
+                             "tier after_s", 0,
+                             MAX_PROOF_AGE_S)
+        if after <= previous_after:
+            raise ValueError(
+                "escalation tier after_s must strictly "
+                "increase; an out-of-order tier is refused")
+        previous_after = after
+        channel_ids = raw.get("channel_ids")
+        if not isinstance(channel_ids, list) \
+                or not channel_ids \
+                or any(c not in channels
+                       for c in channel_ids) \
+                or len(set(channel_ids)) != len(channel_ids):
+            raise ValueError(
+                "tier channel_ids must name allowlisted "
+                "channels only; escalation never invents a "
+                "destination")
+        severities = raw.get(
+            "severities", ["critical", "high"])
+        if not isinstance(severities, list) or not severities \
+                or any(s not in ALERT_SEVERITIES
+                       for s in severities):
+            raise ValueError("tier severities invalid")
+        tiers.append({"level": index + 1, "after_s": after,
+                      "channel_ids": list(channel_ids),
+                      "severities": list(severities)})
+    return {"channels": channels, "tiers": tiers,
+            "min_severity": min_severity}
+
+
+def _verify_delivery_chain(receipts: Any) -> list[dict]:
+    if receipts is None:
+        return []
+    if not isinstance(receipts, list) \
+            or len(receipts) > MAX_ALERT_DELIVERY_RECEIPTS:
+        raise ValueError(
+            f"delivery receipts must be a list of at most "
+            f"{MAX_ALERT_DELIVERY_RECEIPTS}; refused, never "
+            "truncated into a shorter history")
+    prev = "genesis"
+    for index, receipt in enumerate(receipts):
+        if not isinstance(receipt, dict) \
+                or receipt.get("format") \
+                != ALERT_DELIVERY_RECEIPT_FORMAT \
+                or receipt.get("seq") != index + 1 \
+                or receipt.get("prev_receipt_sha256") != prev \
+                or not _is_hash(receipt.get("envelope_sha256")):
+            raise ValueError(
+                f"delivery chain broken at receipt {index}")
+        body = {k: v for k, v in receipt.items()
+                if k != "receipt_sha256"}
+        if receipt.get("receipt_sha256") != _sha(body):
+            raise ValueError(
+                f"delivery receipt {index} hash mismatch; "
+                "tampered delivery history is refused")
+        prev = receipt["receipt_sha256"]
+    return list(receipts)
+
+
+def verify_alert_delivery_chain(receipts: Any) -> dict[str, Any]:
+    """Public chain check: valid, or the first broken receipt."""
+    try:
+        chain = _verify_delivery_chain(receipts)
+    except ValueError as exc:
+        return {"valid": False, "broken": str(exc),
+                "receipts": 0, "chain_head_sha256": None}
+    return {"valid": True, "broken": None,
+            "receipts": len(chain),
+            "chain_head_sha256": (
+                chain[-1]["receipt_sha256"] if chain
+                else "genesis")}
+
+
+def plan_alert_delivery(digest: Any, policy: Any, *,
+                        prior_receipts: Any = None,
+                        alert_first_seen: Any = None,
+                        now: str | None = None,
+                        ) -> dict[str, Any]:
+    """Plan envelopes + escalation; sends nothing.
+
+    Only active alerts at or above ``min_severity`` get a level-0
+    envelope per enabled allowlisted channel accepting their
+    severity.  An unacknowledged alert whose first-seen age
+    reaches a tier also gets that tier's channels at that level
+    (highest due tier only, so escalation widens once per age
+    band, never spams every tier).  Age unknown (no first-seen
+    entry) is named and escalates nothing.  Acknowledged alerts
+    are listed as delivery-paused — ack is not a fix — and
+    suppressed alerts stay quiet; both return when their window
+    ends because the next digest marks them active again.
+    Envelopes already delivered in the prior chain are marked
+    duplicate and will not be re-sent.
+    """
+    digest = _verify_alert_digest(digest)
+    parsed = _delivery_policy(policy)
+    chain = _verify_delivery_chain(prior_receipts)
+    moment = _parse_time(now) if now else datetime.now(
+        timezone.utc)
+    first_seen: dict[str, datetime] = {}
+    if alert_first_seen is not None:
+        if not isinstance(alert_first_seen, dict) \
+                or len(alert_first_seen) > MAX_ALERTS:
+            raise ValueError(
+                "alert_first_seen must map dedupe_key to an "
+                "ISO timestamp")
+        for key, value in alert_first_seen.items():
+            if not _is_hash(key):
+                raise ValueError(
+                    "alert_first_seen keys must be dedupe "
+                    "hashes")
+            seen = _parse_time(value)
+            if seen > moment:
+                raise ValueError(
+                    "alert_first_seen in the future is refused")
+            first_seen[key] = seen
+    delivered = {r["envelope_sha256"] for r in chain
+                 if r.get("status") in (
+                     "delivered_live", "delivered_fixture")}
+    attempts: dict[str, int] = {}
+    for receipt in chain:
+        attempts[receipt["envelope_sha256"]] = attempts.get(
+            receipt["envelope_sha256"], 0) + 1
+    min_index = ALERT_SEVERITIES.index(parsed["min_severity"])
+    envelopes: list[dict[str, Any]] = []
+    decisions: list[dict[str, Any]] = []
+    for alert in digest["alerts"]:
+        base = {"dedupe_key": alert["dedupe_key"],
+                "rule": alert["rule"],
+                "severity": alert["severity"],
+                "status": alert["status"]}
+        if alert["status"] != "active":
+            decisions.append({**base, "decision": (
+                "paused_acknowledged_not_fixed"
+                if alert["status"] == "acknowledged"
+                else "quiet_suppressed"),
+                "escalation_level": 0, "age_s": None})
+            continue
+        if ALERT_SEVERITIES.index(alert["severity"]) > min_index:
+            decisions.append({**base,
+                              "decision": "below_min_severity",
+                              "escalation_level": 0,
+                              "age_s": None})
+            continue
+        seen = first_seen.get(alert["dedupe_key"])
+        age_s = (int((moment - seen).total_seconds())
+                 if seen else None)
+        due = [t for t in parsed["tiers"]
+               if alert["severity"] in t["severities"]
+               and age_s is not None
+               and age_s >= t["after_s"]]
+        level = due[-1]["level"] if due else 0
+        channel_ids = [c["channel_id"]
+                       for c in parsed["channels"].values()
+                       if c["enabled"]
+                       and alert["severity"]
+                       in c["severities"]]
+        if due:
+            for channel_id in due[-1]["channel_ids"]:
+                if channel_id not in channel_ids:
+                    channel_ids.append(channel_id)
+        decisions.append({**base, "decision": "deliver",
+                          "escalation_level": level,
+                          "age_s": age_s,
+                          "age_unknown": age_s is None,
+                          "channel_ids": channel_ids})
+        for channel_id in channel_ids:
+            channel = parsed["channels"][channel_id]
+            if not channel["enabled"]:
+                continue
+            envelope_body = {
+                "format": ALERT_DELIVERY_FORMAT,
+                "digest_receipt_sha256":
+                    digest["digest_receipt_sha256"],
+                "alert_dedupe_key": alert["dedupe_key"],
+                "evidence_sha256": alert["evidence_sha256"],
+                "rule": alert["rule"],
+                "severity": alert["severity"],
+                "summary": str(alert.get("summary")
+                               or "")[:500],
+                "channel_id": channel_id,
+                "channel_kind": channel["kind"],
+                "target_ref_sha256":
+                    channel["target_ref_sha256"],
+                "escalation_level": level,
+                "ack_is_not_fixed": True,
+                "fixture_is_not_live": True,
+            }
+            envelope_sha = _sha(envelope_body)
+            envelopes.append({
+                **envelope_body,
+                "envelope_sha256": envelope_sha,
+                # The opaque target rides only in the envelope
+                # handed to the injected sender; receipts bind
+                # its hash, never the target itself.
+                "target_ref": channel["target_ref"],
+                "duplicate_of_delivered":
+                    envelope_sha in delivered,
+                "prior_attempts":
+                    attempts.get(envelope_sha, 0),
+            })
+    if len(envelopes) > MAX_ALERT_ENVELOPES:
+        raise ValueError(
+            f"{len(envelopes)} envelopes exceeds cap "
+            f"{MAX_ALERT_ENVELOPES}; refused, never truncated "
+            "into a quieter delivery")
+    escalated = [d for d in decisions
+                 if d.get("escalation_level", 0) > 0]
+    plan: dict[str, Any] = {
+        "ok": True, "organ": "verification_fabric",
+        "action": "alert_delivery_plan",
+        "format": ALERT_DELIVERY_FORMAT,
+        "checked_at": moment.isoformat(),
+        "digest_receipt_sha256":
+            digest["digest_receipt_sha256"],
+        "delivery": "planned_only_no_external_send",
+        "channels": [{
+            "channel_id": c["channel_id"],
+            "kind": c["kind"],
+            "target_ref_sha256": c["target_ref_sha256"],
+            "severities": c["severities"],
+            "enabled": c["enabled"]}
+            for c in parsed["channels"].values()],
+        "escalation_tiers": parsed["tiers"],
+        "min_severity": parsed["min_severity"],
+        "decisions": decisions,
+        "envelopes": envelopes,
+        "envelopes_total": len(envelopes),
+        "duplicates": sum(
+            1 for e in envelopes
+            if e["duplicate_of_delivered"]),
+        "escalated_alerts": len(escalated),
+        "prior_receipts": len(chain),
+        "chain_head_sha256": (
+            chain[-1]["receipt_sha256"] if chain
+            else "genesis"),
+        "plain_summary": (
+            f"{len(envelopes)} delivery envelope(s) planned "
+            f"for {sum(1 for d in decisions if d['decision'] == 'deliver')} "
+            f"active alert(s), {len(escalated)} escalated; "
+            "acknowledged alerts are paused, not fixed; "
+            "nothing has been sent."),
+        "honesty": "planning sends nothing; delivery exists "
+                   "only through an operator-injected sender, "
+                   "fixture delivery is never live, and an "
+                   "acknowledgement is never a fix",
+    }
+    plan["plan_receipt_sha256"] = _sha({
+        "digest": plan["digest_receipt_sha256"],
+        "envelopes": [e["envelope_sha256"]
+                      for e in envelopes],
+        "decisions": decisions,
+        "chain_head": plan["chain_head_sha256"]})
+    return plan
+
+
+def deliver_alert_digest(digest: Any, policy: Any, *,
+                         authorized: bool = False,
+                         external_authorized: bool = False,
+                         sender: Any = None,
+                         prior_receipts: Any = None,
+                         alert_first_seen: Any = None,
+                         now: str | None = None,
+                         ) -> dict[str, Any]:
+    """Attempt delivery through the injected sender seam only.
+
+    Strict-bool ``authorized`` and ``external_authorized`` are
+    both required before the sender is touched.  The sender
+    receives one envelope and must return ``{"status":
+    "delivered"|"failed", "evidence_label": "live"|"fixture"}``;
+    fixture delivery is reported as fixture, never live.  No
+    sender, a raising sender or an invalid result is a named
+    rung-down per envelope — never a claimed send.  Already
+    delivered envelopes are duplicate-skipped without calling
+    the sender.  Every outcome appends a hash-chained receipt.
+    """
+    _strict_bool(authorized, "authorized")
+    _strict_bool(external_authorized, "external_authorized")
+    if sender is not None and not callable(sender):
+        raise ValueError("sender must be a callable or None")
+    plan = plan_alert_delivery(
+        digest, policy, prior_receipts=prior_receipts,
+        alert_first_seen=alert_first_seen, now=now)
+    chain = _verify_delivery_chain(prior_receipts)
+    moment = _parse_time(now) if now else datetime.now(
+        timezone.utc)
+    receipts = list(chain)
+    outcomes: list[dict[str, Any]] = []
+
+    def record(envelope: dict, status: str, detail: str,
+               evidence_label: Any = None,
+               provider_ref: Any = None) -> None:
+        body = {
+            "format": ALERT_DELIVERY_RECEIPT_FORMAT,
+            "seq": len(receipts) + 1,
+            "envelope_sha256": envelope["envelope_sha256"],
+            "digest_receipt_sha256":
+                envelope["digest_receipt_sha256"],
+            "alert_dedupe_key": envelope["alert_dedupe_key"],
+            "channel_id": envelope["channel_id"],
+            "channel_kind": envelope["channel_kind"],
+            "target_ref_sha256":
+                envelope["target_ref_sha256"],
+            "escalation_level": envelope["escalation_level"],
+            "status": status, "detail": detail[:500],
+            "evidence_label": evidence_label,
+            "live": status == "delivered_live",
+            "provider_ref": (str(provider_ref)[:256]
+                             if provider_ref else None),
+            "attempted_at": moment.isoformat(),
+            "prev_receipt_sha256": (
+                receipts[-1]["receipt_sha256"] if receipts
+                else "genesis"),
+        }
+        receipt = {**body, "receipt_sha256": _sha(body)}
+        receipts.append(receipt)
+        outcomes.append({
+            "envelope_sha256": envelope["envelope_sha256"],
+            "channel_id": envelope["channel_id"],
+            "alert_dedupe_key": envelope["alert_dedupe_key"],
+            "escalation_level": envelope["escalation_level"],
+            "status": status, "detail": detail,
+            "evidence_label": evidence_label,
+            "receipt_sha256": receipt["receipt_sha256"]})
+
+    for envelope in plan["envelopes"]:
+        if envelope["duplicate_of_delivered"]:
+            record(envelope, "duplicate_skipped",
+                   "envelope already delivered in the prior "
+                   "chain; sender not called again")
+            continue
+        if authorized is not True:
+            record(envelope, "blocked_unauthorized",
+                   "delivery requires authorized to be "
+                   "exactly True; sender not called")
+            continue
+        if external_authorized is not True:
+            record(envelope,
+                   "blocked_external_authorization_required",
+                   "external delivery requires "
+                   "external_authorized to be exactly True; "
+                   "sender not called")
+            continue
+        if sender is None:
+            record(envelope, "rung_down_no_sender_injected",
+                   "no sender injected: delivery rung is "
+                   "down, nothing was sent and nothing is "
+                   "claimed sent")
+            continue
+        try:
+            result = sender(dict(envelope))
+        except Exception as exc:  # named rung-down, never fake
+            record(envelope, "rung_down_sender_exception",
+                   f"sender raised {type(exc).__name__}: "
+                   f"{exc}; nothing is claimed sent")
+            continue
+        if not isinstance(result, dict) \
+                or result.get("status") not in (
+                    "delivered", "failed") \
+                or result.get("evidence_label") not in (
+                    "live", "fixture"):
+            record(envelope, "rung_down_sender_result_invalid",
+                   "sender result must name status "
+                   "delivered|failed and evidence_label "
+                   "live|fixture; nothing is claimed sent")
+            continue
+        label = result["evidence_label"]
+        if result["status"] == "failed":
+            record(envelope, "failed",
+                   str(result.get("detail")
+                       or "sender reported failure"),
+                   evidence_label=label,
+                   provider_ref=result.get("provider_ref"))
+        else:
+            record(envelope,
+                   "delivered_live" if label == "live"
+                   else "delivered_fixture",
+                   str(result.get("detail")
+                       or "sender reported delivery")
+                   + ("; fixture delivery is not live "
+                      "delivery" if label == "fixture"
+                      else ""),
+                   evidence_label=label,
+                   provider_ref=result.get("provider_ref"))
+    if len(receipts) > MAX_ALERT_DELIVERY_RECEIPTS:
+        raise ValueError(
+            "delivery chain would exceed cap "
+            f"{MAX_ALERT_DELIVERY_RECEIPTS}; refused")
+    counts: dict[str, int] = {}
+    for outcome in outcomes:
+        counts[outcome["status"]] = counts.get(
+            outcome["status"], 0) + 1
+    delivered_live = counts.get("delivered_live", 0)
+    report: dict[str, Any] = {
+        "ok": True, "organ": "verification_fabric",
+        "action": "alert_deliver",
+        "format": ALERT_DELIVERY_FORMAT,
+        "checked_at": moment.isoformat(),
+        "digest_receipt_sha256":
+            plan["digest_receipt_sha256"],
+        "plan_receipt_sha256": plan["plan_receipt_sha256"],
+        "authorized": authorized,
+        "external_authorized": external_authorized,
+        "sender_injected": sender is not None,
+        "delivery": (
+            "delivered_live_via_injected_sender"
+            if delivered_live else
+            "no_live_delivery_claimed"),
+        "live_deliveries": delivered_live,
+        "fixture_deliveries": counts.get(
+            "delivered_fixture", 0),
+        "outcome_counts": counts,
+        "outcomes": outcomes,
+        "decisions": plan["decisions"],
+        "escalated_alerts": plan["escalated_alerts"],
+        "receipts": receipts,
+        "chain_head_sha256": (
+            receipts[-1]["receipt_sha256"] if receipts
+            else "genesis"),
+        "plain_summary": (
+            f"alert delivery: {counts or 'no envelopes'}; "
+            f"{plan['escalated_alerts']} alert(s) escalated; "
+            "acknowledged is paused, never fixed; fixture "
+            "is never live."),
+        "honesty": "the organ sends nothing itself; live "
+                   "delivery is claimed only for a sender "
+                   "result labelled live, fixture delivery "
+                   "stays fixture, and blocked/rung-down "
+                   "envelopes were not sent",
+    }
+    report["report_receipt_sha256"] = _sha({
+        "plan": report["plan_receipt_sha256"],
+        "outcomes": outcomes,
+        "chain_head": report["chain_head_sha256"]})
+    return report
+
+
 def _live_specs() -> dict[str, dict[str, Any]]:
     return resolve_registry(_build_live_registry())["specs"]
 
@@ -5561,6 +6175,11 @@ def parse_plain(text: str) -> dict[str, Any] | None:
         action = {"verify": "run", "test": "run", "fuzz": "fuzz",
                   "mutate": "mutate"}.get(verb, "contract")
         return {"action": action, "tool": tool, "seed": seed}
+    if "alert" in cleaned and "deliver" in cleaned:
+        # Plain words plan delivery only; sending needs named
+        # authorization and an injected sender over POST, never
+        # a stray verb in a sentence.
+        return {"action": "alert_delivery_plan", "seed": seed}
     if "alert" in cleaned and ("proof" in cleaned
                                or "trend" in cleaned
                                or "digest" in cleaned):
@@ -5666,10 +6285,11 @@ def parse_plain(text: str) -> dict[str, Any] | None:
 READ_ACTIONS = ("status", "contract", "generate", "mutate",
                 "sweep", "live_sweep", "ledger_summary",
                 "ledger_latest", "ledger_stale", "ledger_export",
-                "ledger_paydown_plan", "dashboard", "alerts")
+                "ledger_paydown_plan", "dashboard", "alerts",
+                "alert_delivery_plan")
 EXECUTE_ACTIONS = ("run", "fuzz", "sweep_run", "live_sweep_run",
                    "ledger_import", "ledger_paydown_run",
-                   "alert_ack")
+                   "alert_ack", "alert_deliver")
 ACTIONS = READ_ACTIONS + EXECUTE_ACTIONS + ("ask",)
 EXECUTING_ACTIONS = frozenset(EXECUTE_ACTIONS)
 
@@ -5697,7 +6317,8 @@ def resolve_action(action: str = "status", text: str = "",
                 "proof sweep cap 32', 'proof ledger summary', "
                 "'stale proofs', 'proof coverage dashboard "
                 "markdown', 'proof trend alerts "
-                "markdown', or 'proof status'")
+                "markdown', 'proof alert delivery plan', "
+                "or 'proof status'")
         if normalized not in ("ask", "status") \
                 and parsed["action"] != normalized:
             return _err(
@@ -5736,6 +6357,12 @@ def method_gate(method: str, action: str = "status",
                 "http_status": 405}
         normalized = str(action or "status").strip().lower() \
             .replace("-", "_")
+        if normalized == "alert_delivery_plan":
+            return {**_err(
+                "action 'alert_delivery_plan' carries its "
+                "allowlist policy in the body; POST only",
+                "method_not_allowed"),
+                "http_status": 405}
         if normalized in EXECUTING_ACTIONS:
             return {**_err(
                 f"action {normalized!r} executes tools; "
@@ -5773,6 +6400,12 @@ def verification_fabric(action: str = "status", *, tool: str = "",
                         alert_dedupe_key: str = "",
                         actor: str = "", reason: str = "",
                         expires_at: str | None = None,
+                        delivery_policy: Any = None,
+                        delivery_receipts: Any = None,
+                        alert_first_seen: Any = None,
+                        authorized: bool = False,
+                        external_authorized: bool = False,
+                        sender: Any = None,
                         now: str | None = None) -> dict[str, Any]:
     try:
         resolved = resolve_action(action, text, tool, seed)
@@ -5832,7 +6465,13 @@ def verification_fabric(action: str = "status", *, tool: str = "",
                     "max_alert_acks": MAX_ALERT_ACKS,
                     "alert_rules": list(ALERT_RULES),
                     "alert_threshold_defaults":
-                        dict(ALERT_THRESHOLD_DEFAULTS)},
+                        dict(ALERT_THRESHOLD_DEFAULTS),
+                    "alert_channel_kinds":
+                        list(ALERT_CHANNEL_KINDS),
+                    "max_alert_channels":
+                        MAX_ALERT_CHANNELS,
+                    "max_alert_escalation_tiers":
+                        MAX_ALERT_ESCALATION_TIERS},
                 "registry_cached": "registry" in _REGISTRY_CACHE,
                 "honesty": (
                     "unsafe/unallowlisted tools contract-only, "
@@ -5843,7 +6482,8 @@ def verification_fabric(action: str = "status", *, tool: str = "",
                     "unauthenticated recorded claims (unkeyed "
                     "hash chain), import extend-only"),
             }
-        if action in ("alerts", "alert_ack"):
+        if action in ("alerts", "alert_ack",
+                      "alert_delivery_plan", "alert_deliver"):
             book = ledger if ledger is not None else _LEDGER
             # Prior snapshots ride in from the caller; the
             # current dashboard is built read-only (injected
@@ -5884,7 +6524,8 @@ def verification_fabric(action: str = "status", *, tool: str = "",
                                        else None),
                     failed_modules=failed,
                     unresolved_tools=[row["tool"] for row in
-                                      resolved["unresolved"]],
+                                      registry_resolved[
+                                          "unresolved"]],
                     registry_fingerprint=fingerprint)
             chain = list(snapshots or [])
             current_snap = current_dash["snapshot"]
@@ -5897,7 +6538,13 @@ def verification_fabric(action: str = "status", *, tool: str = "",
                 ages = {row["tool"]: row["age_s"]
                         for row in current_dash["rows"]
                         if row["age_s"] is not None}
-            alert_cap = 64 if cap is None else cap
+            # Delivery binds the full deduped page (cap 256)
+            # so no alert is silently undelivered; alerts/ack
+            # keep the absent-cap None sentinel -> 64.
+            alert_cap = (MAX_ALERT_PAGE
+                         if action in ("alert_delivery_plan",
+                                       "alert_deliver")
+                         else 64 if cap is None else cap)
             digest = proof_trend_alerts(
                 chain, thresholds=thresholds,
                 acknowledgements=acknowledgements,
@@ -5910,6 +6557,27 @@ def verification_fabric(action: str = "status", *, tool: str = "",
                 digest["current_denominator"] = \
                     current_dash["denominator"]
                 return digest
+            if action in ("alert_delivery_plan",
+                          "alert_deliver"):
+                if delivery_policy is None:
+                    return _err(
+                        "alert delivery needs an explicit "
+                        "allowlist delivery_policy; no channel "
+                        "is invented and nothing is sent")
+                if action == "alert_delivery_plan":
+                    return plan_alert_delivery(
+                        digest, delivery_policy,
+                        prior_receipts=delivery_receipts,
+                        alert_first_seen=alert_first_seen,
+                        now=now)
+                return deliver_alert_digest(
+                    digest, delivery_policy,
+                    authorized=authorized,
+                    external_authorized=external_authorized,
+                    sender=sender,
+                    prior_receipts=delivery_receipts,
+                    alert_first_seen=alert_first_seen,
+                    now=now)
             target = next(
                 (a for a in digest["alerts"]
                  if a["dedupe_key"] == alert_dedupe_key), None)
@@ -6224,29 +6892,40 @@ def register(registry: Any) -> None:
             "and expiry that never delete history or count as "
             "a fix, receipted quiet-period suppressions, "
             "escaped digest only with no external send; an "
-            "alert is a signal, never proof). "
+            "alert is a signal, never proof), and authorized "
+            "alert delivery/escalation (allowlisted channels, "
+            "injected sender seam only, fixture delivery "
+            "never live, ack pauses delivery but is not a "
+            "fix, unacked critical/high age-tier escalation, "
+            "hash-chained delivery receipts, delivered "
+            "envelopes never re-sent). "
             "This tool is not read-only: "
             "run/fuzz/sweep_run/live_sweep_run/"
             "ledger_paydown_run execute "
             "other tools and append ledger entries, "
             "ledger_import extends the ledger, "
             "alert_ack records an acknowledgement "
-            "receipt. "
+            "receipt, alert_deliver sends only through an "
+            "operator-injected sender under strict "
+            "authorization (no sender on the tool/endpoint "
+            "surface, named rung-down). "
             "action=<status|contract|generate|run|fuzz|mutate|"
             "ask|sweep|sweep_run|live_sweep|live_sweep_run|"
             "ledger_summary|ledger_latest|ledger_stale|"
             "ledger_export|ledger_import|ledger_paydown_plan|"
-            "ledger_paydown_run|dashboard|alerts|alert_ack>; "
+            "ledger_paydown_run|dashboard|alerts|alert_ack|"
+            "alert_delivery_plan|alert_deliver>; "
             "plain words via "
             "text='verify tool <name> seed 7', 'fuzz <name>', "
             "'sweep registry proofs', 'live registry proof "
             "sweep', 'run live registry proof sweep cap 32', "
             "'proof ledger summary', 'plan stale proof "
             "paydown', 'run pay down stale proofs', 'proof "
-            "coverage dashboard markdown', or 'proof trend "
-            "alerts markdown' (negation/plan-only "
-            "never executes; dashboard/alerts never "
-            "execute). Caps "
+            "coverage dashboard markdown', 'proof trend "
+            "alerts markdown', or 'proof alert delivery "
+            "plan' (negation/plan-only never executes; "
+            "dashboard/alerts/delivery-plan never execute, "
+            "plain words never send). Caps "
             "refuse, never clamp."),
         capability=Capability.VERIFY_RUN,
         annotations={"read_only": False, "destructive": False,

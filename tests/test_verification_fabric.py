@@ -2456,5 +2456,455 @@ class AlertTests(unittest.TestCase):
         self.assertEqual(unknown["error_kind"], "unknown_alert")
 
 
+
+class AlertDeliveryTests(unittest.TestCase):
+    NOW = "2026-01-03T00:00:00+00:00"
+
+    def _digest(self, **kwargs):
+        prior, current = AlertTests()._pair()
+        return proof_trend_alerts(
+            [prior, current], now=self.NOW, **kwargs)
+
+    def _policy(self, **over):
+        policy = {
+            "channels": [
+                {"channel_id": "team", "kind": "team_chat",
+                 "target_ref": "team-room-ref",
+                 "severities": ["critical", "high",
+                                "medium", "low"]},
+                {"channel_id": "oncall",
+                 "kind": "incident_queue",
+                 "target_ref": "oncall-ref",
+                 "severities": ["critical"]},
+            ],
+            "escalation_tiers": [
+                {"level": 1, "after_s": 3600,
+                 "channel_ids": ["oncall"],
+                 "severities": ["critical", "high"]},
+                {"level": 2, "after_s": 86400,
+                 "channel_ids": ["team", "oncall"],
+                 "severities": ["critical"]},
+            ],
+        }
+        policy.update(over)
+        return policy
+
+    def test_plan_envelopes_allowlisted_no_send(self):
+        from nomorals.tools.verification_fabric import (
+            plan_alert_delivery)
+        digest = self._digest()
+        plan = plan_alert_delivery(
+            digest, self._policy(), now=self.NOW)
+        self.assertTrue(plan["ok"], plan)
+        self.assertEqual(plan["delivery"],
+                         "planned_only_no_external_send")
+        self.assertGreater(plan["envelopes_total"], 0)
+        channels = {e["channel_id"]
+                    for e in plan["envelopes"]}
+        self.assertEqual(channels, {"team", "oncall"})
+        for envelope in plan["envelopes"]:
+            self.assertEqual(
+                len(envelope["envelope_sha256"]), 64)
+            self.assertEqual(
+                len(envelope["target_ref_sha256"]), 64)
+            self.assertTrue(envelope["ack_is_not_fixed"])
+        # Receipt-facing plan channels never carry the target.
+        for channel in plan["channels"]:
+            self.assertNotIn("target_ref", channel)
+        self.assertIn("nothing has been sent",
+                      plan["plain_summary"])
+
+    def test_policy_refusals_never_widen(self):
+        from nomorals.tools.verification_fabric import (
+            plan_alert_delivery)
+        digest = self._digest()
+        bad_policies = [
+            {"channels": []},
+            {"channels": [{"channel_id": "x", "kind": "sms",
+                           "target_ref": "r"}]},
+            {"channels": [{"channel_id": "Bad Id",
+                           "kind": "email",
+                           "target_ref": "r"}]},
+            {"channels": [{"channel_id": "x",
+                           "kind": "email",
+                           "target_ref": ""}]},
+            dict(self._policy(), typo_key=True),
+            self._policy(escalation_tiers=[
+                {"level": 2, "after_s": 1,
+                 "channel_ids": ["team"]}]),
+            self._policy(escalation_tiers=[
+                {"level": 1, "after_s": 10,
+                 "channel_ids": ["nowhere"]}]),
+            self._policy(escalation_tiers=[
+                {"level": 1, "after_s": 10,
+                 "channel_ids": ["team"]},
+                {"level": 2, "after_s": 10,
+                 "channel_ids": ["team"]}]),
+            self._policy(min_severity="urgent"),
+        ]
+        for policy in bad_policies:
+            with self.assertRaises(ValueError, msg=str(policy)):
+                plan_alert_delivery(digest, policy,
+                                    now=self.NOW)
+
+    def test_tampered_or_truncated_digest_refused(self):
+        from nomorals.tools.verification_fabric import (
+            plan_alert_delivery)
+        digest = self._digest()
+        tampered = dict(digest, alerts_total=999)
+        with self.assertRaises(ValueError):
+            plan_alert_delivery(tampered, self._policy(),
+                                now=self.NOW)
+        prior, current = AlertTests()._pair()
+        page = proof_trend_alerts(
+            [prior, current], now=self.NOW, cap=1)
+        self.assertGreater(page["truncated"], 0)
+        with self.assertRaises(ValueError):
+            plan_alert_delivery(page, self._policy(),
+                                now=self.NOW)
+        forged = dict(digest)
+        forged["alerts"] = [dict(a, severity="low")
+                            if a["severity"] == "critical"
+                            else a for a in digest["alerts"]]
+        with self.assertRaises(ValueError):
+            plan_alert_delivery(forged, self._policy(),
+                                now=self.NOW)
+
+    def test_ack_pauses_delivery_not_fixed_suppressed_quiet(self):
+        from nomorals.tools.verification_fabric import (
+            plan_alert_delivery)
+        prior, current = AlertTests()._pair()
+        digest = proof_trend_alerts(
+            [prior, current], now=self.NOW)
+        target = digest["alerts"][0]
+        ack = acknowledge_proof_alert(
+            target, actor="anu", reason="seen",
+            expires_at="2026-01-10T00:00:00+00:00",
+            now=self.NOW)
+        marked = proof_trend_alerts(
+            [prior, current],
+            acknowledgements=ack["acknowledgements"],
+            suppressions=[{
+                "rule": "debt_queue_growth", "actor": "anu",
+                "reason": "import",
+                "starts_at": "2026-01-02T00:00:00+00:00",
+                "ends_at": "2026-01-04T00:00:00+00:00"}],
+            now=self.NOW)
+        plan = plan_alert_delivery(
+            marked, self._policy(), now=self.NOW)
+        decisions = {d["dedupe_key"]: d
+                     for d in plan["decisions"]}
+        self.assertEqual(
+            decisions[target["dedupe_key"]]["decision"],
+            "paused_acknowledged_not_fixed")
+        debt = next(a for a in marked["alerts"]
+                    if a["rule"] == "debt_queue_growth")
+        self.assertEqual(
+            decisions[debt["dedupe_key"]]["decision"],
+            "quiet_suppressed")
+        delivered_keys = {e["alert_dedupe_key"]
+                          for e in plan["envelopes"]}
+        self.assertNotIn(target["dedupe_key"], delivered_keys)
+        self.assertNotIn(debt["dedupe_key"], delivered_keys)
+        # After ack expiry the alert is active and deliverable.
+        expired = proof_trend_alerts(
+            [prior, current],
+            acknowledgements=ack["acknowledgements"],
+            now="2026-01-11T00:00:00+00:00")
+        plan2 = plan_alert_delivery(
+            expired, self._policy(),
+            now="2026-01-11T00:00:00+00:00")
+        self.assertIn(target["dedupe_key"],
+                      {e["alert_dedupe_key"]
+                       for e in plan2["envelopes"]})
+
+    def test_escalation_age_tiers_unacked_critical(self):
+        from nomorals.tools.verification_fabric import (
+            plan_alert_delivery)
+        digest = self._digest()
+        critical = next(a for a in digest["alerts"]
+                        if a["severity"] == "critical")
+        first_seen = {
+            critical["dedupe_key"]:
+                "2026-01-01T00:00:00+00:00"}
+        plan = plan_alert_delivery(
+            digest, self._policy(),
+            alert_first_seen=first_seen, now=self.NOW)
+        decision = next(
+            d for d in plan["decisions"]
+            if d["dedupe_key"] == critical["dedupe_key"])
+        # 2 days old: highest due tier is level 2.
+        self.assertEqual(decision["escalation_level"], 2)
+        self.assertEqual(decision["age_s"], 172800)
+        self.assertGreaterEqual(plan["escalated_alerts"], 1)
+        levels = {e["escalation_level"]
+                  for e in plan["envelopes"]
+                  if e["alert_dedupe_key"]
+                  == critical["dedupe_key"]}
+        self.assertEqual(levels, {2})
+        # Unknown age escalates nothing and is named.
+        plan2 = plan_alert_delivery(
+            digest, self._policy(), now=self.NOW)
+        decision2 = next(
+            d for d in plan2["decisions"]
+            if d["dedupe_key"] == critical["dedupe_key"])
+        self.assertEqual(decision2["escalation_level"], 0)
+        self.assertTrue(decision2["age_unknown"])
+        with self.assertRaises(ValueError):
+            plan_alert_delivery(
+                digest, self._policy(),
+                alert_first_seen={
+                    critical["dedupe_key"]:
+                        "2027-01-01T00:00:00+00:00"},
+                now=self.NOW)
+
+    def test_min_severity_and_disabled_channel(self):
+        from nomorals.tools.verification_fabric import (
+            plan_alert_delivery)
+        digest = self._digest()
+        policy = self._policy(min_severity="critical")
+        policy["channels"][0]["enabled"] = False
+        plan = plan_alert_delivery(digest, policy,
+                                   now=self.NOW)
+        self.assertTrue(plan["envelopes"])
+        self.assertEqual(
+            {e["channel_id"] for e in plan["envelopes"]},
+            {"oncall"})
+        self.assertTrue(all(
+            e["severity"] == "critical"
+            for e in plan["envelopes"]))
+        below = [d for d in plan["decisions"]
+                 if d["decision"] == "below_min_severity"]
+        self.assertTrue(below)
+
+    def test_delivery_requires_strict_authorization(self):
+        from nomorals.tools.verification_fabric import (
+            deliver_alert_digest)
+        digest = self._digest()
+        calls = []
+
+        def sender(envelope):
+            calls.append(envelope)
+            return {"status": "delivered",
+                    "evidence_label": "live"}
+
+        for bad in (1, "yes", None):
+            with self.assertRaises(ValueError):
+                deliver_alert_digest(
+                    digest, self._policy(), authorized=bad,
+                    external_authorized=True, sender=sender,
+                    now=self.NOW)
+            with self.assertRaises(ValueError):
+                deliver_alert_digest(
+                    digest, self._policy(), authorized=True,
+                    external_authorized=bad, sender=sender,
+                    now=self.NOW)
+        blocked = deliver_alert_digest(
+            digest, self._policy(), authorized=False,
+            external_authorized=True, sender=sender,
+            now=self.NOW)
+        self.assertEqual(calls, [])
+        self.assertEqual(blocked["live_deliveries"], 0)
+        self.assertTrue(all(
+            o["status"] == "blocked_unauthorized"
+            for o in blocked["outcomes"]))
+        blocked2 = deliver_alert_digest(
+            digest, self._policy(), authorized=True,
+            external_authorized=False, sender=sender,
+            now=self.NOW)
+        self.assertEqual(calls, [])
+        self.assertTrue(all(
+            o["status"]
+            == "blocked_external_authorization_required"
+            for o in blocked2["outcomes"]))
+
+    def test_no_sender_rung_down_never_claimed_sent(self):
+        from nomorals.tools.verification_fabric import (
+            deliver_alert_digest, verify_alert_delivery_chain)
+        report = deliver_alert_digest(
+            self._digest(), self._policy(), authorized=True,
+            external_authorized=True, sender=None,
+            now=self.NOW)
+        self.assertEqual(report["delivery"],
+                         "no_live_delivery_claimed")
+        self.assertTrue(all(
+            o["status"] == "rung_down_no_sender_injected"
+            for o in report["outcomes"]))
+        self.assertIn("nothing was sent",
+                      report["outcomes"][0]["detail"])
+        chain = verify_alert_delivery_chain(report["receipts"])
+        self.assertTrue(chain["valid"], chain)
+        self.assertEqual(chain["chain_head_sha256"],
+                         report["chain_head_sha256"])
+
+    def test_fixture_sender_never_live_live_sender_claimed(self):
+        from nomorals.tools.verification_fabric import (
+            deliver_alert_digest)
+        digest = self._digest()
+        fixture = deliver_alert_digest(
+            digest, self._policy(), authorized=True,
+            external_authorized=True,
+            sender=lambda e: {"status": "delivered",
+                              "evidence_label": "fixture",
+                              "provider_ref": "fx-1"},
+            now=self.NOW)
+        self.assertEqual(fixture["live_deliveries"], 0)
+        self.assertGreater(fixture["fixture_deliveries"], 0)
+        self.assertEqual(fixture["delivery"],
+                         "no_live_delivery_claimed")
+        self.assertIn("fixture delivery is not live",
+                      fixture["outcomes"][0]["detail"])
+        live = deliver_alert_digest(
+            digest, self._policy(), authorized=True,
+            external_authorized=True,
+            sender=lambda e: {"status": "delivered",
+                              "evidence_label": "live",
+                              "provider_ref": "live-1"},
+            now=self.NOW)
+        self.assertGreater(live["live_deliveries"], 0)
+        self.assertEqual(
+            live["delivery"],
+            "delivered_live_via_injected_sender")
+        for receipt in live["receipts"]:
+            self.assertNotIn("target_ref", receipt)
+            self.assertTrue(receipt["live"])
+
+    def test_sender_failure_exception_invalid_named(self):
+        from nomorals.tools.verification_fabric import (
+            deliver_alert_digest)
+        digest = self._digest()
+
+        def raising(envelope):
+            raise RuntimeError("channel down")
+
+        cases = [
+            (raising, "rung_down_sender_exception"),
+            (lambda e: {"status": "failed",
+                        "evidence_label": "live",
+                        "detail": "rejected"}, "failed"),
+            (lambda e: {"status": "delivered"},
+             "rung_down_sender_result_invalid"),
+            (lambda e: {"status": "ok",
+                        "evidence_label": "live"},
+             "rung_down_sender_result_invalid"),
+        ]
+        for sender, expected in cases:
+            report = deliver_alert_digest(
+                digest, self._policy(), authorized=True,
+                external_authorized=True, sender=sender,
+                now=self.NOW)
+            self.assertTrue(all(
+                o["status"] == expected
+                for o in report["outcomes"]), expected)
+            self.assertEqual(report["live_deliveries"], 0)
+
+    def test_duplicate_delivered_never_resent_chain_tamper(self):
+        from nomorals.tools.verification_fabric import (
+            deliver_alert_digest, verify_alert_delivery_chain)
+        digest = self._digest()
+        calls = []
+
+        def sender(envelope):
+            calls.append(envelope["envelope_sha256"])
+            return {"status": "delivered",
+                    "evidence_label": "live"}
+
+        first = deliver_alert_digest(
+            digest, self._policy(), authorized=True,
+            external_authorized=True, sender=sender,
+            now=self.NOW)
+        sent = len(calls)
+        self.assertGreater(sent, 0)
+        second = deliver_alert_digest(
+            digest, self._policy(), authorized=True,
+            external_authorized=True, sender=sender,
+            prior_receipts=first["receipts"], now=self.NOW)
+        self.assertEqual(len(calls), sent)
+        self.assertTrue(all(
+            o["status"] == "duplicate_skipped"
+            for o in second["outcomes"]))
+        self.assertTrue(verify_alert_delivery_chain(
+            second["receipts"])["valid"])
+        forged = [dict(r) for r in second["receipts"]]
+        forged[0] = dict(forged[0], status="delivered_live",
+                         channel_id="mallory")
+        self.assertFalse(verify_alert_delivery_chain(
+            forged)["valid"])
+        with self.assertRaises(ValueError):
+            deliver_alert_digest(
+                digest, self._policy(), authorized=True,
+                external_authorized=True, sender=sender,
+                prior_receipts=forged, now=self.NOW)
+
+    def test_surface_plan_deliver_plain_words_post_only(self):
+        from nomorals.tools.verification_fabric import (
+            EXECUTE_ACTIONS, READ_ACTIONS)
+        self.assertIn("alert_delivery_plan", READ_ACTIONS)
+        self.assertIn("alert_deliver", EXECUTE_ACTIONS)
+        self.assertEqual(
+            parse_plain("proof alert delivery plan")["action"],
+            "alert_delivery_plan")
+        self.assertEqual(
+            parse_plain("run proof alert delivery")["action"],
+            "alert_delivery_plan")
+        # B3 normalization x delivery: hyphenated/curly/modal
+        # negations still plan only, never alert_deliver.
+        for text in ("proof-alert delivery plan",
+                     "don’t run proof alert delivery",
+                     "no-run proof alert delivery",
+                     "cannot execute proof alert delivery"):
+            self.assertEqual(
+                parse_plain(text)["action"],
+                "alert_delivery_plan", text)
+        specs = DashboardTests()._specs()
+        book = DashboardTests()._book(specs)
+        prior = AlertTests()._snap(
+            {name: "live" for name in specs})
+        no_policy = verification_fabric(
+            "alert_delivery_plan", specs=specs, ledger=book,
+            snapshots=[prior], now=DashboardTests.NOW)
+        self.assertFalse(no_policy["ok"])
+        self.assertIn("allowlist", no_policy["error"])
+        plan = verification_fabric(
+            "alert_delivery_plan", specs=specs, ledger=book,
+            snapshots=[prior], now=DashboardTests.NOW,
+            delivery_policy=self._policy())
+        self.assertTrue(plan["ok"], plan)
+        self.assertEqual(plan["delivery"],
+                         "planned_only_no_external_send")
+        # No sender on the surface: deliver rung-downs honestly.
+        report = verification_fabric(
+            "alert_deliver", specs=specs, ledger=book,
+            snapshots=[prior], now=DashboardTests.NOW,
+            delivery_policy=self._policy(), authorized=True,
+            external_authorized=True)
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report["live_deliveries"], 0)
+        self.assertTrue(all(
+            o["status"] == "rung_down_no_sender_injected"
+            for o in report["outcomes"]))
+        # Carry adaptations: delivery plan/deliver are POST-only
+        # at the method gate in every casing, plain words never
+        # send, and an explicit tool request wins over alert
+        # keywords.
+        from nomorals.tools.verification_fabric import (
+            method_gate, resolve_action)
+        for gate_action in ("alert_delivery_plan",
+                            "ALERT_DELIVER"):
+            gate = method_gate("GET", gate_action)
+            self.assertFalse(gate["ok"], gate)
+            self.assertEqual(gate["http_status"], 405)
+        self.assertFalse(resolve_action(
+            "alert_deliver",
+            "proof alert delivery plan")["ok"])
+        self.assertEqual(
+            parse_plain("verify tool alert_helper")["action"],
+            "run")
+        status = verification_fabric("status")
+        self.assertIn("alert_deliver",
+                      status["execute_actions_post_only"])
+        self.assertIn("team_chat",
+                      status["bounds"]["alert_channel_kinds"])
+
 if __name__ == "__main__":
     unittest.main()
