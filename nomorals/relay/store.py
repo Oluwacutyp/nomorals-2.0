@@ -68,9 +68,14 @@ def ticket_relay_path(settings: Any = None) -> Path:
     """
     if settings is not None:
         home = getattr(settings, "home_path", None)
-        if home is not None:
-            return Path(home) / "relay" / "tickets.json"
-    return Path.home() / ".nomorals" / "relay" / "tickets.json"
+        # Blank home never means the working directory.
+        if home is not None and str(home).strip():
+            return Path(str(home).strip()).expanduser() / "relay" / "tickets.json"
+    env_home = (os.environ.get("NM_HOME") or "").strip() or \
+        (os.environ.get("NOMORALS_HOME") or "").strip()
+    base = Path(env_home).expanduser() if env_home else \
+        Path.home() / ".nomorals"
+    return base / "relay" / "tickets.json"
 
 
 def _clean_str(value: Any) -> str:
@@ -78,10 +83,22 @@ def _clean_str(value: Any) -> str:
 
 
 def _clean_int(value: Any) -> int:
+    if isinstance(value, bool):
+        return 0
     try:
         return int(value or 0)
     except (TypeError, ValueError):
         return 0
+
+
+def _clean_list(value: Any) -> list[Any]:
+    """A stored list field; a bare string/dict is one item, never
+    char-split into per-character posts/ids."""
+    if isinstance(value, (list, tuple)):
+        return list(value)
+    if value is None or value == "":
+        return []
+    return [value]
 
 
 def _clean_float(value: Any) -> float:
@@ -156,9 +173,11 @@ class TicketLink:
             state=state,
             last_issue_state=_clean_str(data.get("last_issue_state")),
             last_comment_count=_clean_int(data.get("last_comment_count")),
-            seen_comment_ids=list(data.get("seen_comment_ids") or []),
-            pending_posts=list(data.get("pending_posts") or []),
-            failures=list(data.get("failures") or []),
+            seen_comment_ids=_clean_list(data.get("seen_comment_ids")),
+            pending_posts=[str(v) for v in
+                           _clean_list(data.get("pending_posts"))],
+            failures=[v for v in _clean_list(data.get("failures"))
+                      if isinstance(v, dict)],
             created_at=_clean_float(data.get("created_at")),
             last_synced_at=(_clean_float(data.get("last_synced_at"))
                             or None),

@@ -56,7 +56,7 @@ __all__ = ["RELAY_COMMENT_FOOTER", "RelayEngine"]
 RELAY_COMMENT_FOOTER = "— relayed from Discord by Devon"
 
 #: ``owner/name`` — the only repo shape GitHub accepts here.
-_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_REPO_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$")
 
 #: Default chars of a GitHub comment body riding back to Discord.
 #: A display default, not a cap: NM_RELAY_COMMENT_PREVIEW=0 sends
@@ -202,7 +202,7 @@ class RelayEngine:
         try:
             issue = self.github.create_issue(
                 repo, issue_title, body=issue_body,
-                labels=list(labels or []))
+                labels=[labels] if isinstance(labels, str) else list(labels or []))
         except Exception as exc:  # noqa: BLE001 - the client is opaque
             from .config import RelayConfig
 
@@ -383,6 +383,8 @@ class RelayEngine:
         store's ticket order.
         """
         started = time.perf_counter()
+        if isinstance(refs, str):
+            refs = [refs]  # one ref, never char-split
         if refs is None:
             links = store.list_all(state="open")
         else:
