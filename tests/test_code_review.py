@@ -334,3 +334,118 @@ class CorpusTests(unittest.TestCase):
         self.assertEqual(out["caps"]["corpus_entries"],
                          review.MAX_CORPUS_ENTRIES)
         self.assertFalse(out["gating_authorized"])
+
+
+class PostingPlanTests(unittest.TestCase):
+    def test_root_cause_groups_accounted_unclassified_named(self):
+        out = review.root_cause_groups([
+            _comment(), _comment(line=3),
+            _comment(check="", category="bug", line=4),
+            {"path": "src/app.py", "line": 5, "severity": "low",
+             "body": "mystery"}])
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["receipt"]["grouped"], 4)
+        self.assertEqual(out["receipt"]["silent_drops"], 0)
+        causes = {g["root_cause"]: g["count"] for g in out["groups"]}
+        self.assertEqual(causes, {"eval_call": 2, "bug": 1,
+                                  "unclassified": 1})
+        self.assertFalse(out["gating_authorized"])
+
+    def test_post_plan_summary_only_no_poster_plan_only(self):
+        out = review.posting_summary_plan(
+            [_comment(), _comment()], FILES, "head123")
+        self.assertTrue(out["ok"])
+        receipt = out["receipt"]
+        self.assertTrue(receipt["summary_only"])
+        self.assertEqual(receipt["inline_planned"], 0)
+        self.assertEqual(receipt["findings"], 1)
+        self.assertEqual(receipt["suppressed"], 1)
+        self.assertFalse(receipt["posted_via_injected_poster"])
+        self.assertFalse(receipt["external_post_claimed"])
+        self.assertEqual(receipt["post_reason"],
+                         "no_poster_injected_plan_only")
+        self.assertIn("head123", out["summary"])
+        self.assertIn("eval_call x1", out["summary"])
+        self.assertFalse(out["gating_authorized"])
+
+    def test_post_plan_drift_and_missing_head_refused(self):
+        drift = review.posting_summary_plan(
+            [_comment()], FILES, "head123",
+            expected_head_sha="other456")
+        self.assertFalse(drift["ok"])
+        self.assertEqual(drift["error_kind"], "refused")
+        missing = review.posting_summary_plan([_comment()], FILES, "")
+        self.assertFalse(missing["ok"])
+        self.assertIn("missing_exact_head", missing["error"])
+        off_diff = review.posting_summary_plan(
+            [_comment(line=99)], FILES, "head123")
+        self.assertTrue(off_diff["ok"])
+        self.assertEqual(off_diff["receipt"]["findings"], 0)
+        self.assertEqual(off_diff["receipt"]["refused"], 1)
+
+    def test_injected_poster_strict_bool_authorize_only(self):
+        calls = []
+
+        def poster(payload):
+            calls.append(payload)
+            return {"id": 7}
+
+        for authorize in (False, "true", 1, None):
+            out = review.posting_summary_plan(
+                [_comment()], FILES, "head123", poster=poster,
+                authorize=authorize)
+            self.assertFalse(
+                out["receipt"]["posted_via_injected_poster"])
+        self.assertEqual(calls, [])
+        out = review.posting_summary_plan(
+            [_comment()], FILES, "head123", poster=poster,
+            authorize=True)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["inline_comments"], [])
+        self.assertTrue(out["receipt"]["posted_via_injected_poster"])
+        self.assertFalse(out["receipt"]["external_post_claimed"])
+        self.assertTrue(out["receipt"]["poster_receipt_sha256"])
+
+    def test_summary_never_echoes_bodies_or_secrets(self):
+        secret = _comment(
+            body="api_key = 'supersecretvalue123' in code")
+        out = review.posting_summary_plan(
+            [secret, _comment()], FILES, "head123")
+        self.assertTrue(out["ok"])
+        self.assertNotIn("supersecretvalue123", out["summary"])
+        self.assertNotIn("injection surface", out["summary"])
+        self.assertEqual(out["receipt"]["suppressed"], 1)
+
+    def test_posting_key_stable_and_head_bound(self):
+        one = review.posting_summary_plan(
+            [_comment()], FILES, "head123")
+        two = review.posting_summary_plan(
+            [_comment()], FILES, "head123")
+        other = review.posting_summary_plan(
+            [_comment()], FILES, "head999")
+        self.assertEqual(one["receipt"]["posting_key"],
+                         two["receipt"]["posting_key"])
+        self.assertNotEqual(one["receipt"]["posting_key"],
+                            other["receipt"]["posting_key"])
+
+    def test_post_plan_and_root_cause_actions_plain_words(self):
+        out = review.code_review(
+            action="post_plan", files=json.dumps(FILES),
+            comments=json.dumps([_comment()]), head_sha="head123")
+        self.assertTrue(out["ok"])
+        self.assertFalse(out["live"])
+        plain = review.code_review(
+            query="posting summary for this diff",
+            files=json.dumps(FILES),
+            comments=json.dumps([_comment()]), head_sha="head123")
+        self.assertTrue(plain["receipt"]["summary_only"])
+        grouped = review.code_review(
+            query="group by root cause",
+            comments=json.dumps([_comment(), _comment(line=3)]))
+        self.assertEqual(grouped["receipt"]["grouped"], 2)
+
+    def test_status_lists_posting_actions(self):
+        out = review.code_review(action="status")
+        self.assertIn("root_cause", out["actions"])
+        self.assertIn("post_plan", out["actions"])
+        self.assertFalse(out["gating_authorized"])

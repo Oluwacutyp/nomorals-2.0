@@ -38,6 +38,12 @@ What is deterministic here, exactly as upstream splits it:
   below-threshold/category-filtered comments suppress with a named
   reason, and the receipt accounts for every input comment —
   silent_drops is zero by construction, never a quiet filter.
+- Posting is a summary-only plan, never a silent side effect:
+  reflected comments anchor at the exact head (drift refused),
+  group by root cause with every comment accounted, and render one
+  deterministic summary. Nothing posts unless a poster is injected
+  by the host and authorization is strict-bool True; the receipt
+  never claims an external post happened.
 - The real-corpus schema is labelled before it is measured: every
   entry carries provenance (who labelled it, when, from where),
   an exact head, and a real-vs-fixture label. Fixture entries never
@@ -64,7 +70,8 @@ from typing import Any
 __all__ = ["register", "code_review", "select_files", "group_files",
            "match_rules", "anchor_comments", "run_canary",
            "measure_precision_recall", "deterministic_checks",
-           "reflect_comments", "validate_corpus", "measure_corpus"]
+           "reflect_comments", "validate_corpus", "measure_corpus",
+           "root_cause_groups", "posting_summary_plan"]
 
 MAX_FILES = 200
 MAX_DIFF_CHARS = 200_000
@@ -766,6 +773,156 @@ def measure_corpus(entries: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 
+def root_cause_groups(comments: list[dict[str, Any]]) -> dict[str, Any]:
+    """Group comments by root cause; every comment accounted.
+
+    Root cause is the check id when present, else the category,
+    else the named ``unclassified`` group — never dropped. The
+    receipt proves grouped == input and silent_drops == 0.
+    """
+    if len(comments) > MAX_COMMENTS:
+        return _err("bad_input",
+                    f"too many comments: {len(comments)} > cap "
+                    f"{MAX_COMMENTS}")
+    groups: dict[str, dict[str, Any]] = {}
+    for c in comments:
+        cause = (str(c.get("check") or "")
+                 or str(c.get("category") or "") or "unclassified")
+        severity = str(c.get("severity") or "medium").lower()
+        if severity not in SEVERITY_RANK:
+            severity = "medium"
+        group = groups.setdefault(cause, {
+            "root_cause": cause, "count": 0, "paths": set(),
+            "max_severity": "low", "refs": []})
+        group["count"] += 1
+        group["paths"].add(str(c.get("path") or ""))
+        if SEVERITY_RANK[severity] > \
+                SEVERITY_RANK[group["max_severity"]]:
+            group["max_severity"] = severity
+        group["refs"].append({
+            "path": str(c.get("path") or ""), "line": c.get("line"),
+            "severity": severity,
+            "check": str(c.get("check") or "")})
+    ordered = []
+    for cause in sorted(groups,
+                        key=lambda k: (-groups[k]["count"], k)):
+        group = groups[cause]
+        ordered.append({
+            "root_cause": cause, "count": group["count"],
+            "paths": sorted(group["paths"]),
+            "max_severity": group["max_severity"],
+            "refs": sorted(group["refs"],
+                           key=lambda r: (r["path"],
+                                          r["line"] or 0))})
+    receipt = {"input": len(comments),
+               "grouped": sum(g["count"] for g in ordered),
+               "groups": len(ordered), "silent_drops": 0}
+    receipt["groups_sha256"] = _sha(
+        {"groups": ordered, "receipt": receipt})
+    return {"ok": True, "groups": ordered, "receipt": receipt,
+            "gating_authorized": False}
+
+
+def posting_summary_plan(comments: list[dict[str, Any]],
+                         files: list[dict[str, Any]],
+                         head_sha: str,
+                         expected_head_sha: str = "",
+                         poster: Any = None,
+                         authorize: Any = False,
+                         min_severity: str = "low"
+                         ) -> dict[str, Any]:
+    """Summary-only posting plan at an exact head; drift refused.
+
+    Reflect -> anchor -> root-cause group -> one deterministic
+    summary (counts and path:line refs only, bodies never echoed,
+    so secret-bearing text cannot leak into the summary). Inline
+    comments are not planned (``inline_planned`` is 0). Nothing is
+    posted unless the host injects ``poster`` AND ``authorize`` is
+    strict-bool True; even then the receipt records only that the
+    injected poster was called and hashes its return — an external
+    post is never claimed by this organ.
+    """
+    if not str(head_sha or ""):
+        return _err("refused",
+                    "missing_exact_head: posting plan needs the "
+                    "exact head_sha comments anchor to")
+    reflected = reflect_comments(comments, min_severity)
+    if not reflected.get("ok"):
+        return reflected
+    anchored = anchor_comments(reflected["kept"], files, head_sha,
+                               expected_head_sha)
+    if not anchored.get("ok"):
+        return anchored
+    grouped = root_cause_groups(anchored["anchored"])
+    if not grouped.get("ok"):
+        return grouped
+    by_severity: dict[str, int] = {}
+    for c in anchored["anchored"]:
+        by_severity[c["severity"]] = \
+            by_severity.get(c["severity"], 0) + 1
+    lines = [
+        f"Code review summary at {head_sha}: "
+        f"{len(anchored['anchored'])} finding(s) in "
+        f"{len(grouped['groups'])} root-cause group(s); "
+        f"{len(anchored['refused'])} refused (anchor drift), "
+        f"{len(reflected['suppressed'])} suppressed in reflection.",
+        "Advisory only: gating_authorized=false until measured "
+        "precision/recall on a real corpus at team thresholds.",
+    ]
+    for group in grouped["groups"]:
+        refs = ", ".join(f"{r['path']}:{r['line']}"
+                         for r in group["refs"])
+        lines.append(
+            f"- {group['root_cause']} x{group['count']} "
+            f"(max {group['max_severity']}): {refs}")
+    summary = "\n".join(lines)
+    posting_key = _sha({
+        "head_sha": head_sha,
+        "anchored": [(c["path"], c["line"], c["check"])
+                     for c in anchored["anchored"]],
+        "summary_sha256": hashlib.sha256(
+            summary.encode("utf-8")).hexdigest()})
+    posted = False
+    poster_receipt_sha256 = None
+    if poster is None:
+        post_reason = "no_poster_injected_plan_only"
+    elif authorize is not True:
+        post_reason = "not_authorized_strict_bool_true_required"
+    elif not callable(poster):
+        post_reason = "poster_not_callable_plan_only"
+    else:
+        result = poster({"head_sha": head_sha, "summary": summary,
+                         "posting_key": posting_key,
+                         "inline_comments": []})
+        posted = True
+        post_reason = "injected_poster_called_once"
+        poster_receipt_sha256 = _sha({"result": repr(result)})
+    receipt = {
+        "head_sha": head_sha, "posting_key": posting_key,
+        "summary_sha256": hashlib.sha256(
+            summary.encode("utf-8")).hexdigest(),
+        "findings": len(anchored["anchored"]),
+        "refused": len(anchored["refused"]),
+        "suppressed": len(reflected["suppressed"]),
+        "root_cause_groups": len(grouped["groups"]),
+        "by_severity": by_severity,
+        "inline_planned": 0, "summary_only": True,
+        "posted_via_injected_poster": posted,
+        "external_post_claimed": False,
+        "post_reason": post_reason,
+        "poster_receipt_sha256": poster_receipt_sha256,
+        "reflection": reflected["receipt"],
+        "grouping": grouped["receipt"],
+    }
+    receipt["receipt_sha256"] = _sha(receipt)
+    return {"ok": True, "summary": summary,
+            "groups": grouped["groups"],
+            "anchored": anchored["anchored"],
+            "refused": anchored["refused"],
+            "suppressed": reflected["suppressed"],
+            "receipt": receipt, "gating_authorized": False}
+
+
 def run_canary() -> dict[str, Any]:
     selection = select_files(_CANARY_FILES)
     comments = deterministic_checks(
@@ -799,13 +956,16 @@ def code_review(action: str = "status", query: str = "",
                 head_sha: str = "", expected_head_sha: str = "",
                 include: Any = None, exclude: Any = None,
                 corpus: Any = None, min_severity: str = "low",
-                categories: Any = None
+                categories: Any = None, poster: Any = None,
+                authorize: Any = False
                 ) -> dict[str, Any]:
     """Devon-native reviewer: deterministic scope, measured comments."""
     action = (action or "status").strip().lower()
     if query and action == "status":
         q = query.lower()
-        for word, mapped in (("canary", "canary"),
+        for word, mapped in (("posting summary", "post_plan"),
+                             ("root cause", "root_cause"),
+                             ("canary", "canary"),
                              ("corpus", "corpus"),
                              ("reflect", "reflect"),
                              ("dedupe", "reflect"),
@@ -822,7 +982,8 @@ def code_review(action: str = "status", query: str = "",
                             "clean-room concepts, no code copied",
                 "actions": ["status", "select", "group", "rules",
                             "plan", "anchor", "review", "canary",
-                            "measure", "reflect", "corpus"],
+                            "measure", "reflect", "corpus", "root_cause",
+                            "post_plan"],
                 "llm_picks_files": False, "llm_grouping": False,
                 "gating_authorized": False, "live": False,
                 "caps": {"files": MAX_FILES,
@@ -866,6 +1027,16 @@ def code_review(action: str = "status", query: str = "",
                         "corpus/v1)")
         return {**measure_corpus(entries),
                 "fixture": True, "live": False}
+    if action == "root_cause":
+        comment_list = _parse_json_list(comments, "comments")
+        if isinstance(comment_list, dict):
+            return comment_list
+        reflected = reflect_comments(comment_list, min_severity)
+        if not reflected.get("ok"):
+            return reflected
+        return {**root_cause_groups(reflected["kept"]),
+                "suppressed": reflected["suppressed"],
+                "fixture": True, "live": False}
     if not file_list:
         return _err("bad_input",
                     f"action {action!r} needs files: JSON list of "
@@ -908,6 +1079,16 @@ def code_review(action: str = "status", query: str = "",
                                   expected_head_sha),
                 "fixture": True, "live": False,
                 "gating_authorized": False}
+    if action == "post_plan":
+        comment_list = _parse_json_list(comments, "comments")
+        if isinstance(comment_list, dict):
+            return comment_list
+        return {**posting_summary_plan(
+                    comment_list, file_list, head_sha,
+                    expected_head_sha, poster=poster,
+                    authorize=authorize,
+                    min_severity=min_severity),
+                "fixture": True, "live": False}
     if action == "review":
         found = deterministic_checks(
             file_list, selection["receipt"]["included"])
@@ -953,7 +1134,9 @@ def register(registry: Any) -> None:
             "harness, deterministic reflection/filter with comment "
             "dedupe (silent_drops=0 receipt), and a labelled "
             "real-corpus schema + measurement (fixture never counts "
-            "as real). The LLM never picks files; gating_authorized "
+            "as real), root-cause grouping receipt, and a "
+            "summary-only posting plan (exact-head, drift refused, "
+            "injected poster only, no external post claimed). The LLM never picks files; gating_authorized "
             "is False until measured on a real corpus at team-agreed "
             "thresholds. Plain words: 'review this diff', 'run the "
             "review canary', 'measure review precision', 'reflect "
@@ -966,7 +1149,8 @@ def register(registry: Any) -> None:
             name: Capability.VERIFY_RUN
             for name in ("status", "select", "group", "rules", "plan",
                          "anchor", "review", "canary", "measure",
-                         "reflect", "corpus")},
+                         "reflect", "corpus", "root_cause",
+                         "post_plan")},
         needs_brain=False,
         annotations={"idempotent": True, "open_world": False},
         metadata={"graph": {
@@ -981,7 +1165,8 @@ def register(registry: Any) -> None:
         }},
         parameters={
             "action": "str — status|select|group|rules|plan|anchor|"
-                      "review|canary|measure|reflect|corpus",
+                      "review|canary|measure|reflect|corpus|"
+                      "root_cause|post_plan",
             "query": "str — plain words, e.g. 'run the review canary'",
             "files": "JSON list — [{path, diff, status?, binary?}]",
             "rules": "JSON list — caller [{id, glob, rule}], first "
@@ -999,7 +1184,8 @@ def register(registry: Any) -> None:
         examples=["review this diff", "run the review canary",
                   "measure review precision and recall",
                   "reflect and dedupe these review comments",
-                  "measure the labelled review corpus"],
+                  "measure the labelled review corpus",
+                  "posting summary for this diff"],
     )
     def code_review_tool(action: str = "status", query: str = "",
                          files: str = "", rules: str = "",
