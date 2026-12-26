@@ -30,6 +30,7 @@ global A/AAAA answers, never trusted by itself; verified answers are cache-pinne
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import json
 import re
@@ -139,7 +140,7 @@ _DOH_PIN_MAX_ADDRS = 32
 _DOH_PIN_TTL_MAX = 300.0
 _DOH_PIN_TTL_DEFAULT = 60.0
 _DOH_NEGATIVE_TTL = 30.0
-_DOH_CACHE_LOCK = threading.Lock()
+_DOH_CACHE_LOCK = threading.RLock()
 #: (host, family) -> entry; family 4/6 positive, 0 = negative entry
 #: covering the host. Positive: {"addresses": tuple[str, ...],
 #: "expires": float, "ttl": float}. Negative: {"negative": reason,
@@ -149,6 +150,163 @@ _DOH_CACHE_STATS = {"hits": 0, "misses": 0, "negative_hits": 0,
                     "expired_reverify": 0, "pin_mismatches": 0,
                     "repins": 0, "cap_refusals": 0,
                     "negative_stores": 0, "expired_purged": 0}
+
+
+
+#: Observability: a bounded event ring, a refusal-reason histogram
+#: and a pin inventory snapshot sit beside the pin cache, mirrored
+#: byte-identical in both organs. Events and inventory name hosts
+#: only as sha256[:16] hashes and reasons only from a closed
+#: vocabulary — never a hostname, never an address, never raw
+#: reason text (which can embed addresses). Observability is
+#: read-only with respect to the guard: recording is defensive
+#: (a recording failure is swallowed, never a guard failure) and
+#: no accept/refuse decision reads it.
+_DOH_EVENT_RING_MAX = 128
+_DOH_INVENTORY_MAX = 64
+_DOH_EVENT_KINDS = frozenset({
+    "pin_hit", "negative_hit", "miss", "expired_reverify",
+    "verified", "repin", "pin_mismatch", "verification_failed",
+    "private_reanswer", "empty", "cap_refusal", "expired_purged"})
+_DOH_REASON_KINDS = frozenset({
+    "none", "no_pin", "expired_pin", "verified", "reverified",
+    "stable_mismatch", "expired", "verification_failed",
+    "empty_answer", "private_reanswer", "pin_mismatch",
+    "address_cap", "entry_cap", "negative_store_cap",
+    "unknown_refusal"})
+_DOH_REFUSAL_REASONS = frozenset({
+    "verification_failed", "empty_answer", "private_reanswer",
+    "pin_mismatch", "address_cap", "entry_cap",
+    "negative_store_cap", "unknown_refusal"})
+#: Bounded ring of event dicts {seq, kind, host_hash, families,
+#: reason_kind, at_monotonic}; oldest dropped, drops counted.
+_DOH_EVENTS: list[dict[str, Any]] = []
+_DOH_EVENTS_DROPPED = 0
+_DOH_EVENT_SEQ = 0
+_DOH_EVENT_COUNTS: dict[str, int] = {}
+_DOH_REASON_HISTOGRAM: dict[str, int] = {}
+
+
+def _doh_host_hash(host: Any) -> str:
+    """sha256[:16] of the host: correlatable, never the hostname."""
+    return hashlib.sha256(
+        str(host).encode("utf-8", "replace")).hexdigest()[:16]
+
+
+def _doh_record_event(kind: str, host: Any, families: Any,
+                      reason_kind: str, now: float) -> None:
+    """Append one bounded-ring event + counters. Defensive by
+    contract: any recording failure is swallowed so observability
+    can never change or break a guard decision. Unknown kinds are
+    dropped; unknown reasons coerce to the closed vocabulary."""
+    global _DOH_EVENTS_DROPPED, _DOH_EVENT_SEQ
+    try:
+        if kind not in _DOH_EVENT_KINDS:
+            return
+        if reason_kind not in _DOH_REASON_KINDS:
+            reason_kind = "unknown_refusal"
+        with _DOH_CACHE_LOCK:
+            event = {"seq": _DOH_EVENT_SEQ + 1, "kind": kind,
+                     "host_hash": _doh_host_hash(host),
+                     "families": sorted(
+                         int(family) for family in (families or [])),
+                     "reason_kind": reason_kind,
+                     "at_monotonic": round(float(now), 3)}
+            _DOH_EVENTS.append(event)
+            dropped = 0
+            while len(_DOH_EVENTS) > _DOH_EVENT_RING_MAX:
+                _DOH_EVENTS.pop(0)
+                dropped += 1
+            _DOH_EVENTS_DROPPED += dropped
+            _DOH_EVENT_SEQ += 1
+            _DOH_EVENT_COUNTS[kind] = (
+                _DOH_EVENT_COUNTS.get(kind, 0) + 1)
+            if reason_kind in _DOH_REFUSAL_REASONS:
+                _DOH_REASON_HISTOGRAM[reason_kind] = (
+                    _DOH_REASON_HISTOGRAM.get(reason_kind, 0) + 1)
+    except Exception:
+        pass  # observability must never break the guard
+
+
+def _doh_reason_kind_of(reason: Any) -> str:
+    """Closed-vocabulary reason_kind for a stored negative reason.
+    The raw text (which can embed addresses) is classified here
+    and never emitted by observability."""
+    text = str(reason or "")
+    if "pin mismatch" in text:
+        return "pin_mismatch"
+    if "non-public address" in text:
+        return "private_reanswer"
+    if "no public addresses" in text:
+        return "empty_answer"
+    if "pin cap" in text:
+        return "address_cap"
+    if "verification failed" in text:
+        return "verification_failed"
+    return "unknown_refusal"
+
+
+def _doh_cache_observability(
+        now: float | None = None) -> dict[str, Any]:
+    """Thread-safe observability snapshot: bounded event ring,
+    cumulative kind counts, refusal-reason histogram, hit ratio
+    (null when no hit/miss/negative-hit has happened — never a
+    fabricated 0 or 1), last-event summary and a deterministically
+    sorted, capped pin inventory (host hashes, address counts and
+    monotonic age/TTL fields only; no hostnames, no addresses)."""
+    moment = float(time.monotonic() if now is None else now)
+    with _DOH_CACHE_LOCK:
+        events = [dict(event, families=list(event["families"]))
+                  for event in _DOH_EVENTS]
+        inventory = []
+        for (host, family), entry in _DOH_CACHE.items():
+            ttl = float(entry.get(
+                "ttl", _DOH_NEGATIVE_TTL if not family else 0.0))
+            pinned_at = float(entry.get(
+                "pinned_at", entry["expires"] - ttl))
+            inventory.append({
+                "host_hash": _doh_host_hash(host),
+                "family": family,
+                "kind": "positive" if family else "negative",
+                "address_count": (
+                    len(entry.get("addresses") or ())
+                    if family else 0),
+                "reason_kind": (
+                    "none" if family else entry.get(
+                        "reason_kind") or _doh_reason_kind_of(
+                            entry.get("negative"))),
+                "ttl_s": round(ttl, 3),
+                "expires_in_s": round(entry["expires"] - moment, 3),
+                "age_s": round(moment - pinned_at, 3)})
+        inventory.sort(key=lambda row: (row["host_hash"],
+                                        row["family"], row["kind"]))
+        hits = _DOH_CACHE_STATS["hits"]
+        misses = _DOH_CACHE_STATS["misses"]
+        negative_hits = _DOH_CACHE_STATS["negative_hits"]
+        denominator = hits + misses + negative_hits
+        return {
+            "age_basis": "monotonic",
+            "generated_at_monotonic": round(moment, 3),
+            "events": events,
+            "events_cap": _DOH_EVENT_RING_MAX,
+            "events_dropped": _DOH_EVENTS_DROPPED,
+            "events_recorded": _DOH_EVENT_SEQ,
+            "event_counts_by_kind": dict(sorted(
+                _DOH_EVENT_COUNTS.items())),
+            "reason_histogram": dict(sorted(
+                _DOH_REASON_HISTOGRAM.items())),
+            "hit_ratio": (round(hits / denominator, 6)
+                          if denominator else None),
+            "hit_ratio_basis": {"hits": hits, "misses": misses,
+                                "negative_hits": negative_hits},
+            "last_event_kind": events[-1]["kind"] if events else None,
+            "recent_event_kinds": [
+                event["kind"] for event in events[-10:]],
+            "inventory": inventory[:_DOH_INVENTORY_MAX],
+            "inventory_cap": _DOH_INVENTORY_MAX,
+            "inventory_total": len(inventory),
+            "inventory_truncated": (
+                len(inventory) > _DOH_INVENTORY_MAX)}
 
 
 def _doh_cache_stats() -> dict[str, Any]:
@@ -165,12 +323,18 @@ def _doh_cache_stats() -> dict[str, Any]:
 
 
 def _doh_cache_clear() -> None:
-    """Drop every pin and counter (test seam; also an operator
-    reset). Never called by the guard itself."""
+    """Drop every pin, counter and observability record (test
+    seam; also an operator reset). Never called by the guard."""
+    global _DOH_EVENTS_DROPPED, _DOH_EVENT_SEQ
     with _DOH_CACHE_LOCK:
         _DOH_CACHE.clear()
         for key in _DOH_CACHE_STATS:
             _DOH_CACHE_STATS[key] = 0
+        _DOH_EVENTS.clear()
+        _DOH_EVENTS_DROPPED = 0
+        _DOH_EVENT_SEQ = 0
+        _DOH_EVENT_COUNTS.clear()
+        _DOH_REASON_HISTOGRAM.clear()
 
 
 def _doh_purge_expired_locked(now: float) -> None:
@@ -179,10 +343,14 @@ def _doh_purge_expired_locked(now: float) -> None:
     for key in expired:
         del _DOH_CACHE[key]
     _DOH_CACHE_STATS["expired_purged"] += len(expired)
+    for host, family in expired:
+        _doh_record_event("expired_purged", host, [family],
+                          "expired", now)
 
 
 def _doh_store_negative(host: str, reason: str, now: float,
-                        candidate: Any = None) -> bool:
+                        candidate: Any = None,
+                        reason_kind: str | None = None) -> bool:
     """Negative-cache a refusal by name. Returns False (named by the
     caller) when the entry cap refuses the store; never evicts a
     fresh entry to make room."""
@@ -191,9 +359,15 @@ def _doh_store_negative(host: str, reason: str, now: float,
         if ((host, 0) not in _DOH_CACHE
                 and len(_DOH_CACHE) >= _DOH_CACHE_MAX_ENTRIES):
             _DOH_CACHE_STATS["cap_refusals"] += 1
+            _doh_record_event("cap_refusal", host, [0],
+                              "negative_store_cap", now)
             return False
         _DOH_CACHE[(host, 0)] = {
             "negative": reason, "candidate": candidate,
+            "reason_kind": (reason_kind
+                            if reason_kind in _DOH_REASON_KINDS
+                            else _doh_reason_kind_of(reason)),
+            "pinned_at": now, "ttl": _DOH_NEGATIVE_TTL,
             "expires": now + _DOH_NEGATIVE_TTL}
         _DOH_CACHE_STATS["negative_stores"] += 1
         return True
@@ -282,6 +456,11 @@ def _doh_verify_pinned(
                      if (host, family) in _DOH_CACHE}
         if negative is not None and now < negative["expires"]:
             _DOH_CACHE_STATS["negative_hits"] += 1
+            _doh_record_event(
+                "negative_hit", host, [0],
+                negative.get("reason_kind")
+                or _doh_reason_kind_of(negative.get("negative")),
+                now)
             remaining = round(negative["expires"] - now, 1)
             return ("host resolves via fake-IP egress and DoH "
                     "negative cache pin refuses: "
@@ -293,6 +472,8 @@ def _doh_verify_pinned(
         if positives and all(now < entry["expires"]
                              for entry in positives.values()):
             _DOH_CACHE_STATS["hits"] += 1
+            _doh_record_event("pin_hit", host, sorted(positives),
+                              "none", now)
             return (None,
                     {"source": "doh-cache-pin", "host": host,
                      "families": sorted(positives),
@@ -305,8 +486,13 @@ def _doh_verify_pinned(
         expired = bool(positives)
         candidate = (negative or {}).get("candidate")
         _DOH_CACHE_STATS["misses"] += 1
+        _doh_record_event(
+            "miss", host, sorted(positives),
+            "expired_pin" if expired else "no_pin", now)
         if expired:
             _DOH_CACHE_STATS["expired_reverify"] += 1
+            _doh_record_event("expired_reverify", host,
+                              sorted(positives), "expired_pin", now)
     # Network verification outside the lock; the store re-checks caps.
     try:
         raw = (doh(host, timeout) if doh is not None
@@ -328,7 +514,11 @@ def _doh_verify_pinned(
     except Exception as exc:
         problem = ("host resolves via fake-IP egress and DoH public "
                    f"verification failed: {exc}")
-        if not _doh_store_negative(host, problem, now):
+        _doh_record_event("verification_failed", host, [],
+                          "verification_failed", now)
+        if not _doh_store_negative(
+                host, problem, now,
+                reason_kind="verification_failed"):
             problem += (" (negative cache cap reached; refusal "
                         "not stored, cap refused not clamped)")
         return problem, {"source": "doh-verification-failed",
@@ -336,7 +526,9 @@ def _doh_verify_pinned(
     if not verified:
         problem = ("host resolves via fake-IP egress and DoH returned "
                    "no public addresses")
-        _doh_store_negative(host, problem, now)
+        _doh_record_event("empty", host, [], "empty_answer", now)
+        _doh_store_negative(host, problem, now,
+                            reason_kind="empty_answer")
         return problem, {"source": "doh-empty", "host": host,
                          "reason": problem}
     for family in sorted(verified):
@@ -344,17 +536,24 @@ def _doh_verify_pinned(
             if not addr.is_global:
                 problem = ("host resolves via fake-IP egress but DoH "
                            f"answer is non-public address {addr}")
-                _doh_store_negative(host, problem, now)
+                _doh_record_event("private_reanswer", host,
+                                  [family], "private_reanswer", now)
+                _doh_store_negative(
+                    host, problem, now,
+                    reason_kind="private_reanswer")
                 return problem, {"source": "doh-private-reanswer",
                                  "host": host, "reason": problem}
         if len(verified[family]) > _DOH_PIN_MAX_ADDRS:
             with _DOH_CACHE_LOCK:
                 _DOH_CACHE_STATS["cap_refusals"] += 1
+            _doh_record_event("cap_refusal", host, [family],
+                              "address_cap", now)
             problem = ("host resolves via fake-IP egress but DoH "
                        f"answer has {len(verified[family])} IPv"
                        f"{family} addresses, over the pin cap of "
                        f"{_DOH_PIN_MAX_ADDRS}; refused, not clamped")
-            _doh_store_negative(host, problem, now)
+            _doh_store_negative(host, problem, now,
+                                reason_kind="address_cap")
             return problem, {"source": "doh-pin-cap-refused",
                              "host": host, "reason": problem}
     new_pin = {family: frozenset(str(addr) for addr in addrs)
@@ -376,7 +575,10 @@ def _doh_verify_pinned(
                        "refused and negative-cached, candidate "
                        "re-pins only if still the answer after "
                        "the negative TTL")
-            _doh_store_negative(host, problem, now, candidate=new_pin)
+            _doh_record_event("pin_mismatch", host,
+                              sorted(new_pin), "pin_mismatch", now)
+            _doh_store_negative(host, problem, now, candidate=new_pin,
+                                reason_kind="pin_mismatch")
             return problem, {"source": "doh-pin-mismatch",
                              "host": host, "reason": problem}
     with _DOH_CACHE_LOCK:
@@ -386,6 +588,8 @@ def _doh_verify_pinned(
                      if (host, family) not in _DOH_CACHE)
         if len(_DOH_CACHE) + needed > _DOH_CACHE_MAX_ENTRIES:
             _DOH_CACHE_STATS["cap_refusals"] += 1
+            _doh_record_event("cap_refusal", host, sorted(new_pin),
+                              "entry_cap", now)
             problem = ("host resolves via fake-IP egress and DoH "
                        "verified it public, but the pin cache cap "
                        f"of {_DOH_CACHE_MAX_ENTRIES} entries is "
@@ -397,11 +601,16 @@ def _doh_verify_pinned(
                 ttl = min(ttls[family], _DOH_PIN_TTL_MAX)
                 _DOH_CACHE[(host, family)] = {
                     "addresses": tuple(sorted(new_pin[family])),
+                    "pinned_at": now,
                     "expires": now + ttl, "ttl": ttl}
             else:
                 _DOH_CACHE.pop((host, family), None)
         if repin:
             _DOH_CACHE_STATS["repins"] += 1
+    _doh_record_event(
+        "repin" if repin else "verified", host, sorted(new_pin),
+        "stable_mismatch" if repin
+        else "reverified" if expired else "verified", now)
     source = ("doh-repin-after-stable-mismatch" if repin
               else "doh-reverify" if expired else "doh-verified")
     return (None,
@@ -1023,6 +1232,7 @@ def parity_probes(action: str = "status", query: str = "",
                     "speed": ["dns", "ssl", "email", "subdomains",
                               "curl", "page"]},
                 "doh_cache": _doh_cache_stats(),
+                "doh_observability": _doh_cache_observability(),
                 "claim": "every row names its rung; plans are "
                          "labelled plans, probes report elapsed ms"}
     if action == "download_plan":

@@ -4,12 +4,15 @@ Network is injected: every rung answer below is a fixture, and the
 tests assert provenance labelling, SSRF refusal shapes, plan-not-
 bytes honesty and elapsed reporting — never live third parties.
 """
+import hashlib
 import json
+import sys
 import threading
 import unittest
 
 from nomorals.tools.parity_probes import (
-    _doh_cache_clear, _doh_cache_stats, _public_host,
+    _doh_cache_clear, _doh_cache_observability,
+    _doh_cache_stats, _public_host,
     _public_host_detail, classify_url, download_plan,
     parity_probes)
 
@@ -442,3 +445,254 @@ class DohPinTests(unittest.TestCase):
             thread.join()
         self.assertEqual(results, [None] * 16)
         self.assertEqual(_doh_cache_stats()["hits"], 16)
+
+
+class DohObservabilityTests(unittest.TestCase):
+    """DoH pin observability: bounded hashed event ring, refusal
+    histogram, honest hit ratio, capped hashed inventory, clear
+    resets, status exposure; recording failure never breaks the
+    guard. Mirrored verbatim in the sibling organ's suite."""
+
+    def setUp(self):
+        _doh_cache_clear()
+        self.now = [1000.0]
+        self.clock = lambda: self.now[0]
+        self.fake = lambda h: ["198.18.192.219"]
+
+    def guard(self, host="example.com", doh=None):
+        return _public_host_detail(
+            host, resolver=self.fake, doh=doh, clock=self.clock)
+
+    def obs(self):
+        return _doh_cache_observability(now=self.now[0])
+
+    def test_events_hit_miss_negative_mismatch_repin(self):
+        doh = lambda h, t: ["93.184.216.34"]
+        self.assertIsNone(self.guard(doh=doh)[0])       # miss+verified
+        self.assertIsNone(self.guard(doh=doh)[0])       # pin_hit
+        self.now[0] += 61.0
+        rotated = lambda h, t: ["93.184.216.35"]
+        self.assertIn("pin mismatch", self.guard(doh=rotated)[0])
+        self.assertIn("negative cache", self.guard(doh=rotated)[0])
+        self.now[0] += 31.0
+        problem, prov = self.guard(doh=rotated)         # repin
+        self.assertIsNone(problem)
+        self.assertEqual(prov["source"],
+                         "doh-repin-after-stable-mismatch")
+        obs = self.obs()
+        counts = obs["event_counts_by_kind"]
+        for kind in ("miss", "verified", "pin_hit",
+                      "expired_reverify", "pin_mismatch",
+                      "negative_hit", "repin", "expired_purged"):
+            self.assertGreaterEqual(counts.get(kind, 0), 1, kind)
+        self.assertEqual(counts["miss"], 3)
+        self.assertEqual(obs["last_event_kind"], "repin")
+        self.assertEqual(obs["recent_event_kinds"][-1], "repin")
+        # mismatch refusal + negative hit serving it
+        self.assertEqual(obs["reason_histogram"], {"pin_mismatch": 2})
+        # hits 1 / (1 + misses 3 + negative_hits 1)
+        self.assertEqual(obs["hit_ratio"], 0.2)
+        self.assertEqual(obs["hit_ratio_basis"],
+                         {"hits": 1, "misses": 3, "negative_hits": 1})
+        expected = hashlib.sha256(
+            b"example.com").hexdigest()[:16]
+        self.assertTrue(all(e["host_hash"] == expected
+                            for e in obs["events"]))
+        self.assertTrue(all("at_monotonic" in e
+                            for e in obs["events"]))
+        self.assertEqual(obs["age_basis"], "monotonic")
+
+    def test_hit_ratio_null_then_real_zero_and_histogram(self):
+        obs = self.obs()
+        self.assertIsNone(obs["hit_ratio"])  # never fabricated 0/1
+        self.assertEqual(obs["reason_histogram"], {})
+        self.assertIsNone(obs["last_event_kind"])
+        self.assertEqual(obs["events"], [])
+
+        def broken(host, timeout):
+            raise ValueError("DoH lookup failed: URLError")
+
+        self.assertIn("verification failed",
+                      self.guard(doh=broken)[0])
+        self.assertIn("negative cache", self.guard(doh=broken)[0])
+        obs = self.obs()
+        self.assertEqual(obs["hit_ratio"], 0.0)  # denominator is real
+        self.assertEqual(obs["reason_histogram"],
+                         {"verification_failed": 2})
+        self.assertEqual(
+            obs["event_counts_by_kind"]["verification_failed"], 1)
+        self.assertEqual(
+            obs["event_counts_by_kind"]["negative_hit"], 1)
+
+    def test_empty_and_private_events(self):
+        problem, prov = self.guard(doh=lambda h, t: [])
+        self.assertEqual(prov["source"], "doh-empty")
+        obs = self.obs()
+        self.assertEqual(obs["event_counts_by_kind"]["empty"], 1)
+        self.assertEqual(obs["reason_histogram"],
+                         {"empty_answer": 1})
+        _doh_cache_clear()
+        problem, prov = self.guard(doh=lambda h, t: ["10.0.0.5"])
+        self.assertEqual(prov["source"], "doh-private-reanswer")
+        obs = self.obs()
+        self.assertEqual(
+            obs["event_counts_by_kind"]["private_reanswer"], 1)
+        self.assertEqual(obs["reason_histogram"],
+                         {"private_reanswer": 1})
+
+    def test_ring_cap_and_dropped_counted(self):
+        doh = lambda h, t: ["93.184.216.34"]
+        for n in range(70):  # miss+verified each = 140 events
+            self.assertIsNone(self.guard(
+                host=f"h{n}.example.com", doh=doh)[0])
+        obs = self.obs()
+        self.assertEqual(obs["events_cap"], 128)
+        self.assertEqual(len(obs["events"]), 128)
+        self.assertEqual(obs["events_recorded"], 140)
+        self.assertEqual(obs["events_dropped"], 12)
+        self.assertEqual(obs["events"][0]["seq"], 13)
+        self.assertEqual(obs["events"][-1]["seq"], 140)
+        # cumulative counts survive ring drops
+        self.assertEqual(obs["event_counts_by_kind"]["miss"], 70)
+        self.assertEqual(obs["event_counts_by_kind"]["verified"], 70)
+
+    def test_inventory_hashed_no_leakage_age_ttl(self):
+        self.assertIsNone(self.guard(
+            host="secret.example.com",
+            doh=lambda h, t: ["93.184.216.34",
+                              "2606:2800:21f:cb07::1"])[0])
+        self.now[0] += 5.0
+        self.assertIn("non-public", self.guard(
+            host="evil.example.com",
+            doh=lambda h, t: ["10.0.0.5"])[0])
+        self.now[0] += 5.0  # t=1010; pins aged 10, negative aged 5
+        obs = self.obs()
+        blob = json.dumps(obs)
+        for leaked in ("secret.example.com", "evil.example.com",
+                       "93.184.216.34", "2606:2800", "10.0.0.5",
+                       "198.18.192.219"):
+            self.assertNotIn(leaked, blob)
+        rows = {(r["host_hash"], r["family"]): r
+                for r in obs["inventory"]}
+        secret = hashlib.sha256(
+            b"secret.example.com").hexdigest()[:16]
+        evil = hashlib.sha256(b"evil.example.com").hexdigest()[:16]
+        self.assertEqual(rows[(secret, 4)]["kind"], "positive")
+        self.assertEqual(rows[(secret, 4)]["address_count"], 1)
+        self.assertEqual(rows[(secret, 4)]["ttl_s"], 60.0)
+        self.assertEqual(rows[(secret, 4)]["age_s"], 10.0)
+        self.assertEqual(rows[(secret, 4)]["expires_in_s"], 50.0)
+        self.assertEqual(rows[(secret, 6)]["address_count"], 1)
+        self.assertEqual(rows[(evil, 0)]["kind"], "negative")
+        self.assertEqual(rows[(evil, 0)]["address_count"], 0)
+        self.assertEqual(rows[(evil, 0)]["reason_kind"],
+                         "private_reanswer")
+        self.assertEqual(rows[(evil, 0)]["ttl_s"], 30.0)
+        self.assertEqual(rows[(evil, 0)]["age_s"], 5.0)
+        self.assertEqual(rows[(evil, 0)]["expires_in_s"], 25.0)
+        self.assertEqual(obs["inventory_total"], 3)
+        self.assertFalse(obs["inventory_truncated"])
+        hashes = [r["host_hash"] for r in obs["inventory"]]
+        self.assertEqual(hashes, sorted(hashes))
+
+    def test_inventory_capped_with_total_named(self):
+        doh = lambda h, t: ["93.184.216.34"]
+        for n in range(70):
+            self.assertIsNone(self.guard(
+                host=f"h{n}.example.com", doh=doh)[0])
+        obs = self.obs()
+        self.assertEqual(obs["inventory_cap"], 64)
+        self.assertEqual(len(obs["inventory"]), 64)
+        self.assertEqual(obs["inventory_total"], 70)
+        self.assertTrue(obs["inventory_truncated"])
+
+    def test_cap_refusal_events_address_entry_negative_store(self):
+        many = [f"93.184.216.{n}" for n in range(1, 34)]  # 33 > 32
+        problem, prov = self.guard(doh=lambda h, t: many)
+        self.assertEqual(prov["source"], "doh-pin-cap-refused")
+        obs = self.obs()
+        self.assertEqual(
+            obs["event_counts_by_kind"]["cap_refusal"], 1)
+        self.assertEqual(obs["reason_histogram"],
+                         {"address_cap": 1})
+        _doh_cache_clear()
+        doh = lambda h, t: ["93.184.216.34",
+                            "2606:2800:21f:cb07::1"]
+        for n in range(128):  # 256 entries = cap
+            self.assertIsNone(self.guard(
+                host=f"h{n}.example.com", doh=doh)[0])
+        problem, prov = self.guard(host="overflow.example.com",
+                                   doh=doh)
+        self.assertEqual(prov["source"], "doh-cache-cap-refused")
+
+        def broken(host, timeout):
+            raise ValueError("DoH lookup failed: URLError")
+
+        problem, prov = self.guard(host="unstored.example.com",
+                                   doh=broken)
+        self.assertIn("negative cache cap reached", problem)
+        obs = self.obs()
+        self.assertEqual(obs["reason_histogram"]["entry_cap"], 1)
+        self.assertEqual(
+            obs["reason_histogram"]["negative_store_cap"], 1)
+        self.assertEqual(
+            obs["reason_histogram"]["verification_failed"], 1)
+        self.assertEqual(
+            obs["event_counts_by_kind"]["cap_refusal"], 2)
+
+    def test_expired_purged_event_and_age_reset(self):
+        doh = lambda h, t: [("93.184.216.34", 10)]
+        self.assertIsNone(self.guard(doh=doh)[0])
+        self.now[0] += 11.0
+        problem, prov = self.guard(doh=doh)
+        self.assertIsNone(problem)
+        self.assertEqual(prov["source"], "doh-reverify")
+        obs = self.obs()
+        self.assertEqual(
+            obs["event_counts_by_kind"]["expired_reverify"], 1)
+        self.assertEqual(
+            obs["event_counts_by_kind"]["expired_purged"], 1)
+        row = obs["inventory"][0]
+        self.assertEqual((row["age_s"], row["ttl_s"],
+                          row["expires_in_s"]), (0.0, 10.0, 10.0))
+
+    def test_clear_resets_and_status_exposes(self):
+        self.assertIsNone(self.guard(
+            doh=lambda h, t: ["93.184.216.34"])[0])
+        self.assertIsNone(self.guard(
+            doh=lambda h, t: ["93.184.216.34"])[0])
+        organ = sys.modules[_public_host.__module__]
+        status = getattr(organ, "parity_probes", None) or getattr(
+            organ, "parity_missing")
+        out = status("status")
+        self.assertIn("doh_cache", out)  # existing shape kept
+        self.assertIn("doh_observability", out)
+        self.assertEqual(
+            out["doh_observability"]["hit_ratio"], 0.5)
+        _doh_cache_clear()
+        obs = self.obs()
+        self.assertEqual(obs["events"], [])
+        self.assertEqual(obs["events_dropped"], 0)
+        self.assertEqual(obs["event_counts_by_kind"], {})
+        self.assertEqual(obs["reason_histogram"], {})
+        self.assertIsNone(obs["hit_ratio"])
+        self.assertEqual(obs["inventory"], [])
+        self.assertEqual(_doh_cache_stats()["hits"], 0)
+
+    def test_recording_failure_never_breaks_guard(self):
+        organ = sys.modules[_public_host.__module__]
+        saved = organ._DOH_EVENTS
+        organ._DOH_EVENTS = object()  # append will fail
+        try:
+            problem, prov = self.guard(
+                doh=lambda h, t: ["93.184.216.34"])
+            self.assertIsNone(problem)
+            self.assertEqual(prov["source"], "doh-verified")
+            problem, prov = self.guard(
+                doh=lambda h, t: ["93.184.216.34"])
+            self.assertIsNone(problem)
+            self.assertEqual(prov["source"], "doh-cache-pin")
+        finally:
+            organ._DOH_EVENTS = saved
+        _doh_cache_clear()
+        self.assertEqual(self.obs()["events"], [])
