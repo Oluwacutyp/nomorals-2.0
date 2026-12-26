@@ -39,7 +39,9 @@ from .registry import (
     get_show,
     list_shows,
     load_show,
+    peek_show,
     reset_shows,
+    shows_snapshot,
 )
 from .show import MAX_EVENTS, MAX_POSED, PHASES, Show
 from .states import TRANSITIONS, ShowState, legal
@@ -73,7 +75,9 @@ __all__ = [
     "list_demos",
     "list_shows",
     "load_show",
+    "peek_show",
     "reset_shows",
+    "shows_snapshot",
     "serve_demo",
     "stop_demo",
 ]

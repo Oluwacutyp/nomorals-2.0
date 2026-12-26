@@ -53,6 +53,7 @@ from __future__ import annotations
 
 import html
 import json
+import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -94,6 +95,28 @@ _MIME = {
 }
 
 _TEMPLATES = Path(__file__).resolve().parent / "web_templates"
+
+
+def _write_atomic(path: Path, data: bytes) -> None:
+    """One file, whole or not at all: temp sibling + rename,
+    symlinked destinations refused (wave 217)."""
+    if path.is_symlink():
+        raise ShowError(
+            "refusing to write a web demo file through a "
+            "symlink", kind="symlink_output")
+    tmp = path.with_name(path.name + ".tmp-show")
+    try:
+        tmp.write_bytes(data)
+        os.replace(tmp, path)
+    except OSError as exc:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise ShowError(
+            "show web export could not write its output "
+            f"({exc.strerror or 'io error'})",
+            kind="unwritable_output") from exc
 
 
 def _require_pil() -> Any:
@@ -172,10 +195,14 @@ def export_web(show: Any, out_dir: str | Path, *,
     the manifest, captions and shots land in ``data/show.json``;
     the player page lands at the root.
     """
-    if not isinstance(ticks, int) or ticks < 1 or ticks > 3600:
+    # Wave 217 validation before anything is touched: garbage
+    # types named, bool never an int, "false" never truthy,
+    # the caller's path never echoed.
+    if isinstance(ticks, bool) or not isinstance(ticks, int) \
+            or ticks < 1 or ticks > 3600:
         raise ShowError(
-            f"show web export needs ticks 1..3600, got {ticks}",
-            kind="bad_run")
+            "show web export needs ticks 1..3600 (0 is refused, "
+            "never widened)", kind="bad_run")
     _explicit_frames = max_frames is not None
     if max_frames is None:
         max_frames = max_export_frames()
@@ -183,18 +210,47 @@ def export_web(show: Any, out_dir: str | Path, *,
     # env knob may pass 0, which means "all frames" (tail() treats
     # 0 as unlimited). An explicit 0 used to raise bad_run and the
     # gapfix test still pins that — do not silently redefine it.
-    if (not isinstance(max_frames, int) or max_frames < 0
+    if (isinstance(max_frames, bool)
+            or not isinstance(max_frames, int) or max_frames < 0
             or (_explicit_frames and (max_frames < 1
                                       or max_frames > 900))):
         raise ShowError(
-            f"show web export needs max_frames 1..900, got "
-            f"{max_frames}", kind="bad_run")
+            "show web export needs max_frames 1..900 (0 is "
+            "refused, never widened)", kind="bad_run")
+    for _label, _edge in (("width", width), ("height", height)):
+        if _edge is not None and (
+                isinstance(_edge, bool)
+                or not isinstance(_edge, int) or _edge < 1):
+            raise ShowError(
+                f"show web export {_label} must be an integer "
+                ">= 1 (0 is refused, never widened)",
+                kind="bad_size")
+    if title is not None and not isinstance(title, str):
+        raise ShowError("show web export title must be a string",
+                        kind="bad_run")
+    if not isinstance(overwrite, bool):
+        raise ShowError(
+            "show web export overwrite must be true or false "
+            "(\"false\" is not a boolean)", kind="bad_run")
+    if not isinstance(out_dir, (str, Path)) \
+            or not str(out_dir).strip() \
+            or "\x00" in str(out_dir):
+        raise ShowError("show web export needs an output "
+                        "directory path", kind="bad_output")
     target = Path(out_dir).expanduser()
+    if target.is_symlink():
+        raise ShowError(
+            "refusing to export a web demo through a symlinked "
+            "directory", kind="symlink_output")
+    if target.exists() and not target.is_dir():
+        raise ShowError(
+            "show web export output exists and is not a "
+            "directory", kind="bad_output")
     if target.exists() and any(target.iterdir()) and not overwrite:
         raise ShowError(
-            f"show web export refuses non-empty {target} — pick "
-            f"an empty directory or pass overwrite=True",
-            kind="out_not_empty")
+            "show web export refuses a non-empty output "
+            "directory — pick an empty directory or pass "
+            "overwrite=True", kind="out_not_empty")
     try:
         rig = show.resource("rig")
     except ShowError as exc:
@@ -230,14 +286,27 @@ def export_web(show: Any, out_dir: str | Path, *,
     fps = float(show.fps)
     duration_s = len(posed) / fps
     captions, shots, partial = _overlays(show, duration_s)
-    data_dir = target / "data"
-    data_dir.mkdir(parents=True, exist_ok=True)
-    files: list[str] = []
+    # Every frame renders before any file is written (wave
+    # 217: a render failure mid-export used to leave a
+    # half-written demo that looked complete).
+    import io
+
+    rendered: list[tuple[str, bytes]] = []
     for index, pose in enumerate(posed):
         rgb = render_pose(rig.rig, pose, width=out_w, height=out_h)
-        name = f"frame-{index:04d}.png"
+        buf = io.BytesIO()
         Image.frombytes("RGB", (out_w, out_h), rgb).save(
-            data_dir / name, format="PNG")
+            buf, format="PNG")
+        rendered.append((f"frame-{index:04d}.png", buf.getvalue()))
+    data_dir = target / "data"
+    if data_dir.is_symlink():
+        raise ShowError(
+            "refusing to export a web demo through a symlinked "
+            "data directory", kind="symlink_output")
+    data_dir.mkdir(parents=True, exist_ok=True)
+    files: list[str] = []
+    for name, png in rendered:
+        _write_atomic(data_dir / name, png)
         files.append(name)
     manifest = {
         "show": show.name,
@@ -258,18 +327,19 @@ def export_web(show: Any, out_dir: str | Path, *,
         "shot_rule": "a shot holds until the next camera beat "
                      "or the end of the clip",
     }
-    (data_dir / _MANIFEST_NAME).write_text(
-        json.dumps(manifest, indent=1), encoding="utf-8")
+    _write_atomic(data_dir / _MANIFEST_NAME,
+                  json.dumps(manifest, indent=1).encode("utf-8"))
     title_html = html.escape(str(title or show.name))
     index_html = (_TEMPLATES / "index.html").read_text(
         encoding="utf-8").replace("{{TITLE}}", title_html)
-    (target / "index.html").write_text(index_html, encoding="utf-8")
+    _write_atomic(target / "index.html",
+                  index_html.encode("utf-8"))
     manifest_js = json.dumps(manifest).replace("<", "\\u003c")
     main_js = (_TEMPLATES / "main.js").read_text(
         encoding="utf-8").replace("{{MANIFEST}}", manifest_js)
-    (target / "main.js").write_text(main_js, encoding="utf-8")
+    _write_atomic(target / "main.js", main_js.encode("utf-8"))
     styles = (_TEMPLATES / "styles.css").read_text(encoding="utf-8")
-    (target / "styles.css").write_text(styles, encoding="utf-8")
+    _write_atomic(target / "styles.css", styles.encode("utf-8"))
     return {
         "show": show.name,
         "dir": str(target),
@@ -390,26 +460,57 @@ def serve_demo(out_dir: str | Path, *,
     serves it. ``host="0.0.0.0"`` is an explicit opt-in that
     exposes the demo on the network — the receipt says so.
     """
+    if not isinstance(out_dir, (str, Path)) \
+            or not str(out_dir).strip() \
+            or "\x00" in str(out_dir):
+        raise ShowError("serve needs a demo directory path",
+                        kind="bad_demo")
+    if not isinstance(host, str) or not host.strip() \
+            or "\x00" in host:
+        raise ShowError("demo host must be a non-empty string",
+                        kind="bad_host")
+    host = host.strip()
+    if isinstance(port, bool) or not isinstance(port, int) \
+            or port < 0 or port > 65535:
+        raise ShowError(
+            "demo port must be 0..65535 (0 is real: an "
+            "ephemeral port)", kind="bad_port")
     root = Path(out_dir).expanduser().resolve()
     if not (root / "index.html").is_file():
         raise ShowError(
-            f"serve needs an exported demo directory — "
-            f"{root} has no index.html",
-            kind="bad_demo")
-    if not isinstance(port, int) or port < 0 or port > 65535:
-        raise ShowError(
-            f"demo port must be 0..65535, got {port}",
-            kind="bad_port")
+            "serve needs an exported demo directory — that "
+            "directory has no index.html", kind="bad_demo")
     key = str(root)
     server = _SERVERS.get(key)
+    if server is not None and (
+            server.host != host
+            or (port != 0 and port != server.port)):
+        # Wave 217 silent-ignore fix: re-serving the same
+        # directory on a different host/port used to return
+        # the old server as if the request had been honoured.
+        raise ShowError(
+            "that demo is already serving at "
+            f"{server.url} — unserve it first to move it",
+            kind="already_serving")
     if server is None:
-        server = DemoServer(root, host=host, port=port)
+        try:
+            server = DemoServer(root, host=host, port=port)
+        except OSError as exc:
+            raise ShowError(
+                "demo server could not bind "
+                f"{host}:{port} ({exc.strerror or 'io error'})",
+                kind="bind_failed") from exc
         _SERVERS[key] = server
     return server.status()
 
 
 def stop_demo(out_dir: str | Path) -> dict[str, Any]:
     """Stop serving an exported demo directory."""
+    if not isinstance(out_dir, (str, Path)) \
+            or not str(out_dir).strip() \
+            or "\x00" in str(out_dir):
+        raise ShowError("unserve needs a demo directory path",
+                        kind="bad_demo")
     key = str(Path(out_dir).expanduser().resolve())
     server = _SERVERS.pop(key, None)
     if server is None:

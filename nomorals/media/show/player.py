@@ -38,37 +38,55 @@ class TakePlayer:
 
     # -- loading ---------------------------------------------------
 
+    @staticmethod
+    def _checked(path: str | Path, label: str) -> Path:
+        """Wave 217: garbage types, symlinks, directories and
+        missing files refused by name; the caller's path is
+        never echoed into an error or the player's name."""
+        if not isinstance(path, (str, Path)) \
+                or not str(path).strip() or "\x00" in str(path):
+            raise ShowError(f"{label} take must be a path string",
+                            kind="bad_take")
+        target = Path(path).expanduser()
+        if target.is_symlink():
+            raise ShowError(
+                f"refusing to load a {label} take through a "
+                "symlink", kind="symlink_take")
+        if target.is_dir():
+            raise ShowError(f"{label} take is a directory, not "
+                            "a take file", kind="bad_take")
+        if not target.exists():
+            raise ShowError(f"no {label} take file there",
+                            kind="missing_take")
+        return target
+
     @classmethod
     def from_bvh(cls, path: str | Path) -> TakePlayer:
         """Parse a BVH file into a player. A missing or malformed
         file is refused by name."""
-        target = Path(path).expanduser()
-        if not target.exists():
-            raise ShowError(f"no BVH take at {target}",
-                            kind="missing_take")
+        target = cls._checked(path, "BVH")
         try:
             take = load_take_bvh(target)
         except Exception as exc:
             raise ShowError(
-                f"BVH take at {target} is malformed: {exc}",
+                f"BVH take file is malformed: {exc}",
                 kind="bad_take") from exc
-        return cls(take["skeleton"], take["frames"], name=str(target))
+        return cls(take["skeleton"], take["frames"],
+                   name=target.name)
 
     @classmethod
     def from_json(cls, path: str | Path) -> TakePlayer:
         """Load a take from a JSON file shaped like the
         ``skeleton`` channel payload."""
-        target = Path(path).expanduser()
-        if not target.exists():
-            raise ShowError(f"no JSON take at {target}",
-                            kind="missing_take")
+        target = cls._checked(path, "JSON")
         try:
             take = load_take_json(target)
         except Exception as exc:
             raise ShowError(
-                f"JSON take at {target} is malformed: {exc}",
+                f"JSON take file is malformed: {exc}",
                 kind="bad_take") from exc
-        return cls(take["skeleton"], take["frames"], name=str(target))
+        return cls(take["skeleton"], take["frames"],
+                   name=target.name)
 
     # -- playing ---------------------------------------------------
 

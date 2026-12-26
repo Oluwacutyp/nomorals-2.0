@@ -571,6 +571,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/robot", "devon_robot"),
     ("GET", "/v1/devon/mesh", "devon_mesh"),
     ("POST", "/v1/devon/mesh", "devon_mesh"),
+    ("GET", "/v1/devon/show", "devon_show"),
+    ("POST", "/v1/devon/show", "devon_show"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -814,6 +816,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/robot": "Robot create/drive/stop/start/tick/scan/localize/plan/serve/unserve/blink/battery/attach/detach/drop/export + reads (JSON {action, query, name, m1, m2, seconds, dt, source, session, ranges, depths, fov, max_range, beams, steps, host, port, l1, l2, kind, device, baud, output, width, limit, offset}; writes POST-only so scan ranges, plan steps, a serial device path and an export directory never ride a query string and motors never move from a GET, seconds/max_range/fov/baud 0 refused and never widened while dt 0 and serve port 0 are real, loopback-only control serve, export atomic and symlink-refused with no path echoed, no robot/scan/depth 404, refused plan/serve/symlink 403, no serial hardware 503, organ failure 502)",
     "GET /v1/devon/mesh": "Mesh status/home/actions/errors/nodes/all_nodes/suspect/node/select/pending/live/dead/orphans/progress/result/stats/ping/peers/shard_status/department reads paged (?action=nodes&limit=2&offset=2 | ?action=node&node=<id> | ?action=result&job_id=<id>; reads create nothing — a missing database is an empty mesh and a missing node/task is 404, presence ready/suspect/gone labelled, provenance the owner's own devices and tasks)",
     "POST /v1/devon/mesh": "Mesh register/heartbeat/deregister/labels/dispatch/dispatch_many/poll/task_heartbeat/complete/fail/cancel/wait/retry_dead/prune/retarget/reclaim/reap/peer_add/peer_remove/shard_attach/shard_submit/shard_get/shard_ownership/shard_membership/shard_rebalance/shard_retry_outbox + reads (JSON {action, query, node, name, platform, capabilities, labels, info, task_type, payload, payloads, origin_node, target_node, priority, delay, max_attempts, dedupe_key, expire_after, target_capabilities, target_labels, retry_policy, max_depth, batch, wait, lease_seconds, job_id, result, error, retry, lease_token, detail, extend_seconds, stale_after, prune_after, retarget, to_node, hub_url, token, timeout, peers, peer_node, peer_url, probe, key, owner, force_owner, force, limit, offset}; writes POST-only so payloads, results, labels and hub credentials never ride a query string and tasks are never claimed from a GET, priority/delay/wait/timeout 0 are real while batch/max_attempts/expire_after/stale_after 0 are refused and never widened, a bare-string capabilities never char-splits and \"false\" is not a boolean, hub-unsupported actions answer 503 instead of silently dropping labels/dedupe, no node/task 404, auth/stale-lease/terminal 403, hub unreachable/corrupt store 503, organ failure 502)",
+    "GET /v1/devon/show": "Live show status/home/actions/states/phases/shows/show/events/demos/latest reads paged (?action=shows&limit=2&offset=2 | ?action=events&name=<show> | ?action=status&name=<show>; registry reads create no show, rig or cloudcam, journal drops counted, no show/latest 404, provenance the owner's own takes, rig and stream; /v1/devon/shows is the podcast organ, a different department)",
+    "POST /v1/devon/show": "Live show create/start/pause/resume/stop/tick/run/export/web/serve/unserve/attach_rig/attach_cloudcam/load_take/drop + reads (JSON {action, query, name, rig, cloudcam, cloudcam_source, endpoint, path, take, fps, render_dir, export_path, output, title, host, port, ticks, interval_s, max_frames, width, height, overwrite, limit, offset}; writes POST-only so a take path, frames-file path, endpoint and output path never ride a query string, fps/ticks/max_frames/width/height 0 refused and never widened while port/interval_s 0 are real, \"false\" is not a boolean, a bad take or unknown rig/cloudcam never replaces a live show and web export writes atomically, no show/session/take 404, bad transition/no rig/no poses/symlinked take or output 403, missing Pillow or unwritable/bind-failed output 503, organ failure 502)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -9700,6 +9704,126 @@ class DevonEndpoints:
                                 or "mesh_failed"),
                             str(out.get("error")
                                 or "mesh failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_show(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 217: composed live show query; GET reads only
+        # (status/home/actions/states/phases/shows/show/events/
+        # demos/latest), create/start/pause/resume/stop/tick/
+        # run/export/web/serve/unserve/attach_rig/
+        # attach_cloudcam/load_take/drop POST-only so a take
+        # path, a frames-file path, an endpoint and an output
+        # path never ride a query string. Home = NM_HOME or
+        # ~/.nomorals; shows are the shared process registry.
+        # Validation runs before any show, session, socket or
+        # file is touched; reads create nothing. (The podcast
+        # organ is /v1/devon/shows — a different department.)
+        from types import SimpleNamespace
+        from nomorals.tools.show import show_is_write, show_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = {"action", "query", "name", "rig", "cloudcam",
+                   "cloudcam_source", "endpoint", "path", "take",
+                   "fps", "render_dir", "export_path", "output",
+                   "title", "host", "port", "ticks",
+                   "interval_s", "max_frames", "width", "height",
+                   "overwrite", "limit", "offset"}
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(
+                400, "bad_input",
+                f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None \
+                and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input",
+                            "action must be a string")
+        action = str(raw_action or "status").strip().lower() \
+            .replace("-", "_")
+        if not is_post and show_is_write(action):
+            raise HttpError(
+                400, "bad_input",
+                f"show {action} is POST-only")
+        if not is_post:
+            content = sorted(set(src) - {"action", "query",
+                                         "name", "limit",
+                                         "offset"})
+            if content:
+                raise HttpError(
+                    400, "bad_input",
+                    f"{', '.join(content)} is POST-only and never "
+                    "rides a query string")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0),
+                               ("port", None), ("ticks", None),
+                               ("max_frames", None),
+                               ("width", None), ("height", None)):
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                fields[name_] = default
+                continue
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                fields[name_] = int(raw)
+            except (TypeError, ValueError):
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name_} must be an integer") from None
+            if isinstance(raw, str) and str(
+                    fields[name_]) != raw.strip().lstrip("+"):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+        for name_ in ("fps", "interval_s"):
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                fields[name_] = None
+                continue
+            if isinstance(raw, bool):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a number")
+            if isinstance(raw, str):
+                try:
+                    fields[name_] = float(raw)
+                except ValueError:
+                    raise HttpError(
+                        400, "bad_input",
+                        f"{name_} must be a number") from None
+            elif isinstance(raw, (int, float)):
+                fields[name_] = raw
+            else:
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a number")
+        for name_ in ("query", "name", "rig", "cloudcam",
+                      "cloudcam_source", "endpoint", "path",
+                      "take", "render_dir", "export_path",
+                      "output", "title", "host"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            fields[name_] = raw or ""
+        if "overwrite" in src:
+            fields["overwrite"] = src.get("overwrite")
+        home = os.path.expanduser(
+            (os.environ.get("NM_HOME") or "").strip()
+            or "~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(
+            home_path=home))
+        out = show_query(action=action, context=context, **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "unavailable": 503,
+                      "upstream": 502}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "show_failed"),
+                            str(out.get("error")
+                                or "show failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_hashcrack(self, request: Request) -> tuple[int, str, bytes]:

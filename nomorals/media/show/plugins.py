@@ -194,8 +194,25 @@ def _render(show: Any) -> None:
     if show.render_dir is None:
         return
     target = Path(show.render_dir)
-    target.mkdir(parents=True, exist_ok=True)
+    # Wave 217: never write frames through a symlinked render
+    # dir or frame file, and the journal names the frame, not
+    # the owner's full path.
+    if target.is_symlink():
+        raise ShowError(
+            "refusing to write show frames through a symlinked "
+            "render directory", kind="symlink_output")
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise ShowError(
+            "show render directory is not writable "
+            f"({exc.strerror or 'io error'})",
+            kind="unwritable_output") from exc
     path = target / f"frame-{show.tick_count:04d}.png"
+    if path.is_symlink():
+        raise ShowError(
+            "refusing to write a show frame through a symlink",
+            kind="symlink_output")
     try:
         from PIL import Image
     except ImportError as exc:
@@ -204,7 +221,7 @@ def _render(show: Any) -> None:
             "installed on this machine (pip install Pillow)",
             kind="missing_pil") from exc
     Image.frombytes("RGB", (rig.width, rig.height), rgb).save(path)
-    show._record("frame_written", {"path": str(path)})
+    show._record("frame_written", {"frame": path.name})
 
 
 class CloudCamPlugin(ShowPlugin):

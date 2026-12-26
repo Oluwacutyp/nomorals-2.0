@@ -22,42 +22,58 @@ __all__ = [
     "get_show",
     "list_shows",
     "load_show",
+    "peek_show",
     "reset_shows",
+    "shows_snapshot",
 ]
 
 _SHOWS: dict[str, Show] = {}
+
+
+def _strict_name(name: Any, *, default: bool = False) -> str:
+    """A plain show name — garbage types and path separators
+    refused by name (wave 217: a name is an identity, never a
+    path fragment chat/CLI then write files under)."""
+    if name is not None and not isinstance(name, str):
+        raise ShowError("show name must be a string",
+                        kind="bad_show")
+    name = (name or "").strip()
+    if not name and default:
+        name = "default"
+    if not name:
+        raise ShowError("show name must not be empty",
+                        kind="bad_show")
+    if "/" in name or "\\" in name or "\x00" in name \
+            or name in (".", ".."):
+        raise ShowError(
+            "show name must be a plain name (no path "
+            "separators)", kind="bad_show")
+    return name
 
 
 def load_show(name: str, store: Any, *, rig: Any = None,
               cloudcam: Any = None, fps: float = 15.0,
               render_dir: str | Path | None = None,
               export_path: str | Path | None = None) -> Show:
-    """Load (or replace) a named show. Replacing a live show
-    stops it first — a replaced show must not leak its channel
-    claim or its cloudcam poller."""
-    if name is not None and not isinstance(name, str):
-        raise ShowError("show name must be a string",
-                        kind="bad_show")
-    name = (name or "").strip()
-    if not name:
-        raise ShowError("show name must not be empty",
-                        kind="bad_show")
+    """Load (or replace) a named show. The replacement is built
+    first (wave 217: a failed build never stops the live show
+    it would have replaced); only then is a live old show
+    stopped — a replaced show must not leak its channel claim
+    or its cloudcam poller."""
+    name = _strict_name(name)
+    show = Show(name, store, rig=rig, cloudcam=cloudcam, fps=fps,
+                render_dir=render_dir, export_path=export_path)
     old = _SHOWS.get(name)
     if old is not None and old.state.value not in (
             "idle", "done", "failed"):
         old.stop()
-    show = Show(name, store, rig=rig, cloudcam=cloudcam, fps=fps,
-                render_dir=render_dir, export_path=export_path)
     _SHOWS[name] = show
     return show
 
 
 def get_show(name: str = "default") -> Show:
     """The named show. An unknown name is refused by name."""
-    if name is not None and not isinstance(name, str):
-        raise ShowError("show name must be a string",
-                        kind="bad_show")
-    name = (name or "").strip() or "default"
+    name = _strict_name(name, default=True)
     show = _SHOWS.get(name)
     if show is None:
         raise ShowError(
@@ -69,6 +85,18 @@ def get_show(name: str = "default") -> Show:
 
 def list_shows() -> list[dict[str, Any]]:
     """Every loaded show, in load order."""
+    return [show.status() for show in _SHOWS.values()]
+
+
+def peek_show(name: str = "default") -> Show | None:
+    """The named show if loaded, else ``None`` — creates
+    nothing (the composed query's read path, wave 217)."""
+    return _SHOWS.get(_strict_name(name, default=True))
+
+
+def shows_snapshot() -> list[dict[str, Any]]:
+    """Every loaded show's status, in load order — creates
+    nothing."""
     return [show.status() for show in _SHOWS.values()]
 
 

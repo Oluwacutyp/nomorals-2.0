@@ -38,6 +38,7 @@ second, independent run.
 
 from __future__ import annotations
 
+import math
 import time
 from pathlib import Path
 from typing import Any
@@ -89,18 +90,41 @@ class Show:
                  fps: float = 15.0,
                  render_dir: str | Path | None = None,
                  export_path: str | Path | None = None) -> None:
+        if name is not None and not isinstance(name, str):
+            raise ShowError("show name must be a string",
+                            kind="bad_show")
         name = (name or "").strip()
         if not name:
             raise ShowError("show name must not be empty",
                             kind="bad_show")
+        if "/" in name or "\\" in name or "\x00" in name \
+                or name in (".", ".."):
+            raise ShowError(
+                "show name must be a plain name (no path "
+                "separators)", kind="bad_show")
         if store is None:
             raise ShowError(
                 f"show {name!r} needs a mocap store — a show with "
                 f"nothing to coordinate is not a show",
                 kind="bad_show")
-        if fps <= 0:
-            raise ShowError(f"show fps must be positive, got {fps}",
-                            kind="bad_show")
+        # Wave 217: garbage/bool/NaN/inf fps refused by name —
+        # NaN used to pass `fps <= 0` and poison every duration.
+        if isinstance(fps, bool) \
+                or not isinstance(fps, (int, float)) \
+                or not math.isfinite(float(fps)) or fps <= 0:
+            raise ShowError(
+                "show fps must be a finite number > 0 "
+                "(0 is refused, never widened)",
+                kind="bad_show")
+        for _label, _path in (("render_dir", render_dir),
+                              ("export_path", export_path)):
+            if _path is not None and (
+                    not isinstance(_path, (str, Path))
+                    or not str(_path).strip()
+                    or "\x00" in str(_path)):
+                raise ShowError(
+                    f"show {_label} must be a path string",
+                    kind="bad_show")
         self.name = name
         self.store = store
         self.fps = float(fps)
@@ -257,18 +281,42 @@ class Show:
 
     def load_take(self, path: str | Path) -> dict[str, Any]:
         """Load a take from a BVH (``.bvh``) or JSON (``.json``)
-        file. Anything else is refused by name."""
+        file. Anything else is refused by name; the caller's
+        path is never echoed back (wave 217). The player is
+        built whole before it replaces the old take."""
+        if not isinstance(path, (str, Path)) \
+                or not str(path).strip() or "\x00" in str(path):
+            raise ShowError("show take must be a path string",
+                            kind="bad_take")
         target = Path(path).expanduser()
         suffix = target.suffix.lower()
-        if suffix == ".bvh":
-            player = TakePlayer.from_bvh(target)
-        elif suffix == ".json":
-            player = TakePlayer.from_json(target)
-        else:
+        if suffix not in (".bvh", ".json"):
             raise ShowError(
-                f"show take {target} must be .bvh or .json, got "
+                "show take must be .bvh or .json, got "
                 f"{suffix or 'no suffix'}",
                 kind="bad_take")
+        if target.is_symlink():
+            raise ShowError(
+                "refusing to load a take through a symlink",
+                kind="symlink_take")
+        if target.is_dir():
+            raise ShowError("show take is a directory, not a "
+                            "take file", kind="bad_take")
+        player = (TakePlayer.from_bvh(target)
+                  if suffix == ".bvh"
+                  else TakePlayer.from_json(target))
+        self._take = player
+        self._take_finished_noted = False
+        return player.to_dict()
+
+    def attach_take_player(self, player: Any) -> dict[str, Any]:
+        """Attach an already-parsed take player (the create
+        path parses first, so a bad take never replaces a live
+        show — wave 217). A garbage player is refused before
+        anything is stored."""
+        if not isinstance(player, TakePlayer):
+            raise ShowError("attach_take_player needs a take "
+                            "player", kind="bad_take")
         self._take = player
         self._take_finished_noted = False
         return player.to_dict()
@@ -310,20 +358,31 @@ class Show:
                 "face_take": player.name}
 
     def attach_rig(self, session: Any) -> dict[str, Any]:
-        """Attach a rig session (replacing any attached one)."""
-        if session is None:
+        """Attach a rig session (replacing any attached one).
+        The session is validated before it is stored (wave
+        217: a garbage session used to be stored, then crash
+        on ``session.rig.name`` — half-attached)."""
+        rig_name = getattr(getattr(session, "rig", None),
+                           "name", None)
+        if not isinstance(rig_name, str) or not rig_name:
             raise ShowError("attach_rig needs a rig session",
                             kind="bad_rig")
         self.set_resource("rig", session)
-        return {"ok": True, "show": self.name,
-                "rig": session.rig.name}
+        return {"ok": True, "show": self.name, "rig": rig_name}
 
     def attach_cloudcam(self, session: Any) -> dict[str, Any]:
         """Attach a cloudcam session (replacing any attached one).
         A show-owned poller that is still running is stopped
         first — replacing a live stream must not leak its
         thread."""
-        if session is None:
+        # Validated before anything is stored or stopped
+        # (wave 217 partial-state sibling of attach_rig).
+        cam_name = getattr(session, "name", None)
+        if not isinstance(cam_name, str) or not cam_name \
+                or not isinstance(getattr(session, "running",
+                                          None), bool) \
+                or not callable(getattr(session, "start", None)) \
+                or not callable(getattr(session, "stop", None)):
             raise ShowError("attach_cloudcam needs a cloudcam "
                             "session", kind="bad_cloudcam")
         old = self._resources.get("cloudcam")
@@ -337,7 +396,7 @@ class Show:
         self._owns_cloudcam = False
         self.set_resource("cloudcam", session)
         return {"ok": True, "show": self.name,
-                "cloudcam": session.name}
+                "cloudcam": cam_name}
 
     # -- the state machine ------------------------------------------
 
@@ -471,14 +530,18 @@ class Show:
         when idle/done/failed, resumes it when paused. A tick is
         one schedule step; ``interval_s`` paces them. Stops early
         when the show leaves LIVE."""
-        if not isinstance(ticks, int) or ticks < 1 or ticks > 3600:
+        if isinstance(ticks, bool) or not isinstance(ticks, int) \
+                or ticks < 1 or ticks > 3600:
             raise ShowError(
-                f"show run needs ticks 1..3600, got {ticks}",
-                kind="bad_run")
-        if interval_s < 0:
+                "show run needs ticks 1..3600 (0 is refused, "
+                "never widened)", kind="bad_run")
+        if isinstance(interval_s, bool) \
+                or not isinstance(interval_s, (int, float)) \
+                or not math.isfinite(float(interval_s)) \
+                or interval_s < 0:
             raise ShowError(
-                f"show run interval must not be negative, got "
-                f"{interval_s}", kind="bad_run")
+                "show run interval must be a finite number "
+                ">= 0 (0 is real: no pacing)", kind="bad_run")
         if self.state in (ShowState.IDLE, ShowState.DONE,
                           ShowState.FAILED):
             self.start()
@@ -606,9 +669,19 @@ class Show:
 
     def events(self, limit: int | None = None) -> list[dict[str, Any]]:
         """The journal, oldest first — the last ``limit`` events
-        when given, all of them otherwise."""
+        when given, all of them otherwise. ``limit=0`` is real
+        (no events — wave 217: ``events[-0:]`` used to return
+        the whole journal); garbage/negative limits are
+        refused by name."""
         if limit is None:
             return [dict(e) for e in self._events]
+        if isinstance(limit, bool) or not isinstance(limit, int) \
+                or limit < 0:
+            raise ShowError(
+                "events limit must be an integer >= 0",
+                kind="bad_events")
+        if limit == 0:
+            return []
         return [dict(e) for e in self._events[-limit:]]
 
     def status(self) -> dict[str, Any]:

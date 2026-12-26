@@ -5157,13 +5157,22 @@ def _build_cmd_show_104(sub: Any, _shared: dict[str, Any]) -> None:
                      "nm show attach-cloudcam [--session NAME] "
                      "<cloudcam session>\\n"
                      "nm show load-take [--session NAME] --take PATH.bvh\\n"
-                     "nm show drop [--session NAME]"),
+                     "nm show drop [--session NAME]\\n"
+                     "nm show shows|home|actions|states|phases|"
+                     "demos|latest"),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     show.add_argument("--json", action="store_true",
                       help="Output as JSON")
     show_sub = show.add_subparsers(dest="show_action", required=True)
     show_sub.add_parser("list", help="loaded shows")
+    show_sub.add_parser("shows", help="loaded shows, paged")
+    show_sub.add_parser("home", help="the show home")
+    show_sub.add_parser("actions", help="the show action catalogue")
+    show_sub.add_parser("states", help="the named states + exits")
+    show_sub.add_parser("phases", help="the schedule phases")
+    show_sub.add_parser("demos", help="demo servers running now")
+    show_sub.add_parser("latest", help="the most recently loaded show")
     show_sub.add_parser("status", help="one show's state")
     show_sub.add_parser("start", help="arm, then go live")
     show_sub.add_parser("pause", help="hold the show")
