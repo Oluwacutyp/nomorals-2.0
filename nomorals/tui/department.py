@@ -123,6 +123,11 @@ SPECIALISTS: dict[str, dict[str, str]] = {
                                            "department_learning "
                                            "record_outcome wiring, "
                                            "evolution targets"},
+    "parity_query": {"module": "nomorals.tui.query",
+                    "responsibility": "one validated parity surface: catalog "
+                                      "counts create nothing, session content/"
+                                      "writes tenant+owner scoped, corrupt/"
+                                      "symlinked session refused, never emptied"},
     "corporation": {"module": "nomorals.tui.department",
                     "responsibility": "specialists registry, lane "
                                       "sizing, QA gate, standalone "
@@ -171,6 +176,10 @@ def record_outcome(action: str, success: bool, *, detail: str = "",
     Lazy optional import of the shared contract; fail-open —
     learning never breaks domain work.
     """
+    if not isinstance(action, str) or not action.strip():
+        raise ValueError("action must be a non-empty string")
+    if not isinstance(success, bool):
+        raise ValueError("success must be a boolean")
     _count(action, success, latency_ms, detail, status)
     try:
         from ..core.department_learning import record_outcome as _shared

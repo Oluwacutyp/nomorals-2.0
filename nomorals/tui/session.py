@@ -74,6 +74,17 @@ def state_from_snapshot(data: dict[str, Any]) -> Any:
         raise ValueError(
             f"session schema {schema} newer than {SESSION_SCHEMA}")
     settings = data.get("settings") or {}
+    if not isinstance(settings, dict):
+        raise ValueError("session settings must be an object")
+    for _key in ("markdown", "show_timestamps", "follow_output",
+                 "spin_ascii"):
+        if _key in settings and not isinstance(settings[_key], bool):
+            raise ValueError(f"session setting {_key} must be a boolean")
+    for _key in ("history", "lines"):
+        _value = data.get(_key)
+        if _value is not None and not isinstance(_value, list):
+            raise ValueError(
+                f"session {_key} must be a list, never a bare string")
     state = TuiState(
         buffer=str(data.get("buffer") or ""),
         status=str(data.get("status") or "ready"),

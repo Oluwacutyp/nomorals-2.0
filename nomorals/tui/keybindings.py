@@ -39,7 +39,9 @@ def parse_notation(notation: str) -> str:
     sequences; a single character is itself. Unknown notation is
     a named error, never a silent no-op binding.
     """
-    text = str(notation).strip()
+    if not isinstance(notation, str):
+        raise ValueError("key notation must be a string")
+    text = notation.strip()
     if not text:
         raise ValueError("empty key notation")
     lower = text.lower()

@@ -685,6 +685,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/cognition", "devon_cognition"),
     ("GET", "/v1/devon/web", "devon_web"),
     ("POST", "/v1/devon/web", "devon_web"),
+    ("GET", "/v1/devon/tui", "devon_tui"),
+    ("POST", "/v1/devon/tui", "devon_tui"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -986,6 +988,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/cognition": "Cognition trajectory_record/calibration_record/failure_note/proposal_approve/proof/command/dispatch + overview/failures/calibration/calibration_records/thresholds/trajectories/clusters/trend/rank/recommend/thinking/lessons/proposals/strategies/strategy/department/health/metrics/learning/qa/store/doctor scoped reads (JSON {action, text, contains, name, task_kind, capability, model, candidates, cluster_key, note, error, success, confidence, latency_s, cost, index, workers, tenant_id, owner_id, limit, offset}; content/filters/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, confidence/latency/cost 0 honoured and workers 0 sized to the work, missing database reads empty labelled missing and reads create nothing, symlinked/corrupt database refused/unavailable never emptied or overwritten, proposal handoff unwired named never faked)",
     "GET /v1/devon/web": "Web status/home/actions/help/specialists/capabilities/catalog reads paged (?action=specialists&limit=2; catalog reads create nothing and open no ledger, reply/items stripped on GET, counts only, provenance web organ, no path/text echoed; /v1/devon/web is the page-shell organ, not web browsing)",
     "POST /v1/devon/web": "Web outcome_record/proof/command/dispatch + department/health/metrics/learning/qa/store/doctor/escape/render scoped reads (JSON {action, text, contains, title, heading, body, manage_line, name, detail, success, updated_at, latency_ms, workers, tenant_id, owner_id, limit, offset}; content/filters/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, updated_at/latency_ms 0 honoured and workers 0 sized to the work, missing ledger reads empty labelled missing and reads create nothing, symlinked/corrupt ledger refused/unavailable never emptied or overwritten, render body already-escaped HTML by contract named body_trusted)",
+    "GET /v1/devon/tui": "TUI status/home/actions/help/specialists/capabilities/catalog reads paged (?action=specialists&limit=2; catalog reads create nothing and open no session, reply/items stripped on GET, counts only, provenance tui organ, no path/text echoed)",
+    "POST /v1/devon/tui": "TUI session_save/theme_register/theme_unregister/outcome_record/proof/command/dispatch + department/health/metrics/learning/qa/store/doctor/themes/theme/keybindings/parse_key/fuzzy/width/wrap/session/transcript/search/commands scoped reads (JSON {action, text, contains, name, notation, buffer, history, lines, colors, success, latency_ms, width, height, workers, tenant_id, owner_id, limit, offset}; content/filters/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, latency_ms 0 honoured and workers 0 sized to the work, missing session reads empty labelled missing and reads create nothing, symlinked/corrupt session refused/unavailable never emptied or overwritten, theme registry process-local named not persisted)",
     "GET /v1/devon/paper-reader": "Paper-reader status/home/actions/styles/list/show/findings/questions/cite reads paged (?action=list&limit=2&offset=2 | ?action=findings&reading_id=<id> | ?action=cite&reading_id=<id>&style=bibtex; stored readings only, reads create nothing and check no scholarly source, every finding quoted verbatim from the paper, unknown reading 404, provenance named)",
     "POST /v1/devon/paper-reader": "Paper-reader read/explain/ask/paraphrase/explain_span + reads (JSON {action, query, reading_id, question, text, style, limit, offset}; content actions POST-only so pasted text, a question or a span never rides a query string, read/explain ingest from the open-access or arXiv PDF, the abstract, pasted text or a local file and store the reading, ask logs the question, style apa|mla|chicago|bibtex, no paper/reading/span 404, question the paper does not cover 403, unwritable store 503, dead paper source 502)",
     "GET /v1/devon/paper-record": "Paper-record status/home/actions/intents/list/show/influential/feeds reads paged (?action=list&limit=2&offset=2 | ?action=influential&record_id=<id> | ?action=intents; stored records and watched topics only, reads create nothing and check no scholarly source, TLDR is Semantic Scholar's own or generated locally and stored, unknown record 404, provenance named)",
@@ -13601,6 +13605,61 @@ class DevonEndpoints:
             raise HttpError(status, str(out.get("error_kind") or "web_failed"), str(out.get("error") or "web failed")[:400])
         return 200, "application/json", _json_bytes(_web_public(out, include_content=is_post))
 
+    def h_devon_tui(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 274: composed tui query; GET catalog reads only,
+        # content/filters/writes POST-only, tenant+owner fail-closed.
+        from types import SimpleNamespace
+        from nomorals.tui.query import (
+            GET_READS, tui_is_write, tui_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = set(['action', 'text', 'args', 'contains', 'query', 'name', 'theme', 'notation', 'detail', 'buffer', 'history', 'lines', 'colors', 'success', 'latency_ms', 'width', 'height', 'workers', 'tenant_id', 'owner_id', 'actor_id', 'limit', 'offset'])
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(400, "bad_input", f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input", "action must be a string")
+        action = str(raw_action or "status").strip().lower().replace("-", "_")
+        if not is_post:
+            for name_ in allowed - {"action","limit","offset"}:
+                if name_ in src:
+                    raise HttpError(400, "bad_input", f"{name_} is POST-only and never rides a query string")
+            if tui_is_write(action) or action not in GET_READS:
+                raise HttpError(400, "bad_input", f"tui {action} is POST-only")
+        fields: dict[str, Any] = {}
+        for name_, default in [['limit', 20], ['offset', 0], ['workers', None], ['width', None], ['height', None]]:
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                if default is not None: fields[name_] = default
+                continue
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer")
+            try: fields[name_] = int(raw)
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer") from None
+            if isinstance(raw, str) and str(fields[name_]) != raw.strip().lstrip("+"):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer")
+        for name_ in ['latency_ms']:
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                continue
+            if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+                raise HttpError(400, "bad_input", f"{name_} must be a number")
+            fields[name_] = raw
+        for name_ in allowed - {"action"} - {n for n,_ in [['limit', 20], ['offset', 0], ['workers', None], ['width', None], ['height', None]]} - set(['latency_ms']):
+            if name_ in src: fields[name_] = src.get(name_)
+        home = os.path.expanduser((os.environ.get("NM_HOME") or "").strip() or (os.environ.get("NOMORALS_HOME") or "").strip() or "~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(home_path=home),
+                                  actor="owner")
+        out = tui_query(action=action, context=context, **fields)
+        if not out.get("ok"):
+            status = {"bad_input":400,"not_found":404,"refused":403,"unavailable":503,"upstream":502}.get(str(out.get("error_kind")),502)
+            raise HttpError(status, str(out.get("error_kind") or "tui_failed"), str(out.get("error") or "tui failed")[:400])
+        return 200, "application/json", _json_bytes(_tui_public(out, include_content=is_post))
+
     def h_devon_family(self, request: Request) -> tuple[int, str, bytes]:
         # Wave 234: composed family query; GET reads only, add/revoke/role/item_add/item_share/item_delete/check/safety_set/export POST-only so a name, body, check text, term or export never rides a query string. Owner-context roster authority; root <home>/family (NM_FAMILY_ROOT honoured); reads create nothing; paths/terms never leave on GET.
         from types import SimpleNamespace
@@ -15081,6 +15140,22 @@ def _web_public(value: Any, *, include_content: bool) -> Any:
         return out
     if isinstance(value, list):
         return [_web_public(item, include_content=include_content) for item in value]
+    return value
+
+def _tui_public(value: Any, *, include_content: bool) -> Any:
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            if key in ("home", "root", "path", "tenant_id",
+                       "owner_id", "api_key", "secret", "token",
+                       "password", "authorization"):
+                continue
+            if not include_content and key in ['reply', 'items', 'transcript', 'session', 'theme_detail', 'catalog', 'health', 'doctor', 'metrics', 'learning', 'qa', 'store', 'proof', 'outcome', 'commands']:
+                continue
+            out[key] = _tui_public(item, include_content=include_content)
+        return out
+    if isinstance(value, list):
+        return [_tui_public(item, include_content=include_content) for item in value]
     return value
 
 def _family_public(value: Any, *, include_content: bool) -> Any:

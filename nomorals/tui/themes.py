@@ -57,6 +57,8 @@ def validate_theme(theme: Any) -> dict[str, str]:
         raise ValueError(f"theme must be a dict, got {theme!r}")
     out: dict[str, str] = {}
     for kind, color in theme.items():
+        if not isinstance(kind, str) or not isinstance(color, str):
+            raise ValueError("theme kinds and colours must be strings")
         if kind not in KINDS:
             raise ValueError(f"unknown row kind {kind!r} "
                              f"(one of {', '.join(KINDS)})")
@@ -71,8 +73,8 @@ def validate_theme(theme: Any) -> dict[str, str]:
 
 def register_theme(name: str, theme: dict[str, str]) -> dict[str, Any]:
     """Register (or replace) an owner theme. Unlimited."""
-    if not str(name).strip():
-        raise ValueError("theme name must be non-empty")
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("theme name must be a non-empty string")
     validated = validate_theme(theme)
     with _lock:
         _THEMES[str(name)] = validated

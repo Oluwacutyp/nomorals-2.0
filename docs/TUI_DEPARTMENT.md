@@ -63,3 +63,25 @@ filters the owner.
 
 Tests: `tests/test_tui.py`, `tests/test_tui_sweep.py`,
 `tests/test_tui_app_failures.py`, `tests/test_wave14_tui.py`.
+
+## Parity surface (wave 274)
+
+`GET/POST /v1/devon/tui`, `python -m nomorals.tui <action>`
+(legacy demo/doctor/health/json/metrics/learning/specialists/
+themes preserved), `nm tui <action>` (bare `nm tui` still
+launches the live terminal) and the existing `tui_department`
+brain tool (reads only; writes named, never faked) delegate to
+`nomorals.tui.query` — catalog reads paged and create-nothing
+(counts only, no session opened), session content and writes
+POST-only behind tenant+owner, garbage/`"false"`/bare-string/
+falsy-zero types named (latency_ms 0 honoured, workers 0 =
+sized to the work, history/lines never char-split), absolute
+path/tenant/filter identity stripped, missing session
+(`<home>/tui/session.json`, the parity store named in the query
+module) reads empty labelled missing and reads create nothing,
+symlinked/corrupt session refused/unavailable for writes and
+never emptied or overwritten (scoped `store` names the
+damage), theme registry process-local named not persisted.
+
+Tests: `tests/test_tui_query.py` (wave 274) plus the tui
+department/session/themes suites.

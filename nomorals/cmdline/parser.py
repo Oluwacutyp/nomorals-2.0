@@ -1354,6 +1354,16 @@ def _build_cmd_serve_27(sub: Any, _shared: dict[str, Any]) -> None:
 def _build_cmd_tui_28(sub: Any, _shared: dict[str, Any]) -> None:
     """Parser wiring for: tui."""
     tui = sub.add_parser("tui", aliases=CLI_ALIASES["tui"], help="start the interactive terminal UI")
+    tui.add_argument("action", nargs="?", default=None,
+                     choices=["status", "actions", "help", "specialists",
+                              "capabilities", "catalog", "department",
+                              "health", "metrics", "learning", "qa",
+                              "store", "doctor", "themes", "theme",
+                              "keybindings", "commands"],
+                     help="parity-query read (wave 274); omit to "
+                          "launch the live terminal")
+    tui.add_argument("--limit", type=int, default=20,
+                     help="max rows for a parity-query read")
     tui.add_argument("--max-history", type=int, default=None,
                      help="history ceiling for this launch "
                           "(0 = unlimited; default: NM_TUI_MAX_HISTORY or 200)")

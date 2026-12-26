@@ -130,6 +130,16 @@ def _route_partner_text(context: Any, state: Any, text: str) -> bool | None:
 
 def _cmd_tui(args: argparse.Namespace, context: Any) -> int:
     """Interactive terminal UI. Commands are dispatched against the context."""
+    _action = getattr(args, "action", None)
+    if _action:
+        # Wave 274 parity verbs; bare `nm tui` below still
+        # launches the live terminal unchanged.
+        from ...tui.query import format_tui_query, tui_query
+        out = tui_query(_action, context=context,
+                        tenant_id="local-cli", owner_id="owner",
+                        limit=getattr(args, "limit", 20) or 20)
+        print(format_tui_query(out))
+        return 0 if out.get("ok") else 1
     from ...tui import TuiState, run as run_tui
     from ...tui.app import TuiApp
 
