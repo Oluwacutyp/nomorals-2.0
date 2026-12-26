@@ -339,6 +339,19 @@ GRAPH_UNKNOWN_CEILING = {
 #: rolls the copy back byte-identically. The real census is only
 #: read; there is no --apply. Receipt hash binds plan, census,
 #: artifact, rehearsed copy, rollback, recount, and outcome.
+#: Ceiling-pin audit (stacked on PR #116): the pin is still owed,
+#: so the ceiling stays None. What lands instead is
+#: nomorals/tools/ceiling_pin_audit.py, the independent auditor of
+#: the rehearsal receipt: closed receipt shape and blocker
+#: vocabulary, receipt self-hash recomputed, and the rehearsal
+#: re-derived from supplied plan + census + artifact with every
+#: field compared, so tamper (rehashed or not), drift, stale
+#: heads, forged outcomes, and safety-claim lies refuse by name.
+#: Audits form a hash-chained trail (sequence, predecessor digest,
+#: same plan, no replay). Honesty bound named in every audit
+#: receipt: unkeyed sha256 proves consistency, not authenticity.
+#: Read-only; no --apply; the census is never written and no
+#: ceiling is ever raised.
 SCHEMA_DELEGATED_BASELINE_TOOLS = 16
 SCHEMA_DELEGATED_BASELINE_PARAMS = 171
 SCHEMA_HANDLER_CEILING = {

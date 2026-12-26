@@ -214,6 +214,15 @@ class RegistryMeasurementTests(unittest.TestCase):
                     "rehearsal-owed:exact-head-artifact"
                     if SCHEMA_HANDLER_CEILING["undeclared_delegated"]
                     is None else "idempotent-rehearsal"),
+                # Audit (stacked on PR #116): independently
+                # re-derive the rehearsal receipt from plan +
+                # census + artifact; tamper/drift/stale/forged
+                # outcomes refuse by name, audits hash-chained.
+                # See nomorals/tools/ceiling_pin_audit.py.
+                "delegated_ceiling_pin_audit=" + (
+                    "audit-owed:exact-head-artifact"
+                    if SCHEMA_HANDLER_CEILING["undeclared_delegated"]
+                    is None else "idempotent-audit"),
                 f"tools={len(reg._tools)} expected={TOOL_CENSUS}",
                 f"needs_brain={counted} expected={NEEDS_BRAIN_CENSUS}",
                 f"needs_brain_split_pre_walk={pre_walk_split}",

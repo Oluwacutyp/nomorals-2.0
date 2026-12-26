@@ -18,6 +18,7 @@ on:
       - tests/test_ceiling_pin.py
       - tests/test_ceiling_pin_execution.py
       - tests/test_ceiling_pin_rehearsal.py
+      - tests/test_ceiling_pin_audit.py
       - tests/test_temp_comms.py
       - tests/test_temp_comms.py
       - tests/test_sports.py
@@ -44,6 +45,7 @@ on:
       - tests/test_ceiling_pin.py
       - tests/test_ceiling_pin_execution.py
       - tests/test_ceiling_pin_rehearsal.py
+      - tests/test_ceiling_pin_audit.py
       - tests/test_temp_comms.py
       - tests/test_sports.py
       - tests/test_devon_endpoint_honesty.py
