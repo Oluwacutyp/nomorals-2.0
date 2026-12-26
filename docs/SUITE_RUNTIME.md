@@ -316,5 +316,7 @@ executed 61,972, passed 60,881, failed 0, errors 0,
 skipped 1,091.** Recorded green at wave-80 tree; live proof
 with Stephanie still owed (WA buttons tap, sparks, arena).
 
-Census 61,326 test functions / 3,096 test files; commands 1016
+Census 61,334 test functions / 3,096 test files; commands 1016
 (566 public), parity missing 0.
+
+Hardening audit-watch delivery audit-watch (stacked on #233): sealed thresholds, previous receipt hash-verified strict, closed events baseline/no_change/new_finding/finding_resolved/finding_growth/fixture_as_live/ack_counted_as_fixed/recovered/rung_down incl fixture/ack alarms every poll, verify re-derives, receipt-only, plain-word + endpoint GET pure-read, plan/deliver POST-only preserved, ack never fixed, fixture never live, unkeyed sha256 consistency not authenticity; census unchanged 1188/83/13 delta-derived CI-unproven.
