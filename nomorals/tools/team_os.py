@@ -77,6 +77,16 @@ default ``~/.nomorals/team_os.json``):
   preflighting seam/member/replay-cap per letter so a letter
   that cannot run keeps its entry, with partial outcomes
   named per recipient.
+- delivery watch/retention: ``delivery_watch`` is a pure read
+  turning reconcile discrepancies plus ledger thresholds (dead
+  letters, stale pending, partial delivery, fixture-only
+  evidence, broken receipt chains) into named alerts with a
+  watch_ok/watch_warning/watch_alert verdict; it repairs and
+  retries nothing. ``delivery_retention_plan`` is a pure read
+  naming terminal records purge-eligible past a retention
+  window and why everything else is retained -- pending and
+  dead-lettered records are never purge-eligible, orphans are
+  retained named, and the plan purges nothing.
 
 Reads vs writes, truthfully declared: ``snapshot`` / ``train`` /
 ``verify`` / ``members`` / ``lanes`` / ``decisions`` never mutate and
@@ -4944,6 +4954,250 @@ def _delivery_replay_batch(state, params, now):
                           "replay is never live delivery and "
                           "handed_off != delivered"}
 
+# ------------------------------------------- delivery watch/retention
+# Watch + retention-plan successors to reconciliation. Watch is
+# a pure read turning reconcile discrepancies and ledger
+# thresholds (dead letters present, stale pending, partial
+# delivery, fixture-only evidence, replay cap) into named
+# alerts with a verdict; it repairs nothing, retries nothing
+# and upgrades no proof. Retention plan is a pure read naming
+# which terminal records would be purge-eligible past a
+# retention window and why everything else is retained --
+# pending and dead-lettered records are never purge-eligible,
+# orphan dead letters are retained named, and the plan itself
+# purges nothing (a real purge would still require strict
+# authorization through a future write action).
+
+WATCH_SCHEMA = "team-os-delivery-watch/1"
+RETENTION_SCHEMA = "team-os-delivery-retention-plan/1"
+_WATCH_SEVERITIES = ("critical", "warning", "info")
+_TERMINAL_STATUSES = ("delivered", "received_not_applied",
+                      "failed")
+_PURGEABLE_STATUSES = ("delivered", "received_not_applied")
+
+
+def _retention_after(params):
+    raw = params.get("retention_after_seconds")
+    if raw is None or raw == 0:
+        return 604800
+    if _is_int(raw) and 60 <= raw <= 31536000:
+        return raw
+    raise TeamOSError(
+        "retention_after_seconds must be an int "
+        "60..31536000, refused not clamped")
+
+
+def _delivery_watch(state, params, now):
+    reconcile = _delivery_reconcile(state, params, now)
+    obs = reconcile["observability"]
+    alerts = []
+    for discrepancy in reconcile["discrepancies"]:
+        alerts.append({
+            "kind": discrepancy["kind"],
+            "severity": ("critical"
+                         if discrepancy["severity"] == "error"
+                         else "warning"),
+            "delivery_key": discrepancy["delivery_key"],
+            "recipient": discrepancy["recipient"],
+            "channel": discrepancy["channel"],
+            "detail": discrepancy["detail"]})
+    if obs["dead_letters"]:
+        alerts.append({
+            "kind": "dead_letters_present",
+            "severity": "warning", "delivery_key": None,
+            "recipient": None, "channel": None,
+            "detail": f"{obs['dead_letters']} dead letter(s) "
+                      "await triage/replay; watch retries "
+                      "nothing"})
+    if obs["stale_pending"]:
+        alerts.append({
+            "kind": "stale_pending_present",
+            "severity": "warning", "delivery_key": None,
+            "recipient": None, "channel": None,
+            "detail": f"{len(obs['stale_pending'])} pending "
+                      "deliveries past the stale threshold "
+                      f"({obs['stale_after_seconds']}s)"})
+    if reconcile["summary"].get("overall") == "partial":
+        alerts.append({
+            "kind": "partial_delivery_present",
+            "severity": "warning", "delivery_key": None,
+            "recipient": None, "channel": None,
+            "detail": "ledger overall is partial; partial "
+                      "is never rounded up to delivered"})
+    evidence = obs["evidence_counts"]
+    if obs["records"] and evidence.get("live", 0) == 0:
+        alerts.append({
+            "kind": "fixture_only_evidence",
+            "severity": "info", "delivery_key": None,
+            "recipient": None, "channel": None,
+            "detail": "no live-evidence delivery records; "
+                      "fixture evidence is never live "
+                      "delivery"})
+    if obs["receipt_chains_broken"]:
+        alerts.append({
+            "kind": "receipt_chains_broken",
+            "severity": "critical", "delivery_key": None,
+            "recipient": None, "channel": None,
+            "detail": f"{obs['receipt_chains_broken']} "
+                      "record(s) with broken chunk-receipt "
+                      "chains; evidence is tampered/corrupt"})
+    alerts.sort(key=lambda a: (
+        _WATCH_SEVERITIES.index(a["severity"]), a["kind"],
+        str(a["delivery_key"] or ""), a["detail"]))
+    severity_counts = {sev: 0 for sev in _WATCH_SEVERITIES}
+    for alert in alerts:
+        severity_counts[alert["severity"]] += 1
+    if severity_counts["critical"]:
+        verdict = "watch_alert"
+    elif severity_counts["warning"]:
+        verdict = "watch_warning"
+    else:
+        verdict = "watch_ok"
+    core = {
+        "schema": WATCH_SCHEMA, "watched_at": now,
+        "params": {"stale_after_seconds":
+                   obs["stale_after_seconds"]},
+        "healthy": reconcile["healthy"],
+        "summary": {
+            "records": obs["records"],
+            "dead_letters": obs["dead_letters"],
+            "stale_pending": len(obs["stale_pending"]),
+            "oldest_pending_age_seconds":
+                obs["oldest_pending_age_seconds"],
+            "receipt_chains_broken":
+                obs["receipt_chains_broken"],
+            "overall": reconcile["summary"].get("overall"),
+            "proof_counts": obs["proof_counts"],
+            "evidence_counts": evidence,
+            "severity_counts": severity_counts,
+            "alert_kinds": sorted({a["kind"]
+                                   for a in alerts})},
+        "per_recipient": reconcile["per_recipient"],
+        "alerts": alerts, "verdict": verdict}
+    watch_hash = _hash(core)
+    lines = ["# Team sync delivery watch", "",
+             f"- verdict: `{verdict}`",
+             f"- records: {obs['records']}  "
+             f"dead_letters: {obs['dead_letters']}  "
+             f"stale_pending: {len(obs['stale_pending'])}",
+             f"- watch_hash: `{watch_hash}`", ""]
+    for alert in alerts[:50]:
+        lines.append(
+            "- [{sev}] {kind} {who}: {detail}".format(
+                sev=alert["severity"], kind=alert["kind"],
+                who=html.escape(str(alert["recipient"] or "-"))
+                .replace("|", "\\|"),
+                detail=html.escape(alert["detail"])
+                .replace("|", "\\|").replace("\n", " ")))
+    if len(alerts) > 50:
+        lines.append(f"- ... {len(alerts) - 50} more alerts "
+                     "in JSON")
+    lines.append("")
+    lines.append("Watch is a pure read: it repairs, retries "
+                 "and sends nothing, and upgrades no proof; "
+                 "fixture != live, handed_off != delivered.")
+    return {**core, "watch_hash": watch_hash,
+            "digest_markdown": "\n".join(lines),
+            "severities": list(_WATCH_SEVERITIES),
+            "proof_note": "watch observes reconciliation "
+                          "only; delivered requires a peer "
+                          "ack and fixture is never live"}
+
+
+def _delivery_retention_plan(state, params, now):
+    retention_after = _retention_after(params)
+    delivery = _delivery_state(state)
+    records = delivery["records"]
+    dead = delivery["dead_letters"]
+    eligible, retained = [], []
+    for key in sorted(records):
+        record = records[key]
+        status = record.get("status")
+        updated = record.get("updated_at")
+        age = (int(now - updated)
+               if isinstance(updated, (int, float))
+               and not isinstance(updated, bool) else None)
+        row = {"delivery_key": key,
+               "recipient": record.get("recipient"),
+               "channel": record.get("channel"),
+               "status": status,
+               "proof_level": record.get("proof_level"),
+               "evidence_class": record.get("evidence_class"),
+               "age_seconds": age}
+        if key in dead or status == "dead_lettered":
+            retained.append({**row, "reason":
+                             "dead_letter_retained_for_replay"})
+        elif status not in _TERMINAL_STATUSES:
+            retained.append({**row, "reason":
+                             "not_terminal_retained"})
+        elif status not in _PURGEABLE_STATUSES:
+            retained.append({**row, "reason":
+                             "failed_terminal_retained_for_"
+                             "audit"})
+        elif age is None:
+            retained.append({**row, "reason":
+                             "age_unknown_retained"})
+        elif age <= retention_after:
+            retained.append({**row, "reason":
+                             "terminal_within_retention"})
+        else:
+            eligible.append({**row, "reason":
+                             "terminal_past_retention"})
+    orphan_dead = [{"delivery_key": key,
+                    "recipient": entry.get("recipient"),
+                    "channel": entry.get("channel"),
+                    "reason": "orphan_dead_letter_retained"}
+                   for key, entry in sorted(dead.items())
+                   if key not in records
+                   and isinstance(entry, dict)]
+    retained.extend(orphan_dead)
+    core = {
+        "schema": RETENTION_SCHEMA, "planned_at": now,
+        "params": {"retention_after_seconds":
+                   retention_after},
+        "summary": {
+            "records": len(records),
+            "dead_letters": len(dead),
+            "purge_eligible": len(eligible),
+            "retained": len(retained),
+            "orphan_dead_letters": len(orphan_dead),
+            "retained_reasons": sorted(
+                {row["reason"] for row in retained})},
+        "purge_eligible": eligible, "retained": retained,
+        "purge_performed": False,
+        "requires_authorization": True}
+    plan_hash = _hash(core)
+    lines = ["# Team sync delivery retention plan", "",
+             f"- retention_after_seconds: {retention_after}",
+             f"- purge_eligible: {len(eligible)}  "
+             f"retained: {len(retained)}",
+             f"- plan_hash: `{plan_hash}`", ""]
+    for row in eligible[:50]:
+        lines.append(
+            "- eligible {who}/{channel} {status} "
+            "age={age}s".format(
+                who=html.escape(str(row["recipient"] or "-"))
+                .replace("|", "\\|"),
+                channel=html.escape(str(row["channel"]
+                                        or "-"))
+                .replace("|", "\\|"),
+                status=row["status"], age=row["age_seconds"]))
+    if len(eligible) > 50:
+        lines.append(f"- ... {len(eligible) - 50} more "
+                     "eligible in JSON")
+    lines.append("")
+    lines.append("Plan only: nothing was purged, mutated or "
+                 "saved; pending and dead-lettered records "
+                 "are never purge-eligible, and a real purge "
+                 "would still require strict authorization.")
+    return {**core, "plan_hash": plan_hash,
+            "digest_markdown": "\n".join(lines),
+            "proof_note": "retention planning upgrades no "
+                          "proof and deletes nothing; "
+                          "fixture != live, handed_off != "
+                          "delivered"}
+
+
 _LEGACY_STATES = {
     "open": "active", "in_progress": "active", "active": "active",
     "claimed": "active", "waiting": "blocked", "blocked": "blocked",
@@ -5217,6 +5471,14 @@ _PLAIN = (
     (re.compile(r"^(?:replay dead letters|replay sync dead "
                 r"letters|delivery replay batch)$"),
      "delivery_replay_batch", {}),
+    (re.compile(r"^(?:sync delivery watch|delivery watch|"
+                r"watch sync delivery)$"),
+     "delivery_watch", {}),
+    # Plain words can never purge either: plan only.
+    (re.compile(r"^(?:sync delivery retention plan|"
+                r"delivery retention plan|"
+                r"retention plan for sync delivery)$"),
+     "delivery_retention_plan", {}),
     (re.compile(r"^(?:deliver sync envelope|sync deliver)$"),
      "delivery_deliver", {}),
     (re.compile(r"^(?:sync board|board sync)$", re.IGNORECASE),
@@ -5267,6 +5529,7 @@ def _plain(query: str) -> tuple[str, dict[str, Any]]:
         "'sync retry plan', 'sync delivery status', "
         "'sync dead letters', 'plan sync delivery', "
         "'reconcile sync delivery', 'replay dead letters', "
+        "'sync delivery watch', 'sync delivery retention plan', "
         "'claim <title> for <member>', "
         "'heartbeat <lane> by <member>', "
         "'block <lane> on ci by <member>: <detail>', "
@@ -5302,7 +5565,9 @@ TRANSPORT_READ_ACTIONS = ("transport_status",
                           "delivery_status",
                           "delivery_plan",
                           "delivery_dead_letters",
-                          "delivery_reconcile")
+                          "delivery_reconcile",
+                          "delivery_watch",
+                          "delivery_retention_plan")
 _TRANSPORT_READS = {
     "transport_status": _transport_status,
     "transport_retry_plan": _transport_retry_plan,
@@ -5312,6 +5577,8 @@ _TRANSPORT_READS = {
     "delivery_plan": _delivery_plan,
     "delivery_dead_letters": _delivery_dead_letters,
     "delivery_reconcile": _delivery_reconcile,
+    "delivery_watch": _delivery_watch,
+    "delivery_retention_plan": _delivery_retention_plan,
 }
 READ_ACTIONS = ("snapshot", "train", "verify", "members", "lanes",
                 "decisions") + TRANSPORT_READ_ACTIONS
@@ -5364,6 +5631,7 @@ def team_os(action: str = "snapshot", query: str = "",
             delivery_key: str = "", envelope_hash: str = "",
             delivery_keys: Any = None,
             stale_after_seconds: int = 0,
+            retention_after_seconds: int = 0,
             delivery_sender: Any = None,
             delivery_ack_waiter: Any = None,
             delivery_clock: Any = None,
@@ -5413,6 +5681,9 @@ def team_os(action: str = "snapshot", query: str = "",
                   "replay_dead_letters":
                       "delivery_replay_batch",
                   "reconcile_delivery": "delivery_reconcile",
+                  "watch_delivery": "delivery_watch",
+                  "retention_plan":
+                      "delivery_retention_plan",
                   "dead_letters": "delivery_dead_letters",
                   "claim_migration": "migrate_claims"}.get(
                       action, action)
@@ -5454,6 +5725,8 @@ def team_os(action: str = "snapshot", query: str = "",
                   "envelope_hash": envelope_hash,
                   "delivery_keys": delivery_keys,
                   "stale_after_seconds": stale_after_seconds,
+                  "retention_after_seconds":
+                      retention_after_seconds,
                   # Injected seams are Python-caller only; they
                   # never ride JSON, receipts, or the endpoint.
                   "_delivery_sender": delivery_sender,
@@ -5563,7 +5836,14 @@ def register(registry: Any) -> None:
             "proof levels, pure read) and batch dead-letter "
             "replay execution through the injected seam "
             "(preflighted per letter, partial outcomes "
-            "named); fixture evidence is never "
+            "named), a delivery watch turning reconcile "
+            "discrepancies + thresholds (dead letters, "
+            "stale pending, partial, fixture-only, broken "
+            "chains) into named alerts with a verdict, and "
+            "a retention plan naming terminal records "
+            "purge-eligible past a window (pending/dead-"
+            "lettered never eligible, plan purges nothing); "
+            "fixture evidence is never "
             "live and delivered requires a peer ack, and "
             "legacy claim "
             "migration (import/sync/migration require a named member "
@@ -5575,7 +5855,9 @@ def register(registry: Any) -> None:
             "<member>', 'land <lane> by <member>: <evidence>', "
             "'handover <lane> to <member> by <member>', 'pack sync "
             "snapshot', 'sync transport status', 'sync "
-            "delivery status', 'sync dead letters'. It "
+            "delivery status', 'sync dead letters', "
+            "'reconcile sync delivery', 'sync delivery "
+            "watch', 'sync delivery retention plan'. It "
             "coordinates claims and emits work; it does not execute "
             "lanes or merge PRs."
         ),
@@ -5599,6 +5881,8 @@ def register(registry: Any) -> None:
             "delivery_plan": Capability.DB_READ,
             "delivery_dead_letters": Capability.DB_READ,
             "delivery_reconcile": Capability.DB_READ,
+            "delivery_watch": Capability.DB_READ,
+            "delivery_retention_plan": Capability.DB_READ,
         },        needs_brain=False,
         annotations={"idempotent": False, "open_world": False},
         metadata={"graph": {
@@ -5617,7 +5901,9 @@ def register(registry: Any) -> None:
                         "team.sync-ack",
                         "team.sync-delivery",
                         "team.dead-letter",
-                        "team.delivery-reconciliation"],
+                        "team.delivery-reconciliation",
+                        "team.delivery-watch",
+                        "team.delivery-retention-plan"],
             "cost": ["local"],
             "latency": ["local"],
             "idempotency": "false",
@@ -5630,13 +5916,16 @@ def register(registry: Any) -> None:
                       "export_board|render_board|import_board|"
                       "sync_board|transport_pack|"
                       "transport_receive|transport_mark_sent|"
-                      "delivery_deliver|delivery_replay|delivery_replay_batch|delivery_reconcile|"
+                      "delivery_deliver|delivery_replay|"
+                      "delivery_replay_batch|"
                       "migrate_claims (writes) | "
                       "snapshot|train|verify|members|lanes|"
                       "decisions|transport_status|"
                       "transport_retry_plan|transport_encode|"
                       "transport_decode|delivery_status|"
-                      "delivery_plan|delivery_dead_letters "
+                      "delivery_plan|delivery_dead_letters|"
+                      "delivery_reconcile|delivery_watch|"
+                      "delivery_retention_plan "
                       "(pure reads) | plain",
             "query": "str — plain words for action=plain",
             "member": "str — acting member name (required for "
@@ -5735,7 +6024,14 @@ def register(registry: Any) -> None:
                              "skipped letters keep entries",
             "stale_after_seconds": "int — pending-delivery "
                                    "staleness threshold "
-                                   "(delivery_reconcile)"
+                                   "(delivery_reconcile/"
+                                   "delivery_watch)",
+            "retention_after_seconds": "int — terminal-"
+                                       "record retention "
+                                       "window 60..31536000 "
+                                       "(0 = 604800; "
+                                       "delivery_retention_"
+                                       "plan, plan only)",
         },
         examples=["status board", "who is idle", "export board",
                   "diff board", "sync board dry run",
@@ -5743,6 +6039,8 @@ def register(registry: Any) -> None:
                   "sync retry plan", "sync delivery status",
                   "sync dead letters", "plan sync delivery",
                   "reconcile sync delivery",
+                  "sync delivery watch",
+                  "sync delivery retention plan",
                   "render board as markdown",
                   "render board as html",
                   "claim ci queue audit for Striker",
@@ -5786,7 +6084,9 @@ def register(registry: Any) -> None:
                      delivery_key: str = "",
                      envelope_hash: str = "",
                      delivery_keys: Any = None,
-                     stale_after_seconds: int = 0) -> dict[str, Any]:
+                     stale_after_seconds: int = 0,
+                     retention_after_seconds: int = 0
+                     ) -> dict[str, Any]:
         return team_os(            action=action, query=query, member=member, lane=lane,
             title=title, department=department,
             departments=departments, files=files,
@@ -5816,4 +6116,5 @@ def register(registry: Any) -> None:
             delivery_key=delivery_key,
             envelope_hash=envelope_hash,
             delivery_keys=delivery_keys,
-            stale_after_seconds=stale_after_seconds)
+            stale_after_seconds=stale_after_seconds,
+            retention_after_seconds=retention_after_seconds)

@@ -2494,6 +2494,270 @@ class TeamOSTests(unittest.TestCase):
 
 
 
+    def _live_delivered_board(self):
+        path = self._delivery_board()
+        envelope = self._pack_broadcast(path)
+        ack = self._ack_envelope("merlin", envelope)
+
+        def live_sender(packet):
+            return {"accepted": True, "receipt_id": "live-1"}
+        live_sender.evidence_class = "live"
+
+        def live_waiter(request):
+            return ack
+        live_waiter.evidence_class = "live"
+        out = self._deliver(
+            path, envelope,
+            [{"recipient": "merlin", "channel": "file"}],
+            sender={"file": live_sender},
+            ack_waiter={"file": live_waiter},
+            ack_timeout_seconds=30, max_attempts=1,
+            sleeper=lambda s: None)
+        assert out["deliveries"][0]["status"] == "delivered", out
+        return path, envelope
+
+    def test_delivery_watch_ok_live_and_dead_letter_warning(self):
+        path, _envelope = self._live_delivered_board()
+        with open(path, "rb") as fh:
+            before = fh.read()
+        watch = team_os(action="delivery_watch", path=path,
+                        now=self.now)
+        self.assertTrue(watch["ok"], watch)
+        self.assertEqual(watch["verdict"], "watch_ok",
+                         watch["alerts"])
+        self.assertEqual(watch["alerts"], [])
+        self.assertIn(watch["watch_hash"],
+                      watch["digest_markdown"])
+        plain = team_os(action="plain",
+                        query="sync delivery watch",
+                        path=path, now=self.now)
+        self.assertEqual(plain["action"], "delivery_watch")
+        self.assertFalse(team_module.team_os_is_write(
+            "delivery_watch"))
+        with open(path, "rb") as fh:
+            self.assertEqual(fh.read(), before)
+        os.remove(path)
+        path, _envelope = self._dead_letter_board()
+        watch = team_os(action="delivery_watch", path=path,
+                        now=self.now)
+        self.assertEqual(watch["verdict"], "watch_warning")
+        kinds = {a["kind"] for a in watch["alerts"]}
+        self.assertIn("dead_letters_present", kinds)
+        self.assertIn("fixture_only_evidence", kinds)
+        self.assertEqual(watch["summary"]["dead_letters"], 2)
+
+    def test_delivery_watch_forged_alert(self):
+        path, _envelope = self._dead_letter_board()
+        with open(path, encoding="utf-8") as fh:
+            state = json.load(fh)
+        record = next(iter(
+            state["transport"]["delivery"]["records"].values()))
+        record["status"] = "delivered"
+        record["proof_level"] = "applied_by_peer"
+        record["evidence_class"] = "fixture"
+        record["ack_envelope_hash"] = None
+        record["chunk_receipts"] = [{
+            "chunk_index": 1, "chunk_count": 1,
+            "chunk_hash": "0" * 64, "attempt": 1,
+            "at": self.now, "sender_receipt_id": "forged",
+            "evidence_class": "fixture",
+            "prev": "0" * 64, "hash": "f" * 64}]
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(state, fh)
+        watch = team_os(action="delivery_watch", path=path,
+                        now=self.now)
+        self.assertEqual(watch["verdict"], "watch_alert")
+        kinds = {a["kind"] for a in watch["alerts"]}
+        self.assertTrue(
+            {"delivered_without_ack",
+             "receipt_chains_broken"} <= kinds, kinds)
+        self.assertEqual(watch["alerts"][0]["severity"],
+                         "critical")
+        for alert in watch["alerts"]:
+            self.assertIn(alert["severity"],
+                          watch["severities"])
+
+    def test_delivery_watch_stale_partial(self):
+        path = self._delivery_board()
+        envelope = self._pack_broadcast(path)
+
+        def sender(packet):
+            if packet["recipient"] == "striker":
+                raise RuntimeError("channel down")
+            return {"accepted": True, "receipt_id": "f1"}
+
+        self._deliver(
+            path, envelope,
+            [{"recipient": "merlin", "channel": "file"},
+             {"recipient": "striker", "channel": "file"},
+             {"recipient": "vrede", "channel": "whatsapp"}],
+            sender={"file": sender}, max_attempts=1,
+            sleeper=lambda s: None)
+        watch = team_os(action="delivery_watch", path=path,
+                        now=self.now + 7200,
+                        stale_after_seconds=3600)
+        kinds = {a["kind"] for a in watch["alerts"]}
+        self.assertTrue(
+            {"stale_pending_present",
+             "partial_delivery_present",
+             "dead_letters_present"} <= kinds, kinds)
+        self.assertEqual(watch["summary"]["stale_pending"], 1)
+        self.assertEqual(watch["summary"]["overall"],
+                         "partial")
+
+    def test_delivery_retention_plan_eligible_and_retained(self):
+        path, _envelope = self._live_delivered_board()
+        with open(path, "rb") as fh:
+            before = fh.read()
+        plan = team_os(action="delivery_retention_plan",
+                       path=path, now=self.now + 700000,
+                       retention_after_seconds=604800)
+        self.assertTrue(plan["ok"], plan)
+        self.assertEqual(plan["summary"]["purge_eligible"], 1)
+        self.assertEqual(
+            plan["purge_eligible"][0]["reason"],
+            "terminal_past_retention")
+        self.assertFalse(plan["purge_performed"])
+        self.assertTrue(plan["requires_authorization"])
+        self.assertIn(plan["plan_hash"],
+                      plan["digest_markdown"])
+        fresh = team_os(action="delivery_retention_plan",
+                        path=path, now=self.now + 60,
+                        retention_after_seconds=604800)
+        self.assertEqual(fresh["summary"]["purge_eligible"], 0)
+        self.assertEqual(fresh["retained"][0]["reason"],
+                         "terminal_within_retention")
+        plain = team_os(action="plain",
+                        query="sync delivery retention plan",
+                        path=path, now=self.now)
+        self.assertEqual(plain["action"],
+                         "delivery_retention_plan")
+        with open(path, "rb") as fh:
+            self.assertEqual(fh.read(), before)
+        # Dead letters are never purge-eligible, however old.
+        os.remove(path)
+        path, _envelope = self._dead_letter_board()
+        plan = team_os(action="delivery_retention_plan",
+                       path=path, now=self.now + 9999999,
+                       retention_after_seconds=60)
+        self.assertEqual(plan["summary"]["purge_eligible"], 0)
+        reasons = {r["reason"] for r in plan["retained"]}
+        self.assertEqual(
+            reasons, {"dead_letter_retained_for_replay"})
+
+    def test_delivery_retention_pending_orphan_bounds(self):
+        path = self._delivery_board()
+        envelope = self._pack_broadcast(path)
+        self._deliver(
+            path, envelope,
+            [{"recipient": "vrede", "channel": "whatsapp"}],
+            sender={}, max_attempts=1, sleeper=lambda s: None)
+        plan = team_os(action="delivery_retention_plan",
+                       path=path, now=self.now + 9999999,
+                       retention_after_seconds=60)
+        self.assertEqual(plan["summary"]["purge_eligible"], 0)
+        self.assertEqual(plan["retained"][0]["reason"],
+                         "not_terminal_retained")
+        with open(path, encoding="utf-8") as fh:
+            state = json.load(fh)
+        delivery = state["transport"]["delivery"]
+        delivery["dead_letters"]["orphan|1|merlin|file"] = {
+            "delivery_key": "orphan|1|merlin|file",
+            "recipient": "merlin", "channel": "file",
+            "reason": "channel down", "replay_count": 0}
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(state, fh)
+        plan = team_os(action="delivery_retention_plan",
+                       path=path, now=self.now + 9999999,
+                       retention_after_seconds=60)
+        self.assertEqual(
+            plan["summary"]["orphan_dead_letters"], 1)
+        self.assertIn("orphan_dead_letter_retained",
+                      {r["reason"] for r in plan["retained"]})
+        for bad in (True, 59, 31536001, "60"):
+            out = team_os(action="delivery_retention_plan",
+                          retention_after_seconds=bad,
+                          path=path, now=self.now)
+            self.assertFalse(out["ok"], bad)
+        missing = os.path.join(self.tmp.name, "no-watch.json")
+        watch = team_os(action="delivery_watch", path=missing,
+                        now=self.now)
+        self.assertEqual(watch["verdict"], "watch_ok")
+        self.assertFalse(os.path.exists(missing))
+
+    def test_delivery_watch_retention_endpoint_parity(self):
+        path, _envelope = self._live_delivered_board()
+        from nomorals.api.devon_endpoints import DevonEndpoints
+        endpoint = DevonEndpoints.__new__(DevonEndpoints)
+        os.environ["NOMORALS_TEAM_OS_PATH"] = path
+        try:
+            def request(command, query=None, body=None):
+                return SimpleNamespace(
+                    handler=SimpleNamespace(command=command),
+                    query=query or {}, json=lambda: body or {})
+            for query, action in (
+                    ({"action": "delivery_watch"},
+                     "delivery_watch"),
+                    ({"action": "plain",
+                      "q": "sync delivery watch"},
+                     "delivery_watch"),
+                    ({"action": "delivery_retention_plan"},
+                     "delivery_retention_plan"),
+                    ({"action": "plain",
+                      "q": "sync delivery retention plan"},
+                     "delivery_retention_plan")):
+                status, _, payload = endpoint.h_devon_team_os(
+                    request("GET", query))
+                self.assertEqual(status, 200, query)
+                self.assertEqual(
+                    json.loads(payload)["action"], action)
+            with self.assertRaises(Exception):
+                endpoint.h_devon_team_os(request(
+                    "GET", {"action": "delivery_watch",
+                            "stale_after_seconds": "5"}))
+            status, _, payload = endpoint.h_devon_team_os(
+                request("POST", body={
+                    "action": "delivery_retention_plan",
+                    "retention_after_seconds": 60}))
+            self.assertEqual(status, 200)
+            self.assertFalse(
+                json.loads(payload)["purge_performed"])
+        finally:
+            del os.environ["NOMORALS_TEAM_OS_PATH"]
+        from nomorals.tools.team_os import register
+        captured = {}
+
+        class FakeRegistry:
+            def register(self, name, **kw):
+                captured["meta"] = kw
+
+                def deco(fn):
+                    captured["fn"] = fn
+                    return fn
+                return deco
+        register(FakeRegistry())
+        caps = captured["meta"]["action_capabilities"]
+        from nomorals.core.policy import Capability
+        self.assertEqual(caps["delivery_watch"],
+                         Capability.DB_READ)
+        self.assertEqual(caps["delivery_retention_plan"],
+                         Capability.DB_READ)
+        outputs = captured["meta"]["metadata"]["graph"][
+            "outputs"]
+        self.assertIn("team.delivery-watch", outputs)
+        self.assertIn("team.delivery-retention-plan", outputs)
+        os.environ["NOMORALS_TEAM_OS_PATH"] = path
+        try:
+            out = captured["fn"](action="delivery_watch")
+            self.assertTrue(out["ok"], out)
+            out = captured["fn"](
+                action="delivery_retention_plan",
+                retention_after_seconds=60)
+            self.assertTrue(out["ok"], out)
+        finally:
+            del os.environ["NOMORALS_TEAM_OS_PATH"]
+
+
 class TeamOSBreakerRegressionTests(unittest.TestCase):
     """Striker BROKEN findings 1-10 on a2bb4cc, each test-pinned."""
 

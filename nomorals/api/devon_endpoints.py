@@ -587,8 +587,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/radio": "Live radio stations by place/genre/name (?place=Lagos | ?action=search&q=afrobeats | ?action=genres | ?action=places | ?action=near&lat=6.5&lon=3.4 | ?action=station&q=<name>)",
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
-    "GET /v1/devon/team-os": "Team OS pure reads only: snapshot/train/verify/members/lanes/decisions/transport_status/delivery_status/delivery_dead_letters/delivery_reconcile (?action=snapshot|train|verify|transport_status|delivery_status|delivery_dead_letters|delivery_reconcile; reads sweep nothing, generate nothing and save nothing — the writing status board, board export/rendering and board sync/diff are POST-only, snapshots and delivery plans (envelope/recipients) never ride a query string — delivery_plan is a pure read over POST, delivery/replay are POST-only writes)",
-    "POST /v1/devon/team-os": "Team OS mutations + writing status board + hash-verified board export/import + three-way live board sync diff/merge + legacy claim migration + markdown/html/ascii board rendering + sync transport pack/receive/mark-sent/status/retry-plan/encode/decode (snapshot/diff/ack/nack envelopes, sequence/replay/out-of-order/ack/retry, pure file/http-payload/telegram/whatsapp encode/decode, no external send, encoded != delivered) + sync delivery/replay/delivery_replay_batch/plan/delivery_reconcile (strict-boolean authorized per batch, board-member/channel allowlist, secret-shaped payloads refused, hash-chained chunk receipts, bounded ack-timeout retry, per-recipient partial delivery, dead-letter queue, batch replay preflights seam/member/cap per letter and skipped letters keep entries, reconcile is a pure read naming ledger-vs-board discrepancies and per-recipient proof levels; HTTP carries no sender seam, so delivery/batch-replay names sender_not_injected/skipped_sender_not_injected and never fakes a send — real sending is the Python caller injected seam; handed_off != applied) (JSON {action, member, lane, title, department, departments, files, blocker_kind, detail, evidence, reason, to, decision, proposal, stance, argument, outcome, ref, depends_on, ttl_seconds, override, board, base_board, claims, dry_run, conflict_policy refuse|skip|remote|local, source, create_members, emit_successors, format, max_items, envelope, envelope_kind, sender, recipient, sequence, channel, chunks, payload, ack_for, ack_status, accept_baseline, base_delay_seconds, max_delay_seconds, max_attempts, authorized, recipients, allowed_channels, ack_timeout_seconds, max_total_sleep_seconds, delivery_key, envelope_hash, delivery_keys, stale_after_seconds}; member required, lane owner unless override=true recorded, import/sync/migration actor known to the board unless dry_run, sync conflicts named never silent overwrite, blocked/landed lanes emit successor lanes)",
+    "GET /v1/devon/team-os": "Team OS pure reads only: snapshot/train/verify/members/lanes/decisions/transport_status/delivery_status/delivery_dead_letters/delivery_reconcile/delivery_watch/delivery_retention_plan (?action=snapshot|train|verify|transport_status|delivery_status|delivery_dead_letters|delivery_reconcile|delivery_watch|delivery_retention_plan; reads sweep nothing, generate nothing and save nothing — the writing status board, board export/rendering and board sync/diff are POST-only, snapshots and delivery plans (envelope/recipients) never ride a query string — delivery_plan is a pure read over POST, delivery/replay are POST-only writes; watch alerts and the retention plan execute/purge nothing)",
+    "POST /v1/devon/team-os": "Team OS mutations + writing status board + hash-verified board export/import + three-way live board sync diff/merge + legacy claim migration + markdown/html/ascii board rendering + sync transport pack/receive/mark-sent/status/retry-plan/encode/decode (snapshot/diff/ack/nack envelopes, sequence/replay/out-of-order/ack/retry, pure file/http-payload/telegram/whatsapp encode/decode, no external send, encoded != delivered) + sync delivery/replay/delivery_replay_batch/plan/delivery_reconcile/delivery_watch/delivery_retention_plan (strict-boolean authorized per batch, board-member/channel allowlist, secret-shaped payloads refused, hash-chained chunk receipts, bounded ack-timeout retry, per-recipient partial delivery, dead-letter queue, batch replay preflights seam/member/cap per letter and skipped letters keep entries, reconcile/watch/retention-plan are pure reads naming ledger-vs-board discrepancies, threshold alerts and purge-eligible terminal records (plan only, nothing purged); HTTP carries no sender seam, so delivery/batch-replay names sender_not_injected/skipped_sender_not_injected and never fakes a send — real sending is the Python caller injected seam; handed_off != applied) (JSON {action, member, lane, title, department, departments, files, blocker_kind, detail, evidence, reason, to, decision, proposal, stance, argument, outcome, ref, depends_on, ttl_seconds, override, board, base_board, claims, dry_run, conflict_policy refuse|skip|remote|local, source, create_members, emit_successors, format, max_items, envelope, envelope_kind, sender, recipient, sequence, channel, chunks, payload, ack_for, ack_status, accept_baseline, base_delay_seconds, max_delay_seconds, max_attempts, authorized, recipients, allowed_channels, ack_timeout_seconds, max_total_sleep_seconds, delivery_key, envelope_hash, delivery_keys, stale_after_seconds, retention_after_seconds}; member required, lane owner unless override=true recorded, import/sync/migration actor known to the board unless dry_run, sync conflicts named never silent overwrite, blocked/landed lanes emit successor lanes)",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
     "GET /v1/devon/shows": "Devon shows list/show/episodes/rss/status paged (?action=list&limit=5&offset=5 | ?action=episodes&target=<show_id> | ?action=status)",
@@ -2512,7 +2512,8 @@ class DevonEndpoints:
                    "allowed_channels", "ack_timeout_seconds",
                    "max_total_sleep_seconds", "delivery_key",
                    "envelope_hash", "delivery_keys",
-                   "stale_after_seconds"}
+                   "stale_after_seconds",
+                   "retention_after_seconds"}
         unknown = sorted(set(src) - allowed)
         if unknown:
             raise HttpError(
@@ -2536,7 +2537,12 @@ class DevonEndpoints:
             "delivery dead letters",
             "reconcile sync delivery", "delivery reconcile",
             "delivery observability",
-            "sync delivery observability")
+            "sync delivery observability",
+            "sync delivery watch", "delivery watch",
+            "watch sync delivery",
+            "sync delivery retention plan",
+            "delivery retention plan",
+            "retention plan for sync delivery")
         if not is_post and team_tool.team_os_is_write(action) \
                 and not plain_read:
             raise HttpError(
@@ -2545,7 +2551,8 @@ class DevonEndpoints:
                 "read-only); GET reads are "
                 "snapshot/train/verify/members/lanes/decisions/"
                 "transport_status/delivery_status/"
-                "delivery_dead_letters/delivery_reconcile")
+                "delivery_dead_letters/delivery_reconcile/"
+                "delivery_watch/delivery_retention_plan")
         if not is_post:
             content = sorted(set(src) - {"action", "q", "query"}
                              if plain_read else set(src)
@@ -2600,7 +2607,8 @@ class DevonEndpoints:
                       "max_delay_seconds", "max_attempts",
                       "ack_timeout_seconds",
                       "max_total_sleep_seconds",
-                      "stale_after_seconds"):
+                      "stale_after_seconds",
+                      "retention_after_seconds"):
             raw_int = src.get(field)
             if raw_int is not None and (isinstance(raw_int, bool)
                                         or not isinstance(raw_int, int)):
@@ -2646,6 +2654,8 @@ class DevonEndpoints:
             delivery_keys=src.get("delivery_keys"),
             stale_after_seconds=transport_ints[
                 "stale_after_seconds"],
+            retention_after_seconds=transport_ints[
+                "retention_after_seconds"],
             **fields)
         if not out.get("ok"):
             status = {"bad_input": 400, "not_found": 404,
