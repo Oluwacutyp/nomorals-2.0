@@ -7,7 +7,8 @@ from __future__ import annotations
 import json
 import unittest
 
-from nomorals.tools.parity_missing import classify_url, parity_missing
+from nomorals.tools.parity_missing import (
+    _public_host, classify_url, parity_missing)
 
 
 def _fetcher(routes):
@@ -209,3 +210,29 @@ class ShoobTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DohGuardTests(unittest.TestCase):
+    """Fake-IP egress: 198.18/15 only with DoH-verified global."""
+
+    def test_fake_ip_with_public_doh_passes(self):
+        self.assertIsNone(_public_host(
+            "f-droid.org", resolver=lambda h: ["198.18.192.222"],
+            doh=lambda h, t: ["185.199.108.153"]))
+
+    def test_fake_ip_private_or_failed_doh_refused(self):
+        self.assertIn("non-public", _public_host(
+            "evil.example.com", resolver=lambda h: ["198.18.0.7"],
+            doh=lambda h, t: ["172.16.0.9"]))
+        def doh(host, timeout):
+            raise ValueError("DoH lookup failed: URLError")
+        self.assertIn("verification failed", _public_host(
+            "f-droid.org", resolver=lambda h: ["198.18.0.7"], doh=doh))
+
+    def test_private_local_and_literal_never_rescued(self):
+        self.assertIn("non-public", _public_host(
+            "internal.example.com",
+            resolver=lambda h: ["10.1.2.3"],
+            doh=lambda h, t: ["185.199.108.153"]))
+        self.assertIn("non-public", _public_host("198.18.192.222"))
+        self.assertIn("local", _public_host("localhost"))

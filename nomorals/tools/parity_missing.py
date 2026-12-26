@@ -31,7 +31,8 @@ Wave-0 mapping missed or mis-shaped, recovered from the live list
 
 Network safety: only http/https, host must resolve to public
 addresses (private/loopback/link-local/reserved refused, checked
-per redirect hop), response bodies capped, timeouts capped.
+per redirect hop; fake-IP egress 198.18/15 only with DoH-verified
+global A/AAAA answers, never trusted by itself), response bodies capped, timeouts capped.
 Every row names its rung, retrieval time and proof level.
 """
 
@@ -123,22 +124,133 @@ def _page(value: Any) -> int:
         return 1
 
 
-def _public_host(host: str) -> str | None:
-    """Resolve and refuse non-public addresses (SSRF guard)."""
+#: Some egress proxies answer every public hostname with a fake IP
+#: from benchmarking space and route by hostname/SNI. That range is
+#: never public by itself: it may be used only when a trusted DoH
+#: resolver independently proves every A/AAAA answer is global.
+_FAKE_IP_NET = ipaddress.ip_network("198.18.0.0/15")
+_DOH_URL = "https://dns.google/resolve"
+_HOST_RE = re.compile(
+    r"(?=.{1,253}\Z)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+    r"(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+")
+
+
+def _doh_addresses(host: str, timeout: float) -> list[Any]:
+    """A+AAAA answers from dns.google over HTTPS (TLS-verified,
+    redirects refused, body capped). Raises ValueError on any
+    malformed, error-status, or empty answer — fail closed."""
+    addresses: list[Any] = []
+    for qtype, rtype in (("A", 1), ("AAAA", 28)):
+        url = (_DOH_URL + "?name=" + urllib.parse.quote(host)
+               + "&type=" + qtype)
+        request = urllib.request.Request(
+            url, headers={"User-Agent": _UA,
+                          "Accept": "application/dns-json"})
+
+        class _NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *args: Any, **kw: Any) -> None:
+                return None
+
+        opener = urllib.request.build_opener(_NoRedirect)
+        try:
+            with opener.open(request,
+                             timeout=max(0.5, min(3.0, timeout))) as resp:
+                if resp.status != 200:
+                    raise ValueError(f"DoH HTTP {resp.status}")
+                payload = json.loads(resp.read(65_536).decode(
+                    "utf-8", "replace"))
+        except ValueError:
+            raise
+        except Exception as exc:
+            raise ValueError(
+                f"DoH lookup failed: {type(exc).__name__}") from exc
+        if not isinstance(payload, dict) or payload.get("Status") != 0:
+            raise ValueError("DoH answer status is not NOERROR")
+        question = payload.get("Question")
+        if (not isinstance(question, list) or len(question) != 1
+                or not isinstance(question[0], dict)
+                or str(question[0].get("name", "")).rstrip(".").lower()
+                != host or question[0].get("type") != rtype):
+            raise ValueError("DoH answer question mismatch")
+        answers = payload.get("Answer") or []
+        if not isinstance(answers, list) or len(answers) > 64:
+            raise ValueError("DoH answer shape invalid")
+        for answer in answers:
+            if not isinstance(answer, dict):
+                raise ValueError("DoH answer shape invalid")
+            if answer.get("type") == rtype:
+                try:
+                    addresses.append(
+                        ipaddress.ip_address(str(answer.get("data"))))
+                except ValueError as exc:
+                    raise ValueError(
+                        "DoH answer address invalid") from exc
+            elif answer.get("type") != 5:  # CNAME chain: A/AAAA decides
+                raise ValueError("DoH answer type unexpected")
+    if not addresses:
+        raise ValueError("DoH returned no A/AAAA addresses")
+    return addresses
+
+
+def _public_host(host: str, timeout: float = 3.0,
+                 resolver: Any = None, doh: Any = None) -> str | None:
+    """SSRF guard. Normally every locally resolved address must be
+    global. Sole exception: a fake-IP egress proxy answers from
+    198.18.0.0/15; then (and only then) trusted DoH must prove
+    every public A/AAAA answer global. Any other non-public local
+    address, a literal non-public IP, or a failed/private DoH
+    answer refuses — the guard is never relaxed to the fake range.
+    ``resolver``/``doh`` are test seams returning IP strings."""
+    host = str(host or "").strip().lower().rstrip(".")
     if not host or len(host) > 253:
         return "host missing or too long"
-    if host in ("localhost",) or host.endswith(".local"):
+    if host == "localhost" or host.endswith((".local", ".localhost")):
         return "local hosts are refused"
     try:
-        infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
-    except OSError as exc:
+        literal = ipaddress.ip_address(host)
+    except ValueError:
+        literal = None
+    if literal is not None:
+        return (None if literal.is_global else
+                f"host resolves to non-public address {literal}")
+    if not _HOST_RE.fullmatch(host):
+        return "host is not a valid public hostname"
+    try:
+        if resolver is not None:
+            raw = list(resolver(host))
+        else:
+            infos = socket.getaddrinfo(
+                host, None, proto=socket.IPPROTO_TCP)
+            raw = [info[4][0] for info in infos]
+        local = [ipaddress.ip_address(str(addr)) for addr in raw]
+    except (OSError, ValueError) as exc:
         return f"dns resolution failed: {exc}"
-    if not infos:
+    if not local:
         return "dns resolution returned no addresses"
-    for info in infos:
-        addr = ipaddress.ip_address(info[4][0])
+    fake = False
+    for addr in local:
+        if addr.is_global:
+            continue
+        if isinstance(addr, ipaddress.IPv4Address) and addr in _FAKE_IP_NET:
+            fake = True
+            continue
+        return f"host resolves to non-public address {addr}"
+    if not fake:
+        return None
+    try:
+        verified = [ipaddress.ip_address(str(addr)) for addr in
+                    (doh(host, timeout) if doh is not None
+                     else _doh_addresses(host, timeout))]
+    except Exception as exc:
+        return ("host resolves via fake-IP egress and DoH public "
+                f"verification failed: {exc}")
+    if not verified:
+        return ("host resolves via fake-IP egress and DoH returned "
+                "no public addresses")
+    for addr in verified:
         if not addr.is_global:
-            return f"host resolves to non-public address {addr}"
+            return ("host resolves via fake-IP egress but DoH "
+                    f"answer is non-public address {addr}")
     return None
 
 
@@ -157,7 +269,7 @@ def _fetch(url: str, timeout: float,
             raise ValueError("only http/https URLs with a host")
         if parsed.username or parsed.password:
             raise ValueError("URLs with credentials are refused")
-        problem = _public_host(parsed.hostname)
+        problem = _public_host(parsed.hostname, timeout)
         if problem:
             raise ValueError(problem)
         request = urllib.request.Request(
