@@ -79,6 +79,27 @@ _ESCALATED_FOR = {"delivery_unknown": "delivery_unknown_escalated",
 
 _log = get_logger(__name__)
 
+
+def _stored_send_outcome(stored: dict[str, Any]) -> str:
+    """Closed-shape outcome for a stored outbox result dict.
+
+    A stored ``state="sent"`` is the internal ok stamp, and a
+    sent row with an empty message_id is a legacy stamp (old
+    adapter, no id) — neither is re-litigated here.  Every
+    contradiction riding on the stored shape (suppressed_reason,
+    escalated, deduped marker, error, unknown/queued flags, a
+    delivered verdict on a non-sent row) fails closed through
+    ``classify_send_outcome`` instead of reading back ok/sent.
+    """
+    shape = dict(stored)
+    state = str(shape.get("state") or "")
+    shape["ok"] = bool(shape.get("ok")) or state == "sent"
+    if state == "sent" and str(shape.get("verdict") or "") \
+            == "delivered" and not str(
+                shape.get("message_id") or "").strip():
+        shape["message_id"] = "stored-sent"
+    return classify_send_outcome(shape)
+
 OUTBOX_TOPIC_PREFIX = "chat_outbox"
 
 #: WorkQueue statuses → receipt states (dead is classified at read time).
@@ -394,20 +415,23 @@ class Outbox:
             stored = _parse_json((row or {}).get("result"))
             state = str(stored.get("state") or "")
             verdict = str(stored.get("verdict") or "")
-            if verdict == "delivered" and not (
-                    stored.get("delivery_unknown")
-                    or stored.get("queued")):
+            outcome = _stored_send_outcome(stored)
+            if outcome == "delivered" and state in ("sent", ""):
                 return {"ok": True, "state": "sent",
                         "verdict": "delivered",
                         "message_id": str(
                             stored.get("message_id") or ""),
                         "attempts": job.attempts, "error": ""}
-            if (stored.get("delivery_unknown")
+            if (outcome in STUCK_STATES
+                    or outcome in ("already_delivered",
+                                   "exhausted", "in_flight")
+                    or outcome.startswith("failed")
+                    and (verdict or state)
+                    or stored.get("delivery_unknown")
                     or stored.get("queued")
                     or state in STUCK_STATES
                     or verdict in STUCK_STATES
-                    or state == "failed_terminal"
-                    or verdict.startswith("failed")):
+                    or state == "failed_terminal"):
                 receipt = self._row_receipt(dict(row or {}), moment)
                 return {"ok": False,
                         "state": receipt["state"],
@@ -819,11 +843,34 @@ class Outbox:
         stored = _parse_json(row.get("result"))
         status = str(row.get("status") or "")
         stored_state = str(stored.get("state") or "")
+        outcome = _stored_send_outcome(stored)
         if status == "dead":
             error = str(row.get("error") or "")
             state = ("failed_terminal"
                      if classify_send_error(error) == "terminal"
                      else "failed_transient")
+        elif outcome == "delivered" and status == "done" and \
+                stored_state in ("sent", ""):
+            state = "sent"
+            error = ""
+        elif outcome in STUCK_STATES and status == "done":
+            # Includes contradictory stored sent/delivered
+            # shapes demoted by the closed-shape classifier.
+            state = outcome
+            error = str(stored.get("error") or row.get("error")
+                        or outcome)
+        elif outcome in ("already_delivered", "exhausted",
+                         "in_flight") and status == "done":
+            state = "suppressed"
+            error = str(stored.get("error") or row.get("error")
+                        or outcome)
+        elif outcome.startswith("failed") and status == "done" \
+                and (stored_state in ("sent", "failed_terminal",
+                                      "suppressed")
+                     or str(stored.get("verdict") or "")
+                     .startswith("failed")):
+            state = outcome
+            error = str(stored.get("error") or row.get("error") or "")
         elif stored_state in STUCK_STATES or (
                 status == "done" and (stored.get("delivery_unknown")
                                       or stored.get("queued"))):
@@ -832,16 +879,12 @@ class Outbox:
                 and not stored.get("delivery_unknown")
                 else "delivery_unknown")
             error = str(stored.get("error") or row.get("error") or "")
-        elif stored_state in ("sent", "failed_terminal",
-                              "suppressed"):
+        elif stored_state in ("failed_terminal", "suppressed"):
             state = stored_state
             error = str(stored.get("error") or row.get("error") or "")
-        elif status == "done" and str(
-                stored.get("verdict") or "") == "delivered":
-            state = "sent"
-            error = ""
         elif status == "done":
-            # D3 legacy done, no stored verdict.
+            # D3 legacy done, no stored verdict (or a stored
+            # sent shape that failed the closed shape above).
             state = "delivery_unknown"
             error = str(stored.get("error")
                         or "legacy_done_no_verdict")
@@ -863,23 +906,32 @@ class Outbox:
             "state": state,
             "verdict": (
                 "delivered" if state == "sent"
+                else outcome if state == "suppressed"
+                and outcome in ("already_delivered", "exhausted",
+                                "in_flight")
                 else "already_delivered" if state == "suppressed"
                 else state if state in STUCK_STATES
                 or state.startswith("failed")
                 else str(stored.get("verdict") or "")),
-            "suppressed_reason": str(
-                stored.get("suppressed_reason") or (
+            "suppressed_reason": (
+                outcome if state in STUCK_STATES
+                or state == "suppressed" and outcome in (
+                    "already_delivered", "exhausted", "in_flight")
+                else str(stored.get("suppressed_reason") or (
                     "already_delivered"
-                    if state == "suppressed" else "")),
+                    if state == "suppressed" else ""))),
             "attempts": int(row.get("attempts") or 0),
             "message_id": str(stored.get("message_id") or ""),
             "error": error,
             "reason": str(stored.get("reason") or error),
             "delivery_unknown": bool(
-                stored.get("delivery_unknown")
-                or state.startswith("delivery_unknown")),
-            "queued": bool(stored.get("queued")
-                           or state.startswith("queued")),
+                state.startswith("delivery_unknown")
+                or stored.get("delivery_unknown")
+                and state in STUCK_STATES),
+            "queued": bool(
+                state.startswith("queued")
+                or stored.get("queued")
+                and state in STUCK_STATES),
             "unknown_since": unknown_since,
             "age_s": (max(0.0, moment - unknown_since)
                       if unknown_since else 0.0),
@@ -1052,11 +1104,20 @@ class Outbox:
             "state": "sent" if delivered else "failed_terminal",
             "verdict": "delivered" if delivered
             else "failed_terminal",
+            # Closed shape: resolution clears the stuck
+            # markers it supersedes, or the resolved row
+            # would read back demoted as still-stuck.  The
+            # original stuck reason survives in "reason";
+            # "error" must not carry its unknown/queued
+            # marker text into the terminal shape.
+            "suppressed_reason": "",
+            "escalated": False,
             "delivery_unknown": False,
             "queued": False,
             "message_id": str(message_id or
                               stored.get("message_id") or ""),
-            "error": "" if delivered else receipt["error"],
+            "error": "" if delivered
+            else "owner_confirmed_not_delivered",
             "reason": receipt["reason"],
             "resolved_at": moment,
             "resolution": ("owner_confirmed_delivered" if delivered

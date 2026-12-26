@@ -237,54 +237,96 @@ def _result_field(result: Any, name: str) -> Any:
 def _classify_probe_send(result: Any) -> str:
     """Classify a send result BEFORE its ok flag (claim 3).
 
-    Defence in depth against gateway deduped-ok shapes under any
-    partial update: a suppressed/unknown/queued verdict is never
-    a send, whatever ``ok`` says.  Returns ``delivered``,
-    ``suppressed:<reason>``, ``delivery_unknown``, ``queued`` or
-    ``failed``.  ``suppressed:already_delivered`` is stand-down
-    evidence, never a send; every other suppression is
-    unresolved.
+    Minting evidence is closed-shape: ``delivered`` only for
+    ok=True with a real message_id, empty error, and no
+    suppressed_reason / escalated / delivery_unknown / queued /
+    deduped marker — under any partial update, a contradictory
+    delivered shape is suppressed/unresolved, never a send.
+    A bare ``True`` and an ok with no message_id are legacy
+    delivery signals, not evidence: both fail closed here as
+    ``delivery_unknown``.  Returns ``delivered``,
+    ``suppressed:<reason>``, ``delivery_unknown``, ``queued``
+    or ``failed``; ``suppressed:already_delivered`` is
+    stand-down evidence, every other suppression unresolved.
     """
     if isinstance(result, bool):
-        return "delivered" if result else "failed"
-    # Structured verdict first (PR-A): already_delivered with a
-    # real stored message_id and no deduped: marker is
-    # stand-down, never delivered — the v2 blind spot.
+        return "delivery_unknown" if result else "failed"
     verdict = str(getattr(
         _result_field(result, "verdict"), "value",
         _result_field(result, "verdict")) or "").strip().lower()
-    if verdict and verdict != "delivered":
-        if verdict in ("delivery_unknown",
-                       "delivery_unknown_escalated"):
+    suppressed = str(
+        _result_field(result, "suppressed_reason") or ""
+    ).strip().lower()
+    escalated = bool(_result_field(result, "escalated"))
+    error = str(_result_field(result, "error") or "")
+    error_l = error.lower()
+    message_id = str(_result_field(result, "message_id") or "")
+    deduped = ""
+    for value in (error_l, message_id.strip().lower()):
+        if "deduped:" in value:
+            deduped = value.split("deduped:", 1)[1] \
+                .split(" ", 1)[0].split("—", 1)[0].strip() \
+                or "unknown_reason"
+            break
+    if verdict.endswith("_escalated") or \
+            "delivery_unknown_escalated" in error_l or \
+            "queued_escalated" in error_l:
+        escalated = True
+    if _result_field(result, "delivery_unknown") or \
+            "delivery_unknown" in error_l or \
+            "delivery unknown" in error_l or \
+            "bridge ack unconfirmed" in error_l or verdict in (
+                "delivery_unknown", "delivery_unknown_escalated"):
+        return "delivery_unknown"
+    if _result_field(result, "queued") or \
+            "queued for retry" in error_l or \
+            "queued for delivery on reconnect" in error_l or \
+            verdict in ("queued", "queued_escalated"):
+        return "queued"
+    known = (
+        "delivered", "already_delivered", "in_flight",
+        "delivery_unknown", "delivery_unknown_escalated",
+        "queued", "queued_escalated", "exhausted",
+        "failed_terminal", "failed_transient", "failed_unknown",
+        "skipped", "dry_run", "refused", "partial")
+    if suppressed:
+        if suppressed not in known or suppressed == "delivered":
             return "delivery_unknown"
-        if verdict in ("queued", "queued_escalated"):
-            return "queued"
+        if deduped and deduped != suppressed:
+            return "delivery_unknown"
+        if verdict and verdict not in (suppressed, "delivered") \
+                and not (
+                    verdict.endswith("_escalated")
+                    and verdict[:-len("_escalated")] == suppressed):
+            return "delivery_unknown"
+        if escalated:
+            return "delivery_unknown"
+        return f"suppressed:{suppressed}"
+    if deduped:
+        if deduped not in known or deduped == "delivered":
+            return "delivery_unknown"
+        if verdict and verdict not in (deduped, "delivered"):
+            return "delivery_unknown"
+        if escalated:
+            return "delivery_unknown"
+        return f"suppressed:{deduped}"
+    if escalated:
+        return "delivery_unknown"
+    if verdict and verdict not in known:
+        return "delivery_unknown"
+    if verdict == "delivered":
+        if _result_field(result, "ok") and message_id.strip() \
+                and not error.strip():
+            return "delivered"
+        return "delivery_unknown"
+    if verdict:
         if verdict.startswith("failed"):
             return "failed"
         return f"suppressed:{verdict}"
-    if verdict == "delivered" and not (
-            _result_field(result, "delivery_unknown")
-            or _result_field(result, "queued")):
-        return "delivered"
-    reason = str(_result_field(result, "suppressed_reason") or "")
-    if not reason:
-        for name in ("message_id", "error"):
-            value = str(_result_field(result, name) or "")
-            if value.startswith("deduped:"):
-                reason = value[len("deduped:"):].split(" ", 1)[0] \
-                    .split("—", 1)[0].strip() or "unknown_reason"
-                break
-    if reason:
-        return f"suppressed:{reason or 'unknown_reason'}"
-    if _result_field(result, "delivery_unknown"):
-        return "delivery_unknown"
-    if _result_field(result, "queued"):
-        return "queued"
-    error = str(_result_field(result, "error") or "")
-    if "delivery_unknown" in error:
-        return "delivery_unknown"
     if _result_field(result, "ok"):
-        return "delivered"
+        if message_id.strip() and not error.strip():
+            return "delivered"
+        return "delivery_unknown"
     return "failed"
 
 

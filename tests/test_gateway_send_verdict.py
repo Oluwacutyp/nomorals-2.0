@@ -323,5 +323,202 @@ class ProbeVerdictTests(unittest.TestCase):
                     verdict="queued_escalated")), "queued")
 
 
+class ContradictoryShapeTests(unittest.TestCase):
+    """Breaker 8099493137: delivered+suppressed/escalated/
+    deduped must fail closed in normalize, classify and probe
+    — never ok, never mintable, never delivered."""
+
+    # (kwargs, expected verdict/outcome) — every shape claims
+    # a fresh delivery (ok and/or verdict="delivered") while
+    # carrying a contradicting marker.
+    CASES = (
+        (dict(verdict="delivered",
+              suppressed_reason="already_delivered"),
+         "already_delivered"),
+        (dict(verdict="delivered", suppressed_reason="in_flight"),
+         "in_flight"),
+        (dict(verdict="delivered", suppressed_reason="exhausted"),
+         "exhausted"),
+        (dict(verdict="delivered", suppressed_reason="queued"),
+         "queued"),
+        (dict(verdict="delivered",
+              suppressed_reason="delivery_unknown"),
+         "delivery_unknown"),
+        (dict(verdict="delivered", suppressed_reason="weird"),
+         "delivery_unknown"),
+        (dict(verdict="delivered", suppressed_reason="delivered"),
+         "delivery_unknown"),
+        (dict(verdict="delivered", escalated=True),
+         "delivery_unknown_escalated"),
+        (dict(verdict="delivered",
+              error="deduped:already_delivered"),
+         "already_delivered"),
+        (dict(verdict="delivered", error="deduped:in_flight"),
+         "in_flight"),
+        (dict(verdict="delivered", error="deduped:mystery"),
+         "delivery_unknown"),
+        (dict(verdict="delivered", error="deduped:delivered"),
+         "delivery_unknown"),
+        (dict(verdict="delivered",
+              message_id="deduped:already_delivered"),
+         "already_delivered"),
+        (dict(verdict="delivered", delivery_unknown=True,
+              escalated=True),
+         "delivery_unknown_escalated"),
+        (dict(verdict="delivered", queued=True, escalated=True),
+         "queued_escalated"),
+        (dict(verdict="delivered", error="boom"),
+         "delivery_unknown"),
+        (dict(suppressed_reason="already_delivered"),
+         "already_delivered"),
+        (dict(escalated=True), "delivery_unknown_escalated"),
+        (dict(error="deduped:already_delivered"),
+         "already_delivered"),
+        (dict(message_id="deduped:already_delivered"),
+         "already_delivered"),
+        (dict(error="boom"), "delivery_unknown"),
+        (dict(verdict="mystery"), "delivery_unknown"),
+        (dict(verdict="already_delivered",
+              suppressed_reason="exhausted"),
+         "delivery_unknown"),
+        (dict(verdict="already_delivered", escalated=True),
+         "delivery_unknown_escalated"),
+        (dict(verdict="delivered",
+              suppressed_reason="already_delivered",
+              error="deduped:exhausted"),
+         "delivery_unknown"),
+    )
+
+    def test_contradictions_fail_closed_everywhere(self):
+        for kw, want in self.CASES:
+            kw.setdefault("ok", True)
+            kw.setdefault("message_id", "real")
+            with self.subTest(kw=kw):
+                result = _result(**kw)
+                self.assertFalse(result.ok)
+                self.assertFalse(result.mintable)
+                self.assertEqual(result.verdict, want)
+                self.assertEqual(
+                    classify_send_outcome(result), want)
+                probe = _classify_probe_send(result)
+                self.assertNotEqual(probe, "delivered")
+                if want == "already_delivered":
+                    self.assertEqual(
+                        probe, "suppressed:already_delivered")
+                # Duck/dict shapes bypassing normalize must
+                # fail closed in the classifiers themselves.
+                duck = SimpleNamespace(**{
+                    "delivery_unknown": False, "queued": False,
+                    "escalated": False, "suppressed_reason": "",
+                    "verdict": "", "error": "", **kw})
+                self.assertEqual(
+                    classify_send_outcome(duck), want)
+                self.assertNotEqual(
+                    _classify_probe_send(duck), "delivered")
+                self.assertNotEqual(
+                    _classify_probe_send(dict(vars(duck))),
+                    "delivered")
+
+    def test_structured_delivered_needs_ok_and_message_id(self):
+        for kw in (dict(ok=False, verdict="delivered",
+                        message_id="real"),
+                   dict(ok=True, verdict="delivered",
+                        message_id="")):
+            result = _result(**kw)
+            self.assertFalse(result.ok)
+            self.assertFalse(result.mintable)
+            self.assertEqual(result.verdict, "delivery_unknown")
+            # Classify is retry/ledger: ok=False delivered is
+            # unknown; empty-id delivered is the legacy stamp
+            # (delivery, not mint evidence — probe above and
+            # mintable fail closed on it).
+            self.assertEqual(classify_send_outcome(
+                SimpleNamespace(
+                    delivery_unknown=False, queued=False,
+                    escalated=False, suppressed_reason="",
+                    error="", **kw)),
+                "delivery_unknown" if not kw["ok"]
+                else "delivered")
+            self.assertEqual(_classify_probe_send(result),
+                             "delivery_unknown")
+
+    def test_closed_delivered_still_delivered_everywhere(self):
+        result = _result(ok=True, verdict="delivered",
+                         message_id="real")
+        self.assertTrue(result.ok)
+        self.assertTrue(result.mintable)
+        self.assertEqual(classify_send_outcome(result),
+                         "delivered")
+        self.assertEqual(_classify_probe_send(result),
+                         "delivered")
+
+    def test_mutated_after_construction_cannot_mint(self):
+        result = _result(ok=True, message_id="real")
+        self.assertTrue(result.mintable)
+        result.suppressed_reason = "already_delivered"
+        self.assertFalse(result.mintable)
+        result.suppressed_reason = ""
+        result.escalated = True
+        self.assertFalse(result.mintable)
+        result.escalated = False
+        result.error = "deduped:already_delivered"
+        self.assertFalse(result.mintable)
+
+    def test_legacy_shapes_are_not_minting_evidence(self):
+        # Bare True / ok with no verdict and no message_id:
+        # legacy delivery for retry/ledger classify only.
+        self.assertEqual(classify_send_outcome(True),
+                         "delivered")
+        self.assertEqual(_classify_probe_send(True),
+                         "delivery_unknown")
+        legacy = _result(ok=True, message_id="")
+        self.assertTrue(legacy.ok)
+        self.assertEqual(legacy.verdict, "delivered")
+        self.assertFalse(legacy.mintable)
+        self.assertEqual(classify_send_outcome(legacy),
+                         "delivered")
+        self.assertEqual(_classify_probe_send(legacy),
+                         "delivery_unknown")
+
+    def test_stored_outbox_contradiction_never_reads_sent(self):
+        db = Database(":memory:")
+        db.migrate()
+        outbox = Outbox(db)
+        chat = ChatRef(platform="telegram", chat_id="1",
+                       kind="dm")
+        for key, stored, want in (
+                ("c1", {"message_id": "real", "state": "sent",
+                        "verdict": "delivered",
+                        "suppressed_reason":
+                            "already_delivered"},
+                 "already_delivered"),
+                ("c2", {"message_id": "real", "state": "sent",
+                        "verdict": "delivered",
+                        "escalated": True},
+                 "delivery_unknown_escalated"),
+                ("c3", {"message_id": "real", "state": "sent",
+                        "verdict": "delivered",
+                        "error": "deduped:in_flight"},
+                 "in_flight")):
+            receipt = outbox.submit_receipt(
+                platform="telegram", chat=chat, text="hi",
+                idempotency_key=key)
+            job = outbox.queue.lease(
+                f"chat_outbox:telegram:{chat.key}",
+                outbox.worker, batch=1)[0]
+            outbox.queue.complete(
+                job.id, result=stored,
+                lease_token=job.lease_token)
+            got = outbox.job_result(receipt["job_id"])
+            self.assertFalse(got["ok"], stored)
+            self.assertEqual(got["verdict"], want, stored)
+            replay = outbox.submit_receipt(
+                platform="telegram", chat=chat, text="hi",
+                idempotency_key=key)
+            self.assertTrue(replay["replayed"])
+            self.assertFalse(replay["ok"])
+            self.assertEqual(replay["verdict"], want, stored)
+
+
 if __name__ == "__main__":
     unittest.main()
