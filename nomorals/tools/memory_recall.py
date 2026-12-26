@@ -643,6 +643,111 @@ def audit_delivery_ledger(receipts):
             "ledger_sha256": _sha(sorted(str(h) for h in seen_hashes))}
 
 
+def watch_delivery_ledger(payload):
+    """Watch a delivery ledger across host-persisted snapshots.
+
+    A single-snapshot audit cannot see history being rewritten:
+    receipts that vanish between snapshots, a sent receipt that
+    disappears, per audit+target attempts regressing, or the
+    ledger shrinking. Both snapshots are re-audited in full.
+    Failure streak/alert semantics mirror watch_recall: repeating
+    the identical failing current ledger is deduped, ack never
+    resets the streak and is not a fix, only a passing watch does.
+    Sends nothing; alert is a flag for the host. Targets appear
+    only as the hashes receipts already carry; fixture != live.
+    """
+    if not isinstance(payload, dict):
+        return _err("bad_input",
+                    "ledger watch needs {previous, current, watch}")
+    previous, current = payload.get("previous"), payload.get("current")
+    watch = payload.get("watch") or {}
+    if not isinstance(watch, dict):
+        return _err("bad_input", "watch must be an object")
+    threshold = watch.get("threshold", 3)
+    streak = watch.get("consecutive_failures", 0)
+    if isinstance(threshold, bool) or not isinstance(threshold, int) \
+            or not 1 <= threshold <= MAX_WATCH_THRESHOLD:
+        return _err("cap_exceeded",
+                    f"threshold must be 1..{MAX_WATCH_THRESHOLD}")
+    if isinstance(streak, bool) or not isinstance(streak, int) \
+            or streak < 0:
+        return _err("bad_input", "consecutive_failures must be >= 0")
+    prev_audit = audit_delivery_ledger(previous)
+    if not prev_audit.get("ok"):
+        return prev_audit
+    cur_audit = audit_delivery_ledger(current)
+    if not cur_audit.get("ok"):
+        return cur_audit
+    def hashes(rows):
+        return {r.get("delivery_sha256") for r in rows
+                if isinstance(r, dict)} - {None}
+    def sent_keys(rows):
+        return {(r.get("audit_sha256"), r.get("target_sha256"))
+                for r in rows if isinstance(r, dict) and r.get("sent")}
+    def max_attempt(rows):
+        best = {}
+        for r in rows:
+            if not isinstance(r, dict):
+                continue
+            a = r.get("attempt")
+            if isinstance(a, bool) or not isinstance(a, int):
+                continue
+            key = (r.get("audit_sha256"), r.get("target_sha256"))
+            best[key] = max(best.get(key, 0), a)
+        return best
+    findings = []
+    if prev_audit["verdict"] == "fail":
+        findings.append("previous_ledger_invalid")
+    if cur_audit["verdict"] == "fail":
+        findings.append("current_ledger_invalid")
+    removed = hashes(previous) - hashes(current)
+    if removed:
+        findings.append("receipt_removed")
+    prev_sent_hashes = {r.get("delivery_sha256") for r in previous
+                        if isinstance(r, dict) and r.get("sent")}
+    if prev_sent_hashes & removed:
+        findings.append("sent_receipt_removed")
+    if len(current) < len(previous):
+        findings.append("ledger_shrunk")
+    prev_best, cur_best = max_attempt(previous), max_attempt(current)
+    regressed = [k for k, a in prev_best.items()
+                 if k in cur_best and cur_best[k] < a]
+    if regressed:
+        findings.append("attempt_regressed")
+    verdict = "pass" if not findings else "fail"
+    deduped = verdict == "fail" and \
+        watch.get("last_ledger_sha256") == cur_audit["ledger_sha256"]
+    if verdict == "pass":
+        streak = 0
+    elif not deduped:
+        streak += 1
+    alert = verdict == "fail" and streak >= threshold and not deduped
+    if verdict == "pass":
+        next_action = cur_audit["next_action"]
+    elif alert:
+        next_action = "escalate_host_ledger_watch"
+    else:
+        next_action = "ledger_invalid_fix_records"
+    state = {"consecutive_failures": streak, "threshold": threshold,
+             "last_ledger_sha256": cur_audit["ledger_sha256"],
+             "acknowledged": bool(watch.get("acknowledged"))}
+    return {"ok": True, "verdict": verdict, "findings": findings,
+            "previous_entries": len(previous),
+            "current_entries": len(current),
+            "removed_count": len(removed),
+            "new_entries": len(hashes(current) - hashes(previous)),
+            "newly_sent": len(sent_keys(current) - sent_keys(previous)),
+            "regressed_keys": len(regressed),
+            "current_next_action": cur_audit["next_action"],
+            "next_action": next_action, "watch_state": state,
+            "alert": alert, "deduped": deduped,
+            "external_send": False, "ack_is_not_fixed": True,
+            "fixed": False, "live_proven": False,
+            "fixture_is_not_live": True, "gating_authorized": False,
+            "hash_is_consistency_not_authenticity": True,
+            "ledger_sha256": cur_audit["ledger_sha256"]}
+
+
 def memory_recall(action: str = "status", query: str = "",
                   entries: Any = "", audience: Any = "",
                   entry_id: str = "", limit: int = 10,
@@ -652,7 +757,9 @@ def memory_recall(action: str = "status", query: str = "",
     action = (action or "status").strip().lower()
     if query and action == "status":
         q = query.lower()
-        if "ledger" in q:
+        if "ledger" in q and "watch" in q:
+            action = "deliver_ledger_watch"
+        elif "ledger" in q:
             action = "deliver_ledger"
         elif "deliver" in q:
             action = "deliver"
@@ -673,7 +780,7 @@ def memory_recall(action: str = "status", query: str = "",
                 "actions": ["status", "ingest", "graph", "recall", "get",
                             "stale", "canary", "measure", "audit",
                             "watch", "deliver", "deliver_verify",
-                            "deliver_ledger"],
+                            "deliver_ledger", "deliver_ledger_watch"],
                 "caps": {"entries": MAX_ENTRIES,
                          "entry_chars": MAX_ENTRY_CHARS,
                          "total_chars": MAX_TOTAL_CHARS,
@@ -687,10 +794,12 @@ def memory_recall(action: str = "status", query: str = "",
                 "gating_authorized": False}
     if action == "canary":
         return run_canary()
-    if action == "deliver_ledger":
+    if action in ("deliver_ledger", "deliver_ledger_watch"):
         parsed = _parse(ledger, "ledger")
         if parsed is None:
             return _err("bad_input", "ledger is not valid JSON")
+        if action == "deliver_ledger_watch":
+            return watch_delivery_ledger(parsed)
         return audit_delivery_ledger(parsed)
     if isinstance(limit, bool) or not isinstance(limit, int) \
             or limit < 1 or limit > MAX_LIMIT:
@@ -805,13 +914,14 @@ def register(registry: Any) -> None:
             "'what superseded that decision', 'run memory canary'. "
             "Actions: status, ingest, graph, recall, get, stale, "
             "canary, measure, audit, watch, deliver, deliver_verify, "
-            "deliver_ledger."),
+            "deliver_ledger, deliver_ledger_watch."),
         capability=Capability.MEM_READ,
         action_capabilities={
             name: Capability.MEM_READ for name in
             ("status", "ingest", "graph", "recall", "get", "stale",
              "canary", "measure", "audit", "watch",
-             "deliver", "deliver_verify", "deliver_ledger")},
+             "deliver", "deliver_verify", "deliver_ledger",
+             "deliver_ledger_watch")},
         needs_brain=False,
         annotations={"idempotent": True, "open_world": False},
         metadata={"graph": {
@@ -825,7 +935,7 @@ def register(registry: Any) -> None:
         parameters={
             "action": "str — status|ingest|graph|recall|get|stale|"
                       "canary|measure|audit|watch|deliver|"
-                      "deliver_verify|deliver_ledger",
+                      "deliver_verify|deliver_ledger|deliver_ledger_watch",
             "query": "str — plain words / recall query",
             "entries": "JSON list — [{id,text,scope,owner?,group_id?,"
                        "session_id,turn,kind,supersedes[]}]",
@@ -841,8 +951,10 @@ def register(registry: Any) -> None:
             "delivery": "JSON object — {target, attempt, acknowledged, "
                         "previous_audit_sha256}; receipt-only, no "
                         "external send without injected sender",
-            "ledger": "JSON list — host-persisted delivery receipts "
-                      "for deliver_ledger; audit only, sends nothing",
+            "ledger": "JSON list of delivery receipts for "
+                      "deliver_ledger, or {previous, current, watch} "
+                      "snapshots for deliver_ledger_watch; audit "
+                      "only, sends nothing",
         },
         examples=["recall memory about the store decision",
                   "what superseded that decision",

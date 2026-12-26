@@ -356,3 +356,75 @@ class MemoryRecallLedgerTests(unittest.TestCase):
                    ledger=json.dumps([self._receipt(1)]))
         self.assertEqual(out["verdict"], "pass", out)
         self.assertIn("deliver_ledger", memory_recall()["actions"])
+
+
+class MemoryRecallLedgerWatchTests(unittest.TestCase):
+    def _receipt(self, attempt=1):
+        return MemoryRecallLedgerTests()._receipt(attempt)
+    def _watch(self, previous, current, watch=None):
+        return call(action="deliver_ledger_watch",
+                    ledger=json.dumps({"previous": previous,
+                                       "current": current,
+                                       "watch": watch or {}}))
+    def test_watch_growth_passes_sends_nothing(self):
+        out = self._watch([self._receipt(1)],
+                          [self._receipt(1), self._receipt(2)])
+        self.assertEqual(out["verdict"], "pass", out)
+        self.assertEqual(out["new_entries"], 1)
+        self.assertEqual(out["removed_count"], 0)
+        self.assertEqual(out["next_action"], "retry_attempt_3")
+        self.assertFalse(out["external_send"])
+        self.assertFalse(out["live_proven"])
+        self.assertTrue(out["fixture_is_not_live"])
+        self.assertFalse(out["alert"])
+    def test_watch_removed_receipt_is_history_rewrite(self):
+        out = self._watch([self._receipt(1), self._receipt(2)],
+                          [self._receipt(1)])
+        self.assertEqual(out["verdict"], "fail")
+        self.assertIn("receipt_removed", out["findings"])
+        self.assertIn("ledger_shrunk", out["findings"])
+        self.assertIn("attempt_regressed", out["findings"])
+        self.assertEqual(out["next_action"],
+                         "ledger_invalid_fix_records")
+    def test_watch_streak_alert_ack_not_fixed_dedupe(self):
+        bad_prev = [self._receipt(1), self._receipt(2)]
+        bad_cur = [self._receipt(1)]
+        out = self._watch(bad_prev, bad_cur,
+                          {"threshold": 2, "consecutive_failures": 1,
+                           "acknowledged": True})
+        self.assertTrue(out["alert"], out)
+        self.assertEqual(out["next_action"],
+                         "escalate_host_ledger_watch")
+        self.assertTrue(out["ack_is_not_fixed"])
+        self.assertFalse(out["fixed"])
+        again = self._watch(bad_prev, bad_cur,
+                            {"threshold": 2,
+                             "consecutive_failures":
+                                 out["watch_state"]
+                                    ["consecutive_failures"],
+                             "last_ledger_sha256":
+                                 out["ledger_sha256"]})
+        self.assertTrue(again["deduped"])
+        self.assertFalse(again["alert"])
+        self.assertEqual(again["watch_state"]["consecutive_failures"],
+                         out["watch_state"]["consecutive_failures"])
+    def test_watch_pass_resets_streak_and_caps_refused(self):
+        out = self._watch([], [self._receipt(1)],
+                          {"threshold": 1, "consecutive_failures": 5})
+        self.assertEqual(out["verdict"], "pass", out)
+        self.assertEqual(out["watch_state"]["consecutive_failures"], 0)
+        over = self._watch([], [], {"threshold": 99})
+        self.assertFalse(over["ok"])
+        self.assertEqual(over["error_kind"], "cap_exceeded")
+        secret = call(action="deliver_ledger_watch",
+                      ledger='{"previous": [], "current": '
+                             '[{"api_key": "supersecretvalue123"}]}')
+        self.assertFalse(secret["ok"])
+        self.assertNotIn("supersecretvalue123", json.dumps(secret))
+    def test_plain_word_ledger_watch_and_status(self):
+        out = call(query="delivery ledger watch",
+                   ledger=json.dumps({"previous": [],
+                                      "current": [self._receipt(1)]}))
+        self.assertEqual(out["verdict"], "pass", out)
+        self.assertIn("deliver_ledger_watch",
+                      memory_recall()["actions"])
