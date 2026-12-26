@@ -46,7 +46,8 @@ from typing import Any
 
 __all__ = ["Floor", "parse_floor_text", "FLOOR_COMMANDS",
            "SHOP", "COUNTRIES", "ASSETS", "UNITS", "ARSENAL",
-           "STRUCTURES", "DISTRICTS"]
+           "STRUCTURES", "DISTRICTS", "CATALOG_COUNTS",
+           "catalog_rows", "dynamic_help"]
 
 ASSETS: dict[str, dict[str, Any]] = {
     "BTC": {"name": "Bitcoin", "market": "crypto", "icon": "₿"},
@@ -222,6 +223,85 @@ ARSENAL: dict[str, dict[str, Any]] = {
                     "price": 250_000_000, "atk": 60000, "def": 40000,
                     "cap": 1},
 }
+# V4 catalog hundreds (floor): generated rows, prices only from
+# live feed for core; catalog search never invents a price.
+for _s in ("XRP ADA TRX LINK AVAX DOT LTC BCH NEAR UNI ATOM XLM ETC "
+ "FIL HBAR APT ARB OP INJ SUI SEI TIA PEPE SHIB WIF BONK FLOKI POL "
+ "ICP VET ALGO SAND MANA AXS GALA THETA AAVE CRV LDO FET RENDER TAO "
+ "ONDO PENDLE ORDI RUNE STX").split():
+    ASSETS.setdefault(_s, {"name": _s, "market": "crypto", "icon": "🪙"})
+for _s in ("USDCHF AUDUSD NZDUSD USDCAD EURGBP EURJPY GBPJPY EURCHF "
+ "AUDJPY CADJPY CHFJPY NZDJPY EURAUD GBPAUD EURCAD GBPCAD AUDNZD "
+ "USDSEK USDNOK USDDKK USDPLN USDMXN USDZAR USDTRY USDCNY USDINR "
+ "USDNGN EURNGN GBPNGN").split():
+    ASSETS.setdefault(_s, {"name": _s, "market": "forex", "icon": "💱"})
+for _s in ("GOOGL META AMZN NFLX AVGO ORCL CRM ADBE AMD INTC JPM BAC "
+ "WFC GS MS V MA UNH JNJ LLY WMT COST HD MCD SBUX NKE PG KO PEP XOM "
+ "CVX CAT DE GE HON UNP UPS BA SPY QQQ DIA IWM GLD SLV").split():
+    ASSETS.setdefault(_s, {"name": _s, "market": "stocks", "icon": "📈"})
+for _c in ("ethiopia tanzania uganda angola cameroon senegal zambia "
+ "france spain italy netherlands switzerland sweden norway denmark "
+ "ireland portugal poland greece germany china india southkorea "
+ "singapore thailand vietnam indonesia malaysia philippines pakistan "
+ "mexico argentina chile colombia peru brazil saudiarabia qatar "
+ "kuwait israel turkey australia newzealand").split():
+    COUNTRIES.setdefault(_c, {"name": _c.title(), "plot": 150000})
+    DISTRICTS.setdefault(_c, (_c[:2].upper(),))
+for _i,_s in enumerate(("sandbags watchtower vault medkit ambulance "
+ "ricebag borehole inverter battery motorcycle keke car truck boat "
+ "helicopter shopstall supermarket warehouse farm hotel phone laptop "
+ "server drone cctv wristwatch goldchain yacht mansion toolbox drill "
+ "tractor missile emp mercenary tank lawyer bodyguard driver chef "
+ "footballcard vinylrecord rarecoin trophy gemstone").split()):
+    SHOP.setdefault(_s, {"name": _s.title(), "icon": "🛒",
+        "price": 5000*(1+_i%10), "blurb": "Catalog item."})
+for _i,_s in enumerate(("warehouse tower hotel mall stadium airport "
+ "port refinery datacenter resort").split()):
+    STRUCTURES.setdefault(_s, {"name": _s.title(), "icon": "🏗️",
+        "price": 500000*(1+_i), "mult": 2.0+_i*0.5})
+for _i,_s in enumerate(("scout sniper engineer medic pilot hacker "
+ "spy guarddog").split()):
+    UNITS.setdefault(_s, {"name": _s.title(), "icon": "🎖️",
+        "price": 20000*(1+_i), "atk": 20+_i*10, "def": 20+_i*8,
+        "cap": 20, "upkeep": 500, "loot_cap": 1000})
+for _i,_s in enumerate(("mortar artillery submarine bomber shieldwall "
+ "laserturret").split()):
+    ARSENAL.setdefault(_s, {"name": _s.title(), "icon": "⚔️",
+        "price": 2000000*(1+_i), "atk": 2000*(1+_i),
+        "def": 1000*(1+_i), "cap": 3})
+CATALOG_COUNTS = {"assets": len(ASSETS), "shop": len(SHOP),
+ "countries": len(COUNTRIES), "structures": len(STRUCTURES),
+ "units": len(UNITS), "arsenal": len(ARSENAL),
+ "total": len(ASSETS)+len(SHOP)+len(COUNTRIES)
+ + len(STRUCTURES)+len(UNITS)+len(ARSENAL)}
+
+
+def catalog_rows(query: str = "", page: int = 1, limit: int = 20):
+    rows = ([{"kind": v["market"], "symbol": k}
+             for k, v in sorted(ASSETS.items())]
+            + [{"kind": "shop", "symbol": k} for k in sorted(SHOP)]
+            + [{"kind": "land", "symbol": k}
+               for k in sorted(COUNTRIES)]
+            + [{"kind": "structure", "symbol": k}
+               for k in sorted(STRUCTURES)]
+            + [{"kind": "unit", "symbol": k} for k in sorted(UNITS)]
+            + [{"kind": "arsenal", "symbol": k}
+               for k in sorted(ARSENAL)])
+    q = str(query or "").strip().lower()
+    if q:
+        rows = [r for r in rows if q in str(r).lower()]
+    page = max(1, int(page or 1)); limit = min(50, max(1, int(limit or 20)))
+    total = len(rows); start = (page-1)*limit
+    return rows[start:start+limit], total
+
+
+def dynamic_help() -> str:
+    return ("🆘 Septorch help\nCommands: "
+            + ", ".join("."+c for c in FLOOR_COMMANDS)
+            + f"\nCatalog: {CATALOG_COUNTS}"
+            + "\n.shop catalog <search> · .crypto catalog · "
+              ".support help")
+
 _ARMOURY_NAMES = ["Street Kit", "Omega Singularity Command Arsenal"]
 _BAIL = 500_000  # 5000 diamonds in Septorch; coins here, named
 _COOLDOWNS = {"rob": 60, "clash": 1800, "bankheist": 3600,
@@ -311,6 +391,8 @@ def parse_floor_text(text: Any) -> tuple[str, list[str]] | None:
     raw = str(text or "").strip()
     if not raw:
         return None
+    if raw.lower() in ("help", ".help", "catalog", ".catalog"):
+        return "support", ["help"]
     if raw.startswith("."):
         parts = raw[1:].split()
         if parts and parts[0].lower() in FLOOR_COMMANDS:
@@ -691,7 +773,7 @@ class Floor:
                  f"long/short up to {_MAX_LEVERAGE}x"]
         rows = []
         shown = 0
-        for sym, meta in ASSETS.items():
+        for sym, meta in list(ASSETS.items())[:200]:
             if meta["market"] != market or sym not in prices:
                 continue
             shown += 1
@@ -887,6 +969,14 @@ class Floor:
 
     def _cmd_shop(self, state, player, member, args, *, role,
                   now):
+        if args and args[0].lower() == "catalog":
+            q = " ".join(args[1:])
+            rows, total = catalog_rows(q)
+            return self._ok("shop", dynamic_help() + "\n"
+                + "\n".join(f"• {r['kind']}: {r['symbol']}"
+                            for r in rows) + f"\n{total} matches",
+                {"rows": rows, "total": total,
+                 "catalog_counts": CATALOG_COUNTS})
         surge = self._inflation(state, now)
         lines = ["🛒 DEVON ARENA SHOP",
                  f"💼 Wallet ₦{player['wallet']:,}",
@@ -1983,6 +2073,17 @@ class Floor:
     def _cmd_support(self, state, player, member, args, *, role,
                      now):
         issue = " ".join(args).strip()
+        if issue.lower() in ("help", "catalog") or \
+                issue.lower().startswith("catalog "):
+            q = issue[8:].strip() if issue.lower().startswith(
+                "catalog ") else ""
+            rows, total = catalog_rows(q)
+            return self._ok("support", dynamic_help() + "\n"
+                + "\n".join(f"• {r['kind']}: {r['symbol']}"
+                            for r in rows)
+                + f"\n{total} matches",
+                {"catalog_counts": CATALOG_COUNTS, "rows": rows,
+                 "total": total})
         if not issue:
             return self._no("support", ".support <issue>")
         snap = self._state_snapshot(player)

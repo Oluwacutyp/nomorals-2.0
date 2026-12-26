@@ -5,7 +5,8 @@ import unittest
 from pathlib import Path
 
 from nomorals.tools.septorch import (
-    format_septorch_query, quote, septorch, septorch_is_write)
+    CATALOG_COUNTS, format_septorch_query, quote, septorch,
+    septorch_is_write)
 
 
 def fake_fetch(url):
@@ -148,7 +149,9 @@ class SeptorchTests(unittest.TestCase):
         self.assertTrue(out["ok"], out)
         self.assertEqual(out["land"][0]["country"], "ghana")
         rent = self.run_("rent", player="Anu")
-        self.assertGreater(rent["wallet_ngn"], out["wallet_ngn"])
+        self.assertEqual(rent["rent_ngn"], 0)  # accrual, no farm
+        rent2 = self.run_("rent", player="Anu")
+        self.assertEqual(rent2["wallet_ngn"], rent["wallet_ngn"])
         sold = self.run_("land_sell", player="Anu", country="ghana")
         self.assertTrue(sold["ok"], sold)
         self.assertEqual(sold["land"], [])
@@ -225,11 +228,37 @@ class SeptorchTests(unittest.TestCase):
 
     def test_unknown_action_and_symbol(self):
         self.assertFalse(self.run_("moon", player="Anu")["ok"])
-        self.assertFalse(quote("DOGE", fetcher=fake_fetch)["ok"])
+        self.assertFalse(quote("ZZZZ", fetcher=fake_fetch)["ok"])
 
     def test_not_joined_named(self):
         out = self.run_("balance", player="Ghost")
         self.assertEqual(out["error_kind"], "not_joined")
+
+    def test_v4_catalog_hundreds_help_search(self):
+        self.assertGreaterEqual(CATALOG_COUNTS["total"], 500)
+        help_ = self.run_("help")
+        self.assertIn("catalog", help_["reads"])
+        cat = self.run_("catalog", query="btc")
+        self.assertTrue(any(r["symbol"] == "BTC"
+                            for r in cat["rows"]))
+        shop = self.run_("shop", query="war")
+        self.assertTrue(shop["items"])
+        self.assertIn("Catalog", format_septorch_query(cat))
+
+    def test_v4_exploits_closed(self):
+        self.join()
+        self.assertFalse(self.run_(
+            "long", player="Anu", symbol="BTC", amount=1000,
+            leverage=float("nan"))["ok"])
+        a = self.run_("deposit", player="Anu", amount=1000,
+                      op_id="shared")
+        b = self.run_("withdraw", player="Anu", amount=1000,
+                      op_id="shared")
+        self.assertNotIn("deduped", b)
+        self.assertFalse(self.run_(
+            "deposit", player="Anu", amount=1, actor="Eve")["ok"])
+        board = self.run_("leaderboard")
+        self.assertNotIn("safe_ngn", board["rows"][0])
 
 
 if __name__ == "__main__":

@@ -34,8 +34,10 @@ import hashlib
 import json
 import os
 import re
+import math
 import threading
 import time
+import unicodedata
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -61,51 +63,98 @@ TICKET_PRICE_NGN = 5_000
 MAX_ORDER_NGN = 50_000_000
 MAX_QTY = 1_000_000
 
-#: symbol -> (kind, rung id). One provider pinned per market.
-MARKETS: dict[str, tuple[str, str]] = {
-    "BTC": ("crypto", "BTCUSDT"), "ETH": ("crypto", "ETHUSDT"),
-    "SOL": ("crypto", "SOLUSDT"), "BNB": ("crypto", "BNBUSDT"),
-    "USDNGN": ("forex", "USD/NGN"), "EURNGN": ("forex", "EUR/NGN"),
-    "GBPNGN": ("forex", "GBP/NGN"),
-    "AAPL": ("stock", "AAPL"), "MSFT": ("stock", "MSFT"),
-    "NVDA": ("stock", "NVDA"), "TSLA": ("stock", "TSLA"),
-}
-
-#: Shop basket; prices ride the inflation index (see _shop_price).
-SHOP: dict[str, dict[str, Any]] = {
-    "bunker": {"name": "Bunker (level 1)", "base_ngn": 300_000,
-               "kind": "defense"},
-    "bunker2": {"name": "Bunker upgrade (level 2)",
-                "base_ngn": 450_000, "kind": "defense"},
-    "insurance": {"name": "Bank insurance policy",
-                  "base_ngn": 0, "kind": "insurance"},
-    "icu": {"name": "ICU treatment", "base_ngn": ICU_COST_NGN,
-            "kind": "health"},
-    "ticket": {"name": "State ticket", "base_ngn": TICKET_PRICE_NGN,
-               "kind": "ticket"},
-    "nuke": {"name": "Nuke", "base_ngn": NUKE_COST_NGN,
-             "kind": "weapon"},
-    "shield": {"name": "Air shield (24h)", "base_ngn": 80_000,
-               "kind": "defense"},
-    "generator": {"name": "Generator", "base_ngn": 150_000,
-                  "kind": "asset"},
-    "solar": {"name": "Solar array", "base_ngn": 220_000,
-              "kind": "asset"},
-    "factory": {"name": "Factory", "base_ngn": 900_000,
-                "kind": "asset"},
-}
-
-#: Land catalog: country -> (plots, base price NGN, daily rent NGN).
-COUNTRIES: dict[str, tuple[int, int, int]] = {
-    "nigeria": (100, 300_000, 3_000), "ghana": (60, 450_000, 4_200),
-    "kenya": (60, 500_000, 4_800), "south-africa": (50, 700_000, 6_500),
-    "egypt": (50, 650_000, 6_000), "morocco": (40, 800_000, 7_400),
-    "uae": (30, 2_500_000, 26_000), "uk": (30, 3_000_000, 30_000),
-    "usa": (40, 3_500_000, 36_000), "canada": (40, 2_800_000, 28_000),
-    "germany": (30, 3_200_000, 31_000), "japan": (30, 3_400_000, 33_000),
-    "india": (60, 900_000, 8_600), "brazil": (50, 1_100_000, 10_400),
-    "australia": (40, 2_600_000, 26_500),
-}
+#: V4 catalog hundreds: admission is quote-rung truth at trade
+#: time (delisted/down named rung_down, never invented price).
+_CRYPTO = ("BTC ETH SOL BNB XRP ADA DOGE TRX LINK AVAX DOT LTC BCH "
+ "NEAR UNI ATOM XLM ETC FIL HBAR APT ARB OP INJ SUI SEI TIA PEPE SHIB "
+ "WIF BONK FLOKI POL ICP VET ALGO SAND MANA AXS GALA THETA XTZ EOS "
+ "AAVE COMP SNX CRV LDO GMX DYDX 1INCH SUSHI YFI ZRX ENJ CHZ BAT KAVA "
+ "ROSE ZIL ONE CELO QTUM WAVES DASH ZEC NEO ONT IOST ICX OMG LRC ANKR "
+ "BAND STORJ GLM RLC NMR KNC BAL CVC MTL OGN REEF COTI CELR SKL CTSI "
+ "CHR ALPHA DENT HOT WIN BTT JST SUN TLM ALICE PYR RARE AUDIO ENS LPT "
+ "APE GMT IMX MAGIC BLUR ID ARKM WLD PYTH JTO JUP DYM STRK ZK IO ZRO "
+ "LISTA EIGEN ENA ETHFI OMNI REZ BB NOT DOGS HMSTR CATI NEIRO TURBO "
+ "BRETT POPCAT MEW MOG GOAT PNUT MOODENG SPX FET RENDER TAO ONDO "
+ "PENDLE ORDI RUNE STX CORE FLOW").split()
+_FX_NGN = ("USD EUR GBP CHF JPY AUD NZD CAD CNY INR ZAR GHS KES EGP "
+ "MAD AED SAR QAR KWD TRY RUB BRL MXN ARS CLP COP PEN SEK NOK DKK "
+ "PLN CZK HUF RON BGN ISK ILS PHP IDR MYR SGD HKD TWD THB VND PKR "
+ "BDT LKR NPR MMK KHR UGX TZS ZMW AOA XOF XAF RWF MZN BWP").split()
+_FX_MAJ = ("EURUSD GBPUSD USDJPY USDCHF AUDUSD NZDUSD USDCAD EURGBP "
+ "EURJPY GBPJPY EURCHF AUDJPY CADJPY CHFJPY NZDJPY EURAUD GBPAUD "
+ "EURCAD GBPCAD AUDNZD EURSEK USDSEK USDNOK USDDKK USDPLN USDMXN "
+ "USDZAR USDTRY USDCNY USDINR").split()
+_STOCKS = ("AAPL MSFT NVDA AVGO ORCL CRM ADBE AMD INTC CSCO ACN IBM "
+ "NOW INTU AMAT MU LRCX ADI TXN QCOM GOOGL GOOG META AMZN NFLX TSLA "
+ "BKNG ABNB UBER LYFT DASH SHOP XYZ PYPL COIN HOOD RBLX EA TTWO SNAP "
+ "JPM BAC WFC C GS MS SCHW BLK AXP V MA COF USB PNC TFC BK STT CME "
+ "ICE SPGI UNH JNJ LLY ABBV MRK TMO ABT DHR BMY AMGN GILD CVS CI ELV "
+ "ISRG SYK BSX MDT REGN VRTX WMT COST HD LOW MCD SBUX NKE TGT TJX PG "
+ "KO PEP PM MO CL EL MDLZ GIS KMB DIS XOM CVX COP SLB EOG MPC PSX "
+ "VLO OXY HAL LIN SHW FCX NEM DOW NUE APD ECL SO NEE CAT DE GE HON "
+ "UNP UPS FDX MMM BA RTX LMT NOC GD EMR ETN ITW CSX NSC DAL UAL SPY "
+ "QQQ DIA IWM VTI VOO IVV GLD SLV USO TLT IEF LQD HYG XLF XLK XLE "
+ "XLV ARKK EEM").split()
+MARKETS: dict[str, tuple[str, str]] = {}
+for _s in _CRYPTO: MARKETS[_s] = ("crypto", _s + "USDT")
+for _c in _FX_NGN: MARKETS[_c + "NGN"] = ("forex", _c + "/NGN")
+for _s in _FX_MAJ: MARKETS[_s] = ("forex", _s[:3] + "/" + _s[3:])
+for _s in _STOCKS: MARKETS[_s] = ("stock", _s)
+_SHOP_ROWS = [
+ ("defense","bunker bunker2 shield sandbags watchtower air-defense missile-defense vault safe-upgrade guard-dog"),
+ ("health","icu medkit antibiotics vaccine clinic-bed ambulance surgery health-insurance vitamins therapy"),
+ ("food","rice-bag beans-bag garri yam-crate livestock water-tank borehole freezer food-store restaurant-meal"),
+ ("energy","generator solar inverter battery fuel-tank gas-plant wind-turbine hydro-dam power-bank diesel"),
+ ("transport","bicycle motorcycle keke car suv truck bus boat helicopter private-jet"),
+ ("business","factory shop-stall supermarket warehouse farm poultry-farm fish-pond bakery hotel office-block"),
+ ("tech","phone laptop server mining-rig drone cctv satellite-dish fiber-line ai-assistant data-center"),
+ ("luxury","wristwatch gold-chain designer-shoes perfume sports-car yacht mansion penthouse art-piece diamond"),
+ ("tools","toolbox drill excavator crane tractor welding-kit chainsaw ladder scaffolding cement-mixer"),
+ ("war","nuke missile emp jammer spy-satellite mercenary tank fighter-jet warship drone-strike"),
+ ("services","insurance ticket lawyer accountant bodyguard driver cleaner chef tutor visa-agent"),
+ ("collectibles","football-card vinyl-record comic-book rare-coin stamp-album trophy jersey signed-ball antique-clock gemstone")]
+SHOP: dict[str, dict[str, Any]] = {}
+for _cat,_items in _SHOP_ROWS:
+    for _i,_slug in enumerate(_items.split()):
+        SHOP[_slug] = {"name": _slug.replace("-"," ").title(),
+            "base_ngn": (5_000,25_000,100_000,400_000,1_500_000)[_i % 5] * (1+_i//5),
+            "kind": _cat}
+SHOP.update({
+ "bunker":{"name":"Bunker (level 1)","base_ngn":300_000,"kind":"defense"},
+ "bunker2":{"name":"Bunker upgrade (level 2)","base_ngn":450_000,"kind":"defense"},
+ "insurance":{"name":"Bank insurance policy","base_ngn":0,"kind":"services"},
+ "icu":{"name":"ICU treatment","base_ngn":ICU_COST_NGN,"kind":"health"},
+ "ticket":{"name":"State ticket","base_ngn":TICKET_PRICE_NGN,"kind":"services"},
+ "nuke":{"name":"Nuke","base_ngn":NUKE_COST_NGN,"kind":"war"},
+ "shield":{"name":"Air shield (24h)","base_ngn":80_000,"kind":"defense"},
+ "generator":{"name":"Generator","base_ngn":150_000,"kind":"energy"},
+ "solar":{"name":"Solar array","base_ngn":220_000,"kind":"energy"},
+ "factory":{"name":"Factory","base_ngn":900_000,"kind":"business"}})
+_LAND = ("nigeria ghana kenya south-africa egypt morocco ethiopia "
+ "tanzania uganda angola cameroon cote-divoire senegal zambia zimbabwe "
+ "botswana rwanda mozambique uk france spain italy netherlands "
+ "switzerland sweden norway denmark ireland portugal poland greece "
+ "germany china japan india south-korea singapore thailand vietnam "
+ "indonesia malaysia philippines pakistan bangladesh sri-lanka nepal "
+ "usa canada mexico argentina chile colombia peru venezuela ecuador "
+ "uruguay paraguay bolivia guatemala panama brazil uae saudi-arabia "
+ "qatar kuwait israel turkey iran iraq jordan lebanon oman australia "
+ "new-zealand fiji").split()
+COUNTRIES: dict[str, tuple[int,int,int]] = {
+ c:(100-(i%5)*10, 300_000+(i%10)*250_000, 3_000+(i%10)*2_500)
+ for i,c in enumerate(_LAND)}
+COUNTRIES.update({"nigeria":(100,300_000,3_000),"ghana":(60,450_000,4_200),
+ "kenya":(60,500_000,4_800),"south-africa":(50,700_000,6_500),
+ "egypt":(50,650_000,6_000),"morocco":(40,800_000,7_400),
+ "uae":(30,2_500_000,26_000),"uk":(30,3_000_000,30_000),
+ "usa":(40,3_500_000,36_000),"canada":(40,2_800_000,28_000),
+ "germany":(30,3_200_000,31_000),"japan":(30,3_400_000,33_000),
+ "india":(60,900_000,8_600),"brazil":(50,1_100_000,10_400),
+ "australia":(40,2_600_000,26_500)})
+CATALOG_COUNTS = {"markets":len(MARKETS),"crypto":len(_CRYPTO),
+ "forex":len(_FX_NGN)+len(_FX_MAJ),"stocks":len(_STOCKS),
+ "shop":len(SHOP),"land":len(COUNTRIES),
+ "total":len(MARKETS)+len(SHOP)+len(COUNTRIES)}
 
 SEPTORCH_ACTIONS = (
     "status", "join", "state", "balance", "deposit", "withdraw",
@@ -113,7 +162,8 @@ SEPTORCH_ACTIONS = (
     "buy", "sell", "long", "short", "close", "positions", "shop",
     "quick_buy", "inflation", "cbn", "tickets", "ticket_buy",
     "land", "land_buy", "land_sell", "rent", "nuke", "insurance",
-    "bunker", "icu", "leaderboard", "verify",
+    "bunker", "icu", "leaderboard", "verify", "help", "catalog",
+    "history", "portfolio",
 )
 _WRITE_ACTIONS = frozenset({
     "join", "deposit", "withdraw", "safe_deposit", "safe_withdraw",
@@ -171,6 +221,25 @@ def _player(raw: Any) -> str | dict[str, Any]:
     return name
 
 
+def _canon(name: str) -> str:
+    s = unicodedata.normalize("NFKC", name)
+    s = "".join(c for c in s if unicodedata.category(c) != "Cf")
+    return " ".join(s.split()).casefold()
+
+
+def _page(rows, query="", page=1, limit=20):
+    q = str(query or "").strip().lower()
+    if q:
+        rows = [r for r in rows if q in str(r).lower()]
+    try:
+        page = max(1, int(page)); limit = min(50, max(1, int(limit)))
+    except (TypeError, ValueError):
+        page, limit = 1, 20
+    total = len(rows); start = (page-1)*limit
+    return rows[start:start+limit], {"total": total, "page": page,
+        "limit": limit, "has_more": start+limit < total}
+
+
 def _store_path(store_path: str = "") -> Path:
     raw = store_path or os.environ.get("NM_SEPTORCH_STORE", "")
     return Path(raw) if raw else Path.home() / ".nomorals" / "septorch.json"
@@ -179,7 +248,8 @@ def _store_path(store_path: str = "") -> Path:
 def _empty() -> dict[str, Any]:
     return {"players": {}, "ledger": [], "ops": {},
             "inflation_index": 1.0, "shop_sales": 0,
-            "land_owners": {}, "last_hash": "genesis"}
+            "land_owners": {}, "land_counter": {},
+            "last_hash": "genesis"}
 
 
 def _load(path: Path) -> dict[str, Any]:
@@ -224,7 +294,7 @@ def _receipt(state: dict[str, Any], player: str, action: str,
     state["ledger"].append(entry)
     state["last_hash"] = digest
     if op_id:
-        state["ops"][op_id] = digest
+        state["ops"][f"{player}|{action}|{op_id}"] = digest
     return {"receipt_hash": digest, "ledger_len": len(state["ledger"])}
 
 
@@ -262,8 +332,7 @@ def quote(symbol: str, *, fetcher: Any = None) -> dict[str, Any]:
     sym = str(symbol or "").strip().upper().replace("/", "")
     if sym not in MARKETS:
         return _err("bad_input",
-                    f"unknown symbol {symbol!r} — one of "
-                    f"{', '.join(sorted(MARKETS))}")
+                    "unknown symbol — use action=catalog&query=...")
     kind, rung_id = MARKETS[sym]
     fetched = _iso(_now())
     try:
@@ -355,37 +424,70 @@ def _shop_price(state: dict[str, Any], slug: str) -> int:
 def septorch(action: str = "status", *, player: str = "",
              target: str = "", symbol: str = "", amount: Any = 0,
              qty: Any = 0, leverage: Any = 1, item: str = "",
-             country: str = "", op_id: str = "",
+             country: str = "", op_id: str = "", actor: str = "",
+             query: str = "", page: Any = 1, limit: Any = 20,
+             kind: str = "",
              store_path: str = "", fetcher: Any = None,
              **_kw: Any) -> dict[str, Any]:
     action = str(action or "status").strip().lower()
+    if _SECRET.search(action) or _SECRET.search(str(op_id or "")):
+        return _err("refused", "secret-shaped input refused, not echoed")
     if action not in SEPTORCH_ACTIONS:
-        return _err("bad_input", f"unknown action {action!r} — one of "
-                                 f"{', '.join(SEPTORCH_ACTIONS)}")
-    for raw in (player, target, item, country, symbol):
+        return _err("bad_input", "unknown action — use action=help")
+    for raw in (player, target, item, country, symbol, actor, query):
         if raw and _SECRET.search(str(raw)):
             return _err("refused",
                         "secret-shaped input refused, not echoed")
     if action == "status":
         return {"ok": True, "action": action,
                 "actions": list(SEPTORCH_ACTIONS),
-                "markets": sorted(MARKETS), "shop": sorted(SHOP),
-                "countries": sorted(COUNTRIES),
+                "catalog_counts": CATALOG_COUNTS,
                 "starting_ngn": STARTING_NGN,
                 "max_leverage": MAX_LEVERAGE,
                 "currency": "NGN (play)", "real_money": False,
                 "plain_words": ["my septorch balance", "shop",
                                 "quick buy bunker", "long btc 50000 5x",
                                 "buy land in ghana", "nuke <player>"]}
+    if action == "help":
+        reads = [a for a in SEPTORCH_ACTIONS
+                 if a not in _WRITE_ACTIONS]
+        return {"ok": True, "action": action,
+                "reads": reads, "writes_post_only":
+                sorted(_WRITE_ACTIONS),
+                "catalog_counts": CATALOG_COUNTS,
+                "caps": {"max_leverage": MAX_LEVERAGE,
+                         "max_order_ngn": MAX_ORDER_NGN},
+                "examples": ["help", "catalog query=btc",
+                    "market kind=crypto page=2", "shop query=war",
+                    "long btc 50000 5x", "buy land in ghana"],
+                "next": "catalog search, then quote, then trade",
+                "real_money": False}
+    if action == "catalog":
+        rows = ([{"kind": v[0], "symbol": k}
+                 for k, v in sorted(MARKETS.items())]
+                + [{"kind": "shop", "symbol": k, "category": v["kind"]}
+                   for k, v in sorted(SHOP.items())]
+                + [{"kind": "land", "symbol": k}
+                   for k in sorted(COUNTRIES)])
+        if kind:
+            rows = [r for r in rows if r["kind"] == kind.lower()
+                    or r.get("category") == kind.lower()]
+        rows, meta = _page(rows, query, page, limit)
+        return {"ok": True, "action": action, "rows": rows,
+                **meta, "catalog_counts": CATALOG_COUNTS,
+                "real_money": False}
     if action == "market":
+        syms = [s for s in sorted(MARKETS)
+                if not kind or MARKETS[s][0] == kind.lower()]
+        syms, meta = _page(syms, query, page, limit)
         rows = []
-        for sym in sorted(MARKETS):
+        for sym in syms:
             q = quote(sym, fetcher=fetcher)
             rows.append(q if q.get("ok") else
                         {"symbol": sym, "ok": False,
                          "error": q["error"]})
         return {"ok": True, "action": action, "quotes": rows,
-                "real_money": False}
+                **meta, "real_money": False}
     if action == "quote":
         q = quote(symbol, fetcher=fetcher)
         return {**q, "action": action} if q.get("ok") else q
@@ -404,19 +506,53 @@ def septorch(action: str = "status", *, player: str = "",
                 "note": "shop index rises 0.1% per sale, decays "
                         "toward 1.0; CPI is annual macro context"}
 
+    if action in ("shop", "land", "leaderboard") and not player:
+        with _LOCK:
+            state = _load(_store_path(store_path))
+            if action == "leaderboard":
+                rows = sorted(
+                    ({"player": p["name"], "equity_ngn": _ngn(
+                        p["wallet_kobo"]+p["bank_kobo"]
+                        + sum(int(x.get("paid_ngn",0)*100)
+                              for x in p["land"]))}
+                     for p in state["players"].values()),
+                    key=lambda r: -r["equity_ngn"])
+                rows, meta = _page(rows, query, page, limit)
+                return {"ok": True, "action": action, "rows": rows,
+                        **meta, "real_money": False}
+            if action == "shop":
+                rows = [{"slug": s, "name": v["name"],
+                         "kind": v["kind"],
+                         "price_ngn": _shop_price(state, s)}
+                        for s, v in sorted(SHOP.items())]
+                rows, meta = _page(rows, query, page, limit)
+                return {"ok": True, "action": action, "items": rows,
+                        **meta, "inflation_index":
+                        state["inflation_index"]}
+            rows = [{"country": c, "plots": n, "price_ngn":
+                     int(round(pr*state["inflation_index"])),
+                     "rent_ngn_day": rent}
+                    for c, (n, pr, rent) in sorted(COUNTRIES.items())]
+            rows, meta = _page(rows, query, page, limit)
+            return {"ok": True, "action": action, "countries": rows,
+                    **meta}
     name = _player(player)
     if isinstance(name, dict):
         return name
-    key = name.casefold()
+    key = _canon(name)
+    if actor and action in _WRITE_ACTIONS and _canon(actor) != key:
+        return _err("refused", "actor does not match player — "
+                    "impersonation refused")
     path = _store_path(store_path)
     with _LOCK:
         state = _load(path)
         if state.get("_corrupt"):
             return _err("store_corrupt",
                         "septorch store corrupt — named, not reset")
-        if op_id and op_id in state["ops"]:
+        scoped = f"{key}|{action}|{op_id}"
+        if op_id and scoped in state["ops"]:
             return {"ok": True, "action": action, "deduped": True,
-                    "receipt_hash": state["ops"][op_id],
+                    "receipt_hash": state["ops"][scoped],
                     "real_money": False}
         players = state["players"]
         if action == "join":
@@ -431,9 +567,16 @@ def septorch(action: str = "status", *, player: str = "",
             return {"ok": True, "action": action, **rec,
                     **_public(players[key])}
         if action == "leaderboard":
-            rows = sorted((_public(p) for p in players.values()),
-                          key=lambda r: -r["net_worth_ngn"])[:20]
-            return {"ok": True, "action": action, "rows": rows}
+            rows = sorted(
+                ({"player": p["name"], "equity_ngn": _ngn(
+                    p["wallet_kobo"]+p["bank_kobo"]
+                    + sum(int(x.get("paid_ngn",0)*100)
+                          for x in p["land"]))}
+                 for p in players.values()),
+                key=lambda r: -r["equity_ngn"])
+            rows, meta = _page(rows, query, page, limit)
+            return {"ok": True, "action": action, "rows": rows,
+                    **meta}
         if action == "verify":
             prev, bad = "genesis", 0
             for entry in state["ledger"]:
@@ -454,6 +597,23 @@ def septorch(action: str = "status", *, player: str = "",
             return _err("not_joined",
                         f"{name} has not joined — action=join first")
         p = players[key]
+        if action == "history":
+            rows = [e for e in state["ledger"]
+                    if e["player"] == key][::-1]
+            rows, meta = _page(rows, query, page, limit)
+            return {"ok": True, "action": action, "rows": rows,
+                    **meta, "real_money": False}
+        if action == "portfolio":
+            return {"ok": True, "action": action,
+                    "holdings": p["holdings"],
+                    "positions": p["positions"],
+                    "land": p["land"], "inventory": p["inventory"],
+                    "cash_ngn": _ngn(p["wallet_kobo"]
+                                     + p["bank_kobo"]
+                                     + p["safe_kobo"]),
+                    "note": "mark-to-market via quote per symbol; "
+                            "rung-down never zeroed",
+                    "real_money": False}
         if action in ("state", "balance", "tickets", "positions"):
             out = {"ok": True, "action": action, **_public(p)}
             if action == "positions":
@@ -462,10 +622,11 @@ def septorch(action: str = "status", *, player: str = "",
         if action == "shop":
             return {"ok": True, "action": action,
                     "inflation_index": state["inflation_index"],
-                    "items": [{"slug": s, "name": v["name"],
+                    "items": _page([{"slug": s, "name": v["name"],
                                "kind": v["kind"],
                                "price_ngn": _shop_price(state, s)}
-                              for s, v in sorted(SHOP.items())]}
+                              for s, v in sorted(SHOP.items())],
+                              query, page, limit)[0]}
         if action == "land":
             return {"ok": True, "action": action, "countries": [
                 {"country": c, "plots": n,
@@ -521,7 +682,7 @@ def septorch(action: str = "status", *, player: str = "",
             tname = _player(target)
             if isinstance(tname, dict):
                 return tname
-            tkey = tname.casefold()
+            tkey = _canon(tname)
             if tkey == key:
                 return _err("bad_input", "cannot transfer to yourself")
             if tkey not in players:
@@ -541,7 +702,7 @@ def septorch(action: str = "status", *, player: str = "",
                     units = float(qty)
                 except (TypeError, ValueError):
                     return _err("bad_input", "qty must be a number")
-                if not 0 < units <= MAX_QTY:
+                if not math.isfinite(units) or not 0 < units <= MAX_QTY:
                     return _err("refused",
                                 f"qty cap {MAX_QTY} — refused")
                 # NGN cost via USDNGN rung for non-NGN quotes.
@@ -577,7 +738,7 @@ def septorch(action: str = "status", *, player: str = "",
                 lev = float(leverage)
             except (TypeError, ValueError):
                 return _err("bad_input", "leverage must be a number")
-            if lev <= 0 or lev > MAX_LEVERAGE:
+            if not math.isfinite(lev) or lev < 1 or lev > MAX_LEVERAGE:
                 return _err("refused",
                             f"leverage cap {MAX_LEVERAGE}x — "
                             "refused, not clamped")
@@ -644,6 +805,9 @@ def septorch(action: str = "status", *, player: str = "",
                                "premium_ngn": _ngn(premium),
                                "cap_ngn": INSURANCE_CAP_NGN,
                                "covers": "bank, 7 days"})
+            if slug == "bunker2" and p["bunker_level"] < 1:
+                return _err("refused",
+                            "bunker level 1 required first")
             price = _shop_price(state, slug) * 100
             bad = spend("wallet_kobo", price)
             if bad:
@@ -656,13 +820,9 @@ def septorch(action: str = "status", *, player: str = "",
             elif slug == "bunker":
                 p["bunker_level"] = max(p["bunker_level"], 1)
             elif slug == "bunker2":
-                if p["bunker_level"] < 1:
-                    p["wallet_kobo"] += price
-                    return _err("refused",
-                                "bunker level 1 required first")
                 p["bunker_level"] = 2
             elif slug == "shield":
-                p["shield_until"] = _now() + 86400
+                p["shield_until"] = max(p["shield_until"], _now()) + 86400
             elif slug == "icu":
                 p["icu"], p["hp"] = False, 100
             else:
@@ -674,12 +834,18 @@ def septorch(action: str = "status", *, player: str = "",
             ctry = str(country or item or "").strip().lower() \
                 .replace(" ", "-")
             if action == "rent":
-                total = 0
+                total = 0; now = _now()
                 for plot in p["land"]:
-                    total += COUNTRIES[plot["country"]][2]
+                    last = float(plot.get("last_rent_at")
+                                 or plot.get("bought_at") or now)
+                    days = min(30, int((now-last)//86400))
+                    if days > 0:
+                        total += COUNTRIES[plot["country"]][2]*days
+                        plot["last_rent_at"] = last + days*86400
                 p["wallet_kobo"] += total * 100
                 return finish({"rent_ngn": total,
-                               "plots": len(p["land"])})
+                               "plots": len(p["land"])},
+                              {"rent_ngn": total})
             if ctry not in COUNTRIES:
                 return _err("bad_input",
                             f"unknown country {ctry!r} — one of "
@@ -695,12 +861,16 @@ def septorch(action: str = "status", *, player: str = "",
                 bad = spend("wallet_kobo", price)
                 if bad:
                     return bad
-                plot_id = f"{ctry}-{owned + 1}"
+                ctr = state.setdefault("land_counter", {})
+                ctr[ctry] = int(ctr.get(ctry, 0)) + 1
+                plot_id = f"{ctry}-{ctr[ctry]}"
                 state["land_owners"][plot_id] = {
                     "country": ctry, "owner": key}
                 p["land"].append({"plot": plot_id, "country": ctry,
                                   "paid_ngn": _ngn(price),
-                                  "rent_ngn_day": rent})
+                                  "rent_ngn_day": rent,
+                                  "bought_at": _now(),
+                                  "last_rent_at": _now()})
                 return finish({"plot": plot_id, "country": ctry,
                                "price_ngn": _ngn(price)})
             mine = [x for x in p["land"] if x["country"] == ctry]
@@ -716,16 +886,19 @@ def septorch(action: str = "status", *, player: str = "",
             tname = _player(target)
             if isinstance(tname, dict):
                 return tname
-            tkey = tname.casefold()
+            tkey = _canon(tname)
             if tkey == key:
                 return _err("bad_input", "cannot nuke yourself")
             if tkey not in players:
                 return _err("not_joined", f"{tname} has not joined")
             if _now() - p["last_nuke_at"] < NUKE_COOLDOWN_S:
                 return _err("refused", "nuke cooldown 1h — refused")
-            bad = spend("wallet_kobo", NUKE_COST_NGN * 100)
-            if bad:
-                return bad
+            if p["inventory"].get("nuke", 0) > 0:
+                p["inventory"]["nuke"] -= 1
+            else:
+                bad = spend("wallet_kobo", NUKE_COST_NGN * 100)
+                if bad:
+                    return bad
             p["last_nuke_at"] = _now()
             t = players[tkey]
             if t["shield_until"] > _now() or t["bunker_level"] >= 2:
@@ -793,6 +966,28 @@ def format_septorch_query(out: dict[str, Any]) -> str:
                 f"bank -₦{o.get('bank_loss_ngn', 0):,.0f}, insurance "
                 f"+₦{o.get('insurance_payout_ngn', 0):,.0f}, "
                 "target in ICU 🏥")
+    if action == "help":
+        return ("🆘 Septorch help\nReads: "
+                + ", ".join(out["reads"])
+                + "\nWrites (POST): "
+                + ", ".join(out["writes_post_only"])
+                + f"\nCatalog: {out['catalog_counts']}")
+    if action == "catalog":
+        return "\n".join(
+            [f"📚 Catalog {out['total']} (page {out['page']})"]
+            + [f"• {r['kind']}: {r['symbol']}"
+               for r in out["rows"]])
+    if action == "leaderboard":
+        return "\n".join(["🏆 Leaderboard"] + [
+            f"• {r['player']}: ₦{r['equity_ngn']:,.0f}"
+            for r in out["rows"]])
+    if action == "land":
+        return "\n".join(["🌍 Land"] + [
+            f"• {r['country']}: ₦{r['price_ngn']:,} "
+            f"rent ₦{r['rent_ngn_day']:,}/day"
+            for r in out["countries"]])
+    if action in ("quote", "positions", "history", "portfolio"):
+        return f"Septorch {action}: {out}"
     if out.get("receipt_hash"):
         return (f"✅ {action} done. Wallet "
                 f"₦{out.get('wallet_ngn', 0):,.2f} · receipt "
@@ -824,6 +1019,10 @@ def register(registry: Any) -> None:
             "state": Capability.DB_READ, "balance": Capability.DB_READ,
             "leaderboard": Capability.DB_READ,
             "verify": Capability.VERIFY_RUN,
+            "help": Capability.DB_READ,
+            "catalog": Capability.DB_READ,
+            "history": Capability.DB_READ,
+            "portfolio": Capability.DB_READ,
         },
         needs_brain=False,
         annotations={"idempotent": False, "open_world": True},
@@ -846,6 +1045,10 @@ def register(registry: Any) -> None:
             "item": "str — shop slug / position id",
             "country": "str — land country slug",
             "op_id": "str — idempotency key, retry dedupes",
+            "actor": "str — platform:sender, must match player on writes",
+            "query": "str — catalog/market/shop search",
+            "page": "int — page", "limit": "int — 1..50",
+            "kind": "str — crypto|forex|stock|shop|land",
         },
         examples=["my septorch balance", "quick buy bunker",
                   "long btc 50000 5x", "buy land in ghana"],
@@ -854,9 +1057,11 @@ def register(registry: Any) -> None:
                       target: str = "", symbol: str = "",
                       amount: float = 0, qty: float = 0,
                       leverage: float = 1, item: str = "",
-                      country: str = "",
-                      op_id: str = "") -> dict[str, Any]:
+                      country: str = "", op_id: str = "", actor: str = "",
+                      query: str = "", page: int = 1,
+                      limit: int = 20, kind: str = "") -> dict[str, Any]:
         return septorch(action=action, player=player, target=target,
                         symbol=symbol, amount=amount, qty=qty,
-                        leverage=leverage, item=item, country=country,
-                        op_id=op_id)
+                        leverage=leverage, item=item, country=country, op_id=op_id, actor=actor,
+                        query=query, page=page, limit=limit,
+                        kind=kind)
