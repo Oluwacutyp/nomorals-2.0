@@ -81,6 +81,174 @@ class RuntimeLiveMixin:
         return format_weather_query(
             weather_query("now", place=sub, units=units))
 
+    # ── personal health / finance: read-only chat doors ─────────────
+    def _control_personal(self, tail: str,
+                          kind: str = "personal_health") -> str:
+        """/personal_health [status|summary|timeline|readiness|
+        week|patterns|costs|gate|burnout|failures|caps|help
+        [--days N] [--limit N]|search|ask|prep <words>] and
+        /personal_finance [status|summary [--period P]
+        [--category C]|budgets|goals|alerts|mandates|
+        recurring|upcoming|subscriptions|insights [--days N]|
+        search <words> [--limit N]|mandate <id>] — read-only
+        doors over the personal_query composition (identical
+        answers to the HTTP/brain/CLI doors by construction).
+
+        Owner-only by scope (not in PUBLIC_COMMANDS) plus the
+        dispatch operator check, like /health: personal data
+        private-lanes out of groups and strangers never reach
+        it.  The owner's write doors are unchanged and
+        separate — /health log/meal/exercise/route/visited,
+        /spend + /budget logging, /finance market prices —
+        while write/spend verbs typed HERE surface the
+        composition's write_gate/spend_gate by name before any
+        store is touched.  path/exercise are never suppliable
+        on this door; health is tracking/coaching only, never
+        diagnosis; personal finance is the ledger, distinct
+        from market prices and bank linking.  Strict tail:
+        unknown verbs/flags, duplicate flags, garbage numbers
+        and extra words refuse by name; range refusal stays
+        composition bad_input.  Never raises.
+        """
+        import json as _json
+        import re as _re
+
+        health = kind == "personal_health"
+        door = "/personal_health" if health else "/personal_finance"
+        reads = (
+            ("status", "caps", "timeline", "summary", "search",
+             "ask", "readiness", "week", "patterns", "costs",
+             "prep", "gate", "burnout", "failures", "help")
+            if health else
+            ("status", "summary", "budgets", "search",
+             "recurring", "upcoming", "subscriptions",
+             "insights", "goals", "alerts", "mandates",
+             "mandate"))
+        writes = (
+            ("log", "visited", "exercise", "meal", "form",
+             "gait", "proof", "route", "family", "department",
+             "metrics", "learning", "qa")
+            if health else
+            ("log", "set", "import", "send", "confirm_send",
+             "cancel", "add", "remove", "done", "snooze",
+             "sync_alerts", "sync_bills", "check", "issue",
+             "revoke", "revoke-all", "trade", "unlock", "open",
+             "close", "digest", "balances"))
+        usage = (
+            "usage: /personal_health [status] | summary|timeline|"
+            "readiness|week|patterns|costs|gate|burnout|failures|"
+            "caps|help [--days N] [--limit N] | search|ask|prep "
+            "<words> (read-only; logging is /health)"
+            if health else
+            "usage: /personal_finance [status] | summary "
+            "[--period P] [--category C] | budgets|goals|alerts|"
+            "mandates | recurring|upcoming|subscriptions|insights "
+            "[--days N] | search <words> [--limit N] | mandate "
+            "<id> (read-only ledger; market is /finance)")
+
+        def _render(payload) -> str:
+            if not isinstance(payload, dict):
+                return f"{door}: no result"
+            if not payload.get("ok"):
+                kind_name = payload.get("error_kind") or "failed"
+                detail = (payload.get("error")
+                          or payload.get("text") or "failed")
+                return f"{kind_name}: {detail}"
+            text = payload.get("text")
+            source = payload.get("source")
+            if isinstance(text, str) and text:
+                return (f"{source}\n{text}" if source else text)
+            return _json.dumps(payload, indent=2, default=str)
+
+        words_in = (tail or "").strip().split()
+        verb = words_in[0].lower() if words_in else "status"
+        rest = words_in[1:] if words_in else []
+        if verb not in reads + writes:
+            return (f"usage: unknown {door} verb {verb!r} — "
+                    + " | ".join(reads) + f"\n{usage}")
+        if verb in writes:
+            # Route INTO the composition so its write_gate /
+            # spend_gate refusal surfaces identically, before
+            # any store is touched.  Words ride as text only
+            # (health) — path/exercise are never suppliable
+            # here, whatever words follow the verb.
+            try:
+                from ...tools.personal_query import (
+                    health_query, personal_finance_query)
+                if health:
+                    text = " ".join(rest)
+                    return _render(health_query(
+                        verb, **({"text": text} if text else {})))
+                return _render(personal_finance_query(verb))
+            except Exception as exc:  # noqa: BLE001
+                record_failure(
+                    "runtime_live._control_personal", exc)
+                return f"{door}: unavailable: {exc}"
+        # Strict flag tail, per-verb applicable flags only.
+        if health:
+            allowed = {"--days": "days", "--limit": "limit"}
+        elif verb == "summary":
+            allowed = {"--period": "period",
+                       "--category": "category"}
+        elif verb in ("recurring", "upcoming", "subscriptions",
+                      "insights"):
+            allowed = {"--days": "days"}
+        elif verb == "search":
+            allowed = {"--limit": "limit"}
+        else:
+            allowed = {}
+        words, kw, i = [], {}, 0
+        while i < len(rest):
+            tok = rest[i]
+            if tok.startswith("--"):
+                name = allowed.get(tok)
+                if name is None:
+                    return (f"usage: unknown flag {tok!r} for "
+                            f"{door} {verb}\n{usage}")
+                if name in kw:
+                    return (f"usage: {tok} given twice\n{usage}")
+                if i + 1 >= len(rest):
+                    return f"usage: {tok} needs a value\n{usage}"
+                value = rest[i + 1]
+                if name in ("days", "limit"):
+                    if not _re.match(r"^-?\d+$", value):
+                        return (f"usage: {tok} must be an "
+                                f"integer, got {value!r}\n{usage}")
+                    value = int(value)
+                kw[name] = value
+                i += 2
+            else:
+                words.append(tok)
+                i += 1
+        if verb == "status":
+            if words or kw:
+                return (f"usage: {door} status takes no "
+                        f"arguments\n{usage}")
+        elif health and verb in ("search", "ask", "prep"):
+            if verb != "prep" and not words:
+                return f"usage: {door} {verb} <words>\n{usage}"
+            if words:
+                kw["text"] = " ".join(words)
+        elif not health and verb == "search":
+            if not words:
+                return f"usage: {door} search <words>\n{usage}"
+            kw["query"] = " ".join(words)
+        elif not health and verb == "mandate":
+            if len(words) != 1:
+                return f"usage: {door} mandate <id>\n{usage}"
+            kw["mandate_id"] = words[0]
+        elif words:
+            return (f"usage: {door} {verb} takes no extra "
+                    f"words {words!r}\n{usage}")
+        try:
+            from ...tools.personal_query import (
+                health_query, personal_finance_query)
+            query = health_query if health else personal_finance_query
+            return _render(query(verb, **kw))
+        except Exception as exc:  # noqa: BLE001 - never traceback
+            record_failure("runtime_live._control_personal", exc)
+            return f"{door}: unavailable: {exc}"
+
     def _control_tz(self, tail: str) -> str:
         """/tz [YYYY-MM-DD HH:MM [from-zone] [to-zone]] — convert time zones."""
         from ..weather import convert_time, owner_tz, tz_note

@@ -114,7 +114,7 @@ Full design: [`ARCHITECTURE.md`](ARCHITECTURE.md).
 
 The brain is the directing layer, never an agent. Every slash command passes
 through one gate (`agents/partner/brain_dispatch.py`, in front of the
-554-branch dispatch chain in `agents/partner/runtime.py`) that classifies the
+555-branch dispatch chain in `agents/partner/runtime.py`) that classifies the
 command from the live code — a handler needs the brain when it makes a direct
 model call, uses a model-backed organ, or invokes a needs-brain tool
 (83 of 1189 tools). The gate never consults a pasted table; the classification

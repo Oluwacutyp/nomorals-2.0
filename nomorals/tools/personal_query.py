@@ -1,12 +1,16 @@
-"""Read-only composition (HTTP + brain + CLI doors) for the health organ + personal finance.
+"""Read-only composition (HTTP + brain + CLI + chat doors) for the health organ + personal finance.
 
 6b scout: health and personal finance had brain tools and chat
 doors but no HTTP door (``GET /v1/devon/finance`` is the market
 price chain, ``/health`` is the liveness probe). This module is
 the one composition the GET doors, the read-only brain
 tools and the ``nm personal-health`` / ``nm personal-finance``
-CLI doors delegate to, so every door's answers are the
-organs' own answers by construction.
+CLI doors and the ``/personal_health`` /
+``/personal_finance`` chat doors delegate to, so every
+door's answers are the organs' own answers by construction.
+Chat keeps the owner's write doors unchanged and separate:
+``/health`` log/meal/exercise, ``/spend``/``/budget``
+logging, ``/finance`` market prices.
 
 Read-only by allowlist, not by denylist: a verb that is not a
 named read refuses. Writes (health log/meal/form, finance

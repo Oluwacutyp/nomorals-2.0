@@ -1894,6 +1894,8 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "pump": (0, None),       # /pump board [filters] | /pump open | /pump status|watch|study|dossier <mint>|calls|wallet <addr>|graph|attention <mint>|learn|shelf <q>|sources|watch dev|smart <wallet>|watch mint <mint>|unwatch <wallet|mint>|provision — the pump.fun intelligence desk (signals only)
     "finance": (0, None),    # /finance quote|analyze|signal|idea|backtest|strategies|compare|watch|doctor
     "weather": (0, None),    # /weather [place]|now|forecast [days] <place>|hourly [hours] <place>|alerts <place>|places <name>|compare <a> vs <b>|usa|status [metric|imperial] — live weather
+    "personal_health": (0, None),  # /personal_health [status] | summary|timeline|readiness|week|patterns|costs|gate|burnout|failures|caps|help [--days N] [--limit N] | search|ask|prep <words> — read-only health organ, owner-only; writes refuse write_gate (logging is /health), tracking only never diagnosis, path/exercise never suppliable
+    "personal_finance": (0, None),  # /personal_finance [status] | summary [--period P] [--category C] | budgets|goals|alerts|mandates | recurring|upcoming|subscriptions|insights [--days N] | search <words> [--limit N] | mandate <id> — read-only personal ledger, owner-only, distinct from /finance market + bank linking; writes write_gate, send/trade/unlock spend_gate
     "tz": (0, None),         # /tz [time] — timezone conversion, labeled in owner tz
     "map": (0, None),        # /map packs | /map view <lat,lon> [zoom] | /map view <w,s,e,n> [zoom] | /map view <mark label> | /map find <name> | /map near <lat,lon> | /map route <from> to <to> | /map share <chat> <minutes> [precision] | /map share stop [chat] | /map share status | /map overlay list | /map overlay show <name> | /map overlay add <name> <lat,lon> [label] | /map overlay drop <name> | /map mark <label> | /map marks | /map unmark <label> — Devon Atlas: renders the owner's installed packs as photos; find/near answer from the local gazetteer; route runs the local road graph; share runs the consent-gated LiveLocationBroker; overlay is the owner's own saved layers; mark saves where he's standing under his own label (owner-only)
     "task": (1, None),       # /task add <instruction>|run [id]|list
@@ -7438,6 +7440,14 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                 "usage": "/weather [place] | /weather forecast [days] <place> | /weather hourly [hours] <place> | /weather alerts <place> | /weather places <name> (which Cambridge?) | /weather compare <place> vs <place> | /weather usa | /weather status — add metric or imperial at the end for units",
                 "example": "/weather compare Lagos vs Accra metric",
                 "related": "/tz /briefing"},
+    "personal_health": {"what": "your health organ, read-only — status, summary, timeline, readiness, week, patterns, costs, recovery gate, burnout, failures, caps, and search/ask/prep over your own log, delegating to the same personal_query composition as the HTTP/brain/CLI doors (identical answers). Owner-only, personal scope: strangers never reach it and the reply private-lanes out of groups. Tracking/coaching only, never diagnosis or prescription. Writes refuse write_gate by name before any store is touched — logging, meals, form and exercise stay on the owner's /health door, unchanged; path/exercise are never suppliable here.",
+                "usage": "/personal_health [status] | /personal_health summary|timeline|readiness|week|patterns|costs|gate|burnout|failures|caps|help [--days N] [--limit N] | /personal_health search|ask|prep <words>",
+                "example": "/personal_health summary --days 7",
+                "related": "/health /personal_finance"},
+    "personal_finance": {"what": "your personal finance ledger, read-only — status, summary, budgets, goals, alerts, mandates, recurring/upcoming/subscriptions, insights and search, delegating to the same personal_query composition as the HTTP/brain/CLI doors (identical answers). Owner-only, personal scope: strangers never reach it and the reply private-lanes out of groups. Distinct from /finance (market prices) and bank linking. Writes refuse write_gate and send/trade/unlock/issue refuse spend_gate by name before any store is touched — logging stays on /spend and /budget, unchanged.",
+                "usage": "/personal_finance [status] | /personal_finance summary [--period P] [--category C] | /personal_finance budgets|goals|alerts|mandates | /personal_finance recurring|upcoming|subscriptions|insights [--days N] | /personal_finance search <words> [--limit N] | /personal_finance mandate <id>",
+                "example": "/personal_finance budgets",
+                "related": "/spending /budget /finance /personal_health"},
     "tz": {"what": "timezone utilities: your local time labeled, and conversions between zones with DST handling.",
            "usage": "/tz | /tz 2026-10-02 14:00 [from-zone] [to-zone]",
            "example": "/tz 2026-10-02 14:00 America/New_York Africa/Lagos",
@@ -8213,7 +8223,7 @@ _HELP_GROUPS: list[tuple[str, list[str]]] = [
     ("tools & automation", ["schedule", "db", "artifact", "api", "connectors", "connect", "keys", "provision", "models", "mcp", "control", "a2a", "llmguard", "prompt", "pair", "owner", "sudo", "massreact", "pollvote", "chfollow", "obroadcast", "relay", "notion",
                             "gcal", "trello", "proxy", "workspace", "record",
                             "macro", "file", "files", "publish", "notify", "proactive", "mission",
-                            "bet", "desk", "markets", "pattern", "apk", "re", "pump", "finance", "weather", "tz", "map", "email", "gmail", "mail", "inbox", "routine", "home", "store", "shop", "track", "untrack", "trip", "travelclient", "contract", "legal", "research", "contracts", "regwatch", "uprofile", "vnote", "match", "cgroup", "challenge", "room", "scamcheck", "passport", "truecost", "value", "valuepick", "watch", "send", "leads", "guardrails", "competitor", "cost", "panel",
+                            "bet", "desk", "markets", "pattern", "apk", "re", "pump", "finance", "weather", "personal_health", "personal_finance", "tz", "map", "email", "gmail", "mail", "inbox", "routine", "home", "store", "shop", "track", "untrack", "trip", "travelclient", "contract", "legal", "research", "contracts", "regwatch", "uprofile", "vnote", "match", "cgroup", "challenge", "room", "scamcheck", "passport", "truecost", "value", "valuepick", "watch", "send", "leads", "guardrails", "competitor", "cost", "panel",
                            "exness", "stripe", "content", "drafts", "day",
                            "calendar", "repurpose", "engage", "cases", "runs", "jobs", "craft", "glossary", "read", "env",
                            "tempmail", "checkmail", "vnumber", "checksms",
@@ -8568,7 +8578,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
     ("tools & automation",
      ["schedule", "db", "storage", "artifact", "api", "proxy", "tor", "onion", "combo", "enum", "recon", "subbrute", "chain", "disclose", "seed", "bin", "toolhub", "workspace", "syshealth", "record", "macro", "file", "files",
       "publish", "notify", "proactive", "mission", "features", "decode", "cookies", "cookielab", "cipher",
-      "monitor", "watcher", "investigate", "breach", "bet", "desk", "markets", "pattern", "apk", "re", "pump", "finance", "weather", "tz", "map", "email", "gmail", "mail", "inbox", "routine", "home", "store", "shop", "track", "untrack", "trip", "travelclient", "contract", "legal", "contracts", "regwatch", "uprofile", "vnote", "match", "cgroup", "challenge", "room", "scam", "scamcheck", "passport", "truecost", "value", "valuepick", "watch", "send", "leads", "panel",
+      "monitor", "watcher", "investigate", "breach", "bet", "desk", "markets", "pattern", "apk", "re", "pump", "finance", "weather", "personal_health", "personal_finance", "tz", "map", "email", "gmail", "mail", "inbox", "routine", "home", "store", "shop", "track", "untrack", "trip", "travelclient", "contract", "legal", "contracts", "regwatch", "uprofile", "vnote", "match", "cgroup", "challenge", "room", "scam", "scamcheck", "passport", "truecost", "value", "valuepick", "watch", "send", "leads", "panel",
       "connectors", "connect", "keys", "provision", "models", "mcp", "control", "a2a", "llmguard", "prompt",
       "pair", "owner", "sudo", "massreact", "pollvote", "chfollow", "obroadcast", "relay", "notion", "gcal",
       "trello", "exness", "stripe", "sec", "security", "av", "guardrails", "content", "drafts", "day", "calendar", "repurpose",
@@ -9295,6 +9305,8 @@ LIST_ONELINERS: dict[str, str] = {
     "re": "Reverse engineering: evidence-led static inspection of binaries",
     "pump": "pump.fun intelligence desk: dossiers, de-rug gate, graded signal calls, ranked board + open-call tracking",
     "weather": "live weather: now, forecast, hourly, alerts, places, compare, USA overview",
+    "personal_health": "your health organ read-only: status, summary, readiness, week, search (owner-only; logging is /health)",
+    "personal_finance": "your personal ledger read-only: summary, budgets, goals, search (owner-only; not /finance market)",
     "tz": "timezone conversion + your labeled local time",
     "map": "Devon Atlas: render installed map packs as photos, find places locally, route on the local road graph, share your live location under consent, draw your own saved overlays, save where you're standing as a personal mark — /map packs | /map find <name> | /map view <lat,lon> [zoom] | /map route <from> to <to> | /map share <chat> <minutes> | /map overlay show <name> | /map mark <label> | /map marks",
     "stt": "transcribe an audio file",

@@ -23,7 +23,7 @@ shard records its executed-vs-collected counts.
   brain doors, measurement re-run owed at retarget): 1189 names,
   0 failed
   modules, 83 needs-brain; 256 `nm` CLI
-  commands / 131 aliases; 1016 chat commands (566 public) — pinned in
+  commands / 131 aliases; 1018 chat commands (566 public) — pinned in
   `tests/registry_census.py`, proven live by
   `tests/test_audit_fix_policy.py`, and every count on this page is
   re-derived by `tests/test_stale_numbers.py`. (History: 814 on
@@ -313,5 +313,5 @@ executed 61,972, passed 60,881, failed 0, errors 0,
 skipped 1,091.** Recorded green at wave-80 tree; live proof
 with Stephanie still owed (WA buttons tap, sparks, arena).
 
-Census 61,210 test functions / 3,102 test files; commands 1016
+Census 61,210 test functions / 3,102 test files; commands 1018
 (566 public), parity missing 0.
