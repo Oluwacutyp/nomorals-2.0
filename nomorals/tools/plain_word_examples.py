@@ -78,8 +78,9 @@ from itertools import combinations
 
 __all__ = ["PLAIN_WORD_EXAMPLES", "examples_for",
            "merge_examples", "overlay_audit",
-           "paraphrase_diversity", "utterance_form",
-           "verify_overlay_audit"]
+           "overlay_audit_watch", "paraphrase_diversity",
+           "utterance_form", "verify_overlay_audit",
+           "verify_overlay_audit_watch"]
 
 PLAIN_WORD_EXAMPLES: dict[str, tuple[str, ...]] = {
     "api_call": ("call the weather connector through the external api framework", "run that connector with these parameters", "can you invoke that external connector endpoint for me", "connector request with this payload please"),
@@ -534,3 +535,195 @@ def verify_overlay_audit(receipt, examples=None):
             "status": "verified" if not reasons else "refused",
             "reasons": reasons,
             "audit_id": fresh["audit_id"]}
+
+
+_OVERLAY_WATCH_EVENTS = frozenset({
+    "new_flagged_tool", "resolved_flagged_tool",
+    "new_collision", "resolved_collision",
+    "invalid_entries_increased", "tool_count_changed",
+    "utterance_count_changed", "mean_overlap_worsened"})
+_OVERLAY_WATCH_ALERT_EVENTS = frozenset({
+    "new_flagged_tool", "new_collision",
+    "invalid_entries_increased", "mean_overlap_worsened"})
+_OVERLAY_AUDIT_KEYS = frozenset({
+    "ok", "status", "audit_id", "tools", "invalid_entries",
+    "utterances", "forms", "flagged_tools",
+    "flagged_tool_count", "collision_count", "collisions",
+    "collisions_truncated", "mean_overlap", "worst_overlap",
+    "caps", "census_credit", "external_send_performed"})
+
+
+def _overlay_watch_refuse(error_kind):
+    return {"ok": False, "status": "refused",
+            "error_kind": error_kind,
+            "external_send_performed": False, "fixed": False,
+            "census_credit": "none_overlay_audit_only"}
+
+
+def _overlay_audit_receipt_intact(receipt):
+    """Hash/closed-shape check only; values never echoed."""
+    if not isinstance(receipt, dict) \
+            or set(receipt) != _OVERLAY_AUDIT_KEYS:
+        return False
+    if receipt.get("census_credit") != \
+            "none_overlay_audit_only" \
+            or receipt.get("external_send_performed") is not False \
+            or receipt.get("status") not in ("clean", "attention"):
+        return False
+    core = {k: receipt[k] for k in receipt
+            if k not in ("ok", "status", "audit_id")}
+    try:
+        digest = hashlib.sha256(json.dumps(
+            core, sort_keys=True,
+            separators=(",", ":")).encode("utf-8")).hexdigest()
+    except (TypeError, ValueError):
+        return False
+    return digest == receipt.get("audit_id")
+
+
+def overlay_audit_watch(previous_receipt, examples=None, *,
+                        overlap_worsen_threshold=0.05):
+    """Watch a fresh overlay audit against a previous receipt.
+
+    Pure and read-only; sends nothing and earns no census
+    credit. The previous receipt is hash-verified first --
+    tamper, unknown keys (secret-shaped or not, never echoed),
+    claimed census credit or external send refuse named
+    ``previous_receipt_tampered`` with no watch built. The
+    current audit re-derives via ``overlay_audit`` under the
+    previous receipt's caps, so a cap refusal propagates by
+    name. Events are a closed vocabulary; ``alert`` means a
+    new flagged tool, new exact collision, more invalid
+    entries, or mean overlap worsened past the threshold,
+    ``changed`` any other movement, ``quiet`` none. Tool
+    names and collision hashes only -- utterance text never
+    enters the receipt. ``watch_id`` is an unkeyed sha256
+    over the canonical core. Watch is not fixed: a resolved
+    flag is movement, not proof of live phrasing or ranking.
+    """
+    if isinstance(overlap_worsen_threshold, bool) or not \
+            isinstance(overlap_worsen_threshold, (int, float)) \
+            or overlap_worsen_threshold != \
+            overlap_worsen_threshold \
+            or overlap_worsen_threshold in \
+            (float("inf"), float("-inf")):
+        return _overlay_watch_refuse(
+            "overlap_threshold_not_finite_number")
+    if overlap_worsen_threshold < 0:
+        return _overlay_watch_refuse("overlap_threshold_negative")
+    if overlap_worsen_threshold > 1:
+        return _overlay_watch_refuse(
+            "overlap_threshold_cap_exceeded")
+    if not _overlay_audit_receipt_intact(previous_receipt):
+        return _overlay_watch_refuse("previous_receipt_tampered")
+    caps = previous_receipt.get("caps") if isinstance(
+        previous_receipt.get("caps"), dict) else {}
+    current = overlay_audit(
+        examples, max_tools=caps.get("max_tools", 512),
+        max_utterances_per_tool=caps.get(
+            "max_utterances_per_tool", 16))
+    if current.get("status") == "refused":
+        return _overlay_watch_refuse(current["error_kind"])
+    prev_flagged = {row["tool"] for row in
+                    previous_receipt["flagged_tools"]
+                    if isinstance(row, dict) and "tool" in row}
+    cur_flagged = {row["tool"] for row in current["flagged_tools"]}
+    prev_coll = {row["utterance_hash"] for row in
+                 previous_receipt["collisions"]
+                 if isinstance(row, dict)
+                 and "utterance_hash" in row}
+    cur_coll = {row["utterance_hash"]
+                for row in current["collisions"]}
+    new_flagged = sorted(cur_flagged - prev_flagged)
+    resolved_flagged = sorted(prev_flagged - cur_flagged)
+    new_collisions = sorted(cur_coll - prev_coll)
+    resolved_collisions = sorted(prev_coll - cur_coll)
+    prev_overlap = previous_receipt["mean_overlap"]
+    cur_overlap = current["mean_overlap"]
+    overlap_delta = round(cur_overlap - prev_overlap, 4) \
+        if isinstance(prev_overlap, (int, float)) \
+        and isinstance(cur_overlap, (int, float)) else None
+    events = []
+    if new_flagged:
+        events.append("new_flagged_tool")
+    if resolved_flagged:
+        events.append("resolved_flagged_tool")
+    if new_collisions:
+        events.append("new_collision")
+    if resolved_collisions:
+        events.append("resolved_collision")
+    if current["invalid_entries"] > \
+            previous_receipt["invalid_entries"]:
+        events.append("invalid_entries_increased")
+    if current["tools"] != previous_receipt["tools"]:
+        events.append("tool_count_changed")
+    if current["utterances"] != previous_receipt["utterances"]:
+        events.append("utterance_count_changed")
+    if overlap_delta is not None and overlap_delta > \
+            float(overlap_worsen_threshold):
+        events.append("mean_overlap_worsened")
+    assert set(events) <= _OVERLAY_WATCH_EVENTS
+    status = "alert" if set(events) & \
+        _OVERLAY_WATCH_ALERT_EVENTS else \
+        "changed" if events else "quiet"
+    core = {
+        "previous_audit_id": previous_receipt["audit_id"],
+        "current_audit_id": current["audit_id"],
+        "previous_status": previous_receipt["status"],
+        "current_status": current["status"],
+        "events": events,
+        "new_flagged_tools": new_flagged,
+        "resolved_flagged_tools": resolved_flagged,
+        "new_collision_hashes": new_collisions,
+        "resolved_collision_hashes": resolved_collisions,
+        "tools_delta": current["tools"]
+        - previous_receipt["tools"],
+        "utterances_delta": current["utterances"]
+        - previous_receipt["utterances"],
+        "invalid_entries_delta": current["invalid_entries"]
+        - previous_receipt["invalid_entries"],
+        "mean_overlap_delta": overlap_delta,
+        "overlap_worsen_threshold":
+            float(overlap_worsen_threshold),
+        "current_audit": current,
+        "meaning": "overlay_audit_watch_not_fixed",
+        "census_credit": "none_overlay_audit_only",
+        "external_send_performed": False,
+        "fixed": False, "resolved": False,
+    }
+    watch_id = hashlib.sha256(json.dumps(
+        core, sort_keys=True,
+        separators=(",", ":")).encode("utf-8")).hexdigest()
+    return {"ok": status == "quiet", "status": status,
+            "watch_id": watch_id, **core}
+
+
+def verify_overlay_audit_watch(receipt, previous_receipt,
+                               examples=None):
+    """Re-derive an overlay audit watch and compare exactly.
+
+    Softened events, a forged fixed/resolved/census-credit/
+    external-send claim, unknown keys, or a watch bound to a
+    different previous receipt or a since-changed overlay
+    refuse by name. Verification proves the movement between
+    two declared overlays -- not live human phrasing.
+    """
+    if not isinstance(receipt, dict):
+        return {"ok": False, "status": "refused",
+                "reasons": ["receipt_not_mapping"]}
+    fresh = overlay_audit_watch(
+        previous_receipt, examples,
+        overlap_worsen_threshold=receipt.get(
+            "overlap_worsen_threshold", 0.05))
+    if fresh.get("status") == "refused":
+        return {"ok": False, "status": "refused",
+                "reasons": [fresh["error_kind"]]}
+    reasons = []
+    if set(receipt) != set(fresh):
+        reasons.append("receipt_keys_mismatch")
+    for key in sorted(set(fresh) & set(receipt)):
+        if receipt[key] != fresh[key]:
+            reasons.append(f"{key}_mismatch")
+    return {"ok": not reasons,
+            "status": "verified" if not reasons else "refused",
+            "reasons": reasons, "watch_id": fresh["watch_id"]}
