@@ -131,3 +131,25 @@ organ; none was invented.
 
 Tests: `tests/test_anticipation_query.py` (wave 265) plus the
 wave-17/36/37/38/60 anticipation suites.
+
+## Autonomy parity surface (wave 271)
+
+`GET/POST /v1/devon/autonomy`, `python -m nomorals.autonomy
+<action>`, new `nm autonomy` verbs (legacy status/tick/report/
+on/off/budget/ledger shapes preserved) and the existing
+`autonomy_department` brain tool (reads only; writes named, never
+faked) delegate to `nomorals.autonomy.query` — catalog reads
+paged and create-nothing (counts only), why/preemption/usage
+content, rhythm/budget/interruption evaluations and writes
+POST-only behind tenant+owner, garbage/`"false"`/bare-string/
+falsy-zero types named (ceiling 0 = unlimited, now/ts/urgency 0
+honoured, unknown priorities named never laundered to
+scheduled), absolute path/tenant/filter identity stripped,
+symlinked/corrupt why/preemption/usage stores
+refused/unavailable for writes and never emptied, quarantined or
+overwritten (scoped `store` names the damage; corrupt lines are
+counted in the organ itself). Evaluations are labelled
+owner-supplied-parameter verdicts, never live-state claims.
+
+Tests: `tests/test_autonomy_query.py` (wave 271) plus the
+autonomy department/rhythm/usage/why suites.

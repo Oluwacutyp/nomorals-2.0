@@ -84,6 +84,8 @@ class UsageTracker:
                     kind: str = "", detail: str = "") -> str:
         """Log one prepared item. ``item`` may be a title string or a
         dict (``title`` / ``kind`` / ``detail`` keys honoured)."""
+        if not isinstance(item, (str, dict)):
+            raise TypeError("prep item must be a title string or dict")
         if isinstance(item, dict):
             data = dict(item)
             title = str(data.pop("title", "") or data.get("name") or "prep")

@@ -52,6 +52,9 @@ class WhyStore:
         #: Last durable-append failure (record() never claims a
         #: durability it did not achieve — this names the gap).
         self.last_append_error: str | None = None
+        #: Corrupt/torn lines skipped on load — counted and
+        #: named, never silently swallowed (wave 271).
+        self.corrupt_lines = 0
         self._records: list[dict[str, Any]] = []
         if self.path is not None and self.path.exists():
             self._load()
@@ -66,9 +69,12 @@ class WhyStore:
                 try:
                     record = json.loads(line)
                 except json.JSONDecodeError:
-                    continue  # a torn trailing line is skipped, not fatal
+                    self.corrupt_lines += 1
+                    continue  # torn line: counted, skipped, not fatal
                 if isinstance(record, dict) and record.get("id"):
                     self._records.append(record)
+                else:
+                    self.corrupt_lines += 1
         except OSError as exc:
             _log.warning("why store unreadable (%s) — starting empty", exc)
             self._records = []
@@ -132,7 +138,11 @@ class WhyStore:
                           "it may predate this store, or never have fired"}
 
     def recent(self, limit: int = 20) -> list[dict[str, Any]]:
-        return [dict(r) for r in self._records[-max(1, int(limit)):]]
+        if isinstance(limit, bool) or not isinstance(limit, int):
+            raise TypeError("limit must be an integer")
+        if limit <= 0:
+            return []  # 0 honoured, never laundered to 1
+        return [dict(r) for r in self._records[-limit:]]
 
     def __len__(self) -> int:
         return len(self._records)

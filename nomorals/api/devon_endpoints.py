@@ -679,6 +679,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/capability-ladder", "devon_capability_ladder"),
     ("GET", "/v1/devon/godtier", "devon_godtier"),
     ("POST", "/v1/devon/godtier", "devon_godtier"),
+    ("GET", "/v1/devon/autonomy", "devon_autonomy"),
+    ("POST", "/v1/devon/autonomy", "devon_autonomy"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -974,6 +976,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/capability-ladder": "Capability-ladder run/run_mission/record/daily_run/schedule_install/qa/proof/command/dispatch + missions/mission/gates/provider_gate/live_proof/claim_tiers/verdicts/velocity/history/store/schedule_spec/tech_radar/health/stats scoped reads (JSON {action, text, contains, name, missions, seed, hour, minute, window_days, stale_assumptions, adoption_lags_days, department_score, provider_probe, live_proof_records, record_history, full, apply, tenant_id, owner_id, limit, offset}; filters/probe records/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, seed/hour/minute/stale 0 honoured, local scores never minted as live capability without fresh live provider+deployment+surface proof, symlinked/corrupt ledger refused/unavailable never emptied or overwritten)",
     "GET /v1/devon/godtier": "Godtier status/home/actions/help/specialists/capabilities catalog reads paged (?action=specialists&limit=2; catalog reads create nothing and scan no tree, reply/items stripped on GET, counts only, provenance godtier organ, no path/text echoed)",
     "POST /v1/devon/godtier": "Godtier qa/proof/clear_cache/command/dispatch + summary/weakest/strongest/packages/package/modules/module/classes/layers/grades/contract/departments/department/work_queue/json/health/metrics/learning/targets/stats/store/cache scoped reads (JSON {action, text, contains, name, grade, layer, workers, min_modules, min_score, max_score, proof_modules, full, refresh, include_trivial, learning_stats, tenant_id, owner_id, limit, offset}; filters/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, workers=0 every machine lane and min_modules/min_score 0 honoured, scores are static proxies never capability proof with unknown labelled unknown, symlinked/corrupt learning ledger refused/unavailable never emptied or overwritten)",
+    "GET /v1/devon/autonomy": "Autonomy status/home/actions/help/specialists/capabilities/ladder catalog reads paged (?action=ladder&limit=2; catalog reads create nothing, reply/items stripped on GET, counts only, provenance autonomy organ, no path/text echoed)",
+    "POST /v1/devon/autonomy": "Autonomy why_record/preempt_log/usage_record/usage_used/usage_unused/command/dispatch + why_last/why/why_list/preemptions/usage/usage_rate/rhythm/should_fire/should_preempt/budget_check/interruption/power/department/health/metrics/learning/sizing/qa/store scoped reads (JSON {action, text, contains, firing_id, item_id, what_fired, evidence, victim, preempted_by, priority, current, incoming, title, organ, state, intensity, profile, force, busy, quiet_start, quiet_end, now, urgency, importance, ceiling_tokens, spent_tokens, tenant_id, owner_id, limit, offset}; content/filters/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, ceiling 0 unlimited and now/urgency 0 honoured, unknown priorities named never laundered, symlinked/corrupt store refused/unavailable never emptied or overwritten)",
     "GET /v1/devon/paper-reader": "Paper-reader status/home/actions/styles/list/show/findings/questions/cite reads paged (?action=list&limit=2&offset=2 | ?action=findings&reading_id=<id> | ?action=cite&reading_id=<id>&style=bibtex; stored readings only, reads create nothing and check no scholarly source, every finding quoted verbatim from the paper, unknown reading 404, provenance named)",
     "POST /v1/devon/paper-reader": "Paper-reader read/explain/ask/paraphrase/explain_span + reads (JSON {action, query, reading_id, question, text, style, limit, offset}; content actions POST-only so pasted text, a question or a span never rides a query string, read/explain ingest from the open-access or arXiv PDF, the abstract, pasted text or a local file and store the reading, ask logs the question, style apa|mla|chicago|bibtex, no paper/reading/span 404, question the paper does not cover 403, unwritable store 503, dead paper source 502)",
     "GET /v1/devon/paper-record": "Paper-record status/home/actions/intents/list/show/influential/feeds reads paged (?action=list&limit=2&offset=2 | ?action=influential&record_id=<id> | ?action=intents; stored records and watched topics only, reads create nothing and check no scholarly source, TLDR is Semantic Scholar's own or generated locally and stored, unknown record 404, provenance named)",
@@ -13428,6 +13432,59 @@ class DevonEndpoints:
             raise HttpError(status, str(out.get("error_kind") or "godtier_failed"), str(out.get("error") or "godtier failed")[:400])
         return 200, "application/json", _json_bytes(_godtier_public(out, include_content=is_post))
 
+    def h_devon_autonomy(self, request: Request) -> tuple[int, str, bytes]:
+        from types import SimpleNamespace
+        from nomorals.autonomy.query import (
+            GET_READS, autonomy_is_write, autonomy_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = {"action","text","args","contains","query","name","id","firing_id","item_id","what_fired","evidence","model","did","happened","victim","preempted_by","reason","victim_priority","incoming_priority","priority","current","incoming","kind","title","detail","note","organ","state","intensity","profile","quiet_hours","force","busy","quiet_start","quiet_end","now","ts","urgency","importance","interruptibility","deadline_ts","tz_offset","ceiling_tokens","ceiling_cost","ceiling_seconds","spent_tokens","spent_cost","spent_seconds","tenant_id","owner_id","actor_id","limit","offset"}
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(400, "bad_input", f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input", "action must be a string")
+        action = str(raw_action or "status").strip().lower().replace("-", "_")
+        if not is_post:
+            for name_ in allowed - {"action","limit","offset"}:
+                if name_ in src:
+                    raise HttpError(400, "bad_input", f"{name_} is POST-only and never rides a query string")
+            if autonomy_is_write(action) or action not in GET_READS:
+                raise HttpError(400, "bad_input", f"autonomy {action} is POST-only")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0), ("quiet_start", None), ("quiet_end", None)):
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                if default is not None: fields[name_] = default
+                continue
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer")
+            try: fields[name_] = int(raw)
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer") from None
+            if isinstance(raw, str) and str(fields[name_]) != raw.strip().lstrip("+"):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer")
+        for name_ in ("now","ts","urgency","importance","interruptibility","deadline_ts","tz_offset","ceiling_tokens","ceiling_cost","ceiling_seconds","spent_tokens","spent_cost","spent_seconds"):
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                continue
+            if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+                raise HttpError(400, "bad_input", f"{name_} must be a number")
+            fields[name_] = raw
+        for name_ in allowed - {"action","limit","offset","quiet_start","quiet_end","now","ts","urgency","importance","interruptibility","deadline_ts","tz_offset","ceiling_tokens","ceiling_cost","ceiling_seconds","spent_tokens","spent_cost","spent_seconds"}:
+            if name_ in src: fields[name_] = src.get(name_)
+        home = os.path.expanduser((os.environ.get("NM_HOME") or "").strip() or (os.environ.get("NOMORALS_HOME") or "").strip() or "~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(home_path=home),
+                                  actor="owner")
+        out = autonomy_query(action=action, context=context, **fields)
+        if not out.get("ok"):
+            status = {"bad_input":400,"not_found":404,"refused":403,"unavailable":503,"upstream":502}.get(str(out.get("error_kind")),502)
+            raise HttpError(status, str(out.get("error_kind") or "autonomy_failed"), str(out.get("error") or "autonomy failed")[:400])
+        return 200, "application/json", _json_bytes(_autonomy_public(out, include_content=is_post))
+
     def h_devon_family(self, request: Request) -> tuple[int, str, bytes]:
         # Wave 234: composed family query; GET reads only, add/revoke/role/item_add/item_share/item_delete/check/safety_set/export POST-only so a name, body, check text, term or export never rides a query string. Owner-context roster authority; root <home>/family (NM_FAMILY_ROOT honoured); reads create nothing; paths/terms never leave on GET.
         from types import SimpleNamespace
@@ -14849,6 +14906,27 @@ def _godtier_public(value: Any, *, include_content: bool) -> Any:
         return out
     if isinstance(value, list):
         return [_godtier_public(item, include_content=include_content) for item in value]
+    return value
+
+def _autonomy_public(value: Any, *, include_content: bool) -> Any:
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            if key in ("home", "root", "tenant_id",
+                       "owner_id", "api_key", "secret", "token",
+                       "password", "authorization"):
+                continue
+            if not include_content and key in ("reply", "items",
+                    "why", "preemption", "item", "usage_rate",
+                    "rhythm", "budget", "interruption", "power",
+                    "department_status", "health", "metrics",
+                    "learning", "sizing", "qa", "store",
+                    "commands", "surfaces"):
+                continue
+            out[key] = _autonomy_public(item, include_content=include_content)
+        return out
+    if isinstance(value, list):
+        return [_autonomy_public(item, include_content=include_content) for item in value]
     return value
 
 def _family_public(value: Any, *, include_content: bool) -> Any:

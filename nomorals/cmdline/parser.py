@@ -1724,7 +1724,7 @@ def _build_cmd_autonomy_47(sub: Any, _shared: dict[str, Any]) -> None:
     """Parser wiring for: autonomy."""
     autonomy = sub.add_parser("autonomy", aliases=CLI_ALIASES["autonomy"], help="Manage autonomous agent operations")
     autonomy.add_argument("action", nargs="?", default="status",
-                         choices=["status", "tick", "report", "enable", "disable", "budget", "on", "off", "ledger"],
+                         choices=["status", "tick", "report", "enable", "disable", "budget", "on", "off", "ledger", "why", "why_last", "why_list", "ladder", "specialists", "capabilities", "preemptions", "usage", "usage_rate", "rhythm", "store", "qa", "health", "metrics", "learning", "sizing", "department", "power", "actions", "help"],
                          help="Action to perform")
     autonomy.add_argument("--json", action="store_true", help="Output as JSON")
     autonomy.add_argument("--cap", default="",

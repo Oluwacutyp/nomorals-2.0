@@ -26,6 +26,18 @@ def _cmd_autonomy(args: argparse.Namespace, context: Any) -> int:
                                   autonomy_enabled, set_autonomy_enabled)
 
     action = getattr(args, "action", "status") or "status"
+    if action in ("why", "why_last", "why_list", "ladder",
+                  "specialists", "capabilities", "preemptions",
+                  "usage", "usage_rate", "rhythm", "store", "qa",
+                  "health", "metrics", "learning", "sizing",
+                  "department", "power", "actions", "help"):
+        # Wave 271 parity verbs; legacy verbs below keep shapes.
+        from ...autonomy.query import (autonomy_query,
+                                       format_autonomy_query)
+        out = autonomy_query(action, tenant_id="local-cli",
+                             owner_id="owner")
+        _emit(args, out, format_autonomy_query(out))
+        return 0 if out.get("ok") else 1
     if action == "status":
         enabled = autonomy_enabled(context)
         loop_status = CognitiveLoop(context).status()

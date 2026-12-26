@@ -53,6 +53,7 @@ __all__ = [
     # AA-35: the composition root that constructs the real satellites
     # and passes them to the unified scheduler.
     "wiring",
+    "query",
 ]
 
 # Tier 0: power-aware gate for organ ticks (new file, additive).

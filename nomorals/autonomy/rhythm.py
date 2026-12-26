@@ -68,7 +68,9 @@ class OwnerRhythm:
                  clock: Callable[[], float] | None = None) -> None:
         self.set_quiet_hours(quiet_start, quiet_end)
         self.set_intensity(intensity)
-        self.busy = bool(busy)
+        if not isinstance(busy, bool):
+            raise ValueError("busy must be a boolean")
+        self.busy = busy
         self._clock = clock or time.time
         #: Serendipity items held during quiet hours, oldest first.
         self._held: list[dict[str, Any]] = []
@@ -76,12 +78,18 @@ class OwnerRhythm:
     # ── configuration ────────────────────────────────────────────
 
     def set_quiet_hours(self, start: int, end: int) -> None:
+        if isinstance(start, bool) or isinstance(end, bool) \
+                or not isinstance(start, int) \
+                or not isinstance(end, int):
+            raise ValueError("quiet hours must be integer hours 0-23")
         if not (0 <= int(start) <= 23 and 0 <= int(end) <= 23):
             raise ValueError("quiet hours must be hours 0–23")
         self.quiet_start = int(start)
         self.quiet_end = int(end)
 
     def set_intensity(self, intensity: str) -> str:
+        if not isinstance(intensity, str):
+            raise ValueError("intensity must be a string")
         level = str(intensity or "normal").lower()
         if level not in INTENSITIES:
             raise ValueError(
@@ -90,7 +98,9 @@ class OwnerRhythm:
         return level
 
     def set_busy(self, busy: bool) -> bool:
-        self.busy = bool(busy)
+        if not isinstance(busy, bool):
+            raise ValueError("busy must be a boolean")
+        self.busy = busy
         return self.busy
 
     # ── queries ──────────────────────────────────────────────────

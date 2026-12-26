@@ -87,6 +87,9 @@ class PreemptionLog:
         self._clock = clock or time.time
         self._lock = threading.RLock()
         self.last_append_error: str | None = None
+        #: Corrupt/torn lines skipped on load — counted and
+        #: named, never silently swallowed (wave 271).
+        self.corrupt_lines = 0
         self._entries: list[dict[str, Any]] = []
         if self.path is not None and self.path.exists():
             self._load()
@@ -101,9 +104,12 @@ class PreemptionLog:
                 try:
                     record = json.loads(line)
                 except json.JSONDecodeError:
-                    continue  # torn trailing line: skipped, never fatal
+                    self.corrupt_lines += 1
+                    continue  # torn line: counted, skipped, not fatal
                 if isinstance(record, dict) and record.get("id"):
                     self._entries.append(record)
+                else:
+                    self.corrupt_lines += 1
         except OSError:
             self._entries = []
 

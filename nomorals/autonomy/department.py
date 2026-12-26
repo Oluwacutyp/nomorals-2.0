@@ -117,7 +117,8 @@ PROFILE_KINDS = ("termux", "mobile", "embedded", "vps", "pc",
 MODULES = (
     "budget", "coordinator", "department", "failures", "idle",
     "interruption", "knobs", "missions", "model_weakness",
-    "patterns", "power_aware", "preemption", "presence", "rhythm",
+    "patterns", "power_aware", "preemption", "presence", "query",
+    "rhythm",
     "unified", "usage", "weakness", "why", "wiring",
 )
 
@@ -280,6 +281,14 @@ SPECIALISTS: tuple[Specialist, ...] = (
         "nomorals.autonomy.knobs.knob_float",
         "Knob resolution (NaN/inf fall back, 0=unlimited) and the "
         "autonomy failure ledger (failures module)."),
+    Specialist(
+        "parity-query", "query", ("metrics", "doctor"),
+        ("validated-composition", "endpoint-cli-brain-parity"),
+        "nomorals.autonomy.query.autonomy_query",
+        "One validated parity surface over the whole organ: "
+        "catalog counts create nothing, store content and writes "
+        "tenant+owner scoped, corrupt/symlinked stores refused "
+        "and never emptied."),
     Specialist(
         "department", "department",
         ("parallel_dispatch", "learning", "metrics", "doctor"),
