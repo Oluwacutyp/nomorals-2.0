@@ -722,8 +722,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
     "GET /v1/devon/search-everything": "Federated search status/sources/search/retrieve/ask paged (?action=search&q=tide&sources=memory,books&fusion=rrf&limit=5&offset=5 | ?action=ask&text=search+everything+for+tide; provenance per hit, searched/skipped named, caps refused not clamped; private sources only with the bearer token, loopback/no-token is public-only audience_restricted)",
     "POST /v1/devon/search-everything": "Federated search (JSON {action, q, text, sources, types, fusion, mode, limit, offset, since, before, parallel, diversify, deadline_s}; private sources only with the bearer token, loopback/no-token public-only)",
-    "GET /v1/devon/expansion-planner": "Universal expansion planner status/gap_scan/departments/primitives/waves/plan/sequence/risk/coverage/verify/audit/verify_packet, originates departments beyond existing, silent_skips=0, plan is not bytes (?action=plan)",
-    "POST /v1/devon/expansion-planner": "Universal expansion planner + audit layer (JSON {action, goal, domains, existing_departments, existing_tools, candidates, scenarios, tasks, risks, receipt, recipient, expected_sha, packet, acknowledged}; dispatch over HTTP is receipt-only sealed_not_sent_no_sender, ack is not a fix, fixture never live)",
+    "GET /v1/devon/expansion-planner": "Universal expansion planner status/gap_scan/departments/primitives/waves/plan/sequence/risk/coverage/verify/audit/verify_packet/deliver_audit/verify_delivery/ack_delivery, originates departments beyond existing, silent_skips=0, plan is not bytes (?action=plan)",
+    "POST /v1/devon/expansion-planner": "Universal expansion planner + audit layer (JSON {action, goal, domains, existing_departments, existing_tools, candidates, scenarios, tasks, risks, receipt, recipient, expected_sha, packet, acknowledged}; dispatch/delivery over HTTP is receipt-only sealed_not_sent_no_sender/sealed_not_delivered_no_sender, ack is not a fix, delivery is not a fix, fixture never live)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
@@ -2778,8 +2778,9 @@ class DevonEndpoints:
 
         # GET carries plain words / action in the query; POST JSON
         # carries domains, candidates, scenarios, tasks and risks.
-        # No sender is injected over HTTP, so dispatch_audit seals and
-        # receipts only (sent=False); ack_audit never claims a fix.
+        # No sender is injected over HTTP, so dispatch_audit and
+        # deliver_audit seal and receipt only (sent/delivered=False);
+        # ack_audit/ack_delivery never claim a fix.
         # Caps and secret refusals live in the organ, never clamped
         # or echoed here. A plan receipt is not built bytes.
         params = dict(request.query)
@@ -2815,7 +2816,10 @@ class DevonEndpoints:
             expected_sha=params.get("expected_sha") or "",
             packet=params.get("packet") or "",
             acknowledged=params.get("acknowledged"),
-            acknowledged_by=params.get("acknowledged_by") or "")
+            acknowledged_by=params.get("acknowledged_by") or "",
+            prior_deliveries=params.get("prior_deliveries") or "",
+            delivery_receipt=params.get("delivery_receipt") or "",
+            dispatch_receipt=params.get("dispatch_receipt") or "")
         if not out.get("ok"):
             status = {"bad_input": 400,
                       "refused": 400}.get(

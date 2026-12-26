@@ -30,7 +30,8 @@ __all__ = ["register", "expansion_planner", "gap_scan",
            "originate_departments", "decompose_primitives",
            "plan_waves", "sequence_tasks", "risk_register",
            "scenario_coverage", "verify_receipt", "audit_plan",
-           "dispatch_audit", "ack_audit", "verify_audit_packet"]
+           "dispatch_audit", "ack_audit", "verify_audit_packet",
+           "deliver_audit", "verify_delivery", "ack_delivery"]
 
 MAX_DOMAINS = 200
 MAX_DEPARTMENTS = 200
@@ -966,10 +967,295 @@ def ack_audit(packet: Any = None, acknowledged: Any = None,
         "receipt_only": True})
 
 
+# --- Expansion audit delivery layer (successor on audit): deliver a
+# --- sealed audit packet through an injected sender only, verify the
+# --- delivery receipt by hash, and ack the delivery. Delivery is
+# --- transport evidence, never repair: delivered != fixed, ack !=
+# --- fixed, fixture != live, no sender means not delivered.
+
+def _cooldown(value: Any) -> int | dict[str, Any]:
+    try:
+        cooldown = int(value)
+    except (TypeError, ValueError):
+        return _err("bad_input", "cooldown_seconds must be int")
+    if isinstance(value, bool) or not 0 <= cooldown <= MAX_COOLDOWN:
+        return _err("refused", f"cooldown_seconds cap {MAX_COOLDOWN}")
+    return cooldown
+
+
+def _moment(value: Any) -> float | None | dict[str, Any]:
+    if isinstance(value, bool):
+        return _err("bad_input", "now must be epoch seconds")
+    try:
+        return float(value) if value not in (None, "") else None
+    except (TypeError, ValueError):
+        return _err("bad_input", "now must be epoch seconds")
+
+
+def _receipt_hash_ok(rec: dict[str, Any]) -> bool:
+    claimed = rec.get("receipt_hash")
+    if not isinstance(claimed, str) or not re.fullmatch(
+            r"[0-9a-f]{64}", claimed):
+        return False
+    body = {k: v for k, v in rec.items()
+            if k not in ("ok", "action", "receipt_hash")}
+    return _hash(body) == claimed
+
+
+def deliver_audit(packet: Any = None, recipient: Any = None,
+                  sender: Any = None,
+                  prior_deliveries: Any = None,
+                  cooldown_seconds: Any = 3600,
+                  now: Any = None, fixture: Any = False,
+                  dispatch_receipt: Any = None
+                  ) -> dict[str, Any]:
+    """Deliver a sealed audit packet via the injected sender only.
+
+    The packet seal is recomputed before anything is sent; a
+    tampered packet, a recipient whose mask does not match the
+    packet, a fixture packet presented as live, or a dispatch
+    receipt whose hash/packet/dedupe do not line up are all refused
+    named. The raw recipient never enters the envelope, packet, or
+    receipt -- the sender sees the masked label and owns routing.
+    Strict acceptance only: ``True``, ``{"accepted": True}``, or
+    ``{"delivered": True}``; truthy strings/ints are not delivery.
+    """
+    fx = _strict_bool(fixture, "fixture")
+    if isinstance(fx, dict):
+        return fx
+    verdict = verify_audit_packet(packet)
+    if not verdict.get("ok"):
+        return verdict
+    if not verdict["valid"]:
+        return _err("refused",
+                    "delivery refused: packet seal invalid: "
+                    + ",".join(verdict["critical"]))
+    pkt = _parse(packet, {})
+    if pkt.get("fixture") is True and fx is not True:
+        return _err("refused",
+                    "fixture packet cannot be delivered as live; "
+                    "fixture != live")
+    if pkt.get("fixture") not in (True, False):
+        return _err("refused",
+                    "packet fixture flag is not a strict boolean")
+    masked = pkt.get("recipient_masked")
+    if not isinstance(masked, str) or not masked:
+        return _err("refused", "packet carries no masked recipient")
+    if recipient not in (None, ""):
+        given = _mask_recipient(recipient)
+        if isinstance(given, dict):
+            return given
+        if given != masked:
+            return _err("refused",
+                        "recipient mask does not match packet; "
+                        "delivering to a different party than "
+                        "the packet was sealed for is refused")
+    dispatch_sent = None
+    if dispatch_receipt not in (None, ""):
+        try:
+            disp = _parse(dispatch_receipt, {})
+        except (ValueError, TypeError):
+            return _err("bad_input",
+                        "dispatch_receipt must be a JSON object")
+        if not isinstance(disp, dict) or not disp:
+            return _err("bad_input", "dispatch_receipt object required")
+        if _secret_scan(disp):
+            return _err("refused",
+                        "secret-bearing dispatch receipt refused, "
+                        "not echoed")
+        if not _receipt_hash_ok(disp):
+            return _err("refused",
+                        "dispatch receipt hash mismatch; delivery "
+                        "refused on an unverifiable dispatch")
+        disp_packet = disp.get("packet") or {}
+        if disp_packet.get("packet_hash") != pkt.get("packet_hash"):
+            return _err("refused",
+                        "dispatch receipt names a different packet")
+        if disp.get("dedupe_key") != pkt.get("dedupe_key"):
+            return _err("refused",
+                        "dispatch dedupe_key does not match packet")
+        if type(disp.get("sent")) is not bool:
+            return _err("refused",
+                        "dispatch sent flag is not a strict boolean")
+        dispatch_sent = disp["sent"]
+    cooldown = _cooldown(cooldown_seconds)
+    if isinstance(cooldown, dict):
+        return cooldown
+    moment = _moment(now)
+    if isinstance(moment, dict):
+        return moment
+    priors = _rows(prior_deliveries, MAX_PRIOR, "prior_deliveries")
+    if isinstance(priors, dict):
+        return priors
+    delivery_key = _hash({
+        "packet_hash": pkt["packet_hash"],
+        "recipient_masked": masked,
+        "kind": "expansion_audit_delivery"})
+    suppressed = None
+    for prior in priors:
+        if not isinstance(prior, dict):
+            return _err("bad_input",
+                        "prior_deliveries entries must be objects")
+        if prior.get("delivery_key") != delivery_key:
+            continue
+        if type(prior.get("delivered")) is not bool:
+            return _err("refused",
+                        "prior delivered flag is not a strict "
+                        "boolean; dedupe evidence unusable")
+        if prior["delivered"] is not True:
+            continue
+        sent_at = prior.get("delivered_at")
+        if moment is None or not isinstance(
+                sent_at, (int, float)) or isinstance(sent_at, bool):
+            suppressed = "duplicate_without_clock_evidence"
+            break
+        if 0 <= moment - float(sent_at) < cooldown:
+            suppressed = "duplicate_within_cooldown"
+            break
+    owed = list((pkt.get("audit") or {}).get(
+        "remediation_owed") or [])
+    envelope = {"kind": "expansion_audit_delivery_envelope",
+                "recipient_masked": masked,
+                "delivery_key": delivery_key,
+                "packet": pkt}
+    delivered, sender_error = False, None
+    if suppressed:
+        status = "suppressed_duplicate"
+    elif sender is None:
+        status = "sealed_not_delivered_no_sender"
+    elif not callable(sender):
+        return _err("bad_input", "sender must be callable or None")
+    elif fx or pkt.get("fixture") is True:
+        # Fixture delivery exercises seal/dedupe only; the sender
+        # is not called, so fixture can never pose as live.
+        status = "fixture_sealed_not_delivered"
+    else:
+        try:
+            result = sender(envelope)
+        except Exception as exc:  # sender failure named, not sent
+            result, sender_error = None, type(exc).__name__
+        accepted = result is True or (
+            isinstance(result, dict) and (
+                result.get("accepted") is True
+                or result.get("delivered") is True))
+        delivered = bool(accepted)
+        status = "delivered_sender_accepted" if delivered else \
+            "sender_did_not_accept"
+    return _receipt("deliver_audit", {
+        "kind": "expansion_audit_delivery",
+        "status": status, "delivered": delivered,
+        "sent": delivered,
+        "sender_error": sender_error,
+        "suppressed_reason": suppressed,
+        "recipient_masked": masked,
+        "packet_hash": pkt["packet_hash"],
+        "dedupe_key": pkt.get("dedupe_key"),
+        "delivery_key": delivery_key,
+        "dispatch_sent": dispatch_sent,
+        "delivered_at": moment if delivered else None,
+        "cooldown_seconds": cooldown,
+        "remediation_owed": owed,
+        "remediation_still_owed": bool(owed),
+        "fixture": fx or pkt.get("fixture") is True,
+        "fixed": False, "ack_is_fix": False,
+        "delivery_is_fix": False,
+        "receipt_only": True})
+
+
+def verify_delivery(receipt: Any = None) -> dict[str, Any]:
+    """Recompute a delivery receipt hash; claim inflation fails."""
+    try:
+        rec = _parse(receipt, {})
+    except (ValueError, TypeError):
+        return _err("bad_input", "receipt must be a JSON object")
+    if not isinstance(rec, dict) or not rec:
+        return _err("bad_input", "delivery receipt object required")
+    if _secret_scan(rec):
+        return _err("refused",
+                    "secret-bearing receipt refused, not echoed")
+    critical = []
+    if rec.get("kind") != "expansion_audit_delivery":
+        critical.append("not_a_delivery_receipt")
+    if not _receipt_hash_ok(rec):
+        critical.append("receipt_hash_mismatch")
+    for flag in ("delivered", "sent", "fixture", "fixed",
+                 "ack_is_fix", "delivery_is_fix", "live", "built",
+                 "plan_is_bytes"):
+        if type(rec.get(flag)) is not bool:
+            critical.append(f"{flag}_not_strict_bool")
+    if rec.get("fixed") is True:
+        critical.append("delivery_claims_fixed")
+    if rec.get("ack_is_fix") is True:
+        critical.append("ack_claimed_as_fix")
+    if rec.get("delivery_is_fix") is True:
+        critical.append("delivery_claimed_as_fix")
+    if rec.get("live") is True or rec.get("built") is True:
+        critical.append("delivery_claims_live_or_built")
+    if rec.get("fixture") is True and rec.get("delivered") is True:
+        critical.append("fixture_claimed_delivered_live")
+    if rec.get("delivered") is True and rec.get("status") != \
+            "delivered_sender_accepted":
+        critical.append("delivered_without_sender_acceptance")
+    if rec.get("delivered") is not rec.get("sent"):
+        critical.append("delivered_sent_disagree")
+    if rec.get("silent_skips") != 0:
+        critical.append("silent_skips_nonzero")
+    if not isinstance(rec.get("packet_hash"), str) or \
+            not re.fullmatch(r"[0-9a-f]{64}",
+                             rec.get("packet_hash") or ""):
+        critical.append("packet_hash_missing_or_malformed")
+    return {"ok": True, "action": "verify_delivery",
+            "valid": not critical, "critical": critical,
+            "packet_hash": rec.get("packet_hash"),
+            "delivered": rec.get("delivered") is True,
+            "live": False, "fixture": False,
+            "plan_is_bytes": False, "built": False,
+            "fixed": False, "ack_is_fix": False,
+            "delivery_is_fix": False, "silent_skips": 0}
+
+
+def ack_delivery(delivery_receipt: Any = None,
+                 acknowledged: Any = None,
+                 acknowledged_by: Any = None) -> dict[str, Any]:
+    """Ack a verified delivery. Ack is not a fix, ever."""
+    ack = _strict_bool(acknowledged, "acknowledged")
+    if isinstance(ack, dict):
+        return ack
+    verdict = verify_delivery(delivery_receipt)
+    if not verdict.get("ok"):
+        return verdict
+    if not verdict["valid"]:
+        return _err("refused",
+                    "ack refused: delivery receipt invalid: "
+                    + ",".join(verdict["critical"]))
+    rec = _parse(delivery_receipt, {})
+    masked = _mask_recipient(acknowledged_by) \
+        if acknowledged_by else "***"
+    if isinstance(masked, dict):
+        return masked
+    owed = list(rec.get("remediation_owed") or [])
+    return _receipt("ack_delivery", {
+        "kind": "expansion_audit_delivery_ack",
+        "packet_hash": rec.get("packet_hash"),
+        "delivery_key": rec.get("delivery_key"),
+        "delivered": rec.get("delivered") is True,
+        "acknowledged": ack,
+        "acknowledged_by_masked": masked,
+        "fixed": False, "ack_is_fix": False,
+        "delivery_is_fix": False,
+        "remediation_owed": owed,
+        "remediation_still_owed": bool(owed),
+        "next": "remediation receipts owed; delivery and ack "
+                "close nothing" if owed else
+                "no critical remediation owed; ack recorded",
+        "receipt_only": True})
+
+
 _ACTIONS = ("status", "gap_scan", "departments", "primitives",
             "waves", "plan", "sequence", "risk", "coverage",
             "verify", "audit", "dispatch_audit", "ack_audit",
-            "verify_packet")
+            "verify_packet", "deliver_audit", "verify_delivery",
+            "ack_delivery")
 
 
 def expansion_planner(action: str = "status", query: str = "",
@@ -989,7 +1275,10 @@ def expansion_planner(action: str = "status", query: str = "",
                       expected_sha: Any = None,
                       packet: Any = None,
                       acknowledged: Any = None,
-                      acknowledged_by: Any = None
+                      acknowledged_by: Any = None,
+                      prior_deliveries: Any = None,
+                      delivery_receipt: Any = None,
+                      dispatch_receipt: Any = None
                       ) -> dict[str, Any]:
     act = (action or "status").strip().lower().replace("-", "_")
     q = (query or "").strip().lower()
@@ -1008,7 +1297,14 @@ def expansion_planner(action: str = "status", query: str = "",
             act = "sequence"
         elif "risk" in q:
             act = "risk"
-        elif "audit" in q and "ack" in q:
+        elif "audit" in q and "deliver" in q and \
+                (" ack" in q or "acknowledg" in q):
+            act = "ack_delivery"
+        elif "audit" in q and "deliver" in q and "verify" in q:
+            act = "verify_delivery"
+        elif "audit" in q and "deliver" in q:
+            act = "deliver_audit"
+        elif "audit" in q and (" ack" in q or "acknowledg" in q):
             act = "ack_audit"
         elif "audit" in q and ("dispatch" in q or "send" in q):
             act = "dispatch_audit"
@@ -1058,6 +1354,15 @@ def expansion_planner(action: str = "status", query: str = "",
         return ack_audit(packet, acknowledged, acknowledged_by)
     if act == "verify_packet":
         return verify_audit_packet(packet)
+    if act == "deliver_audit":
+        return deliver_audit(
+            packet, recipient, sender, prior_deliveries,
+            cooldown_seconds, now, fixture, dispatch_receipt)
+    if act == "verify_delivery":
+        return verify_delivery(delivery_receipt)
+    if act == "ack_delivery":
+        return ack_delivery(delivery_receipt, acknowledged,
+                            acknowledged_by)
     if act == "plan":
         gap = gap_scan(domains, existing_departments,
                        existing_tools, goals)
@@ -1140,7 +1445,13 @@ def register(registry: Any) -> None:
             "through an injected sender with dedupe/cooldown "
             "(no sender or fixture means sent=False, receipt-"
             "only), ack_audit records acknowledgement which is "
-            "never a fix, verify_packet recomputes the seal."),
+            "never a fix, verify_packet recomputes the seal, plus "
+            "the delivery layer: deliver_audit delivers a sealed "
+            "packet only through an injected sender (masked, "
+            "dedupe/cooldown, strict acceptance, fixture never "
+            "delivered live), verify_delivery recomputes the "
+            "delivery receipt hash, ack_delivery acks a verified "
+            "delivery and is still never a fix."),
         capability=Capability.VERIFY_RUN,
         action_capabilities={name: Capability.VERIFY_RUN
                              for name in _ACTIONS},
@@ -1156,11 +1467,15 @@ def register(registry: Any) -> None:
         parameters={
             "action": "str — status|gap_scan|departments|primitives|"
                       "waves|plan|sequence|risk|coverage|verify|"
-                      "audit|dispatch_audit|ack_audit|verify_packet",
+                      "audit|dispatch_audit|ack_audit|verify_packet|"
+                      "deliver_audit|verify_delivery|ack_delivery",
             "receipt": "JSON expansion receipt to audit",
             "recipient": "str — masked in every packet/receipt",
             "expected_sha": "str — must prefix receipt_hash",
             "packet": "JSON sealed audit packet",
+            "delivery_receipt": "JSON delivery receipt to verify/ack",
+            "prior_deliveries": "JSON list [{delivery_key, "
+                                "delivered, delivered_at}]",
             "query": "str — plain words",
             "goal": "str",
             "domains": "JSON list of wanted domains",
@@ -1186,10 +1501,14 @@ def register(registry: Any) -> None:
                                expected_sha: str = "",
                                packet: str = "",
                                acknowledged: Any = None,
-                               acknowledged_by: str = ""
+                               acknowledged_by: str = "",
+                               prior_deliveries: str = "",
+                               delivery_receipt: str = "",
+                               dispatch_receipt: str = ""
                                ) -> dict[str, Any]:
-        # No sender on the registry surface: dispatch_audit here
-        # seals and receipts only, sent=False, by construction.
+        # No sender on the registry surface: dispatch_audit and
+        # deliver_audit here seal and receipt only, sent/delivered
+        # False, by construction.
         return expansion_planner(
             action=action, query=query, goal=goal, domains=domains,
             existing_departments=existing_departments,
@@ -1198,4 +1517,7 @@ def register(registry: Any) -> None:
             receipt=receipt, recipient=recipient,
             expected_sha=expected_sha, packet=packet,
             acknowledged=acknowledged,
-            acknowledged_by=acknowledged_by)
+            acknowledged_by=acknowledged_by,
+            prior_deliveries=prior_deliveries,
+            delivery_receipt=delivery_receipt,
+            dispatch_receipt=dispatch_receipt)

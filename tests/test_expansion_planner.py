@@ -439,3 +439,267 @@ class ExpansionAuditTests(unittest.TestCase):
         for act in ("audit", "dispatch_audit", "ack_audit",
                     "verify_packet"):
             self.assertIn(act, status["actions"])
+
+
+class ExpansionAuditDeliveryTests(unittest.TestCase):
+    def _packet(self, **kw):
+        plan = expansion_planner(
+            action="plan", goal="g", domains=["legal"],
+            existing_departments=["music"])
+        disp = expansion_planner(
+            action="dispatch_audit", receipt=plan,
+            recipient="ops@example.com", **kw)
+        return plan, disp
+
+    def test_deliver_no_sender_receipt_only_masked(self):
+        _, disp = self._packet()
+        out = expansion_planner(
+            action="deliver_audit", packet=disp["packet"])
+        self.assertTrue(out["ok"])
+        self.assertFalse(out["delivered"])
+        self.assertFalse(out["sent"])
+        self.assertEqual(out["status"],
+                         "sealed_not_delivered_no_sender")
+        self.assertEqual(out["recipient_masked"],
+                         "o***@example.com")
+        self.assertNotIn("ops@", json.dumps(out))
+        self.assertFalse(out["fixed"])
+        self.assertFalse(out["delivery_is_fix"])
+        verdict = expansion_planner(
+            action="verify_delivery", delivery_receipt=out)
+        self.assertTrue(verdict["valid"])
+
+    def test_deliver_injected_sender_strict_accept(self):
+        _, disp = self._packet()
+        seen = []
+        out = expansion_planner(
+            action="deliver_audit", packet=disp["packet"],
+            recipient="ops@example.com", now=1000,
+            sender=lambda env: seen.append(env) or True)
+        self.assertTrue(out["delivered"])
+        self.assertEqual(out["status"],
+                         "delivered_sender_accepted")
+        self.assertEqual(seen[0]["recipient_masked"],
+                         "o***@example.com")
+        self.assertNotIn("ops@", json.dumps(seen))
+        self.assertEqual(out["delivered_at"], 1000)
+        for bad in ({"accepted": "yes"}, {"delivered": 1}, 1,
+                    "true"):
+            out = expansion_planner(
+                action="deliver_audit", packet=disp["packet"],
+                now=1000, sender=lambda env, b=bad: b)
+            self.assertFalse(out["delivered"], bad)
+        out = expansion_planner(
+            action="deliver_audit", packet=disp["packet"],
+            now=1000, sender=lambda env: {"delivered": True})
+        self.assertTrue(out["delivered"])
+
+    def test_deliver_sender_failure_named_not_delivered(self):
+        _, disp = self._packet()
+        def boom(env):
+            raise RuntimeError("down")
+        out = expansion_planner(
+            action="deliver_audit", packet=disp["packet"],
+            sender=boom)
+        self.assertFalse(out["delivered"])
+        self.assertEqual(out["sender_error"], "RuntimeError")
+
+    def test_deliver_recipient_mismatch_refused(self):
+        _, disp = self._packet()
+        out = expansion_planner(
+            action="deliver_audit", packet=disp["packet"],
+            recipient="lead@example.com",
+            sender=lambda env: True)
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["error_kind"], "refused")
+
+    def test_deliver_tampered_packet_refused_hash(self):
+        _, disp = self._packet()
+        pkt = dict(disp["packet"], fixed=True)
+        out = expansion_planner(
+            action="deliver_audit", packet=pkt,
+            sender=lambda env: True)
+        self.assertFalse(out["ok"])
+        self.assertIn("packet_hash_mismatch", out["error"])
+
+    def test_deliver_dispatch_receipt_hash_verified(self):
+        _, disp = self._packet()
+        out = expansion_planner(
+            action="deliver_audit", packet=disp["packet"],
+            dispatch_receipt=disp, now=1000,
+            sender=lambda env: True)
+        self.assertTrue(out["delivered"])
+        self.assertFalse(out["dispatch_sent"])
+        forged = dict(disp, sent=True)
+        out = expansion_planner(
+            action="deliver_audit", packet=disp["packet"],
+            dispatch_receipt=forged, sender=lambda env: True)
+        self.assertFalse(out["ok"])
+        self.assertIn("hash mismatch", out["error"])
+
+    def test_deliver_dedupe_cooldown(self):
+        _, disp = self._packet()
+        first = expansion_planner(
+            action="deliver_audit", packet=disp["packet"],
+            now=1000, sender=lambda env: True)
+        self.assertTrue(first["delivered"])
+        calls = []
+        second = expansion_planner(
+            action="deliver_audit", packet=disp["packet"],
+            now=2000, cooldown_seconds=3600,
+            prior_deliveries=[{
+                "delivery_key": first["delivery_key"],
+                "delivered": True,
+                "delivered_at": first["delivered_at"]}],
+            sender=lambda env: calls.append(env) or True)
+        self.assertFalse(second["delivered"])
+        self.assertEqual(second["status"], "suppressed_duplicate")
+        self.assertEqual(calls, [])
+        # Duplicate without clock evidence also suppresses.
+        third = expansion_planner(
+            action="deliver_audit", packet=disp["packet"],
+            prior_deliveries=[{
+                "delivery_key": first["delivery_key"],
+                "delivered": True, "delivered_at": 1000}],
+            sender=lambda env: True)
+        self.assertEqual(third["suppressed_reason"],
+                         "duplicate_without_clock_evidence")
+        # After cooldown, delivery may happen again.
+        fourth = expansion_planner(
+            action="deliver_audit", packet=disp["packet"],
+            now=100000, cooldown_seconds=3600,
+            prior_deliveries=[{
+                "delivery_key": first["delivery_key"],
+                "delivered": True, "delivered_at": 1000}],
+            sender=lambda env: True)
+        self.assertTrue(fourth["delivered"])
+        # Non-strict prior delivered flag is unusable evidence.
+        bad = expansion_planner(
+            action="deliver_audit", packet=disp["packet"],
+            now=100000,
+            prior_deliveries=[{
+                "delivery_key": first["delivery_key"],
+                "delivered": "yes", "delivered_at": 1000}],
+            sender=lambda env: True)
+        self.assertFalse(bad["ok"])
+
+    def test_deliver_fixture_never_live(self):
+        _, disp = self._packet(fixture=True)
+        calls = []
+        out = expansion_planner(
+            action="deliver_audit", packet=disp["packet"],
+            fixture=True,
+            sender=lambda env: calls.append(env) or True)
+        self.assertFalse(out["delivered"])
+        self.assertEqual(out["status"],
+                         "fixture_sealed_not_delivered")
+        self.assertEqual(calls, [])
+        self.assertTrue(out["fixture"])
+        self.assertFalse(out["live"])
+        # Fixture packet presented as live delivery is refused.
+        out = expansion_planner(
+            action="deliver_audit", packet=disp["packet"],
+            sender=lambda env: True)
+        self.assertFalse(out["ok"])
+        # Strict-bool fixture only.
+        _, disp2 = self._packet()
+        out = expansion_planner(
+            action="deliver_audit", packet=disp2["packet"],
+            fixture="true", sender=lambda env: True)
+        self.assertFalse(out["ok"])
+
+    def test_verify_delivery_tamper_and_claims(self):
+        _, disp = self._packet()
+        out = expansion_planner(
+            action="deliver_audit", packet=disp["packet"],
+            now=1000, sender=lambda env: True)
+        verdict = expansion_planner(
+            action="verify_delivery", delivery_receipt=out)
+        self.assertTrue(verdict["valid"])
+        self.assertTrue(verdict["delivered"])
+        self.assertFalse(verdict["fixed"])
+        forged = dict(out, fixed=True)
+        verdict = expansion_planner(
+            action="verify_delivery", delivery_receipt=forged)
+        self.assertFalse(verdict["valid"])
+        self.assertIn("receipt_hash_mismatch", verdict["critical"])
+        self.assertIn("delivery_claims_fixed", verdict["critical"])
+        forged = dict(out, delivered="yes")
+        verdict = expansion_planner(
+            action="verify_delivery", delivery_receipt=forged)
+        self.assertIn("delivered_not_strict_bool",
+                      verdict["critical"])
+
+    def test_ack_delivery_is_not_a_fix(self):
+        plan = expansion_planner(
+            action="plan", goal="g", domains=["legal"],
+            existing_departments=["music"])
+        plan = dict(plan, silent_skips=3)
+        import hashlib as _h
+        body = {k: v for k, v in plan.items()
+                if k not in ("ok", "action", "receipt_hash")}
+        plan["receipt_hash"] = _h.sha256(json.dumps(
+            body, sort_keys=True,
+            separators=(",", ":")).encode()).hexdigest()
+        disp = expansion_planner(
+            action="dispatch_audit", receipt=plan,
+            recipient="ops@example.com")
+        delivery = expansion_planner(
+            action="deliver_audit", packet=disp["packet"],
+            now=1000, sender=lambda env: True)
+        self.assertTrue(delivery["delivered"])
+        self.assertTrue(delivery["remediation_still_owed"])
+        ack = expansion_planner(
+            action="ack_delivery", delivery_receipt=delivery,
+            acknowledged=True,
+            acknowledged_by="lead@example.com")
+        self.assertTrue(ack["ok"])
+        self.assertTrue(ack["acknowledged"])
+        self.assertTrue(ack["delivered"])
+        self.assertFalse(ack["fixed"])
+        self.assertFalse(ack["ack_is_fix"])
+        self.assertFalse(ack["delivery_is_fix"])
+        self.assertTrue(ack["remediation_still_owed"])
+        self.assertIn("silent_skips_nonzero",
+                      ack["remediation_owed"])
+        self.assertEqual(ack["acknowledged_by_masked"],
+                         "l***@example.com")
+        self.assertNotIn("lead@", json.dumps(ack))
+
+    def test_ack_delivery_strict_bool_and_tamper(self):
+        _, disp = self._packet()
+        delivery = expansion_planner(
+            action="deliver_audit", packet=disp["packet"],
+            now=1000, sender=lambda env: True)
+        out = expansion_planner(
+            action="ack_delivery", delivery_receipt=delivery,
+            acknowledged="yes")
+        self.assertFalse(out["ok"])
+        forged = dict(delivery, delivered=False)
+        out = expansion_planner(
+            action="ack_delivery", delivery_receipt=forged,
+            acknowledged=True)
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["error_kind"], "refused")
+
+    def test_delivery_secret_refused_not_echoed(self):
+        _, disp = self._packet()
+        out = expansion_planner(
+            action="deliver_audit", packet=disp["packet"],
+            recipient="api_key=" + chr(39)
+            + "supersecretvalue123" + chr(39),
+            sender=lambda env: True)
+        self.assertFalse(out["ok"])
+        self.assertNotIn("supersecretvalue123", json.dumps(out))
+
+    def test_delivery_plain_words_and_status(self):
+        _, disp = self._packet()
+        out = expansion_planner(
+            query="deliver the expansion audit packet",
+            packet=disp["packet"])
+        self.assertEqual(out["action"], "deliver_audit")
+        self.assertFalse(out["delivered"])
+        status = expansion_planner()
+        for act in ("deliver_audit", "verify_delivery",
+                    "ack_delivery"):
+            self.assertIn(act, status["actions"])
