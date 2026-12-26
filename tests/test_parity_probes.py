@@ -11,7 +11,10 @@ import threading
 import unittest
 
 from nomorals.tools.parity_probes import (
-    _doh_cache_clear, _doh_cache_observability,
+    _doh_alert_ack, _doh_alert_ack_chain_verify,
+    _doh_alert_digest, _doh_alert_evaluate,
+    _doh_alert_status, _doh_cache_clear,
+    _doh_cache_observability,
     _doh_cache_stats, _public_host,
     _public_host_detail, classify_url, download_plan,
     parity_probes)
@@ -696,3 +699,353 @@ class DohObservabilityTests(unittest.TestCase):
             organ._DOH_EVENTS = saved
         _doh_cache_clear()
         self.assertEqual(self.obs()["events"], [])
+
+
+class DohAlertingTests(unittest.TestCase):
+    """DoH alerting over observability: threshold rules, closed
+    vocabulary, dedupe/cooldown, hash-chained acks (ack is not
+    fixed), escaped digest-only delivery, status surface.
+    Mirrored verbatim in the sibling organ's suite."""
+
+    def setUp(self):
+        _doh_cache_clear()
+        self.now = [1000.0]
+        self.clock = lambda: self.now[0]
+        self.fake = lambda h: ["198.18.192.219"]
+        self.recorded = [0]
+
+    def event(self, kind, reason, at=None, host="example.com",
+              seq=None):
+        self.recorded[0] += 1
+        return {"seq": seq or self.recorded[0], "kind": kind,
+                "host_hash": hashlib.sha256(
+                    host.encode()).hexdigest()[:16],
+                "families": [4], "reason_kind": reason,
+                "at_monotonic": self.now[0] if at is None else at}
+
+    def snap(self, events, basis=None):
+        self.recorded[0] += 1
+        return {"events": events, "events_recorded":
+                self.recorded[0],
+                "hit_ratio_basis": basis or {
+                    "hits": 0, "misses": 0, "negative_hits": 0}}
+
+    def evaluate(self, events, basis=None, now=None):
+        return _doh_alert_evaluate(
+            now=self.now[0] if now is None else now,
+            observability=self.snap(events, basis))
+
+    def fired_rules(self, result):
+        return {row["rule_id"] for row in result["fired"]}
+
+    def test_threshold_rules_fire_at_threshold_not_below(self):
+        cases = [
+            ("private_reanswer", "private_reanswer", 1),
+            ("verification_failed", "verification_failed", 3),
+            ("pin_mismatch", "pin_mismatch", 2),
+            ("cap_refusal", "cap_refusal", 3)]
+        for kind, reason, threshold in cases:
+            _doh_cache_clear()
+            below = [self.event(kind, reason)
+                     for _ in range(threshold - 1)]
+            self.assertNotIn(kind, self.fired_rules(
+                self.evaluate(below)), kind)
+            at = [self.event(kind, reason)
+                  for _ in range(threshold)]
+            result = self.evaluate(at)
+            self.assertIn(kind, self.fired_rules(result), kind)
+            alert = next(row for row in result["fired"]
+                         if row["rule_id"] == kind)
+            self.assertEqual(alert["observed_count"], threshold)
+            self.assertEqual(alert["threshold"], threshold)
+            self.assertEqual(
+                alert["delivery"],
+                "digest_only_no_external_send")
+            self.assertFalse(alert["fixed"])
+            self.assertFalse(alert["resolved"])
+        # Refusal spike counts refusal-reason events (negative
+        # hits serving a refusal included), 5 in the window.
+        _doh_cache_clear()
+        four = [self.event("negative_hit", "unknown_refusal")
+                for _ in range(4)]
+        self.assertNotIn("refusal_spike", self.fired_rules(
+            self.evaluate(four)))
+        five = [self.event("negative_hit", "unknown_refusal")
+                for _ in range(5)]
+        result = self.evaluate(five)
+        self.assertEqual(self.fired_rules(result),
+                         {"refusal_spike"})
+        self.assertEqual(result["fired"][0]["basis"]
+                         ["basis_kind"],
+                         "refusal_reason_events_in_window")
+        # private_reanswer is the critical rule.
+        _doh_cache_clear()
+        result = self.evaluate([self.event(
+            "private_reanswer", "private_reanswer")])
+        self.assertEqual(result["fired"][0]["severity"],
+                         "critical")
+
+    def test_hit_ratio_floor_needs_denominator_basis(self):
+        # Ratio 0 but denominator 9 < 10: insufficient basis,
+        # named silence rather than an alert on thin data.
+        result = self.evaluate([], basis={
+            "hits": 0, "misses": 9, "negative_hits": 0})
+        self.assertNotIn("hit_ratio_floor",
+                         self.fired_rules(result))
+        result = self.evaluate([], basis={
+            "hits": 1, "misses": 8, "negative_hits": 1})
+        self.assertIn("hit_ratio_floor",
+                      self.fired_rules(result))
+        alert = result["fired"][0]
+        self.assertEqual(alert["observed_value"], 0.1)
+        self.assertEqual(alert["basis"]["denominator"], 10)
+        self.assertEqual(alert["basis"]["min_denominator"], 10)
+        self.assertEqual(
+            alert["basis"]["basis_kind"],
+            "hits/(hits+misses+negative_hits)")
+        self.assertIsNone(alert["window_s"])
+        # Exactly at the floor is not below it.
+        _doh_cache_clear()
+        result = self.evaluate([], basis={
+            "hits": 2, "misses": 8, "negative_hits": 0})
+        self.assertNotIn("hit_ratio_floor",
+                         self.fired_rules(result))
+
+    def test_window_bounds_and_future_events_never_count(self):
+        stale = [self.event("private_reanswer",
+                            "private_reanswer", at=699.0)]
+        self.assertEqual(self.evaluate(stale)["fired"], [])
+        boundary = [self.event("private_reanswer",
+                               "private_reanswer", at=700.0)]
+        self.assertEqual(self.evaluate(boundary)["fired"], [])
+        future = [self.event("private_reanswer",
+                             "private_reanswer", at=1010.0)]
+        self.assertEqual(self.evaluate(future)["fired"], [])
+        fresh = [self.event("private_reanswer",
+                            "private_reanswer", at=701.0)]
+        self.assertIn("private_reanswer", self.fired_rules(
+            self.evaluate(fresh)))
+
+    def test_dedupe_cooldown_suppression_and_refire(self):
+        events = [self.event("private_reanswer",
+                             "private_reanswer")]
+        snapshot = self.snap(events)
+        first = _doh_alert_evaluate(
+            now=self.now[0], observability=snapshot)
+        self.assertEqual(len(first["fired"]), 1)
+        # Same snapshot again (repeated status poll): deduped,
+        # no refire and no suppression inflation.
+        again = _doh_alert_evaluate(
+            now=self.now[0], observability=snapshot)
+        self.assertEqual(again["fired"], [])
+        self.assertEqual(again["deduped_rules"],
+                         ["private_reanswer"])
+        self.assertEqual(again["conditions_active"],
+                         ["private_reanswer"])
+        status = _doh_alert_status(
+            now=self.now[0], observability=snapshot)
+        self.assertEqual(status["suppressed_by_rule"], {})
+        # New data inside the cooldown: suppressed and counted.
+        self.now[0] += 60.0
+        result = self.evaluate([self.event(
+            "private_reanswer", "private_reanswer")])
+        self.assertEqual(result["fired"], [])
+        self.assertEqual(result["suppressed"][0]
+                         ["suppressed_count"], 1)
+        self.assertEqual(result["suppressed"][0]
+                         ["cooldown_until_monotonic"], 1900.0)
+        # After the cooldown, new data refires.
+        self.now[0] = 1900.0
+        result = self.evaluate([self.event(
+            "private_reanswer", "private_reanswer")])
+        self.assertEqual(len(result["fired"]), 1)
+        status = _doh_alert_status(
+            now=self.now[0],
+            observability=self.snap([]))
+        self.assertEqual(status["alerts_total_fired"], 2)
+        self.assertEqual(status["suppressed_by_rule"],
+                         {"private_reanswer": 1})
+
+    def test_ack_receipts_hash_chained_and_never_fixed(self):
+        result = self.evaluate(
+            [self.event("private_reanswer", "private_reanswer")]
+            + [self.event("cap_refusal", "entry_cap")
+               for _ in range(3)])
+        self.assertEqual(self.fired_rules(result),
+                         {"private_reanswer", "cap_refusal"})
+        ids = [row["alert_id"] for row in result["fired"]]
+        first = _doh_alert_ack(ids[0], now=self.now[0])
+        self.assertTrue(first["ok"])
+        self.assertFalse(first["already_acked"])
+        self.assertEqual(first["meaning"],
+                         "acknowledged_not_fixed")
+        self.assertFalse(first["fixed"])
+        second = _doh_alert_ack(
+            ids[1], actor_kind="reviewer", now=self.now[0] + 1)
+        self.assertEqual(second["receipt"]["prev_hash"],
+                         first["receipt"]["receipt_hash"])
+        self.assertTrue(_doh_alert_ack_chain_verify())
+        # Re-ack is idempotent: same receipt, no new chain entry.
+        repeat = _doh_alert_ack(ids[0], now=self.now[0] + 2)
+        self.assertTrue(repeat["already_acked"])
+        self.assertEqual(repeat["receipt"]["receipt_hash"],
+                         first["receipt"]["receipt_hash"])
+        # Unknown alert / actor refuse by closed name.
+        self.assertEqual(
+            _doh_alert_ack("0" * 16)["error_kind"],
+            "unknown_alert")
+        self.assertEqual(
+            _doh_alert_ack(ids[0], actor_kind="mallory")
+            ["error_kind"], "unknown_actor_kind")
+        # Acked alerts stay listed, unresolved and not fixed.
+        status = _doh_alert_status(
+            now=self.now[0], observability=self.snap([]))
+        self.assertEqual(len(status["ack_receipts"]), 2)
+        self.assertTrue(status["ack_chain_valid"])
+        self.assertEqual(status["ack_meaning"],
+                         "acknowledged_not_fixed")
+        for alert in status["alerts"]:
+            self.assertTrue(alert["acked"])
+            self.assertFalse(alert["resolved"])
+            self.assertFalse(alert["fixed"])
+
+    def test_poisoned_snapshot_cannot_leak_into_alerts(self):
+        poisoned = [{
+            "seq": 1, "kind": "private_reanswer",
+            "host_hash": "evil.example.com<script>",
+            "families": [4],
+            "reason_kind": "raw reason 10.0.0.1 <b>x</b>",
+            "at_monotonic": self.now[0]}]
+        result = self.evaluate(poisoned)
+        self.assertEqual(result["fired"], [])
+        # A valid event with a raw reason coerces to the closed
+        # vocabulary; no hostname/address/raw text anywhere.
+        event = self.event("private_reanswer",
+                           "private_reanswer")
+        event["reason_kind"] = "non-public 10.0.0.1 evil.test"
+        result = self.evaluate([event])
+        self.assertEqual(result["fired"][0]["reason_kinds"],
+                         ["unknown_refusal"])
+        status = _doh_alert_status(
+            now=self.now[0], observability=self.snap([]))
+        blob = json.dumps(status) + _doh_alert_digest(
+            status=status)["text"]
+        for leaked in ("example.com", "10.0.0.1", "evil.test",
+                       "<script>", "non-public"):
+            self.assertNotIn(leaked, blob)
+
+    def test_digest_render_escaped_and_digest_only(self):
+        crafted = {"alerts": [{
+            "rule_id": '"><script>alert(1)</script>',
+            "severity": "critical\"><svg",
+            "observed_count": 3, "threshold": 1,
+            "window_s": 300.0,
+            "host_hashes": ['"><script>alert(2)</script>'],
+            "reason_kinds": ["<b>private_reanswer</b>"],
+            "acked": False}]}
+        digest = _doh_alert_digest(status=crafted)
+        self.assertEqual(digest["delivery"],
+                         "digest_only_no_external_send")
+        self.assertNotIn("<script>", digest["text"])
+        self.assertNotIn("<svg", digest["text"])
+        self.assertIn("&lt;script&gt;", digest["text"])
+        self.assertIn("rule=unknown_rule", digest["text"])
+        self.assertIn("fixed=false", digest["text"])
+        self.assertIn(
+            "delivery=digest_only_no_external_send",
+            digest["text"])
+        empty = _doh_alert_digest(status={"alerts": []})
+        self.assertEqual(empty["alert_count"], 0)
+        self.assertIn("no doh alerts fired", empty["text"])
+
+    def test_status_surface_rules_closed_vocab_and_clear(self):
+        self.evaluate([self.event("private_reanswer",
+                                  "private_reanswer")])
+        status = _doh_alert_status(
+            now=self.now[0], observability=self.snap([]))
+        self.assertEqual(status["delivery"],
+                         "digest_only_no_external_send")
+        self.assertEqual(
+            {rule["rule_id"] for rule in status["rules"]},
+            {"refusal_spike", "private_reanswer",
+             "verification_failed", "pin_mismatch",
+             "cap_refusal", "hit_ratio_floor"})
+        self.assertTrue(all(
+            rule["severity"] in ("warning", "critical")
+            for rule in status["rules"]))
+        self.assertIn("private_reanswer",
+                      status["cooldown_until_by_rule"])
+        digest = _doh_alert_digest(status=status)
+        self.assertEqual(digest["alert_count"], 1)
+        self.assertIn("[critical]", digest["text"])
+        self.assertIn("acked=false", digest["text"])
+        _doh_cache_clear()
+        status = _doh_alert_status(
+            now=self.now[0], observability=self.snap([]))
+        self.assertEqual(status["alerts"], [])
+        self.assertEqual(status["alerts_total_fired"], 0)
+        self.assertEqual(status["ack_receipts"], [])
+        self.assertTrue(status["ack_chain_valid"])
+        self.assertEqual(status["suppressed_by_rule"], {})
+
+    def test_host_hashes_capped_with_total_named(self):
+        events = [self.event("pin_mismatch", "pin_mismatch",
+                             host=f"host{i}.example.com")
+                  for i in range(10)]
+        result = self.evaluate(events)
+        alert = next(row for row in result["fired"]
+                     if row["rule_id"] == "pin_mismatch")
+        self.assertEqual(len(alert["host_hashes"]), 8)
+        self.assertEqual(alert["host_hashes_total"], 10)
+        self.assertTrue(alert["host_hashes_truncated"])
+        self.assertEqual(alert["reason_kinds"],
+                         ["pin_mismatch"])
+        self.assertEqual(alert["basis"]["basis_kind"],
+                         "kind_events_in_window")
+        blob = json.dumps(result)
+        self.assertNotIn("host0.example.com", blob)
+
+    def test_alert_and_ack_caps_keep_chain_verifiable(self):
+        for step in range(70):
+            self.now[0] = 1000.0 + step * 901.0
+            result = self.evaluate([self.event(
+                "private_reanswer", "private_reanswer")])
+            self.assertEqual(len(result["fired"]), 1)
+            ack = _doh_alert_ack(
+                result["fired"][0]["alert_id"],
+                now=self.now[0])
+            self.assertTrue(ack["ok"])
+        status = _doh_alert_status(
+            now=self.now[0], observability=self.snap([]))
+        self.assertEqual(len(status["alerts"]), 32)
+        self.assertEqual(status["alerts_total_fired"], 70)
+        self.assertEqual(len(status["ack_receipts"]), 64)
+        self.assertTrue(status["ack_chain_valid"])
+        self.assertTrue(_doh_alert_ack_chain_verify())
+
+    def test_real_guard_private_reanswer_alerts_and_status(self):
+        problem, prov = _public_host_detail(
+            "example.com", resolver=self.fake,
+            doh=lambda h, t: ["10.0.0.9"], clock=self.clock)
+        self.assertEqual(prov["source"],
+                         "doh-private-reanswer")
+        result = _doh_alert_evaluate(now=self.now[0])
+        self.assertIn("private_reanswer",
+                      self.fired_rules(result))
+        alert = next(row for row in result["fired"]
+                     if row["rule_id"] == "private_reanswer")
+        self.assertEqual(alert["host_hashes"], [hashlib.sha256(
+            b"example.com").hexdigest()[:16]])
+        organ = sys.modules[_public_host.__module__]
+        status_fn = getattr(organ, "parity_probes", None) or \
+            getattr(organ, "parity_missing")
+        out = status_fn("status")
+        self.assertIn("doh_cache", out)
+        self.assertIn("doh_observability", out)
+        self.assertIn("doh_alerting", out)
+        self.assertEqual(
+            out["doh_alerting"]["delivery"],
+            "digest_only_no_external_send")
+        blob = json.dumps(out["doh_alerting"])
+        self.assertNotIn("example.com", blob)
+        self.assertNotIn("10.0.0.9", blob)

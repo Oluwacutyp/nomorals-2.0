@@ -31,6 +31,7 @@ global A/AAAA answers, never trusted by itself; verified answers are cache-pinne
 from __future__ import annotations
 
 import hashlib
+import html
 import ipaddress
 import json
 import re
@@ -309,6 +310,452 @@ def _doh_cache_observability(
                 len(inventory) > _DOH_INVENTORY_MAX)}
 
 
+
+#: Alerting over DoH observability: threshold rules read the
+#: observability snapshot (hashed hosts, closed reason kinds) and
+#: nothing else — never a hostname, never an address, never raw
+#: reason text. Delivery is digest-only: this block renders a
+#: digest for a human/operator surface and performs no external
+#: send of any kind. An acknowledgement receipt means a human saw
+#: the alert; it never means the underlying condition is fixed,
+#: and acking never clears or resolves an alert.
+_DOH_ALERT_DELIVERY = "digest_only_no_external_send"
+_DOH_ALERT_SEVERITIES = frozenset({"warning", "critical"})
+_DOH_ALERT_ACTOR_KINDS = frozenset(
+    {"operator", "automation", "reviewer"})
+_DOH_ALERTS_MAX = 32
+_DOH_ACK_RECEIPTS_MAX = 64
+_DOH_ALERT_HOST_HASHES_MAX = 8
+#: Closed rule vocabulary. ``kind`` names the event kind counted
+#: in the window (None for the refusal-reason spike and the
+#: hit-ratio floor, which count by reason/basis instead).
+_DOH_ALERT_RULES = (
+    {"rule_id": "refusal_spike", "severity": "warning",
+     "kind": None, "threshold": 5, "window_s": 300.0,
+     "cooldown_s": 900.0},
+    {"rule_id": "private_reanswer", "severity": "critical",
+     "kind": "private_reanswer", "threshold": 1,
+     "window_s": 300.0, "cooldown_s": 900.0},
+    {"rule_id": "verification_failed", "severity": "warning",
+     "kind": "verification_failed", "threshold": 3,
+     "window_s": 300.0, "cooldown_s": 900.0},
+    {"rule_id": "pin_mismatch", "severity": "warning",
+     "kind": "pin_mismatch", "threshold": 2,
+     "window_s": 600.0, "cooldown_s": 900.0},
+    {"rule_id": "cap_refusal", "severity": "warning",
+     "kind": "cap_refusal", "threshold": 3,
+     "window_s": 300.0, "cooldown_s": 900.0},
+    {"rule_id": "hit_ratio_floor", "severity": "warning",
+     "kind": None, "threshold": 0.2, "window_s": None,
+     "cooldown_s": 900.0, "min_denominator": 10},
+)
+_DOH_ALERT_RULE_IDS = frozenset(
+    rule["rule_id"] for rule in _DOH_ALERT_RULES)
+#: Fired alerts (bounded ring), per-rule dedupe/cooldown state,
+#: and hash-chained acknowledgement receipts. ``_DOH_ACK_ANCHOR``
+#: is the receipt hash of the last receipt dropped by the cap, so
+#: the surviving chain still verifies from a named anchor.
+_DOH_ALERTS: list[dict[str, Any]] = []
+_DOH_ALERT_SEQ = 0
+_DOH_ALERT_STATE: dict[str, dict[str, Any]] = {}
+_DOH_ACK_RECEIPTS: list[dict[str, Any]] = []
+_DOH_ACK_SEQ = 0
+_DOH_ACK_ANCHOR = hashlib.sha256(
+    b"doh-alert-ack-genesis").hexdigest()[:16]
+_DOH_ALERT_LAST_EVAL: dict[str, Any] = {}
+
+
+def _doh_alert_clean_events(
+        observability: Any) -> list[dict[str, Any]]:
+    """Defensively re-validate a snapshot's events against the
+    closed vocabularies: unknown kinds are dropped, unknown
+    reasons coerce to ``unknown_refusal``, and a host_hash that
+    is not exactly sha256[:16] hex is dropped (so a poisoned or
+    hand-built snapshot cannot smuggle a hostname/address into
+    an alert or the digest)."""
+    raw = []
+    if isinstance(observability, dict):
+        raw = observability.get("events") or []
+    events = []
+    for event in raw:
+        if not isinstance(event, dict):
+            continue
+        kind = event.get("kind")
+        if kind not in _DOH_EVENT_KINDS:
+            continue
+        host_hash = event.get("host_hash")
+        if not (isinstance(host_hash, str)
+                and len(host_hash) == 16
+                and all(c in "0123456789abcdef"
+                        for c in host_hash)):
+            continue
+        try:
+            at = float(event.get("at_monotonic"))
+            seq = int(event.get("seq"))
+        except (TypeError, ValueError):
+            continue
+        reason = event.get("reason_kind")
+        if reason not in _DOH_REASON_KINDS:
+            reason = "unknown_refusal"
+        events.append({"seq": seq, "kind": kind,
+                       "host_hash": host_hash,
+                       "reason_kind": reason,
+                       "at_monotonic": at})
+    return events
+
+
+def _doh_alert_candidates(
+        observability: Any, now: float) -> list[dict[str, Any]]:
+    """Rules currently over threshold, with their named basis.
+    Windowed rules count events in (now-window, now]; future
+    events never count. The hit-ratio floor recomputes the ratio
+    from the named denominator basis (hits/misses/negative_hits)
+    and stays silent below the minimum denominator — an
+    insufficient basis is named, never alerted on."""
+    events = _doh_alert_clean_events(observability)
+    basis_raw = {}
+    if isinstance(observability, dict):
+        basis_raw = observability.get("hit_ratio_basis") or {}
+    basis = {}
+    for key in ("hits", "misses", "negative_hits"):
+        try:
+            basis[key] = max(0, int(basis_raw.get(key, 0)))
+        except (TypeError, ValueError):
+            basis[key] = 0
+    denominator = sum(basis.values())
+    candidates = []
+    for rule in _DOH_ALERT_RULES:
+        rule_id = rule["rule_id"]
+        if rule_id == "hit_ratio_floor":
+            ratio = (basis["hits"] / denominator
+                     if denominator else None)
+            if (ratio is None
+                    or denominator < rule["min_denominator"]
+                    or ratio >= rule["threshold"]):
+                continue
+            candidates.append({
+                "rule": rule, "observed_count": None,
+                "observed_value": round(ratio, 6), "events": [],
+                "basis": {**basis, "denominator": denominator,
+                          "min_denominator":
+                              rule["min_denominator"],
+                          "basis_kind":
+                              "hits/(hits+misses+negative_hits)"}})
+            continue
+        window = rule["window_s"]
+        in_window = [event for event in events
+                     if now - window < event["at_monotonic"] <= now]
+        if rule_id == "refusal_spike":
+            matched = [event for event in in_window
+                       if event["reason_kind"]
+                       in _DOH_REFUSAL_REASONS]
+        else:
+            matched = [event for event in in_window
+                       if event["kind"] == rule["kind"]]
+        if len(matched) < rule["threshold"]:
+            continue
+        candidates.append({
+            "rule": rule, "observed_count": len(matched),
+            "observed_value": None, "events": matched,
+            "basis": {"window_start_monotonic":
+                          round(now - window, 3),
+                      "window_end_monotonic": round(now, 3),
+                      "events_in_window": len(in_window),
+                      "events_matched": len(matched),
+                      "basis_kind": (
+                          "refusal_reason_events_in_window"
+                          if rule_id == "refusal_spike" else
+                          "kind_events_in_window")}})
+    return candidates
+
+
+def _doh_alert_evaluate(
+        now: float | None = None,
+        observability: dict[str, Any] | None = None
+        ) -> dict[str, Any]:
+    """Evaluate the threshold rules once. A rule over threshold
+    fires unless it fired within its cooldown, in which case the
+    repeat is suppressed and counted (dedupe), never re-emitted.
+    Re-evaluating an unchanged snapshot (same events_recorded and
+    hit-ratio basis, as repeated status polls do) returns the
+    cached result without inflating suppression counts. Firing
+    is the only mutation; alerting never feeds a guard decision
+    and never sends anything externally."""
+    global _DOH_ALERT_SEQ
+    moment = float(time.monotonic() if now is None else now)
+    snapshot = (_doh_cache_observability(now=moment)
+                if observability is None else observability)
+    fingerprint = None
+    if isinstance(snapshot, dict):
+        basis = snapshot.get("hit_ratio_basis") or {}
+        fingerprint = (
+            snapshot.get("events_recorded"),
+            basis.get("hits"), basis.get("misses"),
+            basis.get("negative_hits"))
+    same_snapshot = (
+        fingerprint is not None
+        and _DOH_ALERT_LAST_EVAL.get("fingerprint") == fingerprint)
+    with _DOH_CACHE_LOCK:
+        fired = []
+        suppressed = []
+        deduped_rules = []
+        active = []
+        for candidate in _doh_alert_candidates(snapshot, moment):
+            rule = candidate["rule"]
+            rule_id = rule["rule_id"]
+            active.append(rule_id)
+            state = _DOH_ALERT_STATE.setdefault(rule_id, {
+                "last_fired_at_monotonic": None, "fire_count": 0,
+                "suppressed_count": 0})
+            last = state["last_fired_at_monotonic"]
+            if same_snapshot and last is not None:
+                # Same data as the last evaluation (repeated
+                # status polls): report the condition honestly
+                # but neither refire nor inflate suppression.
+                deduped_rules.append(rule_id)
+                continue
+            if (last is not None
+                    and moment < last + rule["cooldown_s"]):
+                state["suppressed_count"] += 1
+                suppressed.append({
+                    "rule_id": rule_id,
+                    "suppressed_count": state["suppressed_count"],
+                    "cooldown_until_monotonic":
+                        round(last + rule["cooldown_s"], 3)})
+                continue
+            matched = candidate["events"]
+            host_hashes = sorted(
+                {event["host_hash"] for event in matched})
+            _DOH_ALERT_SEQ += 1
+            alert_id = hashlib.sha256(
+                f"{rule_id}|{moment:.3f}|{_DOH_ALERT_SEQ}|"
+                f"{candidate['observed_count']}|"
+                f"{candidate['observed_value']}".encode(
+                    "utf-8")).hexdigest()[:16]
+            alert = {
+                "seq": _DOH_ALERT_SEQ, "alert_id": alert_id,
+                "rule_id": rule_id, "severity": rule["severity"],
+                "threshold": rule["threshold"],
+                "window_s": rule["window_s"],
+                "observed_count": candidate["observed_count"],
+                "observed_value": candidate["observed_value"],
+                "basis": candidate["basis"],
+                "host_hashes":
+                    host_hashes[:_DOH_ALERT_HOST_HASHES_MAX],
+                "host_hashes_total": len(host_hashes),
+                "host_hashes_truncated": (
+                    len(host_hashes) > _DOH_ALERT_HOST_HASHES_MAX),
+                "reason_kinds": sorted(
+                    {event["reason_kind"] for event in matched}),
+                "first_event_seq": (
+                    matched[0]["seq"] if matched else None),
+                "last_event_seq": (
+                    matched[-1]["seq"] if matched else None),
+                "fired_at_monotonic": round(moment, 3),
+                "cooldown_until_monotonic":
+                    round(moment + rule["cooldown_s"], 3),
+                "delivery": _DOH_ALERT_DELIVERY,
+                "acked": False, "resolved": False,
+                "fixed": False}
+            _DOH_ALERTS.append(alert)
+            while len(_DOH_ALERTS) > _DOH_ALERTS_MAX:
+                _DOH_ALERTS.pop(0)
+            state["last_fired_at_monotonic"] = moment
+            state["fire_count"] += 1
+            fired.append(dict(alert))
+        result = {
+            "evaluated_at_monotonic": round(moment, 3),
+            "delivery": _DOH_ALERT_DELIVERY,
+            "conditions_active": active,
+            "fired": fired, "suppressed": suppressed,
+            "deduped_rules": deduped_rules,
+            "deduped_evaluation": bool(deduped_rules)}
+        if fingerprint is not None:
+            _DOH_ALERT_LAST_EVAL.clear()
+            _DOH_ALERT_LAST_EVAL.update(
+                {"fingerprint": fingerprint,
+                 "result": dict(result)})
+        return result
+
+
+def _doh_alert_ack(alert_id: Any, actor_kind: Any = "operator",
+                   now: float | None = None) -> dict[str, Any]:
+    """Acknowledge one fired alert. The receipt is hash-chained
+    to the previous receipt and means exactly
+    ``acknowledged_not_fixed``: the alert stays listed, stays
+    unresolved, and ``fixed`` stays False. Re-acking returns the
+    existing receipt (idempotent, no new chain entry). Unknown
+    alerts and unknown actor kinds refuse by closed name."""
+    global _DOH_ACK_SEQ, _DOH_ACK_ANCHOR
+    moment = float(time.monotonic() if now is None else now)
+    if actor_kind not in _DOH_ALERT_ACTOR_KINDS:
+        return {"ok": False, "error_kind": "unknown_actor_kind",
+                "delivery": _DOH_ALERT_DELIVERY}
+    with _DOH_CACHE_LOCK:
+        alert = next(
+            (row for row in _DOH_ALERTS
+             if row["alert_id"] == alert_id), None)
+        if alert is None:
+            return {"ok": False, "error_kind": "unknown_alert",
+                    "delivery": _DOH_ALERT_DELIVERY}
+        existing = next(
+            (row for row in _DOH_ACK_RECEIPTS
+             if row["alert_id"] == alert_id), None)
+        if existing is not None:
+            return {"ok": True, "already_acked": True,
+                    "receipt": dict(existing),
+                    "meaning": "acknowledged_not_fixed",
+                    "fixed": False,
+                    "delivery": _DOH_ALERT_DELIVERY}
+        prev_hash = (_DOH_ACK_RECEIPTS[-1]["receipt_hash"]
+                     if _DOH_ACK_RECEIPTS else _DOH_ACK_ANCHOR)
+        _DOH_ACK_SEQ += 1
+        receipt_hash = hashlib.sha256(
+            f"{prev_hash}|{alert_id}|{actor_kind}|"
+            f"{moment:.3f}|{_DOH_ACK_SEQ}".encode(
+                "utf-8")).hexdigest()[:16]
+        receipt = {
+            "seq": _DOH_ACK_SEQ, "alert_id": alert_id,
+            "rule_id": alert["rule_id"],
+            "actor_kind": actor_kind,
+            "acked_at_monotonic": round(moment, 3),
+            "prev_hash": prev_hash, "receipt_hash": receipt_hash,
+            "meaning": "acknowledged_not_fixed", "fixed": False,
+            "delivery": _DOH_ALERT_DELIVERY}
+        _DOH_ACK_RECEIPTS.append(receipt)
+        while len(_DOH_ACK_RECEIPTS) > _DOH_ACK_RECEIPTS_MAX:
+            _DOH_ACK_ANCHOR = _DOH_ACK_RECEIPTS.pop(
+                0)["receipt_hash"]
+        alert["acked"] = True
+        return {"ok": True, "already_acked": False,
+                "receipt": dict(receipt),
+                "meaning": "acknowledged_not_fixed",
+                "fixed": False, "delivery": _DOH_ALERT_DELIVERY}
+
+
+def _doh_alert_ack_chain_verify() -> bool:
+    """Recompute the ack receipt hash chain from its anchor."""
+    with _DOH_CACHE_LOCK:
+        prev_hash = _DOH_ACK_ANCHOR
+        for receipt in _DOH_ACK_RECEIPTS:
+            if receipt["prev_hash"] != prev_hash:
+                return False
+            expected = hashlib.sha256(
+                f"{prev_hash}|{receipt['alert_id']}|"
+                f"{receipt['actor_kind']}|"
+                f"{receipt['acked_at_monotonic']:.3f}|"
+                f"{receipt['seq']}".encode(
+                    "utf-8")).hexdigest()[:16]
+            if receipt["receipt_hash"] != expected:
+                return False
+            prev_hash = receipt["receipt_hash"]
+        return True
+
+
+def _doh_alert_status(
+        now: float | None = None,
+        observability: dict[str, Any] | None = None
+        ) -> dict[str, Any]:
+    """Alerting status surface: evaluate once (deduped on an
+    unchanged snapshot), then report the closed rules, active
+    conditions, fired alerts, per-rule suppression/cooldown
+    state and the ack receipt chain. Digest-only delivery; no
+    external send is performed or implied."""
+    moment = float(time.monotonic() if now is None else now)
+    evaluation = _doh_alert_evaluate(
+        now=moment, observability=observability)
+    with _DOH_CACHE_LOCK:
+        acked_ids = {row["alert_id"] for row in _DOH_ACK_RECEIPTS}
+        alerts = [dict(row, basis=dict(row["basis"]),
+                       host_hashes=list(row["host_hashes"]),
+                       reason_kinds=list(row["reason_kinds"]),
+                       acked=row["alert_id"] in acked_ids,
+                       resolved=False, fixed=False)
+                  for row in _DOH_ALERTS]
+        return {
+            "delivery": _DOH_ALERT_DELIVERY,
+            "evaluated_at_monotonic": round(moment, 3),
+            "deduped_evaluation":
+                evaluation["deduped_evaluation"],
+            "rules": [dict(rule) for rule in _DOH_ALERT_RULES],
+            "conditions_active": evaluation["conditions_active"],
+            "alerts": alerts,
+            "alerts_cap": _DOH_ALERTS_MAX,
+            "alerts_total_fired": _DOH_ALERT_SEQ,
+            "suppressed_by_rule": {
+                rule_id: state["suppressed_count"]
+                for rule_id, state in sorted(
+                    _DOH_ALERT_STATE.items())
+                if state["suppressed_count"]},
+            "cooldown_until_by_rule": {
+                rule_id: round(
+                    state["last_fired_at_monotonic"]
+                    + next(rule["cooldown_s"]
+                           for rule in _DOH_ALERT_RULES
+                           if rule["rule_id"] == rule_id), 3)
+                for rule_id, state in sorted(
+                    _DOH_ALERT_STATE.items())
+                if state["last_fired_at_monotonic"] is not None},
+            "ack_receipts": [dict(row)
+                             for row in _DOH_ACK_RECEIPTS],
+            "ack_receipts_cap": _DOH_ACK_RECEIPTS_MAX,
+            "ack_chain_valid": _doh_alert_ack_chain_verify(),
+            "ack_meaning": "acknowledged_not_fixed"}
+
+
+def _doh_alert_digest(
+        status: dict[str, Any] | None = None,
+        now: float | None = None) -> dict[str, Any]:
+    """Render the alert digest as escaped text lines. Every
+    interpolated value passes through ``html.escape`` (defense in
+    depth over the closed vocabularies and hashed hosts), so the
+    digest is safe to embed in an HTML surface. Rendering is the
+    whole delivery: ``digest_only_no_external_send`` — nothing
+    is emailed, posted or pushed by this code."""
+    snapshot = (_doh_alert_status(now=now) if status is None
+                else status)
+    alerts = []
+    if isinstance(snapshot, dict):
+        alerts = snapshot.get("alerts") or []
+    lines = []
+    for alert in alerts:
+        if not isinstance(alert, dict):
+            continue
+        rule_id = alert.get("rule_id")
+        if rule_id not in _DOH_ALERT_RULE_IDS:
+            rule_id = "unknown_rule"
+        severity = alert.get("severity")
+        if severity not in _DOH_ALERT_SEVERITIES:
+            severity = "warning"
+        host_hashes = [value for value in
+                       (alert.get("host_hashes") or [])
+                       if isinstance(value, str)]
+        observed = alert.get("observed_count")
+        if observed is None:
+            observed = alert.get("observed_value")
+        fields = [
+            f"[{severity}]", f"rule={rule_id}",
+            f"observed={observed}",
+            f"threshold={alert.get('threshold')}",
+            f"window_s={alert.get('window_s')}",
+            "host_hashes=" + (",".join(host_hashes) or "none"),
+            "reason_kinds=" + (",".join(
+                str(value) for value in
+                (alert.get("reason_kinds") or [])) or "none"),
+            f"acked={str(bool(alert.get('acked'))).lower()}",
+            "fixed=false",
+            f"delivery={_DOH_ALERT_DELIVERY}"]
+        lines.append(" ".join(
+            html.escape(field, quote=True) for field in fields))
+    if not lines:
+        lines = [html.escape(
+            "no doh alerts fired "
+            f"delivery={_DOH_ALERT_DELIVERY}", quote=True)]
+    return {"delivery": _DOH_ALERT_DELIVERY, "format": "text",
+            "alert_count": len(alerts), "lines": lines,
+            "text": "\n".join(lines)}
+
+
 def _doh_cache_stats() -> dict[str, Any]:
     """Thread-safe snapshot of pin-cache size, caps and counters."""
     with _DOH_CACHE_LOCK:
@@ -326,6 +773,7 @@ def _doh_cache_clear() -> None:
     """Drop every pin, counter and observability record (test
     seam; also an operator reset). Never called by the guard."""
     global _DOH_EVENTS_DROPPED, _DOH_EVENT_SEQ
+    global _DOH_ALERT_SEQ, _DOH_ACK_SEQ, _DOH_ACK_ANCHOR
     with _DOH_CACHE_LOCK:
         _DOH_CACHE.clear()
         for key in _DOH_CACHE_STATS:
@@ -335,6 +783,14 @@ def _doh_cache_clear() -> None:
         _DOH_EVENT_SEQ = 0
         _DOH_EVENT_COUNTS.clear()
         _DOH_REASON_HISTOGRAM.clear()
+        _DOH_ALERTS.clear()
+        _DOH_ALERT_SEQ = 0
+        _DOH_ALERT_STATE.clear()
+        _DOH_ACK_RECEIPTS.clear()
+        _DOH_ACK_SEQ = 0
+        _DOH_ACK_ANCHOR = hashlib.sha256(
+            b"doh-alert-ack-genesis").hexdigest()[:16]
+        _DOH_ALERT_LAST_EVAL.clear()
 
 
 def _doh_purge_expired_locked(now: float) -> None:
@@ -1233,6 +1689,7 @@ def parity_probes(action: str = "status", query: str = "",
                               "curl", "page"]},
                 "doh_cache": _doh_cache_stats(),
                 "doh_observability": _doh_cache_observability(),
+                "doh_alerting": _doh_alert_status(),
                 "claim": "every row names its rung; plans are "
                          "labelled plans, probes report elapsed ms"}
     if action == "download_plan":
