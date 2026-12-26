@@ -22,8 +22,6 @@ from __future__ import annotations
 import logging
 import socket
 
-import pytest
-
 from nomorals.security import netleak
 
 

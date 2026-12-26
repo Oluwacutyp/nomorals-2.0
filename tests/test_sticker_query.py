@@ -1,6 +1,5 @@
 """Wave 103: sticker_query composition over sticker rungs."""
-from nomorals.tools.sticker import (format_sticker_query,
-                                   sticker_query)
+from nomorals.tools.sticker import format_sticker_query, sticker_query
 
 
 def _fn(data, *, fit, size):

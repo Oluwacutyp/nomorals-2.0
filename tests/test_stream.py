@@ -3,11 +3,10 @@ from __future__ import annotations
 
 import json
 import socket
-import threading
 import time
 import unittest
-import urllib.request
 import urllib.error
+import urllib.request
 
 from nomorals.os.timeline import Timeline
 from nomorals.stream import StreamServer
@@ -80,6 +79,7 @@ class StreamServerTests(unittest.TestCase):
 
     def test_stream_receives_events(self):
         import socket
+
         # Record an event. Timeline expects an object with attributes.
         from types import SimpleNamespace
         self.timeline.record(SimpleNamespace(

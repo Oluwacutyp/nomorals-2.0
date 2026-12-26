@@ -19,7 +19,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from nomorals.core.result import Ok
-from nomorals.skills.filebook import FileSkillLibrary, SkillDoc
+from nomorals.skills.filebook import FileSkillLibrary
 from nomorals.skills.manifest import SkillManifest
 from nomorals.skills.service import SkillService, allow_env_for
 from nomorals.storage.db import Database

@@ -12,8 +12,7 @@ import logging
 
 
 def test_direct_env_key_has_no_config_path():
-    from nomorals.core.config import (
-        direct_env_consumer, env_var_path)
+    from nomorals.core.config import direct_env_consumer, env_var_path
 
     # Direct-read: a module consumes it, no Settings field exists.
     assert env_var_path("NM_MASTODON_TOKEN") is None

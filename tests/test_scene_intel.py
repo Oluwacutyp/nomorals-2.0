@@ -7,7 +7,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 
 def test_segmentation_imports():
-    from nomorals.media.scene_intel.segment import Segment, Segmentation
+    from nomorals.media.scene_intel.segment import Segment
     s = Segment(index=0, start=0.0, end=5.0)
     assert s.kind == "scene"
 
@@ -42,8 +42,9 @@ def test_character_reel_empty():
 
 def test_film_sources_import():
     from nomorals.media.film_sources import (
-        FILM_CHAIN, search_films, ArchiveOrgFilmSource,
-        NetNaijaMoviesSource, NkiriSource, FzMoviesSource)
+        FILM_CHAIN,
+        ArchiveOrgFilmSource,
+    )
     # Archive.org (verified-live) leads the chain, then the 3 mined
     # sources (bot-blocked/unverifiable from the verifier network,
     # kept for the owner's network).

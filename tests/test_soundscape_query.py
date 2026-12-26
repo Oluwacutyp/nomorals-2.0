@@ -11,13 +11,20 @@ import pytest
 from nomorals.api.devon_endpoints import DevonEndpoints, HttpError
 from nomorals.audio.soundscapes.engine import render_tone
 from nomorals.audio.soundscapes.generators import (
-    GENERATORS, PRESETS, parse_soundscape_query, resolve_generator)
+    GENERATORS,
+    PRESETS,
+    parse_soundscape_query,
+    resolve_generator,
+)
 from nomorals.audio.soundscapes.render import render_soundscape
-from nomorals.audio.soundscapes.store import (
-    SoundscapeStoreError, open_store)
+from nomorals.audio.soundscapes.store import SoundscapeStoreError, open_store
 from nomorals.tools.soundscape import (
-    SOUNDSCAPE_QUERY_ACTIONS, format_soundscape_query, register,
-    soundscape_is_write, soundscape_query)
+    SOUNDSCAPE_QUERY_ACTIONS,
+    format_soundscape_query,
+    register,
+    soundscape_is_write,
+    soundscape_query,
+)
 
 
 def _ctx(tmp_path):
@@ -341,7 +348,7 @@ def test_endpoint_and_brain_tool_parity(tmp_path, monkeypatch):
                                        command=command))
         assert exc.value.status == code, (query, body)
 
-    from nomorals.api.devon_endpoints import ROUTES, ROUTE_DOCS
+    from nomorals.api.devon_endpoints import ROUTE_DOCS, ROUTES
     assert ("GET", "/v1/devon/soundscape",
             "devon_soundscape") in ROUTES
     assert ("POST", "/v1/devon/soundscape",

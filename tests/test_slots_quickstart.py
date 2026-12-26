@@ -24,8 +24,6 @@ import random
 import unittest
 from types import SimpleNamespace
 
-
-
 from nomorals.agents.partner.runtime_games import RuntimeGamesMixin
 from nomorals.games.engine import GameEngine
 from nomorals.games.games.casino import SlotsGame

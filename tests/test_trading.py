@@ -32,7 +32,6 @@ from nomorals.storage.db import Database
 from nomorals.ta.data import make_synthetic
 from nomorals.tools import trading as trading_tool
 
-
 # The Sentinel.py submodule is private; CI and external checkouts cannot
 # fetch it. Tests that need the real bridge skip gracefully when it is
 # absent — run `git submodule update --init vendor/sentinel` for full

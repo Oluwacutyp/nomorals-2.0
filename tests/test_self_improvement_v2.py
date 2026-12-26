@@ -20,16 +20,23 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from nomorals.storage.db import Database
 from nomorals.agents.failure import (
-    FailureAnalyzer, FailureCase, enrich_with_lessons, failure_fingerprint)
-from nomorals.agents.skill_evolution import (
-    SkillEvolutionLoop, SkillEvolutionError, apply_unified_diff,
-    count_changed_lines, diff_fingerprint, ensure_improvement_schedule)
+    FailureAnalyzer,
+    FailureCase,
+    enrich_with_lessons,
+    failure_fingerprint,
+)
 from nomorals.agents.skill_canary import CanaryRollout, decide
-from nomorals.agents.skill_synthesis import (
-    SkillSynthesizer, detect_patterns, smoke_test_skill)
-
+from nomorals.agents.skill_evolution import (
+    SkillEvolutionError,
+    SkillEvolutionLoop,
+    apply_unified_diff,
+    count_changed_lines,
+    diff_fingerprint,
+    ensure_improvement_schedule,
+)
+from nomorals.agents.skill_synthesis import SkillSynthesizer, detect_patterns, smoke_test_skill
+from nomorals.storage.db import Database
 
 # Absolute repo root (tests/ lives one level below it). Used as subprocess
 # cwd / PYTHONPATH so the suite works from any checkout location.

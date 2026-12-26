@@ -7,19 +7,30 @@ GroupEconomy; telegram parsing through its pure helpers.
 """
 from __future__ import annotations
 
-import pytest
-
-from nomorals.community.group_economy import (
-    EARN_TABLE, QUESTS, GroupEconomy, _period_key)
+from nomorals.community.group_economy import EARN_TABLE, QUESTS, GroupEconomy, _period_key
 from nomorals.community.group_growth import (
-    ADMIN_RIGHTS_PRESETS, GROWTH_SETTING_DEFAULTS, WELCOME_CHAIN,
-    addbot_link, addbot_links, attribute_referral,
-    decode_startgroup_payload, directory_entry,
-    encode_startgroup_payload, evaluate_welcome_chain,
-    is_directory_listed, make_referral_code, member_of_the_week,
-    merge_growth_settings, motw_scores, parse_referral_link_name,
-    referral_link_name, referral_summary, referral_transition,
-    search_directory, welcome_quest_id)
+    ADMIN_RIGHTS_PRESETS,
+    GROWTH_SETTING_DEFAULTS,
+    WELCOME_CHAIN,
+    addbot_link,
+    addbot_links,
+    attribute_referral,
+    decode_startgroup_payload,
+    directory_entry,
+    encode_startgroup_payload,
+    evaluate_welcome_chain,
+    is_directory_listed,
+    make_referral_code,
+    member_of_the_week,
+    merge_growth_settings,
+    motw_scores,
+    parse_referral_link_name,
+    referral_link_name,
+    referral_summary,
+    referral_transition,
+    search_directory,
+    welcome_quest_id,
+)
 from nomorals.community.groups import GroupStore, ThemedGroup
 
 DAY = 86400.0
@@ -437,10 +448,8 @@ def test_telegram_chat_member_update_parsing():
 # ── action footers / adaptive inference ─────────────────────────────
 
 def test_action_footer_inference():
-    from nomorals.social.chat.action_footers import (
-        infer_output_kind, is_tool_result)
-    from nomorals.social.chat.adaptive_buttons import (
-        adaptive_buttons_for)
+    from nomorals.social.chat.action_footers import infer_output_kind, is_tool_result
+    from nomorals.social.chat.adaptive_buttons import adaptive_buttons_for
 
     assert is_tool_result("🏆 Result: you won")
     assert infer_output_kind("🏆 Result: you won") == "tool"

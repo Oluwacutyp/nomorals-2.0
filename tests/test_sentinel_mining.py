@@ -7,9 +7,10 @@ class TestAdaptive:
     def test_volatility_breath(self):
         pytest.importorskip("numpy")
         pytest.importorskip("pandas")
-        from nomorals.ta.adaptive import VolatilityBreath
-        import pandas as pd
         import numpy as np
+        import pandas as pd
+
+        from nomorals.ta.adaptive import VolatilityBreath
 
         # Synthetic: calm then volatile
         np.random.seed(42)
@@ -26,9 +27,10 @@ class TestAdaptive:
     def test_dynamic_period(self):
         pytest.importorskip("numpy")
         pytest.importorskip("pandas")
-        from nomorals.ta.adaptive import VolatilityBreath
-        import pandas as pd
         import numpy as np
+        import pandas as pd
+
+        from nomorals.ta.adaptive import VolatilityBreath
 
         np.random.seed(1)
         close = pd.Series(100 + np.cumsum(np.random.randn(400)))
@@ -39,9 +41,10 @@ class TestAdaptive:
     def test_quantile_gate(self):
         pytest.importorskip("numpy")
         pytest.importorskip("pandas")
-        from nomorals.ta.adaptive import QuantileGate
-        import pandas as pd
         import numpy as np
+        import pandas as pd
+
+        from nomorals.ta.adaptive import QuantileGate
 
         np.random.seed(2)
         s = pd.Series(np.random.randn(400).cumsum() + 100)
@@ -85,8 +88,8 @@ class TestMacro:
     def test_trinity_bias_bullish(self):
         pytest.importorskip("numpy")
         pytest.importorskip("pandas")
+
         from nomorals.ta.macro import trinity_bias
-        import numpy as np
 
         # DXY falling, yields falling → bullish gold
         n = 60

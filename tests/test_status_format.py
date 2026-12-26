@@ -593,8 +593,7 @@ class FormatSweepRegistryTests(unittest.TestCase):
 
 class CommandReplyFrameTests(unittest.TestCase):
     def test_multi_line_plain_reply_gets_the_frame(self):
-        from nomorals.social.chat.design import divider
-        from nomorals.social.chat.design import frame_command_reply
+        from nomorals.social.chat.design import divider, frame_command_reply
         from nomorals.social.chat.design import surface_header as design_header
 
         out = frame_command_reply("first line\nsecond line", "balance")
@@ -610,8 +609,7 @@ class CommandReplyFrameTests(unittest.TestCase):
         self.assertEqual(frame_command_reply("", "mute"), "")
 
     def test_already_designed_head_is_never_framed_twice(self):
-        from nomorals.social.chat.design import divider
-        from nomorals.social.chat.design import frame_command_reply
+        from nomorals.social.chat.design import divider, frame_command_reply
         from nomorals.social.chat.design import header as design_header
 
         headed = f"{design_header('status')}\n{divider()}\nState  ok"
@@ -638,9 +636,8 @@ class CommandReplyFrameTests(unittest.TestCase):
                          "first\nsecond")
 
     def test_looks_designed_spots_the_music_pick_list_head(self):
-        from nomorals.social.chat.design import divider
+        from nomorals.social.chat.design import divider, looks_designed
         from nomorals.social.chat.design import header as design_header
-        from nomorals.social.chat.design import looks_designed
 
         pick = (f"{divider()}\n{design_header('music pick')}\n"
                 "1. Song — Artist")
@@ -663,9 +660,7 @@ class RefusalFrameTests(unittest.TestCase):
     # is a terminal answer naming the refused command, so it gets
     # the same head as every other control reply.
     def test_single_line_refusal_gets_the_frame(self):
-        from nomorals.social.chat.design import divider
-        from nomorals.social.chat.design import frame_refusal
-        from nomorals.social.chat.design import surface_header
+        from nomorals.social.chat.design import divider, frame_refusal, surface_header
 
         out = frame_refusal(
             "stacks can't include games — send one game command per "
@@ -677,9 +672,7 @@ class RefusalFrameTests(unittest.TestCase):
             "message. Nothing ran.")
 
     def test_multi_line_refusal_gets_the_same_frame(self):
-        from nomorals.social.chat.design import divider
-        from nomorals.social.chat.design import frame_refusal
-        from nomorals.social.chat.design import surface_header
+        from nomorals.social.chat.design import divider, frame_refusal, surface_header
 
         out = frame_refusal("first line\nsecond line", "status")
         self.assertEqual(
@@ -708,9 +701,7 @@ class RefusalFrameTests(unittest.TestCase):
             "Games are turned off in this chat.")
 
     def test_refusal_frame_is_never_applied_twice(self):
-        from nomorals.social.chat.design import divider
-        from nomorals.social.chat.design import frame_refusal
-        from nomorals.social.chat.design import surface_header
+        from nomorals.social.chat.design import divider, frame_refusal, surface_header
 
         headed = (f"{surface_header('status', 'status')}\n{divider()}\n"
                   "that one's owner-only.")
@@ -722,10 +713,12 @@ class RefusalFrameTests(unittest.TestCase):
         # gains the frame through frame_refusal (a refusal). The
         # one-line rule was never widened — refusals take the new
         # helper instead.
-        from nomorals.social.chat.design import divider
-        from nomorals.social.chat.design import frame_command_reply
-        from nomorals.social.chat.design import frame_refusal
-        from nomorals.social.chat.design import surface_header
+        from nomorals.social.chat.design import (
+            divider,
+            frame_command_reply,
+            frame_refusal,
+            surface_header,
+        )
 
         self.assertEqual(frame_command_reply("muted.", "mute"), "muted.")
         self.assertEqual(
@@ -1384,8 +1377,6 @@ class DirectRefusalFrameTests(unittest.TestCase):
         """The owner's own command on the public bot RUNS (identity
         authorizes on every surface, 2026-12-22) — no owner-variant
         redirect exists anymore."""
-        from nomorals.social.chat.design import divider
-        from nomorals.social.chat.design import surface_header as design_header
 
         rt = _frame_runtime("telegram-bot")
         rt._owner_sender_ids = {"u1"}

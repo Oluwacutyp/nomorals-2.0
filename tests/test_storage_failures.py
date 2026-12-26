@@ -13,10 +13,14 @@ from types import SimpleNamespace
 
 import pytest
 
+from nomorals.storage import (
+    Failure,
+    failure_count,
+    format_failures,
+    recent_failures,
+    record_failure,
+)
 from nomorals.storage import failures as fl
-from nomorals.storage import (Failure, clear_failures, failure_count,
-                              format_failures, recent_failures,
-                              record_failure)
 
 
 @pytest.fixture(autouse=True)

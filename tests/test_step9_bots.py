@@ -6,8 +6,6 @@ Each test pins the module's headline invariant, not incidental detail.
 from __future__ import annotations
 
 import importlib.util
-import os
-import random
 import tempfile
 import unittest
 from pathlib import Path
@@ -68,8 +66,9 @@ class TestSingleConsumer(unittest.TestCase):
             lock2.release()
 
     def test_stale_lock_reclaimed(self):
-        from nomorals.social.chat.single_consumer import SingleConsumerLock
         import json
+
+        from nomorals.social.chat.single_consumer import SingleConsumerLock
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "bot.lock"
             # Dead PID: no such process (use a huge pid that cannot exist
@@ -197,15 +196,17 @@ class TestWhatsAppDigest(unittest.TestCase):
 
 class TestWhatsAppCommunities(unittest.TestCase):
     def test_empty_and_overcap_refuse(self):
-        from nomorals.social.chat.whatsapp_communities import (
-            CommunityPost, plan_crosspost)
+        from nomorals.social.chat.whatsapp_communities import CommunityPost, plan_crosspost
         self.assertFalse(plan_crosspost(CommunityPost("c", "", ["g1"])).ok)
         self.assertFalse(plan_crosspost(
             CommunityPost("c", "hi", [f"g{i}" for i in range(25)])).ok)
 
     def test_rate_limit_refuses_second_post(self):
         from nomorals.social.chat.whatsapp_communities import (
-            CommunityPost, CommunityRateLimiter, plan_crosspost)
+            CommunityPost,
+            CommunityRateLimiter,
+            plan_crosspost,
+        )
         limiter = CommunityRateLimiter(posts_per_minute=1, clock=lambda: 1000.0)
         ok1 = plan_crosspost(CommunityPost("c", "hello", ["g1"]), limiter=limiter)
         self.assertTrue(ok1.ok)
@@ -289,7 +290,9 @@ class TestBaileysGuard(unittest.TestCase):
         "optional dependency 'cryptography' not installed (chat extra)")
     def test_encrypted_backup_roundtrip(self):
         from nomorals.social.chat.baileys_guard import (
-            backup_session_encrypted, restore_session_encrypted)
+            backup_session_encrypted,
+            restore_session_encrypted,
+        )
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp) / "session"
             src.mkdir()
@@ -322,8 +325,8 @@ class TestPersonalPresentation(unittest.TestCase):
         self.assertTrue(d2.allowed)
 
     def test_group_send_needs_bulk(self):
-        from nomorals.social.chat.personal_presentation import capability_for_send
         from nomorals.core.policy import Capability
+        from nomorals.social.chat.personal_presentation import capability_for_send
         self.assertEqual(capability_for_send(recipients=1), Capability.SOCIAL_DM)
         self.assertEqual(capability_for_send(recipients=1, is_group=True),
                          Capability.SOCIAL_BULK)
@@ -340,10 +343,11 @@ class TestChatUpdateDispatch(unittest.TestCase):
 
     def _make_runtime(self, platform="telegram-bot"):
         import tempfile
+
         from nomorals.agents.context import build_context
         from nomorals.agents.partner_runtime import PartnerRuntime
         from nomorals.core.config import load_settings
-        from nomorals.social.chat.base import ChatAdapter, ChatRef, SendResult
+        from nomorals.social.chat.base import ChatAdapter, SendResult
         from nomorals.social.chat.gateway import ChatGateway
 
         class FakeAdapter(ChatAdapter):

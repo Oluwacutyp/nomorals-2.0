@@ -12,8 +12,8 @@ from nomorals.console.cockpit import Cockpit
 from nomorals.console.costmeter import CostMeter
 from nomorals.console.discovery import CommandRegistry
 from nomorals.console.recording import SessionRecorder
-from nomorals.console.termux import TermuxScreen, render as termux_render
-
+from nomorals.console.termux import TermuxScreen
+from nomorals.console.termux import render as termux_render
 
 # ── cockpit ──────────────────────────────────────────────────────────────
 

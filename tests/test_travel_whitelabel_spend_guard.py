@@ -12,7 +12,6 @@ PASSES on the new code. The file itself contains no exception handlers, so
 it adds zero census sites.
 """
 
-from pathlib import Path
 
 from nomorals.travel import whitelabel as W
 

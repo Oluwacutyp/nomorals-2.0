@@ -3,7 +3,6 @@
 import tempfile
 
 from nomorals.marketing.send import (
-    HARD_BOUNCE_CLASSES,
     SendEngine,
     control_send,
     parse_dsn,
@@ -105,7 +104,6 @@ def test_retry_with_backoff_then_dead(monkeypatch):
                         sender=lambda to, s, b: (_ for _ in ()).throw(RuntimeError("boom")))
     e.enqueue("a@example.com", "hi", {}, "flaky")
     # Force attempts past the backoff window by resetting next_attempt_at.
-    import time
     for i in range(4):
         stats = e.process()
         assert stats["deferred"] == 1, f"attempt {i}: {stats}"

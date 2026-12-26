@@ -3,7 +3,6 @@
 import os
 import tempfile
 import threading
-import time
 import unittest
 
 from nomorals.storage.db import Database
@@ -327,7 +326,6 @@ class TestDatabaseUpgrades(unittest.TestCase):
         # that had already gone stale twice over).
         from nomorals.storage.migrations import (
             LATEST_MIGRATION_VERSION,
-            MIGRATIONS,
             latest_version,
         )
 

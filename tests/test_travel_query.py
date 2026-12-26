@@ -1,5 +1,6 @@
 """Wave-118 travel_query composition over fake runner."""
-from nomorals.tools.travel import travel_query, format_travel_query
+from nomorals.tools.travel import format_travel_query, travel_query
+
 
 def _run(tail):
     return {

@@ -10,9 +10,11 @@ import pytest
 
 from nomorals.books.fiction import StoryState, engine_for
 from nomorals.books.rewrite_proof import (
-    RewriteProofError, build_fixture, fixture_from_novel,
-    run_rewrite_proof)
-
+    RewriteProofError,
+    build_fixture,
+    fixture_from_novel,
+    run_rewrite_proof,
+)
 
 # ── B1: rewrite-from-start proof ─────────────────────────────────────
 
@@ -130,8 +132,7 @@ def _engine_with_workspace(tmp_path):
 
 
 def _write_bible(tmp_path, slug, title, characters, threads, rules):
-    from nomorals.books.bible import (
-        BibleCharacter, PlotThread, StoryBible)
+    from nomorals.books.bible import BibleCharacter, PlotThread, StoryBible
 
     bible = StoryBible(
         story_slug=slug, title=title,

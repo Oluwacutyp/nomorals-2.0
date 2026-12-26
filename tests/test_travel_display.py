@@ -6,17 +6,15 @@ All offline. Tests the display rules and their wiring into
 
 from __future__ import annotations
 
-import pytest
-
 from nomorals.travel.display import (
-    format_with_budget,
-    points_vs_cash,
-    multi_origin_search,
-    format_multi_origin,
     LoyaltyProgram,
-    enrich_offers_text,
     enrich_alert_text,
     enrich_itinerary_text,
+    enrich_offers_text,
+    format_multi_origin,
+    format_with_budget,
+    multi_origin_search,
+    points_vs_cash,
 )
 from nomorals.travel.watchers import PriceAlert, format_alert
 

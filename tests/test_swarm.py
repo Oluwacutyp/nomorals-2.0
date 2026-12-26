@@ -24,16 +24,28 @@ from types import SimpleNamespace
 
 from nomorals.agents.blackboard import Blackboard
 from nomorals.agents.debate import (
-    Debate, Critique, Issue, WorkArtifact, arbitrate,
+    Critique,
+    Debate,
+    Issue,
+    WorkArtifact,
+    arbitrate,
 )
 from nomorals.agents.fanout import (
-    fan_in, fan_out, map_reduce,
-    fan_out_compare, synthesize_comparison, compare, fanout_cap,
-    render_comparison_table, FANOUT_WORKERS_BY_PROFILE,
+    FANOUT_WORKERS_BY_PROFILE,
+    compare,
+    fan_in,
+    fan_out,
+    fan_out_compare,
+    fanout_cap,
+    map_reduce,
+    render_comparison_table,
+    synthesize_comparison,
 )
 from nomorals.agents.orchestrator import MasterOrchestrator, Plan, PlanStep
 from nomorals.agents.role_specs import (
-    RoleAgent, RoleEnforcingRegistry, RoleRegistry, default_registry,
+    RoleAgent,
+    RoleRegistry,
+    default_registry,
 )
 from nomorals.agents.runtime import HybridExecutor
 from nomorals.core.errors import ToolDenied

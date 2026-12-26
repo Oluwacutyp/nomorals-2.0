@@ -27,10 +27,11 @@ from nomorals.training.backends import (
 from nomorals.training.backends.base import BackendResult
 from nomorals.training.backends.llama_factory import (
     LlamaFactoryBackend,
+    _loss_from_line,
+    _step_from_line,
     build_yaml,
     write_dataset_files,
 )
-from nomorals.training.backends.llama_factory import _loss_from_line, _step_from_line
 from nomorals.training.backends.native import NativeBackend, default_train_config
 from nomorals.training.backends.unsloth import (
     UnslothBackend,
@@ -39,16 +40,16 @@ from nomorals.training.backends.unsloth import (
 )
 from nomorals.training.dataset import Example, Turn
 from nomorals.training.evaluate import (
-    GoldenCase,
     REFUSAL_MARKERS,
+    GoldenCase,
     build_gate_scores,
     default_golden_cases,
     evaluate_native,
     grade_generation,
     grade_golden_set,
 )
-from nomorals.training.trainer import TrainedModel
 from nomorals.training.tokenize import BPETokenizer
+from nomorals.training.trainer import TrainedModel
 
 _TORCH_PRESENT = importlib.util.find_spec("torch") is not None
 
@@ -531,7 +532,7 @@ class CLITrainingFlagsTests(unittest.TestCase):
         from contextlib import redirect_stdout
 
         from nomorals.agents.context import build_context
-        from nomorals.cli import _parser, _cmd_train
+        from nomorals.cli import _cmd_train, _parser
         from nomorals.core.config import Settings
 
         home = tempfile.mkdtemp(prefix="nm-cli-be-")

@@ -19,7 +19,6 @@ import unittest
 
 from nomorals.core.text import slugify
 
-
 # ── verbatim fixtures of the replaced implementations ──────────────────────
 
 

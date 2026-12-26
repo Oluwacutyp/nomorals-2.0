@@ -6,7 +6,6 @@ orphan a filed ticket)."""
 from __future__ import annotations
 
 import io
-import json
 import os
 import tempfile
 import time
@@ -17,10 +16,9 @@ from types import SimpleNamespace
 from unittest import mock
 
 from nomorals.storage.db import Database
-from nomorals.sync import LocalPeer, SyncEngine, SyncStore
+from nomorals.sync import LocalPeer, SyncEngine, SyncStore, producers, surface
 from nomorals.sync import cli as sync_cli
 from nomorals.sync import jobs as sync_jobs
-from nomorals.sync import producers, surface
 from nomorals.sync.config import SyncConfig
 from nomorals.sync.http_peer import HttpSyncPeer
 from nomorals.sync.ns_store import load_set, save_namespace

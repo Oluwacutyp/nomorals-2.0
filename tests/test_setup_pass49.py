@@ -114,9 +114,9 @@ class TestOpenAiBranchBootsRealEndpoint(unittest.TestCase):
             self.assertIn(
                 "NM_OPENAI_BASE_URL=https://api.openai.com/v1", content)
             # Boot from exactly what the wizard wrote.
+            from nomorals.agents.context import build_router
             from nomorals.core.config import load_settings
             from nomorals.core.events import EventBus
-            from nomorals.agents.context import build_router
             old_cwd = os.getcwd()
             os.chdir(cwd)
             try:

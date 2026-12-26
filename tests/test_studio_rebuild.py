@@ -1,6 +1,5 @@
 """Tests for the Devon Studio rebuild: automation, keyframes, color, tools."""
 
-import os
 
 import pytest
 
@@ -87,9 +86,8 @@ class TestKeyframes:
 
 class TestStudioToolsRegistered:
     def test_studio_tools_in_registry(self):
-        from nomorals.tools.registry import ToolRegistry
-
         from nomorals.core.policy import CapabilitySet
+        from nomorals.tools.registry import ToolRegistry
 
         class FakeContext:
             workspace = "/tmp/studio_test_ws"
@@ -112,9 +110,8 @@ class TestStudioToolsRegistered:
         assert not missing, f"missing studio tools: {missing}"
 
     def test_timeline_new(self):
-        from nomorals.tools.registry import ToolRegistry
-
         from nomorals.core.policy import CapabilitySet
+        from nomorals.tools.registry import ToolRegistry
 
         class FakeContext:
             workspace = "/tmp/studio_test_ws"
@@ -130,9 +127,8 @@ class TestStudioToolsRegistered:
         assert "text_layers" in out.value["timeline"]
 
     def test_keyframe_tool_bad_key(self):
-        from nomorals.tools.registry import ToolRegistry
-
         from nomorals.core.policy import CapabilitySet
+        from nomorals.tools.registry import ToolRegistry
 
         class FakeContext:
             workspace = "/tmp/studio_test_ws"
@@ -149,9 +145,8 @@ class TestStudioToolsRegistered:
         assert "bad key" in str(out.error)
 
     def test_look_unknown(self):
-        from nomorals.tools.registry import ToolRegistry
-
         from nomorals.core.policy import CapabilitySet
+        from nomorals.tools.registry import ToolRegistry
 
         class FakeContext:
             workspace = "/tmp/studio_test_ws"
@@ -167,7 +162,7 @@ class TestStudioToolsRegistered:
 
 class TestColorLooks:
     def test_list_looks(self):
-        from nomorals.media.studio_color import list_looks, LOOKS
+        from nomorals.media.studio_color import LOOKS, list_looks
         assert set(list_looks()) == set(LOOKS)
         # engines stay style-agnostic: looks are data, not code
         assert all(isinstance(v, dict) for v in LOOKS.values())

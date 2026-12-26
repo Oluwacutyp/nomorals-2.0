@@ -38,7 +38,6 @@ from nomorals.search import osint_browser as ob
 from nomorals.tools import browser as browser_mod
 from nomorals.tools import registry as reg
 
-
 # ── 36: _browser() ───────────────────────────────────────────────
 
 def test_browser_is_none_when_registry_has_no_browser_tool():

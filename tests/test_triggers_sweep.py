@@ -18,18 +18,18 @@ from nomorals.storage.db import Database
 from nomorals.triggers import (
     TriggerEngine,
     TriggerError,
-    TriggerSpec,
     display,
     list_templates,
-    render_template as render_blueprint,
     to_cloudevent,
     validate_definition,
     validate_trigger_spec,
     verify_webhook_signature,
 )
+from nomorals.triggers import (
+    render_template as render_blueprint,
+)
 from nomorals.triggers.actions import render_template
 from nomorals.triggers.models import (
-    OUTCOME_ERROR,
     OUTCOME_FIRED,
     OUTCOME_NO_MATCH,
     OUTCOME_SKIPPED,

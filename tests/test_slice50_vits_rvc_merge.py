@@ -178,10 +178,12 @@ class TorchIdentityTests(unittest.TestCase):
                          "slice_segments2 must stay RVC-only")
 
     def test_rvc_call_sites_resolve_to_the_merged_modules(self):
-        from nomorals.voice.rvc_runtime.infer_module import (
-            commons as rc, models as rmodels, modules as rmod,
-            transforms as rt)
-        from nomorals.voice.vits import commons as vc, transforms as vt
+        from nomorals.voice.rvc_runtime.infer_module import commons as rc
+        from nomorals.voice.rvc_runtime.infer_module import models as rmodels
+        from nomorals.voice.rvc_runtime.infer_module import modules as rmod
+        from nomorals.voice.rvc_runtime.infer_module import transforms as rt
+        from nomorals.voice.vits import commons as vc
+        from nomorals.voice.vits import transforms as vt
         self.assertIs(rmod.commons, rc)
         self.assertIs(rmodels.commons, rc)
         self.assertIs(rmod.piecewise_rational_quadratic_transform,

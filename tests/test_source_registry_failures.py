@@ -11,15 +11,18 @@ from unittest import mock
 
 import pytest
 
-from nomorals.media.source_registry import (
-    LearnedRule, Licence, SourceDescriptor, SourceRegistry, TrustTier,
-)
 from nomorals.media import source_registry as sr_mod
+from nomorals.media.source_registry import (
+    SourceDescriptor,
+    SourceRegistry,
+)
 from nomorals.media.source_registry_failures import (
-    clear_failures, failure_count, format_failures, recent_failures,
+    clear_failures,
+    failure_count,
+    format_failures,
+    recent_failures,
     record_failure,
 )
-
 
 # ── helpers ────────────────────────────────────────────────────────────
 

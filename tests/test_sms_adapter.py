@@ -7,7 +7,6 @@ import pytest
 from nomorals.social.chat.base import ChatKind, ChatRef
 from nomorals.social.chat.sms import (
     SMS_BLOCKED_REPLY,
-    SMS_COMMANDS,
     SMS_MEDIA_REPLY,
     SMSAdapter,
     sms_allows,
@@ -182,6 +181,7 @@ class TestSmsCommandGate:
     @pytest.fixture()
     def runtime(self, tmp_path):
         import tempfile
+
         from nomorals.agents.context import build_context
         from nomorals.agents.partner_runtime import PartnerRuntime
         from nomorals.core.config import load_settings

@@ -1,6 +1,5 @@
 """Wave 163: soundcraft parity composition."""
-from nomorals.tools.soundcraft import (
-    format_soundcraft_query, soundcraft_query)
+from nomorals.tools.soundcraft import format_soundcraft_query, soundcraft_query
 
 
 def _runner(calls):

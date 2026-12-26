@@ -3,8 +3,11 @@ import time
 
 from nomorals.tools import speedtest
 from nomorals.tools.speedtest import (
-    SpeedHistoryStore, SpeedResult, format_speedtest_query,
-    speedtest_query)
+    SpeedHistoryStore,
+    SpeedResult,
+    format_speedtest_query,
+    speedtest_query,
+)
 
 
 def _result(down, target="cloudflare", ago=0.0):

@@ -1,6 +1,5 @@
 """Wave 112: tempcomms_query composition over temp mail/number rungs."""
-from nomorals.tools.temp_comms import (format_tempcomms_query,
-                                       tempcomms_query)
+from nomorals.tools.temp_comms import format_tempcomms_query, tempcomms_query
 
 
 class _Svc:

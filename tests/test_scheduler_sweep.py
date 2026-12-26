@@ -15,6 +15,8 @@ import time
 import unittest
 from datetime import datetime, timedelta
 
+from nomorals.scheduler.conditions import evaluate_conditions
+from nomorals.scheduler.quiet import fmt_next, parse_quiet_hours, quiet_shift
 from nomorals.scheduler.recurrence import (
     describe_cron,
     describe_rrule,
@@ -23,8 +25,6 @@ from nomorals.scheduler.recurrence import (
     parse_rrule_set,
     prev_cron,
 )
-from nomorals.scheduler.conditions import evaluate_conditions
-from nomorals.scheduler.quiet import fmt_next, parse_quiet_hours, quiet_shift
 from nomorals.storage.db import Database
 
 

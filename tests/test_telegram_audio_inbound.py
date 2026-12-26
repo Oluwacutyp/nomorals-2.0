@@ -18,7 +18,11 @@ from typing import Any
 from nomorals.core.http import HttpResponse
 from nomorals.social.chat.base import ChatKind
 from nomorals.social.chat.telegram import (
-    TelegramBotAdapter, _kind_for_mime, _mime_for, _mime_for_download)
+    TelegramBotAdapter,
+    _kind_for_mime,
+    _mime_for,
+    _mime_for_download,
+)
 from nomorals.voice.pingpong import has_voice_media
 
 

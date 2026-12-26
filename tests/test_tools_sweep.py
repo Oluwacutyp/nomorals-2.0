@@ -21,8 +21,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from nomorals.tools.registry import ToolRegistry, ToolSpec, ToolError
-
+from nomorals.tools.registry import ToolError, ToolRegistry, ToolSpec
 
 # ── fakes ────────────────────────────────────────────────────────────────
 
@@ -275,8 +274,7 @@ class EditLoopSweepTests(unittest.TestCase):
             self.assertIn("print('hi')", fh.read())
 
     def test_apply_blocks_atomic_per_file(self):
-        from nomorals.tools.edit_loop import (
-            apply_search_replace_blocks, EditConflictError)
+        from nomorals.tools.edit_loop import EditConflictError, apply_search_replace_blocks
         self._f("b.py", "original = True\n")
         text = ("b.py\n```\n<<<<<<< SEARCH\noriginal = True\n=======\n"
                 "changed = True\n>>>>>>> REPLACE\n```\n"
@@ -327,8 +325,8 @@ class CodeExecutorSweepTests(unittest.TestCase):
 
     def test_replan_recovers_and_succeeds(self):
         from unittest.mock import AsyncMock
-        from nomorals.tools.code_executor import (
-            CodeExecutor, PlanStep, ExecutionPlan)
+
+        from nomorals.tools.code_executor import CodeExecutor, ExecutionPlan, PlanStep
         step = PlanStep(step_id="s1", action="run_command",
                         target="false", description="fails")
         plan = ExecutionPlan(plan_id="p1", goal="demo", summary="s", steps=[step])
@@ -349,8 +347,8 @@ class CodeExecutorSweepTests(unittest.TestCase):
 
     def test_loop_detection_stops(self):
         from unittest.mock import AsyncMock
-        from nomorals.tools.code_executor import (
-            CodeExecutor, PlanStep, ExecutionPlan)
+
+        from nomorals.tools.code_executor import CodeExecutor, ExecutionPlan, PlanStep
         step = PlanStep(step_id="s1", action="run_command",
                         target="false", description="always fails")
         plan = ExecutionPlan(plan_id="p2", goal="loop", summary="s", steps=[step])
@@ -370,8 +368,8 @@ class CodeExecutorSweepTests(unittest.TestCase):
 
     def test_final_failure_marks_plan_failed(self):
         from unittest.mock import AsyncMock
-        from nomorals.tools.code_executor import (
-            CodeExecutor, PlanStep, ExecutionPlan)
+
+        from nomorals.tools.code_executor import CodeExecutor, ExecutionPlan, PlanStep
         step = PlanStep(step_id="s1", action="run_command",
                         target="false", description="fails")
         plan = ExecutionPlan(plan_id="p3", goal="x", summary="s", steps=[step])
@@ -416,8 +414,7 @@ class CaptchaSweepTests(unittest.TestCase):
         self.assertIn("daily_remaining_usd", st)
 
     def test_pipeline_falls_back_to_takeover_without_key(self):
-        from nomorals.tools.captcha import (
-            backend_for, CaptchaChallenge, CaptchaKind)
+        from nomorals.tools.captcha import CaptchaChallenge, CaptchaKind, backend_for
         b = backend_for("pipeline")
         self.assertEqual(b.name, "pipeline")
         ch = CaptchaChallenge(kind=CaptchaKind.TURNSTILE, sitekey="k",
@@ -433,7 +430,7 @@ class CaptchaSweepTests(unittest.TestCase):
         self.assertIn("pipeline", _BACKENDS)
 
     def test_report_solve_methods(self):
-        from nomorals.tools.captcha import ServiceBackend, SolveBudget
+        from nomorals.tools.captcha import ServiceBackend
         be = ServiceBackend(settings=None, api_key="k")
         self.assertTrue(hasattr(be, "report_solve"))
 
@@ -529,7 +526,7 @@ class ProxylabSweepTests(unittest.TestCase):
         self.assertTrue(burned[0]["subnet"].startswith("10.0.0."))
 
     def test_pool_tiers(self):
-        from nomorals.tools.proxylab import pool_tiers, Proxy
+        from nomorals.tools.proxylab import Proxy, pool_tiers
         now = time.time()
         gold = Proxy(host="a", port=1, alive=True, anonymity="elite")
         gold.last_success = now

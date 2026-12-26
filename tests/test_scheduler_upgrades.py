@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
@@ -13,7 +13,6 @@ from nomorals.agents.scheduler import (
     _cron_matches,
     _next_cron,
     _next_daily,
-    _parse_cron,
     parse_schedule_spec,
 )
 from nomorals.storage.db import Database

@@ -17,7 +17,7 @@ from nomorals.storage.db import Database, split_sql
 from nomorals.storage.fts import FTSIndex, build_match_query, escape_fts
 from nomorals.storage.migrations import MIGRATIONS, latest_version
 from nomorals.storage.queue import WorkQueue
-from nomorals.storage.repository import InsertBuilder, Query, Repository
+from nomorals.storage.repository import InsertBuilder, Repository
 from nomorals.storage.schema import Migration, MigrationRunner
 from nomorals.storage.vectors import VectorStore, cosine, normalize
 

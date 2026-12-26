@@ -259,7 +259,9 @@ class ConsoleSurfaceTests(unittest.TestCase):
 
     def test_help_text_is_generated_from_the_command_table(self):
         from nomorals.console.commands import (
-            _COMMANDS, _HELP_TEXT, _build_help_text,
+            _COMMANDS,
+            _HELP_TEXT,
+            _build_help_text,
         )
 
         self.assertEqual(_HELP_TEXT, _build_help_text())

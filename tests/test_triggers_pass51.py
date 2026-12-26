@@ -36,7 +36,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from nomorals.api.server import APIServer, Principal
-from nomorals.core.errors import CapabilityDenied, NoMoralsError
+from nomorals.core.errors import CapabilityDenied
 from nomorals.core.policy import Capability, CapabilitySet
 from nomorals.storage.db import Database
 from nomorals.tools.registry import ToolRegistry

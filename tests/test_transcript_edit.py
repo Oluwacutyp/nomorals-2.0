@@ -1,13 +1,11 @@
 """Tests for transcript-first video editing (#28). All offline."""
 
-import json
-import re
 import xml.etree.ElementTree as ET
 
 import pytest
 
-from nomorals.media_edit.captions import Word
 from nomorals.media_edit import transcript_edit as te
+from nomorals.media_edit.captions import Word
 from nomorals.media_edit.videos import MediaEditError
 
 

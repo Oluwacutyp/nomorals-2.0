@@ -7,7 +7,6 @@ import json
 import unittest
 import urllib.parse
 from typing import Any
-from unittest import mock
 
 from nomorals.accounts.vault import CredentialVault
 from nomorals.connectors.base import ConnectorError

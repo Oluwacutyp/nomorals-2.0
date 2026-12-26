@@ -3,13 +3,13 @@ import json
 
 from nomorals.agents.partner.tool_loop import (
     _scan_balanced,
-    parse_tool_calls,
     _strip_tool_blocks,
+    parse_tool_calls,
 )
 from nomorals.partner.social_gate import (
+    PUBLIC_GROUP_TOOLS,
     check_tool_call,
     grant_for,
-    PUBLIC_GROUP_TOOLS,
 )
 
 
@@ -79,6 +79,7 @@ def test_games_tool_has_capability():
 
 def test_deals_has_capability_and_is_sync():
     import inspect
+
     from nomorals.tools.registry import ToolRegistry
     reg = ToolRegistry()
     reg.register_builtins()

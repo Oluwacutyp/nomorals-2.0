@@ -89,7 +89,8 @@ class TestProviderOverride(unittest.TestCase):
 
     def test_persist_and_clear_roundtrip(self):
         from nomorals.agents.context import (
-            clear_provider_override, persist_provider_override,
+            clear_provider_override,
+            persist_provider_override,
         )
         from nomorals.storage.kv import KVStore
 
@@ -178,7 +179,11 @@ class TestCompletionRecursive(unittest.TestCase):
 
     def test_generators_emit_nested(self):
         from nomorals.cmdline.commands.completion import (
-            _bash, _collect, _fish, _powershell, _zsh,
+            _bash,
+            _collect,
+            _fish,
+            _powershell,
+            _zsh,
         )
 
         spec = _collect()

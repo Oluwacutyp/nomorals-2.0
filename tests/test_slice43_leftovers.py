@@ -34,7 +34,10 @@ from types import SimpleNamespace
 
 from nomorals.agents.scheduler import Scheduler
 from nomorals.browser.snapshot import (
-    Snapshot, SnapshotStore, prune, set_retention,
+    Snapshot,
+    SnapshotStore,
+    prune,
+    set_retention,
 )
 from nomorals.core.policy import CapabilitySet
 from nomorals.storage.db import Database
@@ -232,9 +235,10 @@ class StreamHealthTests(unittest.TestCase):
 
 class TelegramOriginTests(unittest.TestCase):
     def test_fresh_origin_empty_on_bare_adapter(self):
-        from nomorals.social.chat.base import ChatRef, ChatKind
+        from nomorals.social.chat.base import ChatKind, ChatRef
         from nomorals.social.chat.telegram import (
-            TelegramAdapter, TelegramBotAdapter,
+            TelegramAdapter,
+            TelegramBotAdapter,
         )
 
         ref = ChatRef(platform="telegram", chat_id="777",

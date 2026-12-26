@@ -18,7 +18,11 @@ import pytest
 from nomorals.agents.scheduler import Scheduler
 from nomorals.browser.snapshot import Snapshot, SnapshotStore, prune
 from nomorals.core.policy import (
-    ROUTINE_CONFIRM_MODES, Capability, CapabilitySet, Policy, RoutineGrant)
+    ROUTINE_CONFIRM_MODES,
+    Capability,
+    CapabilitySet,
+    Policy,
+)
 from nomorals.tools.registry import ToolRegistry
 
 

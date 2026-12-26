@@ -9,8 +9,6 @@ Invariants:
 
 import time
 
-import pytest
-
 from nomorals.health.expose import (
     FAMILY_MODE_BLUEPRINT,
     PRICE_DESCRIPTORS,

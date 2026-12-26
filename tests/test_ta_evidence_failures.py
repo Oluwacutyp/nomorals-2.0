@@ -22,8 +22,6 @@ from __future__ import annotations
 
 import logging
 
-import pytest
-
 from nomorals.ta.evidence import EvidenceRecord, EvidenceStore
 
 

@@ -27,11 +27,16 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from nomorals.agents.research_swarm import (
-    SPECIALIST_DOMAINS, ResearchSwarm, SwarmFinding,
-)
 from nomorals.agents.morning_briefing import (
-    BriefingComposer, DevonSelfProvider, ResearchProvider, RoomsProvider,
+    BriefingComposer,
+    DevonSelfProvider,
+    ResearchProvider,
+    RoomsProvider,
+)
+from nomorals.agents.research_swarm import (
+    SPECIALIST_DOMAINS,
+    ResearchSwarm,
+    SwarmFinding,
 )
 
 

@@ -12,15 +12,23 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from nomorals.agents.context import build_context
+from nomorals.core.config import Settings
 from nomorals.core.errors import NotFound, ValidationError
 from nomorals.llm.registry import ModelRegistry
 from nomorals.training.dataset import DatasetRegistry, Example, Turn, decode_example, to_chatml
-from nomorals.training.preprocess import clean_text, dedupe, hamming, prepare, quality_filter, simhash, split
+from nomorals.training.preprocess import (
+    clean_text,
+    dedupe,
+    hamming,
+    prepare,
+    quality_filter,
+    simhash,
+    split,
+)
 from nomorals.training.registry import RunStatus, TrainingRegistry
 from nomorals.training.tokenize import BPETokenizer, _pretokenize
 from nomorals.training.trainer import NativeTrainer, TrainConfig, TrainedModel
-from nomorals.agents.context import build_context
-from nomorals.core.config import Settings
 
 
 def _examples(count: int = 40) -> list[Example]:

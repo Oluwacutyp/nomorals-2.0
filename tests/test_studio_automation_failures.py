@@ -9,7 +9,6 @@ import ast
 import json
 from pathlib import Path
 from types import SimpleNamespace
-from unittest import mock
 
 import pytest
 

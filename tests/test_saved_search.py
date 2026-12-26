@@ -10,7 +10,6 @@ import time
 import pytest
 
 from nomorals.triggers.saved_search import (
-    DOMAINS,
     SavedSearch,
     SavedSearchStore,
     check_all,
@@ -170,8 +169,8 @@ def test_dedup_same_listing_twice(store):
 
 
 def test_dedup_photo_hash_shared_with_scam(store):
-    from nomorals.property.scam import _normalize_address, _photo_hash
     import nomorals.triggers.saved_search as ss
+    from nomorals.property.scam import _normalize_address, _photo_hash
     # the dedup helpers ARE #93's helpers
     assert ss._normalize_address is _normalize_address
     assert ss._photo_hash is _photo_hash
@@ -309,7 +308,6 @@ def test_control_watch_usage():
 
 
 def test_control_watch_create_list_stop(db_path):
-    import nomorals.triggers.saved_search as ss
     store = SavedSearchStore(db_path=db_path)
 
     class Ctx:

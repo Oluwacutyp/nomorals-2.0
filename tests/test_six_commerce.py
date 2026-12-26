@@ -18,19 +18,32 @@ import json
 import pytest
 
 from nomorals.commerce import payments as pay_mod
-from nomorals.commerce.payments import (
-    PaymentError, PaymentGateway, provider_for)
+from nomorals.commerce.analytics import (
+    monthly_client_report,
+    period_summary,
+    revenue_by_channel,
+    revenue_by_day,
+)
+from nomorals.commerce.catalog import Catalog, diff_catalogs
+from nomorals.commerce.logistics import (
+    CARRIERS,
+    Address,
+    eta,
+    rate_quote,
+    tracking,
+    validate_address,
+)
+from nomorals.commerce.payments import PaymentError, PaymentGateway, provider_for
 from nomorals.commerce.reconciliation import Reconciler
 from nomorals.commerce.storefront import (
-    Product, cover_brief, cover_prompt, generate_cover, product_page_data)
-from nomorals.commerce.logistics import (
-    Address, validate_address, rate_quote, eta, tracking, CARRIERS)
+    Product,
+    cover_brief,
+    cover_prompt,
+    generate_cover,
+    product_page_data,
+)
 from nomorals.commerce.support import SupportInbox
 from nomorals.commerce.tax import compute_tax, jurisdictions
-from nomorals.commerce.analytics import (
-    revenue_by_day, revenue_by_channel, monthly_client_report,
-    period_summary)
-from nomorals.commerce.catalog import Catalog, diff_catalogs
 
 FIXED_NOW = 1_800_000_000.0
 

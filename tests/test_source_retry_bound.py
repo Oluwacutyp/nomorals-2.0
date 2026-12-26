@@ -21,13 +21,13 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest import mock
 
+import pytest
+
 from nomorals.core.progress_events import (
     MAX_ATTEMPTS_PER_SOURCE,
     ProgressTracker,
     bind_tracker,
 )
-import pytest
-
 from nomorals.media.download_failures import forget_url_failure
 from nomorals.media.downloader import MediaDownloader
 from nomorals.media.resolver import ResolvedAudio

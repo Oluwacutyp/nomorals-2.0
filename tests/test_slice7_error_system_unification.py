@@ -23,11 +23,9 @@ Verified against the code on this branch (probes, not name search):
 Every test redirects stores with ``NM_HOME`` (never the real home).
 """
 import argparse
-import io
 import json
 import re
 import sys
-from contextlib import redirect_stdout
 from pathlib import Path
 
 import pytest
@@ -104,7 +102,7 @@ def test_no_hard_cap_left_in_any_ledger():
 
 
 def test_canonical_modules_are_distinct_layers():
-    from nomorals.core import errors, error_system, error_doctor
+    from nomorals.core import error_doctor, error_system, errors
     from nomorals.core import error_intelligence as ei
     assert callable(errors.classify)
     assert callable(error_system.get_error_system)
@@ -117,7 +115,7 @@ def test_canonical_modules_are_distinct_layers():
 
 
 def test_selfheal_pair_both_live_and_distinct():
-    from nomorals.core import selfheal, self_heal
+    from nomorals.core import self_heal, selfheal
     assert hasattr(selfheal, "SelfHealingExecutor")
     assert hasattr(self_heal, "heal_one")
     assert hasattr(self_heal, "heal_all")
@@ -210,8 +208,8 @@ def test_knob_ledgers_keep_everything_by_default(modpath, namespace):
 
 def test_registry_reads_all_domains_and_dedupes(tmp_path):
     from nomorals.agents import failures as af
-    from nomorals.media import downloader_failures as dl
     from nomorals.core import failures as cf
+    from nomorals.media import downloader_failures as dl
     af.clear_failures(); dl.clear_failures(); cf.clear_failures()
     af.record_failure("agents.pulse", ValueError("prefs corrupt"))
     dl.record_failure("media.sweep", TimeoutError("soundcloud timeout"))
@@ -238,8 +236,7 @@ def test_registry_reads_all_domains_and_dedupes(tmp_path):
 
 
 def test_registry_journal_open_vs_healed(tmp_path):
-    from nomorals.core.incidents import (
-        IncidentJournal, RecoveryRecord)
+    from nomorals.core.incidents import IncidentJournal, RecoveryRecord
     jpath = Path(str(tmp_path / "home")) / "data" / "error_journal.db"
     jpath.parent.mkdir(parents=True, exist_ok=True)
     j = IncidentJournal(path=str(jpath))
@@ -305,8 +302,7 @@ def test_record_error_writes_journal_only_and_ledger_writes_ledger_only():
 
 def test_selfheal_verified_recovery_promotes_unverified_does_not():
     from nomorals.core.incidents import IncidentJournal
-    from nomorals.core.selfheal import (
-        RecoveryStatus, SelfHealingExecutor)
+    from nomorals.core.selfheal import RecoveryStatus, SelfHealingExecutor
     j = IncidentJournal()
     ex = SelfHealingExecutor(subsystem="probe", journal=j)
     calls = {"n": 0}
@@ -381,8 +377,8 @@ def test_brain_tool_failure_status():
 
 
 def test_format_health_includes_ledgers():
-    from nomorals.core import error_system as es
     from nomorals.agents import failures as af
+    from nomorals.core import error_system as es
     af.clear_failures()
     af.record_failure("agents.health", ValueError("boom"))
     system = es.build_error_system(settings=None)

@@ -4,8 +4,7 @@ Fixtures only, no network."""
 
 from __future__ import annotations
 
-from nomorals.tools.streaming import (
-    format_streaming_query, streaming_query)
+from nomorals.tools.streaming import format_streaming_query, streaming_query
 from tests.test_streaming import fetcher
 
 
@@ -70,8 +69,8 @@ def test_trending_and_format():
 
 def test_plain_verbs_on_existing_command():
     from types import SimpleNamespace
-    from nomorals.agents.partner.runtime_anime import (
-        RuntimeAnimeMixin)
+
+    from nomorals.agents.partner.runtime_anime import RuntimeAnimeMixin
 
     class Host(RuntimeAnimeMixin):
         context = SimpleNamespace(

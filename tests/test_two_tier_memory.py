@@ -281,6 +281,7 @@ def test_memory_manager_still_works_untouched():
     """The existing memory path is not modified by this module — import it
     and exercise remember/recall to prove the contract holds."""
     from unittest.mock import MagicMock
+
     from nomorals.memory.manager import MemoryManager
 
     ctx = MagicMock()

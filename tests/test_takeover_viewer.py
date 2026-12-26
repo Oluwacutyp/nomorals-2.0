@@ -21,7 +21,6 @@ import pytest
 from nomorals.browser.takeover import (
     TakeoverConfig,
     TakeoverManager,
-    TakeoverTabAdapter,
 )
 from tests.test_takeover_node import _LiveTab, _read_mjpeg_frames
 

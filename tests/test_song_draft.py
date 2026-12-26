@@ -1,24 +1,28 @@
 """Tests for the artist's notebook: song drafts, freestyle, perform bridge."""
 
-import json
 import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from nomorals.media.song_draft import (
-    SongDraft, DraftSection, DraftLine,
-    render_notebook, save_draft, load_draft, list_drafts,
-    _extract_json,
-)
-from nomorals.media.freestyle import (
-    FreestyleSession, bar_syllable_target, start_session,
-)
 from nomorals.media.draft_perform import draft_melody_events
+from nomorals.media.freestyle import (
+    bar_syllable_target,
+    start_session,
+)
+from nomorals.media.song_draft import (
+    DraftLine,
+    DraftSection,
+    SongDraft,
+    _extract_json,
+    list_drafts,
+    load_draft,
+    render_notebook,
+    save_draft,
+)
 
 
 def _sample_draft() -> SongDraft:

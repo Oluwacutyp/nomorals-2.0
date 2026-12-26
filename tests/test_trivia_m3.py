@@ -31,8 +31,11 @@ import nomorals.agents.teachings as teach_mod
 import nomorals.games.trivia_forge as TF
 from nomorals.agents.teachings import TeachingsLedger
 from nomorals.games.trivia_forge import (
-    TriviaForge, TriviaLadder, verify_library_candidate,
-    verify_llm_maths)
+    TriviaForge,
+    TriviaLadder,
+    verify_library_candidate,
+    verify_llm_maths,
+)
 from nomorals.storage.db import Database
 
 

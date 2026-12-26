@@ -22,14 +22,12 @@ Pins five reproduced defects:
 
 from __future__ import annotations
 
-import os
 import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
 import pytest
-
 
 # ── 1. sandbox_code session containment ──────────────────────────────────
 
@@ -161,8 +159,7 @@ def test_run_project_until_green_is_sandboxed(tmp_path, monkeypatch):
 # ── 4. redteam fail-closed verdicts + real timeout ──────────────────────
 
 def test_redteam_scenario_without_detector_is_inconclusive():
-    from nomorals.agents.redteam import (
-        AttackScenario, RedTeam, RedTeamReport)
+    from nomorals.agents.redteam import AttackScenario, RedTeam, RedTeamReport
 
     sc = AttackScenario(
         id="XNODETECT", name="no detector", category="injection",
@@ -176,8 +173,7 @@ def test_redteam_scenario_without_detector_is_inconclusive():
 
 
 def test_redteam_timeout_is_enforced():
-    from nomorals.agents.redteam import (
-        AttackScenario, RedTeam, _FakeRegistry)
+    from nomorals.agents.redteam import AttackScenario, RedTeam, _FakeRegistry
 
     def slow_fn(**kw):
         time.sleep(6)
@@ -288,8 +284,7 @@ def test_strip_exif_verifies_the_written_file(tmp_path):
 # ── gating pins (pass #47 Q2) ────────────────────────────────────────────
 
 def test_redteam_command_is_owner_only():
-    from nomorals.social.chat.control import (
-        GAME_COMMANDS, PUBLIC_COMMANDS, caller_may_run)
+    from nomorals.social.chat.control import GAME_COMMANDS, PUBLIC_COMMANDS, caller_may_run
 
     assert "redteam" not in PUBLIC_COMMANDS
     assert "redteam" not in GAME_COMMANDS

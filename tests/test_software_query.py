@@ -1,7 +1,6 @@
 """Wave 147: software parity composition."""
 from nomorals.sources.software import SoftwareCatalog, SoftwareRecord
-from nomorals.tools.software import (
-    SOFTWARE_QUERY_ACTIONS, format_software_query, software_query)
+from nomorals.tools.software import SOFTWARE_QUERY_ACTIONS, format_software_query, software_query
 
 
 def _catalog():

@@ -1,18 +1,8 @@
 """Typed memory objects + hybrid retrieval (build-map #39). All offline."""
-import json
 import warnings
 
 import pytest
 
-from nomorals.memory.types import (
-    ENTITY_TYPES,
-    TypedEntity,
-    entity_home,
-    load_entity,
-    new_entity,
-    parse_person_page,
-    save_entity,
-)
 from nomorals.memory.hybrid import (
     Hit,
     HybridMemoryIndex,
@@ -22,7 +12,14 @@ from nomorals.memory.hybrid import (
     type_aware_search,
 )
 from nomorals.memory.tiers import TwoTierMemory
-
+from nomorals.memory.types import (
+    ENTITY_TYPES,
+    TypedEntity,
+    load_entity,
+    new_entity,
+    parse_person_page,
+    save_entity,
+)
 
 # ── schemas ────────────────────────────────────────────────────────────────
 

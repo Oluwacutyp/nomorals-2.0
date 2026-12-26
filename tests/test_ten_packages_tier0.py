@@ -68,9 +68,9 @@ def _tmp_dbs(monkeypatch, tmp_path):
     function, not a lazy constant, so monkeypatch restores it
     correctly and stays as-is.
     """
+    import nomorals.learn.flashcards as flashcards
     import nomorals.legal.portfolio as portfolio
     import nomorals.legal.regulatory as regulatory
-    import nomorals.learn.flashcards as flashcards
 
     with (
         mock.patch.object(portfolio, "_DEFAULT_DB", str(tmp_path / "p.db")),

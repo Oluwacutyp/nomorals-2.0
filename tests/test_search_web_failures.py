@@ -13,8 +13,6 @@ import urllib.error
 import urllib.request
 from unittest import mock
 
-import pytest
-
 from nomorals.search import web as W
 
 

@@ -55,7 +55,6 @@ from types import SimpleNamespace
 
 from nomorals.tools import metadata as M
 
-
 # ── TIFF builders (little-endian) ──────────────────────────────
 
 def _entry(tag, typ, num, value4):
