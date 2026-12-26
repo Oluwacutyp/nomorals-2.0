@@ -62,7 +62,10 @@ from datetime import datetime, timezone
 from collections import Counter
 from typing import Any
 
-__all__ = ["diagnose_learned_store",
+__all__ = ["audit_learned_recovery",
+           "verify_learned_recovery_audit_receipt",
+           "render_learned_recovery_audit_digest",
+           "diagnose_learned_store",
            "snapshot_learned_store",
            "recover_learned_store",
            "verify_learned_snapshot_receipt",
@@ -3056,7 +3059,8 @@ def _raw_store_fd(dir_fd: int, base: str) -> dict[str, Any]:
     info: dict[str, Any] = {"state": "missing", "raw": None,
                             "content_hash": None, "size_bytes": None,
                             "mode": None, "fingerprint": None,
-                            "entry_count": None, "finding": None}
+                            "entry_count": None, "finding": None,
+                            "mtime_epoch": None}
     try:
         st = os.stat(base, dir_fd=dir_fd, follow_symlinks=False)
     except FileNotFoundError:
@@ -3068,6 +3072,7 @@ def _raw_store_fd(dir_fd: int, base: str) -> dict[str, Any]:
         return info
     info["size_bytes"] = st.st_size
     info["mode"] = format(stat.S_IMODE(st.st_mode), "04o")
+    info["mtime_epoch"] = st.st_mtime
     if stat.S_ISLNK(st.st_mode):
         info.update(state="symlink_refused",
                     finding="store_symlink_refused")
@@ -4053,6 +4058,945 @@ def verify_learned_recovery_receipt(
     return {"ok": not findings, "findings": findings,
             "honesty": "consistency/binding only; unkeyed "
                        "hash, approval authenticity not proven"}
+
+
+_AUDIT_SCHEMA = "plain-word-learned-recovery-audit/1"
+_AUDIT_SEVERITIES = ("info", "warning", "error", "critical")
+_AUDIT_SUBJECTS = frozenset({
+    "store", "backup", "quarantine", "orphan_tmp", "lockfile",
+    "diagnose_receipt", "snapshot_receipt", "recovery_receipt",
+    "chain", "audit_input"})
+# Closed finding vocabulary: every audit finding kind and its
+# severity. verify_learned_recovery_audit_receipt refuses any
+# kind or severity outside this table, so a forged audit
+# receipt cannot invent a softer name for a hard finding.
+_AUDIT_FINDING_SEVERITY = {
+    "path_invalid": "critical",
+    "backup_path_invalid": "critical",
+    "backup_same_path_as_store": "error",
+    "as_of_invalid": "error",
+    "max_backup_age_invalid": "error",
+    "receipts_absent_chain_unverified": "warning",
+    "store_missing": "warning",
+    "store_corrupt": "error",
+    "store_tampered": "critical",
+    "store_symlink_refused": "critical",
+    "store_not_regular": "error",
+    "store_unreadable": "error",
+    "store_mode_not_0600": "warning",
+    "store_too_many_entries": "error",
+    "store_changed_during_audit": "warning",
+    "backup_missing": "warning",
+    "backup_corrupt": "error",
+    "backup_tampered": "critical",
+    "backup_symlink_refused": "critical",
+    "backup_not_regular": "error",
+    "backup_unreadable": "error",
+    "backup_mode_not_0600": "warning",
+    "backup_too_many_entries": "error",
+    "backup_changed_during_audit": "warning",
+    "backup_stale": "warning",
+    "backup_staleness_unjudged": "info",
+    "backup_mtime_in_future": "warning",
+    "backup_diverges_from_store": "info",
+    "orphan_tmp_present": "warning",
+    "backup_orphan_tmp_present": "warning",
+    "quarantine_present": "info",
+    "quarantine_name_malformed": "warning",
+    "quarantine_name_content_mismatch": "critical",
+    "quarantine_symlink_refused": "critical",
+    "quarantine_not_regular": "error",
+    "quarantine_unreadable": "error",
+    "lockfile_present": "info",
+    "lockfile_symlink_refused": "error",
+    "lockfile_not_regular": "error",
+    "lockfile_state_unknown": "warning",
+    "backup_lockfile_present": "info",
+    "backup_lockfile_symlink_refused": "error",
+    "backup_lockfile_not_regular": "error",
+    "backup_lockfile_state_unknown": "warning",
+    "diagnose_receipt_not_object": "error",
+    "diagnose_receipt_schema_mismatch": "error",
+    "diagnose_receipt_state_unknown": "error",
+    "diagnose_receipt_forged_authority": "critical",
+    "diagnose_receipt_values_echoed": "critical",
+    "diagnose_receipt_path_echoed": "critical",
+    "diagnose_receipt_path_mismatch": "error",
+    "diagnose_receipt_not_self_bound": "info",
+    "diagnose_sibling_counts_drifted": "info",
+    "store_drifted_since_diagnose": "warning",
+    "snapshot_receipt_not_object": "error",
+    "snapshot_receipt_tampered": "critical",
+    "snapshot_receipt_values_echoed": "critical",
+    "snapshot_receipt_path_echoed": "critical",
+    "snapshot_source_path_mismatch": "error",
+    "snapshot_backup_path_mismatch": "error",
+    "snapshot_backup_unchecked": "warning",
+    "backup_missing_after_snapshot": "error",
+    "backup_not_ok_after_snapshot": "error",
+    "backup_drifted_since_snapshot": "error",
+    "recovery_receipt_not_object": "error",
+    "recovery_receipt_tampered": "critical",
+    "recovery_receipt_values_echoed": "critical",
+    "recovery_receipt_path_echoed": "critical",
+    "recovery_path_mismatch": "error",
+    "recovery_source_path_mismatch": "error",
+    "store_not_ok_after_recovery": "error",
+    "store_drifted_since_recovery": "warning",
+    "quarantine_missing_after_recovery": "error",
+    "quarantine_content_hash_mismatch": "critical",
+    "quarantine_not_bound_in_recovery_receipt": "error",
+    "recovery_quarantine_chain_inconsistent": "error",
+    "snapshot_recovery_fingerprint_mismatch": "error",
+    "diagnose_snapshot_fingerprint_mismatch": "warning",
+    "diagnose_recovery_before_state_mismatch": "warning",
+    "diagnose_recovery_content_mismatch": "warning",
+}
+_AUDIT_STORE_STATES = ("missing", "ok", "corrupt", "tampered",
+                       "symlink_refused", "not_regular",
+                       "unreadable", "path_invalid")
+
+
+def _audit_finding(findings, kind, subject):
+    findings.append({
+        "kind": kind,
+        "severity": _AUDIT_FINDING_SEVERITY[kind],
+        "subject": subject})
+
+
+def _is_hex64(value):
+    return isinstance(value, str) and len(value) == 64 and all(
+        c in "0123456789abcdef" for c in value)
+
+
+def _audit_as_of(value):
+    """(epoch seconds, error kind) for an audit clock input."""
+    if value is None:
+        import time
+        return time.time(), None
+    if isinstance(value, bool):
+        return None, "as_of_invalid"
+    if isinstance(value, (int, float)):
+        if not math.isfinite(value) or value < 0:
+            return None, "as_of_invalid"
+        return float(value), None
+    if isinstance(value, str):
+        try:
+            parsed = datetime.fromisoformat(
+                value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None, "as_of_invalid"
+        if parsed.tzinfo is None:
+            # A naive stamp is read as UTC, named in the
+            # docstring; it is never read as local time.
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.timestamp(), None
+    return None, "as_of_invalid"
+
+
+def _quarantine_summaries(dir_fd, base):
+    """Hash-only summaries of quarantine siblings, read-only.
+
+    A quarantine file's content state is expected to be
+    corrupt/tampered/ok-drifted — that is why it was
+    quarantined — so the summary names the state without
+    treating it as a fresh failure. What must hold is the
+    name binding: <name>.quarantine-<full content hash>.
+    """
+    prefix = f"{base}.quarantine-"
+    try:
+        names = sorted(n for n in os.listdir(dir_fd)
+                       if n.startswith(prefix))
+    except OSError:
+        return []
+    summaries = []
+    for name in names:
+        raw = _raw_store_fd(dir_fd, name)
+        suffix = name[len(prefix):]
+        summaries.append({
+            "name_hash": hashlib.sha256(
+                name.encode()).hexdigest(),
+            "state": raw["state"],
+            "content_hash": raw["content_hash"],
+            "size_bytes": raw["size_bytes"],
+            "mode": raw["mode"],
+            "name_suffix_hex64": _is_hex64(suffix),
+            "name_binds_content_hash":
+                _is_hex64(suffix)
+                and suffix == raw["content_hash"]})
+    return summaries
+
+
+def _audit_receipt_scan(receipt, label, findings, paths):
+    """Echo/forgery scan shared by the three chain receipts."""
+    if not isinstance(receipt, dict):
+        _audit_finding(findings, f"{label}_receipt_not_object",
+                       f"{label}_receipt")
+        return False
+    if {"store", "entries", "updated_store", "path",
+            "backup_path"} & set(receipt):
+        _audit_finding(findings,
+                       f"{label}_receipt_values_echoed",
+                       f"{label}_receipt")
+    try:
+        dumped = json.dumps(receipt, default=str)
+    except (TypeError, ValueError):
+        dumped = ""
+    if any(p and p in dumped for p in paths):
+        _audit_finding(findings, f"{label}_receipt_path_echoed",
+                       f"{label}_receipt")
+    return True
+
+
+def _audit_store_summary(raw):
+    if raw is None:
+        return {"state": "path_invalid", "fingerprint": None,
+                "content_hash": None, "entry_count": None,
+                "size_bytes": None, "mode": None}
+    return {"state": raw["state"],
+            "fingerprint": raw["fingerprint"],
+            "content_hash": raw["content_hash"],
+            "entry_count": raw["entry_count"],
+            "size_bytes": raw["size_bytes"],
+            "mode": raw["mode"]}
+
+
+def _audit_state_findings(findings, label, raw):
+    """Name a store/backup state; ok/missing handled by caller
+    context where a receipt changes the severity."""
+    state = raw["state"] if raw else "path_invalid"
+    kind = {
+        "corrupt": f"{label}_corrupt",
+        "tampered": f"{label}_tampered",
+        "symlink_refused": f"{label}_symlink_refused",
+        "not_regular": f"{label}_not_regular",
+        "unreadable": f"{label}_unreadable",
+    }.get(state)
+    if kind:
+        _audit_finding(findings, kind, label)
+    if raw and state == "ok":
+        if raw["mode"] != "0600":
+            _audit_finding(findings, f"{label}_mode_not_0600",
+                           label)
+        if raw["entry_count"] is not None and \
+                raw["entry_count"] > _MAX_LEARNED_ENTRIES:
+            _audit_finding(findings,
+                           f"{label}_too_many_entries", label)
+
+
+def _audit_id(receipt):
+    return _sha({
+        "schema": receipt.get("schema"),
+        "status": receipt.get("status"),
+        "path_hash": receipt.get("path_hash"),
+        "backup_path_hash": receipt.get("backup_path_hash"),
+        "store": receipt.get("store"),
+        "backup": receipt.get("backup"),
+        "orphan_tmp_count": receipt.get("orphan_tmp_count"),
+        "orphan_tmp_name_hashes":
+            receipt.get("orphan_tmp_name_hashes"),
+        "lockfile_state": receipt.get("lockfile_state"),
+        "quarantine_count": receipt.get("quarantine_count"),
+        "quarantines": receipt.get("quarantines"),
+        "backup_orphan_tmp_count":
+            receipt.get("backup_orphan_tmp_count"),
+        "backup_orphan_tmp_name_hashes":
+            receipt.get("backup_orphan_tmp_name_hashes"),
+        "backup_lockfile_state":
+            receipt.get("backup_lockfile_state"),
+        "backup_quarantine_count":
+            receipt.get("backup_quarantine_count"),
+        "chain": receipt.get("chain"),
+        "findings": receipt.get("findings"),
+        "severity_counts": receipt.get("severity_counts"),
+        "as_of_epoch": receipt.get("as_of_epoch"),
+        "max_backup_age_seconds":
+            receipt.get("max_backup_age_seconds")})
+
+
+def render_learned_recovery_audit_digest(receipt: Any) -> str:
+    """Deterministic hash-only digest of an audit receipt.
+
+    Only closed-vocabulary values and hex hashes are rendered;
+    anything else in a forged receipt renders as unknown, so
+    the digest can never echo a path or a store value that a
+    tampered receipt smuggled into a free-text field.
+    """
+    if not isinstance(receipt, dict):
+        return "learned_recovery_audit status=invalid"
+
+    def vocab(value, allowed):
+        return value if value in allowed else "unknown"
+
+    def short(value):
+        return value[:16] if _is_hex64(value) else "none"
+
+    def count(value):
+        return value if isinstance(value, int) \
+            and not isinstance(value, bool) and value >= 0 \
+            else "unknown"
+
+    store = receipt.get("store") \
+        if isinstance(receipt.get("store"), dict) else {}
+    backup = receipt.get("backup") \
+        if isinstance(receipt.get("backup"), dict) else None
+    counts = receipt.get("severity_counts") \
+        if isinstance(receipt.get("severity_counts"), dict) \
+        else {}
+    age = backup.get("age_seconds") if backup else None
+    age_text = str(age) if isinstance(age, int) \
+        and not isinstance(age, bool) else "unknown"
+    stale = backup.get("stale") if backup else None
+    stale_text = {True: "true", False: "false"}.get(
+        stale, "unjudged")
+    lines = [
+        "learned_recovery_audit "
+        f"status={vocab(receipt.get('status'), ('clean', 'attention', 'failed'))} "
+        f"audit_id={short(receipt.get('audit_id'))} "
+        f"store={vocab(store.get('state'), _AUDIT_STORE_STATES)} "
+        f"store_fp={short(store.get('fingerprint'))} "
+        f"backup={vocab(backup.get('state'), _AUDIT_STORE_STATES) if backup else 'absent'} "
+        f"backup_fp={short(backup.get('fingerprint')) if backup else 'none'} "
+        f"backup_age_seconds={age_text} "
+        f"backup_stale={stale_text} "
+        f"quarantine={count(receipt.get('quarantine_count'))} "
+        f"orphan_tmp={count(receipt.get('orphan_tmp_count'))} "
+        f"lockfile={vocab(receipt.get('lockfile_state'), ('absent', 'present_regular', 'present_symlink', 'present_not_regular', 'unknown'))} "
+        "findings=" + ",".join(
+            f"{sev}:{count(counts.get(sev))}"
+            for sev in _AUDIT_SEVERITIES)]
+    findings = receipt.get("findings")
+    if isinstance(findings, list):
+        for finding in findings:
+            if not isinstance(finding, dict):
+                lines.append("finding severity=unknown "
+                             "kind=unknown_finding "
+                             "subject=unknown")
+                continue
+            kind = finding.get("kind")
+            lines.append(
+                "finding "
+                f"severity={vocab(finding.get('severity'), _AUDIT_SEVERITIES)} "
+                f"kind={kind if kind in _AUDIT_FINDING_SEVERITY else 'unknown_finding'} "
+                f"subject={vocab(finding.get('subject'), tuple(_AUDIT_SUBJECTS))}")
+    return "\n".join(lines)
+
+
+def audit_learned_recovery(
+        path: Any, backup_path: Any = None,
+        diagnose_receipt: Any = None,
+        snapshot_receipt: Any = None,
+        recovery_receipt: Any = None,
+        as_of: Any = None,
+        max_backup_age_seconds: Any = None) -> dict[str, Any]:
+    """Read-only audit of a learned-store recovery chain.
+
+    Host/brain library only — no tool/HTTP action reaches
+    this and no path crosses HTTP. The audit never writes,
+    creates, locks, renames, promotes or deletes anything:
+    store, backup and quarantine siblings are read
+    O_RDONLY|O_NOFOLLOW under O_NOFOLLOW parent walks, and
+    orphan tmp siblings are named, never promoted or removed.
+
+    It cross-checks the diagnose/snapshot/recover receipts
+    the caller supplies against each other and against the
+    current store/backup/quarantine siblings: fingerprint
+    binding, quarantine presence and content hash, orphan
+    tmp, backup age (named in seconds; stale only against a
+    caller-supplied max_backup_age_seconds), drift since
+    each receipt, and tamper/forgery (receipt self-hash
+    re-derivation, forged authority claims, echoed values
+    or paths). Findings use a closed vocabulary with
+    severities; the receipt carries path hashes and content
+    hashes only, never paths or store values. ``as_of`` is
+    epoch seconds or an ISO stamp (naive read as UTC);
+    default is now. Receipts carry no timestamps, so chain
+    order and receipt age are not proven — only consistency
+    of the chain as presented. Unkeyed hashes throughout:
+    writer/approver authenticity is not proven.
+    """
+    findings: list[dict[str, str]] = []
+    absolute, base, path_error = _store_path(path)
+    backup_abs = backup_base = None
+    backup_error = None
+    if backup_path is not None:
+        backup_abs, backup_base, backup_error = _store_path(
+            backup_path)
+    if path_error:
+        _audit_finding(findings, "path_invalid", "audit_input")
+    if backup_error:
+        _audit_finding(findings, "backup_path_invalid",
+                       "audit_input")
+    if absolute and backup_abs and absolute == backup_abs:
+        _audit_finding(findings, "backup_same_path_as_store",
+                       "audit_input")
+    as_of_epoch, as_of_error = _audit_as_of(as_of)
+    if as_of_error:
+        _audit_finding(findings, as_of_error, "audit_input")
+    max_age = None
+    if max_backup_age_seconds is not None:
+        if isinstance(max_backup_age_seconds, bool) or not \
+                isinstance(max_backup_age_seconds, (int, float)) \
+                or not math.isfinite(max_backup_age_seconds) \
+                or max_backup_age_seconds < 0:
+            _audit_finding(findings, "max_backup_age_invalid",
+                           "audit_input")
+        else:
+            max_age = max_backup_age_seconds
+    paths = [p for p in (absolute, backup_abs) if p]
+
+    # Current siblings, read-only. Store/backup are read twice
+    # so a change mid-audit is named instead of averaged over.
+    store_raw = backup_raw = None
+    siblings = {"orphan_tmp_count": None,
+                "orphan_tmp_name_hashes": [],
+                "lockfile_state": "unknown",
+                "quarantine_count": None,
+                "quarantine_name_hashes": []}
+    backup_siblings = dict(siblings)
+    quarantines: list[dict[str, Any]] = []
+    if absolute and not path_error:
+        dir_fd, parent_error = _open_parent_dir(absolute, False)
+        if parent_error:
+            state = {"parent_missing": "missing",
+                     "parent_symlink_refused":
+                         "symlink_refused",
+                     "parent_not_directory":
+                         "not_regular"}.get(parent_error,
+                                            "unreadable")
+            store_raw = {"state": state, "raw": None,
+                         "content_hash": None,
+                         "size_bytes": None, "mode": None,
+                         "fingerprint": None,
+                         "entry_count": None, "finding": None,
+                         "mtime_epoch": None}
+        else:
+            try:
+                store_raw = _raw_store_fd(dir_fd, base)
+                siblings = _sibling_state(dir_fd, base)
+                quarantines = _quarantine_summaries(dir_fd, base)
+                reread = _raw_store_fd(dir_fd, base)
+            finally:
+                os.close(dir_fd)
+            if (reread["state"], reread["content_hash"]) != \
+                    (store_raw["state"],
+                     store_raw["content_hash"]):
+                _audit_finding(
+                    findings, "store_changed_during_audit",
+                    "store")
+    if backup_abs and not backup_error:
+        dir_fd, parent_error = _open_parent_dir(backup_abs,
+                                                False)
+        if parent_error:
+            state = {"parent_missing": "missing",
+                     "parent_symlink_refused":
+                         "symlink_refused",
+                     "parent_not_directory":
+                         "not_regular"}.get(parent_error,
+                                            "unreadable")
+            backup_raw = {"state": state, "raw": None,
+                          "content_hash": None,
+                          "size_bytes": None, "mode": None,
+                          "fingerprint": None,
+                          "entry_count": None, "finding": None,
+                          "mtime_epoch": None}
+        else:
+            try:
+                backup_raw = _raw_store_fd(dir_fd, backup_base)
+                backup_siblings = _sibling_state(dir_fd,
+                                                 backup_base)
+                reread = _raw_store_fd(dir_fd, backup_base)
+            finally:
+                os.close(dir_fd)
+            if (reread["state"], reread["content_hash"]) != \
+                    (backup_raw["state"],
+                     backup_raw["content_hash"]):
+                _audit_finding(
+                    findings, "backup_changed_during_audit",
+                    "backup")
+
+    store = _audit_store_summary(store_raw)
+    backup = None
+    if backup_path is not None:
+        backup = _audit_store_summary(backup_raw)
+        age = None
+        if backup_raw and backup_raw.get("mtime_epoch") \
+                is not None and as_of_epoch is not None:
+            age = int(as_of_epoch
+                      - backup_raw["mtime_epoch"])
+        backup["age_seconds"] = age
+        backup["stale"] = None
+        if age is not None:
+            if age < 0:
+                _audit_finding(findings,
+                               "backup_mtime_in_future",
+                               "backup")
+            elif max_age is None:
+                _audit_finding(findings,
+                               "backup_staleness_unjudged",
+                               "backup")
+            else:
+                backup["stale"] = age > max_age
+                if backup["stale"]:
+                    _audit_finding(findings, "backup_stale",
+                                   "backup")
+
+    if store_raw is not None:
+        if store_raw["state"] == "missing":
+            _audit_finding(findings, "store_missing", "store")
+        _audit_state_findings(findings, "store", store_raw)
+    if backup_raw is not None:
+        if backup_raw["state"] == "missing":
+            _audit_finding(findings, "backup_missing", "backup")
+        _audit_state_findings(findings, "backup", backup_raw)
+    if store_raw and backup_raw and \
+            store_raw["state"] == "ok" and \
+            backup_raw["state"] == "ok" and \
+            store_raw["fingerprint"] != \
+            backup_raw["fingerprint"]:
+        _audit_finding(findings, "backup_diverges_from_store",
+                       "backup")
+    if siblings["orphan_tmp_count"]:
+        _audit_finding(findings, "orphan_tmp_present",
+                       "orphan_tmp")
+    if backup_path is not None and \
+            backup_siblings["orphan_tmp_count"]:
+        _audit_finding(findings, "backup_orphan_tmp_present",
+                       "orphan_tmp")
+    if quarantines:
+        _audit_finding(findings, "quarantine_present",
+                       "quarantine")
+    for summary in quarantines:
+        if summary["state"] == "symlink_refused":
+            _audit_finding(findings,
+                           "quarantine_symlink_refused",
+                           "quarantine")
+        elif summary["state"] == "not_regular":
+            _audit_finding(findings, "quarantine_not_regular",
+                           "quarantine")
+        elif summary["state"] == "unreadable":
+            _audit_finding(findings, "quarantine_unreadable",
+                           "quarantine")
+        elif not summary["name_binds_content_hash"]:
+            _audit_finding(
+                findings,
+                "quarantine_name_content_mismatch"
+                if summary["name_suffix_hex64"]
+                else "quarantine_name_malformed",
+                "quarantine")
+    for label, state in (("", siblings["lockfile_state"]),
+                         ("backup_",
+                          backup_siblings["lockfile_state"])):
+        if label and backup_path is None:
+            continue
+        subject = "lockfile"
+        if state == "present_regular":
+            _audit_finding(findings, f"{label}lockfile_present",
+                           subject)
+        elif state == "present_symlink":
+            _audit_finding(findings,
+                           f"{label}lockfile_symlink_refused",
+                           subject)
+        elif state == "present_not_regular":
+            _audit_finding(findings,
+                           f"{label}lockfile_not_regular",
+                           subject)
+        elif state == "unknown" and not path_error and \
+                (backup_siblings if label else siblings)[
+                    "quarantine_count"] is not None:
+            _audit_finding(findings,
+                           f"{label}lockfile_state_unknown",
+                           subject)
+
+    # Chain receipts.
+    chain: dict[str, Any] = {"diagnose": None,
+                             "snapshot": None,
+                             "recovery": None}
+    if diagnose_receipt is None and snapshot_receipt is None \
+            and recovery_receipt is None:
+        _audit_finding(findings,
+                       "receipts_absent_chain_unverified",
+                       "chain")
+    diagnose = snapshot = recovery = None
+    if diagnose_receipt is not None and _audit_receipt_scan(
+            diagnose_receipt, "diagnose", findings, paths):
+        diagnose = diagnose_receipt
+        chain["diagnose"] = {
+            "present": True, "self_bound": False,
+            "state": diagnose.get("state")
+            if diagnose.get("state") in _AUDIT_STORE_STATES
+            else None,
+            "fingerprint": diagnose.get("fingerprint")
+            if _is_hex64(diagnose.get("fingerprint")) else None,
+            "content_hash": diagnose.get("content_hash")
+            if _is_hex64(diagnose.get("content_hash"))
+            else None}
+        _audit_finding(findings,
+                       "diagnose_receipt_not_self_bound",
+                       "diagnose_receipt")
+        if diagnose.get("schema") != _DIAGNOSE_SCHEMA:
+            _audit_finding(
+                findings, "diagnose_receipt_schema_mismatch",
+                "diagnose_receipt")
+        if diagnose.get("state") not in _AUDIT_STORE_STATES:
+            _audit_finding(
+                findings, "diagnose_receipt_state_unknown",
+                "diagnose_receipt")
+        if diagnose.get("executed") is not False or \
+                diagnose.get("writes_performed") is not False:
+            _audit_finding(
+                findings, "diagnose_receipt_forged_authority",
+                "diagnose_receipt")
+        if absolute and diagnose.get("path_hash") != \
+                _path_hash(absolute):
+            _audit_finding(findings,
+                           "diagnose_receipt_path_mismatch",
+                           "diagnose_receipt")
+        if diagnose.get("orphan_tmp_count") is not None and \
+                siblings["orphan_tmp_count"] is not None and \
+                (diagnose["orphan_tmp_count"] !=
+                 siblings["orphan_tmp_count"]
+                 or diagnose.get("quarantine_count") !=
+                 siblings["quarantine_count"]):
+            _audit_finding(findings,
+                           "diagnose_sibling_counts_drifted",
+                           "diagnose_receipt")
+        if diagnose.get("state") == "ok" and store_raw and \
+                store_raw["state"] == "ok" and \
+                diagnose.get("fingerprint") != \
+                store_raw["fingerprint"]:
+            _audit_finding(findings,
+                           "store_drifted_since_diagnose",
+                           "chain")
+    if snapshot_receipt is not None and _audit_receipt_scan(
+            snapshot_receipt, "snapshot", findings, paths):
+        snapshot = snapshot_receipt
+        verified = verify_learned_snapshot_receipt(snapshot)
+        chain["snapshot"] = {
+            "present": True, "verified": verified["ok"],
+            "verify_findings": verified["findings"],
+            "status": snapshot.get("status")
+            if snapshot.get("status") in (
+                "snapshot_created", "already_snapshot",
+                "dry_run_ready", "blocked") else None,
+            "fingerprint": snapshot.get("fingerprint")
+            if _is_hex64(snapshot.get("fingerprint"))
+            else None}
+        if not verified["ok"]:
+            _audit_finding(findings,
+                           "snapshot_receipt_tampered",
+                           "snapshot_receipt")
+        if absolute and snapshot.get("source_path_hash") != \
+                _path_hash(absolute):
+            _audit_finding(findings,
+                           "snapshot_source_path_mismatch",
+                           "snapshot_receipt")
+        if backup_abs and snapshot.get("backup_path_hash") != \
+                _path_hash(backup_abs):
+            _audit_finding(findings,
+                           "snapshot_backup_path_mismatch",
+                           "snapshot_receipt")
+        if snapshot.get("status") in ("snapshot_created",
+                                      "already_snapshot"):
+            if backup_path is None:
+                _audit_finding(findings,
+                               "snapshot_backup_unchecked",
+                               "snapshot_receipt")
+            elif backup_raw is not None:
+                if backup_raw["state"] == "missing":
+                    _audit_finding(
+                        findings,
+                        "backup_missing_after_snapshot",
+                        "backup")
+                elif backup_raw["state"] != "ok":
+                    _audit_finding(
+                        findings,
+                        "backup_not_ok_after_snapshot",
+                        "backup")
+                elif backup_raw["fingerprint"] != \
+                        snapshot.get("fingerprint"):
+                    _audit_finding(
+                        findings,
+                        "backup_drifted_since_snapshot",
+                        "backup")
+    if recovery_receipt is not None and _audit_receipt_scan(
+            recovery_receipt, "recovery", findings, paths):
+        recovery = recovery_receipt
+        verified = verify_learned_recovery_receipt(recovery)
+        chain["recovery"] = {
+            "present": True, "verified": verified["ok"],
+            "verify_findings": verified["findings"],
+            "status": recovery.get("status")
+            if recovery.get("status") in (
+                "recovered", "already_recovered",
+                "dry_run_ready", "blocked") else None,
+            "source_kind": recovery.get("source_kind")
+            if recovery.get("source_kind") in ("backup",
+                                               "store")
+            else None,
+            "source_fingerprint":
+                recovery.get("source_fingerprint")
+                if _is_hex64(
+                    recovery.get("source_fingerprint"))
+                else None,
+            "before_state": recovery.get("before_state")
+            if recovery.get("before_state") in
+            _AUDIT_STORE_STATES else None,
+            "quarantine_state":
+                recovery.get("quarantine_state")
+                if recovery.get("quarantine_state") in (
+                    "quarantined",
+                    "already_quarantined_identical",
+                    "would_quarantine") else None}
+        if not verified["ok"]:
+            _audit_finding(findings,
+                           "recovery_receipt_tampered",
+                           "recovery_receipt")
+        if absolute and recovery.get("path_hash") != \
+                _path_hash(absolute):
+            _audit_finding(findings, "recovery_path_mismatch",
+                           "recovery_receipt")
+        if backup_abs and recovery.get("source_kind") == \
+                "backup" and recovery.get(
+                    "source_path_hash") != \
+                _path_hash(backup_abs):
+            _audit_finding(findings,
+                           "recovery_source_path_mismatch",
+                           "recovery_receipt")
+        if recovery.get("status") in ("recovered",
+                                      "already_recovered"):
+            if store_raw is not None and \
+                    store_raw["state"] != "ok":
+                _audit_finding(findings,
+                               "store_not_ok_after_recovery",
+                               "store")
+            elif store_raw is not None and \
+                    store_raw["fingerprint"] != \
+                    recovery.get("source_fingerprint"):
+                _audit_finding(findings,
+                               "store_drifted_since_recovery",
+                               "chain")
+            before = recovery.get("before_state")
+            q_hash = recovery.get("quarantine_content_hash")
+            q_name = recovery.get("quarantine_name_hash")
+            if before in ("corrupt", "tampered", "ok") and \
+                    recovery.get("status") == "recovered":
+                if not _is_hex64(q_hash):
+                    _audit_finding(
+                        findings,
+                        "quarantine_not_bound_in_recovery_"
+                        "receipt", "recovery_receipt")
+                else:
+                    named = [q for q in quarantines
+                             if q["name_hash"] == q_name]
+                    if not named:
+                        _audit_finding(
+                            findings,
+                            "quarantine_missing_after_"
+                            "recovery", "quarantine")
+                    elif named[0]["content_hash"] != q_hash:
+                        _audit_finding(
+                            findings,
+                            "quarantine_content_hash_"
+                            "mismatch", "quarantine")
+            if before == "missing" and q_hash:
+                _audit_finding(
+                    findings,
+                    "recovery_quarantine_chain_inconsistent",
+                    "chain")
+    # Cross-receipt fingerprint binding.
+    if snapshot is not None and recovery is not None and \
+            snapshot.get("status") in ("snapshot_created",
+                                       "already_snapshot") and \
+            recovery.get("source_kind") == "backup" and \
+            recovery.get("status") in ("recovered",
+                                       "already_recovered",
+                                       "dry_run_ready") and \
+            snapshot.get("fingerprint") != \
+            recovery.get("source_fingerprint"):
+        _audit_finding(
+            findings,
+            "snapshot_recovery_fingerprint_mismatch", "chain")
+    if diagnose is not None and snapshot is not None and \
+            diagnose.get("state") == "ok" and \
+            snapshot.get("fingerprint") and \
+            diagnose.get("fingerprint") != \
+            snapshot.get("fingerprint"):
+        _audit_finding(
+            findings,
+            "diagnose_snapshot_fingerprint_mismatch", "chain")
+    if diagnose is not None and recovery is not None and \
+            recovery.get("status") in ("recovered",
+                                       "already_recovered"):
+        if diagnose.get("state") in ("corrupt", "tampered") \
+                and recovery.get("before_state") != \
+                diagnose.get("state"):
+            _audit_finding(
+                findings,
+                "diagnose_recovery_before_state_mismatch",
+                "chain")
+        elif diagnose.get("state") in ("corrupt", "tampered") \
+                and diagnose.get("content_hash") and \
+                recovery.get("before_content_hash") != \
+                diagnose.get("content_hash"):
+            _audit_finding(
+                findings,
+                "diagnose_recovery_content_mismatch", "chain")
+
+    findings.sort(key=lambda f: (
+        _AUDIT_SEVERITIES.index(f["severity"]), f["kind"],
+        f["subject"]))
+    counts = {sev: sum(1 for f in findings
+                       if f["severity"] == sev)
+              for sev in _AUDIT_SEVERITIES}
+    status = "failed" if counts["error"] or counts["critical"] \
+        else "attention" if counts["warning"] else "clean"
+    receipt: dict[str, Any] = {
+        "ok": status != "failed",
+        "action": "learned_recovery_audit",
+        "schema": _AUDIT_SCHEMA, "status": status,
+        "executed": False, "reuse_authorized": False,
+        "writes_performed": False, "promoted": False,
+        "deleted": False,
+        "path_hash": _path_hash(absolute) if absolute else None,
+        "backup_path_hash": _path_hash(backup_abs)
+        if backup_abs else None,
+        "store": store, "backup": backup,
+        "orphan_tmp_count": siblings["orphan_tmp_count"],
+        "orphan_tmp_name_hashes":
+            siblings["orphan_tmp_name_hashes"],
+        "lockfile_state": siblings["lockfile_state"],
+        "quarantine_count": siblings["quarantine_count"],
+        "quarantines": quarantines,
+        "backup_orphan_tmp_count":
+            backup_siblings["orphan_tmp_count"]
+            if backup_path is not None else None,
+        "backup_orphan_tmp_name_hashes":
+            backup_siblings["orphan_tmp_name_hashes"]
+            if backup_path is not None else [],
+        "backup_lockfile_state":
+            backup_siblings["lockfile_state"]
+            if backup_path is not None else None,
+        "backup_quarantine_count":
+            backup_siblings["quarantine_count"]
+            if backup_path is not None else None,
+        "chain": chain, "findings": findings,
+        "severity_counts": counts,
+        "as_of_epoch": int(as_of_epoch)
+        if as_of_epoch is not None else None,
+        "max_backup_age_seconds": max_age,
+        "honesty": "read-only audit: nothing written, "
+                   "created, locked, renamed, promoted or "
+                   "deleted; orphan tmp and quarantine "
+                   "siblings named by hash only. Receipts "
+                   "carry no timestamps, so chain order is "
+                   "not proven, only consistency as "
+                   "presented. Unkeyed hashes; writer and "
+                   "approver authenticity not proven. "
+                   "Host/brain library only; no tool/HTTP "
+                   "path reaches this."}
+    receipt["audit_id"] = _audit_id(receipt)
+    receipt["digest"] = \
+        render_learned_recovery_audit_digest(receipt)
+    return receipt
+
+
+def verify_learned_recovery_audit_receipt(
+        receipt: Any, path: Any = None,
+        backup_path: Any = None) -> dict[str, Any]:
+    """Re-derive an audit receipt; tamper/forgery fails named.
+
+    Findings must use the closed vocabulary with its pinned
+    severities, severity counts and status must re-derive,
+    and the digest must re-render byte-identical. With
+    ``path``/``backup_path`` the path hashes must bind and
+    the current store/backup state+fingerprint must still
+    match the audited summary — drift since the audit is
+    named, so a stale audit cannot pass as current.
+    """
+    findings: list[str] = []
+    if not isinstance(receipt, dict):
+        return {"ok": False, "findings": ["receipt_not_object"]}
+    if receipt.get("schema") != _AUDIT_SCHEMA:
+        findings.append("schema_mismatch")
+    if receipt.get("executed") is not False or \
+            receipt.get("reuse_authorized") is not False or \
+            receipt.get("writes_performed") is not False or \
+            receipt.get("promoted") is not False or \
+            receipt.get("deleted") is not False:
+        findings.append("forged_authority_claim")
+    if {"store_values", "entries", "updated_store", "path",
+            "backup_path"} & set(receipt):
+        findings.append("values_echoed")
+    audit_findings = receipt.get("findings")
+    counts = {sev: 0 for sev in _AUDIT_SEVERITIES}
+    if not isinstance(audit_findings, list):
+        findings.append("findings_not_list")
+    else:
+        for finding in audit_findings:
+            if not isinstance(finding, dict) or \
+                    finding.get("kind") not in \
+                    _AUDIT_FINDING_SEVERITY:
+                findings.append("finding_kind_unknown")
+                continue
+            if finding.get("severity") != \
+                    _AUDIT_FINDING_SEVERITY[finding["kind"]]:
+                findings.append("finding_severity_mismatch")
+            if finding.get("subject") not in _AUDIT_SUBJECTS:
+                findings.append("finding_subject_unknown")
+            counts[_AUDIT_FINDING_SEVERITY[
+                finding["kind"]]] += 1
+    if receipt.get("severity_counts") != counts:
+        findings.append("severity_counts_mismatch")
+    status = "failed" if counts["error"] or counts["critical"] \
+        else "attention" if counts["warning"] else "clean"
+    if receipt.get("status") != status:
+        findings.append("status_mismatch")
+    if receipt.get("ok") is not (status != "failed"):
+        findings.append("ok_flag_inconsistent")
+    store = receipt.get("store")
+    if not isinstance(store, dict) or store.get("state") not \
+            in _AUDIT_STORE_STATES:
+        findings.append("store_summary_invalid")
+    backup = receipt.get("backup")
+    if backup is not None and (not isinstance(backup, dict)
+                               or backup.get("state") not in
+                               _AUDIT_STORE_STATES):
+        findings.append("backup_summary_invalid")
+    quarantines = receipt.get("quarantines")
+    if not isinstance(quarantines, list) or any(
+            not isinstance(q, dict)
+            or not _is_hex64(q.get("name_hash"))
+            for q in quarantines or []):
+        findings.append("quarantine_summary_invalid")
+    if _audit_id(receipt) != receipt.get("audit_id"):
+        findings.append("audit_id_mismatch")
+    if render_learned_recovery_audit_digest(receipt) != \
+            receipt.get("digest"):
+        findings.append("digest_mismatch")
+    for given, hash_key, summary, label in (
+            (path, "path_hash", store, "store"),
+            (backup_path, "backup_path_hash", backup,
+             "backup")):
+        if given is None:
+            continue
+        absolute, base, error = _store_path(given)
+        if error or _path_hash(absolute) != receipt.get(
+                hash_key):
+            findings.append(label + "_path_hash_mismatch")
+            continue
+        diagnosed = diagnose_learned_store(absolute)
+        if not isinstance(summary, dict) or \
+                diagnosed["state"] != summary.get("state") or \
+                diagnosed["fingerprint"] != \
+                summary.get("fingerprint") or \
+                diagnosed["content_hash"] != \
+                summary.get("content_hash"):
+            findings.append(label + "_drifted_since_audit")
+    return {"ok": not findings, "findings": findings,
+            "honesty": "consistency/binding only; unkeyed "
+                       "hash, auditor authenticity not proven"}
+
 
 
 _DEFAULT_SPECS: list[Any] | None = None
