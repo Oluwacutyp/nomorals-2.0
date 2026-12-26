@@ -1,14 +1,16 @@
 """MCP server tests (build-map #41). All offline — no real MCP client."""
 import io
 import json
-import tempfile
 
 import pytest
 
 from nomorals.api.mcp_server import (
-    MCPServer, register_mcp, LEGACY_PROTOCOL_VERSION, METHOD_NOT_FOUND,
+    LEGACY_PROTOCOL_VERSION,
+    METHOD_NOT_FOUND,
+    MCPServer,
+    register_mcp,
 )
-from nomorals.api.server import APIServer, DEFAULT_PRINCIPAL
+from nomorals.api.server import DEFAULT_PRINCIPAL, APIServer
 
 
 def _req(mid, method, params=None):
@@ -88,8 +90,8 @@ def test_memory_write_and_readback(mem_server):
 
 
 def test_memory_write_denied_without_capability(mem_server):
-    from nomorals.core.policy import CapabilitySet
     from nomorals.api.server import Principal
+    from nomorals.core.policy import CapabilitySet
     srv, _ = mem_server
     srv._principal = Principal(name="nobody", grant=CapabilitySet.none())
     r = _call(srv, 7, "tools/call",
@@ -110,7 +112,6 @@ def test_tool_call_unknown_tool_is_error(server):
 
 def test_tool_call_routes_through_registry(server):
     from nomorals.tools.registry import ToolRegistry
-    from nomorals.core.result import Ok
     reg = ToolRegistry()
     reg.register("echo_caps", lambda text="": text.upper(),
                  description="echo", capability="net.out")

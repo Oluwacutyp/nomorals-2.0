@@ -283,8 +283,7 @@ class NewOpsTests(unittest.TestCase):
         self.assertEqual(out.getpixel((0, 0)), (245, 235, 225, 99))
 
     def test_watermark_text_empty_raises_honestly(self):
-        from nomorals.media_edit.images import (
-            MediaEditError, op_watermark_text)
+        from nomorals.media_edit.images import MediaEditError, op_watermark_text
         img = Image.new("RGB", (200, 200), (10, 20, 30))
         with self.assertRaises(MediaEditError):
             op_watermark_text(img, "")
@@ -312,8 +311,7 @@ class HandlerTests(unittest.TestCase):
         self.src = _make_image(self.root / "photo.png")
         self.sent: list[tuple] = []
 
-        from nomorals.agents.partner.runtime_makers import (
-            RuntimeMakersMixin)
+        from nomorals.agents.partner.runtime_makers import RuntimeMakersMixin
 
         class Harness(RuntimeMakersMixin):
             def _group_gate(self, message, what):
@@ -405,8 +403,11 @@ class HandlerTests(unittest.TestCase):
 class RegistryTests(_ImgeditBase):
     def test_imgedit_registered_and_public(self):
         from nomorals.social.chat.control import (
-            COMMAND_DETAILS, CONTROL_COMMANDS, LIST_ONELINERS,
-            PUBLIC_COMMANDS)
+            COMMAND_DETAILS,
+            CONTROL_COMMANDS,
+            LIST_ONELINERS,
+            PUBLIC_COMMANDS,
+        )
         self.assertIn("imgedit", CONTROL_COMMANDS)
         self.assertIn("imgedit", PUBLIC_COMMANDS)
         self.assertIn("imgedit", COMMAND_DETAILS)

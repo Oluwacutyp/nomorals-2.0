@@ -270,9 +270,10 @@ def test_chat_status_and_caps_verbs(tmp_path):
 
 
 def test_status_unknown_scheduler_is_honest():
-    from nomorals.legal.status import legal_status
-    import tempfile
     import os
+    import tempfile
+
+    from nomorals.legal.status import legal_status
     with tempfile.TemporaryDirectory() as td:
         status = legal_status(
             portfolio=ContractPortfolio(db_path=os.path.join(td, "p.db")),

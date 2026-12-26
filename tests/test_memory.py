@@ -9,7 +9,6 @@ from __future__ import annotations
 import shutil
 import tempfile
 import unittest
-from pathlib import Path
 
 from nomorals.agents.context import build_context
 from nomorals.core.config import Settings

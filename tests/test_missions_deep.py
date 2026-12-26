@@ -3,7 +3,6 @@ degraded mode, lock keys, ledger, bus events."""
 
 from __future__ import annotations
 
-import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -357,7 +356,6 @@ class EscalationTests(unittest.TestCase):
                 published.append((kind, title, body))
                 return {"delivered": True}
 
-        import nomorals.missions.runner as runner_mod
         import nomorals.agents.notifier as notifier_mod
 
         orig = notifier_mod.Notifier

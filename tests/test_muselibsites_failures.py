@@ -19,7 +19,6 @@ import json
 import os
 import subprocess
 import sys
-import tempfile
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -28,12 +27,12 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
-from nomorals.core import failure_store as fs
-from nomorals.books import failures as bf
 import nomorals.museum_failures as mf
+from nomorals.books import failures as bf
 from nomorals.books import library as lm
-from nomorals.books.library import Library, _strip_html_fragment, _bytes_to_text, LibraryError
-from nomorals.museum import _dir_size, library_exhibitor, characters_exhibitor
+from nomorals.books.library import Library, LibraryError, _bytes_to_text, _strip_html_fragment
+from nomorals.core import failure_store as fs
+from nomorals.museum import _dir_size, characters_exhibitor, library_exhibitor
 
 LEDGERS = [
     pytest.param(bf, "books", "no books failures recorded.", id="books"),

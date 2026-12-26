@@ -191,8 +191,7 @@ class YouTubeHelpersTest(unittest.TestCase):
 
 class ForcedPrefixTest(unittest.TestCase):
     def test_looks_like_spotify_uri(self):
-        from nomorals.agents.partner.runtime_media import (
-            _looks_like_spotify_uri)
+        from nomorals.agents.partner.runtime_media import _looks_like_spotify_uri
         self.assertTrue(_looks_like_spotify_uri("spotify:track:4uLU6hMCjMI75M1A2tKUQ"))
         self.assertTrue(_looks_like_spotify_uri(
             "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQ"))

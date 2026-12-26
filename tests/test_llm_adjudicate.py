@@ -1,8 +1,6 @@
 """Multi-model adjudication: judge parsing, fan-out, one-shot. Offline."""
 from __future__ import annotations
 
-import pytest
-
 from nomorals.llm.adjudicate import Judge, adjudicate, fan_out
 from nomorals.llm.base import LLMResponse
 

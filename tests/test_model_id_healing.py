@@ -18,8 +18,6 @@ These tests pin the fix: the resolved model sent to Groq is
 
 from __future__ import annotations
 
-import pytest
-
 from nomorals.core.errors import ProviderError, is_not_found_error
 from nomorals.llm.providers.groq import GroqProvider
 from nomorals.llm.providers.openai_compat import (

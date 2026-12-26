@@ -14,7 +14,6 @@ from pathlib import Path
 
 import pytest
 
-
 # ── config ───────────────────────────────────────────────────────────────────
 
 def _env(**kw):
@@ -93,7 +92,7 @@ def test_watcher_hot_reload_and_broken_keeps_old():
 # ── policy ───────────────────────────────────────────────────────────────────
 
 def test_conditional_rule_resource_binding():
-    from nomorals.core.policy import Policy, CapabilitySet
+    from nomorals.core.policy import CapabilitySet, Policy
     p = Policy()
     p.deny("fs.write", note="writes stay in the workspace")
     p.allow("fs.write", priority=200,
@@ -106,7 +105,7 @@ def test_conditional_rule_resource_binding():
 
 
 def test_broken_condition_fails_closed():
-    from nomorals.core.policy import Policy, CapabilitySet
+    from nomorals.core.policy import CapabilitySet, Policy
     p = Policy()
     p.allow("fs.write", when=lambda ctx: 1 / 0)
     d = p.check("fs.write", grant=CapabilitySet.of("fs.write"), context={})
@@ -114,7 +113,7 @@ def test_broken_condition_fails_closed():
 
 
 def test_timed_grant_expiry_and_revoke():
-    from nomorals.core.policy import Policy, TimedGrant
+    from nomorals.core.policy import Policy
     p = Policy()
     g = p.issue_grant("fs.read", ttl_s=0.2, actor="agent1")
     assert g.grants("fs.read")
@@ -180,7 +179,7 @@ def test_detect_cloud_pin():
 
 
 def test_get_profile_kind_pinned_arg():
-    from nomorals.core.profiles import get_profile_kind, describe_profile
+    from nomorals.core.profiles import describe_profile, get_profile_kind
     assert get_profile_kind(pinned="termux") == "termux"
     assert get_profile_kind(pinned="workstation") == "workstation"
     d = describe_profile(pinned="termux")

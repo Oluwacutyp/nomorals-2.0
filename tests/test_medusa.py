@@ -14,8 +14,12 @@ import tempfile
 import pytest
 
 from nomorals.commerce.medusa import (
-    FAILED, PROVISIONING, READY, REQUESTED,
-    MedusaError, Store, StoreManager,
+    FAILED,
+    READY,
+    REQUESTED,
+    MedusaError,
+    Store,
+    StoreManager,
     generate_webhook_subscriber,
 )
 

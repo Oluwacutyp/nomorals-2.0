@@ -21,8 +21,8 @@ import threading
 
 import pytest
 
-from nomorals.media import failures as led
 from nomorals.core import failure_store as store_mod
+from nomorals.media import failures as led
 from nomorals.media.motion_studio import _core as core
 
 
@@ -113,7 +113,6 @@ def test_save_failure_ancestor_is_file(tmp_path):
     blocker.write_text("file, not dir", encoding="utf-8")
     st = store_mod.Store("x")
     before = store_mod.write_failures()
-    import nomorals.core.failure_store as fsm
     old = os.environ.get("NM_HOME")
     os.environ["NM_HOME"] = str(blocker / "sub")
     try:

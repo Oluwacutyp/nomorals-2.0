@@ -28,12 +28,15 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from nomorals.agency.sourcehealth import (
+    DISABLE_AFTER,
+    RSS,
+    STAND_DOWN_AFTER,
+    SourceHealth,
+    SourceSpec,
+)
 from nomorals.agents import morning_pulse as mp
 from nomorals.agents.news import NewsAgent
-from nomorals.agency.sourcehealth import (
-    SourceHealth, SourceSpec, RSS,
-    STAND_DOWN_AFTER, DISABLE_AFTER,
-)
 from nomorals.storage.db import Database
 
 

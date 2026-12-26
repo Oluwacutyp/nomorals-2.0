@@ -7,7 +7,10 @@ from dataclasses import dataclass
 
 from nomorals.memory.delivery import DeliveryScorer
 from nomorals.memory.timing import (
-    FORBIDDEN_MECHANICS_PHRASES, RoomContext, Timing, decide_delivery,
+    FORBIDDEN_MECHANICS_PHRASES,
+    RoomContext,
+    Timing,
+    decide_delivery,
     prompt_lines,
 )
 from nomorals.partner.responder import MIN_MEMORY_SCORE, _adaptive_filter

@@ -2,7 +2,7 @@
 import pytest
 
 from nomorals.browser.liveview import LiveView
-from nomorals.social.chat.base import ChatRef, MediaRef, SendResult
+from nomorals.social.chat.base import ChatRef, SendResult
 
 
 class FakeClock:
@@ -217,7 +217,6 @@ def test_attach_hooks_tab_actions(png, chat):
 
 
 def test_termux_throttle_is_30s(png, chat):
-    from nomorals.browser import liveview as lv
     adapter = FakeAdapter()
     view = LiveView(lambda: png, profile="termux", clock=FakeClock())
     assert view._interval == 30.0

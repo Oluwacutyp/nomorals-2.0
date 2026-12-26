@@ -8,17 +8,15 @@ from nomorals.finance.guard import (
     known_recipients,
     median_outgoing,
 )
-from nomorals.finance.ledger import Ledger, format_naira
-from tests.frozen_clock import MIDDAY_TS
-
+from nomorals.finance.ledger import Ledger
 from nomorals.finance.send import (
     RecipientStore,
     confirm_send,
     confirm_send_otp,
     parse_send_request,
-    resolve_recipient,
     send_money,
 )
+from tests.frozen_clock import MIDDAY_TS
 
 
 @pytest.fixture()

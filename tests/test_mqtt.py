@@ -1,7 +1,6 @@
 """Offline tests for the MQTT bridge (#63).  No broker, no paho needed."""
 
 import json
-import threading
 import time
 
 import pytest

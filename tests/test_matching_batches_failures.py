@@ -18,8 +18,7 @@ No except handlers appear in this file (AST-checked).
 """
 import logging
 
-from nomorals.matching.batches import (Candidate, DailyBatchStore,
-                                       curate_daily, explain_pick)
+from nomorals.matching.batches import Candidate, DailyBatchStore, curate_daily, explain_pick
 
 
 def _cands():

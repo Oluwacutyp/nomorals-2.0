@@ -5,8 +5,6 @@ so dispatch (``self._control_*``) can reach them.
 import ast
 import inspect
 
-import pytest
-
 from nomorals.agents.partner.runtime_media import (
     RuntimeMediaMixin,
     _resolve_play_title,

@@ -9,11 +9,11 @@ from unittest import mock
 
 import pytest
 
+from nomorals.agents.news import FEED_CATEGORIES, NewsAgent, parse_feed
 from nomorals.media import download_failures as _df
 from nomorals.media import resolver as resolver_mod
 from nomorals.media.resolver import SourceResolver
 from nomorals.media.sources import MUSIC_SEARCH_SOURCES
-from nomorals.agents.news import FEED_CATEGORIES, NewsAgent, parse_feed
 from nomorals.search.federated import federated_search
 from nomorals.search.model import SearchResult
 from nomorals.tools import web as webmod
@@ -160,7 +160,7 @@ class PlayManySourcesTests(unittest.TestCase):
 
     def test_itunes_deezer_are_preview_only(self):
         it = resolver_mod  # noqa: F841
-        from nomorals.media.sources import ITunesSource, DeezerSource
+        from nomorals.media.sources import DeezerSource, ITunesSource
         with mock.patch.object(ITunesSource, "_get", return_value=(
                 '{"results": [{"trackName": "Goodbye", "artistName": "A",'
                 ' "previewUrl": "https://example.com/p.m4a",'

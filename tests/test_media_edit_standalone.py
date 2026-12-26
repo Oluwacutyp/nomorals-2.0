@@ -7,8 +7,13 @@ import pytest
 from PIL import Image, ImageDraw
 
 from nomorals.media_edit import limits
-from nomorals.media_edit.images import (MediaEditError, edit_image,
-                                       load_image, op_crop, smart_crop_info)
+from nomorals.media_edit.images import (
+    MediaEditError,
+    edit_image,
+    load_image,
+    op_crop,
+    smart_crop_info,
+)
 from nomorals.media_edit.standalone import media_edit_status, status_text
 from nomorals.media_edit.studio import op_smart_crop
 
@@ -216,8 +221,7 @@ def test_ffmpeg_timeout_env_enforced(tmp_path, monkeypatch):
 
 @needs_ffmpeg
 def test_avatar_local_backend_renders(tmp_path):
-    from nomorals.media_edit.avatar import (avatar_backend_specs,
-                                            list_backends, talking_head)
+    from nomorals.media_edit.avatar import avatar_backend_specs, list_backends, talking_head
     photo = tmp_path / "face.png"
     _subject_image().save(photo)
     wav = tmp_path / "voice.wav"

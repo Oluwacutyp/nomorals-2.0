@@ -19,7 +19,6 @@ Covers the slice-11 work, each test naming the fix it proves:
 """
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import tempfile
@@ -346,8 +345,7 @@ class RenderReportTimingTests(unittest.TestCase):
     @NEEDS_FFMPEG
     def test_real_render_measures_every_stage(self):
         from nomorals.media.edit_engine import Clip, Timeline, Track
-        from nomorals.media.edit_engine.render import (
-            assemble_segments, render_timeline)
+        from nomorals.media.edit_engine.render import assemble_segments, render_timeline
         from nomorals.media_edit.videos import run_ffmpeg
 
         root = Path(tempfile.mkdtemp(prefix="s11-render-"))
@@ -423,7 +421,6 @@ class CloudCamGuardTests(unittest.TestCase):
 class VtuberSayTests(unittest.TestCase):
     def test_say_off_is_named_not_fake(self):
         from nomorals.media.vtuber.player import ActPlayer
-        from nomorals.media.vtuber import Act, Character
 
         # ActPlayer._say path: TTS off → named reason, no audio file
         player = ActPlayer.__new__(ActPlayer)

@@ -19,14 +19,12 @@ import shutil
 import tempfile
 import time
 import unittest
-from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from nomorals.agents import morning_pulse as mp
 from nomorals.agents.notifier import Notifier
 from nomorals.storage.db import Database
-
 
 #: the empty catch-up pick (streaming, 2026-11-18): _fresh_news_items
 #: now returns (items, pick) — a mocked slot with nothing held.

@@ -4,10 +4,10 @@ from __future__ import annotations
 import pytest
 
 from nomorals.llm.failures import (
+    RECOVERY,
     FailureClass,
     classify_failure,
     parse_retry_after,
-    RECOVERY,
 )
 
 

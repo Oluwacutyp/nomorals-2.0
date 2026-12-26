@@ -28,8 +28,7 @@ def _tiny_setup(tmp_path, size=16, n_images=16):
     from PIL import Image
     from torch.utils.data import DataLoader
 
-    from nomorals.media.imggen.data import (ImageFolderDataset,
-                                            build_dataset_manifest)
+    from nomorals.media.imggen.data import ImageFolderDataset, build_dataset_manifest
 
     tmp_path.mkdir(parents=True, exist_ok=True)
     colors = [(255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0)]
@@ -48,9 +47,10 @@ def _tiny_setup(tmp_path, size=16, n_images=16):
 def test_tiny_diffusion_trains_and_samples(tmp_path, monkeypatch):
     from nomorals.media.imggen.diffusion import DDPMScheduler
     from nomorals.media.imggen.pipeline import TextEncoder
-    from nomorals.media.imggen.train import (TrainConfig, load_checkpoint,
-                                             save_checkpoint,
-                                             train_text_conditional)
+    from nomorals.media.imggen.train import (
+        TrainConfig,
+        train_text_conditional,
+    )
     from nomorals.media.imggen.unet import UNet, count_parameters
 
     monkeypatch.setenv("DEVON_IMGGEN_DIR", str(tmp_path / "ckpts"))
@@ -93,8 +93,7 @@ def test_tiny_diffusion_trains_and_samples(tmp_path, monkeypatch):
                for k in payload["model_state"])
 
     # Sampling produces the right shape.
-    from nomorals.media.imggen.pipeline import (NativePipeline,
-                                                PipelineConfig)
+    from nomorals.media.imggen.pipeline import NativePipeline, PipelineConfig
 
     # Rebuild the encoder for the pipeline (weights in checkpoint).
     unet2 = UNet(in_channels=3, base_channels=16, depth=2,
@@ -117,15 +116,11 @@ def test_tiny_diffusion_trains_and_samples(tmp_path, monkeypatch):
 
 def test_lora_injection_trains_fewer_params(tmp_path, monkeypatch):
     """LoRA: <5% of params train, loss still decreases."""
-    from torch.utils.data import DataLoader
 
-    from nomorals.media.imggen.data import ImageFolderDataset
     from nomorals.media.imggen.diffusion import DDPMScheduler
-    from nomorals.media.imggen.lora import (inject_lora,
-                                            lora_parameters)
+    from nomorals.media.imggen.lora import inject_lora, lora_parameters
     from nomorals.media.imggen.pipeline import TextEncoder
-    from nomorals.media.imggen.train import (TrainConfig,
-                                             train_text_conditional)
+    from nomorals.media.imggen.train import TrainConfig, train_text_conditional
     from nomorals.media.imggen.unet import UNet, count_parameters
 
     monkeypatch.setenv("DEVON_IMGGEN_DIR", str(tmp_path / "ckpts"))

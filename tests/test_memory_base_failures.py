@@ -29,7 +29,6 @@ The module has no logger and no failure ledger, so non-recording at
 
 from nomorals.memory import base as mb
 
-
 # ── 112: infer_trust ─────────────────────────────────────────────
 
 def test_infer_trust_explicit_wins_both_ways():

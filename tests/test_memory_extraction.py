@@ -20,10 +20,9 @@ from typing import Any
 
 from nomorals.agents.context import build_context
 from nomorals.core.config import Settings
-from nomorals.llm.base import LLMResponse, Message
+from nomorals.llm.base import LLMResponse
 from nomorals.memory.base import MemoryKind
 from nomorals.memory.extract import (
-    ExtractedMemory,
     MemoryExtractor,
     _heuristic_pass,
     extract_sentences,

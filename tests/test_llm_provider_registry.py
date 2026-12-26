@@ -285,12 +285,12 @@ class ContextChainParity(unittest.TestCase):
     registry: aliases land on the right classes/kwargs branches."""
 
     def test_aliases_canonicalize_through_build_router(self):
+        import tempfile
+        from pathlib import Path
+
         from nomorals.agents.context import build_router
         from nomorals.core.config import Settings
         from nomorals.core.events import EventBus
-
-        import tempfile
-        from pathlib import Path
 
         home = Path(tempfile.mkdtemp(dir=os.environ.get("NM_TEST_TMPDIR")
                                       or None))
@@ -310,12 +310,12 @@ class ContextChainParity(unittest.TestCase):
         self.assertEqual(gguf.base_url, "http://localhost:8080/v1")
 
     def test_env_keyed_provider_without_key_is_skipped(self):
+        import tempfile
+        from pathlib import Path
+
         from nomorals.agents.context import build_router
         from nomorals.core.config import Settings
         from nomorals.core.events import EventBus
-
-        import tempfile
-        from pathlib import Path
 
         home = Path(tempfile.mkdtemp(dir=os.environ.get("NM_TEST_TMPDIR")
                                       or None))
@@ -332,12 +332,12 @@ class ContextChainParity(unittest.TestCase):
         self.assertIn("mock", router.providers())
 
     def test_groq_models_setting_walks_through(self):
+        import tempfile
+        from pathlib import Path
+
         from nomorals.agents.context import build_router
         from nomorals.core.config import Settings
         from nomorals.core.events import EventBus
-
-        import tempfile
-        from pathlib import Path
 
         home = Path(tempfile.mkdtemp(dir=os.environ.get("NM_TEST_TMPDIR")
                                       or None))

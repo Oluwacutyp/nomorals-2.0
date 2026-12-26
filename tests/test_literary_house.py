@@ -5,13 +5,12 @@ router, so ``model_available`` is False and every floor is exercised).
 """
 from __future__ import annotations
 
-import json
 import os
 import sys
 import tempfile
 import unittest
-from unittest import mock
 from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 

@@ -12,8 +12,7 @@ from __future__ import annotations
 import time
 import unittest
 
-from nomorals.agents.news import (
-    FEED_CATEGORIES, cluster_stories, news_query, news_sources)
+from nomorals.agents.news import FEED_CATEGORIES, cluster_stories, news_query, news_sources
 
 NOW = 1_800_000_000.0  # fixed clock for age math
 
@@ -220,7 +219,7 @@ class TrendingAndSourcesTests(unittest.TestCase):
 
 class EndpointAndToolTests(unittest.TestCase):
     def test_endpoint_route_registered(self):
-        from nomorals.api.devon_endpoints import ROUTES, ROUTE_DOCS
+        from nomorals.api.devon_endpoints import ROUTE_DOCS, ROUTES
         self.assertIn(("GET", "/v1/devon/news", "devon_news"), ROUTES)
         self.assertIn("GET /v1/devon/news", ROUTE_DOCS)
 

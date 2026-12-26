@@ -27,14 +27,16 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from nomorals.community.parties import (  # noqa: E402
-    PartyManager, PartyStore, control_party, party_buttons,
+    PartyManager,
+    PartyStore,
+    control_party,
+    party_buttons,
 )
 from nomorals.media.playback import PlaybackEngine  # noqa: E402
 from nomorals.music import radio as radio_mod  # noqa: E402
 from nomorals.music import tools as music_tools  # noqa: E402
 from nomorals.music.track import Track  # noqa: E402
 from nomorals.storage.db import Database  # noqa: E402
-
 
 # -- fakes -------------------------------------------------------------------
 

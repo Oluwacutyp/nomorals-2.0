@@ -12,9 +12,7 @@ from nomorals.media.directed.pose_rig import (
     N_KP,
     R_HAND,
     expand_flex,
-    finger_state_from_pose,
     render_fingers,
-    rest_pose,
 )
 from nomorals.media.directed.validate import (
     validate_score,

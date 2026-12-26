@@ -40,7 +40,6 @@ from typing import Any
 from unittest import mock
 
 import numpy as np
-import pytest
 from PIL import Image, ImageDraw
 
 from nomorals.media.imggen import ImgGenError

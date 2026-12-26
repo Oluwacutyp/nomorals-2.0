@@ -13,8 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 from nomorals.llm.base import LLMResponse, Message, SamplingParams
-from nomorals.llm.cassette import (CassetteStore, canonical_key,
-                                   response_from_record)
+from nomorals.llm.cassette import CassetteStore, canonical_key, response_from_record
 from nomorals.llm.providers.mock import MockProvider
 from nomorals.llm.router import LLMRouter
 

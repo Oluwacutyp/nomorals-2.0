@@ -19,10 +19,7 @@ Rules under test:
 
 import random
 
-import pytest
-
 from nomorals.music.ambiguous import (
-    AmbiguousChoice,
     RecentPlays,
     choose_ambiguous,
     find_similar,

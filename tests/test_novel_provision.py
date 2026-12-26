@@ -23,7 +23,6 @@ from nomorals.agents.partner.runtime_meta import (
     _provision_house,
 )
 
-
 # ── fakes ────────────────────────────────────────────────────────────
 
 def _spec(provider_id, model, env_keys=(), local=False,
@@ -339,8 +338,8 @@ def test_legacy_model_provider_path_unchanged():
 
 def test_llm_provision_services_registered():
     from nomorals.accounts.provisioning import (
-        LOOKUP_KEY_SERVICE_IDS,
         _PAGE_FLOWS,
+        LOOKUP_KEY_SERVICE_IDS,
         get_provision_service,
     )
 

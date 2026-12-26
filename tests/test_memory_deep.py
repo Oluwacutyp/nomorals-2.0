@@ -372,8 +372,8 @@ class CadenceTests(Harness):
         self.assertEqual(cad["mode"], "additive")
 
     def test_ensure_job_idempotent(self):
-        from nomorals.memory.cadence import ensure_consolidation_job
         from nomorals.agents.scheduler import Scheduler
+        from nomorals.memory.cadence import ensure_consolidation_job
         first = ensure_consolidation_job(
             self.context, scheduler_factory=Scheduler)
         second = ensure_consolidation_job(
@@ -401,8 +401,7 @@ class CadenceTests(Harness):
 
 class BackupTests(Harness):
     def test_backup_verify_roundtrip(self):
-        from nomorals.memory.backup import (backup_to, restore_from,
-                                            verify_backup)
+        from nomorals.memory.backup import backup_to, restore_from, verify_backup
         self.remember("back me up", kind="fact")
         dest = tempfile.mkdtemp(prefix="nm-backup-")
         self.addCleanup(shutil.rmtree, dest, ignore_errors=True)
@@ -536,6 +535,7 @@ class ExtractionContradictionTests(Harness):
 class TrustedPathUntouchedTests(Harness):
     def test_scoring_math_identical(self):
         import random
+
         from nomorals.memory.manager import _explain_score
         rng = random.Random(20261009)
         for _ in range(300):

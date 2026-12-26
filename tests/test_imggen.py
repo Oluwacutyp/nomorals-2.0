@@ -20,12 +20,11 @@ import pytest
 from nomorals.media.imggen import ImgGenError, checkpoint_dir
 from nomorals.media.imggen.diffusion import (
     BetaSchedule,
-    DDPMScheduler,
     DDIMScheduler,
+    DDPMScheduler,
     cosine_beta_schedule,
     linear_beta_schedule,
 )
-
 
 # ---------------------------------------------------------------------------
 # Schedule properties
@@ -216,8 +215,7 @@ def test_caption_from_filename():
 def test_build_dataset_manifest(tmp_path):
     from PIL import Image
 
-    from nomorals.media.imggen.data import (build_dataset_manifest,
-                                            load_manifest)
+    from nomorals.media.imggen.data import build_dataset_manifest, load_manifest
 
     for i in range(3):
         Image.new("RGB", (16, 16), (i * 40, 0, 0)).save(
@@ -301,8 +299,7 @@ def test_build_dataset_manifest_uses_injected_see_fn(tmp_path):
     """T1.6: vision captions take the seer injected, never an import."""
     from PIL import Image
 
-    from nomorals.media.imggen.data import (build_dataset_manifest,
-                                            load_manifest, set_see_fn)
+    from nomorals.media.imggen.data import build_dataset_manifest, load_manifest, set_see_fn
 
     Image.new("RGB", (16, 16), (0, 0, 0)).save(tmp_path / "photo.png")
     seen = {}

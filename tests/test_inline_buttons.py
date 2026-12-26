@@ -10,13 +10,12 @@ Covers:
 import pytest
 
 from nomorals.social.chat.tgbot_buttons import (
+    CALLBACK_PAYLOAD_LIMIT,
     ActionableMessage,
     actionable,
     buttons_for_text,
     check_callback_data,
-    CALLBACK_PAYLOAD_LIMIT,
 )
-
 
 # ── actionable() helper ───────────────────────────────────────────────
 
@@ -141,6 +140,7 @@ def test_all_new_callback_payloads_within_budget():
 
 def test_whatsapp_send_accepts_buttons_kwarg():
     import inspect
+
     from nomorals.social.chat.whatsapp import WhatsAppAdapter
     sig = inspect.signature(WhatsAppAdapter.send)
     assert "buttons" in sig.parameters
@@ -157,6 +157,7 @@ def test_whatsapp_does_not_render_inline_keyboard():
 
 def test_telegram_bot_send_accepts_buttons_kwarg():
     import inspect
+
     from nomorals.social.chat.telegram import TelegramBotAdapter
     sig = inspect.signature(TelegramBotAdapter.send)
     assert "buttons" in sig.parameters

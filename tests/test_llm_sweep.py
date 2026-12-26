@@ -39,8 +39,8 @@ def tearDownModule() -> None:
     else:
         os.environ["NM_COST_LOG"] = _OLD_NM_COST_LOG
 
-from nomorals.llm.adjudicate import adjudicate as adjudicate_fn
 from nomorals.llm.adjudicate import Judge, format_judgment, pairwise
+from nomorals.llm.adjudicate import adjudicate as adjudicate_fn
 from nomorals.llm.base import (
     CHAT_TEMPLATES,
     LLMResponse,
@@ -52,7 +52,7 @@ from nomorals.llm.base import (
 from nomorals.llm.benchmarks import BenchmarkDB
 from nomorals.llm.brain import Brain, _with_quality, estimate_complexity
 from nomorals.llm.broker import BrokerConstraints, ModelBroker
-from nomorals.llm.capabilities import Capability, ModelCard
+from nomorals.llm.capabilities import ModelCard
 from nomorals.llm.context_fit import (
     CaseFacts,
     PrioritizeEnds,

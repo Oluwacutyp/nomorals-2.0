@@ -27,8 +27,7 @@ from PIL import Image, ImageDraw
 from nomorals.media import imggen
 from nomorals.media.imggen import ImgGenError
 from nomorals.media.imggen.develop import develop_image
-from nomorals.media.imggen.document import (CLASSIC_OPS, IMAGE_OPS,
-                                            ImageDocument)
+from nomorals.media.imggen.document import CLASSIC_OPS, IMAGE_OPS, ImageDocument
 from nomorals.media.imggen.masks import MaskRef, mask_status
 from nomorals.media.imggen.studio import Studio
 

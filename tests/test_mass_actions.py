@@ -21,13 +21,25 @@ from types import SimpleNamespace
 import pytest
 
 from nomorals.social.mass_actions import (
-    TG_CAPABILITIES, WA_CAPABILITIES, WA_VOTE_GAP, WARN_TEXT,
-    AlreadyFollowing, MassAccount, MassArms, MassJournal,
-    MassRefusal, MassRunner, MassTarget, TelegramSessionActor,
-    WhatsAppBridgeActor, bridge_request, parse_target,
-    render_run, resolve_option)
+    TG_CAPABILITIES,
+    WA_CAPABILITIES,
+    WA_VOTE_GAP,
+    WARN_TEXT,
+    AlreadyFollowing,
+    MassAccount,
+    MassArms,
+    MassJournal,
+    MassRefusal,
+    MassRunner,
+    MassTarget,
+    TelegramSessionActor,
+    WhatsAppBridgeActor,
+    bridge_request,
+    parse_target,
+    render_run,
+    resolve_option,
+)
 from nomorals.social.pairing import AccountRecord
-
 
 # ── fakes ───────────────────────────────────────────────────────────
 
@@ -562,10 +574,8 @@ def test_gateway_actor_uses_the_live_userbot_verbs():
 # ── the DM handler grammar ──────────────────────────────────────────
 
 def _bare_mass_runtime(tmp_path, pool):
-    from nomorals.agents.partner.runtime_provision import (
-        RuntimeProvisionMixin)
-    from nomorals.social.mass_actions import (MassArms, MassJournal,
-                                              MassRunner)
+    from nomorals.agents.partner.runtime_provision import RuntimeProvisionMixin
+    from nomorals.social.mass_actions import MassArms, MassJournal, MassRunner
 
     rt = RuntimeProvisionMixin.__new__(RuntimeProvisionMixin)
     clock = FakeClock()

@@ -22,7 +22,6 @@ bridge (``suggest``) is never consulted for narration.
 
 from __future__ import annotations
 
-import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -35,7 +34,6 @@ from nomorals.games.games.base import Room
 from nomorals.games.npc import NPCStore
 from nomorals.games.players import Player
 from nomorals.storage.db import Database
-
 
 SCAFFOLD = (
     "1. Analyze the Request:\n"

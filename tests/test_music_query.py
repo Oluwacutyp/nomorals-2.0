@@ -32,8 +32,7 @@ def test_notebook_paged_lines_and_not_found():
     missing = music_query("notebook", session="wave127-none")
     assert not missing["ok"]
     assert missing["error_kind"] == "not_found"
-    from nomorals.media.song_draft import (
-        DraftLine, DraftSection, SongDraft)
+    from nomorals.media.song_draft import DraftLine, DraftSection, SongDraft
     draft = SongDraft(
         title="Lagos Nights", topic="the city", style="afrobeats",
         sections=[DraftSection(name="verse", lines=[

@@ -21,7 +21,6 @@ from nomorals.music import identify as ident_mod  # noqa: E402
 from nomorals.music import radio as radio_mod  # noqa: E402
 from nomorals.music.track import Track  # noqa: E402
 
-
 # -- fake catalog -------------------------------------------------------
 
 def _catalog() -> list[Track]:

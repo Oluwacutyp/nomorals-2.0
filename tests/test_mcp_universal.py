@@ -66,8 +66,8 @@ class _FakeRegistry:
 
     def call(self, name, actor="system", capabilities=None,
              confirmation=None, **kwargs):
-        from nomorals.core.result import Err, Ok
         from nomorals.core.errors import ToolError
+        from nomorals.core.result import Err, Ok
         spec = self._tools.get(name)
         if spec is None:
             return Err(ToolError(f"unknown tool {name!r}"))

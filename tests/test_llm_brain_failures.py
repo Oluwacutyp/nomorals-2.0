@@ -29,14 +29,15 @@ from unittest.mock import patch
 
 import pytest
 
+from nomorals.llm.capabilities import Capability
+
 ROOT = Path(__file__).resolve().parents[1]
 
 from nomorals.core import failure_store as fs
-from nomorals.llm import swallow_failures as lf
 from nomorals.llm import brain as br
+from nomorals.llm import swallow_failures as lf
 from nomorals.llm.base import LLMResponse
 from nomorals.llm.broker import BrokerConstraints
-from nomorals.llm.capabilities import Capability
 
 
 @pytest.fixture(autouse=True)

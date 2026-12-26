@@ -22,8 +22,6 @@ Rules under test:
 import random
 import wave
 
-import pytest
-
 from nomorals.music.mylist import (
     PersonalListStore,
     ShuffleDeck,

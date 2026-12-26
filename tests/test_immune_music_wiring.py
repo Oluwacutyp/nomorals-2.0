@@ -8,7 +8,6 @@ from __future__ import annotations
 import pytest
 
 from nomorals.immune.baseline import (
-    MIN_SAMPLES,
     AdaptiveBaseline,
     adaptive_consult_then_enforce,
     collect_process_sample,
@@ -19,7 +18,6 @@ from nomorals.music_sources.downloader import download, plan_download
 from nomorals.music_sources.health import HealthProber
 from nomorals.music_sources.play import play_via_registry, registry_play_text
 from nomorals.music_sources.registry import by_id
-
 
 # ── immune chat wiring ──────────────────────────────────────────────
 

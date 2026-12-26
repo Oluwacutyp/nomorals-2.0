@@ -13,7 +13,6 @@ import os
 import random
 import sqlite3
 import tempfile
-import time
 import unittest
 from types import SimpleNamespace
 

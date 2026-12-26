@@ -120,16 +120,16 @@ class DispatchSandboxTests(unittest.TestCase):
             db=None, router=None)
 
     def test_concat_rejects_out_of_workspace_source(self) -> None:
-        from nomorals.tools.media_edit import _dispatch_video
         from nomorals.core.errors import NoMoralsError
+        from nomorals.tools.media_edit import _dispatch_video
         with self.assertRaises(NoMoralsError):
             _dispatch_video(
                 {"video_op": "concat", "sources": ["/etc/passwd"]},
                 self.root / "a.mp4", context=self.context)
 
     def test_burn_subtitles_rejects_out_of_workspace_sub(self) -> None:
-        from nomorals.tools.media_edit import _dispatch_video
         from nomorals.core.errors import NoMoralsError
+        from nomorals.tools.media_edit import _dispatch_video
         with self.assertRaises(NoMoralsError):
             _dispatch_video(
                 {"video_op": "burn_subtitles",

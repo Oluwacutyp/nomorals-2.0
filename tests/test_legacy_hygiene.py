@@ -27,12 +27,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from tests.registry_census import (
-    CONTROL_COMMAND_CENSUS, PUBLIC_COMMAND_CENSUS, TOOL_CENSUS)
-
 from nomorals.legacy.control import DEFAULT_WATCH_DAYS
 from nomorals.legacy.will import WillStore
-
+from tests.registry_census import CONTROL_COMMAND_CENSUS, PUBLIC_COMMAND_CENSUS, TOOL_CENSUS
 
 # ── harnesses ─────────────────────────────────────────────────────────
 
@@ -319,8 +316,8 @@ def test_legacy_watch_tick_nudges_once_per_episode(tmp_path):
 
 
 def test_legacy_watch_tick_quiet_when_recent_or_off(tmp_path):
-    from nomorals.legacy.jobs import run_legacy_watch_tick_once
     from nomorals.legacy.control import legacy_control
+    from nomorals.legacy.jobs import run_legacy_watch_tick_once
 
     store = WillStore(str(Path(tmp_path) / "data" / "legacy.json"))
     legacy_control("create Owner | Exec", store=store,
@@ -341,8 +338,7 @@ def test_legacy_watch_tick_quiet_when_recent_or_off(tmp_path):
 
 
 def test_legacy_watch_job_idempotent():
-    from nomorals.legacy.jobs import (
-        LEGACY_WATCH_JOB, LEGACY_WATCH_SPEC, ensure_legacy_watch_job)
+    from nomorals.legacy.jobs import LEGACY_WATCH_JOB, LEGACY_WATCH_SPEC, ensure_legacy_watch_job
 
     sched = _FakeScheduler()
     first = ensure_legacy_watch_job(sched)
@@ -377,8 +373,7 @@ def test_learn_due_tick_notifies_only_when_due():
 
 
 def test_learn_due_job_idempotent():
-    from nomorals.learn.jobs import (
-        LEARN_DUE_JOB, LEARN_DUE_SPEC, ensure_learn_due_job)
+    from nomorals.learn.jobs import LEARN_DUE_JOB, LEARN_DUE_SPEC, ensure_learn_due_job
 
     sched = _FakeScheduler()
     first = ensure_learn_due_job(sched)
@@ -417,8 +412,7 @@ def test_caps_flashcards(monkeypatch):
 
 
 def test_caps_impossible_shelve_and_abstract(monkeypatch):
-    from nomorals.impossible.library import (
-        abstract_cap, max_shelve_per_call, shelve_digestion)
+    from nomorals.impossible.library import abstract_cap, max_shelve_per_call, shelve_digestion
 
     class _Node:
         def __init__(self, ident):
@@ -491,8 +485,7 @@ def test_tool_count_remeasured_889(_full_registry):
 
 
 def test_command_counts_unchanged():
-    from nomorals.social.chat.control import (
-        CONTROL_COMMANDS, PUBLIC_COMMANDS)
+    from nomorals.social.chat.control import CONTROL_COMMANDS, PUBLIC_COMMANDS
 
     assert len(PUBLIC_COMMANDS) == PUBLIC_COMMAND_CENSUS
     assert len(CONTROL_COMMANDS) == CONTROL_COMMAND_CENSUS

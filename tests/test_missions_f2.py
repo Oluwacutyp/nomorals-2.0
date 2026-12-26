@@ -19,7 +19,6 @@ from __future__ import annotations
 import os
 import shutil
 import tempfile
-import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -37,7 +36,6 @@ from nomorals.missions import (
 )
 from nomorals.missions import progress as progress_mod
 from nomorals.storage.db import Database
-
 
 # ── fakes ────────────────────────────────────────────────────────────────────
 

@@ -5,15 +5,18 @@ All offline. Seer/Gmail/GCalendar are mocked.
 from __future__ import annotations
 
 import os
-import tempfile
 from unittest.mock import MagicMock
 
 import pytest
 
 from nomorals.travel.itinerary import (
-    Flight, HotelStay, Trip,
-    parse_confirmation, ItineraryBuilder,
-    confirmation_hook, added_message,
+    Flight,
+    HotelStay,
+    ItineraryBuilder,
+    Trip,
+    added_message,
+    confirmation_hook,
+    parse_confirmation,
 )
 
 SAMPLE_FLIGHT_EMAIL = """

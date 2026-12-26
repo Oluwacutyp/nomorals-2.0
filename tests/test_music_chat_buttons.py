@@ -17,7 +17,6 @@ import pytest
 from nomorals.media.play_album import Album, AlbumTrack
 from nomorals.music.mylist import PersonalListStore, TrackMessageRegistry
 
-
 # ── harness (same shape as tests/test_gapfix_playalbum.py) ──────────
 
 @pytest.fixture(autouse=True)

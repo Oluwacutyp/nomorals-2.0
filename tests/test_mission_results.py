@@ -40,7 +40,6 @@ from nomorals.missions import (
 )
 from nomorals.storage.db import Database
 
-
 # ── fakes (mirrors tests/test_mission_control.py / test_missions_f2.py) ─────
 
 class _SendResult:

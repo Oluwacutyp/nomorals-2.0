@@ -41,7 +41,6 @@ from nomorals.core.ids import (
     resolve_id_prefix,
 )
 
-
 # ── shared helper ────────────────────────────────────────────────────────────
 
 class TestResolveIdPrefixHelper(unittest.TestCase):

@@ -6,8 +6,7 @@ import pytest
 
 from nomorals.api.devon_endpoints import DevonEndpoints, HttpError
 from nomorals.tools import installed_apps as iat
-from nomorals.tools.installed_apps import (
-    format_installed_apps_query, installed_apps_query)
+from nomorals.tools.installed_apps import format_installed_apps_query, installed_apps_query
 
 
 def _organ(calls):

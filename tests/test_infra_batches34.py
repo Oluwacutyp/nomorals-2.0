@@ -3,12 +3,12 @@
 import threading
 import unittest
 
+from nomorals.core.command_inventory import inventory
 from nomorals.partner.style import (
     StyleProfile,
     format_reply,
     format_reply_detailed,
 )
-from nomorals.core.command_inventory import inventory
 
 
 class TestCommandInventory(unittest.TestCase):
@@ -18,7 +18,9 @@ class TestCommandInventory(unittest.TestCase):
         # surfaces it audits).
         from nomorals.cmdline.dispatch import _COMMANDS
         from nomorals.social.chat.control import (
-            CONTROL_COMMANDS, GAME_COMMANDS, PUBLIC_COMMANDS,
+            CONTROL_COMMANDS,
+            GAME_COMMANDS,
+            PUBLIC_COMMANDS,
         )
 
         inv = inventory(

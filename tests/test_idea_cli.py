@@ -12,8 +12,8 @@ import io
 import unittest
 from types import SimpleNamespace
 
-from nomorals.cmdline.commands.idea import _cmd_idea
 from nomorals.cmdline.commands.goal import _cmd_goal
+from nomorals.cmdline.commands.idea import _cmd_idea
 from nomorals.storage.db import Database
 
 

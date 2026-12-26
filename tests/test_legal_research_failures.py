@@ -17,7 +17,6 @@ need no except blocks at all (stubs raise, the code under test
 catches).
 """
 
-import os
 import sys
 from types import SimpleNamespace
 from unittest import mock

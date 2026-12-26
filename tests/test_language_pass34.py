@@ -20,8 +20,6 @@ Defects pinned here (all reproduced on pristine HEAD):
 """
 import unicodedata
 
-import pytest
-
 from nomorals.learn.dialect import (
     EkitiTutor,
     detect_dialect_detail,

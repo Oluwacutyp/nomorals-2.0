@@ -42,7 +42,6 @@ from nomorals.tools import archive as A
 from nomorals.tools import compress as C
 from nomorals.tools import media_pipeline as P
 
-
 # ── fixtures ─────────────────────────────────────────────────────────────────
 
 

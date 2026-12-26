@@ -1,7 +1,7 @@
 """Tests for the "just works" improvements: fuzzy style matching, proxy_file fix, file_send defaults."""
 import unittest
 
-from nomorals.media.music import resolve_style, STYLES
+from nomorals.media.music import resolve_style
 
 
 class TestFuzzyStyleMatching(unittest.TestCase):
@@ -43,6 +43,7 @@ class TestProxyFileFix(unittest.TestCase):
     def test_tool_proxy_file_uses_registry(self):
         """_tool_proxy_file must not call non-existent self._call."""
         import inspect
+
         from nomorals.agents.devon import DevonAgent
         src = inspect.getsource(DevonAgent._tool_proxy_file)
         self.assertNotIn("self._call(", src)
@@ -51,6 +52,7 @@ class TestProxyFileFix(unittest.TestCase):
     def test_no_bare_self_call_anywhere(self):
         """No _tool_* method should reference self._call (doesn't exist)."""
         import inspect
+
         from nomorals.agents.devon import DevonAgent
         for name in dir(DevonAgent):
             if name.startswith("_tool_"):
@@ -63,6 +65,7 @@ class TestFileSendDefaults(unittest.TestCase):
     def test_file_send_defaults_to_chat_key(self):
         """_tool_file_send should default platform/chat_id from _last_chat_key."""
         import inspect
+
         from nomorals.agents.devon import DevonAgent
         src = inspect.getsource(DevonAgent._tool_file_send)
         self.assertIn("_last_chat_key", src)

@@ -222,7 +222,9 @@ def test_send_money_proceeds_with_mandate(tmp_path):
 
 def test_confirm_send_blocked_after_revoke(tmp_path):
     from nomorals.finance.send import (
-        RecipientStore, confirm_send, send_money,
+        RecipientStore,
+        confirm_send,
+        send_money,
     )
     ledger = Ledger(tmp_path / "l.jsonl")
     recips = RecipientStore(tmp_path / "r.json")
@@ -244,12 +246,13 @@ def test_confirm_send_blocked_after_revoke(tmp_path):
 # ── dispatch integration: paystack (#65) ──────────────────────────────
 
 def test_paystack_transfer_blocked_without_mandate():
+    import os
+    import tempfile
+
+    from nomorals.accounts.vault import CredentialVault
     from nomorals.connectors.base import ConnectorError
     from nomorals.connectors.paystack import PaystackConnector
-    from nomorals.accounts.vault import CredentialVault
     from nomorals.storage.db import Database
-    import tempfile
-    import os
     v = CredentialVault(Database(":memory:"), master_passphrase="test")
     conn = PaystackConnector(v)
     ms = MandateStore(os.path.join(tempfile.mkdtemp(), "m.json"))

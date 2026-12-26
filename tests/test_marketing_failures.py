@@ -16,10 +16,17 @@ import nomorals.marketing.competitor as competitor_mod
 import nomorals.marketing.guardrails as guardrails_mod
 from nomorals.marketing.competitor import CompetitorStore, control_competitor
 from nomorals.marketing.failures import (
-    clear_failures, failure_count, recent_failures, record_failure,
+    clear_failures,
+    failure_count,
+    recent_failures,
+    record_failure,
 )
 from nomorals.marketing.guardrails import (
-    GuardrailStore, Rule, control_guardrails, evaluate, preview,
+    GuardrailStore,
+    Rule,
+    control_guardrails,
+    evaluate,
+    preview,
 )
 from nomorals.tools.error_scan import scan
 

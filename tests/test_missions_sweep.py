@@ -37,7 +37,6 @@ from nomorals.missions import (
     GoldenRunner,
     IdempotencyConflict,
     IdempotencyStore,
-    Mission,
     MissionResult,
     MissionRunner,
     MissionStatus,

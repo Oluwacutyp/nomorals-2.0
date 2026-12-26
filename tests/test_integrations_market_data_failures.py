@@ -13,7 +13,6 @@ No test in this file uses a bare handler: there are no ``except``
 statements at all — probes assert on return values.
 """
 
-import json
 import os
 import subprocess
 import sys
@@ -21,8 +20,8 @@ import threading
 
 import pytest
 
-from nomorals.core import failures as led
 from nomorals.core import failure_store as store_mod
+from nomorals.core import failures as led
 from nomorals.integrations import market_data as md
 
 
@@ -114,7 +113,6 @@ def test_save_failure_ancestor_is_file(tmp_path):
     st = store_mod.Store("x")
     before = store_mod.write_failures()
     # Point the store under the file: mkdir must fail.
-    import nomorals.core.failure_store as fsm
     old = os.environ.get("NM_HOME")
     os.environ["NM_HOME"] = str(blocker / "sub")
     try:

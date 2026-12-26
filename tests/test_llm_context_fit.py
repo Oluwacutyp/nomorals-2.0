@@ -1,15 +1,11 @@
 """Context fitting: strategies, budgets, task-kind chains. Offline."""
 from __future__ import annotations
 
-import pytest
-
 from nomorals.llm.base import Message, estimate_messages
 from nomorals.llm.context_fit import (
     TASK_FIT_CHAINS,
     Compact,
     FitResult,
-    SummarizeMiddle,
-    TruncateOldest,
     fit_messages,
     fit_prompt,
     strategy_for,

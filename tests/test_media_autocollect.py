@@ -17,8 +17,7 @@ from types import SimpleNamespace
 import pytest
 
 from nomorals.agents.partner import failures as partner_failures
-from nomorals.agents.partner.runtime_expression import (
-    RuntimeExpressionMixin)
+from nomorals.agents.partner.runtime_expression import RuntimeExpressionMixin
 from nomorals.agents.partner.runtime_games import RuntimeGamesMixin
 from nomorals.agents.partner.runtime_group import RuntimeGroupMixin
 from nomorals.social.chat import expression

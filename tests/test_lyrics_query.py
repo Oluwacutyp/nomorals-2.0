@@ -1,7 +1,9 @@
 """Wave-91 lyrics parity: lyrics_query paging/status/synced/chunks.
 Fixture fetch only — no network."""
 import unittest
+
 from nomorals.media.lyrics import LyricsResult, format_lyrics_query, lyrics_query
+
 
 def _fetch(title, artist):
     return LyricsResult(ok=True, title=title, artist=artist,

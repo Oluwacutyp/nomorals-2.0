@@ -21,7 +21,6 @@ import unittest
 
 from nomorals.core.jsonutil import extract_json
 
-
 # ── verbatim fixtures of the replaced implementations ──────────────────────
 
 

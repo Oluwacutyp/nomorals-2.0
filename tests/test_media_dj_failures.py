@@ -32,17 +32,16 @@ The pins file itself contains no exception handlers, so it adds zero
 census sites.
 """
 
-import json
 import tempfile
 from array import array
 from pathlib import Path
 from unittest import mock
 
+import pytest
+
 from nomorals.agents import failures as ag_fail
 from nomorals.media import dj
 from nomorals.media import vocal_lite as vl
-
-import pytest
 
 SR = dj.SAMPLE_RATE
 SIG = array("d", [0.5] * (SR * 2))
