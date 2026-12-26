@@ -487,6 +487,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/craftlibs", "devon_craftlibs"),
     ("GET", "/v1/devon/datasci", "devon_datasci"),
     ("POST", "/v1/devon/datasci", "devon_datasci"),
+    ("GET", "/v1/devon/studio", "devon_studio"),
+    ("POST", "/v1/devon/studio", "devon_studio"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -646,6 +648,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/craftlibs": "CraftLibs noise/codec/pdf_write/ai_suggest/ai_conformance/ai_status/ai_tools/ai_http/ai_plan/ai_bind/ai_consent + reads (JSON {action, function, args, document, safe_url, write, title, locale, value, text, decimals, file_size, style, prompt, kind, key, source, context, count, role, base, connection, model, term, limit, offset}; bind/consent writes POST-only)",
     "GET /v1/devon/datasci": "Datasci status/home/actions/formats/plot_kinds/themes/backends/list/describe/head/tail/sample/counts/validate/compare paged rows+datasets (?action=list&limit=5&offset=5 | ?action=head&name=sales&limit=5 | ?action=status; pandas workspace, provenance sha256 named)",
     "POST /v1/devon/datasci": "Datasci load/query/sql/aggregate/merge/clean/export/plot/drop/rename + reads (JSON {action, name, path, expr, statement, column, as_name, by, agg, left, right, on, how, a, b, old, new, kind, x, y, title, theme, format, coerce, drop_na, n, seed, bins, top_n, overwrite, drop_duplicates, trend, limit, offset}; writes POST-only, expr/statement never in a query string)",
+    "GET /v1/devon/studio": "Studio status/home/actions/looks/effects/formats/templates/easings/detect_scenes/scopes/keyframe/fade/zoom_ramp/timeline_new paged (?action=looks&limit=2&offset=2 | ?action=detect_scenes&path=clip.mp4 | ?action=status; workspace-confined media reads, provenance named)",
+    "POST /v1/devon/studio": "Studio cut_silences/split_scenes/reframe/remove_background/rough_cut/batch/grade_lut/grade_curves/grade_wheels/auto_grade/match_shot/look/render_timeline/apply_effect/edit_template + reads (JSON {action, path, paths, lut, reference, image, background, tier, segmentation, aspect, op, look, effect, param, clip_id, keys, easing, direction, format, template, name, out_name, master, red, green, blue, params, timeline, beats, words, noise_db, min_duration, padding, threshold, min_length, strength, at, start, duration, end, z0, z1, still_duration, lift_r, lift_g, lift_b, gamma_r, gamma_g, gamma_b, gain_r, gain_g, gain_b, limit, offset}; writes POST-only, paths confined to the workspace)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -6226,6 +6230,97 @@ class DevonEndpoints:
                                 or "datasci_failed"),
                             str(out.get("error")
                                 or "datasci failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_studio(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 175: composed studio query; GET reads only, renders/
+        # writes POST-only, media confined to the workspace
+        # (<NM_HOME>/workspace, shared with the brain tools).
+        from types import SimpleNamespace
+
+        from nomorals.tools.studio import studio_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        action = str(src.get("action") or "status").strip().lower()
+        reads = ("status", "home", "actions", "looks", "effects",
+                 "formats", "templates", "easings", "detect_scenes",
+                 "scopes", "keyframe", "fade", "zoom_ramp",
+                 "timeline_new")
+        writes = ("cut_silences", "split_scenes", "reframe",
+                  "remove_background", "rough_cut", "batch",
+                  "grade_lut", "grade_curves", "grade_wheels",
+                  "auto_grade", "match_shot", "look",
+                  "render_timeline", "apply_effect", "edit_template")
+        if not is_post and action not in reads:
+            raise HttpError(
+                400, "bad_input",
+                f"{action} is POST-only" if action in writes
+                else f"unknown studio action {action!r}")
+        fields = {}
+        for name_, default in (("limit", 20), ("offset", 0)):
+            raw = src.get(name_)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                fields[name_] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer") from None
+        for name_ in ("noise_db", "min_duration", "padding",
+                      "threshold", "min_length", "strength", "at",
+                      "start", "duration", "end", "z0", "z1",
+                      "still_duration", "lift_r", "lift_g", "lift_b",
+                      "gamma_r", "gamma_g", "gamma_b", "gain_r",
+                      "gain_g", "gain_b"):
+            raw = src.get(name_)
+            if raw in (None, ""):
+                continue
+            if isinstance(raw, bool):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a number")
+            try:
+                fields[name_] = float(raw)
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a number") from None
+        for name_ in ("path", "lut", "reference", "image",
+                      "background", "tier", "segmentation", "aspect",
+                      "op", "look", "effect", "param", "clip_id",
+                      "easing", "direction", "format", "template",
+                      "name", "out_name", "master", "red", "green",
+                      "blue"):
+            raw = src.get(name_)
+            if raw is None:
+                continue
+            if not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            fields[name_] = raw
+        for name_ in ("paths", "keys", "params", "timeline",
+                      "beats", "words"):
+            raw = src.get(name_)
+            if raw is not None:
+                fields[name_] = raw
+        home = os.environ.get("NM_HOME") or os.path.expanduser(
+            "~/.nomorals")
+        workspace = os.path.join(home, "workspace")
+        context = SimpleNamespace(workspace=workspace)
+        out = studio_query(action=action, context=context,
+                           confine_root=workspace, **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403,
+                      "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "studio_failed"),
+                            str(out.get("error")
+                                or "studio failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_figcraft(self, request: Request) -> tuple[int, str, bytes]:
