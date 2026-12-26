@@ -45,9 +45,9 @@ import re
 from collections import Counter
 from typing import Any
 
-__all__ = ["compile_intent", "execution_handoff",
-           "extract_entities", "plain_word", "register",
-           "render_plan"]
+__all__ = ["brain_validate_dry_run", "compile_intent",
+           "execution_handoff", "extract_entities", "plain_word",
+           "register", "render_plan"]
 
 _MAX_TEXT_CHARS = 2000
 _MAX_CLAUSES = 8
@@ -746,6 +746,216 @@ def execution_handoff(plan: Any, authorize: Any = False,
     return packet
 
 
+
+_BRAIN_POLICY_KEYS = (
+    "allow_unknown_inputs", "allow_non_idempotent",
+    "allow_unknown_idempotency", "allow_money_cost",
+    "allow_missing_caller_inputs")
+
+
+def _composition_module(name: str, injected: Any) -> Any:
+    if injected is not None:
+        return injected
+    import importlib
+    try:
+        return importlib.import_module(f"{__package__}.{name}")
+    except ImportError:
+        return None
+
+
+def brain_validate_dry_run(
+        plan: Any, specs: Any, authorize: Any = False,
+        goal: str = "", have: Any = (), policy: Any = None,
+        allow_derived: Any = False, allow_widening: Any = False,
+        composition_module: Any = None,
+        execution_module: Any = None) -> dict[str, Any]:
+    """Brain-layer validate + dry-run over a plain-word handoff.
+
+    Sequence is fixed and never executes: strict authorization ->
+    handoff blockers -> composition ``plan_chain`` receipt ->
+    exact brain-chain match -> ``validate_receipt`` -> ``dry_run``
+    only when validation is valid. Composition organs absent from
+    this stack are named blocked, never simulated. A planner chain
+    differing from the caller's plain-word chain is refused, never
+    silently swapped. Caller parameter values are passed to the
+    dry-run by name-bearing mapping but never echoed in this
+    receipt; ``executed`` is always False and ``invoked`` empty.
+    """
+    if not isinstance(authorize, bool):
+        return _err("bad_input",
+                    "authorize must be a strict bool, got "
+                    f"{authorize!r}")
+    for name, value in (("allow_derived", allow_derived),
+                        ("allow_widening", allow_widening)):
+        if not isinstance(value, bool):
+            return _err("bad_input",
+                        f"{name} must be a strict bool, got "
+                        f"{value!r}")
+    raw_policy = {} if policy is None else policy
+    if not isinstance(raw_policy, dict):
+        return _err("bad_input", "policy must be an object")
+    unknown_policy = sorted(set(raw_policy) - set(_BRAIN_POLICY_KEYS))
+    if unknown_policy:
+        return _err("bad_input",
+                    f"unknown dry-run policy keys {unknown_policy}; "
+                    f"allowed {list(_BRAIN_POLICY_KEYS)}")
+    clean_policy: dict[str, bool] = {}
+    for key in _BRAIN_POLICY_KEYS:
+        value = raw_policy.get(key, False)
+        if not isinstance(value, bool):
+            return _err("bad_input",
+                        f"policy {key} must be a strict bool, got "
+                        f"{value!r}")
+        clean_policy[key] = value
+    packet = execution_handoff(plan, authorize=authorize, goal=goal,
+                               have=have)
+    if not packet.get("ok"):
+        return packet
+    # Census-unknown graph dimensions are warnings here: the
+    # composition validator names them and dry-run policy decides
+    # unknown inputs/idempotency. Graph errors remain blockers.
+    warnings = [b for b in packet["blockers"]
+                if b.get("kind") == "unknown" and str(
+                    b.get("detail") or "").startswith(
+                        "census-unknown dimensions")]
+    blockers = [b for b in packet["blockers"]
+                if b.get("kind") != "composition_absent"
+                and b not in warnings]
+    base: dict[str, Any] = {
+        "ok": True, "action": "brain_check",
+        "schema": "plain-word-brain-check/1",
+        "executed": False, "invoked": [],
+        "handoff_id": packet["handoff_id"],
+        "plan_hash": packet["plan_hash"],
+        "brain_chain": packet["brain_chain"],
+        "goal": packet["goal"], "have": packet["have"],
+        "caller_input_names": {
+            step["tool"]: sorted(step["parameters"])
+            for step in packet["steps"] if step.get("tool")},
+        "policy": clean_policy,
+        "allow_derived": allow_derived,
+        "allow_widening": allow_widening,
+        "composition_seams": packet["composition_seams"],
+        "composition_receipt": None, "validation": None,
+        "warnings": warnings,
+        "dry_run": None, "blockers": blockers,
+        "honesty": "brain validate + dry-run only; no tool was "
+                   "invoked and authorization never executes here",
+    }
+    if blockers:
+        base["status"] = "blocked"
+    elif not authorize:
+        base["status"] = "awaiting_authorization"
+        base["blockers"] = [{
+            "kind": "authorization_required",
+            "detail": "strict authorize=True permits validate + "
+                      "dry-run; neither ran without it"}]
+    else:
+        goal_token = str(goal or "").strip()
+        if not goal_token:
+            artifacts = packet["goal_artifacts"]
+            if len(artifacts) == 1:
+                goal_token = artifacts[0]
+                base["goal"] = goal_token
+            else:
+                base["blockers"] = [{
+                    "kind": "goal_ambiguous",
+                    "detail": "explicit goal required; final step "
+                              f"declares {artifacts}"}]
+        if base["blockers"]:
+            base["status"] = "blocked"
+        else:
+            composition = _composition_module(
+                "composition", composition_module)
+            execution = _composition_module(
+                "composition_execution", execution_module)
+            missing = []
+            if not callable(getattr(composition, "plan_chain", None)):
+                missing.append("composition")
+            if not callable(getattr(execution, "validate_receipt",
+                                    None)) or not callable(
+                    getattr(execution, "dry_run", None)):
+                missing.append("composition_execution")
+            if missing:
+                base["status"] = "blocked"
+                base["blockers"] = [{
+                    "kind": "composition_absent",
+                    "detail": f"{missing} absent-in-tree on this "
+                              "stack; validate + dry-run not "
+                              "simulated, packet awaits PR19/PR35"}]
+            else:
+                receipt = composition.plan_chain(
+                    list(specs), goal_token, have=packet["have"],
+                    max_steps=max(1, len(packet["brain_chain"])),
+                    allow_derived=allow_derived,
+                    allow_widening=allow_widening)
+                if not isinstance(receipt, dict) \
+                        or not receipt.get("ok"):
+                    base["status"] = "blocked"
+                    base["blockers"] = [{
+                        "kind": "composition_plan_failed",
+                        "detail": str((receipt or {}).get(
+                            "error") or receipt)}]
+                elif receipt.get("found") is not True:
+                    base["status"] = "blocked"
+                    base["composition_receipt"] = receipt
+                    base["blockers"] = [{
+                        "kind": "composition_gap",
+                        "detail": receipt.get("gap") or
+                        "composition found no chain"}]
+                else:
+                    planned = [step.get("tool") for step in
+                               receipt.get("steps") or []]
+                    base["composition_receipt"] = receipt
+                    if planned != packet["brain_chain"]:
+                        base["status"] = "blocked"
+                        base["blockers"] = [{
+                            "kind": "chain_mismatch",
+                            "detail": f"composition planned {planned} "
+                                      "but plain words compiled "
+                                      f"{packet['brain_chain']}; "
+                                      "refused, never silently "
+                                      "swapped"}]
+                    else:
+                        validation = execution.validate_receipt(
+                            receipt, list(specs))
+                        base["validation"] = validation
+                        if not validation.get("valid"):
+                            base["status"] = "blocked_validation"
+                            base["blockers"] = [{
+                                "kind": "validation_failed",
+                                "detail": validation.get("text") or
+                                "composition receipt invalid; "
+                                "dry-run skipped"}]
+                        else:
+                            caller_inputs = {
+                                step["tool"]: dict(step["parameters"])
+                                for step in packet["steps"]}
+                            dry = execution.dry_run(
+                                receipt, list(specs),
+                                caller_inputs=caller_inputs,
+                                **clean_policy)
+                            base["dry_run"] = dry
+                            if dry.get("ready"):
+                                base["status"] = \
+                                    "ready_for_brain_execution"
+                                base["blockers"] = []
+                            else:
+                                base["status"] = "blocked_dry_run"
+                                base["blockers"] = list(
+                                    dry.get("blockers") or [])
+    base["brain_check_id"] = _sha({
+        "schema": base["schema"], "handoff_id": base["handoff_id"],
+        "status": base["status"], "goal": base["goal"],
+        "have": base["have"], "policy": clean_policy,
+        "receipt_plan_id": (base["composition_receipt"] or {}).get(
+            "plan_id"),
+        "validation_valid": (base["validation"] or {}).get("valid"),
+        "dry_run_id": (base["dry_run"] or {}).get("dry_run_id"),
+        "blockers": base["blockers"]})
+    return base
+
+
 _DEFAULT_SPECS: list[Any] | None = None
 
 
@@ -763,13 +973,15 @@ def plain_word(action: str = "status", text: str = "",
                surface: str = "plain", max_candidates: int = 5,
                answers: dict[str, Any] | None = None,
                specs: Any = None, authorize: Any = False,
-               goal: str = "", have: Any = ()) -> dict[str, Any]:
+               goal: str = "", have: Any = (),
+               policy: Any = None, allow_derived: Any = False,
+               allow_widening: Any = False) -> dict[str, Any]:
     act = str(action or "status").strip().lower()
     if act not in {"status", "compile", "render", "parity",
-                   "handoff"}:
+                   "handoff", "brain_check"}:
         return _err("bad_input",
                     "action must be status|compile|render|parity|"
-                    f"handoff, got {act!r}")
+                    f"handoff|brain_check, got {act!r}")
     if act == "status":
         return {"ok": True, "action": "status",
                 "surfaces": list(_SURFACES),
@@ -790,6 +1002,12 @@ def plain_word(action: str = "status", text: str = "",
     if act == "handoff":
         return execution_handoff(plan, authorize=authorize,
                                  goal=goal, have=have)
+    if act == "brain_check":
+        return brain_validate_dry_run(
+            plan, spec_list, authorize=authorize, goal=goal,
+            have=have, policy=policy,
+            allow_derived=allow_derived,
+            allow_widening=allow_widening)
     if act == "render":
         return {"ok": True, "action": "render", "surface": surface,
                 "plan_hash": plan["plan_hash"],
@@ -849,6 +1067,7 @@ def register(registry: Any) -> None:
             "render": Capability.AGENT_PLAN,
             "parity": Capability.AGENT_PLAN,
             "handoff": Capability.AGENT_PLAN,
+            "brain_check": Capability.AGENT_PLAN,
         },
         needs_brain=False,
         annotations={"idempotent": True, "read_only": True,
@@ -857,14 +1076,15 @@ def register(registry: Any) -> None:
             "inputs": ["text.query", "text.utterance"],
             "outputs": ["plan.receipt", "intent.candidates",
                         "intent.questions",
-                        "plan.execution_handoff"],
+                        "plan.execution_handoff",
+                        "plan.brain_check"],
             "cost": ["local"],
             "latency": ["local"],
             "idempotency": "true",
             "surfaces": ["brain", "http", "telegram", "whatsapp"],
         }},
         parameters={
-            "action": "str — status|compile|render|parity|handoff",
+            "action": "str — status|compile|render|parity|handoff|brain_check",
             "text": "str — plain-word utterance (cap 2000 chars, "
                     "8 clauses)",
             "surface": "str — plain|telegram|whatsapp|http|brain",
