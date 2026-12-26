@@ -661,7 +661,8 @@ class ManCorpus:
         says nothing about frobnicate's --wiggle, so an unrelated
         page is never a hit.
         """
-        if not command:
+        if not command or not isinstance(flag, str) \
+                or not isinstance(command, str):
             return None, None
         try:
             # Escape LIKE wildcards: a flag containing % or _ must
@@ -707,9 +708,14 @@ class ManCorpus:
         """
         # Path roots are natural for callers; stats/meta are JSON, so
         # normalise to str up front (a Path root used to crash ingest
-        # in _set_meta after the pages were already stored).
-        roots = [str(r) for r in man_roots] if man_roots \
-            else list(_DEFAULT_MAN_ROOTS)
+        # in _set_meta after the pages were already stored). A single
+        # string/Path root is one root, never iterated character by
+        # character (wave 184); duplicates ingest once.
+        if isinstance(man_roots, (str, Path)):
+            man_roots = [man_roots]
+        roots = list(dict.fromkeys(
+            str(r) for r in man_roots if str(r).strip())) \
+            if man_roots else list(_DEFAULT_MAN_ROOTS)
         stats: dict[str, Any] = {"pages": 0, "options": 0, "skipped": 0,
                                  "errors": [], "roots": roots}
         # Parse in parallel OUTSIDE the write transaction: the old
@@ -819,7 +825,8 @@ class ManCorpus:
     # ── reads ─────────────────────────────────────────────────────
     def get(self, name: str) -> ManPage | None:
         """The man page for ``name`` (section 1 preferred), or None."""
-        clean = (name or "").strip().split("/")[-1].lower()
+        clean = name.strip().split("/")[-1].lower() \
+            if isinstance(name, str) else ""
         if not clean:
             return None
         rows = self._db.query(
@@ -832,7 +839,7 @@ class ManCorpus:
 
     def search(self, query: str, *, limit: int = 5) -> list[dict[str, Any]]:
         """FTS5 description search → [{name, section, summary, score}]."""
-        if not query or not query.strip():
+        if not isinstance(query, str) or not query.strip():
             return []
         hits = self._fts.search(query, limit=limit)
         if not hits:
@@ -883,10 +890,14 @@ class ManCorpus:
         except ValueError:
             roots = []
         last = self._get_meta("last_ingest")
+        try:
+            last_ingest = float(last) if last else None
+        except (TypeError, ValueError):
+            last_ingest = None  # corrupt meta never breaks status
         return {
             "pages": pages, "options": options, "roots": roots,
             "path": str(self.path),
-            "last_ingest": float(last) if last else None,
+            "last_ingest": last_ingest,
         }
 
     @staticmethod
@@ -912,5 +923,11 @@ def _page_name(path: Path) -> str:
 
 def open_man_corpus(home: str | Path | None) -> ManCorpus:
     """Open (creating if needed) the durable man corpus for a home."""
-    base = Path(home) if home else Path.home() / ".nomorals"
+    if home:
+        base = Path(home).expanduser()
+    else:
+        # NM_HOME seam, not a frozen Path.home() (wave 184).
+        from ..core.paths import nm_home
+
+        base = nm_home()
     return ManCorpus(base / "data" / "man_corpus.sqlite")

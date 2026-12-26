@@ -700,7 +700,7 @@ def parse_bash(command: str) -> list[Fragment]:
     Never raises: an unparseable command yields fragments with an
     ``unparsed`` role naming the problem.
     """
-    text = command or ""
+    text = command if isinstance(command, str) else ""
     if not text.strip():
         return []
     parsed = _parse_bashlex(text)
@@ -713,7 +713,13 @@ def parse_bash(command: str) -> list[Fragment]:
 # ── the explainer ─────────────────────────────────────────────────────
 
 def _default_home(home: str | Path | None) -> Path:
-    return Path(home) if home else Path.home() / ".nomorals"
+    if home:
+        return Path(home).expanduser()
+    # The home seam, not a frozen Path.home(): NM_HOME must move
+    # the explanation store with everything else (wave 184).
+    from ..core.paths import nm_home
+
+    return nm_home()
 
 
 class ExplanationStore:
@@ -775,6 +781,8 @@ class ExplanationStore:
             raise
 
     def save(self, explanation: dict[str, Any]) -> None:
+        if not isinstance(explanation, dict):
+            raise ValueError("explanation must be a dict")
         key = str(explanation.get("explanation_id") or "")
         if not key:
             raise ValueError("explanation needs an explanation_id")
@@ -783,7 +791,8 @@ class ExplanationStore:
             self._save()
 
     def get(self, explanation_id: str) -> dict[str, Any] | None:
-        key = (explanation_id or "").strip()
+        key = explanation_id.strip() \
+            if isinstance(explanation_id, str) else ""
         if not key:
             return None
         with self._lock:
@@ -887,7 +896,10 @@ def explain_command(home: str | Path | None, command: str, *,
     reply, or error. Fragments with no grounded doc are marked
     unknown — never filled in silently.
     """
-    text = (command or "").strip()
+    if not isinstance(command, str):
+        return {"ok": False, "command": "", "fragments": [],
+                "error": "explain needs a command string"}
+    text = command.strip()
     if not text:
         return {"ok": False, "command": "", "fragments": [],
                 "error": "explain needs a command"}
