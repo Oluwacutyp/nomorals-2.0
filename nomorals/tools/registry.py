@@ -4016,6 +4016,7 @@ class ToolRegistry:
             "card_arena",  # native anime card game: packs/collection/trades/profile (Wave-1 shoob parity)
             "federated_search",  # federated search + retrieval spine brain tools
             "search_everything",  # federated search Devon plain-word surface, provenance per hit
+            "memory_recall",  # funes memory port: supersession graph, scope, recall receipts
             "webgames",  # autonomous web-game farming — Life Sim runner (craft-webgames round)
             "webnav",  # non-visual DOM driver (browser-nav slice C)
             "security",

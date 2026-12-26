@@ -96,9 +96,11 @@ EXPECTED_ALIAS_LIKE_METADATA = {}
 # fa26ce54...) plus that one name, 1187 names.
 # Federated search surface adds exactly search_everything: hash
 # recomputed from the measured 1187-name list (base re-hashes to
-# d5a0fe20...) plus that one name, 1188 names.
+# d5a0fe20...) plus that one name, 1188 names (58385a4e...).
+# Funes memory port adds exactly memory_recall: hash recomputed
+# from that 1188-name list plus memory_recall, 1189 names.
 EXPECTED_TOOL_NAMES_SHA256 = (
-    "58385a4e4689456b9a640ecd8a0dc0b6eb109e54a1b543e78ef49ff14d4ee2ff")
+    "fce1c6e6a95cf741f64c3097b8dd63a0c2cdc5c598717e8ef1b2f7dbf23e0391")
 EXPECTED_NEEDS_BRAIN_NAMES_SHA256 = (
     "0137970ade59cb2c64d1e56c3f39aa03b8318802522a8df1d7a95f3af4a92498")
 

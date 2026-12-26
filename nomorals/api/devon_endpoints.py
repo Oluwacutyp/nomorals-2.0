@@ -369,6 +369,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/card-arena", "devon_card_arena"),
     ("GET", "/v1/devon/search-everything", "devon_search_everything"),
     ("POST", "/v1/devon/search-everything", "devon_search_everything"),
+    ("GET", "/v1/devon/memory-recall", "devon_memory_recall"),
+    ("POST", "/v1/devon/memory-recall", "devon_memory_recall"),
     ("POST", "/v1/devon/translate", "devon_translate"),
     ("GET", "/v1/devon/anime", "devon_anime"),
     ("GET", "/v1/devon/shows", "devon_shows"),
@@ -716,6 +718,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
     "GET /v1/devon/search-everything": "Federated search status/sources/search/retrieve/ask paged (?action=search&q=tide&sources=memory,books&fusion=rrf&limit=5&offset=5 | ?action=ask&text=search+everything+for+tide; provenance per hit, searched/skipped named, caps refused not clamped; private sources only with the bearer token, loopback/no-token is public-only audience_restricted)",
     "POST /v1/devon/search-everything": "Federated search (JSON {action, q, text, sources, types, fusion, mode, limit, offset, since, before, parallel, diversify, deadline_s}; private sources only with the bearer token, loopback/no-token public-only)",
+    "GET /v1/devon/memory-recall": "Memory recall status/canary (supersession graph, stale ranking, scope DM/group load-bearing, silent_drops=0; private audience only with bearer)",
+    "POST /v1/devon/memory-recall": "Memory recall (JSON {action, query, entries, audience, entry_id, limit, include_superseded}; DM/group audience only with bearer, loopback/no-token public-only)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
@@ -2759,6 +2763,44 @@ class DevonEndpoints:
                 else "search_everything_failed"
             raise HttpError(status, code,
                             str(out.get("error") or "search failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_memory_recall(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import memory_recall as memory_tool
+
+        params = dict(request.query)
+        body: dict = {}
+        if request.handler.command == "POST":
+            body = request.json()
+            params.update({k: v for k, v in body.items()
+                           if isinstance(v, (bool, int, str))})
+        # Scope is load-bearing over HTTP too: a DM/group audience
+        # is honoured only for the bearer token holder; loopback /
+        # no-token callers are public-only, never self-declared DM.
+        audience = body.get("audience") or params.get("audience") or {}
+        if _search_everything_http_audience(
+                self.config.token,
+                request.headers.get("Authorization") or "") != "private":
+            audience = {"kind": "public"}
+        entries = body.get("entries", params.get("entries", ""))
+        try:
+            limit = int(params.get("limit") or 10)
+        except (TypeError, ValueError):
+            raise HttpError(400, "bad_input", "limit must be an integer") from None
+        inc = params.get("include_superseded", False)
+        out = memory_tool.memory_recall(
+            action=str(params.get("action") or "status"),
+            query=str(params.get("query") or params.get("q") or ""),
+            entries=entries, audience=audience,
+            entry_id=str(params.get("entry_id") or ""),
+            limit=limit,
+            include_superseded=inc is True or str(inc).lower() in ("1", "true", "yes"))
+        if not out.get("ok"):
+            status = {"bad_input": 400, "cap_exceeded": 400,
+                      "secret_refused": 400, "not_found": 404}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status, str(out.get("error_kind")),
+                            str(out.get("error") or "memory recall failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_card_arena(self, request: Request) -> tuple[int, str, bytes]:
