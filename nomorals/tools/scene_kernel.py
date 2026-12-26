@@ -26,7 +26,8 @@ from typing import Any
 __all__ = ["register", "scene_kernel", "normalise_scene",
            "entity_report", "lighting_report", "camera_report",
            "physics_simulate", "render_plan", "validate_scene",
-           "verify_receipt", "audit_scene", "audit_verify"]
+           "verify_receipt", "audit_scene", "audit_verify",
+           "audit_delivery", "audit_delivery_verify"]
 
 MAX_ENTITIES = 500
 MAX_LIGHTS = 64
@@ -906,20 +907,557 @@ def audit_verify(receipt: Any = None) -> dict[str, Any]:
                          "not_authenticity"}
 
 
+
+# --- Scene audit delivery successor (stacked on the audit) ---
+# Delivery hands a hash-verified audit receipt to a host-injected
+# sender callable and nothing else: the registry tool and the HTTP
+# endpoint expose no sender, so on those surfaces delivery is
+# sealed and sends nothing. Recipients are masked before they
+# reach the receipt or the sender payload (the host maps the
+# recipient fingerprint to a real destination), duplicates are
+# suppressed by a caller-owned previous delivery receipt, and an
+# acknowledgement is never a fix: findings stay unresolved and
+# the verdict is unchanged by delivery. A fixture audit is not
+# delivered as live evidence; it needs an explicit strict-bool
+# allow_fixture, and even then it stays labelled fixture.
+
+_DELIVERY_CHANNELS = ("log", "email", "chat", "webhook", "sms",
+                      "in_app")
+_DELIVERY_STATUSES = ("sealed_no_sender", "dry_run",
+                      "blocked_fixture_not_live",
+                      "duplicate_suppressed", "sent",
+                      "sent_acknowledged", "sent_unacknowledged",
+                      "sender_rejected", "sender_error")
+_ENVELOPE_KEYS = ("recipients", "channel", "dry_run",
+                  "allow_fixture", "require_ack", "min_severity")
+_SEVERITY_RANK = {"info": 0, "warning": 1, "error": 2}
+MAX_RECIPIENTS = 50
+MAX_MESSAGE_FINDINGS = 20
+
+
+def _mask_recipient(value: str) -> str:
+    text = value.strip()
+    if "@" in text:
+        local, _, domain = text.partition("@")
+        head = local[:1] or "*"
+        return f"{head}***@{domain.lower()}"
+    digits = [c for c in text if c.isdigit()]
+    if len(digits) >= 7 and all(
+            c.isdigit() or c in "+-() " for c in text):
+        prefix = "+" if text.startswith("+") else ""
+        return f"{prefix}***{''.join(digits[-4:])}"
+    if len(text) <= 2:
+        return "***"
+    return f"{text[0]}***{text[-1]}"
+
+
+def _seal_envelope(envelope: Any) -> tuple:
+    """Strict envelope seal; (sealed, error) exactly one set."""
+    try:
+        raw = _parse(envelope, {})
+    except (ValueError, TypeError):
+        return None, _err("bad_input",
+                          "envelope must be JSON object")
+    if not isinstance(raw, dict):
+        return None, _err("bad_input", "envelope must be object")
+    if _secret_bearing(raw):
+        return None, _err(
+            "refused",
+            "secret-bearing envelope refused, not echoed")
+    unknown = sorted(set(raw) - set(_ENVELOPE_KEYS))
+    if unknown:
+        return None, _err("bad_input",
+                          f"unknown envelope keys: {unknown}")
+    recipients = raw.get("recipients")
+    if not isinstance(recipients, list) or not recipients:
+        return None, _err(
+            "bad_input",
+            "envelope recipients must be a non-empty list")
+    if len(recipients) > MAX_RECIPIENTS:
+        return None, _err(
+            "refused",
+            f"recipients cap exceeded: "
+            f"{len(recipients)} > {MAX_RECIPIENTS}")
+    normalised: list[str] = []
+    for row in recipients:
+        if not isinstance(row, str) or not row.strip() \
+                or len(row.strip()) > 200 \
+                or any(ord(c) < 32 for c in row):
+            return None, _err(
+                "bad_input",
+                "each recipient must be a string of 1..200 "
+                "chars without control characters")
+        normalised.append(row.strip().lower())
+    unique = sorted(set(normalised))
+    sealed: dict[str, Any] = {
+        "channel": "log", "dry_run": False,
+        "allow_fixture": False, "require_ack": False,
+        "min_severity": "info",
+        "recipients_masked": sorted(
+            _mask_recipient(r) for r in unique),
+        "recipient_fingerprints": sorted(
+            _hash(r)[:16] for r in unique),
+        "recipient_count": len(unique),
+        "duplicates_suppressed": len(normalised) - len(unique),
+    }
+    channel = raw.get("channel", "log")
+    if channel not in _DELIVERY_CHANNELS:
+        return None, _err(
+            "bad_input",
+            f"envelope channel must be one of "
+            f"{'|'.join(_DELIVERY_CHANNELS)}")
+    sealed["channel"] = channel
+    for key in ("dry_run", "allow_fixture", "require_ack"):
+        if key in raw:
+            if not isinstance(raw[key], bool):
+                return None, _err(
+                    "bad_input",
+                    f"envelope {key} must be strict bool, "
+                    "not a truthy stand-in")
+            sealed[key] = raw[key]
+    if raw.get("min_severity", "info") not in _SEVERITY_RANK:
+        return None, _err(
+            "bad_input",
+            "envelope min_severity must be info|warning|error")
+    sealed["min_severity"] = raw.get("min_severity", "info")
+    return sealed, None
+
+
+def _delivery_message(audit: dict, sealed: dict) -> dict:
+    floor = _SEVERITY_RANK[sealed["min_severity"]]
+    chosen = [f for f in audit.get("findings", [])
+              if _SEVERITY_RANK.get(f.get("severity"), 0) >= floor]
+    shown = chosen[:MAX_MESSAGE_FINDINGS]
+    counts = audit.get("finding_counts", {})
+    subject = (f"[scene audit] {audit.get('scene_name')} "
+               f"verdict={audit.get('verdict')} "
+               f"errors={counts.get('error', 0)} "
+               f"warnings={counts.get('warning', 0)} "
+               f"info={counts.get('info', 0)}")
+    lines = [subject,
+             f"scene_hash={audit.get('scene_hash')}",
+             f"audit_receipt_hash={audit.get('receipt_hash')}",
+             f"fixture={audit.get('fixture')} live=False "
+             "rendered=False simulation=True",
+             "acknowledgement is not a fix; delivery resolves "
+             "no findings"]
+    lines += [f"- {f['severity']} {f['code']}: {f['detail']}"
+              for f in shown]
+    if len(chosen) > len(shown):
+        lines.append(f"- ... {len(chosen) - len(shown)} more "
+                     "findings truncated")
+    body = "\n".join(lines)
+    return {"subject": subject, "body": body,
+            "findings_included": len(shown),
+            "findings_truncated": len(chosen) - len(shown),
+            "message_hash": _hash({"subject": subject,
+                                   "body": body})}
+
+
+def _audit_for_delivery(receipt: Any, scene: Any, policy: Any,
+                        previous: Any,
+                        triangle_budget: Any) -> tuple:
+    """Hash-verified audit; (audit, error) exactly one set."""
+    if receipt not in (None, ""):
+        try:
+            rec = _parse(receipt, {})
+        except (ValueError, TypeError):
+            return None, _err("bad_input",
+                              "receipt must be JSON object")
+        if not isinstance(rec, dict):
+            return None, _err("bad_input",
+                              "receipt must be an object")
+        verdict = audit_verify(rec)
+        if not verdict.get("ok") or not verdict.get("valid"):
+            codes = verdict.get("critical") or [
+                verdict.get("error_kind", "invalid")]
+            return None, _err(
+                "refused",
+                "audit receipt failed verification, delivery "
+                f"refused: {sorted(codes)}; unkeyed hash is "
+                "consistency, not authenticity")
+        return rec, None
+    audit = audit_scene(scene, policy=policy, previous=previous,
+                        triangle_budget=triangle_budget)
+    if not audit.get("ok"):
+        return None, audit
+    return audit, None
+
+
+def _previous_delivery_snapshot(previous: Any) -> tuple:
+    """Hash-verified previous delivery; (snap, error)."""
+    if previous in (None, ""):
+        return None, None
+    try:
+        rec = _parse(previous, {})
+    except (ValueError, TypeError):
+        return None, _err(
+            "bad_input", "previous_delivery must be JSON object")
+    if not isinstance(rec, dict) \
+            or rec.get("kind") != "audit_delivery" \
+            or "receipt_hash" not in rec \
+            or not isinstance(rec.get("dedupe_key"), str):
+        return None, _err(
+            "bad_input",
+            "previous_delivery must be an audit_delivery "
+            "receipt with receipt_hash and dedupe_key")
+    if _secret_bearing(rec):
+        return None, _err(
+            "refused",
+            "secret-bearing previous_delivery refused, "
+            "not echoed")
+    for field in ("live", "observation", "rendered", "fixture",
+                  "fixture_counts_as_live", "simulation",
+                  "external_send", "persisted", "ack_is_fix"):
+        if field in rec and not isinstance(rec[field], bool):
+            return None, _err(
+                "refused",
+                f"previous_delivery {field} must be strict bool")
+    if rec.get("live") or rec.get("observation") \
+            or rec.get("rendered") or rec.get("ack_is_fix") \
+            or rec.get("fixture_counts_as_live"):
+        return None, _err(
+            "refused",
+            "previous_delivery claimed live/rendered or "
+            "ack-as-fix; an ack is never a fix")
+    body = {k: v for k, v in rec.items()
+            if k not in ("ok", "action", "receipt_hash")}
+    if _hash(body) != rec["receipt_hash"]:
+        return None, _err(
+            "refused",
+            "previous_delivery receipt_hash mismatch; "
+            "unkeyed hash is consistency, not authenticity")
+    return {"receipt_hash": rec["receipt_hash"],
+            "dedupe_key": rec["dedupe_key"],
+            "status": rec.get("status")}, None
+
+
+def audit_delivery(receipt: Any = None, scene: Any = None,
+                   policy: Any = None, previous: Any = None,
+                   triangle_budget: Any = None,
+                   envelope: Any = None,
+                   previous_delivery: Any = None,
+                   sender: Any = None) -> dict[str, Any]:
+    """Audit-delivery: injected sender only, ack is not a fix."""
+    sealed, error = _seal_envelope(envelope)
+    if error:
+        return error
+    audit, error = _audit_for_delivery(
+        receipt, scene, policy, previous, triangle_budget)
+    if error:
+        return error
+    assert audit is not None and sealed is not None
+    snapshot, error = _previous_delivery_snapshot(
+        previous_delivery)
+    if error:
+        return error
+    if sender is not None and not callable(sender):
+        return _err("bad_input",
+                    "sender must be a host-injected callable; "
+                    "it is never accepted over HTTP or the "
+                    "registry tool surface")
+    dedupe_key = _hash({
+        "audit_receipt_hash": audit["receipt_hash"],
+        "recipients_masked": sealed["recipients_masked"],
+        "recipient_fingerprints":
+            sealed["recipient_fingerprints"],
+        "channel": sealed["channel"],
+        "min_severity": sealed["min_severity"]})
+    message = _delivery_message(audit, sealed)
+    outcome: dict[str, Any] = {
+        "sender_called": False, "sender_accepted": False,
+        "acknowledged": False, "ack_malformed": False,
+        "message_id": None, "sender_claims_rejected": [],
+        "sender_error_kind": None}
+    duplicate = bool(snapshot
+                     and snapshot["dedupe_key"] == dedupe_key)
+    if duplicate:
+        status = "duplicate_suppressed"
+    elif audit.get("fixture") and not sealed["allow_fixture"]:
+        status = "blocked_fixture_not_live"
+    elif sealed["dry_run"]:
+        status = "dry_run"
+    elif sender is None:
+        status = "sealed_no_sender"
+    else:
+        payload = {
+            "channel": sealed["channel"],
+            "recipients_masked": sealed["recipients_masked"],
+            "recipient_fingerprints":
+                sealed["recipient_fingerprints"],
+            "subject": message["subject"],
+            "body": message["body"],
+            "dedupe_key": dedupe_key,
+            "audit_receipt_hash": audit["receipt_hash"],
+            "verdict": audit.get("verdict"),
+            "fixture": bool(audit.get("fixture")),
+            "live": False, "rendered": False,
+            "ack_is_fix": False}
+        outcome["sender_called"] = True
+        try:
+            result = sender(payload)
+        except Exception as exc:  # kind only, never echo text
+            outcome["sender_error_kind"] = type(exc).__name__
+            status = "sender_error"
+        else:
+            status = _sender_outcome(result, outcome,
+                                     sealed["require_ack"])
+    external_send = bool(outcome["sender_called"]
+                         and outcome["sender_accepted"])
+    unresolved = len(audit.get("findings", []))
+    body = {
+        "kind": "audit_delivery",
+        "scene_name": audit.get("scene_name"),
+        "scene_hash": audit.get("scene_hash"),
+        "simulation": True, "observation": False,
+        "live": False, "fixture": bool(audit.get("fixture")),
+        "fixture_counts_as_live": False,
+        "verdict": audit.get("verdict"),
+        "finding_counts": audit.get("finding_counts"),
+        "audit_receipt_hash": audit["receipt_hash"],
+        "audit": audit, "envelope": sealed,
+        "dedupe_key": dedupe_key,
+        "duplicate_of": snapshot["receipt_hash"]
+        if duplicate else None,
+        "message": message, "status": status,
+        "status_vocabulary": list(_DELIVERY_STATUSES),
+        "sender_outcome": outcome,
+        "external_send": external_send,
+        "persisted": False, "rendered": False,
+        "ack_is_fix": False,
+        "findings_resolved_by_delivery": 0,
+        "unresolved_finding_count": unresolved,
+        "hash_kind": "unkeyed_sha256_consistency_"
+                     "not_authenticity",
+        "note": "delivery only via a host-injected sender; "
+                "recipients masked, ack is not a fix, "
+                "fixture stays fixture, nothing persisted",
+    }
+    body["receipt_hash"] = _hash(body)
+    return {"ok": True, "action": "audit_delivery", **body}
+
+
+def _sender_outcome(result: Any, outcome: dict,
+                    require_ack: bool) -> str:
+    """Fold a sender return into outcome; return the status."""
+    if isinstance(result, bool):
+        outcome["sender_accepted"] = result
+    elif isinstance(result, dict):
+        if _secret_bearing(result):
+            outcome["sender_claims_rejected"].append(
+                "secret_bearing_sender_result")
+            return "sender_rejected"
+        accepted = result.get("accepted", True)
+        if not isinstance(accepted, bool):
+            outcome["sender_claims_rejected"].append(
+                "non_bool_accepted")
+            accepted = False
+        outcome["sender_accepted"] = accepted
+        for field in ("acknowledged", "ack"):
+            if field in result:
+                if not isinstance(result[field], bool):
+                    outcome["ack_malformed"] = True
+                    outcome["sender_claims_rejected"].append(
+                        f"non_bool_{field}")
+                elif result[field]:
+                    outcome["acknowledged"] = True
+        message_id = result.get("message_id")
+        if message_id is not None:
+            if isinstance(message_id, str) \
+                    and len(message_id) <= 200:
+                outcome["message_id"] = message_id
+            else:
+                outcome["sender_claims_rejected"].append(
+                    "malformed_message_id")
+        for field in ("fixed", "live", "rendered",
+                      "observation", "ack_is_fix"):
+            if result.get(field):
+                outcome["sender_claims_rejected"].append(
+                    f"sender_claimed_{field}")
+    else:
+        outcome["sender_claims_rejected"].append(
+            "malformed_sender_result")
+    outcome["sender_claims_rejected"] = sorted(
+        set(outcome["sender_claims_rejected"]))
+    if not outcome["sender_accepted"]:
+        outcome["acknowledged"] = False
+        return "sender_rejected"
+    if outcome["acknowledged"]:
+        return "sent_acknowledged"
+    if require_ack or outcome["ack_malformed"]:
+        return "sent_unacknowledged"
+    return "sent"
+
+
+def audit_delivery_verify(receipt: Any = None) -> dict[str, Any]:
+    """Delivery-verify: re-derive message/dedupe/status rules."""
+    try:
+        rec = _parse(receipt, {})
+    except (ValueError, TypeError):
+        return _err("bad_input", "receipt must be JSON object")
+    if not isinstance(rec, dict) or "receipt_hash" not in rec:
+        return _err(
+            "bad_input",
+            "audit_delivery receipt with receipt_hash required")
+    if _secret_bearing(rec):
+        return _err("refused",
+                    "secret-bearing receipt refused, not echoed")
+    critical: list[str] = []
+    for field in ("live", "observation", "rendered", "fixture",
+                  "fixture_counts_as_live", "simulation",
+                  "external_send", "persisted", "ack_is_fix"):
+        if field in rec and not isinstance(rec[field], bool):
+            critical.append(f"non_bool_{field}")
+    if rec.get("live"):
+        critical.append("simulation_claimed_live")
+    if rec.get("observation"):
+        critical.append("simulation_claimed_observation")
+    if rec.get("rendered"):
+        critical.append("delivery_claimed_rendered")
+    if rec.get("fixture") and rec.get("live"):
+        critical.append("fixture_claimed_live")
+    if rec.get("fixture_counts_as_live"):
+        critical.append("fixture_counts_as_live_claim")
+    if rec.get("ack_is_fix"):
+        critical.append("ack_claimed_as_fix")
+    if rec.get("persisted"):
+        critical.append("delivery_claimed_persisted")
+    if rec.get("kind") != "audit_delivery":
+        critical.append("not_an_audit_delivery_receipt")
+    if rec.get("status") not in _DELIVERY_STATUSES:
+        critical.append("unknown_delivery_status")
+    body = {k: v for k, v in rec.items()
+            if k not in ("ok", "action", "receipt_hash")}
+    if _hash(body) != rec["receipt_hash"]:
+        critical.append("receipt_hash_mismatch")
+    audit = rec.get("audit")
+    sealed = rec.get("envelope")
+    outcome = rec.get("sender_outcome")
+    if not isinstance(audit, dict) \
+            or not isinstance(sealed, dict) \
+            or not isinstance(outcome, dict):
+        critical.append("underivable_embedded_audit_or_envelope")
+    else:
+        verdict = audit_verify(audit)
+        if not verdict.get("valid"):
+            critical.append("embedded_audit_invalid")
+        if audit.get("receipt_hash") \
+                != rec.get("audit_receipt_hash"):
+            critical.append("audit_receipt_hash_mismatch")
+        if bool(audit.get("fixture")) != bool(rec.get("fixture")):
+            critical.append("fixture_mismatch")
+        if audit.get("verdict") != rec.get("verdict"):
+            critical.append("verdict_mismatch")
+        for field in ("dry_run", "allow_fixture", "require_ack"):
+            if not isinstance(sealed.get(field), bool):
+                critical.append(f"non_bool_envelope_{field}")
+        if sealed.get("channel") not in _DELIVERY_CHANNELS:
+            critical.append("unknown_channel")
+        if sealed.get("min_severity") not in _SEVERITY_RANK:
+            critical.append("unknown_min_severity")
+        masked = sealed.get("recipients_masked")
+        prints = sealed.get("recipient_fingerprints")
+        if not isinstance(masked, list) \
+                or masked != sorted(set(masked)) \
+                or not isinstance(prints, list) \
+                or len(prints) != len(masked or []) \
+                or sealed.get("recipient_count") != len(masked):
+            critical.append("recipients_not_masked_deduped")
+        else:
+            derived_key = _hash({
+                "audit_receipt_hash":
+                    rec.get("audit_receipt_hash"),
+                "recipients_masked": masked,
+                "recipient_fingerprints": prints,
+                "channel": sealed.get("channel"),
+                "min_severity": sealed.get("min_severity")})
+            if derived_key != rec.get("dedupe_key"):
+                critical.append("dedupe_key_mismatch")
+        if _delivery_message(audit, sealed) != rec.get("message"):
+            critical.append("message_mismatch")
+        unresolved = len(audit.get("findings", []))
+        if rec.get("unresolved_finding_count") != unresolved \
+                or rec.get("findings_resolved_by_delivery") != 0:
+            critical.append("ack_resolved_findings_claim")
+        critical += _delivery_status_critical(rec, sealed,
+                                              outcome)
+    return {"ok": True, "action": "audit_delivery_verify",
+            "valid": not critical,
+            "critical": sorted(set(critical)),
+            "live": False, "fixture": False,
+            "observation": False, "simulation": True,
+            "rendered": False, "ack_is_fix": False,
+            "sender_outcome_caller_reported": True,
+            "hash_kind": "unkeyed_sha256_consistency_"
+                         "not_authenticity"}
+
+
+def _delivery_status_critical(rec: dict, sealed: dict,
+                              outcome: dict) -> list[str]:
+    critical: list[str] = []
+    for field in ("sender_called", "sender_accepted",
+                  "acknowledged", "ack_malformed"):
+        if not isinstance(outcome.get(field), bool):
+            critical.append(f"non_bool_sender_{field}")
+    called = outcome.get("sender_called") is True
+    accepted = outcome.get("sender_accepted") is True
+    acked = outcome.get("acknowledged") is True
+    status = rec.get("status")
+    if bool(rec.get("external_send")) != (called and accepted):
+        critical.append("external_send_mismatch")
+    if acked and not (called and accepted):
+        critical.append("ack_without_accepted_send")
+    if rec.get("duplicate_of"):
+        expected = {"duplicate_suppressed"}
+        if called:
+            critical.append("duplicate_still_sent")
+    elif rec.get("fixture") \
+            and sealed.get("allow_fixture") is not True:
+        expected = {"blocked_fixture_not_live"}
+        if called:
+            critical.append("fixture_sent_without_allowance")
+    elif sealed.get("dry_run") is True:
+        expected = {"dry_run"}
+        if called:
+            critical.append("dry_run_still_sent")
+    elif not called:
+        expected = {"sealed_no_sender"}
+    elif not accepted:
+        expected = {"sender_rejected", "sender_error"}
+    elif acked:
+        expected = {"sent_acknowledged"}
+    elif sealed.get("require_ack") is True \
+            or outcome.get("ack_malformed") is True:
+        expected = {"sent_unacknowledged"}
+    else:
+        expected = {"sent", "sent_unacknowledged"}
+    if status not in expected:
+        critical.append("status_mismatch")
+    return critical
+
+
 _ACTIONS = ("status", "scene", "entities", "lighting", "camera",
             "physics", "render_plan", "validate", "verify",
-            "audit", "audit_verify")
+            "audit", "audit_verify", "audit_delivery",
+            "audit_delivery_verify")
 
 
 def scene_kernel(action: str = "status", query: str = "",
                  scene: Any = None, steps: Any = None,
                  triangle_budget: Any = None,
                  receipt: Any = None, policy: Any = None,
-                 previous: Any = None) -> dict[str, Any]:
+                 previous: Any = None, envelope: Any = None,
+                 previous_delivery: Any = None,
+                 sender: Any = None) -> dict[str, Any]:
     act = (action or "status").strip().lower().replace("-", "_")
     q = (query or "").strip().lower()
     if act == "status" and q:
-        if "audit" in q and ("verify" in q or "recompute" in q):
+        if "delivery" in q and ("verify" in q
+                                or "recompute" in q):
+            act = "audit_delivery_verify"
+        elif "audit" in q and ("deliver" in q or "send" in q):
+            act = "audit_delivery"
+        elif "audit" in q and ("verify" in q or "recompute" in q):
             act = "audit_verify"
         elif "audit" in q:
             act = "audit"
@@ -942,6 +1480,10 @@ def scene_kernel(action: str = "status", query: str = "",
                 "actions": list(_ACTIONS),
                 "audit_finding_codes": list(_AUDIT_FINDING_CODES),
                 "audit_events": list(_AUDIT_EVENTS),
+                "delivery_channels": list(_DELIVERY_CHANNELS),
+                "delivery_statuses": list(_DELIVERY_STATUSES),
+                "delivery_sender": "host-injected only; "
+                                   "registry/HTTP sealed",
                 "caps": {"entities": MAX_ENTITIES,
                          "lights": MAX_LIGHTS,
                          "physics_entities": MAX_PHYSICS_ENTITIES,
@@ -970,6 +1512,14 @@ def scene_kernel(action: str = "status", query: str = "",
                            triangle_budget=triangle_budget)
     if act == "audit_verify":
         return audit_verify(receipt)
+    if act == "audit_delivery":
+        return audit_delivery(
+            receipt=receipt, scene=scene, policy=policy,
+            previous=previous,
+            triangle_budget=triangle_budget, envelope=envelope,
+            previous_delivery=previous_delivery, sender=sender)
+    if act == "audit_delivery_verify":
+        return audit_delivery_verify(receipt)
     return _err("bad_input", f"unknown action {act!r}; "
                              f"use {'|'.join(_ACTIONS)}")
 
@@ -996,17 +1546,35 @@ def register(registry: Any) -> None:
             "from the embedded scene+policy so rehashed forgery "
             "fails; unkeyed SHA-256 is consistency, not "
             "authenticity; audit sends/persists nothing and a "
-            "pass is never a live observation or a fix). "
+            "pass is never a live observation or a fix), "
+            "plus audit delivery (hash-verified audit handed "
+            "only to a host-injected sender callable; the "
+            "registry tool and HTTP endpoint expose no sender "
+            "so delivery there is sealed_no_sender and sends "
+            "nothing; strict-bool envelope with closed channel "
+            "vocabulary, recipients masked and deduped before "
+            "the receipt or payload, duplicate delivery "
+            "suppressed against a hash-verified "
+            "previous_delivery, fixture audit blocked unless "
+            "allow_fixture strict-true and still labelled "
+            "fixture never live, sender ack/fixed/live claims "
+            "recorded or rejected, ack_is_fix always False "
+            "and findings stay unresolved, "
+            "audit_delivery_verify re-derives message, "
+            "dedupe key and status rules so rehashed forgery "
+            "fails; sender outcome is caller-reported). "
             "Deterministic local simulation labelled simulation, "
             "never observation; fixture scenes stay fixture, live "
             "always False. Caps refuse by name, secret-bearing "
             "input refused without echo. Plain words: 'render plan "
             "for this scene', 'camera visibility', 'simulate "
             "physics', 'scene lighting', 'validate the scene', "
-            "'audit the scene', 'verify audit'. "
+            "'audit the scene', 'verify audit', "
+            "'deliver scene audit', 'verify audit delivery'. "
             "Actions: status, scene, entities, lighting, camera, "
             "physics, render_plan, validate, verify, audit, "
-            "audit_verify."),
+            "audit_verify, audit_delivery, "
+            "audit_delivery_verify."),
         capability=Capability.VERIFY_RUN,
         action_capabilities={name: Capability.VERIFY_RUN
                              for name in _ACTIONS},
@@ -1020,7 +1588,9 @@ def register(registry: Any) -> None:
             "idempotency": "true", "surfaces": ["brain", "http"]}},
         parameters={
             "action": "str — status|scene|entities|lighting|camera|"
-                      "physics|render_plan|validate|verify|audit|audit_verify",
+                      "physics|render_plan|validate|verify|audit|"
+                      "audit_verify|audit_delivery|"
+                      "audit_delivery_verify",
             "query": "str — plain words",
             "scene": "JSON {name, source: declared|fixture, "
                      "entities:[{id,kind,position,scale,velocity,"
@@ -1031,26 +1601,43 @@ def register(registry: Any) -> None:
                      "physics:{gravity,dt}}",
             "steps": "int — physics steps (cap 1000)",
             "triangle_budget": "int — render-plan budget",
-            "receipt": "JSON receipt for verify/audit_verify",
+            "receipt": "JSON receipt for verify/audit_verify/"
+                       "audit_delivery/audit_delivery_verify",
             "policy": "JSON audit policy {triangle_budget, "
                       "max_culled, require_lights (strict bool), "
                       "max_total_light, fail_on_warning "
                       "(strict bool)}; unknown keys refused",
             "previous": "JSON previous audit receipt for delta "
                         "events (hash-verified strict)",
+            "envelope": "JSON delivery envelope {recipients, "
+                        "channel log|email|chat|webhook|sms|"
+                        "in_app, dry_run/allow_fixture/"
+                        "require_ack strict bool, min_severity}; "
+                        "unknown keys refused, recipients "
+                        "masked+deduped, no sender on this "
+                        "surface so delivery is sealed",
+            "previous_delivery": "JSON previous audit_delivery "
+                                 "receipt for dedupe "
+                                 "(hash-verified strict)",
         },
         examples=["render plan for this scene",
                   "simulate physics for the world",
-                  "validate the scene", "audit the scene"],
+                  "validate the scene", "audit the scene",
+                  "deliver scene audit"],
     )
     def scene_kernel_tool(action: str = "status", query: str = "",
                           scene: str = "", steps: str = "",
                           triangle_budget: str = "",
                           receipt: str = "", policy: str = "",
-                          previous: str = "") -> dict[str, Any]:
+                          previous: str = "", envelope: str = "",
+                          previous_delivery: str = ""
+                          ) -> dict[str, Any]:
         return scene_kernel(action=action, query=query, scene=scene,
                             steps=steps or None,
                             triangle_budget=triangle_budget or None,
                             receipt=receipt,
                             policy=policy or None,
-                            previous=previous or None)
+                            previous=previous or None,
+                            envelope=envelope or None,
+                            previous_delivery=previous_delivery
+                            or None)

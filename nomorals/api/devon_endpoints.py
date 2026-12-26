@@ -722,8 +722,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
     "GET /v1/devon/search-everything": "Federated search status/sources/search/retrieve/ask paged (?action=search&q=tide&sources=memory,books&fusion=rrf&limit=5&offset=5 | ?action=ask&text=search+everything+for+tide; provenance per hit, searched/skipped named, caps refused not clamped; private sources only with the bearer token, loopback/no-token is public-only audience_restricted)",
     "POST /v1/devon/search-everything": "Federated search (JSON {action, q, text, sources, types, fusion, mode, limit, offset, since, before, parallel, diversify, deadline_s}; private sources only with the bearer token, loopback/no-token public-only)",
-    "GET /v1/devon/scene-kernel": "World-rendering scene kernel status/scene/entities/lighting/camera/physics/render_plan/validate/verify/audit/audit_verify, deterministic simulation never observation (?action=status; audit policy/previous POST-only, never in query)",
-    "POST /v1/devon/scene-kernel": "Scene kernel (JSON {action, scene, steps, triangle_budget, receipt, policy, previous}); fixture stays fixture, plan is not a rendered frame, audit is receipt-only sealed-policy findings with re-deriving audit_verify, sends/persists nothing",
+    "GET /v1/devon/scene-kernel": "World-rendering scene kernel status/scene/entities/lighting/camera/physics/render_plan/validate/verify/audit/audit_verify/audit_delivery/audit_delivery_verify, deterministic simulation never observation (?action=status; audit policy/previous and delivery envelope/previous_delivery POST-only, never in query; no sender over HTTP, delivery sealed)",
+    "POST /v1/devon/scene-kernel": "Scene kernel (JSON {action, scene, steps, triangle_budget, receipt, policy, previous, envelope, previous_delivery}); fixture stays fixture, plan is not a rendered frame, audit is receipt-only sealed-policy findings with re-deriving audit_verify, audit delivery is sealed over HTTP (host-injected sender only, sender key refused; masked deduped recipients, ack is not a fix), persists nothing",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
@@ -2783,6 +2783,11 @@ class DevonEndpoints:
             body = request.json()
             params.update({k: str(v) for k, v in body.items()
                            if not isinstance(v, (list, dict))})
+        if "sender" in body or "sender" in request.query:
+            raise HttpError(
+                400, "bad_input",
+                "sender is host-injected only and is never "
+                "accepted over HTTP; delivery here is sealed")
         out = scene_tool.scene_kernel(
             action=(params.get("action") or "status").strip(),
             query=(params.get("q") or params.get("query") or "").strip(),
@@ -2791,7 +2796,9 @@ class DevonEndpoints:
             triangle_budget=params.get("triangle_budget") or None,
             receipt=body.get("receipt") or "",
             policy=body.get("policy"),
-            previous=body.get("previous"))
+            previous=body.get("previous"),
+            envelope=body.get("envelope"),
+            previous_delivery=body.get("previous_delivery"))
         if not out.get("ok"):
             status = {"bad_input": 400, "refused": 403}.get(
                 str(out.get("error_kind")), 502)

@@ -288,5 +288,228 @@ class SceneAuditTests(unittest.TestCase):
                       status["audit_finding_codes"])
 
 
+
+class SceneAuditDeliveryTests(unittest.TestCase):
+    def audit(self, scene=SCENE, **kw):
+        return scene_kernel(action="audit", scene=scene, **kw)
+
+    def deliver(self, audit=None, envelope=None, **kw):
+        env = {"recipients": ["Alice@Example.com",
+                              "alice@example.com",
+                              "+1 (555) 010-1234"],
+               "channel": "email", "allow_fixture": True}
+        env.update(envelope or {})
+        return scene_kernel(
+            action="audit_delivery",
+            receipt=audit if audit is not None else self.audit(),
+            envelope=env, **kw)
+
+    def test_sealed_no_sender_masked_deduped(self):
+        out = self.deliver()
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["status"], "sealed_no_sender")
+        self.assertFalse(out["external_send"])
+        self.assertFalse(out["sender_outcome"]["sender_called"])
+        self.assertEqual(out["envelope"]["recipient_count"], 2)
+        self.assertEqual(
+            out["envelope"]["duplicates_suppressed"], 1)
+        masked = out["envelope"]["recipients_masked"]
+        self.assertIn("a***@example.com", masked)
+        self.assertIn("+***1234", masked)
+        self.assertNotIn("alice@example.com",
+                         json.dumps(out).lower())
+        self.assertTrue(out["fixture"])
+        self.assertFalse(out["live"])
+        self.assertFalse(out["ack_is_fix"])
+
+    def test_fixture_blocked_without_allowance_sender_idle(self):
+        calls = []
+        out = self.deliver(envelope={"allow_fixture": False},
+                           sender=lambda p: calls.append(p))
+        self.assertEqual(out["status"],
+                         "blocked_fixture_not_live")
+        self.assertEqual(calls, [])
+        self.assertFalse(out["external_send"])
+
+    def test_dry_run_sender_not_called(self):
+        calls = []
+        out = self.deliver(envelope={"dry_run": True},
+                           sender=lambda p: calls.append(p) or True)
+        self.assertEqual(out["status"], "dry_run")
+        self.assertEqual(calls, [])
+
+    def test_injected_sender_ack_is_not_a_fix(self):
+        audit = self.audit(triangle_budget=10)
+        seen = []
+
+        def sender(payload):
+            seen.append(payload)
+            return {"accepted": True, "acknowledged": True,
+                    "message_id": "msg-1"}
+
+        out = self.deliver(audit, sender=sender)
+        self.assertEqual(out["status"], "sent_acknowledged")
+        self.assertTrue(out["external_send"])
+        self.assertEqual(len(seen), 1)
+        self.assertNotIn("alice@example.com",
+                         json.dumps(seen).lower())
+        self.assertIn("a***@example.com",
+                      seen[0]["recipients_masked"])
+        self.assertFalse(out["ack_is_fix"])
+        self.assertEqual(out["verdict"], "fail")
+        self.assertEqual(out["findings_resolved_by_delivery"], 0)
+        self.assertEqual(out["unresolved_finding_count"],
+                         len(audit["findings"]))
+        ok = scene_kernel(action="audit_delivery_verify",
+                          receipt=out)
+        self.assertTrue(ok["valid"], ok)
+
+    def test_sender_fixed_live_claims_rejected(self):
+        out = self.deliver(
+            sender=lambda p: {"accepted": True, "ack": True,
+                              "fixed": True, "live": True,
+                              "rendered": True})
+        self.assertEqual(out["status"], "sent_acknowledged")
+        rejected = out["sender_outcome"]["sender_claims_rejected"]
+        self.assertIn("sender_claimed_fixed", rejected)
+        self.assertIn("sender_claimed_live", rejected)
+        self.assertFalse(out["live"])
+        self.assertFalse(out["rendered"])
+        self.assertFalse(out["ack_is_fix"])
+
+    def test_envelope_strict_bool_unknown_channel_recipients(self):
+        for env in ({"dry_run": "false"},
+                    {"allow_fixture": 1},
+                    {"send_now": True},
+                    {"channel": "pigeon"},
+                    {"recipients": []},
+                    {"recipients": [42]},
+                    {"min_severity": "fatal"}):
+            out = self.deliver(envelope=env)
+            self.assertFalse(out["ok"], env)
+        out = self.deliver(envelope={"dry_run": "false"})
+        self.assertIn("strict bool", out["error"])
+
+    def test_tampered_or_rehashed_audit_refused(self):
+        import hashlib
+        audit = self.audit(triangle_budget=10)
+        out = self.deliver(dict(audit, verdict="pass"))
+        self.assertFalse(out["ok"])
+        self.assertIn("failed verification", out["error"])
+        forged = dict(audit, verdict="pass", findings=[])
+        body = {k: v for k, v in forged.items()
+                if k not in ("ok", "action", "receipt_hash")}
+        forged["receipt_hash"] = hashlib.sha256(json.dumps(
+            body, sort_keys=True, separators=(",", ":"),
+            ensure_ascii=False).encode()).hexdigest()
+        out = self.deliver(forged)
+        self.assertFalse(out["ok"])
+        self.assertIn("findings_mismatch", out["error"])
+
+    def test_duplicate_previous_delivery_suppressed(self):
+        calls = []
+
+        def sender(payload):
+            calls.append(payload)
+            return True
+
+        first = self.deliver(sender=sender)
+        self.assertEqual(first["status"], "sent")
+        second = self.deliver(sender=sender,
+                              previous_delivery=first)
+        self.assertEqual(second["status"],
+                         "duplicate_suppressed")
+        self.assertEqual(second["duplicate_of"],
+                         first["receipt_hash"])
+        self.assertEqual(len(calls), 1)
+        bad = self.deliver(
+            previous_delivery=dict(first, status="sent_ack"))
+        self.assertFalse(bad["ok"])
+        self.assertIn("receipt_hash mismatch", bad["error"])
+
+    def test_sender_error_kind_only_not_echoed(self):
+        def sender(payload):
+            raise RuntimeError("api_key='supersecretvalue123'")
+
+        out = self.deliver(sender=sender)
+        self.assertEqual(out["status"], "sender_error")
+        self.assertEqual(
+            out["sender_outcome"]["sender_error_kind"],
+            "RuntimeError")
+        self.assertFalse(out["external_send"])
+        self.assertNotIn("supersecretvalue", json.dumps(out))
+
+    def test_non_bool_ack_malformed_unacknowledged(self):
+        out = self.deliver(
+            envelope={"require_ack": True},
+            sender=lambda p: {"accepted": True, "ack": "yes"})
+        self.assertEqual(out["status"], "sent_unacknowledged")
+        self.assertTrue(out["sender_outcome"]["ack_malformed"])
+        self.assertFalse(out["sender_outcome"]["acknowledged"])
+        self.assertTrue(out["external_send"])
+
+    def test_delivery_verify_rehash_forgery_fails(self):
+        import hashlib
+        out = self.deliver()
+        ok = scene_kernel(action="audit_delivery_verify",
+                          receipt=out)
+        self.assertTrue(ok["valid"], ok)
+        forged = dict(out, status="sent_acknowledged",
+                      external_send=True, ack_is_fix=True,
+                      findings_resolved_by_delivery=3,
+                      unresolved_finding_count=0)
+        body = {k: v for k, v in forged.items()
+                if k not in ("ok", "action", "receipt_hash")}
+        forged["receipt_hash"] = hashlib.sha256(json.dumps(
+            body, sort_keys=True, separators=(",", ":"),
+            ensure_ascii=False).encode()).hexdigest()
+        bad = scene_kernel(action="audit_delivery_verify",
+                           receipt=forged)
+        self.assertFalse(bad["valid"])
+        self.assertIn("ack_claimed_as_fix", bad["critical"])
+        self.assertIn("external_send_mismatch", bad["critical"])
+        self.assertIn("status_mismatch", bad["critical"])
+        self.assertIn("ack_resolved_findings_claim",
+                      bad["critical"])
+
+    def test_secret_envelope_refused_and_severity_filter(self):
+        secret = "api_key='supersecretvalue123'"
+        out = self.deliver(envelope={"recipients": [secret]})
+        self.assertFalse(out["ok"])
+        self.assertNotIn("supersecretvalue", json.dumps(out))
+        audit = self.audit(triangle_budget=10)
+        out = self.deliver(audit,
+                           envelope={"min_severity": "error"})
+        errors = [f for f in audit["findings"]
+                  if f["severity"] == "error"]
+        self.assertEqual(out["message"]["findings_included"],
+                         len(errors))
+        self.assertNotIn("fixture_scene_not_live",
+                         out["message"]["body"])
+
+    def test_declared_scene_delivery_and_plain_words(self):
+        scene = dict(SCENE, source="declared")
+        audit = self.audit(scene)
+        self.assertFalse(audit["fixture"])
+        out = scene_kernel(
+            query="deliver scene audit", receipt=audit,
+            envelope={"recipients": ["team-lead"],
+                      "channel": "chat"},
+            sender=lambda p: True)
+        self.assertEqual(out["action"], "audit_delivery")
+        self.assertEqual(out["status"], "sent")
+        self.assertIn("t***d",
+                      out["envelope"]["recipients_masked"])
+        verify = scene_kernel(query="verify audit delivery",
+                              receipt=out)
+        self.assertEqual(verify["action"],
+                         "audit_delivery_verify")
+        self.assertTrue(verify["valid"], verify)
+        status = scene_kernel()
+        self.assertIn("audit_delivery", status["actions"])
+        self.assertIn("sealed_no_sender",
+                      status["delivery_statuses"])
+
+
 if __name__ == "__main__":
     unittest.main()
