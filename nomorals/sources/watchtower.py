@@ -55,6 +55,7 @@ from __future__ import annotations
 import contextlib
 import json
 import math
+import os
 import socket
 import threading
 import statistics
@@ -907,16 +908,24 @@ class WatchtowerStore:
 
 
 def _resolve_home(home: Any, context: Any) -> Path:
-    if home is not None:
-        return Path(home)
+    """Store home: explicit > settings > NM_HOME > ~/.nomorals.
+
+    Blank never means the working directory, and NM_HOME is
+    honoured so the tick, briefing, endpoint and query all share
+    one watchtower store (the seam every other organ uses).
+    """
+    if home is not None and str(home).strip():
+        return Path(str(home).strip()).expanduser()
     settings = getattr(context, "settings", None) if context else None
-    found = None
     if settings is not None:
-        found = getattr(settings, "home_path", None) or getattr(
-            settings, "home", None)
-    if found is not None:
-        return Path(found)
-    return Path("~/.nomorals").expanduser()
+        for attr in ("home_path", "home"):
+            found = getattr(settings, attr, None)
+            if found is not None and str(found).strip():
+                return Path(str(found).strip()).expanduser()
+    raw = ((os.environ.get("NM_HOME") or "").strip()
+           or (os.environ.get("NOMORALS_HOME") or "").strip()
+           or "~/.nomorals")
+    return Path(raw).expanduser()
 
 
 def check_target(store: WatchtowerStore, target: WatchTarget, *,

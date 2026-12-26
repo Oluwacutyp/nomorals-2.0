@@ -653,6 +653,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/marketing", "devon_marketing"),
     ("GET", "/v1/devon/immune", "devon_immune"),
     ("POST", "/v1/devon/immune", "devon_immune"),
+    ("GET", "/v1/devon/sources", "devon_sources"),
+    ("POST", "/v1/devon/sources", "devon_sources"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -922,6 +924,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/marketing": "Marketing template_add/provider_add/enqueue/drain/brief_build/rule_add/rule_preset/rule_enable/rule_disable/rule_remove/metrics_record/guardrails_evaluate/competitor_track/competitor_untrack/aeo_track/command + providers/templates/queue/briefs/calendar/rules/tracked/reports/failures/limits/metrics/learning/health/qa/audit/content_score/geo_score/spam_score scoped reads (JSON {action, text, name, kind, brand, account, platform, topic, template, provider, recipient, subject, body, rule, preset, rule_id, adset_id, prompts, competitors, vars, metrics, rate_per_minute, workers, enabled, tenant_id, owner_id, limit, offset}; content/recipient/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, workers=0 and rate_per_minute=0 unlimited, no-backend/no-engine-key named unavailable never fake-sent/fabricated, symlinked/damaged store refused/unavailable never emptied)",
     "GET /v1/devon/immune": "Immune status/home/actions/help/specialists/capabilities catalog reads paged (?action=specialists&limit=2; catalog reads create nothing, reply/items stripped on GET, counts only, provenance immune organ, no path/pattern/grant/process echoed)",
     "POST /v1/devon/immune": "Immune scan/antibody_add/antibody_promote/antibody_retire/mark_fp/corpus_harvest/quarantine/disarm/arrest/fever_start/fever_end/drift_add/casefile_add/casefile_seal/gate_probe/gate_tick/command + antibodies/corpus/observations/feeds/gate/fever/drift_report/casefiles/receipts/vault/pathogens/barriers/rungs/metrics/learning/health/qa/test_pattern scoped reads (JSON {action, text, pattern, reason, antibody_id, grant_id, process_id, artifact, kind, pathogen_class, casefile_id, seconds, spawned, growth, tokens, grants, errors, system, resolved, workers, tenant_id, owner_id, limit, offset}; content/pattern/ids/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, workers=0 unlimited, revoke-only never acquire, owner work report-only, unwired teeth named unavailable never fake-revoked/killed, symlinked/damaged store refused/unavailable never emptied/degraded/quarantined)",
+    "GET /v1/devon/sources": "Sources status/home/actions/help/specialists/capabilities catalog reads paged (?action=specialists&limit=2; catalog reads create nothing, reply/items stripped on GET, counts only, provenance sources organ, no path/target/subject echoed)",
+    "POST /v1/devon/sources": "Sources refresh_all/watch_add/watch_remove/watch_check/watch_tick/software_refresh/software_upsert/software_edge/learning_add/learning_remove/learning_refresh/learn/command + software/alternatives/record/watchlist/verdict/incidents/samples/learning_entries/subjects/directories/metrics/learning/health/qa scoped reads (JSON {action, text, name, url, kind, note, subject, title, provider, format, level, description, provenance, slug, platform, license_tier, category, state, from_slug, to_slug, homepage, license_id, critical, open_source, discontinued, active_only, critical_only, owner, categories, platforms, signals, since_year, likes, comments, alternatives_count, workers, tenant_id, owner_id, limit, offset}; targets/urls/subjects/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, workers=0 unlimited, live legs only on scoped POST, verdict unknown below baseline, symlinked/damaged/emptied store refused/unavailable never emptied/seeded-over/quarantined)",
     "GET /v1/devon/paper-reader": "Paper-reader status/home/actions/styles/list/show/findings/questions/cite reads paged (?action=list&limit=2&offset=2 | ?action=findings&reading_id=<id> | ?action=cite&reading_id=<id>&style=bibtex; stored readings only, reads create nothing and check no scholarly source, every finding quoted verbatim from the paper, unknown reading 404, provenance named)",
     "POST /v1/devon/paper-reader": "Paper-reader read/explain/ask/paraphrase/explain_span + reads (JSON {action, query, reading_id, question, text, style, limit, offset}; content actions POST-only so pasted text, a question or a span never rides a query string, read/explain ingest from the open-access or arXiv PDF, the abstract, pasted text or a local file and store the reading, ask logs the question, style apa|mla|chicago|bibtex, no paper/reading/span 404, question the paper does not cover 403, unwritable store 503, dead paper source 502)",
     "GET /v1/devon/paper-record": "Paper-record status/home/actions/intents/list/show/influential/feeds reads paged (?action=list&limit=2&offset=2 | ?action=influential&record_id=<id> | ?action=intents; stored records and watched topics only, reads create nothing and check no scholarly source, TLDR is Semantic Scholar's own or generated locally and stored, unknown record 404, provenance named)",
@@ -12743,6 +12747,51 @@ class DevonEndpoints:
             raise HttpError(status, str(out.get("error_kind") or "immune_failed"), str(out.get("error") or "immune failed")[:400])
         return 200, "application/json", _json_bytes(_immune_public(out, include_content=is_post))
 
+    def h_devon_sources(self, request: Request) -> tuple[int, str, bytes]:
+        from types import SimpleNamespace
+        from nomorals.sources.query import GET_READS, sources_is_write, sources_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = {"action","text","args","name","url","kind","note","subject","title","provider","format","level","description","provenance","slug","platform","license_tier","category","state","from_slug","to_slug","homepage","license_id","critical","open_source","discontinued","active_only","critical_only","owner","categories","platforms","signals","since_year","likes","comments","alternatives_count","workers","tenant_id","owner_id","actor_id","limit","offset"}
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(400, "bad_input", f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input", "action must be a string")
+        action = str(raw_action or "status").strip().lower().replace("-", "_")
+        if not is_post:
+            for name_ in allowed - {"action","limit","offset"}:
+                if name_ in src:
+                    raise HttpError(400, "bad_input", f"{name_} is POST-only and never rides a query string")
+            if sources_is_write(action) or action not in GET_READS:
+                raise HttpError(400, "bad_input", f"sources {action} is POST-only")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0), ("workers", None), ("since_year", None), ("likes", None), ("comments", None), ("alternatives_count", None)):
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                if default is not None: fields[name_] = default
+                continue
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer")
+            try: fields[name_] = int(raw)
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer") from None
+            if isinstance(raw, str) and str(fields[name_]) != raw.strip().lstrip("+"):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer")
+        for name_ in allowed - {"action","limit","offset","workers","since_year","likes","comments","alternatives_count"}:
+            if name_ in src: fields[name_] = src.get(name_)
+        home = os.path.expanduser((os.environ.get("NM_HOME") or "").strip() or (os.environ.get("NOMORALS_HOME") or "").strip() or "~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(home_path=home),
+                                  actor="owner")
+        out = sources_query(action=action, context=context, **fields)
+        if not out.get("ok"):
+            status = {"bad_input":400,"not_found":404,"refused":403,"unavailable":503,"upstream":502}.get(str(out.get("error_kind")),502)
+            raise HttpError(status, str(out.get("error_kind") or "sources_failed"), str(out.get("error") or "sources failed")[:400])
+        return 200, "application/json", _json_bytes(_sources_public(out, include_content=is_post))
+
     def h_devon_family(self, request: Request) -> tuple[int, str, bytes]:
         # Wave 234: composed family query; GET reads only, add/revoke/role/item_add/item_share/item_delete/check/safety_set/export POST-only so a name, body, check text, term or export never rides a query string. Owner-context roster authority; root <home>/family (NM_FAMILY_ROOT honoured); reads create nothing; paths/terms never leave on GET.
         from types import SimpleNamespace
@@ -13906,6 +13955,27 @@ def _immune_public(value: Any, *, include_content: bool) -> Any:
         return out
     if isinstance(value, list):
         return [_immune_public(item, include_content=include_content) for item in value]
+    return value
+
+def _sources_public(value: Any, *, include_content: bool) -> Any:
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            if key in ("path", "store_path", "store", "home", "root",
+                       "tenant_id", "owner_id", "api_key", "secret",
+                       "token", "password", "recovery",
+                       "quarantined", "last_save_error"):
+                continue
+            if not include_content and key in ("reply", "items",
+                    "record", "target", "verdict", "check", "tick",
+                    "refresh", "learn", "bands", "entry", "edge",
+                    "health", "qa", "metrics", "learning",
+                    "vantage", "commands", "surfaces"):
+                continue
+            out[key] = _sources_public(item, include_content=include_content)
+        return out
+    if isinstance(value, list):
+        return [_sources_public(item, include_content=include_content) for item in value]
     return value
 
 def _family_public(value: Any, *, include_content: bool) -> Any:
