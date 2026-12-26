@@ -101,12 +101,28 @@ def register(registry: Any) -> None:
             "per-lane scores and provenance. mode: hybrid|keyword|"
             "semantic; diversify=True applies MMR so near-duplicates "
             "don't crowd out coverage; min_score is the semantic "
-            "relevance floor (-1 = configured default)."),
+            "relevance floor (-1 = configured default). Private "
+            "corpora: restricted audiences (any room but the owner "
+            "DM) are refused audience_restricted."),
         capability=Capability.MEM_READ,
     )
     def retrieve_tool(query: str, *, top: int = 5, mode: str = "hybrid",
                       diversify: bool = False,
                       min_score: float = -1.0) -> dict[str, Any]:
+        # Books/wisdom are private sources (PR #48 classification):
+        # enforce context_scope at execution like memory tools —
+        # a MEM_READ-holding actor in a restricted/absent-scope
+        # turn must not reach the owner's corpora, and refusal
+        # happens before either corpus is even constructed.
+        if _tool_audience(context) == "restricted":
+            return {"ok": False, "query": query, "hits": [],
+                    "restricted": True,
+                    "audience": "private_corpora_only",
+                    "code": "audience_restricted",
+                    "error": "audience_restricted: private corpora "
+                             "are not reachable from this audience",
+                    "notes": ["books skipped: audience_restricted",
+                              "wisdom skipped: audience_restricted"]}
         from ..retrieval.spine import (
             RetrievalSpine, adapt_corpus, adapt_library)
 
