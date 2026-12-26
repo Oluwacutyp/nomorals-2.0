@@ -1,7 +1,9 @@
 """Media remote-render token auth — NM_MEDIA_REMOTE_TOKEN.
 
-Opt-in shared secret for POST /gpu/imggen: unset keeps legacy
-loopback trust; set (16+ chars, same value both boxes) requires a
+Shared secret for POST /gpu/imggen: unset is closed by default
+(tokenless loopback trust only via explicit
+NM_MEDIA_REMOTE_TRUSTED_LOOPBACK=1); set (16+ chars, same value
+both boxes) requires a
 matching bearer token, verified constant-time before validation or
 render; configured-but-weak fails closed. Token never echoed.
 """
@@ -19,6 +21,7 @@ from nomorals.media.imggen import ImgGenError
 from nomorals.media.imggen import remote as remote_mod
 from nomorals.media.imggen.remote import (
     REMOTE_TOKEN_ENV,
+    REMOTE_TRUSTED_ENV,
     remote_auth_headers,
     remote_generate,
     verify_remote_authorization,
@@ -28,21 +31,54 @@ TOKEN = "test-remote-token-0123456789"
 PNG = b"\x89PNG\r\n\x1a\n" + b"fake"
 
 
-def _env(value: str | None) -> Any:
+def _env(value: str | None,
+         trusted: str | None = None) -> Any:
     env = dict(os.environ)
     if value is None:
         env.pop(REMOTE_TOKEN_ENV, None)
     else:
         env[REMOTE_TOKEN_ENV] = value
+    if trusted is None:
+        env.pop(REMOTE_TRUSTED_ENV, None)
+    else:
+        env[REMOTE_TRUSTED_ENV] = trusted
     return patch.dict(os.environ, env, clear=True)
 
 
 class VerifyTests(unittest.TestCase):
-    def test_unset_is_legacy_ok(self) -> None:
+    def test_unset_default_closed(self) -> None:
         with _env(None):
-            self.assertEqual(verify_remote_authorization(""), "ok")
-            self.assertEqual(verify_remote_authorization(None), "ok")
-            self.assertEqual(remote_auth_headers(), {})
+            self.assertEqual(
+                verify_remote_authorization(""), "unconfigured")
+            self.assertEqual(
+                verify_remote_authorization(None), "unconfigured")
+            with self.assertRaises(ImgGenError):
+                remote_auth_headers()
+
+    def test_explicit_trusted_opt_in_ok(self) -> None:
+        for trusted in ("1", "true", "TRUE", "yes", "on"):
+            with _env(None, trusted=trusted):
+                self.assertEqual(
+                    verify_remote_authorization(""), "ok", trusted)
+                self.assertEqual(remote_auth_headers(), {})
+
+    def test_trusted_garbage_is_not_opt_in(self) -> None:
+        for trusted in ("", "0", "false", "no", "off", "maybe"):
+            with _env(None, trusted=trusted):
+                self.assertEqual(
+                    verify_remote_authorization(""),
+                    "unconfigured", trusted)
+
+    def test_trusted_never_bypasses_configured_token(self) -> None:
+        with _env(TOKEN, trusted="1"):
+            self.assertEqual(
+                verify_remote_authorization(""), "unauthorized")
+            self.assertEqual(
+                verify_remote_authorization(f"Bearer {TOKEN}"), "ok")
+        with _env("short", trusted="1"):
+            self.assertEqual(
+                verify_remote_authorization("Bearer short"),
+                "misconfigured")
 
     def test_matching_bearer_ok_case_insensitive_scheme(self) -> None:
         with _env(TOKEN):
@@ -107,7 +143,7 @@ class ClientSendTests(unittest.TestCase):
                          {"Authorization": f"Bearer {TOKEN}"})
         self.assertNotIn(TOKEN, str(seen["body"]))
 
-    def test_no_token_keeps_legacy_seam_shape(self) -> None:
+    def test_trusted_no_token_keeps_legacy_seam_shape(self) -> None:
         calls: list[Any] = []
 
         def post(url: str, body: dict[str, Any]) -> Any:
@@ -115,10 +151,19 @@ class ClientSendTests(unittest.TestCase):
             return self._resp()
 
         avail, detect = self._patched()
-        with _env(None), avail, detect:
+        with _env(None, trusted="1"), avail, detect:
             raw, _info = remote_generate("a red dot", http_post=post)
         self.assertEqual(raw, PNG)
         self.assertEqual(len(calls), 1)
+
+    def test_unset_no_trusted_refuses_before_send(self) -> None:
+        def post(url: str, body: dict[str, Any]) -> Any:
+            raise AssertionError("must not send unauthenticated")
+
+        avail, detect = self._patched()
+        with _env(None), avail, detect, \
+                self.assertRaises(ImgGenError):
+            remote_generate("a red dot", http_post=post)
 
     def test_token_with_headerless_seam_refuses(self) -> None:
         def post(url: str, body: dict[str, Any]) -> Any:
@@ -170,9 +215,18 @@ class ServerGateTests(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertIn("prompt", str(body))
 
-    def test_unset_legacy_reaches_validation(self) -> None:
+    def test_unset_default_closed_503(self) -> None:
         server = self._server()
         with _env(None):
+            status, body = server.dispatch(
+                "POST", "/gpu/imggen", {"prompt": "  "}, {},
+                headers={})
+        self.assertEqual(status, 503)
+        self.assertIn(REMOTE_TRUSTED_ENV, str(body))
+
+    def test_unset_trusted_reaches_validation(self) -> None:
+        server = self._server()
+        with _env(None, trusted="1"):
             status, _body = server.dispatch(
                 "POST", "/gpu/imggen", {"prompt": "  "}, {},
                 headers={})

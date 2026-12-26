@@ -13,12 +13,15 @@ and ``POST /gpu/imggen`` requires ``Authorization: Bearer <token>`` —
 the client sends it, the server verifies it constant-time before any
 validation or render, and a missing/wrong token answers 401. A
 configured-but-too-short token fails closed (503) rather than
-guessing. With no token configured the endpoint keeps its legacy
-loopback trust (public like ``/gpu/attest``): the guards are then
+guessing. With no token configured the endpoint is closed by
+default (503): legacy loopback trust is an explicit opt-in only —
+set ``NM_MEDIA_REMOTE_TRUSTED_LOOPBACK=1`` on the GPU host (and
+the client box) to run tokenless, accepting that anyone who can
+reach the endpoint can render; the remaining guards are then
 (a) routing only after VRAM *attestation* (``remote_available``),
 (b) one render at a time (second render gets 429), and (c) loopback
-bind by default. Do not expose it beyond loopback/LAN without the
-token set. The token is never logged or echoed.
+bind by default. The trusted flag never bypasses a configured
+token. The token is never logged or echoed.
 
 Wire contract (``POST {url}/gpu/imggen``)::
 
@@ -58,6 +61,7 @@ __all__ = [
     "REMOTE_TIMEOUT_S",
     "MAX_IMAGE_BYTES",
     "REMOTE_TOKEN_ENV",
+    "REMOTE_TRUSTED_ENV",
     "remote_available",
     "remote_auth_headers",
     "remote_generate",
@@ -72,10 +76,23 @@ __all__ = [
 REMOTE_FAMILY = "generating"
 
 #: Shared-secret env var for the remote-render endpoint. Set the same
-#: value (16+ characters) on the client box and the GPU host; unset
-#: keeps the legacy loopback-only trust model.
+#: value (16+ characters) on the client box and the GPU host. Unset
+#: is closed by default — see REMOTE_TRUSTED_ENV for the only
+#: tokenless mode.
 REMOTE_TOKEN_ENV = "NM_MEDIA_REMOTE_TOKEN"
 REMOTE_TOKEN_MIN_LEN = 16
+
+#: Explicit opt-in to tokenless trusted-loopback mode. Only an
+#: affirmative value (1/true/yes/on) counts; anything else —
+#: unset, empty, 0, false, garbage — leaves the endpoint closed
+#: when no token is configured. Never bypasses a configured token.
+REMOTE_TRUSTED_ENV = "NM_MEDIA_REMOTE_TRUSTED_LOOPBACK"
+_TRUSTED_VALUES = frozenset({"1", "true", "yes", "on"})
+
+
+def _trusted_loopback() -> bool:
+    return (os.environ.get(REMOTE_TRUSTED_ENV) or "").strip().lower() \
+        in _TRUSTED_VALUES
 
 
 def _remote_token() -> str:
@@ -83,12 +100,20 @@ def _remote_token() -> str:
 
 
 def remote_auth_headers() -> dict[str, str]:
-    """Client side: the Authorization header to send, or {} when no
-    token is configured. A too-short configured token raises — sending
-    a weak secret would silently downgrade the endpoint's guard."""
+    """Client side: the Authorization header to send, or {} in
+    explicit trusted-loopback mode. No token and no trusted opt-in
+    raises — the endpoint is closed by default, so sending
+    unauthenticated would only earn a 503. A too-short configured
+    token raises — sending a weak secret would silently downgrade
+    the endpoint's guard."""
     token = _remote_token()
     if not token:
-        return {}
+        if _trusted_loopback():
+            return {}
+        raise ImgGenError(
+            f"{REMOTE_TOKEN_ENV} is not set and "
+            f"{REMOTE_TRUSTED_ENV} is not enabled — refusing to "
+            "send an unauthenticated remote-render request")
     if len(token) < REMOTE_TOKEN_MIN_LEN:
         raise ImgGenError(
             f"{REMOTE_TOKEN_ENV} is set but shorter than "
@@ -100,15 +125,17 @@ def remote_auth_headers() -> dict[str, str]:
 def verify_remote_authorization(authorization: str | None) -> str:
     """Server side: classify an Authorization header value.
 
-    Returns ``"ok"`` (no token configured — legacy loopback trust —
-    or the presented bearer token matches, constant-time),
-    ``"unauthorized"`` (token configured, presented missing/wrong),
-    or ``"misconfigured"`` (token configured but too short — fail
-    closed, never fall back to public). The token value is never
-    returned or logged."""
+    Returns ``"ok"`` (explicit trusted-loopback opt-in with no
+    token configured, or the presented bearer token matches,
+    constant-time), ``"unauthorized"`` (token configured,
+    presented missing/wrong), ``"misconfigured"`` (token
+    configured but too short — fail closed), or
+    ``"unconfigured"`` (no token and no trusted opt-in — closed
+    by default). The trusted flag never bypasses a configured
+    token. The token value is never returned or logged."""
     token = _remote_token()
     if not token:
-        return "ok"
+        return "ok" if _trusted_loopback() else "unconfigured"
     if len(token) < REMOTE_TOKEN_MIN_LEN:
         return "misconfigured"
     presented = ""

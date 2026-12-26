@@ -906,9 +906,9 @@ class APIServer:
                    description="Text-to-image on this host's GPU for "
                                "another Devon whose own box cannot "
                                "render (remote render routing — bearer "
-                               "NM_MEDIA_REMOTE_TOKEN required when "
-                               "configured; legacy loopback trust "
-                               "otherwise)")
+                               "NM_MEDIA_REMOTE_TOKEN required; closed "
+                               "by default when unset, tokenless only "
+                               "via explicit trusted-loopback opt-in)")
         def gpu_imggen(body: dict[str, Any],
                        query: dict[str, str],
                        headers: dict[str, str] | None = None) -> Any:
@@ -919,14 +919,16 @@ class APIServer:
             # — verified constant-time before body validation, the
             # one-render lock, or any GPU work. Missing/wrong → 401;
             # a configured-but-too-short token → 503 (fail closed,
-            # never silently public). Unset keeps the legacy loopback
-            # trust (attestation + one-render lock + loopback bind);
-            # do not expose beyond loopback/LAN without the token.
+            # never silently public). Unset is closed by default
+            # (503); tokenless loopback trust requires the explicit
+            # NM_MEDIA_REMOTE_TRUSTED_LOOPBACK=1 opt-in, which never
+            # bypasses a configured token.
             # The render runs Studio.generate with remote routing
             # disabled — a forwarded request is never forwarded on.
             from ..media.imggen import ImgGenError
             from ..media.imggen.remote import (
                 REMOTE_TOKEN_ENV,
+                REMOTE_TRUSTED_ENV,
                 serve_render,
                 validate_render_params,
                 verify_remote_authorization,
@@ -943,6 +945,14 @@ class APIServer:
                 return 503, {
                     "error": f"{REMOTE_TOKEN_ENV} is set but too "
                              "short — remote render refused",
+                    "kind": "ServiceUnavailable",
+                }
+            if verdict == "unconfigured":
+                return 503, {
+                    "error": f"{REMOTE_TOKEN_ENV} is not set — "
+                             "remote render refused (set it, or "
+                             f"{REMOTE_TRUSTED_ENV}=1 for explicit "
+                             "trusted-loopback only)",
                     "kind": "ServiceUnavailable",
                 }
 
