@@ -860,13 +860,11 @@ class SendEngine:
         self.profile = kind
         self.batch_size = batch_limit(kind)  # 0 = drain all due
         self._callables: dict[str, object] = {}
+        # Lazy (wave 257): constructing the cost tracker here
+        # created whatsapp_cost.db on every read/status surface.
+        # It is built on first cost use (drain path) instead.
         self._tracker = None
-        try:
-            if _CostTracker is not None:
-                self._tracker = _CostTracker()
-        except Exception as e:  # noqa: BLE001
-            record_failure("send.SendEngine.__init__.tracker", e)
-            self._tracker = None
+        self._tracker_tried = False
 
     def _import_into(self, port: Any) -> None:
         """One-time lazy import of send_queue.db into the seam.
@@ -1702,15 +1700,28 @@ class SendEngine:
 
     # ── cost routing (#68) ──
 
+    def _get_tracker(self):
+        if getattr(self, "_tracker", None) is None and \
+                not getattr(self, "_tracker_tried", False):
+            self._tracker_tried = True
+            try:
+                if _CostTracker is not None:
+                    self._tracker = _CostTracker()
+            except Exception as e:  # noqa: BLE001
+                record_failure("send.SendEngine.tracker", e)
+                self._tracker = None
+        return getattr(self, "_tracker", None)
+
     def _cost_ok(self, prov) -> bool:
         """Budget gate: True when we may spend this provider's per-msg cost."""
         try:
-            if self._tracker is None:
-                return True
             cost = int(prov["cost_kobo"] or 0)
             if cost <= 0:
                 return True
-            may_send, _spent, _budget = self._tracker.check_budget("marketing")
+            tracker = self._get_tracker()
+            if tracker is None:
+                return True
+            may_send, _spent, _budget = tracker.check_budget("marketing")
             return bool(may_send)
         except Exception as e:  # noqa: BLE001
             record_failure("send.SendEngine._cost_ok", e)
@@ -1732,10 +1743,11 @@ class SendEngine:
                 self._db.commit()
             # #68 cost-awareness: also log into the WhatsApp cost tracker
             # (mapped to the closest valid category) when available.
-            if self._tracker is not None and cost > 0:
+            tracker = self._get_tracker() if cost > 0 else None
+            if tracker is not None:
                 cat = "marketing" if prov["kind"] in ("ses", "smtp", "twilio") else "service"
                 try:
-                    self._tracker.track("campaign", cat, client="marketing",
+                    tracker.track("campaign", cat, client="marketing",
                                         purpose=f"send:{prov['name']}")
                 except Exception as e:  # noqa: BLE001
                     record_failure("send.SendEngine._record_cost.tracker", e)

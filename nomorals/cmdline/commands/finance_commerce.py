@@ -73,6 +73,20 @@ def _cmd_marketing(args: Any, context: Any) -> int:
     if action == "status" and not getattr(args, "json", False):
         print(format_status(marketing_status()))
         return 0
+    from ...marketing.query import (MARKETING_QUERY_ACTIONS,
+                                    marketing_query)
+    if action.replace("-", "_") in MARKETING_QUERY_ACTIONS and \
+            action not in ("status", "help"):
+        # Parity actions delegate to the query; the local CLI is
+        # the owner-sovereign surface (like the operator-gated
+        # chat verbs), so scope is the local owner.
+        result = marketing_query(
+            action, text=" ".join(words[1:]), context=context,
+            tenant_id="local-cli", owner_id="owner")
+        if not result.get("ok"):
+            print(str(result.get("error")), file=sys.stderr)
+            return 2
+        return _emit_result(args, result)
     try:
         result = marketing_action(action, " ".join(words[1:]),
                                   context=context)

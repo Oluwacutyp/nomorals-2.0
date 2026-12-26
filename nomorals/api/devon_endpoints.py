@@ -649,6 +649,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/triggers", "devon_triggers"),
     ("GET", "/v1/devon/sync", "devon_sync"),
     ("POST", "/v1/devon/sync", "devon_sync"),
+    ("GET", "/v1/devon/marketing", "devon_marketing"),
+    ("POST", "/v1/devon/marketing", "devon_marketing"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -914,6 +916,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/triggers": "Triggers create/create_template/remove/enable/disable/run/tick/flush_digests/command + list/show/history/failures/metrics/learning/health/qa scoped reads (JSON {action, text, ref, name, source, condition, trigger_action, action_params, template, params, cooldown_s, poll_s, mode, conditions, enabled, workers, force, tenant_id, owner_id, limit, offset}; definitions/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, workers=0 unlimited, webhook secret masked except generated-once, symlinked/damaged store refused/unavailable never emptied)",
     "GET /v1/devon/sync": "Sync status/home/actions/help/specialists/capabilities catalog reads paged (?action=specialists&limit=2; catalog reads create nothing, reply/items stripped on GET, counts only, provenance sync organ, no path/hub/device echoed)",
     "POST /v1/devon/sync": "Sync put/put_many/delete/run/push/pull/gc/ns_create/ns_put/ns_append/ns_incr/ns_resolve/ns_delete/ns_merge/command + list/show/namespaces/namespace/conflicts/history/digest/peer/preview/metrics/learning/health/qa/audit scoped reads (JSON {action, text, key, value, records, name, kind, amount, item_id, direction, peer_db, hub_url, hub, publish, apply, ping, workers, tenant_id, owner_id, limit, offset}; record values/peer locations/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, workers=0 unlimited, no-peer named unavailable never fabricated, symlinked/damaged store refused/unavailable never emptied)",
+    "GET /v1/devon/marketing": "Marketing status/home/actions/help/specialists/capabilities catalog reads paged (?action=specialists&limit=2; catalog reads create nothing, reply/items stripped on GET, counts only, provenance marketing organ, no path/brand/account/recipient echoed)",
+    "POST /v1/devon/marketing": "Marketing template_add/provider_add/enqueue/drain/brief_build/rule_add/rule_preset/rule_enable/rule_disable/rule_remove/metrics_record/guardrails_evaluate/competitor_track/competitor_untrack/aeo_track/command + providers/templates/queue/briefs/calendar/rules/tracked/reports/failures/limits/metrics/learning/health/qa/audit/content_score/geo_score/spam_score scoped reads (JSON {action, text, name, kind, brand, account, platform, topic, template, provider, recipient, subject, body, rule, preset, rule_id, adset_id, prompts, competitors, vars, metrics, rate_per_minute, workers, enabled, tenant_id, owner_id, limit, offset}; content/recipient/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, workers=0 and rate_per_minute=0 unlimited, no-backend/no-engine-key named unavailable never fake-sent/fabricated, symlinked/damaged store refused/unavailable never emptied)",
     "GET /v1/devon/paper-reader": "Paper-reader status/home/actions/styles/list/show/findings/questions/cite reads paged (?action=list&limit=2&offset=2 | ?action=findings&reading_id=<id> | ?action=cite&reading_id=<id>&style=bibtex; stored readings only, reads create nothing and check no scholarly source, every finding quoted verbatim from the paper, unknown reading 404, provenance named)",
     "POST /v1/devon/paper-reader": "Paper-reader read/explain/ask/paraphrase/explain_span + reads (JSON {action, query, reading_id, question, text, style, limit, offset}; content actions POST-only so pasted text, a question or a span never rides a query string, read/explain ingest from the open-access or arXiv PDF, the abstract, pasted text or a local file and store the reading, ask logs the question, style apa|mla|chicago|bibtex, no paper/reading/span 404, question the paper does not cover 403, unwritable store 503, dead paper source 502)",
     "GET /v1/devon/paper-record": "Paper-record status/home/actions/intents/list/show/influential/feeds reads paged (?action=list&limit=2&offset=2 | ?action=influential&record_id=<id> | ?action=intents; stored records and watched topics only, reads create nothing and check no scholarly source, TLDR is Semantic Scholar's own or generated locally and stored, unknown record 404, provenance named)",
@@ -12644,6 +12648,52 @@ class DevonEndpoints:
             raise HttpError(status, str(out.get("error_kind") or "sync_failed"), str(out.get("error") or "sync failed")[:400])
         return 200, "application/json", _json_bytes(_sync_public(out, include_content=is_post))
 
+
+    def h_devon_marketing(self, request: Request) -> tuple[int, str, bytes]:
+        from types import SimpleNamespace
+        from nomorals.marketing.query import GET_READS, marketing_is_write, marketing_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = {"action","text","args","name","kind","brand","account","platform","topic","template","provider","recipient","subject","body","rule","preset","rule_id","adset_id","draft_id","prompts","competitors","vars","metrics","rate_per_minute","workers","enabled","tenant_id","owner_id","actor_id","limit","offset"}
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(400, "bad_input", f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input", "action must be a string")
+        action = str(raw_action or "status").strip().lower().replace("-", "_")
+        if not is_post:
+            for name_ in allowed - {"action","limit","offset"}:
+                if name_ in src:
+                    raise HttpError(400, "bad_input", f"{name_} is POST-only and never rides a query string")
+            if marketing_is_write(action) or action not in GET_READS:
+                raise HttpError(400, "bad_input", f"marketing {action} is POST-only")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0), ("workers", None), ("rate_per_minute", None)):
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                if default is not None: fields[name_] = default
+                continue
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer")
+            try: fields[name_] = int(raw)
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer") from None
+            if isinstance(raw, str) and str(fields[name_]) != raw.strip().lstrip("+"):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer")
+        for name_ in allowed - {"action","limit","offset","workers","rate_per_minute"}:
+            if name_ in src: fields[name_] = src.get(name_)
+        home = os.path.expanduser((os.environ.get("NM_HOME") or "").strip() or (os.environ.get("NOMORALS_HOME") or "").strip() or "~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(home_path=home),
+                                  actor="owner")
+        out = marketing_query(action=action, context=context, **fields)
+        if not out.get("ok"):
+            status = {"bad_input":400,"not_found":404,"refused":403,"unavailable":503,"upstream":502}.get(str(out.get("error_kind")),502)
+            raise HttpError(status, str(out.get("error_kind") or "marketing_failed"), str(out.get("error") or "marketing failed")[:400])
+        return 200, "application/json", _json_bytes(_marketing_public(out, include_content=is_post))
+
     def h_devon_family(self, request: Request) -> tuple[int, str, bytes]:
         # Wave 234: composed family query; GET reads only, add/revoke/role/item_add/item_share/item_delete/check/safety_set/export POST-only so a name, body, check text, term or export never rides a query string. Owner-context roster authority; root <home>/family (NM_FAMILY_ROOT honoured); reads create nothing; paths/terms never leave on GET.
         from types import SimpleNamespace
@@ -13762,6 +13812,27 @@ def _sync_public(value: Any, *, include_content: bool) -> Any:
         return out
     if isinstance(value, list):
         return [_sync_public(item, include_content=include_content) for item in value]
+    return value
+
+
+def _marketing_public(value: Any, *, include_content: bool) -> Any:
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            if key in ("path", "store_path", "store", "home", "root",
+                       "tenant_id", "owner_id", "recipient",
+                       "api_key", "secret", "token", "password",
+                       "describe", "config", "corrupt_backup"):
+                continue
+            if not include_content and key in ("reply", "items",
+                    "brief", "rule", "report", "score", "queue",
+                    "health", "qa", "metrics", "learning",
+                    "result"):
+                continue
+            out[key] = _marketing_public(item, include_content=include_content)
+        return out
+    if isinstance(value, list):
+        return [_marketing_public(item, include_content=include_content) for item in value]
     return value
 
 def _family_public(value: Any, *, include_content: bool) -> Any:

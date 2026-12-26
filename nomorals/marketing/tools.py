@@ -117,6 +117,18 @@ def _marketing_action_inner(action: str, args: str = "",
     act = (action or "").strip().lower().replace("_", "-")
     rest = (args or "").strip()
     if act not in ACTIONS:
+        # Parity query actions delegate to the same composition
+        # the endpoint/CLI use; the brain tool is owner-authorized
+        # (SOCIAL_BULK), so scope is the local owner. No new
+        # registered tool — the census does not move.
+        from .query import (MARKETING_QUERY_ACTIONS,
+                            format_marketing_query,
+                            marketing_query)
+        if act.replace("-", "_") in MARKETING_QUERY_ACTIONS:
+            out = marketing_query(
+                act, text=rest, context=context,
+                tenant_id="brain", owner_id="owner")
+            return {**out, "reply": format_marketing_query(out)}
         raise ValueError(
             f"unknown marketing action {action!r} — " + " | ".join(ACTIONS))
     if act == "help":
