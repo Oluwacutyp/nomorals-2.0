@@ -48,6 +48,23 @@ on every row, rung-down named, never invented:
   ZHR, entry velocity, parent body, moon illumination at peak
   computed locally, radiant alt-az for an observer point.
   Peak dates are typical-year values, named approximate.
+- ``planets`` — local Keplerian ephemeris (JPL approximate
+  Keplerian elements, Mercury–Neptune, no network): geocentric
+  RA/Dec, ecliptic longitude/latitude and tropical zodiac sign,
+  distance, elongation east/west of the Sun, phase illumination,
+  angular diameter, observer alt-az plus Sun-altitude darkness
+  assessment. Accuracy named; not ephemeris-grade.
+- ``eclipses`` — local eclipse *candidates* computed by scanning
+  true syzygies (Moon–Sun elongation 0/180°) and the Moon's
+  ecliptic latitude (node proximity) at syzygy, no network.
+  Kind/type/likelihood are model tiers, timing approximate to
+  hours; this is not an eclipse catalog and marginal candidates
+  may not occur, all named in output.
+- ``stars`` — local bright-star catalog (40 stars, J2000
+  coordinates precessed approximately to date, no network):
+  magnitude, constellation, spectral type, approximate distance,
+  observer alt-az and darkness assessment; search by star or
+  constellation name.
 - ``launch_detail`` — one Launch Library 2 launch by UUID:
   rocket configuration, mission description, pad coordinates,
   probability/weather/hold fields when the rung publishes them,
@@ -56,6 +73,9 @@ on every row, rung-down named, never invented:
   6.45, 3.39 next 24 hours", "where is hubble", "satellite
   20580 passes at 6.45, 3.39", "moon phase", "meteor showers
   next 60 days", "next launches", "launch detail <uuid>",
+  "where is jupiter", "planets tonight at 6.45, 3.39",
+  "next eclipse", "solar eclipses next 730 days", "bright stars
+  at 6.45, 3.39", "stars in orion", "where is sirius",
   "asteroids near earth next 14 days", "space weather",
   "exoplanets for TRAPPIST-1", "sky brief at 6.45, 3.39".
 
@@ -82,15 +102,18 @@ from typing import Any, Callable
 
 __all__ = ["space_observatory", "parse_ask", "register", "ACTIONS",
            "propagate_iss", "kepler_eccentric_anomaly",
-           "moon_state", "SATELLITE_ALIASES"]
+           "moon_state", "SATELLITE_ALIASES", "planet_state",
+           "PLANET_NAMES", "BRIGHT_STAR_NAMES"]
 
 ACTIONS = ("status", "sources", "iss", "launches", "neo",
            "solar", "exoplanet", "sky_brief", "satellite",
-           "moon", "meteors", "launch_detail", "ask")
+           "moon", "meteors", "launch_detail", "planets",
+           "eclipses", "stars", "ask")
 MAX_LIMIT = 25
 MAX_QUERY = 200
 MAX_NEO_DAYS = 60
 MAX_METEOR_DAYS = 366
+MAX_ECLIPSE_DAYS = 1095
 MAX_PASS_HOURS = 72
 MAX_PASSES = 10
 MAX_NORAD_ID = 999999
@@ -144,6 +167,14 @@ _SOURCES = {
     "launch_detail": "Launch Library 2 launch detail by UUID "
                      "(thespacedevs, keyless; anonymous tier "
                      "is rate-limited)",
+    "planets": "local Keplerian ephemeris from JPL approximate "
+               "Keplerian elements (Mercury-Neptune; no "
+               "network; accuracy named)",
+    "eclipses": "local syzygy + lunar-node-proximity scan over "
+                "the truncated-Meeus moon series (no network; "
+                "candidates, not a catalog)",
+    "stars": "local bright-star catalog, J2000 coordinates "
+             "precessed approximately to date (no network)",
 }
 _RUNGS = {
     "iss": "celestrak.org/NORAD/elements/gp.php?CATNR=25544",
@@ -164,6 +195,9 @@ _RUNGS = {
     "moon": None,
     "meteors": None,
     "launch_detail": "ll.thespacedevs.com/2.2.0/launch/<uuid>/",
+    "planets": None,
+    "eclipses": None,
+    "stars": None,
 }
 
 
@@ -1391,6 +1425,689 @@ def _launch_detail(launch_id: str, fetch: Callable, now: float,
     }
 
 
+# -------------------------------------------------------------- planets
+
+# JPL approximate Keplerian elements (Standish, "Keplerian
+# Elements for Approximate Positions of the Major Planets",
+# Table 1: a [AU], e, I [deg], L [deg], longitude of perihelion
+# [deg], longitude of ascending node [deg], referred to the mean
+# ecliptic/equinox of J2000, plus rates per Julian century; the
+# Earth row is the Earth-Moon barycentre) and Table 2 additional
+# mean-longitude terms (b, c, s, f) for Jupiter-Neptune. The
+# element set is nominally valid 1800-2050. This is an
+# approximate ephemeris: no light-time, aberration, nutation or
+# topocentric parallax correction, and the barycentre stands in
+# for Earth. Positions are good to roughly arcminutes for the
+# inner planets and up to a substantial fraction of a degree for
+# the outer ones near the ends of the validity range — named in
+# every output, never ephemeris-grade.
+_PLANET_ELEMENTS = {
+    "Mercury": ((0.38709927, 0.20563593, 7.00497902,
+                 252.25032350, 77.45779628, 48.33076593),
+                (0.00000037, 0.00001906, -0.00594749,
+                 149472.67411175, 0.16047689, -0.12534081),
+                None, 2439.7, "terrestrial"),
+    "Venus": ((0.72333566, 0.00677672, 3.39467605,
+               181.97909950, 131.60246718, 76.67984255),
+              (0.00000390, -0.00004107, -0.00078890,
+               58517.81538729, 0.00268329, -0.27769418),
+              None, 6051.8, "terrestrial"),
+    "Earth": ((1.00000261, 0.01671123, -0.00001531,
+               100.46457166, 102.93768193, 0.0),
+              (0.00000562, -0.00004392, -0.01294668,
+               35999.37244981, 0.32327364, 0.0),
+              None, 6371.0, "terrestrial (reference)"),
+    "Mars": ((1.52371034, 0.09339410, 1.84969142,
+              -4.55343205, -23.94362959, 49.55953891),
+             (0.00001847, 0.00007882, -0.00813131,
+              19140.30268499, 0.44441088, -0.29257343),
+             None, 3389.5, "terrestrial"),
+    "Jupiter": ((5.20288700, 0.04838624, 1.30439695,
+                 34.39644051, 14.72847983, 100.47390909),
+                (-0.00011607, -0.00013253, -0.00183714,
+                 3034.74612775, 0.21252668, 0.20469106),
+                (-0.00012452, 0.06064060, -0.35635438,
+                 38.35125000),
+                69911.0, "gas giant"),
+    "Saturn": ((9.53667594, 0.05386179, 2.48599187,
+                49.95424423, 92.59887831, 113.66242448),
+               (-0.00125060, -0.00050991, 0.00193609,
+                1222.49362201, -0.41897216, -0.28867794),
+               (0.00025899, -0.13434469, 0.87320147,
+                38.35125000),
+               58232.0, "gas giant"),
+    "Uranus": ((19.18916464, 0.04725744, 0.77263783,
+                313.23810451, 170.95427630, 74.01692503),
+               (-0.00196176, -0.00004397, -0.00242939,
+                428.48202785, 0.40805281, 0.04240589),
+               (-0.00058331, -0.97731848, 0.17689245,
+                7.67025000),
+               25362.0, "ice giant"),
+    "Neptune": ((30.06992276, 0.00859048, 1.77004347,
+                 -55.12002969, 44.96476227, 131.78422574),
+                (0.00026291, 0.00005105, 0.00035372,
+                 218.45945325, -0.32241464, -0.00508664),
+                (-0.00041348, 0.68346318, -0.10162547,
+                 7.67025000),
+                24622.0, "ice giant"),
+}
+PLANET_NAMES = tuple(n for n in _PLANET_ELEMENTS if n != "Earth")
+_ZODIAC = ("Aries", "Taurus", "Gemini", "Cancer", "Leo", "Virgo",
+           "Libra", "Scorpius", "Sagittarius", "Capricornus",
+           "Aquarius", "Pisces")
+
+
+def _heliocentric_ecliptic_au(name: str,
+                              when: datetime) -> tuple:
+    """Heliocentric ecliptic J2000 xyz [AU] from Kepler elements."""
+    base, rates, correction, _radius, _kind = \
+        _PLANET_ELEMENTS[name]
+    jd = when.timestamp() / 86400.0 + 2440587.5
+    t = (jd - 2451545.0) / 36525.0
+    a, e, incl, mean_lon, peri_lon, node_lon = (
+        b + r * t for b, r in zip(base, rates))
+    if correction is not None:
+        b_c, c_c, s_c, f_c = correction
+        mean_lon += b_c * t * t \
+            + c_c * math.cos(math.radians(f_c * t)) \
+            + s_c * math.sin(math.radians(f_c * t))
+    arg_peri = math.radians(peri_lon - node_lon)
+    mean_anom = math.radians(mean_lon - peri_lon)
+    e_anom = kepler_eccentric_anomaly(mean_anom, e)
+    xp = a * (math.cos(e_anom) - e)
+    yp = a * math.sqrt(1 - e * e) * math.sin(e_anom)
+    cw, sw = math.cos(arg_peri), math.sin(arg_peri)
+    node = math.radians(node_lon)
+    co, so = math.cos(node), math.sin(node)
+    incl_r = math.radians(incl)
+    ci, si = math.cos(incl_r), math.sin(incl_r)
+    x = (cw * co - sw * so * ci) * xp \
+        + (-sw * co - cw * so * ci) * yp
+    y = (cw * so + sw * co * ci) * xp \
+        + (-sw * so + cw * co * ci) * yp
+    z = (sw * si) * xp + (cw * si) * yp
+    return (x, y, z)
+
+
+def _ecliptic_to_ra_dec(lon_deg: float, lat_deg: float,
+                        when: datetime) -> tuple:
+    jd = when.timestamp() / 86400.0 + 2440587.5
+    obliquity = math.radians(23.4392911 - 0.0000004
+                             * (jd - 2451545.0))
+    lon_r, lat_r = math.radians(lon_deg), math.radians(lat_deg)
+    ra = math.atan2(
+        math.sin(lon_r) * math.cos(obliquity)
+        - math.tan(lat_r) * math.sin(obliquity),
+        math.cos(lon_r)) % (2 * math.pi)
+    dec = math.asin(max(-1.0, min(1.0,
+        math.sin(lat_r) * math.cos(obliquity)
+        + math.cos(lat_r) * math.sin(obliquity)
+        * math.sin(lon_r))))
+    return ra, dec
+
+
+def _sun_state(when: datetime) -> dict[str, Any]:
+    """Geocentric Sun from the Earth-barycentre elements."""
+    ex, ey, ez = _heliocentric_ecliptic_au("Earth", when)
+    gx, gy, gz = -ex, -ey, -ez
+    dist_au = math.sqrt(gx * gx + gy * gy + gz * gz)
+    lon = math.degrees(math.atan2(gy, gx)) % 360.0
+    lat = math.degrees(math.asin(gz / dist_au))
+    ra, dec = _ecliptic_to_ra_dec(lon, lat, when)
+    return {"ecliptic_longitude_deg": lon,
+            "ecliptic_latitude_deg": lat,
+            "distance_au": dist_au,
+            "angular_diameter_arcmin": math.degrees(
+                2 * math.atan(696000.0 / (dist_au * AU_KM))) * 60.0,
+            "_ra_rad": ra, "_dec_rad": dec}
+
+
+def _darkness(sun_elevation_deg: float) -> str:
+    if sun_elevation_deg > 0:
+        return "daylight (Sun above horizon)"
+    if sun_elevation_deg > -6:
+        return "civil twilight"
+    if sun_elevation_deg > -12:
+        return "nautical twilight"
+    if sun_elevation_deg > -18:
+        return "astronomical twilight"
+    return "astronomical night"
+
+
+def planet_state(name: str, when: datetime) -> dict[str, Any]:
+    """Geocentric approximate state of one planet at ``when``."""
+    canonical = name.strip().title()
+    if canonical not in PLANET_NAMES:
+        raise ValueError(
+            f"unknown planet {name!r}; known: "
+            f"{list(PLANET_NAMES)} (Earth is the reference "
+            "frame, not a row)")
+    px, py, pz = _heliocentric_ecliptic_au(canonical, when)
+    ex, ey, ez = _heliocentric_ecliptic_au("Earth", when)
+    gx, gy, gz = px - ex, py - ey, pz - ez
+    dist_au = math.sqrt(gx * gx + gy * gy + gz * gz)
+    helio_au = math.sqrt(px * px + py * py + pz * pz)
+    lon = math.degrees(math.atan2(gy, gx)) % 360.0
+    lat = math.degrees(math.asin(gz / dist_au))
+    ra, dec = _ecliptic_to_ra_dec(lon, lat, when)
+    sun = _sun_state(when)
+    # Elongation: Sun-planet angle as seen from Earth.
+    sx, sy, sz = -ex, -ey, -ez
+    sun_dist = math.sqrt(sx * sx + sy * sy + sz * sz)
+    cos_elong = (gx * sx + gy * sy + gz * sz) \
+        / (dist_au * sun_dist)
+    elongation = math.degrees(math.acos(
+        max(-1.0, min(1.0, cos_elong))))
+    lon_diff = (lon - sun["ecliptic_longitude_deg"] + 180.0) \
+        % 360.0 - 180.0
+    # Phase angle at the planet (Sun-planet-Earth).
+    cos_phase = ((helio_au ** 2 + dist_au ** 2 - sun_dist ** 2)
+                 / (2 * helio_au * dist_au))
+    phase_angle = math.degrees(math.acos(
+        max(-1.0, min(1.0, cos_phase))))
+    _base, _rates, _corr, radius_km, kind = \
+        _PLANET_ELEMENTS[canonical]
+    semi_major = _base[0]
+    if elongation < 10:
+        visibility = "lost in solar glare (elongation <10 deg)"
+    elif elongation < 20:
+        visibility = "difficult: close to the Sun in twilight"
+    elif lon_diff > 0:
+        visibility = ("evening object (east of the Sun); "
+                      "darkness/horizon decide tonight")
+    else:
+        visibility = ("morning object (west of the Sun); "
+                      "darkness/horizon decide tonight")
+    return {
+        "planet": canonical, "kind": kind,
+        "right_ascension_hours": round(math.degrees(ra) / 15.0, 3),
+        "declination_deg": round(math.degrees(dec), 2),
+        "ecliptic_longitude_deg": round(lon, 2),
+        "ecliptic_latitude_deg": round(lat, 2),
+        "tropical_zodiac_sign": _ZODIAC[int(lon // 30) % 12],
+        "distance_au": round(dist_au, 4),
+        "distance_km": round(dist_au * AU_KM),
+        "light_time_minutes": round(dist_au * AU_KM / 299792.458
+                                    / 60.0, 2),
+        "heliocentric_distance_au": round(helio_au, 4),
+        "elongation_deg": round(elongation, 2),
+        "elongation_side": ("east (evening)" if lon_diff > 0
+                            else "west (morning)"),
+        "phase_angle_deg": round(phase_angle, 2),
+        "illuminated_fraction": round(
+            (1 + math.cos(math.radians(phase_angle))) / 2.0, 4),
+        "angular_diameter_arcsec": round(math.degrees(
+            2 * math.atan(radius_km / (dist_au * AU_KM)))
+            * 3600.0, 2),
+        "orbital_period_years_approx": round(
+            semi_major ** 1.5, 3),
+        "visibility_class": visibility,
+        "_ra_rad": ra, "_dec_rad": dec,
+    }
+
+
+def _planets(query: str, limit: int, lat: float | None,
+             lon: float | None, now: float) -> dict:
+    when = datetime.fromtimestamp(now, timezone.utc)
+    if query:
+        name = query.strip().title()
+        if name not in PLANET_NAMES:
+            return _bad(
+                f"unknown planet {query!r}; known planets: "
+                f"{list(PLANET_NAMES)} — refusing to invent a "
+                "body (Earth is the reference frame)")
+        names = [name]
+    else:
+        names = list(PLANET_NAMES)
+    sun = _sun_state(when)
+    rows = []
+    for name in names:
+        row = planet_state(name, when)
+        ra_rad, dec_rad = row.pop("_ra_rad"), row.pop("_dec_rad")
+        if lat is not None:
+            view = _alt_az(ra_rad, dec_rad, when, lat, lon)
+            sun_view = _alt_az(sun["_ra_rad"], sun["_dec_rad"],
+                               when, lat, lon)
+            row["observer"] = {"latitude": lat, "longitude": lon,
+                               **view}
+            row["sun_elevation_deg"] = \
+                sun_view["elevation_deg"]
+            row["darkness"] = _darkness(sun_view["elevation_deg"])
+            row["visible_now_assessment"] = (
+                "above horizon in darkness/twilight; local "
+                "weather and horizon obstruction not assessed"
+                if view["above_horizon"]
+                and sun_view["elevation_deg"] < -6
+                and row["elongation_deg"] >= 10 else
+                "not currently well placed (horizon, daylight/"
+                "twilight, or solar glare — see fields)")
+        row["provenance"] = _prov(
+            "planets", now, "local_computed", rung=None,
+            network="none claimed")
+        rows.append(row)
+    total = len(rows)
+    rows = rows[:limit]
+    return {
+        "ok": True, "action": "planets",
+        "at_utc": when.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "query": query or None, "count": len(rows),
+        "total": total, "more_named": total > len(rows),
+        "sun_ecliptic_longitude_deg": round(
+            sun["ecliptic_longitude_deg"], 2),
+        "planets": rows,
+        "model_note": "JPL approximate Keplerian elements "
+                      "(Table 1 + Table 2 outer-planet terms, "
+                      "valid 1800-2050) propagated locally; "
+                      "Earth-Moon barycentre as Earth; no "
+                      "light-time/aberration/nutation/"
+                      "topocentric parallax; inner planets "
+                      "roughly arcminute-class, outer planets "
+                      "up to a substantial fraction of a "
+                      "degree; zodiac sign is tropical, not "
+                      "the IAU constellation; not "
+                      "ephemeris-grade, no network rung",
+        "provenance": _prov("planets", now, "local_computed",
+                            rung=None, network="none claimed"),
+    }
+
+
+# ------------------------------------------------------------- eclipses
+
+# Eclipse candidates from first principles, honestly tiered: scan
+# true syzygies (Moon-Sun ecliptic elongation crossing 0 = new,
+# 180 = full) on the truncated-Meeus moon series + Keplerian Sun,
+# then read the Moon's ecliptic latitude at syzygy — its distance
+# from a node is what permits an eclipse. This reproduces the
+# known 2024-2028 eclipse dates in tests, but it is NOT a catalog:
+# type is a latitude tier, timing is the syzygy instant of an
+# approximate series (hours-class error, and greatest eclipse is
+# not the syzygy instant anyway), gamma/path/magnitude are not
+# computed, and marginal candidates may not occur at all.
+MAX_ECLIPSE_LAT_DEG = 1.40
+
+
+def _moon_ecliptic(when: datetime) -> tuple:
+    """(lon_deg, lat_deg, distance_km) truncated-Meeus series."""
+    jd = when.timestamp() / 86400.0 + 2440587.5
+    t = (jd - 2451545.0) / 36525.0
+    mean_lon = (218.3164477 + 481267.88123421 * t) % 360.0
+    elong = math.radians(
+        (297.8501921 + 445267.1114034 * t) % 360.0)
+    sun_anom = math.radians(
+        (357.5291092 + 35900.0502909 * t) % 360.0)
+    moon_anom = math.radians(
+        (134.9633964 + 477198.8675055 * t) % 360.0)
+    arg_lat = math.radians(
+        (93.2720950 + 483202.0175233 * t) % 360.0)
+    lon = mean_lon \
+        + 6.289 * math.sin(moon_anom) \
+        + 1.274 * math.sin(2 * elong - moon_anom) \
+        + 0.658 * math.sin(2 * elong) \
+        + 0.214 * math.sin(2 * moon_anom) \
+        - 0.186 * math.sin(sun_anom) \
+        - 0.114 * math.sin(2 * arg_lat)
+    lat = 5.128 * math.sin(arg_lat) \
+        + 0.281 * math.sin(moon_anom + arg_lat) \
+        + 0.278 * math.sin(moon_anom - arg_lat) \
+        + 0.173 * math.sin(2 * elong - arg_lat)
+    distance_km = 385000.56 \
+        - 20905.0 * math.cos(moon_anom) \
+        - 3699.0 * math.cos(2 * elong - moon_anom) \
+        - 2956.0 * math.cos(2 * elong) \
+        - 570.0 * math.cos(2 * moon_anom)
+    return lon % 360.0, lat, distance_km
+
+
+def _syzygies(start: datetime, days: int) -> list:
+    """Refined (when, kind) syzygy instants in the window."""
+    def elongation(when: datetime) -> float:
+        moon_lon, _lat, _dist = _moon_ecliptic(when)
+        sun_lon = _sun_state(when)["ecliptic_longitude_deg"]
+        return (moon_lon - sun_lon) % 360.0
+
+    step = timedelta(hours=6)
+    end = start + timedelta(days=days)
+    out = []
+    when = start
+    unwrapped = elongation(when)
+    prev_when, prev_unwrapped = when, unwrapped
+    while when < end:
+        when = min(when + step, end)
+        angle = elongation(when)
+        delta = (angle - unwrapped) % 360.0
+        if delta > 180.0:
+            delta -= 360.0
+        unwrapped += delta
+        for target, kind in ((0.0, "solar"), (180.0, "lunar")):
+            k = math.floor((prev_unwrapped - target) / 360.0) + 1
+            threshold = k * 360.0 + target
+            if prev_unwrapped < threshold <= unwrapped:
+                lo, hi = prev_when, when
+                lo_unwrapped = prev_unwrapped
+                for _ in range(40):
+                    mid = lo + (hi - lo) / 2
+                    mid_angle = elongation(mid)
+                    while mid_angle < lo_unwrapped - 180.0:
+                        mid_angle += 360.0
+                    while mid_angle > lo_unwrapped + 180.0:
+                        mid_angle -= 360.0
+                    if mid_angle < threshold:
+                        lo, lo_unwrapped = mid, mid_angle
+                    else:
+                        hi = mid
+                out.append((lo + (hi - lo) / 2, kind))
+        prev_when, prev_unwrapped = when, unwrapped
+    return out
+
+
+def _eclipse_tier(kind: str, abs_lat: float,
+                  moon_ang_arcmin: float,
+                  sun_ang_arcmin: float) -> tuple:
+    if kind == "solar":
+        if abs_lat <= 0.55:
+            central = ("total" if moon_ang_arcmin
+                       >= sun_ang_arcmin else "annular")
+            return (f"central ({central}-or-hybrid) possible",
+                    "high: Moon close to a node at new moon")
+        if abs_lat <= 1.15:
+            return ("partial-or-central possible",
+                    "likely: within node-proximity limits")
+        return ("marginal partial possible near the poles",
+                "marginal: may not occur; model latitude "
+                "error decides")
+    if abs_lat <= 0.45:
+        return ("total-or-partial possible",
+                "high: Moon close to a node at full moon")
+    if abs_lat <= 0.95:
+        return ("partial-or-total possible",
+                "likely: within node-proximity limits")
+    return ("penumbral-or-partial possible",
+            "marginal-to-likely: penumbral at minimum if "
+            "the model latitude holds")
+
+
+def _eclipses(kind_filter: str, days: int, limit: int,
+              lat: float | None, lon: float | None,
+              now: float) -> dict:
+    when = datetime.fromtimestamp(now, timezone.utc)
+    rows = []
+    syzygy_count = 0
+    for syzygy_when, kind in _syzygies(when, days):
+        syzygy_count += 1
+        if kind_filter and kind != kind_filter:
+            continue
+        moon_lon, moon_lat, moon_dist = _moon_ecliptic(
+            syzygy_when)
+        if abs(moon_lat) > MAX_ECLIPSE_LAT_DEG:
+            continue
+        sun = _sun_state(syzygy_when)
+        moon_ang = math.degrees(
+            2 * math.atan(1737.4 / moon_dist)) * 60.0
+        tier, likelihood = _eclipse_tier(
+            kind, abs(moon_lat), moon_ang,
+            sun["angular_diameter_arcmin"])
+        # Angular distance from the nearest node along the
+        # lunar orbit (inclination ~5.14 deg).
+        node_distance = math.degrees(math.asin(min(
+            1.0, abs(math.sin(math.radians(moon_lat)))
+            / math.sin(math.radians(5.14)))))
+        row: dict[str, Any] = {
+            "kind": kind,
+            "candidate_type_approx": tier,
+            "likelihood": likelihood,
+            "syzygy_utc_approx": syzygy_when.strftime(
+                "%Y-%m-%dT%H:%M:%SZ"),
+            "days_from_now": round(
+                (syzygy_when - when).total_seconds()
+                / 86400.0, 2),
+            "moon_ecliptic_latitude_deg": round(moon_lat, 2),
+            "node_distance_deg_approx": round(node_distance, 2),
+            "moon_distance_km": round(moon_dist),
+            "moon_angular_diameter_arcmin": round(moon_ang, 1),
+            "sun_angular_diameter_arcmin": round(
+                sun["angular_diameter_arcmin"], 1),
+            "provenance": _prov(
+                "eclipses", now, "local_computed", rung=None,
+                network="none claimed"),
+        }
+        if lat is not None:
+            moon_ra, moon_dec = _ecliptic_to_ra_dec(
+                moon_lon, moon_lat, syzygy_when)
+            body_ra, body_dec = (
+                (sun["_ra_rad"], sun["_dec_rad"])
+                if kind == "solar" else (moon_ra, moon_dec))
+            row["observer_at_syzygy"] = {
+                "latitude": lat, "longitude": lon,
+                "body": "sun" if kind == "solar" else "moon",
+                **_alt_az(body_ra, body_dec, syzygy_when,
+                          lat, lon),
+                "note": "geometric altitude at the approximate "
+                        "syzygy instant only; local "
+                        "circumstances/path not computed",
+            }
+        rows.append(row)
+    total = len(rows)
+    rows = rows[:limit]
+    return {
+        "ok": True, "action": "eclipses",
+        "window_days": days, "kind_filter": kind_filter or None,
+        "syzygies_scanned": syzygy_count,
+        "count": len(rows), "total_candidates": total,
+        "more_named": total > len(rows),
+        "zero_results_named": total == 0,
+        "eclipses": rows,
+        "model_note": "candidates computed locally by scanning "
+                      "true syzygies and lunar node proximity "
+                      "(truncated-Meeus moon + Keplerian sun); "
+                      "NOT an eclipse catalog: type is a "
+                      "latitude tier, timing is the approximate "
+                      "syzygy instant (hours-class error; "
+                      "greatest eclipse differs), gamma/path/"
+                      "magnitude/local circumstances not "
+                      "computed, marginal candidates may not "
+                      "occur; never use for eclipse-trip "
+                      "planning without a catalog",
+        "provenance": _prov("eclipses", now, "local_computed",
+                            rung=None, network="none claimed"),
+    }
+
+
+# ---------------------------------------------------------------- stars
+
+# Bright-star catalog: (name, constellation, RA hours J2000,
+# Dec deg J2000, visual magnitude, spectral type, distance ly
+# approx, variable flag). Distances/magnitudes are the commonly
+# published approximate values (several supergiant distances are
+# uncertain by tens of percent — named in output); coordinates
+# are precessed approximately from J2000 to date, refraction and
+# proper motion not modelled.
+_BRIGHT_STARS = (
+    ("Sirius", "Canis Major", 6.7522, -16.7161, -1.46,
+     "A1V", 8.6, False),
+    ("Canopus", "Carina", 6.3992, -52.6957, -0.74,
+     "A9II", 310, False),
+    ("Arcturus", "Boötes", 14.2610, 19.1824, -0.05,
+     "K1.5III", 36.7, False),
+    ("Vega", "Lyra", 18.6156, 38.7837, 0.03, "A0Va", 25, False),
+    ("Capella", "Auriga", 5.2782, 45.9980, 0.08,
+     "G3III", 42.9, False),
+    ("Rigel", "Orion", 5.2423, -8.2016, 0.13,
+     "B8Ia", 860, False),
+    ("Procyon", "Canis Minor", 7.6550, 5.2250, 0.34,
+     "F5IV-V", 11.5, False),
+    ("Betelgeuse", "Orion", 5.9194, 7.4070, 0.42,
+     "M1-M2Ia-Iab", 550, True),
+    ("Achernar", "Eridanus", 1.6286, -57.2368, 0.46,
+     "B6Vep", 139, False),
+    ("Hadar", "Centaurus", 14.0637, -60.3730, 0.61,
+     "B1III", 390, False),
+    ("Altair", "Aquila", 19.8464, 8.8683, 0.76,
+     "A7V", 16.7, False),
+    ("Aldebaran", "Taurus", 4.5987, 16.5093, 0.86,
+     "K5III", 65.3, True),
+    ("Antares", "Scorpius", 16.4901, -26.4320, 0.96,
+     "M1.5Iab", 550, True),
+    ("Spica", "Virgo", 13.4199, -11.1613, 0.97,
+     "B1III-IV", 250, False),
+    ("Pollux", "Gemini", 7.7553, 28.0262, 1.14,
+     "K0III", 33.8, False),
+    ("Fomalhaut", "Piscis Austrinus", 22.9608, -29.6222, 1.16,
+     "A3V", 25.1, False),
+    ("Deneb", "Cygnus", 20.6905, 45.2803, 1.25,
+     "A2Ia", 2615, False),
+    ("Regulus", "Leo", 10.1395, 11.9672, 1.35,
+     "B8IVn", 79.3, False),
+    ("Castor", "Gemini", 7.5766, 31.8883, 1.58,
+     "A1V", 51.6, False),
+    ("Bellatrix", "Orion", 5.4189, 6.3497, 1.64,
+     "B2III", 250, False),
+    ("Alnilam", "Orion", 5.6036, -1.2019, 1.69,
+     "B0Ia", 2000, False),
+    ("Alnair", "Grus", 22.1372, -46.9610, 1.74,
+     "B6V", 101, False),
+    ("Alioth", "Ursa Major", 12.9005, 55.9598, 1.77,
+     "A1III-IV", 82.6, False),
+    ("Dubhe", "Ursa Major", 11.0621, 61.7510, 1.79,
+     "K0III", 123, False),
+    ("Mirfak", "Perseus", 3.4054, 49.8612, 1.80,
+     "F5Ib", 510, False),
+    ("Wezen", "Canis Major", 7.1399, -26.3932, 1.84,
+     "F8Ia", 1600, False),
+    ("Kaus Australis", "Sagittarius", 18.4029, -34.3846, 1.85,
+     "B9.5III", 143, False),
+    ("Avior", "Carina", 8.3752, -59.5095, 1.86,
+     "K3III", 610, False),
+    ("Sargas", "Scorpius", 17.6219, -42.9978, 1.86,
+     "F1II", 300, False),
+    ("Alkaid", "Ursa Major", 13.7923, 49.3133, 1.86,
+     "B3V", 103.9, False),
+    ("Alnitak", "Orion", 5.6793, -1.9426, 1.88,
+     "O9.7Ib", 1260, False),
+    ("Menkalinan", "Auriga", 5.9921, 44.9474, 1.90,
+     "A2IV", 81, False),
+    ("Atria", "Triangulum Australe", 16.8111, -69.0277, 1.91,
+     "K2IIb", 391, False),
+    ("Alhena", "Gemini", 6.6285, 16.3993, 1.92,
+     "A1IV", 109, False),
+    ("Polaris", "Ursa Minor", 2.5303, 89.2641, 1.98,
+     "F7Ib", 447, True),
+    ("Alphard", "Hydra", 9.4598, -8.6586, 1.98,
+     "K3III", 177, False),
+    ("Hamal", "Aries", 2.1196, 23.4624, 2.00,
+     "K2III", 65.8, False),
+    ("Nunki", "Sagittarius", 18.9211, -26.2967, 2.02,
+     "B2.5V", 228, False),
+    ("Diphda", "Cetus", 0.7265, -17.9866, 2.04,
+     "K0III", 96.3, False),
+    ("Mirach", "Andromeda", 1.1622, 35.6206, 2.05,
+     "M0III", 197, False),
+)
+BRIGHT_STAR_NAMES = tuple(row[0] for row in _BRIGHT_STARS)
+
+
+def _precess_j2000(ra_rad: float, dec_rad: float,
+                   when: datetime) -> tuple:
+    """Approximate general precession J2000 -> date (Meeus)."""
+    jd = when.timestamp() / 86400.0 + 2440587.5
+    t = (jd - 2451545.0) / 36525.0
+    arcsec = math.radians(1.0 / 3600.0)
+    zeta = (2306.2181 * t + 0.30188 * t * t
+            + 0.017998 * t ** 3) * arcsec
+    z_angle = (2306.2181 * t + 1.09468 * t * t
+               + 0.018203 * t ** 3) * arcsec
+    theta = (2004.3109 * t - 0.42665 * t * t
+             - 0.041833 * t ** 3) * arcsec
+    a = math.cos(dec_rad) * math.sin(ra_rad + zeta)
+    b = (math.cos(theta) * math.cos(dec_rad)
+         * math.cos(ra_rad + zeta)
+         - math.sin(theta) * math.sin(dec_rad))
+    c = (math.sin(theta) * math.cos(dec_rad)
+         * math.cos(ra_rad + zeta)
+         + math.cos(theta) * math.sin(dec_rad))
+    return (math.atan2(a, b) + z_angle) % (2 * math.pi), \
+        math.asin(max(-1.0, min(1.0, c)))
+
+
+def _stars(query: str, limit: int, lat: float | None,
+           lon: float | None, now: float) -> dict:
+    when = datetime.fromtimestamp(now, timezone.utc)
+    needle = query.strip().lower()
+    matched = [row for row in _BRIGHT_STARS
+               if not needle
+               or needle in row[0].lower()
+               or needle in row[1].lower()]
+    matched.sort(key=lambda row: row[4])
+    sun = _sun_state(when)
+    rows = []
+    for (name, constellation, ra_h, dec_deg, magnitude,
+         spectral, distance_ly, variable) in matched:
+        ra_rad, dec_rad = _precess_j2000(
+            math.radians(ra_h * 15.0), math.radians(dec_deg),
+            when)
+        row: dict[str, Any] = {
+            "star": name, "constellation": constellation,
+            "visual_magnitude": magnitude,
+            "magnitude_note": ("variable star; catalog value "
+                               "is a typical/mean magnitude"
+                               if variable else None),
+            "spectral_type": spectral,
+            "distance_ly_approx": distance_ly,
+            "right_ascension_hours_j2000": ra_h,
+            "declination_deg_j2000": dec_deg,
+            "right_ascension_hours_date": round(
+                math.degrees(ra_rad) / 15.0, 3),
+            "declination_deg_date": round(
+                math.degrees(dec_rad), 2),
+            "provenance": _prov(
+                "stars", now, "local_computed", rung=None,
+                network="none claimed"),
+        }
+        if lat is not None:
+            view = _alt_az(ra_rad, dec_rad, when, lat, lon)
+            sun_view = _alt_az(sun["_ra_rad"], sun["_dec_rad"],
+                               when, lat, lon)
+            row["observer"] = {"latitude": lat,
+                               "longitude": lon, **view}
+            row["sun_elevation_deg"] = \
+                sun_view["elevation_deg"]
+            row["darkness"] = _darkness(
+                sun_view["elevation_deg"])
+            row["visible_now_assessment"] = (
+                "above horizon in darkness/twilight; light "
+                "pollution/weather not assessed"
+                if view["above_horizon"]
+                and sun_view["elevation_deg"] < -6 else
+                "not currently well placed (horizon or "
+                "daylight/twilight — see fields)")
+        rows.append(row)
+    total = len(rows)
+    rows = rows[:limit]
+    return {
+        "ok": True, "action": "stars",
+        "at_utc": when.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "query": query or None,
+        "catalog_size": len(_BRIGHT_STARS),
+        "count": len(rows), "total_matched": total,
+        "more_named": total > len(rows),
+        "zero_results_named": total == 0,
+        "zero_note": ("no catalog star or constellation "
+                      "matches; catalog is the 40 brightest "
+                      "stars only, absence is not evidence "
+                      "the star does not exist"
+                      if total == 0 else None),
+        "stars": rows,
+        "model_note": "local 40-brightest-star catalog; J2000 "
+                      "coordinates precessed approximately to "
+                      "date (no nutation/refraction/proper "
+                      "motion); magnitudes/distances are "
+                      "published approximate values, supergiant "
+                      "distances uncertain by tens of percent; "
+                      "no network rung",
+        "provenance": _prov("stars", now, "local_computed",
+                            rung=None, network="none claimed"),
+    }
+
+
 # ------------------------------------------------------------------ ask
 
 def parse_ask(text: str) -> dict[str, Any]:
@@ -1430,6 +2147,37 @@ def parse_ask(text: str) -> dict[str, Any]:
             if h:
                 out["hours"] = int(h.group(1))
             return out
+    if re.search(r"\beclipses?\b", low):
+        out = {"action": "eclipses", "days": 730, **point}
+        if "solar" in low:
+            out["query"] = "solar"
+        elif "lunar" in low:
+            out["query"] = "lunar"
+        m = re.search(r"(?:next|for)\s+(\d+)\s+days?", low)
+        if m:
+            out["days"] = int(m.group(1))
+        return out
+    for planet in PLANET_NAMES:
+        if re.search(r"\b" + planet.lower() + r"\b", low):
+            return {"action": "planets",
+                    "query": planet.lower(), **point}
+    if re.search(r"\b(visible planets|planets tonight|"
+                 r"planet positions|where are the planets|"
+                 r"planets in the sky)\b", low):
+        return {"action": "planets", **point}
+    m = re.search(r"stars? in ([a-z ]+?)(?: at | tonight|$)",
+                  low)
+    if m:
+        return {"action": "stars",
+                "query": m.group(1).strip(), **point}
+    for star in BRIGHT_STAR_NAMES:
+        if re.search(r"\b" + re.escape(star.lower())
+                     + r"\b", low):
+            return {"action": "stars",
+                    "query": star.lower(), **point}
+    if re.search(r"\b(bright stars|stars tonight|"
+                 r"brightest stars|star chart)\b", low):
+        return {"action": "stars", **point}
     if re.search(r"\b(moon|moon phase|lunar)\b", low):
         return {"action": "moon", **point}
     if re.search(r"\b(meteor|meteors|meteor shower|"
@@ -1474,6 +2222,9 @@ def parse_ask(text: str) -> dict[str, Any]:
                 "is hubble', 'satellite 20580 passes at 6.45, "
                 "3.39', 'moon phase', 'meteor showers next 60 "
                 "days', 'next launches', 'launch detail <uuid>', "
+                "'where is jupiter', 'planets tonight at 6.45, "
+                "3.39', 'next eclipse', 'bright stars at 6.45, "
+                "3.39', 'stars in orion', "
                 "'asteroids near earth next 14 days', 'space "
                 "weather', 'exoplanets for TRAPPIST-1', 'sky "
                 "brief at 6.45, 3.39'")
@@ -1522,6 +2273,10 @@ def space_observatory(
                          "query_chars": MAX_QUERY,
                          "neo_days": f"1..{MAX_NEO_DAYS}",
                          "meteor_days": f"1..{MAX_METEOR_DAYS}",
+                         "eclipse_days":
+                             f"1..{MAX_ECLIPSE_DAYS}",
+                         "planets": list(PLANET_NAMES),
+                         "bright_stars_catalog": 40,
                          "pass_hours": f"1..{MAX_PASS_HOURS}",
                          "min_elevation_deg": "0..80",
                          "max_dist_au": "0.001..0.5",
@@ -1539,8 +2294,9 @@ def space_observatory(
                 "allowed_hosts": sorted(ALLOWED_HOSTS),
                 "satellite_aliases": dict(
                     sorted(SATELLITE_ALIASES.items())),
-                "local_actions_no_network": ["status", "sources",
-                                             "moon", "meteors"],
+                "local_actions_no_network": [
+                    "status", "sources", "moon", "meteors",
+                    "planets", "eclipses", "stars"],
                 "keys_required": "none; every rung keyless"}
     limit_v = _int("limit", limit, 1, MAX_LIMIT)
     if isinstance(limit_v, dict):
@@ -1627,6 +2383,40 @@ def space_observatory(
                             f"{candidate!r}")
             return _launch_detail(candidate.strip().lower(),
                                   fetch, now, evidence)
+        if action == "planets":
+            point = _point(latitude, longitude, required=False)
+            if isinstance(point, dict):
+                return point
+            if query and (not isinstance(query, str)
+                          or len(query.strip()) > MAX_QUERY):
+                return _bad(f"query must be a string "
+                            f"<= {MAX_QUERY} chars")
+            return _planets(query or "", limit_v, point[0],
+                            point[1], now)
+        if action == "eclipses":
+            point = _point(latitude, longitude, required=False)
+            if isinstance(point, dict):
+                return point
+            days_v = _int("days", days, 1, MAX_ECLIPSE_DAYS)
+            if isinstance(days_v, dict):
+                return days_v
+            kind_filter = (query or "").strip().lower() \
+                if isinstance(query, str) else None
+            if kind_filter not in ("", "solar", "lunar"):
+                return _bad("eclipses query must be '', 'solar' "
+                            f"or 'lunar', got {query!r}")
+            return _eclipses(kind_filter, days_v, limit_v,
+                             point[0], point[1], now)
+        if action == "stars":
+            point = _point(latitude, longitude, required=False)
+            if isinstance(point, dict):
+                return point
+            if query and (not isinstance(query, str)
+                          or len(query.strip()) > MAX_QUERY):
+                return _bad(f"query must be a string "
+                            f"<= {MAX_QUERY} chars")
+            return _stars(query or "", limit_v, point[0],
+                          point[1], now)
         if action == "launches":
             return _launches(limit_v, fetch, now, evidence)
         if action == "neo":
@@ -1687,6 +2477,12 @@ def space_observatory(
             brief["moon"] = _moon(point[0], point[1], now)
             brief["meteors"] = _meteors(30, 5, point[0],
                                         point[1], now)
+            brief["planets"] = _planets("", 10, point[0],
+                                        point[1], now)
+            brief["eclipses"] = _eclipses("", 730, 3, point[0],
+                                          point[1], now)
+            brief["stars"] = _stars("", 10, point[0], point[1],
+                                    now)
             brief["provenance"] = _prov("sky_brief", now, evidence)
             return brief
     except Exception as exc:  # noqa: BLE001 - rung named, not faked
@@ -1711,17 +2507,24 @@ def register(registry: Any) -> None:
             "by NORAD id or alias (hubble/tiangong/landsat-9/…) "
             "with passes, local moon phase/position and meteor-"
             "shower calendar (no network, model limits named), "
-            "launch detail by UUID, composed sky briefs, "
+            "launch detail by UUID, planet positions "
+            "(Mercury-Neptune local Keplerian ephemeris), "
+            "eclipse candidates (local syzygy/node scan, not "
+            "a catalog), bright-star catalog with observer "
+            "alt-az, composed sky briefs, "
             "provenance on every row, rung-down named, keyless "
             "rungs only. Plain words: 'where is the iss', 'iss "
             "passes at 6.45, 3.39 next 24 hours', 'where is "
             "hubble', 'satellite 20580 passes at 6.45, 3.39', "
             "'moon phase', 'meteor showers next 60 days', 'next "
-            "launches', 'launch detail <uuid>', 'asteroids near "
-            "earth', 'space weather', 'exoplanets for "
-            "TRAPPIST-1'. Actions: status|sources|iss|launches|"
-            "neo|solar|exoplanet|sky_brief|satellite|moon|"
-            "meteors|launch_detail|ask."),
+            "launches', 'launch detail <uuid>', 'where is "
+            "jupiter', 'planets tonight at 6.45, 3.39', 'next "
+            "eclipse', 'bright stars at 6.45, 3.39', 'stars in "
+            "orion', 'asteroids near earth', 'space weather', "
+            "'exoplanets for TRAPPIST-1'. Actions: status|"
+            "sources|iss|launches|neo|solar|exoplanet|sky_brief|"
+            "satellite|moon|meteors|launch_detail|planets|"
+            "eclipses|stars|ask."),
         capability=Capability.NET_OUT,
         action_capabilities={
             "status": Capability.MEM_READ,
@@ -1736,6 +2539,9 @@ def register(registry: Any) -> None:
             "moon": Capability.MEM_READ,
             "meteors": Capability.MEM_READ,
             "launch_detail": Capability.NET_OUT,
+            "planets": Capability.MEM_READ,
+            "eclipses": Capability.MEM_READ,
+            "stars": Capability.MEM_READ,
             "ask": Capability.NET_OUT,
         },
         needs_brain=False,
@@ -1746,7 +2552,9 @@ def register(registry: Any) -> None:
                         "space.neo", "space.solar",
                         "space.exoplanet", "space.sky_brief",
                         "space.satellite", "space.moon",
-                        "space.meteors", "space.launch_detail"],
+                        "space.meteors", "space.launch_detail",
+                        "space.planets", "space.eclipses",
+                        "space.stars"],
             "cost": ["network", "local"],
             "latency": ["network", "local"],
             "idempotency": "true",
@@ -1755,13 +2563,17 @@ def register(registry: Any) -> None:
         parameters={
             "action": "str — status|sources|iss|launches|neo|"
                       "solar|exoplanet|sky_brief|satellite|"
-                      "moon|meteors|launch_detail|ask",
-            "query": "str — exoplanet host/planet search or "
-                     "satellite alias (<=200 chars)",
+                      "moon|meteors|launch_detail|planets|"
+                      "eclipses|stars|ask",
+            "query": "str — exoplanet host/planet search, "
+                     "satellite alias, planet name, eclipse "
+                     "kind solar|lunar, or star/constellation "
+                     "search (<=200 chars)",
             "text": "str — plain words for ask",
             "latitude": "float — observer -90..90",
             "longitude": "float — observer -180..180",
-            "days": "int — NEO window 1..60, meteors 1..366",
+            "days": "int — NEO window 1..60, meteors 1..366, "
+                    "eclipses 1..1095",
             "limit": "int — page size 1..25",
             "hours": "int — pass window 1..72",
             "min_elevation": "float — pass elevation floor 0..80",
@@ -1776,6 +2588,11 @@ def register(registry: Any) -> None:
                   "satellite 20580 passes at 6.45, 3.39",
                   "moon phase",
                   "meteor showers next 60 days",
+                  "where is jupiter",
+                  "planets tonight at 6.45, 3.39",
+                  "next eclipse",
+                  "bright stars at 6.45, 3.39",
+                  "stars in orion",
                   "next launches",
                   "asteroids near earth next 14 days",
                   "space weather",

@@ -10,13 +10,13 @@ import math
 import sys
 import types
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 
 from nomorals.tools.space_observatory import (
     ACTIONS, SATELLITE_ALIASES, _fetch_json,
     kepler_eccentric_anomaly, moon_state, parse_ask,
-    propagate_iss, space_observatory)
+    planet_state, propagate_iss, space_observatory)
 
 NOW = datetime(2026, 12, 26, 6, 0, tzinfo=timezone.utc).timestamp()
 
@@ -503,7 +503,13 @@ class SpaceObservatoryTests(unittest.TestCase):
              "idempotency", "surfaces"})
         self.assertTrue(
             {"space.satellite", "space.moon", "space.meteors",
-             "space.launch_detail"} <= set(graph["outputs"]))
+             "space.launch_detail", "space.planets",
+             "space.eclipses", "space.stars"}
+            <= set(graph["outputs"]))
+        for local_action in ("planets", "eclipses", "stars"):
+            self.assertEqual(
+                captured["action_capabilities"][local_action],
+                Capability.MEM_READ)
         self.assertEqual(graph["idempotency"], "true")
         self.assertEqual(set(graph["surfaces"]),
                          {"brain", "http"})
@@ -750,6 +756,328 @@ class SpaceObservatorySuccessorTests(unittest.TestCase):
         self.assertEqual(out["satellite_aliases"]["hubble"], 20580)
         self.assertIn("moon", out["local_actions_no_network"])
         self.assertIn("meteors", out["local_actions_no_network"])
+
+
+
+class SpaceObservatoryPlanetsEclipsesStarsTests(unittest.TestCase):
+    """planets / eclipses / stars local-computation slice."""
+
+    def test_planets_all_rows_ranges_and_provenance(self):
+        out = call("planets", latitude=6.45, longitude=3.39,
+                   limit=25)
+        self.assertTrue(out["ok"])
+        self.assertEqual([r["planet"] for r in out["planets"]],
+                         ["Mercury", "Venus", "Mars", "Jupiter",
+                          "Saturn", "Uranus", "Neptune"])
+        by_name = {r["planet"]: r for r in out["planets"]}
+        # Inferior planets can never stray far from the Sun.
+        self.assertLess(by_name["Mercury"]["elongation_deg"],
+                        28.5)
+        self.assertLess(by_name["Venus"]["elongation_deg"], 47.5)
+        for row in out["planets"]:
+            self.assertTrue(0 <= row["elongation_deg"] <= 180)
+            self.assertTrue(0 < row["distance_au"] < 32)
+            self.assertTrue(
+                0 <= row["illuminated_fraction"] <= 1)
+            self.assertIn(row["tropical_zodiac_sign"],
+                          ("Aries", "Taurus", "Gemini", "Cancer",
+                           "Leo", "Virgo", "Libra", "Scorpius",
+                           "Sagittarius", "Capricornus",
+                           "Aquarius", "Pisces"))
+            self.assertTrue(
+                -90 <= row["observer"]["elevation_deg"] <= 90)
+            self.assertEqual(row["provenance"]["evidence"],
+                             "local_computed")
+            self.assertEqual(row["provenance"]["network"],
+                             "none claimed")
+        # Outer planets are essentially fully lit from Earth.
+        self.assertGreater(
+            by_name["Jupiter"]["illuminated_fraction"], 0.98)
+        self.assertIn("not ephemeris-grade", out["model_note"])
+        self.assertIn("1800-2050", out["model_note"])
+
+    def test_planets_opposition_anchors(self):
+        # Known oppositions: elongation must approach 180 deg.
+        mars = planet_state(
+            "Mars", datetime(2025, 1, 16, tzinfo=timezone.utc))
+        self.assertGreater(mars["elongation_deg"], 170)
+        self.assertTrue(0.5 < mars["distance_au"] < 0.8)
+        jupiter = planet_state(
+            "Jupiter", datetime(2026, 1, 10,
+                                tzinfo=timezone.utc))
+        self.assertGreater(jupiter["elongation_deg"], 175)
+        saturn = planet_state(
+            "Saturn", datetime(2025, 9, 21,
+                               tzinfo=timezone.utc))
+        self.assertGreater(saturn["elongation_deg"], 170)
+        # Greatest-elongation bounds over a full year of scans.
+        for name, bound in (("Mercury", 28.5), ("Venus", 47.5)):
+            peak = max(
+                planet_state(
+                    name,
+                    datetime(2026, 1, 1, tzinfo=timezone.utc)
+                    + timedelta(days=d))["elongation_deg"]
+                for d in range(365))
+            self.assertLess(peak, bound, name)
+            self.assertGreater(peak, bound - 6, name)
+
+    def test_planets_single_unknown_and_caps_refused(self):
+        out = call("planets", query="Jupiter")
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["count"], 1)
+        self.assertEqual(out["planets"][0]["planet"], "Jupiter")
+        for bad in ("Pluto", "Earth", "Vulcan", "x" * 201):
+            out = call("planets", query=bad)
+            self.assertFalse(out["ok"], bad)
+            self.assertEqual(out["error_kind"], "bad_input")
+        out = call("planets", limit=3)
+        self.assertEqual((out["count"], out["total"]), (3, 7))
+        self.assertTrue(out["more_named"])
+        self.assertFalse(call("planets", limit=26)["ok"])
+        self.assertFalse(call("planets", latitude=999,
+                              longitude=0)["ok"])
+
+    def test_planets_observer_darkness_assessment(self):
+        # NOW is 06:00 UTC = 07:00 in Lagos: daylight.
+        out = call("planets", query="venus", latitude=6.45,
+                   longitude=3.39)
+        row = out["planets"][0]
+        self.assertGreater(row["sun_elevation_deg"], 0)
+        self.assertIn("daylight", row["darkness"])
+        self.assertIn("not currently well placed",
+                      row["visible_now_assessment"])
+        # Midnight UTC = 01:00 Lagos: astronomical night.
+        night = datetime(2026, 12, 26, 0, 0,
+                         tzinfo=timezone.utc).timestamp()
+        out = space_observatory(
+            "planets", latitude=6.45, longitude=3.39, limit=25,
+            _fetch=fetch, _now=lambda: night)
+        self.assertTrue(all(
+            r["darkness"] == "astronomical night"
+            for r in out["planets"]))
+        self.assertTrue(any(
+            r["observer"]["above_horizon"]
+            for r in out["planets"]))
+
+    def test_eclipses_known_2024_2025_catalog_dates(self):
+        start = datetime(2024, 1, 1,
+                         tzinfo=timezone.utc).timestamp()
+        out = space_observatory(
+            "eclipses", days=730, limit=25, _fetch=fetch,
+            _now=lambda: start)
+        self.assertTrue(out["ok"])
+        got = [(r["syzygy_utc_approx"][:10], r["kind"])
+               for r in out["eclipses"]]
+        # The eight real eclipses of 2024-2025, no false rows.
+        self.assertEqual(got, [
+            ("2024-03-25", "lunar"), ("2024-04-08", "solar"),
+            ("2024-09-18", "lunar"), ("2024-10-02", "solar"),
+            ("2025-03-14", "lunar"), ("2025-03-29", "solar"),
+            ("2025-09-07", "lunar"), ("2025-09-21", "solar"),
+        ])
+        total = out["eclipses"][1]
+        self.assertIn("total", total["candidate_type_approx"])
+        annular = out["eclipses"][3]
+        self.assertIn("annular",
+                      annular["candidate_type_approx"])
+        for row in out["eclipses"]:
+            self.assertLessEqual(
+                abs(row["moon_ecliptic_latitude_deg"]), 1.40)
+            self.assertEqual(row["provenance"]["evidence"],
+                             "local_computed")
+        self.assertIn("NOT an eclipse catalog",
+                      out["model_note"])
+        self.assertGreater(out["syzygies_scanned"], 40)
+
+    def test_eclipses_2026_2027_and_kind_filter(self):
+        start = datetime(2026, 1, 1,
+                         tzinfo=timezone.utc).timestamp()
+        out = space_observatory(
+            "eclipses", days=730, limit=25, _fetch=fetch,
+            _now=lambda: start)
+        dates = [r["syzygy_utc_approx"][:10]
+                 for r in out["eclipses"]]
+        self.assertEqual(dates, [
+            "2026-02-17", "2026-03-03", "2026-08-12",
+            "2026-08-28", "2027-02-06", "2027-02-20",
+            "2027-08-02", "2027-08-17"])
+        solar = space_observatory(
+            "eclipses", query="solar", days=730, limit=25,
+            _fetch=fetch, _now=lambda: start)
+        self.assertTrue(all(r["kind"] == "solar"
+                            for r in solar["eclipses"]))
+        self.assertEqual(solar["total_candidates"], 4)
+        luxor = [r for r in solar["eclipses"]
+                 if r["syzygy_utc_approx"].startswith(
+                     "2027-08-02")][0]
+        self.assertIn("total", luxor["candidate_type_approx"])
+        lunar = space_observatory(
+            "eclipses", query="lunar", days=730, limit=25,
+            _fetch=fetch, _now=lambda: start)
+        self.assertTrue(all(r["kind"] == "lunar"
+                            for r in lunar["eclipses"]))
+
+    def test_eclipses_caps_bad_kind_truncation_zero(self):
+        self.assertFalse(call("eclipses", days=1096)["ok"])
+        self.assertFalse(call("eclipses", days=0)["ok"])
+        self.assertFalse(call("eclipses", days=True)["ok"])
+        out = call("eclipses", query="annular", days=730)
+        self.assertFalse(out["ok"])
+        self.assertIn("'solar' or 'lunar'", out["error"])
+        out = call("eclipses", days=730, limit=2)
+        self.assertEqual(out["count"], 2)
+        self.assertGreater(out["total_candidates"], 2)
+        self.assertTrue(out["more_named"])
+        out = call("eclipses", days=14)
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["count"], 0)
+        self.assertTrue(out["zero_results_named"])
+
+    def test_eclipses_observer_at_syzygy(self):
+        out = call("eclipses", days=730, limit=3,
+                   latitude=6.45, longitude=3.39)
+        self.assertTrue(out["ok"])
+        for row in out["eclipses"]:
+            obs = row["observer_at_syzygy"]
+            self.assertIn(obs["body"], ("sun", "moon"))
+            self.assertEqual(
+                obs["body"],
+                "sun" if row["kind"] == "solar" else "moon")
+            self.assertTrue(-90 <= obs["elevation_deg"] <= 90)
+            self.assertIn("not computed", obs["note"])
+
+    def test_stars_brightest_order_and_catalog(self):
+        out = call("stars", limit=10, latitude=6.45,
+                   longitude=3.39)
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["catalog_size"], 40)
+        self.assertEqual(out["total_matched"], 40)
+        self.assertTrue(out["more_named"])
+        mags = [r["visual_magnitude"] for r in out["stars"]]
+        self.assertEqual(mags, sorted(mags))
+        self.assertEqual(out["stars"][0]["star"], "Sirius")
+        self.assertEqual(out["stars"][0]["visual_magnitude"],
+                         -1.46)
+        for row in out["stars"]:
+            self.assertTrue(
+                -90 <= row["observer"]["elevation_deg"] <= 90)
+            self.assertEqual(row["provenance"]["evidence"],
+                             "local_computed")
+        self.assertIn("precessed approximately",
+                      out["model_note"])
+
+    def test_stars_search_constellation_name_unknown(self):
+        out = call("stars", query="orion", limit=25)
+        self.assertEqual(out["total_matched"], 5)
+        self.assertEqual(
+            {r["star"] for r in out["stars"]},
+            {"Rigel", "Betelgeuse", "Bellatrix", "Alnilam",
+             "Alnitak"})
+        out = call("stars", query="Sirius")
+        self.assertEqual(out["count"], 1)
+        self.assertEqual(out["stars"][0]["constellation"],
+                         "Canis Major")
+        self.assertTrue(8 < out["stars"][0]
+                        ["distance_ly_approx"] < 9)
+        out = call("stars", query="death star")
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["count"], 0)
+        self.assertTrue(out["zero_results_named"])
+        self.assertIn("40 brightest", out["zero_note"])
+        self.assertFalse(call("stars", query="x" * 201)["ok"])
+        self.assertFalse(call("stars", limit=0)["ok"])
+
+    def test_stars_precession_and_variable_note(self):
+        out = call("stars", query="polaris")
+        row = out["stars"][0]
+        self.assertGreater(row["declination_deg_date"], 89.0)
+        # Precession J2000->2026 shifts a mid-declination
+        # star by well under a degree, but not by zero
+        # (Polaris itself swings fast in RA near the pole).
+        vega = call("stars", query="vega")["stars"][0]
+        shift = abs(vega["right_ascension_hours_date"]
+                    - vega["right_ascension_hours_j2000"])
+        self.assertTrue(0 < shift < 0.2)
+        out = call("stars", query="betelgeuse")
+        self.assertIn("variable",
+                      out["stars"][0]["magnitude_note"])
+        out = call("stars", query="vega")
+        self.assertIsNone(out["stars"][0]["magnitude_note"])
+
+    def test_ask_planets_eclipses_stars_plain_words(self):
+        self.assertEqual(parse_ask("where is jupiter"),
+                         {"action": "planets",
+                          "query": "jupiter"})
+        parsed = parse_ask("planets tonight at 6.45, 3.39")
+        self.assertEqual(parsed["action"], "planets")
+        self.assertEqual(parsed["latitude"], 6.45)
+        self.assertEqual(parse_ask("next eclipse"),
+                         {"action": "eclipses", "days": 730})
+        parsed = parse_ask("solar eclipses next 365 days")
+        self.assertEqual((parsed["action"], parsed["query"],
+                          parsed["days"]),
+                         ("eclipses", "solar", 365))
+        # Lunar/solar eclipse must not be shadowed by the
+        # moon/solar routes.
+        self.assertEqual(parse_ask("lunar eclipse")["action"],
+                         "eclipses")
+        parsed = parse_ask("bright stars at 6.45, 3.39")
+        self.assertEqual(parsed["action"], "stars")
+        self.assertEqual(parse_ask("stars in orion"),
+                         {"action": "stars", "query": "orion"})
+        self.assertEqual(parse_ask("where is sirius"),
+                         {"action": "stars", "query": "sirius"})
+        # Earlier routes unshadowed.
+        self.assertEqual(parse_ask("where is the iss")["action"],
+                         "iss")
+        self.assertEqual(parse_ask("aurora tonight")["action"],
+                         "solar")
+        self.assertEqual(parse_ask("moon phase")["action"],
+                         "moon")
+        self.assertEqual(
+            parse_ask("exoplanets for TRAPPIST-1")["action"],
+            "exoplanet")
+        self.assertEqual(parse_ask("recent planets")["action"],
+                         "exoplanet")
+        self.assertEqual(parse_ask("where is hubble")["action"],
+                         "satellite")
+        out = call("ask", text="where is jupiter")
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["planets"][0]["planet"], "Jupiter")
+        out = call("ask", text="next eclipse")
+        self.assertTrue(out["ok"])
+        self.assertGreater(out["total_candidates"], 0)
+        out = call("ask", text="stars in orion")
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["total_matched"], 5)
+
+    def test_sky_brief_includes_planets_eclipses_stars(self):
+        out = call("sky_brief", latitude=6.45, longitude=3.39)
+        self.assertTrue(out["ok"])
+        for lane in ("planets", "eclipses", "stars"):
+            self.assertIn(lane, out)
+            self.assertEqual(
+                out[lane]["provenance"]["evidence"],
+                "local_computed")
+        self.assertEqual(out["planets"]["count"], 7)
+        self.assertGreater(out["eclipses"]["total_candidates"],
+                           0)
+        self.assertEqual(out["stars"]["count"], 10)
+
+    def test_status_and_sources_new_surface(self):
+        out = call("status")
+        for action in ("planets", "eclipses", "stars"):
+            self.assertIn(action, out["actions"])
+        self.assertEqual(out["caps"]["eclipse_days"],
+                         "1..1095")
+        self.assertIn("Jupiter", out["caps"]["planets"])
+        self.assertEqual(out["caps"]["bright_stars_catalog"],
+                         40)
+        out = call("sources")
+        for action in ("planets", "eclipses", "stars"):
+            self.assertIn(action,
+                          out["local_actions_no_network"])
+            self.assertIsNone(out["rungs"][action])
 
 
 if __name__ == "__main__":
