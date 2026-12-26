@@ -4112,6 +4112,348 @@ class AlertDeliveryAuditWatchDeliveryTests(unittest.TestCase):
         self.assertEqual(caught.exception.status, 400)
 
 
+class AlertDeliveryAuditWatchDeliveryHardeningTests(
+        unittest.TestCase):
+    """Cooldown/retry/renderers/proof successor on #164."""
+
+    NOW = AlertDeliveryAuditTests.NOW
+
+    def _setup(self, **policy_over):
+        base = AlertDeliveryAuditWatchDeliveryTests()
+        _digest, policy, watch = base._new_finding_watch()
+        policy = dict(policy, **policy_over)
+        return policy, watch
+
+    def _deliver(self, watch, policy, sender, **kw):
+        from nomorals.tools.verification_fabric import (
+            deliver_alert_delivery_audit_watch)
+        return deliver_alert_delivery_audit_watch(
+            watch, policy, authorized=True,
+            external_authorized=True, sender=sender,
+            now=kw.pop("now", self.NOW), **kw)
+
+    def test_masked_renderers_no_raw_target_in_plan(self):
+        from nomorals.tools.verification_fabric import (
+            plan_alert_delivery_audit_watch_delivery)
+        policy, watch = self._setup()
+        plan = plan_alert_delivery_audit_watch_delivery(
+            watch, policy, now=self.NOW)
+        self.assertGreater(plan["envelopes_total"], 0)
+        for envelope in plan["envelopes"]:
+            self.assertNotIn("target_ref", envelope)
+            self.assertIn("***", envelope["target_masked"])
+            self.assertIn(envelope["renderer"],
+                          ("plain_text", "json",
+                           "plain_short"))
+            self.assertNotIn("team-room-ref",
+                             str(envelope["rendered"]))
+            self.assertNotIn("oncall-ref",
+                             str(envelope["rendered"]))
+        for channel in plan["channels"]:
+            self.assertNotIn("target_ref", channel)
+            self.assertIn("***", channel["target_masked"])
+        self.assertEqual(
+            plan["proof_levels"],
+            ["encoded", "handed_off", "received", "acked"])
+
+    def test_cooldown_suppression_prior_delivery(self):
+        policy, watch = self._setup(cooldown_s=3600)
+        calls = {"n": 0}
+
+        def failing(envelope):
+            calls["n"] += 1
+            return {"status": "failed",
+                    "evidence_label": "live"}
+
+        first = self._deliver(watch, policy, failing)
+        sent = calls["n"]
+        self.assertGreater(sent, 0)
+        # Same instant, prior report rides as prior_delivery:
+        # every envelope cooldown-suppressed, sender idle.
+        second = self._deliver(
+            watch, policy, failing,
+            prior_delivery=first)
+        self.assertEqual(calls["n"], sent)
+        self.assertTrue(all(
+            o["status"] == "suppressed_cooldown"
+            for o in second["outcomes"]))
+        self.assertTrue(all(
+            o["proof_level"] == "encoded"
+            for o in second["outcomes"]))
+        # After the cooldown window the sender is called.
+        from datetime import datetime, timedelta, timezone
+        later = (datetime.fromisoformat(self.NOW)
+                 + timedelta(seconds=3601)).isoformat()
+        third = self._deliver(
+            watch, policy, failing,
+            prior_delivery=second, now=later)
+        self.assertGreater(calls["n"], sent)
+        self.assertTrue(all(
+            o["status"] == "failed"
+            for o in third["outcomes"]))
+
+    def test_duplicate_beats_cooldown_and_prior_mismatch(self):
+        policy, watch = self._setup(cooldown_s=3600)
+        sender = lambda e: {"status": "acked",  # noqa: E731
+                            "evidence_label": "live"}
+        first = self._deliver(watch, policy, sender)
+        second = self._deliver(
+            watch, policy, sender, prior_delivery=first)
+        self.assertTrue(all(
+            o["status"] == "duplicate_skipped"
+            for o in second["outcomes"]))
+        with self.assertRaises(ValueError):
+            self._deliver(
+                watch, policy, sender,
+                prior_receipts=[],
+                prior_delivery=first)
+
+    def test_bounded_retry_injected_clock_dead_letter(self):
+        policy, watch = self._setup(
+            max_attempts=3, retry_backoff_s=60)
+        ticks = {"t": 1_800_000_000}
+
+        def clock():
+            ticks["t"] += 10
+            return ticks["t"]
+
+        attempts = {"n": 0}
+
+        def flaky(envelope):
+            attempts["n"] += 1
+            self.assertIn("target_ref", envelope)
+            self.assertIn("attempt", envelope)
+            if envelope["attempt"] < 3:
+                return {"status": "nacked",
+                        "evidence_label": "live"}
+            return {"status": "acked",
+                    "evidence_label": "live",
+                    "provider_ref": "ack-1"}
+
+        report = self._deliver(
+            watch, policy, flaky, clock=clock)
+        self.assertTrue(all(
+            o["status"] == "delivered_live"
+            and o["proof_level"] == "acked"
+            and o["attempts"] == 3
+            for o in report["outcomes"]))
+        self.assertTrue(report["retry_plan"])
+        self.assertEqual(
+            {r["backoff_s"] for r in report["retry_plan"]},
+            {60, 120})
+        self.assertTrue(all(
+            r["retry_at"] for r in report["retry_plan"]))
+        # Exhaustion dead-letters, never claims delivered.
+        dead = self._deliver(
+            watch, policy,
+            lambda e: {"status": "failed",
+                       "evidence_label": "live"},
+            clock=clock)
+        self.assertTrue(all(
+            o["status"] == "dead_letter"
+            for o in dead["outcomes"]))
+        self.assertEqual(dead["live_deliveries"], 0)
+        for bad in (0, 6, True, "3"):
+            with self.assertRaises(ValueError):
+                self._deliver(
+                    watch, dict(policy, max_attempts=bad),
+                    flaky)
+
+    def test_proof_levels_distinct(self):
+        policy, watch = self._setup()
+        cases = [
+            ("handed_off", "handed_off", "handed_off"),
+            ("received", "received", "received"),
+            ("delivered", "delivered_live", "received"),
+            ("acked", "delivered_live", "acked"),
+        ]
+        for sender_status, status, level in cases:
+            report = self._deliver(
+                watch, policy,
+                lambda e, s=sender_status: {
+                    "status": s, "evidence_label": "live"})
+            self.assertTrue(all(
+                o["status"] == status
+                and o["proof_level"] == level
+                for o in report["outcomes"]), sender_status)
+            self.assertTrue(report["ack_is_not_fixed"])
+            self.assertFalse(report["fixed_claimed"])
+        # handed_off/received alone claim no live delivery.
+        report = self._deliver(
+            watch, policy,
+            lambda e: {"status": "handed_off",
+                       "evidence_label": "live"})
+        self.assertEqual(report["live_deliveries"], 0)
+        self.assertEqual(report["delivery"],
+                         "no_live_delivery_claimed")
+
+    def test_fixture_policy_never_live(self):
+        policy, watch = self._setup(fixture=True)
+        report = self._deliver(
+            watch, policy,
+            lambda e: {"status": "acked",
+                       "evidence_label": "live"})
+        self.assertEqual(report["live_deliveries"], 0)
+        self.assertTrue(all(
+            o["status"] == "failed" and o["fixture"]
+            and not o["live"]
+            for o in report["outcomes"]))
+        self.assertTrue(all(
+            "fixture_as_live_refused" in o["detail"]
+            for o in report["outcomes"]))
+        fixture = self._deliver(
+            watch, policy,
+            lambda e: {"status": "acked",
+                       "evidence_label": "fixture"})
+        self.assertGreater(fixture["fixture_deliveries"], 0)
+        self.assertEqual(fixture["live_deliveries"], 0)
+
+    def test_strict_authorize_and_policy_bounds(self):
+        policy, watch = self._setup()
+        from nomorals.tools.verification_fabric import (
+            deliver_alert_delivery_audit_watch,
+            plan_alert_delivery_audit_watch_delivery)
+        for bad in (1, "yes", None):
+            with self.assertRaises(ValueError):
+                deliver_alert_delivery_audit_watch(
+                    watch, policy, authorized=bad,
+                    external_authorized=True,
+                    sender=lambda e: None, now=self.NOW)
+        for over in ({"cooldown_s": -1},
+                     {"cooldown_s": 86_401},
+                     {"retry_backoff_s": 3_601},
+                     {"fixture": "yes"},
+                     {"unknown_bound": 1}):
+            with self.assertRaises(ValueError):
+                plan_alert_delivery_audit_watch_delivery(
+                    watch, dict(policy, **over),
+                    now=self.NOW)
+
+    def test_verify_rederives_and_refuses_forgery(self):
+        from nomorals.tools.verification_fabric import (
+            verify_alert_delivery_audit_watch_delivery)
+        policy, watch = self._setup(
+            cooldown_s=60, max_attempts=2)
+        report = self._deliver(
+            watch, policy,
+            lambda e: {"status": "acked",
+                       "evidence_label": "live"})
+        verified = verify_alert_delivery_audit_watch_delivery(
+            report, audit_watch_receipt=watch,
+            policy=policy, now=self.NOW)
+        self.assertTrue(verified["valid"], verified)
+        self.assertTrue(verified["rederived_envelopes"])
+        for forged in (
+                dict(report, fixed_claimed=True),
+                dict(report, ack_is_not_fixed=False),
+                dict(report, partial_delivery=True),
+                dict(report, external_send_claimed=True),
+                dict(report, scheduler_claimed=True)):
+            with self.assertRaises(ValueError):
+                verify_alert_delivery_audit_watch_delivery(
+                    forged)
+        # Wrong policy does not re-derive the envelopes.
+        other = dict(policy)
+        other["channels"] = [dict(
+            policy["channels"][0],
+            target_ref="other-room-ref")]
+        with self.assertRaises(ValueError):
+            verify_alert_delivery_audit_watch_delivery(
+                report, audit_watch_receipt=watch,
+                policy=other, now=self.NOW)
+        with self.assertRaises(ValueError):
+            verify_alert_delivery_audit_watch_delivery(
+                report, policy=policy)
+
+    def test_partial_and_sender_secret_withheld(self):
+        policy, watch = self._setup()
+        seen = {"n": 0}
+
+        def mixed(envelope):
+            seen["n"] += 1
+            if seen["n"] == 1:
+                return {"status": "acked",
+                        "evidence_label": "live",
+                        "detail": "token=" + "c" * 24}
+            return {"status": "failed",
+                    "evidence_label": "live"}
+
+        report = self._deliver(watch, policy, mixed)
+        if len(report["outcomes"]) > 1:
+            self.assertTrue(report["partial_delivery"])
+        self.assertNotIn("c" * 24, str(report))
+
+        def raising(envelope):
+            raise RuntimeError("token=" + "d" * 24)
+
+        rung = self._deliver(watch, policy, raising)
+        self.assertNotIn("d" * 24, str(rung))
+        self.assertTrue(all(
+            o["status"] == "rung_down_sender_exception"
+            for o in rung["outcomes"]))
+
+    def test_surface_endpoint_post_only_prior_now(self):
+        import json as _json
+        from nomorals.api.devon_endpoints import (
+            DevonEndpoints, HttpError)
+        service = object.__new__(DevonEndpoints)
+        policy, watch = self._setup(cooldown_s=3600)
+
+        def request(method, query=None, body=None):
+            return SimpleNamespace(
+                handler=SimpleNamespace(command=method),
+                query=query or {},
+                json=lambda: body or {})
+
+        status, _ctype, payload = \
+            service.h_devon_verify_fabric(request(
+                "POST", body={
+                    "action":
+                        "alert_delivery_audit_watch_deliver",
+                    "audit_watch_receipt": watch,
+                    "delivery_policy": policy,
+                    "authorized": True,
+                    "external_authorized": True,
+                    "watch_delivery_now": self.NOW}))
+        self.assertEqual(status, 200)
+        report = _json.loads(payload)
+        # Prior rides POST body; no sender on surface.
+        status, _ctype, payload = \
+            service.h_devon_verify_fabric(request(
+                "POST", body={
+                    "action":
+                        "alert_delivery_audit_watch_"
+                        "delivery_plan",
+                    "audit_watch_receipt": watch,
+                    "delivery_policy": policy,
+                    "watch_delivery_prior": report,
+                    "watch_delivery_now": self.NOW}))
+        self.assertEqual(status, 200)
+        plan = _json.loads(payload)
+        self.assertNotIn("'target_ref':",
+                         str(plan["envelopes"]))
+        self.assertNotIn("team-room-ref",
+                         str(plan["envelopes"]))
+        # Prior/now on GET: 405, never query evidence.
+        for field in ("watch_delivery_prior",
+                      "watch_delivery_now"):
+            with self.assertRaises(HttpError) as caught:
+                service.h_devon_verify_fabric(request(
+                    "GET", {
+                        "action":
+                            "alert_delivery_audit_watch_"
+                            "delivery_verify",
+                        field: "{}"}))
+            self.assertEqual(caught.exception.status, 405,
+                             field)
+        # Plain words still plan only, never send.
+        self.assertEqual(
+            parse_plain("proof alert delivery audit watch "
+                        "delivery cooldown retry")
+            ["action"],
+            "alert_delivery_audit_watch_delivery_plan")
+
+
 
 if __name__ == "__main__":
     unittest.main()
