@@ -7501,6 +7501,587 @@ def verify_alert_delivery_audit_watch(receipt: Any
     }
 
 
+# ------------------------------------------------------------------
+# Proof alert delivery audit watch delivery successor.
+#
+# The watch slice is receipt-only.  This slice turns a
+# hash-verified watch receipt's events into delivery envelopes
+# for allowlisted channels and, only through an operator-
+# injected sender seam, attempts delivery -- exactly the
+# alert-delivery discipline: strict-bool authorization, no
+# sender on the tool/endpoint surface (named rung-down, no
+# external send claimed), fixture delivery never live, ack
+# never a fix, delivered envelopes never re-sent, every
+# outcome a hash-chained receipt.  no_change is quiet: it
+# plans no envelope, named as a decision, never spam.
+# ------------------------------------------------------------------
+
+ALERT_DELIVERY_AUDIT_WATCH_DELIVERY_FORMAT = (
+    "verification-fabric-proof-alert-delivery-audit-watch-"
+    "delivery/1")
+ALERT_DELIVERY_AUDIT_WATCH_DELIVERY_RECEIPT_FORMAT = (
+    "verification-fabric-proof-alert-delivery-audit-watch-"
+    "delivery-receipt/1")
+# Event -> delivery severity.  new_finding takes the highest
+# severity among its findings; no_change delivers nothing.
+_AUDIT_WATCH_EVENT_SEVERITY = {
+    "baseline": "low",
+    "finding_resolved": "low",
+    "recovered": "low",
+    "ack_rate_drop": "medium",
+    "dead_letter_growth": "high",
+    "rung_down": "high",
+    "fixture_as_live": "critical",
+}
+
+
+def _watch_receipt_of(value: Any) -> dict[str, Any]:
+    """Hash-verified watch receipt or a named refusal."""
+    _refuse_secret_shaped(value, "audit_watch_receipt")
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            raise ValueError(
+                "audit_watch_receipt must be an object or "
+                "its JSON") from None
+    if isinstance(value, dict) and isinstance(
+            value.get("watch_receipt"), dict):
+        value = value["watch_receipt"]
+    verify_alert_delivery_audit_watch(value)
+    return value
+
+
+def _watch_event_severity(event: dict[str, Any]) -> str:
+    name = event.get("event")
+    if name == "new_finding":
+        severities = [row.get("severity") for row in
+                      event.get("findings") or []
+                      if isinstance(row, dict)]
+        for severity in ALERT_SEVERITIES:
+            if severity in severities:
+                return severity
+        return "high"
+    return _AUDIT_WATCH_EVENT_SEVERITY[name]
+
+
+def _verify_watch_delivery_chain(receipts: Any,
+                                 ) -> list[dict]:
+    if receipts is None:
+        return []
+    if not isinstance(receipts, list) or len(receipts) > \
+            MAX_ALERT_DELIVERY_RECEIPTS:
+        raise ValueError(
+            "watch delivery receipts must be a list of at "
+            f"most {MAX_ALERT_DELIVERY_RECEIPTS}; refused, "
+            "never truncated into a shorter history")
+    _refuse_secret_shaped(receipts, "watch delivery receipts")
+    prev = "genesis"
+    for index, receipt in enumerate(receipts):
+        if not isinstance(receipt, dict) or receipt.get(
+                "format") != \
+                ALERT_DELIVERY_AUDIT_WATCH_DELIVERY_RECEIPT_FORMAT \
+                or receipt.get("seq") != index + 1 \
+                or receipt.get("prev_receipt_sha256") != prev \
+                or not _is_hash(receipt.get("envelope_sha256")) \
+                or receipt.get("status") not in \
+                ALERT_DELIVERY_STATUSES:
+            raise ValueError(
+                f"watch delivery chain broken at receipt "
+                f"{index}")
+        body = {k: v for k, v in receipt.items()
+                if k != "receipt_sha256"}
+        if receipt.get("receipt_sha256") != _sha(body):
+            raise ValueError(
+                f"watch delivery receipt {index} hash "
+                "mismatch; tampered delivery history is "
+                "refused")
+        if receipt.get("live") is not (
+                receipt.get("status") == "delivered_live"):
+            raise ValueError(
+                "watch delivery live flag inconsistent; "
+                "fixture is never live")
+        prev = receipt["receipt_sha256"]
+    return list(receipts)
+
+
+def verify_alert_delivery_audit_watch_delivery_chain(
+        receipts: Any) -> dict[str, Any]:
+    """Public chain check: valid, or the first broken receipt."""
+    try:
+        chain = _verify_watch_delivery_chain(receipts)
+    except ValueError as exc:
+        return {"valid": False, "broken": str(exc),
+                "receipts": 0, "chain_head_sha256": None}
+    return {"valid": True, "broken": None,
+            "receipts": len(chain),
+            "chain_head_sha256": (
+                chain[-1]["receipt_sha256"] if chain
+                else "genesis")}
+
+
+def plan_alert_delivery_audit_watch_delivery(
+        audit_watch_receipt: Any, policy: Any, *,
+        prior_receipts: Any = None,
+        now: str | None = None) -> dict[str, Any]:
+    """Plan watch-event envelopes; sends nothing.
+
+    The watch receipt is hash-verified and its events
+    re-derived before planning.  Deliverable events get one
+    envelope per enabled allowlisted channel accepting the
+    event severity at/above the policy minimum; no_change is
+    quiet and below-minimum events are named decisions.
+    Envelopes already delivered in the prior chain are
+    marked duplicate and will not be re-sent.
+    """
+    receipt = _watch_receipt_of(audit_watch_receipt)
+    _refuse_secret_shaped(policy, "delivery policy")
+    parsed = _delivery_policy(policy)
+    chain = _verify_watch_delivery_chain(prior_receipts)
+    moment = _parse_time(now) if now else datetime.now(
+        timezone.utc)
+    delivered = {r["envelope_sha256"] for r in chain
+                 if r.get("status") in (
+                     "delivered_live", "delivered_fixture")}
+    attempts: dict[str, int] = {}
+    for row in chain:
+        attempts[row["envelope_sha256"]] = attempts.get(
+            row["envelope_sha256"], 0) + 1
+    min_index = ALERT_SEVERITIES.index(parsed["min_severity"])
+    envelopes: list[dict[str, Any]] = []
+    decisions: list[dict[str, Any]] = []
+    for index, event in enumerate(receipt["events"]):
+        name = event["event"]
+        if name == "no_change":
+            decisions.append({
+                "event_index": index, "event": name,
+                "severity": "low",
+                "decision": "quiet_no_change_no_delivery"})
+            continue
+        severity = _watch_event_severity(event)
+        if ALERT_SEVERITIES.index(severity) > min_index:
+            decisions.append({
+                "event_index": index, "event": name,
+                "severity": severity,
+                "decision": "below_min_severity"})
+            continue
+        channel_ids = [c["channel_id"]
+                       for c in parsed["channels"].values()
+                       if c["enabled"]
+                       and severity in c["severities"]]
+        decisions.append({
+            "event_index": index, "event": name,
+            "severity": severity, "decision": "deliver",
+            "channel_ids": channel_ids})
+        for channel_id in channel_ids:
+            channel = parsed["channels"][channel_id]
+            envelope_body = {
+                "format":
+                    ALERT_DELIVERY_AUDIT_WATCH_DELIVERY_FORMAT,
+                "watch_receipt_sha256":
+                    receipt["watch_receipt_sha256"],
+                "event_index": index,
+                "event": name,
+                "event_sha256": _sha(event),
+                "severity": severity,
+                "channel_id": channel_id,
+                "channel_kind": channel["kind"],
+                "target_ref_sha256":
+                    channel["target_ref_sha256"],
+                "ack_is_not_fixed": True,
+                "fixture_is_not_live": True,
+            }
+            envelope_sha = _sha(envelope_body)
+            envelopes.append({
+                **envelope_body,
+                "envelope_sha256": envelope_sha,
+                # Opaque target rides only in the envelope
+                # handed to the injected sender; receipts
+                # bind its hash, never the target itself.
+                "target_ref": channel["target_ref"],
+                "duplicate_of_delivered":
+                    envelope_sha in delivered,
+                "prior_attempts":
+                    attempts.get(envelope_sha, 0),
+            })
+    if len(envelopes) > MAX_ALERT_ENVELOPES:
+        raise ValueError(
+            f"{len(envelopes)} envelopes exceeds cap "
+            f"{MAX_ALERT_ENVELOPES}; refused, never "
+            "truncated into a quieter delivery")
+    plan: dict[str, Any] = {
+        "ok": True, "organ": "verification_fabric",
+        "action": "alert_delivery_audit_watch_delivery_plan",
+        "format":
+            ALERT_DELIVERY_AUDIT_WATCH_DELIVERY_FORMAT,
+        "checked_at": moment.isoformat(),
+        "watch_receipt_sha256":
+            receipt["watch_receipt_sha256"],
+        "event_names": list(receipt["event_names"]),
+        "delivery": "planned_only_no_external_send",
+        "channels": [{
+            "channel_id": c["channel_id"],
+            "kind": c["kind"],
+            "target_ref_sha256": c["target_ref_sha256"],
+            "severities": c["severities"],
+            "enabled": c["enabled"]}
+            for c in parsed["channels"].values()],
+        "min_severity": parsed["min_severity"],
+        "decisions": decisions,
+        "envelopes": envelopes,
+        "envelopes_total": len(envelopes),
+        "duplicates": sum(
+            1 for e in envelopes
+            if e["duplicate_of_delivered"]),
+        "prior_receipts": len(chain),
+        "chain_head_sha256": (
+            chain[-1]["receipt_sha256"] if chain
+            else "genesis"),
+        "plain_summary": (
+            f"{len(envelopes)} watch delivery envelope(s) "
+            f"planned for events "
+            f"{receipt['event_names']}; no_change is quiet, "
+            "ack is never a fix, fixture is never live, and "
+            "nothing has been sent."),
+        "honesty": "planning sends nothing; delivery exists "
+                   "only through an operator-injected "
+                   "sender, fixture delivery is never live, "
+                   "and an acknowledgement is never a fix",
+    }
+    plan["plan_receipt_sha256"] = _sha({
+        "watch": plan["watch_receipt_sha256"],
+        "envelopes": [e["envelope_sha256"]
+                      for e in envelopes],
+        "decisions": decisions,
+        "chain_head": plan["chain_head_sha256"]})
+    return plan
+
+
+def deliver_alert_delivery_audit_watch(
+        audit_watch_receipt: Any, policy: Any, *,
+        authorized: bool = False,
+        external_authorized: bool = False,
+        sender: Any = None,
+        prior_receipts: Any = None,
+        now: str | None = None) -> dict[str, Any]:
+    """Attempt watch delivery via the injected sender only.
+
+    Strict-bool authorization gates the sender; no sender, a
+    raising sender or an invalid result is a named rung-down
+    per envelope, never a claimed send.  Already delivered
+    envelopes are duplicate-skipped without calling the
+    sender.  Every outcome appends a hash-chained receipt.
+    """
+    _strict_bool(authorized, "authorized")
+    _strict_bool(external_authorized, "external_authorized")
+    if sender is not None and not callable(sender):
+        raise ValueError("sender must be a callable or None")
+    plan = plan_alert_delivery_audit_watch_delivery(
+        audit_watch_receipt, policy,
+        prior_receipts=prior_receipts, now=now)
+    chain = _verify_watch_delivery_chain(prior_receipts)
+    moment = _parse_time(now) if now else datetime.now(
+        timezone.utc)
+    receipts = list(chain)
+    outcomes: list[dict[str, Any]] = []
+
+    def record(envelope: dict, status: str, detail: str,
+               evidence_label: Any = None,
+               provider_ref: Any = None) -> None:
+        body = {
+            "format":
+                ALERT_DELIVERY_AUDIT_WATCH_DELIVERY_RECEIPT_FORMAT,
+            "seq": len(receipts) + 1,
+            "envelope_sha256": envelope["envelope_sha256"],
+            "watch_receipt_sha256":
+                envelope["watch_receipt_sha256"],
+            "event_index": envelope["event_index"],
+            "event": envelope["event"],
+            "event_sha256": envelope["event_sha256"],
+            "severity": envelope["severity"],
+            "channel_id": envelope["channel_id"],
+            "channel_kind": envelope["channel_kind"],
+            "target_ref_sha256":
+                envelope["target_ref_sha256"],
+            "status": status, "detail": detail[:500],
+            "evidence_label": evidence_label,
+            "live": status == "delivered_live",
+            "provider_ref": (str(provider_ref)[:256]
+                             if provider_ref else None),
+            "attempted_at": moment.isoformat(),
+            "prev_receipt_sha256": (
+                receipts[-1]["receipt_sha256"] if receipts
+                else "genesis"),
+        }
+        receipt = {**body, "receipt_sha256": _sha(body)}
+        receipts.append(receipt)
+        outcomes.append({
+            "envelope_sha256": envelope["envelope_sha256"],
+            "channel_id": envelope["channel_id"],
+            "event": envelope["event"],
+            "severity": envelope["severity"],
+            "status": status, "detail": detail,
+            "evidence_label": evidence_label,
+            "receipt_sha256": receipt["receipt_sha256"]})
+
+    for envelope in plan["envelopes"]:
+        if envelope["duplicate_of_delivered"]:
+            record(envelope, "duplicate_skipped",
+                   "envelope already delivered in the prior "
+                   "chain; sender not called again")
+            continue
+        if authorized is not True:
+            record(envelope, "blocked_unauthorized",
+                   "delivery requires authorized to be "
+                   "exactly True; sender not called")
+            continue
+        if external_authorized is not True:
+            record(envelope,
+                   "blocked_external_authorization_required",
+                   "external delivery requires "
+                   "external_authorized to be exactly True; "
+                   "sender not called")
+            continue
+        if sender is None:
+            record(envelope, "rung_down_no_sender_injected",
+                   "no sender injected: delivery rung is "
+                   "down, nothing was sent and nothing is "
+                   "claimed sent")
+            continue
+        try:
+            result = sender(dict(envelope))
+        except Exception as exc:  # named rung-down
+            record(envelope, "rung_down_sender_exception",
+                   f"sender raised {type(exc).__name__}: "
+                   f"{exc}; nothing is claimed sent")
+            continue
+        if not isinstance(result, dict) \
+                or result.get("status") not in (
+                    "delivered", "failed") \
+                or result.get("evidence_label") not in (
+                    "live", "fixture"):
+            record(envelope, "rung_down_sender_result_invalid",
+                   "sender result must name status "
+                   "delivered|failed and evidence_label "
+                   "live|fixture; nothing is claimed sent")
+            continue
+        label = result["evidence_label"]
+        if result["status"] == "failed":
+            record(envelope, "failed",
+                   str(result.get("detail")
+                       or "sender reported failure"),
+                   evidence_label=label,
+                   provider_ref=result.get("provider_ref"))
+        else:
+            record(envelope,
+                   "delivered_live" if label == "live"
+                   else "delivered_fixture",
+                   str(result.get("detail")
+                       or "sender reported delivery")
+                   + ("; fixture delivery is not live "
+                      "delivery" if label == "fixture"
+                      else ""),
+                   evidence_label=label,
+                   provider_ref=result.get("provider_ref"))
+    if len(receipts) > MAX_ALERT_DELIVERY_RECEIPTS:
+        raise ValueError(
+            "watch delivery chain would exceed cap "
+            f"{MAX_ALERT_DELIVERY_RECEIPTS}; refused")
+    counts: dict[str, int] = {}
+    for outcome in outcomes:
+        counts[outcome["status"]] = counts.get(
+            outcome["status"], 0) + 1
+    delivered_live = counts.get("delivered_live", 0)
+    report: dict[str, Any] = {
+        "ok": True, "organ": "verification_fabric",
+        "action": "alert_delivery_audit_watch_deliver",
+        "format":
+            ALERT_DELIVERY_AUDIT_WATCH_DELIVERY_FORMAT,
+        "checked_at": moment.isoformat(),
+        "watch_receipt_sha256":
+            plan["watch_receipt_sha256"],
+        "plan_receipt_sha256": plan["plan_receipt_sha256"],
+        "event_names": plan["event_names"],
+        "decisions": plan["decisions"],
+        "authorized": authorized,
+        "external_authorized": external_authorized,
+        "sender_injected": sender is not None,
+        "delivery": (
+            "delivered_live_via_injected_sender"
+            if delivered_live else
+            "no_live_delivery_claimed"),
+        "live_deliveries": delivered_live,
+        "fixture_deliveries": counts.get(
+            "delivered_fixture", 0),
+        "outcome_counts": counts,
+        "outcomes": outcomes,
+        "receipts": receipts,
+        "chain_head_sha256": (
+            receipts[-1]["receipt_sha256"] if receipts
+            else "genesis"),
+        "authority": "none: unkeyed hash receipts over "
+                     "sender-reported outcomes, not a "
+                     "signature and not live-delivery proof "
+                     "beyond the sender label",
+        "plain_summary": (
+            f"audit watch delivery: "
+            f"{counts or 'no envelopes'} for events "
+            f"{plan['event_names']}; ack is never a fix, "
+            "fixture is never live."),
+        "honesty": "the organ sends nothing itself; live "
+                   "delivery is claimed only for a sender "
+                   "result labelled live, fixture delivery "
+                   "stays fixture, and blocked/rung-down "
+                   "envelopes were not sent",
+    }
+    report["report_receipt_sha256"] = _sha({
+        "plan": report["plan_receipt_sha256"],
+        "outcomes": outcomes,
+        "chain_head": report["chain_head_sha256"]})
+    return report
+
+
+def verify_alert_delivery_audit_watch_delivery(
+        report: Any) -> dict[str, Any]:
+    """Recompute a watch-delivery report; forged claims refused.
+
+    Recomputes the receipt chain, envelope hashes, outcome
+    counts and report receipt; a fixture-as-live or signed/
+    authenticated claim, a live flag disagreeing with its
+    status, or any hash mismatch is refused by name.
+    """
+    _refuse_secret_shaped(report, "watch delivery report")
+    if isinstance(report, str):
+        try:
+            report = json.loads(report)
+        except ValueError:
+            raise ValueError(
+                "watch delivery verify needs a report "
+                "object or its JSON") from None
+    if not isinstance(report, dict) or report.get(
+            "format") != \
+            ALERT_DELIVERY_AUDIT_WATCH_DELIVERY_FORMAT:
+        raise ValueError(
+            "watch delivery verify needs a "
+            f"{ALERT_DELIVERY_AUDIT_WATCH_DELIVERY_FORMAT} "
+            "report")
+    for claim in ("signed", "authenticated", "signature",
+                  "authority_granted"):
+        if report.get(claim):
+            raise ValueError(
+                f"forged authority: watch delivery reports "
+                f"carry no {claim!r} claim; receipts are "
+                "unkeyed hashes, not signatures")
+    authority = report.get("authority")
+    if not isinstance(authority, str) \
+            or not authority.startswith("none:"):
+        raise ValueError(
+            "forged authority: watch delivery authority "
+            "must read 'none: ...'")
+    chain = _verify_watch_delivery_chain(
+        report.get("receipts"))
+    for receipt in chain:
+        envelope_body = {
+            "format":
+                ALERT_DELIVERY_AUDIT_WATCH_DELIVERY_FORMAT,
+            "watch_receipt_sha256":
+                receipt.get("watch_receipt_sha256"),
+            "event_index": receipt.get("event_index"),
+            "event": receipt.get("event"),
+            "event_sha256": receipt.get("event_sha256"),
+            "severity": receipt.get("severity"),
+            "channel_id": receipt.get("channel_id"),
+            "channel_kind": receipt.get("channel_kind"),
+            "target_ref_sha256":
+                receipt.get("target_ref_sha256"),
+            "ack_is_not_fixed": True,
+            "fixture_is_not_live": True,
+        }
+        if receipt["envelope_sha256"] != _sha(envelope_body):
+            raise ValueError(
+                "watch delivery envelope hash mismatch; "
+                "refused")
+        if receipt.get("event") not in \
+                ALERT_DELIVERY_AUDIT_WATCH_EVENTS \
+                or receipt.get("event") == "no_change":
+            raise ValueError(
+                "watch delivery receipt event outside the "
+                "deliverable vocabulary; no_change is quiet")
+        label = receipt.get("evidence_label")
+        if receipt["status"] == "delivered_live" \
+                and label != "live":
+            raise ValueError(
+                "fixture-as-live: delivered_live without a "
+                "live evidence label; refused")
+        if receipt["status"] == "delivered_fixture" \
+                and label != "fixture":
+            raise ValueError(
+                "delivered_fixture without a fixture label; "
+                "refused")
+    outcomes = report.get("outcomes")
+    if not isinstance(outcomes, list):
+        raise ValueError("watch delivery outcomes missing")
+    counts: dict[str, int] = {}
+    for outcome in outcomes:
+        if not isinstance(outcome, dict) \
+                or outcome.get("status") not in \
+                ALERT_DELIVERY_STATUSES:
+            raise ValueError(
+                "watch delivery outcome outside the closed "
+                "status vocabulary; refused")
+        counts[outcome["status"]] = counts.get(
+            outcome["status"], 0) + 1
+    if report.get("outcome_counts") != counts \
+            or report.get("live_deliveries") != counts.get(
+                "delivered_live", 0) \
+            or report.get("fixture_deliveries") != \
+            counts.get("delivered_fixture", 0):
+        raise ValueError(
+            "watch delivery counts disagree with outcomes; "
+            "refused")
+    expected_delivery = (
+        "delivered_live_via_injected_sender"
+        if counts.get("delivered_live") else
+        "no_live_delivery_claimed")
+    if report.get("delivery") != expected_delivery:
+        raise ValueError(
+            "watch delivery claim disagrees with outcomes; "
+            "a live claim without live outcomes is forged")
+    chain_head = (chain[-1]["receipt_sha256"] if chain
+                  else "genesis")
+    if report.get("chain_head_sha256") != chain_head:
+        raise ValueError(
+            "watch delivery chain head mismatch; refused")
+    if report.get("report_receipt_sha256") != _sha({
+            "plan": report.get("plan_receipt_sha256"),
+            "outcomes": outcomes,
+            "chain_head": chain_head}):
+        raise ValueError(
+            "watch delivery report receipt mismatch; a "
+            "tampered report is refused")
+    return {
+        "ok": True, "organ": "verification_fabric",
+        "action":
+            "alert_delivery_audit_watch_delivery_verify",
+        "format":
+            ALERT_DELIVERY_AUDIT_WATCH_DELIVERY_FORMAT,
+        "valid": True,
+        "live_deliveries": counts.get("delivered_live", 0),
+        "fixture_deliveries":
+            counts.get("delivered_fixture", 0),
+        "outcome_counts": counts,
+        "chain_head_sha256": chain_head,
+        "authority": "none: recomputation proves internal "
+                     "consistency only, not signature or "
+                     "live delivery beyond sender labels",
+        "plain_summary": (
+            "audit watch delivery report recomputes: "
+            f"{counts or 'no envelopes'}; fixture is "
+            "never live and no authority is minted."),
+    }
+
+
+
 def _live_specs() -> dict[str, dict[str, Any]]:
     return resolve_registry(_build_live_registry())["specs"]
 
@@ -7537,6 +8118,20 @@ def parse_plain(text: str) -> dict[str, Any] | None:
         action = {"verify": "run", "test": "run", "fuzz": "fuzz",
                   "mutate": "mutate"}.get(verb, "contract")
         return {"action": action, "tool": tool, "seed": seed}
+    if "alert" in cleaned and "audit" in cleaned \
+            and "watch" in cleaned and (
+                "watch delivery" in cleaned
+                or "watch deliver" in cleaned):
+        # Watch delivery plain words plan only; sending
+        # needs named authorization and an injected sender
+        # over POST, never a stray verb in a sentence.
+        if "verify" in cleaned or "recompute" in cleaned:
+            return {"action":
+                    "alert_delivery_audit_watch_delivery_verify",
+                    "seed": seed}
+        return {"action":
+                "alert_delivery_audit_watch_delivery_plan",
+                "seed": seed}
     if "alert" in cleaned and "deliver" in cleaned \
             and "audit" in cleaned and "watch" in cleaned:
         # Watch is a receipt-only read over caller-owned
@@ -7678,10 +8273,13 @@ READ_ACTIONS = ("status", "contract", "generate", "mutate",
                 "alert_delivery_audit",
                 "alert_delivery_audit_verify",
                 "alert_delivery_audit_watch",
-                "alert_delivery_audit_watch_verify")
+                "alert_delivery_audit_watch_verify",
+                "alert_delivery_audit_watch_delivery_plan",
+                "alert_delivery_audit_watch_delivery_verify")
 EXECUTE_ACTIONS = ("run", "fuzz", "sweep_run", "live_sweep_run",
                    "ledger_import", "ledger_paydown_run",
-                   "alert_ack", "alert_deliver")
+                   "alert_ack", "alert_deliver",
+                   "alert_delivery_audit_watch_deliver")
 ACTIONS = READ_ACTIONS + EXECUTE_ACTIONS + ("ask",)
 EXECUTING_ACTIONS = frozenset(EXECUTE_ACTIONS)
 
@@ -7712,6 +8310,8 @@ def resolve_action(action: str = "status", text: str = "",
                 "markdown', 'proof alert delivery plan', "
                 "'proof alert delivery audit', "
                 "'proof alert delivery audit watch', "
+                "'proof alert delivery audit watch delivery "
+                "plan', "
                 "or 'proof status'")
         if normalized not in ("ask", "status") \
                 and parsed["action"] != normalized:
@@ -7751,7 +8351,9 @@ def method_gate(method: str, action: str = "status",
                 "http_status": 405}
         normalized = str(action or "status").strip().lower() \
             .replace("-", "_")
-        if normalized == "alert_delivery_plan":
+        if normalized in (
+                "alert_delivery_plan",
+                "alert_delivery_audit_watch_delivery_plan"):
             return {**_err(
                 "action 'alert_delivery_plan' carries its "
                 "allowlist policy in the body; POST only",
@@ -7814,6 +8416,8 @@ def verification_fabric(action: str = "status", *, tool: str = "",
                             Any = None,
                         audit_watch_finding_severities:
                             Any = None,
+                        watch_delivery_receipts: Any = None,
+                        watch_delivery_report: Any = None,
                         now: str | None = None) -> dict[str, Any]:
     try:
         resolved = resolve_action(action, text, tool, seed)
@@ -7890,7 +8494,10 @@ def verification_fabric(action: str = "status", *, tool: str = "",
                         list(
                             ALERT_DELIVERY_AUDIT_WATCH_EVENTS),
                     "max_audit_watch_label":
-                        MAX_AUDIT_WATCH_LABEL},
+                        MAX_AUDIT_WATCH_LABEL,
+                    "alert_delivery_audit_watch_delivery_"
+                    "event_severity":
+                        dict(_AUDIT_WATCH_EVENT_SEVERITY)},
                 "registry_cached": "registry" in _REGISTRY_CACHE,
                 "honesty": (
                     "unsafe/unallowlisted tools contract-only, "
@@ -7901,6 +8508,46 @@ def verification_fabric(action: str = "status", *, tool: str = "",
                     "unauthenticated recorded claims (unkeyed "
                     "hash chain), import extend-only"),
             }
+        if action == \
+                "alert_delivery_audit_watch_delivery_verify":
+            if watch_delivery_report is None:
+                return _err(
+                    "alert delivery audit watch delivery "
+                    "verify needs the watch_delivery_report "
+                    "to recompute; nothing is trusted "
+                    "without it")
+            return verify_alert_delivery_audit_watch_delivery(
+                watch_delivery_report)
+        if action in (
+                "alert_delivery_audit_watch_delivery_plan",
+                "alert_delivery_audit_watch_deliver"):
+            if audit_watch_receipt is None:
+                return _err(
+                    "alert delivery audit watch delivery "
+                    "needs a hash-verified "
+                    "audit_watch_receipt; no event is "
+                    "invented and nothing is sent")
+            if delivery_policy is None:
+                return _err(
+                    "alert delivery audit watch delivery "
+                    "needs an explicit allowlist "
+                    "delivery_policy; no channel is "
+                    "invented and nothing is sent")
+            if action.endswith("_plan"):
+                return plan_alert_delivery_audit_watch_delivery(
+                    audit_watch_receipt, delivery_policy,
+                    prior_receipts=watch_delivery_receipts,
+                    now=now)
+            # No sender is injected on the tool/endpoint
+            # surface, so surface deliver is a named
+            # rung-down per envelope.
+            return deliver_alert_delivery_audit_watch(
+                audit_watch_receipt, delivery_policy,
+                authorized=authorized,
+                external_authorized=external_authorized,
+                sender=sender,
+                prior_receipts=watch_delivery_receipts,
+                now=now)
         if action == "alert_delivery_audit_watch_verify":
             if audit_watch_receipt is None:
                 return _err(
@@ -8402,17 +9049,24 @@ def register(registry: Any) -> None:
             "finding_resolved/dead_letter_growth/"
             "ack_rate_drop/fixture_as_live/recovered/"
             "rung_down, verify re-derives, no scheduler, "
-            "persistence or external send). "
+            "persistence or external send), and authorized "
+            "audit-watch delivery (hash-verified watch "
+            "receipt events to allowlisted channels, "
+            "injected sender seam only, no_change quiet, "
+            "fixture never live, ack never a fix, "
+            "hash-chained receipts, delivered envelopes "
+            "never re-sent, verify recomputes). "
             "This tool is not read-only: "
             "run/fuzz/sweep_run/live_sweep_run/"
             "ledger_paydown_run execute "
             "other tools and append ledger entries, "
             "ledger_import extends the ledger, "
             "alert_ack records an acknowledgement "
-            "receipt, alert_deliver sends only through an "
-            "operator-injected sender under strict "
-            "authorization (no sender on the tool/endpoint "
-            "surface, named rung-down). "
+            "receipt, alert_deliver and "
+            "alert_delivery_audit_watch_deliver send only "
+            "through an operator-injected sender under "
+            "strict authorization (no sender on the "
+            "tool/endpoint surface, named rung-down). "
             "action=<status|contract|generate|run|fuzz|mutate|"
             "ask|sweep|sweep_run|live_sweep|live_sweep_run|"
             "ledger_summary|ledger_latest|ledger_stale|"
@@ -8422,7 +9076,10 @@ def register(registry: Any) -> None:
             "alert_delivery_audit|"
             "alert_delivery_audit_verify|"
             "alert_delivery_audit_watch|"
-            "alert_delivery_audit_watch_verify>; "
+            "alert_delivery_audit_watch_verify|"
+            "alert_delivery_audit_watch_delivery_plan|"
+            "alert_delivery_audit_watch_deliver|"
+            "alert_delivery_audit_watch_delivery_verify>; "
             "plain words via "
             "text='verify tool <name> seed 7', 'fuzz <name>', "
             "'sweep registry proofs', 'live registry proof "
@@ -8431,10 +9088,13 @@ def register(registry: Any) -> None:
             "paydown', 'run pay down stale proofs', 'proof "
             "coverage dashboard markdown', 'proof trend "
             "alerts markdown', 'proof alert delivery "
-            "plan', 'proof alert delivery audit', or "
-            "'proof alert delivery audit watch' "
+            "plan', 'proof alert delivery audit', "
+            "'proof alert delivery audit watch', or "
+            "'proof alert delivery audit watch delivery "
+            "plan' "
             "(negation/plan-only never executes; "
-            "dashboard/alerts/delivery-plan/audit never "
+            "dashboard/alerts/delivery-plan/audit/watch/"
+            "watch-delivery-plan never "
             "execute or send, plain words never send). "
             "Caps "
             "refuse, never clamp."),

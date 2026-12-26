@@ -3688,6 +3688,430 @@ class AlertDeliveryAuditWatchTests(unittest.TestCase):
                     "sender": "mallory"}))
         self.assertEqual(caught.exception.status, 400)
 
+class AlertDeliveryAuditWatchDeliveryTests(unittest.TestCase):
+    NOW = AlertDeliveryAuditTests.NOW
+
+    def _watch(self, events_audit=None):
+        watch_base = AlertDeliveryAuditWatchTests()
+        digest, policy, _report, audit = \
+            watch_base._clean_audit()
+        watch = watch_base._watch(
+            events_audit if events_audit is not None else audit)
+        return digest, policy, audit, watch
+
+    def _new_finding_watch(self):
+        from nomorals.tools.verification_fabric import (
+            audit_alert_delivery)
+        watch_base = AlertDeliveryAuditWatchTests()
+        digest, policy, _report, audit = \
+            watch_base._clean_audit()
+        first = watch_base._watch(audit)
+        empty = audit_alert_delivery(
+            digest, policy, [], now=self.NOW)
+        watch = watch_base._watch(
+            empty, previous_audit_watch=first)
+        self.assertIn("new_finding", watch["event_names"])
+        return digest, policy, watch
+
+    def test_plan_baseline_no_send_no_change_quiet(self):
+        from nomorals.tools.verification_fabric import (
+            plan_alert_delivery_audit_watch_delivery)
+        _digest, policy, _audit, watch = self._watch()
+        plan = plan_alert_delivery_audit_watch_delivery(
+            watch, policy, now=self.NOW)
+        self.assertTrue(plan["ok"], plan)
+        self.assertEqual(plan["delivery"],
+                         "planned_only_no_external_send")
+        self.assertGreater(plan["envelopes_total"], 0)
+        for envelope in plan["envelopes"]:
+            self.assertEqual(envelope["event"], "baseline")
+            self.assertNotIn("target_ref", plan["channels"][0])
+        # no_change plans no envelope, named quiet.
+        watch_base = AlertDeliveryAuditWatchTests()
+        _d, _p, _r, audit = watch_base._clean_audit()
+        first = watch_base._watch(audit)
+        second = watch_base._watch(
+            audit, previous_audit_watch=first)
+        self.assertEqual(second["event_names"], ["no_change"])
+        quiet = plan_alert_delivery_audit_watch_delivery(
+            second, policy, now=self.NOW)
+        self.assertEqual(quiet["envelopes_total"], 0)
+        self.assertEqual(
+            quiet["decisions"][0]["decision"],
+            "quiet_no_change_no_delivery")
+
+    def test_plan_min_severity_and_channel_severity(self):
+        from nomorals.tools.verification_fabric import (
+            plan_alert_delivery_audit_watch_delivery)
+        _digest, policy, _audit, watch = self._watch()
+        strict = dict(policy, min_severity="critical")
+        plan = plan_alert_delivery_audit_watch_delivery(
+            watch, strict, now=self.NOW)
+        self.assertEqual(plan["envelopes_total"], 0)
+        self.assertEqual(plan["decisions"][0]["decision"],
+                         "below_min_severity")
+
+    def test_deliver_injected_sender_live_and_fixture(self):
+        from nomorals.tools.verification_fabric import (
+            deliver_alert_delivery_audit_watch,
+            verify_alert_delivery_audit_watch_delivery,
+            verify_alert_delivery_audit_watch_delivery_chain)
+        _digest, policy, watch = self._new_finding_watch()
+        calls = []
+
+        def sender(envelope):
+            calls.append(envelope["envelope_sha256"])
+            return {"status": "delivered",
+                    "evidence_label": "live",
+                    "provider_ref": "live-1"}
+
+        report = deliver_alert_delivery_audit_watch(
+            watch, policy, authorized=True,
+            external_authorized=True, sender=sender,
+            now=self.NOW)
+        self.assertGreater(report["live_deliveries"], 0)
+        self.assertEqual(
+            report["delivery"],
+            "delivered_live_via_injected_sender")
+        self.assertTrue(
+            verify_alert_delivery_audit_watch_delivery_chain(
+                report["receipts"])["valid"])
+        self.assertTrue(
+            verify_alert_delivery_audit_watch_delivery(
+                report)["valid"])
+        for receipt in report["receipts"]:
+            self.assertNotIn("target_ref", receipt)
+        # Fixture sender never live.
+        fixture = deliver_alert_delivery_audit_watch(
+            watch, policy, authorized=True,
+            external_authorized=True,
+            sender=lambda e: {"status": "delivered",
+                              "evidence_label": "fixture",
+                              "provider_ref": "fx-1"},
+            now=self.NOW)
+        self.assertEqual(fixture["live_deliveries"], 0)
+        self.assertGreater(fixture["fixture_deliveries"], 0)
+        self.assertEqual(fixture["delivery"],
+                         "no_live_delivery_claimed")
+
+    def test_duplicate_delivered_never_resent(self):
+        from nomorals.tools.verification_fabric import (
+            deliver_alert_delivery_audit_watch)
+        _digest, policy, watch = self._new_finding_watch()
+        calls = {"n": 0}
+
+        def sender(envelope):
+            calls["n"] += 1
+            return {"status": "delivered",
+                    "evidence_label": "live"}
+
+        first = deliver_alert_delivery_audit_watch(
+            watch, policy, authorized=True,
+            external_authorized=True, sender=sender,
+            now=self.NOW)
+        sent = calls["n"]
+        self.assertGreater(sent, 0)
+        second = deliver_alert_delivery_audit_watch(
+            watch, policy, authorized=True,
+            external_authorized=True, sender=sender,
+            prior_receipts=first["receipts"], now=self.NOW)
+        self.assertEqual(calls["n"], sent)
+        self.assertTrue(all(
+            o["status"] == "duplicate_skipped"
+            for o in second["outcomes"]))
+
+    def test_authorization_and_no_sender_rung_down(self):
+        from nomorals.tools.verification_fabric import (
+            deliver_alert_delivery_audit_watch)
+        _digest, policy, watch = self._new_finding_watch()
+        calls = []
+        for bad in (1, "yes", None):
+            with self.assertRaises(ValueError):
+                deliver_alert_delivery_audit_watch(
+                    watch, policy, authorized=bad,
+                    external_authorized=True,
+                    sender=lambda e: calls.append(e),
+                    now=self.NOW)
+        blocked = deliver_alert_delivery_audit_watch(
+            watch, policy, authorized=False,
+            external_authorized=True,
+            sender=lambda e: calls.append(e), now=self.NOW)
+        self.assertEqual(calls, [])
+        self.assertTrue(all(
+            o["status"] == "blocked_unauthorized"
+            for o in blocked["outcomes"]))
+        rung = deliver_alert_delivery_audit_watch(
+            watch, policy, authorized=True,
+            external_authorized=True, sender=None,
+            now=self.NOW)
+        self.assertEqual(rung["live_deliveries"], 0)
+        self.assertTrue(all(
+            o["status"] == "rung_down_no_sender_injected"
+            for o in rung["outcomes"]))
+
+    def test_sender_failure_exception_invalid_named(self):
+        from nomorals.tools.verification_fabric import (
+            deliver_alert_delivery_audit_watch)
+        _digest, policy, watch = self._new_finding_watch()
+
+        def raising(envelope):
+            raise RuntimeError("channel down")
+
+        cases = [
+            (raising, "rung_down_sender_exception"),
+            (lambda e: {"status": "failed",
+                        "evidence_label": "live"},
+             "failed"),
+            (lambda e: {"status": "delivered"},
+             "rung_down_sender_result_invalid"),
+        ]
+        for sender, expected in cases:
+            report = deliver_alert_delivery_audit_watch(
+                watch, policy, authorized=True,
+                external_authorized=True, sender=sender,
+                now=self.NOW)
+            self.assertTrue(all(
+                o["status"] == expected
+                for o in report["outcomes"]), expected)
+            self.assertEqual(report["live_deliveries"], 0)
+
+    def test_tampered_watch_and_chain_refused(self):
+        from nomorals.tools.verification_fabric import (
+            deliver_alert_delivery_audit_watch,
+            plan_alert_delivery_audit_watch_delivery)
+        _digest, policy, watch = self._new_finding_watch()
+        forged = dict(watch["watch_receipt"],
+                      event_names=["baseline"])
+        with self.assertRaises(ValueError):
+            plan_alert_delivery_audit_watch_delivery(
+                forged, policy, now=self.NOW)
+        report = deliver_alert_delivery_audit_watch(
+            watch, policy, authorized=True,
+            external_authorized=True,
+            sender=lambda e: {"status": "delivered",
+                              "evidence_label": "live"},
+            now=self.NOW)
+        bad_chain = [dict(r) for r in report["receipts"]]
+        bad_chain[0]["channel_id"] = "mallory"
+        with self.assertRaises(ValueError):
+            deliver_alert_delivery_audit_watch(
+                watch, policy, authorized=True,
+                external_authorized=True,
+                sender=lambda e: {"status": "delivered",
+                                  "evidence_label": "live"},
+                prior_receipts=bad_chain, now=self.NOW)
+
+    def test_verify_refuses_fixture_as_live_and_forgery(self):
+        from nomorals.tools.verification_fabric import (
+            deliver_alert_delivery_audit_watch,
+            verify_alert_delivery_audit_watch_delivery)
+        _digest, policy, watch = self._new_finding_watch()
+        report = deliver_alert_delivery_audit_watch(
+            watch, policy, authorized=True,
+            external_authorized=True,
+            sender=lambda e: {"status": "delivered",
+                              "evidence_label": "fixture"},
+            now=self.NOW)
+        self.assertTrue(
+            verify_alert_delivery_audit_watch_delivery(
+                report)["valid"])
+        for forged in (
+                dict(report, signed=True),
+                dict(report, authority="signed by operator"),
+                dict(report, live_deliveries=999),
+                dict(report,
+                     delivery=
+                     "delivered_live_via_injected_sender"),
+                dict(report, outcome_counts={})):
+            with self.assertRaises(ValueError):
+                verify_alert_delivery_audit_watch_delivery(
+                    forged)
+
+    def test_secret_policy_refused_no_echo(self):
+        from nomorals.tools.verification_fabric import (
+            plan_alert_delivery_audit_watch_delivery)
+        _digest, policy, watch = self._new_finding_watch()
+        bad = AlertDeliveryTests()._policy()
+        bad["channels"][0]["target_ref"] = "token=" + "b" * 24
+        with self.assertRaises(ValueError) as ctx:
+            plan_alert_delivery_audit_watch_delivery(
+                watch, bad, now=self.NOW)
+        self.assertNotIn("b" * 24, str(ctx.exception))
+
+    def test_surface_plain_words_post_only_plan(self):
+        from nomorals.tools.verification_fabric import (
+            EXECUTE_ACTIONS, READ_ACTIONS, method_gate,
+            resolve_action)
+        self.assertIn(
+            "alert_delivery_audit_watch_delivery_plan",
+            READ_ACTIONS)
+        self.assertIn(
+            "alert_delivery_audit_watch_delivery_verify",
+            READ_ACTIONS)
+        self.assertIn("alert_delivery_audit_watch_deliver",
+                      EXECUTE_ACTIONS)
+        self.assertEqual(
+            parse_plain("proof alert delivery audit watch "
+                        "delivery plan")["action"],
+            "alert_delivery_audit_watch_delivery_plan")
+        # Plain words never send: deliver wording plans.
+        self.assertEqual(
+            parse_plain("run proof alert delivery audit "
+                        "watch deliver")["action"],
+            "alert_delivery_audit_watch_delivery_plan")
+        self.assertEqual(
+            parse_plain("verify proof alert delivery audit "
+                        "watch delivery")["action"],
+            "alert_delivery_audit_watch_delivery_verify")
+        self.assertEqual(
+            parse_plain("verify tool alert_helper")["action"],
+            "run")
+        self.assertFalse(resolve_action(
+            "alert_delivery_audit_watch_deliver",
+            "proof alert delivery audit watch delivery "
+            "plan")["ok"])
+        for gate_action in (
+                "alert_delivery_audit_watch_deliver",
+                "ALERT_DELIVERY_AUDIT_WATCH_DELIVERY_PLAN",
+                "ALERT_DELIVER", "alert_delivery_plan"):
+            gate = method_gate("GET", gate_action)
+            self.assertEqual(gate["http_status"], 405,
+                             gate_action)
+        self.assertTrue(method_gate(
+            "GET",
+            "alert_delivery_audit_watch_delivery_verify")
+            ["ok"])
+        gate = method_gate(
+            "GET",
+            "alert_delivery_audit_watch_delivery_verify",
+            "proof alert delivery audit watch delivery")
+        self.assertEqual(gate["http_status"], 405)
+        status = verification_fabric("status")
+        self.assertIn(
+            "alert_delivery_audit_watch_deliver",
+            status["execute_actions_post_only"])
+
+    def test_surface_plan_deliver_rung_down_verify(self):
+        _digest, policy, watch = self._new_finding_watch()
+        plan = verification_fabric(
+            "alert_delivery_audit_watch_delivery_plan",
+            audit_watch_receipt=watch,
+            delivery_policy=policy, now=self.NOW)
+        self.assertTrue(plan["ok"], plan)
+        self.assertGreater(plan["envelopes_total"], 0)
+        # No sender on the surface: named rung-down.
+        report = verification_fabric(
+            "alert_delivery_audit_watch_deliver",
+            audit_watch_receipt=watch,
+            delivery_policy=policy, authorized=True,
+            external_authorized=True, now=self.NOW)
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report["live_deliveries"], 0)
+        self.assertTrue(all(
+            o["status"] == "rung_down_no_sender_injected"
+            for o in report["outcomes"]))
+        verified = verification_fabric(
+            "alert_delivery_audit_watch_delivery_verify",
+            watch_delivery_report=report)
+        self.assertTrue(verified["valid"], verified)
+        self.assertFalse(verification_fabric(
+            "alert_delivery_audit_watch_delivery_plan",
+            delivery_policy=policy)["ok"])
+        self.assertFalse(verification_fabric(
+            "alert_delivery_audit_watch_delivery_verify")
+            ["ok"])
+        asked = verification_fabric(
+            "ask",
+            text="proof alert delivery audit watch "
+                 "delivery plan",
+            audit_watch_receipt=watch,
+            delivery_policy=policy, now=self.NOW)
+        self.assertTrue(asked["ok"], asked)
+        self.assertEqual(
+            asked["action"],
+            "alert_delivery_audit_watch_delivery_plan")
+
+    def test_endpoint_parity_post_plan_deliver_get_verify(self):
+        import json as _json
+        from nomorals.api.devon_endpoints import (
+            DevonEndpoints, HttpError)
+        service = object.__new__(DevonEndpoints)
+        _digest, policy, watch = self._new_finding_watch()
+
+        def request(method, query=None, body=None):
+            return SimpleNamespace(
+                handler=SimpleNamespace(command=method),
+                query=query or {},
+                json=lambda: body or {})
+
+        status, _ctype, payload = \
+            service.h_devon_verify_fabric(request(
+                "POST", body={
+                    "action":
+                        "alert_delivery_audit_watch_"
+                        "delivery_plan",
+                    "audit_watch_receipt": watch,
+                    "delivery_policy": policy}))
+        self.assertEqual(status, 200)
+        self.assertGreater(
+            _json.loads(payload)["envelopes_total"], 0)
+        status, _ctype, payload = \
+            service.h_devon_verify_fabric(request(
+                "POST", body={
+                    "action":
+                        "alert_delivery_audit_watch_deliver",
+                    "audit_watch_receipt": watch,
+                    "delivery_policy": policy,
+                    "authorized": True,
+                    "external_authorized": True}))
+        self.assertEqual(status, 200)
+        report = _json.loads(payload)
+        self.assertEqual(report["live_deliveries"], 0)
+        self.assertTrue(all(
+            o["status"] == "rung_down_no_sender_injected"
+            for o in report["outcomes"]))
+        # GET pure-read verify with JSON-encoded report.
+        status, _ctype, payload = \
+            service.h_devon_verify_fabric(request(
+                "GET", {
+                    "action":
+                        "alert_delivery_audit_watch_"
+                        "delivery_verify",
+                    "watch_delivery_report":
+                        _json.dumps(report)}))
+        self.assertEqual(status, 200)
+        self.assertTrue(_json.loads(payload)["valid"])
+        # GET plan/deliver/text stay 405 every casing;
+        # unknown sender field refused strict.
+        for action in (
+                "ALERT_DELIVERY_AUDIT_WATCH_DELIVER",
+                "alert_delivery_audit_watch_delivery_plan",
+                "ALERT_DELIVER", "alert_delivery_plan"):
+            with self.assertRaises(HttpError) as caught:
+                service.h_devon_verify_fabric(request(
+                    "GET", {"action": action}))
+            self.assertEqual(caught.exception.status, 405,
+                             action)
+        with self.assertRaises(HttpError) as caught:
+            service.h_devon_verify_fabric(request(
+                "GET", {
+                    "action":
+                        "alert_delivery_audit_watch_"
+                        "delivery_verify",
+                    "text": "proof alert delivery audit "
+                            "watch delivery"}))
+        self.assertEqual(caught.exception.status, 405)
+        with self.assertRaises(HttpError) as caught:
+            service.h_devon_verify_fabric(request(
+                "POST", body={
+                    "action":
+                        "alert_delivery_audit_watch_deliver",
+                    "audit_watch_receipt": watch,
+                    "delivery_policy": policy,
+                    "sender": "mallory"}))
+        self.assertEqual(caught.exception.status, 400)
+
+
 
 if __name__ == "__main__":
     unittest.main()
