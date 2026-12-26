@@ -1400,8 +1400,62 @@ ASTROMETRY_PLANETS = [
      "disc_year": 2025},
     "malformed",
 ]
+TRANSIT_TIMING_PLANETS = [
+    {"pl_name": "TOI-1266 d", "hostname": "TOI-1266",
+     "discoverymethod": "Transit Timing Variations",
+     "pl_orbper": 32.509, "sy_dist": 36.0118,
+     "disc_year": 2025},
+    {"pl_name": "AU Mic d", "hostname": "AU Mic",
+     "discoverymethod": "Transit Timing Variations",
+     "pl_orbper": 12.73596, "sy_dist": 9.7221,
+     "disc_year": 2023},
+    {"pl_name": "Kepler-138 e", "hostname": "Kepler-138",
+     "discoverymethod": "Transit Timing Variations",
+     "pl_orbper": None, "sy_dist": 66.8624,
+     "disc_year": 2022},
+    "malformed",
+]
+ECLIPSE_TIMING_PLANETS = [
+    {"pl_name": "DE CVn b", "hostname": "DE CVn",
+     "discoverymethod": "Eclipse Timing Variations",
+     "pl_orbper": 4098.1, "sy_dist": 30.5225,
+     "disc_year": 2018},
+    {"pl_name": "RR Cae b", "hostname": "RR Cae",
+     "discoverymethod": "Eclipse Timing Variations",
+     "pl_orbper": 4343.5, "sy_dist": 21.1916,
+     "disc_year": 2012},
+    {"pl_name": "HU Aqr AB b", "hostname": "HU Aqr",
+     "discoverymethod": "Eclipse Timing Variations",
+     "pl_orbper": None, "sy_dist": 192.19807871,
+     "disc_year": 2011},
+    "malformed",
+]
+ORBITAL_BRIGHTNESS_PLANETS = [
+    {"pl_name": "KIC 8121913 b",
+     "hostname": "KIC 8121913",
+     "discoverymethod": "Orbital Brightness Modulation",
+     "pl_orbper": 3.294601, "sy_dist": 707.303,
+     "disc_year": 2021},
+    {"pl_name": "KIC 5479689 b",
+     "hostname": "KIC 5479689",
+     "discoverymethod": "Orbital Brightness Modulation",
+     "pl_orbper": 1.701531, "sy_dist": 454.95,
+     "disc_year": 2021},
+    {"pl_name": "Kepler-76 b", "hostname": "Kepler-76",
+     "discoverymethod": "Orbital Brightness Modulation",
+     "pl_orbper": None, "sy_dist": 822.96,
+     "disc_year": 2013},
+    "malformed",
+]
+
 
 def fetch(url):
+    if "Transit+Timing+Variations" in url:
+        return TRANSIT_TIMING_PLANETS
+    if "Eclipse+Timing+Variations" in url:
+        return ECLIPSE_TIMING_PLANETS
+    if "Orbital+Brightness+Modulation" in url:
+        return ORBITAL_BRIGHTNESS_PLANETS
     if "discoverymethod" in url and "Microlensing" in url:
         return MICROLENSING_PLANETS
     if "discoverymethod" in url and "Pulsar" in url:
@@ -6892,6 +6946,190 @@ class SpaceObservatorySuccessor33Tests(unittest.TestCase):
         for action in ("microlensing_planets",
                        "pulsar_timing_planets",
                        "astrometry_planets"):
+            self.assertIn("space." + action,
+                          graph["outputs"])
+            self.assertEqual(
+                captured["action_capabilities"][action],
+                "net_out")
+            self.assertIn(action,
+                          captured["parameters"]["action"])
+
+
+class SpaceObservatorySuccessor34Tests(unittest.TestCase):
+    """Transit/eclipse timing + orbital brightness planets.
+
+    Fixture shapes mirror live payloads probed
+    2026-12-26 from exoplanetarchive pscomppars
+    discoverymethod=Transit Timing Variations
+    (29 rows, 5027 bytes), Eclipse Timing
+    Variations (17 rows, 3003 bytes) and Orbital
+    Brightness Modulation (9 rows, 1621 bytes),
+    inside sealed 1MB rung cap, cap not raised;
+    injected evidence must read
+    injected_fixture, never live. Same tool,
+    same hosts, no keys, census delta zero.
+    LL2 429 debt named, not claimed, no UUID
+    guessed. Unbounded pscomppars selection
+    bounded by 1MB cap; oversize would fail
+    named at the rung, named not claimed. TAP
+    top-N ordering not trusted: rows sorted by
+    distance here. Discovery method is a
+    catalog label, not proof of habitability
+    or a surface.
+    """
+
+
+    def test_transit_timing_planets(self):
+        out = call("transit_timing_planets", limit=3)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_rows"], 3)
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertEqual(out["nearest_derived"], "AU Mic d")
+        self.assertIsNone(
+            out["rows"][2]["orbital_period_days"])
+        self.assertIn("not proof", out["note"])
+        self.assertIn("1MB", out["note"])
+        self.assertEqual(
+            out["rows"][0]["provenance"]["evidence"],
+            "injected_fixture")
+
+
+    def test_eclipse_timing_planets(self):
+        out = call("eclipse_timing_planets", limit=3)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_rows"], 3)
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertEqual(out["nearest_derived"], "RR Cae b")
+        self.assertIn("not proof", out["note"])
+        self.assertIn("1MB", out["note"])
+        self.assertEqual(
+            out["rows"][0]["provenance"]["evidence"],
+            "injected_fixture")
+
+
+    def test_orbital_brightness_planets(self):
+        out = call("orbital_brightness_planets", limit=3)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_rows"], 3)
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertEqual(out["nearest_derived"],
+                         "KIC 5479689 b")
+        self.assertIsNone(
+            out["rows"][2]["orbital_period_days"])
+        self.assertIn("not proof", out["note"])
+        self.assertIn("1MB", out["note"])
+        self.assertEqual(
+            out["rows"][0]["provenance"]["evidence"],
+            "injected_fixture")
+
+
+    def test_successor34_caps_guard(self):
+        self.assertFalse(call(
+            "transit_timing_planets", limit=26)["ok"])
+        self.assertFalse(call(
+            "eclipse_timing_planets", limit=True)["ok"])
+        self.assertFalse(call(
+            "orbital_brightness_planets", limit=26)["ok"])
+        self.assertFalse(call(
+            "orbital_brightness_planets", limit=0)["ok"])
+
+    def test_ask_parity_successor34(self):
+        self.assertEqual(
+            parse_ask("transit timing planets 5 rows"),
+            {"action": "transit_timing_planets",
+             "limit": 5})
+        self.assertEqual(
+            parse_ask("eclipse timing planets 5 rows"),
+            {"action": "eclipse_timing_planets",
+             "limit": 5})
+        self.assertEqual(
+            parse_ask("orbital brightness planets 5 rows"),
+            {"action": "orbital_brightness_planets",
+             "limit": 5})
+        self.assertEqual(
+            parse_ask("astrometry planets 5 rows"),
+            {"action": "astrometry_planets",
+             "limit": 5})
+        # Predecessor routes unshadowed.
+        self.assertEqual(
+            parse_ask("next eclipse")["action"],
+            "eclipses")
+        self.assertEqual(
+            parse_ask("microlensing planets")["action"],
+            "microlensing_planets")
+        out = call("ask", text="transit timing planets")
+        self.assertTrue(out["ok"], out)
+
+    def test_sky_brief_includes_successor34_lanes(self):
+        out = call("sky_brief", latitude=6.45,
+                   longitude=3.39)
+        self.assertTrue(out["ok"], out)
+        for lane in ("transit_timing_planets",
+                     "eclipse_timing_planets",
+                     "orbital_brightness_planets",
+                     "astrometry_planets",
+                     "microlensing_planets"):
+            self.assertTrue(out[lane]["ok"], lane)
+            self.assertNotIn(lane, out["rungs_failed"])
+
+    def test_status_sources_register_graph_surface(self):
+        status = call("status")
+        for action in ("transit_timing_planets",
+                       "eclipse_timing_planets",
+                       "orbital_brightness_planets"):
+            self.assertIn(action, status["actions"])
+            self.assertIn(action, ACTIONS)
+            self.assertIn(action + "_page_cap",
+                          status["caps"])
+        sources = call("sources")
+        for action in ("transit_timing_planets",
+                       "eclipse_timing_planets",
+                       "orbital_brightness_planets"):
+            self.assertIn(action, sources["sources"])
+            self.assertIn(action, sources["rungs"])
+        self.assertEqual(
+            sorted(sources["allowed_hosts"]),
+            ["api.wheretheiss.at", "celestrak.org",
+             "exoplanetarchive.ipac.caltech.edu",
+             "ll.thespacedevs.com",
+             "services.swpc.noaa.gov",
+             "ssd-api.jpl.nasa.gov"])
+        from nomorals.tools.space_observatory import register
+        captured = {}
+
+        class FakeRegistry:
+            def register(self, name, **kwargs):
+                captured["name"] = name
+                captured.update(kwargs)
+
+                def deco(fn):
+                    return fn
+                return deco
+
+        core = types.ModuleType("nomorals.core")
+        policy = types.ModuleType("nomorals.core.policy")
+
+        class Capability:
+            NET_OUT = "net_out"
+            MEM_READ = "mem_read"
+
+        policy.Capability = Capability
+        saved = {k: sys.modules.get(k) for k in
+                 ("nomorals.core", "nomorals.core.policy")}
+        sys.modules["nomorals.core"] = core
+        sys.modules["nomorals.core.policy"] = policy
+        try:
+            register(FakeRegistry())
+        finally:
+            for key, value in saved.items():
+                if value is None:
+                    sys.modules.pop(key, None)
+                else:
+                    sys.modules[key] = value
+        graph = captured["metadata"]["graph"]
+        for action in ("transit_timing_planets",
+                       "eclipse_timing_planets",
+                       "orbital_brightness_planets"):
             self.assertIn("space." + action,
                           graph["outputs"])
             self.assertEqual(

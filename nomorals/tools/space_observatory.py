@@ -228,7 +228,9 @@ on every row, rung-down named, never invented:
   "stellar hosts", "xray flux 1 day",
   "nearest planets", "small body class apo",
   "temperate planets", "multiplanet systems",
-  "small body group pha".
+  "small body group pha", "transit timing planets",
+  "eclipse timing planets",
+  "orbital brightness planets".
 
 Every row carries provenance {source, retrieved_at, rung,
 evidence}; evidence is "live" only when the default network
@@ -326,6 +328,9 @@ ACTIONS = ("status", "sources", "iss", "launches", "neo",
            "microlensing_planets",
            "pulsar_timing_planets",
            "astrometry_planets",
+           "transit_timing_planets",
+           "eclipse_timing_planets",
+           "orbital_brightness_planets",
            "ask")
 MAX_CONJUNCTION_DAYS = 366
 MAX_COMET_DAYS = 366
@@ -1086,6 +1091,58 @@ _SOURCES = {
         "the unbounded pscomppars selection is "
         "oversize against the sealed 1MB rung "
         "cap, named not claimed, cap not raised",
+    "transit_timing_planets":
+        "NASA Exoplanet Archive pscomppars TAP "
+        "(keyless) planets with discovery method "
+        "Transit Timing Variations: planet/host "
+        "names, discovery method, orbital period, "
+        "distance and discovery year as published, "
+        "nulls stay null; rows are sorted by "
+        "distance here because TAP top-N ordering "
+        "is not trusted, light-year distance and "
+        "nearest planet derived here, labelled "
+        "derived; discovery method is a catalog "
+        "label, timing variations are not proof of "
+        "habitability, and a transit timing page "
+        "is not a planet census; the unbounded "
+        "pscomppars selection is bounded by the "
+        "sealed 1MB rung cap, cap not raised, "
+        "oversize would fail named at the rung",
+    "eclipse_timing_planets":
+        "NASA Exoplanet Archive pscomppars TAP "
+        "(keyless) planets with discovery method "
+        "Eclipse Timing Variations: planet/host "
+        "names, discovery method, orbital period, "
+        "distance and discovery year as published, "
+        "nulls stay null; rows are sorted by "
+        "distance here because TAP top-N ordering "
+        "is not trusted, light-year distance and "
+        "nearest planet derived here, labelled "
+        "derived; discovery method is a catalog "
+        "label, eclipse timing is not proof of a "
+        "surface, and an eclipse timing page is "
+        "not a planet census; the unbounded "
+        "pscomppars selection is bounded by the "
+        "sealed 1MB rung cap, cap not raised, "
+        "oversize would fail named at the rung",
+    "orbital_brightness_planets":
+        "NASA Exoplanet Archive pscomppars TAP "
+        "(keyless) planets with discovery method "
+        "Orbital Brightness Modulation: "
+        "planet/host names, discovery method, "
+        "orbital period, distance and discovery "
+        "year as published, nulls stay null; rows "
+        "are sorted by distance here because TAP "
+        "top-N ordering is not trusted, light-year "
+        "distance and nearest planet derived here, "
+        "labelled derived; discovery method is a "
+        "catalog label, brightness modulation is "
+        "not proof of habitability, and an orbital "
+        "brightness page is not a planet census; "
+        "the unbounded pscomppars selection is "
+        "bounded by the sealed 1MB rung cap, cap "
+        "not raised, oversize would fail named at "
+        "the rung",
 }
 _RUNGS = {
     "iss": "celestrak.org/NORAD/elements/gp.php?CATNR=25544",
@@ -1346,6 +1403,18 @@ _RUNGS = {
     "astrometry_planets":
         "exoplanetarchive.ipac.caltech.edu/TAP/sync"
         "?query=pscomppars+discoverymethod=Astrometry",
+    "transit_timing_planets":
+        "exoplanetarchive.ipac.caltech.edu/TAP/sync"
+        "?query=pscomppars+discoverymethod="
+        "Transit+Timing+Variations",
+    "eclipse_timing_planets":
+        "exoplanetarchive.ipac.caltech.edu/TAP/sync"
+        "?query=pscomppars+discoverymethod="
+        "Eclipse+Timing+Variations",
+    "orbital_brightness_planets":
+        "exoplanetarchive.ipac.caltech.edu/TAP/sync"
+        "?query=pscomppars+discoverymethod="
+        "Orbital+Brightness+Modulation",
 }
 
 
@@ -11085,6 +11154,106 @@ def _astrometry_planets(limit, fetch, now, evidence):
             "astrometry_planets", now, evidence)}
 
 
+def _discovery_method_planets(action, method, label,
+                              limit, fetch, now, evidence):
+    columns = ("pl_name,hostname,discoverymethod,"
+               "pl_orbper,sy_dist,disc_year")
+    adql = (f"select {columns} from pscomppars "
+            f"where discoverymethod = '{method}'")
+    qs = urllib.parse.urlencode(
+        {"query": adql, "format": "json"})
+    data = fetch(
+        "https://exoplanetarchive.ipac.caltech.edu/"
+        f"TAP/sync?{qs}")
+    if not isinstance(data, list) or not data:
+        raise ValueError(
+            f"{label} planets rung returned no rows")
+    rows = []
+    skipped_malformed = 0
+    for raw in data:
+        if not isinstance(raw, dict) or not isinstance(
+                raw.get("pl_name"), str) \
+                or not raw.get("pl_name"):
+            skipped_malformed += 1
+            continue
+        year = raw.get("disc_year")
+        dist_pc = _to_float(raw.get("sy_dist"))
+        rows.append({
+            "planet_name": raw["pl_name"],
+            "hostname": raw.get("hostname")
+                if isinstance(raw.get("hostname"), str)
+                and raw.get("hostname") else None,
+            "discovery_method": raw.get("discoverymethod")
+                if isinstance(
+                    raw.get("discoverymethod"), str)
+                and raw.get("discoverymethod") else None,
+            "orbital_period_days":
+                _to_float(raw.get("pl_orbper")),
+            "distance_pc": dist_pc,
+            "distance_ly_derived": (
+                round(dist_pc * PC_LY, 2)
+                if dist_pc is not None else None),
+            "discovery_year": year
+                if isinstance(year, int)
+                and not isinstance(year, bool) else None,
+            "provenance": _prov(action, now, evidence)})
+    if not rows:
+        raise ValueError(
+            f"{label} planets rung returned no rows")
+    rows.sort(key=lambda r: (
+        r["distance_pc"] is None,
+        r["distance_pc"] or 0.0, r["planet_name"]))
+    page = rows[:limit]
+    return {
+        "ok": True, "action": action,
+        "count": len(page), "matched_rows": len(rows),
+        "page_cap": limit,
+        "more_named": len(rows) > len(page),
+        "skipped_malformed_rows": skipped_malformed,
+        "latest": page[-1] if page else None,
+        "nearest_derived": rows[0]["planet_name"],
+        "rows": page,
+        "note": "NASA Exoplanet Archive pscomppars "
+                f"planets with discovery method "
+                f"{method} as published; nulls stay "
+                "null; rows are sorted by distance "
+                "here because TAP top-N ordering "
+                "is not trusted, and light-year "
+                "distance and nearest planet are "
+                "derived here and labelled "
+                "derived; discovery method is a "
+                "catalog label, not proof of "
+                "habitability or a surface, and a "
+                f"{label} page is not a planet "
+                "census; the unbounded pscomppars "
+                "selection is bounded by the sealed "
+                "1MB rung cap, cap not raised, "
+                "oversize would fail named at the "
+                "rung, named not claimed",
+        "provenance": _prov(action, now, evidence)}
+
+
+def _transit_timing_planets(limit, fetch, now, evidence):
+    return _discovery_method_planets(
+        "transit_timing_planets",
+        "Transit Timing Variations", "transit timing",
+        limit, fetch, now, evidence)
+
+
+def _eclipse_timing_planets(limit, fetch, now, evidence):
+    return _discovery_method_planets(
+        "eclipse_timing_planets",
+        "Eclipse Timing Variations", "eclipse timing",
+        limit, fetch, now, evidence)
+
+
+def _orbital_brightness_planets(limit, fetch, now, evidence):
+    return _discovery_method_planets(
+        "orbital_brightness_planets",
+        "Orbital Brightness Modulation",
+        "orbital brightness", limit, fetch, now, evidence)
+
+
 def parse_ask(text: str) -> dict[str, Any]:
     t = " ".join((text or "").strip().split())
     if not t:
@@ -11306,6 +11475,33 @@ def parse_ask(text: str) -> dict[str, Any]:
     if re.search(r"\b(astrometry planets|"
                  r"astrometric planets)\b", low):
         out = {"action": "astrometry_planets",
+               "limit": 10}
+        m = re.search(r"(\d+)\s+rows?", low)
+        if m:
+            out["limit"] = int(m.group(1))
+        return out
+    if re.search(r"\b(transit timing planets|"
+                 r"transit timing variation planets|"
+                 r"ttv planets)\b", low):
+        out = {"action": "transit_timing_planets",
+               "limit": 10}
+        m = re.search(r"(\d+)\s+rows?", low)
+        if m:
+            out["limit"] = int(m.group(1))
+        return out
+    if re.search(r"\b(eclipse timing planets|"
+                 r"eclipse timing variation planets|"
+                 r"etv planets)\b", low):
+        out = {"action": "eclipse_timing_planets",
+               "limit": 10}
+        m = re.search(r"(\d+)\s+rows?", low)
+        if m:
+            out["limit"] = int(m.group(1))
+        return out
+    if re.search(r"\b(orbital brightness planets|"
+                 r"orbital brightness modulation planets|"
+                 r"brightness modulation planets)\b", low):
+        out = {"action": "orbital_brightness_planets",
                "limit": 10}
         m = re.search(r"(\d+)\s+rows?", low)
         if m:
@@ -12260,6 +12456,12 @@ def space_observatory(
                              MAX_LIMIT,
                          "astrometry_planets_page_cap":
                              MAX_LIMIT,
+                         "transit_timing_planets_page_cap":
+                             MAX_LIMIT,
+                         "eclipse_timing_planets_page_cap":
+                             MAX_LIMIT,
+                         "orbital_brightness_planets_page_cap":
+                             MAX_LIMIT,
                          "observing_plan_kinds":
                              list(_PLAN_KINDS),
                          "pass_hours": f"1..{MAX_PASS_HOURS}",
@@ -12935,6 +13137,15 @@ def space_observatory(
         if action == "astrometry_planets":
             return _astrometry_planets(
                 limit_v, fetch, now, evidence)
+        if action == "transit_timing_planets":
+            return _transit_timing_planets(
+                limit_v, fetch, now, evidence)
+        if action == "eclipse_timing_planets":
+            return _eclipse_timing_planets(
+                limit_v, fetch, now, evidence)
+        if action == "orbital_brightness_planets":
+            return _orbital_brightness_planets(
+                limit_v, fetch, now, evidence)
         if action == "launches":
             return _launches(limit_v, fetch, now, evidence)
         if action == "neo":
@@ -13208,6 +13419,15 @@ def space_observatory(
                      5, fetch, now, evidence)),
                 ("astrometry_planets",
                  lambda: _astrometry_planets(
+                     5, fetch, now, evidence)),
+                ("transit_timing_planets",
+                 lambda: _transit_timing_planets(
+                     5, fetch, now, evidence)),
+                ("eclipse_timing_planets",
+                 lambda: _eclipse_timing_planets(
+                     5, fetch, now, evidence)),
+                ("orbital_brightness_planets",
+                 lambda: _orbital_brightness_planets(
                      5, fetch, now, evidence)),
             )
             for name, lane in lanes:
@@ -13509,6 +13729,9 @@ def register(registry: Any) -> None:
             "'temperate planets', "
             "'multiplanet systems', "
             "'small body group pha', "
+            "'transit timing planets', "
+            "'eclipse timing planets', "
+            "'orbital brightness planets', "
             "'asteroids near earth', 'space weather', "
             "'exoplanets for TRAPPIST-1'. Actions: status|"
             "sources|iss|launches|neo|solar|exoplanet|sky_brief|"
@@ -13572,7 +13795,10 @@ def register(registry: Any) -> None:
             "super_earth_planets|imaged_planets|"
             "microlensing_planets|"
             "pulsar_timing_planets|"
-            "astrometry_planets|ask."),
+            "astrometry_planets|"
+            "transit_timing_planets|"
+            "eclipse_timing_planets|"
+            "orbital_brightness_planets|ask."),
         capability=Capability.NET_OUT,
         action_capabilities={
             "status": Capability.MEM_READ,
@@ -13685,6 +13911,10 @@ def register(registry: Any) -> None:
             "microlensing_planets": Capability.NET_OUT,
             "pulsar_timing_planets": Capability.NET_OUT,
             "astrometry_planets": Capability.NET_OUT,
+            "transit_timing_planets": Capability.NET_OUT,
+            "eclipse_timing_planets": Capability.NET_OUT,
+            "orbital_brightness_planets":
+                Capability.NET_OUT,
             "ask": Capability.NET_OUT,
         },
         needs_brain=False,
@@ -13787,7 +14017,10 @@ def register(registry: Any) -> None:
                         "space.imaged_planets",
                         "space.microlensing_planets",
                         "space.pulsar_timing_planets",
-                        "space.astrometry_planets"],
+                        "space.astrometry_planets",
+                        "space.transit_timing_planets",
+                        "space.eclipse_timing_planets",
+                        "space.orbital_brightness_planets"],
             "cost": ["network", "local"],
             "latency": ["network", "local"],
             "idempotency": "true",
@@ -13868,7 +14101,10 @@ def register(registry: Any) -> None:
                       "imaged_planets|"
                       "microlensing_planets|"
                       "pulsar_timing_planets|"
-                      "astrometry_planets|ask",
+                      "astrometry_planets|"
+                      "transit_timing_planets|"
+                      "eclipse_timing_planets|"
+                      "orbital_brightness_planets|ask",
             "query": "str — exoplanet host/planet search, "
                      "satellite alias, planet name, eclipse "
                      "kind solar|lunar, star/constellation/"
