@@ -531,3 +531,73 @@ class DelegationTests(unittest.TestCase):
         status = review.code_review(action="status")
         self.assertIn("delegate", status["actions"])
         self.assertEqual(status["caps"]["concurrency"], 8)
+
+
+class AuditWatchTests(unittest.TestCase):
+    def _outputs(self):
+        rev = review.code_review(action="review",
+                                 files=json.dumps(FILES),
+                                 head_sha="head123")
+        dele = review.code_review(action="delegate",
+                                  files=json.dumps(FILES),
+                                  head_sha="head123")
+        plan = review.code_review(
+            action="post_plan", files=json.dumps(FILES),
+            head_sha="head123",
+            comments=json.dumps(rev["comments"]))
+        return [rev, dele, plan]
+
+    def test_audit_recounts_zeroes_hashes(self):
+        out = review.audit_receipts(self._outputs())
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["receipt"]["silent_skips_total"], 0)
+        self.assertEqual(
+            out["receipt"]["silent_skips_recounted_total"], 0)
+        self.assertEqual(out["receipt"]["silent_drops_total"], 0)
+        self.assertEqual(out["receipt"]["critical"], 0)
+        self.assertFalse(out["receipt"]["gating_authorized"])
+        self.assertFalse(out["receipt"]["fixed_claimed"])
+
+    def test_audit_flags_silent_skip_and_tamper(self):
+        rev = self._outputs()[0]
+        rev["receipt"]["selection"]["silent_skips"] = 2
+        out = review.audit_receipts([rev])
+        kinds = {f["kind"] for f in out["findings"]}
+        self.assertIn("silent_skip_present", kinds)
+        self.assertIn("receipt_hash_mismatch", kinds)
+
+    def test_audit_flags_claims_and_nulls_not_zero_filled(self):
+        out = review.audit_receipts(
+            [{"receipt": {"gating_authorized": True,
+                          "external_post_claimed": True,
+                          "live": True}}])
+        kinds = {f["kind"] for f in out["findings"]}
+        self.assertTrue({"gating_claimed", "external_post_claimed",
+                         "live_claimed"} <= kinds)
+        self.assertIsNone(out["receipt"]["silent_skips_total"])
+
+    def test_watch_sealed_thresholds_and_plain_words(self):
+        clean = review.code_review(
+            query="watch these review receipts",
+            receipts=json.dumps(self._outputs()))
+        self.assertEqual(clean["events"][0]["kind"],
+                         "within_thresholds")
+        dirty = review.watch_receipts(
+            [{"receipt": {"selection": {"silent_skips": 1},
+                          "gating_authorized": True}}])
+        kinds = {e["kind"] for e in dirty["events"]}
+        self.assertIn("silent_skips_total_over_threshold", kinds)
+        self.assertIn("critical_over_threshold", kinds)
+        self.assertFalse(dirty["receipt"]["fixed_claimed"])
+        status = review.code_review(action="status")
+        self.assertIn("audit", status["actions"])
+        self.assertIn("watch", status["actions"])
+
+    def test_audit_caps_and_secret_refused_no_echo(self):
+        many = [{"receipt": {}}] * (review.MAX_RECEIPTS + 1)
+        self.assertFalse(review.audit_receipts(many)["ok"])
+        secret = [{"receipt": {"note":
+                    "api_key = 'supersecretvalue123'"}}]
+        out = review.audit_receipts(secret)
+        self.assertFalse(out["ok"])
+        self.assertNotIn("supersecretvalue123", json.dumps(out))

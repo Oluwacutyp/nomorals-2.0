@@ -50,6 +50,11 @@ What is deterministic here, exactly as upstream splits it:
   deterministic summary. Nothing posts unless a poster is injected
   by the host and authorization is strict-bool True; the receipt
   never claims an external post happened.
+- Receipts are audited, not trusted: the audit recounts silent
+  skips/drops from review/delegate/post_plan receipts, re-derives
+  receipt hashes, and flags any gating/live/external-post claim;
+  the watch seals zero-tolerance thresholds over that audit.
+  Missing fields stay null, never zero-filled.
 - The real-corpus schema is labelled before it is measured: every
   entry carries provenance (who labelled it, when, from where),
   an exact head, and a real-vs-fixture label. Fixture entries never
@@ -78,7 +83,7 @@ __all__ = ["register", "code_review", "select_files", "group_files",
            "measure_precision_recall", "deterministic_checks",
            "reflect_comments", "validate_corpus", "measure_corpus",
            "root_cause_groups", "posting_summary_plan",
-           "llm_delegation"]
+           "llm_delegation", "audit_receipts", "watch_receipts"]
 
 MAX_FILES = 200
 MAX_DIFF_CHARS = 200_000
@@ -92,6 +97,7 @@ MAX_CORPUS_EXPECTED = 5000
 MAX_CONCURRENCY = 8
 MAX_TOKEN_BUDGET_PER_GROUP = 200_000
 MAX_TOTAL_TOKEN_BUDGET = 2_000_000
+MAX_RECEIPTS = 200
 DEFAULT_TOKEN_BUDGET_PER_GROUP = 32_000
 DEFAULT_TOTAL_TOKEN_BUDGET = 256_000
 SEVERITY_RANK = {"low": 1, "medium": 2, "high": 3, "critical": 4}
@@ -1096,6 +1102,158 @@ def llm_delegation(files: list[dict[str, Any]],
             "receipt": receipt, "gating_authorized": False}
 
 
+
+def _receipt_of(item: Any) -> dict[str, Any]:
+    if isinstance(item, dict) and isinstance(item.get("receipt"), dict):
+        return item["receipt"]
+    return item if isinstance(item, dict) else {}
+
+
+def audit_receipts(receipts: list[dict[str, Any]]) -> dict[str, Any]:
+    """Read-only audit over review/delegate/post_plan receipts.
+
+    Recounts silent skips (selection) and silent drops
+    (reflection/root-cause) instead of trusting the claimed
+    zeroes, re-derives receipt hashes where the receipt is
+    self-contained, and treats any gating/live/external-post
+    claim as critical — this organ never earns those by receipt.
+    Fields a receipt does not carry stay null in the recount,
+    never zero-filled. Secret-bearing receipt text is refused
+    without echo.
+    """
+    if len(receipts) > MAX_RECEIPTS:
+        return _err("refused",
+                    f"receipts over cap {MAX_RECEIPTS}: "
+                    f"{len(receipts)}")
+    if _SECRET_CONTENT.search(json.dumps(receipts, default=str)):
+        return _err("refused",
+                    "secret-bearing receipt refused, not echoed")
+    findings: list[dict[str, Any]] = []
+    rows: list[dict[str, Any]] = []
+    for index, item in enumerate(receipts):
+        receipt = _receipt_of(item)
+        outer = item if isinstance(item, dict) else {}
+        selection = receipt.get("selection") \
+            if isinstance(receipt.get("selection"), dict) else receipt
+        reflection = receipt.get("reflection") \
+            if isinstance(receipt.get("reflection"), dict) else {}
+        skips = selection.get("silent_skips")
+        drops = reflection.get("silent_drops",
+                               receipt.get("silent_drops"))
+        # Recount selection accounting from the lists themselves.
+        recounted_skips = None
+        included, excluded = (selection.get("included"),
+                              selection.get("excluded"))
+        total = selection.get("total_files")
+        if isinstance(included, list) and isinstance(excluded, list) \
+                and isinstance(total, int):
+            recounted_skips = total - len(included) - len(excluded)
+        recounted_drops = None
+        if all(isinstance(reflection.get(k), int)
+               for k in ("input", "accounted")):
+            recounted_drops = (reflection["input"]
+                               - reflection["accounted"])
+        row = {"index": index,
+               "silent_skips": skips if isinstance(skips, int)
+               else None,
+               "silent_skips_recounted": recounted_skips,
+               "silent_drops": drops if isinstance(drops, int)
+               else None,
+               "silent_drops_recounted": recounted_drops,
+               "head_sha": receipt.get("head_sha") or None}
+        rows.append(row)
+        def flag(kind: str, severity: str) -> None:
+            findings.append({"index": index, "kind": kind,
+                             "severity": severity})
+        if (isinstance(skips, int) and skips > 0) or \
+                (recounted_skips is not None and recounted_skips > 0):
+            flag("silent_skip_present", "critical")
+        if (isinstance(drops, int) and drops > 0) or \
+                (recounted_drops is not None and recounted_drops > 0):
+            flag("silent_drop_present", "critical")
+        if isinstance(skips, int) and recounted_skips is not None \
+                and skips != recounted_skips:
+            flag("silent_skips_recount_mismatch", "critical")
+        if outer.get("gating_authorized") is True or \
+                receipt.get("gating_authorized") is True:
+            flag("gating_claimed", "critical")
+        if receipt.get("external_post_claimed") is True:
+            flag("external_post_claimed", "critical")
+        if outer.get("live") is True or receipt.get("live") is True:
+            flag("live_claimed", "critical")
+        claimed_hash = receipt.get("receipt_sha256")
+        if isinstance(claimed_hash, str):
+            body = {k: v for k, v in receipt.items()
+                    if k != "receipt_sha256"}
+            if _sha(body) != claimed_hash:
+                # Delegation receipts hash groups_detail too, which
+                # the receipt alone does not carry: unverifiable
+                # from the receipt, named — not a mismatch claim.
+                if "brain_route" in receipt and "groups" in receipt:
+                    flag("receipt_hash_unverifiable_from_receipt",
+                         "medium")
+                else:
+                    flag("receipt_hash_mismatch", "critical")
+        if not receipt:
+            flag("empty_receipt", "high")
+    def _total(key: str) -> int | None:
+        values = [r[key] for r in rows if r[key] is not None]
+        return sum(values) if values else None
+    receipt = {"receipts": len(receipts),
+               "silent_skips_total": _total("silent_skips"),
+               "silent_skips_recounted_total":
+                   _total("silent_skips_recounted"),
+               "silent_drops_total": _total("silent_drops"),
+               "silent_drops_recounted_total":
+                   _total("silent_drops_recounted"),
+               "findings": len(findings),
+               "critical": sum(1 for f in findings
+                               if f["severity"] == "critical"),
+               "fixture": True, "live": False,
+               "gating_authorized": False, "fixed_claimed": False}
+    receipt["audit_sha256"] = _sha({"rows": rows,
+                                    "findings": findings,
+                                    "receipt": receipt})
+    return {"ok": True, "rows": rows, "findings": findings,
+            "receipt": receipt, "gating_authorized": False}
+
+
+#: Sealed watch thresholds: zero tolerance, not caller-tunable.
+WATCH_THRESHOLDS = {"silent_skips_total": 0,
+                    "silent_drops_total": 0, "critical": 0}
+
+
+def watch_receipts(receipts: list[dict[str, Any]]) -> dict[str, Any]:
+    """Sealed-threshold watch over the receipt audit.
+
+    Events are a closed set derived from the audit recount;
+    watching never fixes anything and never authorizes gating.
+    """
+    audited = audit_receipts(receipts)
+    if not audited.get("ok"):
+        return audited
+    totals = audited["receipt"]
+    events = []
+    for key, limit in WATCH_THRESHOLDS.items():
+        value = totals.get(key)
+        if value is not None and value > limit:
+            events.append({"kind": f"{key}_over_threshold",
+                           "value": value, "threshold": limit})
+    if not events and totals["receipts"]:
+        events.append({"kind": "within_thresholds",
+                       "value": None, "threshold": None})
+    receipt = {"receipts": totals["receipts"],
+               "thresholds": dict(WATCH_THRESHOLDS),
+               "events": len(events),
+               "audit_sha256": totals["audit_sha256"],
+               "fixture": True, "live": False,
+               "gating_authorized": False, "fixed_claimed": False}
+    receipt["watch_sha256"] = _sha({"events": events,
+                                    "receipt": receipt})
+    return {"ok": True, "events": events, "audit": audited,
+            "receipt": receipt, "gating_authorized": False}
+
+
 def run_canary() -> dict[str, Any]:
     selection = select_files(_CANARY_FILES)
     comments = deterministic_checks(
@@ -1130,7 +1288,7 @@ def code_review(action: str = "status", query: str = "",
                 include: Any = None, exclude: Any = None,
                 corpus: Any = None, min_severity: str = "low",
                 categories: Any = None, poster: Any = None,
-                authorize: Any = False, brain_route: str = "",
+                authorize: Any = False, brain_route: str = "", receipts: Any = None,
                 reviewer: Any = None, concurrency: Any = 8,
                 token_budget_per_group: Any = 32_000,
                 total_token_budget: Any = 256_000
@@ -1139,7 +1297,9 @@ def code_review(action: str = "status", query: str = "",
     action = (action or "status").strip().lower()
     if query and action == "status":
         q = query.lower()
-        for word, mapped in (("delegate", "delegate"),
+        for word, mapped in (("watch", "watch"),
+                             ("audit", "audit"),
+                             ("delegate", "delegate"),
                              ("llm delegation", "delegate"),
                              ("posting summary", "post_plan"),
                              ("root cause", "root_cause"),
@@ -1161,7 +1321,8 @@ def code_review(action: str = "status", query: str = "",
                 "actions": ["status", "select", "group", "rules",
                             "plan", "anchor", "review", "canary",
                             "measure", "reflect", "corpus", "root_cause",
-                            "post_plan", "delegate"],
+                            "post_plan", "delegate", "audit",
+                            "watch"],
                 "llm_picks_files": False, "llm_grouping": False,
                 "gating_authorized": False, "live": False,
                 "caps": {"files": MAX_FILES,
@@ -1171,12 +1332,24 @@ def code_review(action: str = "status", query: str = "",
                          "corpus_entries": MAX_CORPUS_ENTRIES,
                          "corpus_expected": MAX_CORPUS_EXPECTED,
                          "concurrency": MAX_CONCURRENCY,
+                         "receipts": MAX_RECEIPTS,
                          "token_budget_per_group":
                              MAX_TOKEN_BUDGET_PER_GROUP,
                          "total_token_budget":
                              MAX_TOTAL_TOKEN_BUDGET}}
     if action == "canary":
         return run_canary()
+    if action in ("audit", "watch"):
+        receipt_list = _parse_json_list(receipts, "receipts")
+        if isinstance(receipt_list, dict):
+            return receipt_list
+        if not receipt_list:
+            return _err("bad_input",
+                        f"action {action!r} needs receipts: JSON "
+                        "list of review/delegate/post_plan outputs "
+                        "or receipts")
+        fn = audit_receipts if action == "audit" else watch_receipts
+        return {**fn(receipt_list), "fixture": True, "live": False}
     file_list = _parse_json_list(files, "files")
     if isinstance(file_list, dict):
         return file_list
@@ -1332,7 +1505,11 @@ def register(registry: Any) -> None:
             "injected poster only, no external post claimed), and "
             "an LLM delegation receipt (isolated per-group contexts, "
             "budget/concurrency caps, brain route named or rung "
-            "down, LLM outputs scope-checked, reflected, anchored). "
+            "down, LLM outputs scope-checked, reflected, anchored), "
+            "and audit/watch receipts over review outputs "
+            "(silent skips/drops recounted, hashes re-derived, "
+            "gating/live/external-post claims critical, sealed "
+            "zero thresholds). "
             "The LLM never picks files; gating_authorized "
             "is False until measured on a real corpus at team-agreed "
             "thresholds. Plain words: 'review this diff', 'run the "
@@ -1347,7 +1524,8 @@ def register(registry: Any) -> None:
             for name in ("status", "select", "group", "rules", "plan",
                          "anchor", "review", "canary", "measure",
                          "reflect", "corpus", "root_cause",
-                         "post_plan", "delegate")},
+                         "post_plan", "delegate", "audit",
+                         "watch")},
         needs_brain=False,
         annotations={"idempotent": True, "open_world": False},
         metadata={"graph": {
@@ -1363,7 +1541,7 @@ def register(registry: Any) -> None:
         parameters={
             "action": "str — status|select|group|rules|plan|anchor|"
                       "review|canary|measure|reflect|corpus|"
-                      "root_cause|post_plan|delegate",
+                      "root_cause|post_plan|delegate|audit|watch",
             "query": "str — plain words, e.g. 'run the review canary'",
             "files": "JSON list — [{path, diff, status?, binary?}]",
             "rules": "JSON list — caller [{id, glob, rule}], first "
@@ -1382,13 +1560,17 @@ def register(registry: Any) -> None:
             "concurrency": "int — delegation concurrency cap 1..8",
             "token_budget_per_group": "int — per-group token cap",
             "total_token_budget": "int — total token cap",
+            "receipts": "JSON list — review/delegate/post_plan "
+                        "outputs or receipts for audit/watch",
         },
         examples=["review this diff", "run the review canary",
                   "measure review precision and recall",
                   "reflect and dedupe these review comments",
                   "measure the labelled review corpus",
                   "posting summary for this diff",
-                  "delegate this review to the llm"],
+                  "delegate this review to the llm",
+                  "audit these review receipts",
+                  "watch these review receipts"],
     )
     def code_review_tool(action: str = "status", query: str = "",
                          files: str = "", rules: str = "",
@@ -1397,7 +1579,7 @@ def register(registry: Any) -> None:
                          expected_head_sha: str = "",
                          corpus: str = "",
                          min_severity: str = "low",
-                         brain_route: str = "",
+                         brain_route: str = "", receipts: str = "",
                          concurrency: int = 8,
                          token_budget_per_group: int = 32_000,
                          total_token_budget: int = 256_000
@@ -1407,7 +1589,7 @@ def register(registry: Any) -> None:
                            expected=expected, head_sha=head_sha,
                            expected_head_sha=expected_head_sha,
                            corpus=corpus, min_severity=min_severity,
-                           brain_route=brain_route,
+                           brain_route=brain_route, receipts=receipts,
                            concurrency=concurrency,
                            token_budget_per_group=(
                                token_budget_per_group),
