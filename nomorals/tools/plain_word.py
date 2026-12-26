@@ -42,10 +42,12 @@ import hashlib
 import json
 import math
 import re
+from datetime import datetime, timezone
 from collections import Counter
 from typing import Any
 
 __all__ = ["authorized_goal_execution",
+           "learned_chain_lifecycle",
            "learned_chain_reuse_audit",
            "plain_chain_spec_fingerprint",
            "brain_validate_dry_run", "compile_intent",
@@ -1559,6 +1561,324 @@ def learned_chain_reuse_audit(
     return audit
 
 
+_LIFECYCLE_POLICY = {
+    "promote_min_successes": 3,
+    "retire_min_failures": 2,
+    "max_failure_rate": 0.34,
+    "stale_days": 180,
+}
+
+
+def _lifecycle_policy(policy: Any) -> dict[str, Any] | None:
+    if policy is None:
+        return dict(_LIFECYCLE_POLICY)
+    if not isinstance(policy, dict) \
+            or set(policy) - set(_LIFECYCLE_POLICY):
+        return None
+    merged = dict(_LIFECYCLE_POLICY)
+    merged.update(policy)
+    for key in ("promote_min_successes", "retire_min_failures",
+                "stale_days"):
+        value = merged[key]
+        if isinstance(value, bool) or not isinstance(value, int) \
+                or not 1 <= value <= 100000:
+            return None
+    rate = merged["max_failure_rate"]
+    if isinstance(rate, bool) \
+            or not isinstance(rate, (int, float)) \
+            or not math.isfinite(rate) or not 0 <= rate <= 1:
+        return None
+    merged["max_failure_rate"] = float(rate)
+    return merged
+
+
+def _parse_time(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str) and value.strip():
+        try:
+            parsed = datetime.fromisoformat(
+                value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    else:
+        return None
+    if parsed.tzinfo is None:
+        return None
+    return parsed.astimezone(timezone.utc)
+
+
+def learned_chain_lifecycle(
+        plan: Any, specs: Any, learned_store: Any = None,
+        goal: str = "", have: Any = (), authorize: Any = False,
+        policy: Any = None, as_of: Any = None) -> dict[str, Any]:
+    """Propose learned-chain promotion, quarantine or retirement.
+
+    Proposal-only: this never mutates a store, executes a chain,
+    authorizes reuse, or applies promotion/retirement. Promotion
+    to preferred requires the PR90 reuse audit to pass, the
+    success threshold, zero failures, and proven freshness at an
+    explicit ``as_of``. Intrinsic defects (spec drift, recorded
+    failures, staleness, stored values, duplicate identity,
+    missing provenance/fingerprint) propose retirement or
+    quarantine; a chain/goal/have mismatch alone is only
+    not-applicable to this plan, never global retirement.
+    Strict ``authorize=True`` makes the receipt actionable for a
+    host/brain applier; it still applies nothing here.
+    """
+    if not isinstance(authorize, bool):
+        return _err("bad_input",
+                    "authorize must be a strict boolean")
+    rules = _lifecycle_policy(policy)
+    if rules is None:
+        return _err("bad_input",
+                    "policy must be an object with only "
+                    "promote_min_successes/retire_min_failures/"
+                    "max_failure_rate/stale_days, integer "
+                    "thresholds >= 1 and rate in 0..1")
+    as_of_dt = _parse_time(as_of) if as_of is not None else None
+    if as_of is not None and as_of_dt is None:
+        return _err("bad_input",
+                    "as_of must be a timezone-aware ISO timestamp")
+    audit = learned_chain_reuse_audit(
+        plan, specs, learned_store=learned_store, goal=goal,
+        have=have)
+    if not audit.get("ok"):
+        return audit
+    entries, store_error = _learned_entries(learned_store)
+    seen_ids: dict[str, int] = {}
+    for entry in entries or []:
+        if isinstance(entry, dict):
+            learned_id = entry.get("learned_id") or entry.get("id")
+            if isinstance(learned_id, str) and learned_id:
+                seen_ids[learned_id] = seen_ids.get(learned_id, 0) + 1
+    decisions: list[dict[str, Any]] = []
+    for index, entry in enumerate(entries or []):
+        reasons: list[dict[str, str]] = []
+        retire: list[dict[str, str]] = []
+        quarantine: list[dict[str, str]] = []
+        if not isinstance(entry, dict):
+            decisions.append({
+                "index": index, "learned_id": None,
+                "decision": "quarantine", "actionable": authorize,
+                "applied": False, "successes": None,
+                "failures": None, "failure_rate": None,
+                "age_days": None,
+                "reasons": [{"kind": "entry_malformed",
+                             "detail": "learned entry must be "
+                                       "an object"}]})
+            continue
+        learned_id = entry.get("learned_id") or entry.get("id")
+        if not isinstance(learned_id, str) or not learned_id:
+            quarantine.append({"kind": "learned_id_missing",
+                               "detail": "no stable learned_id"})
+            learned_id = None
+        elif seen_ids.get(learned_id, 0) > 1:
+            quarantine.append({
+                "kind": "learned_id_duplicate",
+                "detail": "identity ambiguous; quarantine until "
+                          "the store is deduplicated"})
+        entry_chain = _learned_chain(entry)
+        applicable = entry_chain == audit["brain_chain"] \
+            and entry.get("goal") == audit["goal"]
+        learned_have = entry.get("have") or entry.get(
+            "starting_artifacts") or []
+        if applicable and isinstance(learned_have, (list, tuple)) \
+                and all(isinstance(h, str) for h in learned_have) \
+                and not set(learned_have) <= set(audit["have"]):
+            applicable = False
+        if entry.get("status") != "completed" \
+                or entry.get("goal_reached") is not True:
+            quarantine.append({
+                "kind": "not_completed_goal_reached",
+                "detail": "only completed goal-reached exact "
+                          "executions can be promoted"})
+        provenance = [entry.get(key) for key in (
+            "goal_execution_id", "execution_id", "plan_id")]
+        if not all(isinstance(v, str) and v for v in provenance):
+            quarantine.append({
+                "kind": "provenance_missing",
+                "detail": "execution provenance incomplete"})
+        fingerprint = entry.get("spec_fingerprint") \
+            or entry.get("registry_fingerprint") \
+            or entry.get("chain_spec_fingerprint")
+        if not isinstance(fingerprint, str) or not fingerprint:
+            quarantine.append({
+                "kind": "spec_drift_unproven",
+                "detail": "no spec fingerprint; drift cannot "
+                          "be ruled out"})
+        elif applicable and fingerprint != audit["spec_fingerprint"]:
+            retire.append({
+                "kind": "spec_drift",
+                "detail": "registry contracts changed since "
+                          "learning; retire and re-learn"})
+        successes = entry.get("successes", entry.get(
+            "success_count", entry.get("count")))
+        failures = entry.get("failures", entry.get(
+            "failure_count", 0))
+        counts_ok = not isinstance(successes, bool) \
+            and isinstance(successes, int) and successes >= 1 \
+            and not isinstance(failures, bool) \
+            and isinstance(failures, int) and failures >= 0
+        if not counts_ok:
+            quarantine.append({
+                "kind": "record_invalid",
+                "detail": "successes/failures must be clean "
+                          "integers, successes >= 1"})
+            successes_out = failures_out = None
+            failure_rate = None
+        else:
+            successes_out, failures_out = successes, failures
+            total = successes + failures
+            failure_rate = failures / total if total else None
+            if failures >= rules["retire_min_failures"] or (
+                    total >= 3 and failure_rate is not None
+                    and failure_rate > rules["max_failure_rate"]):
+                retire.append({
+                    "kind": "failure_record",
+                    "detail": f"{failures} failure(s) in {total} "
+                              "recorded runs crosses the "
+                              "retirement policy"})
+            elif failures:
+                quarantine.append({
+                    "kind": "failure_recorded",
+                    "detail": "recorded failure; trust must be "
+                              "re-earned before promotion"})
+        if _contains_learned_values(entry):
+            quarantine.append({
+                "kind": "values_present",
+                "detail": "stored caller/runner values or "
+                          "secret-shaped keys; values withheld"})
+        stamp = None
+        for key in ("last_success_at", "last_used_at",
+                    "updated_at", "learned_at"):
+            if entry.get(key) is not None:
+                stamp = _parse_time(entry.get(key))
+                if stamp is None:
+                    quarantine.append({
+                        "kind": "timestamp_malformed",
+                        "detail": f"{key} is not a timezone-aware "
+                                  "ISO timestamp"})
+                break
+        age_days = None
+        if stamp is not None and as_of_dt is not None:
+            age_days = (as_of_dt - stamp).total_seconds() / 86400
+            if age_days < 0:
+                quarantine.append({
+                    "kind": "timestamp_future",
+                    "detail": "learned timestamp is after as_of"})
+            elif age_days > rules["stale_days"]:
+                retire.append({
+                    "kind": "stale",
+                    "detail": f"age {age_days:.1f} days exceeds "
+                              f"stale_days {rules['stale_days']}"})
+        reusable = applicable and not retire and not quarantine \
+            and not audit["plan_blockers"]
+        if retire:
+            decision = "retire"
+            reasons = retire + quarantine
+        elif quarantine:
+            decision = "quarantine"
+            reasons = quarantine
+        elif not applicable:
+            decision = "not_applicable"
+            reasons = [{"kind": "plan_mismatch",
+                        "detail": "chain/goal/have differs from "
+                                  "this plan; no global "
+                                  "lifecycle verdict"}]
+        elif audit["plan_blockers"]:
+            decision = "keep_candidate"
+            reasons = [{"kind": "plan_blocked",
+                        "detail": "plan blockers prevent any "
+                                  "promotion proposal"}]
+        elif successes_out is None \
+                or successes_out < rules["promote_min_successes"]:
+            decision = "keep_candidate"
+            reasons = [{"kind": "below_promotion_threshold",
+                        "detail": f"successes {successes_out} < "
+                                  "promote_min_successes "
+                                  f"{rules['promote_min_successes']}"}]
+        elif stamp is None or as_of_dt is None or age_days is None:
+            decision = "keep_candidate"
+            reasons = [{"kind": "freshness_unproven",
+                        "detail": "promotion requires a learned "
+                                  "timestamp and explicit as_of"}]
+        elif reusable:
+            decision = "promote_preferred"
+            reasons = [{"kind": "promotion_earned",
+                        "detail": "reuse audit passes, success "
+                                  "threshold met, zero failures, "
+                                  "fresh at as_of"}]
+        else:
+            decision = "keep_candidate"
+            reasons = [{"kind": "not_reusable",
+                        "detail": "reuse audit does not pass"}]
+        decisions.append({
+            "index": index, "learned_id": learned_id,
+            "chain": entry_chain, "goal": entry.get("goal"),
+            "decision": decision, "actionable": authorize,
+            "applied": False, "approval_required": True,
+            "successes": successes_out, "failures": failures_out,
+            "failure_rate": failure_rate,
+            "age_days": round(age_days, 3)
+            if age_days is not None else None,
+            "reasons": reasons})
+    counts = Counter(row["decision"] for row in decisions)
+    if audit["plan_blockers"]:
+        status = "blocked_plan"
+    elif store_error == "absent":
+        status = "store_absent"
+    elif store_error:
+        status = "store_malformed"
+    elif not authorize:
+        status = "proposal_preview"
+    else:
+        status = "proposal_ready"
+    shown = decisions[:_MAX_LEARNED_ROWS]
+    receipt: dict[str, Any] = {
+        "ok": True, "action": "learned_lifecycle",
+        "schema": "plain-word-learned-chain-lifecycle/1",
+        "status": status, "executed": False, "invoked": [],
+        "applied": False, "store_mutated": False,
+        "reuse_authorized": False,
+        "promotion_authorized": False,
+        "retirement_authorized": False,
+        "approval_required": True,
+        "authorized_for_applier": authorize,
+        "audit_id": audit["audit_id"],
+        "plan_hash": audit["plan_hash"],
+        "brain_chain": audit["brain_chain"],
+        "goal": audit["goal"], "have": audit["have"],
+        "spec_fingerprint": audit["spec_fingerprint"],
+        "policy": rules,
+        "as_of": as_of_dt.isoformat() if as_of_dt else None,
+        "entries_considered": len(decisions),
+        "rows_shown": len(shown),
+        "rows_truncated": len(decisions) - len(shown),
+        "decision_counts": dict(sorted(counts.items())),
+        "decisions": shown,
+        "plan_blockers": audit["plan_blockers"],
+        "warnings": audit["warnings"],
+        "next_actions": [
+            "host/brain applier reviews this receipt and "
+            "applies promotion/quarantine/retirement itself",
+            "promoted chains still need brain validate + "
+            "dry-run before any reuse"],
+        "honesty": "proposal only; nothing applied, mutated, "
+                   "executed or authorized here, stored values "
+                   "never echoed",
+    }
+    receipt["lifecycle_id"] = _sha({
+        "schema": receipt["schema"], "status": status,
+        "audit_id": audit["audit_id"], "policy": rules,
+        "as_of": receipt["as_of"],
+        "authorized_for_applier": authorize,
+        "decisions": [{k: row.get(k) for k in (
+            "learned_id", "decision", "successes", "failures",
+            "age_days", "reasons")} for row in decisions]})
+    return receipt
+
+
 _DEFAULT_SPECS: list[Any] | None = None
 
 
@@ -1579,14 +1899,17 @@ def plain_word(action: str = "status", text: str = "",
                goal: str = "", have: Any = (),
                policy: Any = None, allow_derived: Any = False,
                allow_widening: Any = False,
-               learned_store: Any = None) -> dict[str, Any]:
+               learned_store: Any = None,
+               as_of: Any = None) -> dict[str, Any]:
     act = str(action or "status").strip().lower()
     if act not in {"status", "compile", "render", "parity",
                    "handoff", "brain_check", "goal_execution",
-                   "learned_audit"}:
+                   "learned_audit",
+                   "learned_lifecycle"}:
         return _err("bad_input",
                     "action must be status|compile|render|parity|"
-                    f"handoff|brain_check|goal_execution|learned_audit, "
+                    f"handoff|brain_check|goal_execution|learned_audit|"
+                    f"learned_lifecycle, "
                     f"got {act!r}")
     if act == "status":
         return {"ok": True, "action": "status",
@@ -1618,6 +1941,11 @@ def plain_word(action: str = "status", text: str = "",
         return learned_chain_reuse_audit(
             plan, spec_list, learned_store=learned_store,
             goal=goal, have=have)
+    if act == "learned_lifecycle":
+        return learned_chain_lifecycle(
+            plan, spec_list, learned_store=learned_store,
+            goal=goal, have=have, authorize=authorize,
+            policy=policy, as_of=as_of)
     if act == "goal_execution":
         # No runner on the tool surface, ever: this returns the
         # awaiting/blocked receipt. The brain layer executes via
@@ -1691,6 +2019,7 @@ def register(registry: Any) -> None:
             "brain_check": Capability.AGENT_PLAN,
             "goal_execution": Capability.AGENT_PLAN,
             "learned_audit": Capability.AGENT_PLAN,
+            "learned_lifecycle": Capability.AGENT_PLAN,
         },
         needs_brain=False,
         annotations={"idempotent": True, "read_only": True,
@@ -1702,14 +2031,15 @@ def register(registry: Any) -> None:
                         "plan.execution_handoff",
                         "plan.brain_check",
                         "plan.goal_execution_receipt",
-                        "plan.learned_chain_audit"],
+                        "plan.learned_chain_audit",
+                        "plan.learned_chain_lifecycle"],
             "cost": ["local"],
             "latency": ["local"],
             "idempotency": "true",
             "surfaces": ["brain", "http", "telegram", "whatsapp"],
         }},
         parameters={
-            "action": "str — status|compile|render|parity|handoff|brain_check|goal_execution|learned_audit",
+            "action": "str — status|compile|render|parity|handoff|brain_check|goal_execution|learned_audit|learned_lifecycle",
             "text": "str — plain-word utterance (cap 2000 chars, "
                     "8 clauses)",
             "surface": "str — plain|telegram|whatsapp|http|brain",
