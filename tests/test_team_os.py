@@ -2926,6 +2926,172 @@ class TeamOSTests(unittest.TestCase):
                       endpoint)
 
 
+    def _retention_audit(self, path, **kw):
+        kw.setdefault("now", self.now + 700000)
+        kw.setdefault("retention_after_seconds", 604800)
+        return team_os(action="delivery_retention_audit",
+                       path=path, **kw)
+
+    def test_retention_audit_eligible_rechecked_pure(self):
+        path, _envelope = self._live_delivered_board()
+        out = self._retention_audit(path)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["summary"]["purge_eligible"], 1)
+        kinds = {row["kind"] for row in out["findings"]}
+        self.assertIn("purge_eligible_awaiting_execution",
+                      kinds)
+        for row in out["findings"]:
+            self.assertIn(
+                row["kind"], out["finding_kinds_vocabulary"])
+        self.assertFalse(out["purge_performed"])
+        self.assertFalse(out["fixed_claimed"])
+        self.assertIn(out["retention_audit_hash"],
+                      out["digest_markdown"])
+        # Pure read + eligibility recheck: fresh clock, the
+        # same record is no longer eligible and not purged.
+        fresh = self._retention_audit(path, now=self.now + 60)
+        self.assertEqual(fresh["summary"]["purge_eligible"],
+                         0)
+        status = team_os(action="delivery_status", path=path,
+                         now=self.now)
+        self.assertEqual(len(status["deliveries"]), 1)
+        self.assertFalse(team_module.team_os_is_write(
+            "delivery_retention_audit"))
+        plain = team_os(
+            action="plain",
+            query="sync delivery retention audit",
+            path=path, now=self.now + 700000,
+            retention_after_seconds=604800)
+        self.assertTrue(plain["ok"], plain)
+        self.assertEqual(plain["retention_audit_hash"],
+                         out["retention_audit_hash"])
+
+    def test_retention_audit_tombstone_after_execute(self):
+        path, _envelope = self._live_delivered_board()
+        execution = self._retention_execute(path)
+        self.assertTrue(execution["ok"], execution)
+        out = self._retention_audit(path, execution=execution)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["verdict"],
+                         "retention_audit_ok", out)
+        self.assertEqual(out["summary"]["tombstones"], 1)
+        self.assertEqual(out["summary"]["records"], 0)
+        kinds = {row["kind"] for row in out["findings"]}
+        self.assertNotIn("tombstone_hash_mismatch", kinds)
+        self.assertNotIn("execution_tombstone_missing",
+                         kinds)
+        forged = {**execution,
+                  "verdict": "retention_partial_skipped"}
+        out = self._retention_audit(path, execution=forged)
+        self.assertEqual(out["verdict"],
+                         "retention_audit_alert", out)
+        self.assertIn(
+            "execution_receipt_hash_mismatch",
+            {row["kind"] for row in out["findings"]})
+        bad = self._retention_audit(
+            path, execution={"schema": "nope"})
+        self.assertFalse(bad["ok"])
+
+    def test_retention_audit_fixture_tombstone_stays(self):
+        path = self._delivery_board()
+        envelope = self._pack_broadcast(path)
+        ack = self._ack_envelope("merlin", envelope)
+        self._deliver(
+            path, envelope,
+            [{"recipient": "merlin", "channel": "file"}],
+            sender=lambda p: {"accepted": True,
+                              "receipt_id": "fx"},
+            ack_waiter=lambda req: ack,
+            ack_timeout_seconds=10, max_attempts=1,
+            sleeper=lambda s: None)
+        execution = self._retention_execute(path)
+        self.assertEqual(execution["summary"]["purged"], 1)
+        out = self._retention_audit(path, execution=execution)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(
+            out["summary"]["fixture_tombstones"], 1)
+        kinds = {row["kind"] for row in out["findings"]}
+        self.assertIn("fixture_tombstone_stays_fixture",
+                      kinds)
+        self.assertNotIn("tombstone_fixture_proof_claim",
+                         kinds)
+        self.assertIn("fixture != live", out["proof_note"])
+
+    def test_retention_watch_purge_events_named(self):
+        path, _envelope = self._live_delivered_board()
+        before = self._retention_audit(path)
+        execution = self._retention_execute(path)
+        self.assertTrue(execution["ok"], execution)
+        watch = team_os(action="delivery_retention_watch",
+                        previous=before, path=path,
+                        now=self.now + 700000)
+        self.assertTrue(watch["ok"], watch)
+        events = {row["event"] for row in watch["events"]}
+        self.assertIn("tombstones_increased", events,
+                      watch["events"])
+        self.assertIn("records_decreased_named", events)
+        self.assertIn("purge_eligible_decreased_named",
+                      events)
+        self.assertIn("finding_cleared_named", events)
+        for row in watch["events"]:
+            self.assertIn(row["event"],
+                          watch["event_vocabulary"])
+        self.assertFalse(watch["purge_performed"])
+        self.assertFalse(watch["fixed_claimed"])
+        self.assertFalse(team_module.team_os_is_write(
+            "delivery_retention_watch"))
+        plain = team_os(
+            action="plain",
+            query="sync delivery retention watch",
+            previous=before, path=path,
+            now=self.now + 700000)
+        self.assertTrue(plain["ok"], plain)
+        self.assertEqual(plain["watch_hash"],
+                         watch["watch_hash"])
+
+    def test_retention_watch_tamper_secret_dead_retained(self):
+        path, _envelope = self._dead_letter_board()
+        before = self._retention_audit(
+            path, now=self.now + 9999999,
+            retention_after_seconds=60)
+        self.assertEqual(before["summary"]["purge_eligible"],
+                         0, before)
+        forged = {**before, "summary": {
+            **before["summary"], "records": 999}}
+        watch = team_os(action="delivery_retention_watch",
+                        previous=forged, path=path,
+                        now=self.now + 9999999)
+        self.assertFalse(watch["ok"], watch)
+        self.assertEqual(watch["error_kind"], "conflict")
+        secret = "ghp_" + "A" * 36
+        watch = team_os(
+            action="delivery_retention_watch",
+            previous={**before, "note": secret}, path=path,
+            now=self.now)
+        self.assertFalse(watch["ok"])
+        self.assertNotIn(secret, json.dumps(watch))
+        missing = team_os(action="delivery_retention_watch",
+                          path=path, now=self.now)
+        self.assertFalse(missing["ok"])
+        dead = team_os(action="delivery_dead_letters",
+                       path=path, now=self.now)
+        self.assertGreaterEqual(dead["count"], 1)
+
+    def test_retention_audit_watch_endpoint(self):
+        path, _envelope = self._live_delivered_board()
+        out = self._retention_audit(path)
+        watch = team_os(action="delivery_retention_watch",
+                        previous=out, path=path,
+                        now=self.now + 700000)
+        self.assertTrue(watch["ok"], watch)
+        self.assertEqual(watch["events"], [])
+        import pathlib
+        endpoint = pathlib.Path(
+            "nomorals/api/devon_endpoints.py").read_text()
+        self.assertIn("delivery_retention_audit", endpoint)
+        self.assertIn("delivery_retention_watch", endpoint)
+
+
 class TeamOSBreakerRegressionTests(unittest.TestCase):
     """Striker BROKEN findings 1-10 on a2bb4cc, each test-pinned."""
 
