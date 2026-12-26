@@ -44,6 +44,8 @@ __all__ = [
     "devon_player", "resolve_economy_player",
     "devon_wallet", "devon_earn", "devon_spend",
     "devon_group_wallet", "register",
+    "ECONOMY_QUERY_ACTIONS", "economy_is_write", "economy_query",
+    "format_economy_query",
 ]
 
 #: Devon's own game identity: a persisted player profile, not a
@@ -354,6 +356,12 @@ def register(registry: Any) -> None:
             prices.update({slug: d.cost
                            for slug, d in GEAR_CATALOG.items()})
             price = prices.get(slug)
+            if price is not None:
+                # The charge is the dynamic price, not list — the
+                # refusal must quote/check what purchase() will
+                # actually take, or an affordable buy is refused
+                # (and an unaffordable one waved through to fail).
+                price = gecon._price(price)
             if price is not None and gecon.balance(actor) < price:
                 return {"ok": False,
                         "error": (f"{slug} costs 🪙 {price} — "
@@ -451,11 +459,10 @@ def register(registry: Any) -> None:
             if recipient is None:
                 return {"ok": False,
                         "error": f"no member matching {target!r} here."}
-            try:
-                amt = int(amount)
-            except (TypeError, ValueError):
+            if isinstance(amount, bool) or not isinstance(amount, int):
                 return {"ok": False,
                         "error": "amount has to be a whole number."}
+            amt = amount
             if amt <= 0:
                 return {"ok": False,
                         "error": "amount has to be positive."}
@@ -531,11 +538,10 @@ def register(registry: Any) -> None:
             from ..community.group_exchange import GemExchange
             gx = GemExchange(db, surface.estate)
             cfg = surface.exchange_cfg(key)
-            try:
-                amt = int(amount)
-            except (TypeError, ValueError):
+            if isinstance(amount, bool) or not isinstance(amount, int):
                 return {"ok": False,
                         "error": "amount has to be a whole number."}
+            amt = amount
             want = (direction or "").strip().lower()
             if want in ("game_to_estate", "game", "forward"):
                 out = gx.convert_game_to_estate(
@@ -730,3 +736,248 @@ def register(registry: Any) -> None:
                 "error": (f"unknown action {action!r} — balance/shop/buy/"
                           "use/quests/claim/pay/gems/convert/wallet/"
                           "welcome/referral/directory/motw/addbot")}
+
+
+# ── economy_query: parity composition (Wave 179) ─────────────────
+# Composes this organ (game coins/shop/gems + group sparks/quests/
+# pay + gem exchange + growth) into one validated query surface for
+# endpoint / brain / plain-words parity. Mutations delegate to the
+# exact registered ``economy`` tool closure — refusal-before-
+# spending and refund discipline are the chat/brain ones, never a
+# second implementation. Reads are paged where list-shaped.
+
+ECONOMY_QUERY_ACTIONS = (
+    "status", "home", "actions", "balance", "shop", "buy", "use",
+    "quests", "claim", "pay", "gems", "convert", "wallet",
+    "welcome", "referral", "directory", "motw", "addbot")
+_ECONOMY_ALIASES = {"catalogue": "actions", "catalog": "actions",
+                    "coins": "balance", "sparks": "balance"}
+_ECONOMY_WRITE_ACTIONS = frozenset(
+    ("buy", "use", "claim", "pay", "convert"))
+_ECONOMY_DIRECTIONS = ("game_to_estate", "game", "forward",
+                       "estate_to_game", "estate", "reverse")
+_ECONOMY_PRESETS = ("minimal", "recommended", "full")
+_ECONOMY_SOURCE = ("Devon economy organ (game coins/shop/gems + "
+                   "group sparks/quests/pay + gem exchange; "
+                   "refusal-before-spending, nothing moves on a "
+                   "refusal)")
+
+
+def economy_is_write(action: str, quest: str = "") -> bool:
+    """True when the action moves money/items (POST-only). The
+    welcome chain read is a read; claiming a step is a write."""
+    act = _ECONOMY_ALIASES.get(
+        str(action or "").strip().lower(),
+        str(action or "").strip().lower())
+    if act in _ECONOMY_WRITE_ACTIONS:
+        return True
+    return act == "welcome" and bool(str(quest or "").strip())
+
+
+def _eq_err(message: str, kind: str = "bad_input") -> dict[str, Any]:
+    return {"ok": False, "error": message, "error_kind": kind,
+            "source": _ECONOMY_SOURCE}
+
+
+def _eq_page(rows: list, limit: int, offset: int):
+    page = rows[offset:offset + limit]
+    return page, {"count": len(page), "total": len(rows),
+                  "has_more": offset + len(page) < len(rows)}
+
+
+def _eq_holder(context: Any) -> Any:
+    """Registry-shaped holder cached on the context, so the games
+    engine (and its ticker) is built once per context, not per
+    query; the registered tool closure runs against it."""
+    holder = getattr(context, "_economy_query_holder", None)
+    if holder is None:
+        from types import SimpleNamespace
+        holder = SimpleNamespace(context=context)
+        try:
+            context._economy_query_holder = holder
+        except Exception:  # noqa: BLE001 - exotic context
+            pass
+    return holder
+
+
+def _eq_tool(context: Any):
+    captured: dict[str, Any] = {}
+    holder = _eq_holder(context)
+
+    class _Capture:
+        pass
+
+    cap = _Capture()
+    cap.context = context  # type: ignore[attr-defined]
+    # Share the holder's cached games engine across calls.
+    cap.__dict__["_games_engine"] = getattr(
+        holder, "_games_engine", None)
+
+    def _register(name: str, **_kw: Any):
+        def deco(fn: Any) -> Any:
+            captured[name] = fn
+            return fn
+        return deco
+
+    cap.register = _register  # type: ignore[attr-defined]
+    register(cap)
+    # _game() caches the engine on the registry it is handed;
+    # hand it the holder by swapping the closure's registry cell
+    # is fragile — instead persist whatever the capture gained.
+    return captured["economy"], holder, cap
+
+
+def _eq_classify(action: str, out: dict[str, Any]) -> dict[str, Any]:
+    if out.get("ok"):
+        return {**out, "action": action, "source": _ECONOMY_SOURCE}
+    msg = str(out.get("error") or "economy failed")
+    low = msg.lower()
+    if "no group matching" in low or "no member matching" in low:
+        kind = "not_found"
+    elif ("no game database" in low
+          or "no bot username" in low):
+        kind = "unavailable"
+    elif any(s in low for s in (
+            "nothing was spent", "nothing moved", "can't pay",
+            "isn't claimable", "owns no", "payment refused",
+            "costs", "has to be", "needs ", "direction has",
+            "unknown action", "convert a positive", "too small",
+            "exchange is off", "not ", "insufficient")):
+        kind = "refused" if "needs " not in low and \
+            "has to be" not in low and "direction has" not in low \
+            and "unknown action" not in low else "bad_input"
+    else:
+        kind = "refused"
+    return {**out, "action": action, "error_kind": kind,
+            "source": _ECONOMY_SOURCE}
+
+
+def economy_query(action: str = "status", *, player: str = "",
+                  name: str = "", group: str = "", item: str = "",
+                  amount: Any = 0, target: str = "", quest: str = "",
+                  direction: str = "", bot: str = "",
+                  limit: Any = 20, offset: Any = 0,
+                  context: Any = None) -> dict[str, Any]:
+    """Compose the economy organ. All validation runs before the
+    surface/game store is touched; unknown groups/members are
+    not_found, a missing game db is unavailable, and every money
+    refusal keeps the organ's nothing-moved guarantee."""
+    raw = str(action or "").strip().lower()
+    action = _ECONOMY_ALIASES.get(raw, raw)
+    if action not in ECONOMY_QUERY_ACTIONS:
+        return _eq_err(f"unknown action {action!r} — one of "
+                       f"{', '.join(ECONOMY_QUERY_ACTIONS)}")
+    for label, value in (("limit", limit), ("offset", offset),
+                         ("amount", amount)):
+        if isinstance(value, bool) or not isinstance(value, int):
+            return _eq_err(f"{label} must be an integer")
+    if not 1 <= limit <= 100 or offset < 0:
+        return _eq_err("limit must be 1-100 and offset >= 0")
+    text = {}
+    for label, value in (("player", player), ("name", name),
+                         ("group", group), ("item", item),
+                         ("target", target), ("quest", quest),
+                         ("direction", direction), ("bot", bot)):
+        if not isinstance(value, str):
+            return _eq_err(f"{label} must be a string")
+        text[label] = value.strip()
+    if action in ("buy", "use") and not text["item"]:
+        return _eq_err(f"economy {action} needs item=<slug>")
+    if action == "claim" and not (text["group"] and text["quest"]):
+        return _eq_err("economy claim needs group= and quest=")
+    if action == "pay":
+        if not (text["group"] and text["target"]):
+            return _eq_err("economy pay needs group= and target=")
+        if amount <= 0:
+            return _eq_err("economy pay amount must be positive")
+    if action == "convert":
+        if not text["group"]:
+            return _eq_err("economy convert needs group=")
+        if text["direction"].lower() not in _ECONOMY_DIRECTIONS:
+            return _eq_err("economy convert direction must be "
+                           "game_to_estate or estate_to_game")
+        if amount <= 0:
+            return _eq_err("economy convert amount must be positive")
+    if action in ("welcome", "referral", "motw") \
+            and not text["group"]:
+        return _eq_err(f"economy {action} needs group=")
+    if action == "addbot" and text["item"] \
+            and text["item"].lower() not in _ECONOMY_PRESETS:
+        return _eq_err("economy addbot item preset must be "
+                       "minimal|recommended|full")
+
+    if action in ("status", "home", "actions"):
+        rows = [{"name": a,
+                 "write": economy_is_write(a, "step")
+                 if a == "welcome" else economy_is_write(a)}
+                for a in ECONOMY_QUERY_ACTIONS]
+        page, meta = _eq_page(rows, limit, offset)
+        return {"ok": True, "action": action, "catalogue": page,
+                **meta,
+                "post_only": [a for a in ECONOMY_QUERY_ACTIONS
+                              if economy_is_write(a)]
+                + ["welcome (claiming a step)"],
+                "note": ("economy ready — balance/shop/quests/"
+                         "wallet reads; buy/use/claim/pay/convert "
+                         "move money and refuse before spending"),
+                "source": _ECONOMY_SOURCE}
+    if context is None:
+        return _eq_err("economy organ unavailable — no context "
+                       "(game db + group surface) on this call",
+                       "unavailable")
+    tool, holder, cap = _eq_tool(context)
+    try:
+        out = tool(action, player=text["player"], name=text["name"],
+                   group=text["group"], item=text["item"],
+                   amount=amount, target=text["target"],
+                   quest=text["quest"],
+                   direction=text["direction"], bot=text["bot"])
+    except Exception as exc:  # noqa: BLE001 - named upstream
+        return _eq_err(f"economy {action} failed upstream: {exc}",
+                       "upstream")
+    finally:
+        eng = getattr(cap, "_games_engine", None)
+        if eng is not None:
+            holder._games_engine = eng
+    result = _eq_classify(action, dict(out))
+    if result.get("ok"):
+        if action == "shop" and isinstance(
+                result.get("items"), list):
+            page, meta = _eq_page(result["items"], limit, offset)
+            result = {**result, "items": page, **meta}
+        elif action == "directory" and isinstance(
+                result.get("entries"), list):
+            page, meta = _eq_page(result["entries"], limit, offset)
+            result = {**result, "entries": page, **meta}
+        elif action == "welcome" and isinstance(
+                result.get("chain"), list):
+            page, meta = _eq_page(result["chain"], limit, offset)
+            result = {**result, "chain": page, **meta}
+        elif action == "wallet" and isinstance(
+                result.get("groups"), list):
+            page, meta = _eq_page(result["groups"], limit, offset)
+            result = {**result, "groups": page, **meta}
+        elif action == "quests" and isinstance(
+                result.get("quests"), dict):
+            rows = [{"id": qid, **q} for qid, q in
+                    result["quests"].items()]
+            page, meta = _eq_page(rows, limit, offset)
+            result = {**result, "quest_rows": page, **meta}
+    return result
+
+
+def format_economy_query(out: dict[str, Any]) -> str:
+    """Plain-words rendering for TG/WA parity."""
+    if not out.get("ok"):
+        return f"Economy: {out.get('error', 'failed')}"
+    action = out.get("action")
+    if action in ("status", "home", "actions"):
+        names = ", ".join(r["name"] for r in out["catalogue"])
+        text = f"Economy actions: {names}"
+        if out.get("has_more"):
+            text += f" … more ({out['total']} total)"
+        return text + f". Provenance: {out['source']}."
+    note = str(out.get("note") or "").strip()
+    if note:
+        return note
+    return f"Economy {action}: done. Source: {out.get('source', '')}."

@@ -495,6 +495,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/pagewise", "devon_pagewise"),
     ("GET", "/v1/devon/commerce", "devon_commerce"),
     ("POST", "/v1/devon/commerce", "devon_commerce"),
+    ("GET", "/v1/devon/economy", "devon_economy"),
+    ("POST", "/v1/devon/economy", "devon_economy"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -662,6 +664,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/pagewise": "Pagewise merge/select/delete/reorder/rotate/crop/stamp/compress/repair/protect/unlock/archive/scan/sign/annotate/metadata + reads (JSON {action, sources, source, output, ranges, pages, order, degrees, box, text, position, password, owner_password, level, images, rect, title, page, author, limit, offset}; writes POST-only, passwords never in a query string, paths confined to the workspace, original never clobbered)",
     "GET /v1/devon/commerce": "Commerce status/home/actions/providers/carriers/marketplaces/stores/store/recovery/cart/products/page/pay/invoice/subscribe/ship/reconcile/ticket/report/tax/sale/loyalty/stock/sell/digest/order_status/besttimes reads paged (?action=providers&limit=2&offset=2 | ?action=products | ?action=status; same durable store as /store, money integer minor units, provenance named)",
     "POST /v1/devon/commerce": "Commerce provision/cart_webhook/run_due_steps/cart_expire/dunning_tick + write subs (products add, pay charge/refund, invoice create, stock set, sale record...) + reads (JSON {action, sub, product_id, name, price_minor, amount_minor, provider, reference, customer, carrier, weight_kg, distance_km, qty, days, event, limit, offset}; writes POST-only, secrets never in a query string, live charges never faked)",
+    "GET /v1/devon/economy": "Economy status/home/actions/balance/shop/quests/gems/wallet/welcome/referral/directory/motw/addbot reads paged (?action=actions&limit=5&offset=5 | ?action=shop | ?action=balance&group=<group>; game coins/gems + group sparks, refusal-before-spending, provenance named)",
+    "POST /v1/devon/economy": "Economy buy/use/claim/pay/convert + welcome step claim + reads (JSON {action, player, name, group, item, amount, target, quest, direction, bot, limit, offset}; money moves POST-only, nothing moves on a refusal)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -6605,6 +6609,73 @@ class DevonEndpoints:
                                 or "commerce_failed"),
                             str(out.get("error")
                                 or "commerce failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_economy(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 179: composed economy query; GET reads only, money
+        # moves (buy/use/claim/pay/convert, welcome claim) POST-only.
+        # Context shares NM_HOME: Settings workspace for the group
+        # surface, nomorals.db for the game ledger when it exists
+        # (reads never create it — a missing db is unavailable).
+        from types import SimpleNamespace
+
+        from nomorals.tools.economy import (economy_is_write,
+                                            economy_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        action = str(src.get("action") or "status").strip().lower() \
+            .replace("-", "_")
+        if not is_post and economy_is_write(
+                action, str(src.get("quest") or "")):
+            raise HttpError(400, "bad_input",
+                            f"economy {action} is POST-only")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0),
+                               ("amount", 0)):
+            raw = src.get(name_)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                fields[name_] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer") from None
+        for name_ in ("player", "name", "group", "item", "target",
+                      "quest", "direction", "bot"):
+            raw = src.get(name_)
+            if raw is None:
+                continue
+            if not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            fields[name_] = raw
+        context = getattr(self, "_economy_context", None)
+        if context is None:
+            from nomorals.core.config import Settings
+            from nomorals.storage.db import Database
+            home = os.environ.get("NM_HOME") or os.path.expanduser(
+                "~/.nomorals")
+            db_path = os.path.join(home, "nomorals.db")
+            context = SimpleNamespace(
+                db=Database(db_path) if os.path.exists(db_path)
+                else None,
+                settings=Settings(home=home))
+            self._economy_context = context
+        out = economy_query(action=action, context=context, **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403,
+                      "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "economy_failed"),
+                            str(out.get("error")
+                                or "economy failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_figcraft(self, request: Request) -> tuple[int, str, bytes]:
