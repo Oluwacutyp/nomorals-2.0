@@ -879,3 +879,348 @@ def test_repair_execute_cli_exit_codes(tmp_path):
                  "--gate", "ci / nope (gate)"]) == 3
     plan_path.write_text("not json")
     assert main(argv) == 3
+
+
+# --- repair live dispatch successor (stacked on repair execution) ---
+
+from nomorals.tools.gate_attribution import (
+    ALLOWLISTED_WORKFLOWS,
+    classify_dispatch_run,
+    dispatch_poll_plan,
+    dispatch_repair_lane,
+    handle_dispatch_endpoint,
+    ingest_dispatch_status,
+    make_dispatch_runner,
+    repair_dispatch_index,
+    validate_dispatch_request,
+    verify_dispatch_receipt,
+)
+
+DISPATCH_INDEX = LEDGER.parent / "gate-repair-live-dispatch.json"
+HEAD40 = "a" * 40
+
+
+def fixture_dispatcher(calls, label="fixture", status="dispatched"):
+    def dispatcher(request):
+        calls.append(request)
+        return {"status": status, "evidence_label": label,
+                "run_id": 4242, "run_url": "https://example.invalid/run/4242",
+                "detail": "fixture dispatcher accepted"}
+    return dispatcher
+
+
+def dispatch_happy(calls=None, **overrides):
+    lane = layering_lane()
+    kwargs = dict(workflow="ci", branch=lane["successor_branch"],
+                  head_sha=HEAD40, authorized=True, external_authorized=True,
+                  dispatcher=fixture_dispatcher(calls if calls is not None
+                                                else []),
+                  today=TODAY)
+    kwargs.update(overrides)
+    return dispatch_repair_lane(lane, **kwargs)
+
+
+def test_dispatch_request_binds_lane_workflow_branch_head_inputs():
+    lane = layering_lane()
+    request = validate_dispatch_request(
+        lane, workflow="measurement", branch=lane["successor_branch"],
+        head_sha=HEAD40, inputs={"reason": "repair"})
+    assert request["workflow_file"] == "measurement.yml"
+    assert request["head_sha"] == HEAD40
+    assert request["auto_delete"] is False
+    assert "cancel_ci" in request["forbidden_actions"]
+    assert validate_dispatch_request(
+        lane, workflow="measurement", branch=lane["successor_branch"],
+        head_sha=HEAD40, inputs={"reason": "repair"}
+    )["request_sha256"] == request["request_sha256"]
+    assert ALLOWLISTED_WORKFLOWS == {"measurement": "measurement.yml",
+                                     "ci": "ci.yml"}
+    for bad in (dict(workflow="deploy"), dict(workflow="ci.yml"),
+                dict(branch="main"), dict(branch="../evil"),
+                dict(head_sha="abc"), dict(head_sha="A" * 40),
+                dict(head_sha="g" * 40), dict(inputs={"x": 1}),
+                dict(inputs={f"k{i}": "v" for i in range(17)})):
+        kwargs = dict(workflow="ci", branch=lane["successor_branch"],
+                      head_sha=HEAD40)
+        kwargs.update(bad)
+        with pytest.raises(InvalidInput):
+            validate_dispatch_request(lane, **kwargs)
+
+
+def test_dispatch_requires_strict_bool_authorization_no_calls():
+    calls = []
+    for bad in (1, "yes", None):
+        with pytest.raises(InvalidInput):
+            dispatch_happy(calls, authorized=bad)
+        with pytest.raises(InvalidInput):
+            dispatch_happy(calls, external_authorized=bad)
+    report = dispatch_happy(calls, authorized=False)
+    assert report["verdict"] == "blocked_unauthorized"
+    report = dispatch_happy(calls, external_authorized=False)
+    assert report["verdict"] == "stopped_external_authorization_required"
+    assert calls == []
+    assert report["retirement_eligible"] is False
+    assert report["auto_delete"] is False
+
+
+def test_fixture_dispatch_is_labelled_fixture_never_live():
+    calls = []
+    report = dispatch_happy(calls, inputs={"lane": "x"})
+    assert len(calls) == 1
+    assert calls[0]["workflow_file"] == "ci.yml"
+    assert report["status"] == "dispatched"
+    assert report["verdict"] == "dispatched_not_green"
+    assert report["evidence_label"] == "fixture"
+    assert report["live"] is False
+    assert report["receipt"]["evidence"]["fixture_not_live"] is True
+    assert report["queued_is_not_green"] is True
+    assert report["dispatch_is_not_retirement"] is True
+    assert report["retirement_eligible"] is False
+    assert verify_dispatch_receipt(report["receipt"])["valid"] is True
+    assert "queued is not green" in report["plain_word"]
+    live = dispatch_happy([], dispatcher=fixture_dispatcher([], label="live"))
+    assert live["live"] is True and live["evidence_label"] == "live"
+
+
+def test_duplicate_dispatch_refused_idempotent_prior_receipt():
+    first = dispatch_happy([])
+    calls = []
+    second = dispatch_happy(calls, prior_receipts=[first["receipt"]])
+    assert calls == []
+    assert second["status"] == "duplicate_refused"
+    assert second["verdict"] == "duplicate_dispatch_refused"
+    assert second["run_id"] == first["run_id"]
+    assert second["receipt"]["evidence"][
+        "duplicate_of_receipt_sha256"] == first["receipt"]["receipt_sha256"]
+    assert second["receipt"]["prev_receipt_sha256"] == \
+        first["receipt"]["receipt_sha256"]
+    # A different head is a different dispatch, not a duplicate.
+    other = dispatch_happy([], head_sha="b" * 40,
+                           prior_receipts=[first["receipt"]])
+    assert other["status"] == "dispatched"
+    tampered = dict(first["receipt"], head_sha="c" * 40)
+    with pytest.raises(InvalidInput):
+        dispatch_happy([], prior_receipts=[tampered])
+
+
+def test_dispatcher_failure_is_named_rung_down_never_fake_queued():
+    report = dispatch_happy([], dispatcher=None)
+    assert report["verdict"] == "rung_down_dispatcher_not_injected"
+    assert report["run_id"] is None and report["live"] is False
+
+    def raising(request):
+        raise RuntimeError("api down")
+
+    report = dispatch_happy([], dispatcher=raising)
+    assert report["verdict"] == "rung_down_dispatcher_exception"
+    assert "nothing is claimed queued" in report["detail"]
+    report = dispatch_happy(
+        [], dispatcher=fixture_dispatcher([], status="failed"))
+    assert report["verdict"] == "rung_down_dispatch_failed"
+    report = dispatch_happy([], dispatcher=lambda request: {"status": "ok"})
+    assert report["verdict"] == "rung_down_dispatcher_result_invalid"
+    # Unlabelled evidence is invalid: fixture can never pass as live.
+    report = dispatch_happy([], dispatcher=lambda request: {
+        "status": "dispatched", "run_id": 1})
+    assert report["status"] == "rung_down"
+    assert report["retirement_eligible"] is False
+
+
+def test_poll_plan_is_deterministic_bounded_backoff():
+    plan = dispatch_poll_plan("ab" * 32)
+    assert plan == dispatch_poll_plan("ab" * 32)
+    assert plan["max_polls"] == 20
+    assert plan["delays_seconds"][0] >= 30
+    assert max(plan["delays_seconds"]) <= 610
+    assert plan["total_window_seconds"] == sum(plan["delays_seconds"])
+    assert plan["rate"]["max_dispatches_per_lane_head_workflow"] == 1
+    with pytest.raises(InvalidInput):
+        dispatch_poll_plan("ab" * 32, max_polls=0)
+    with pytest.raises(InvalidInput):
+        dispatch_poll_plan("ab" * 32, max_polls=True)
+
+
+def test_status_ingestion_classifies_honestly_never_retires():
+    report = dispatch_happy([])
+    cases = [
+        ({"status": "queued", "conclusion": None}, "queued", False),
+        ({"status": "in_progress", "conclusion": None}, "in_progress", False),
+        ({"status": "completed", "conclusion": "success"},
+         "completed_success", True),
+        ({"status": "completed", "conclusion": "failure"},
+         "completed_failure", False),
+        ({"status": "completed", "conclusion": "cancelled"},
+         "completed_cancelled", False),
+        ({"status": "completed", "conclusion": "skipped"},
+         "completed_skipped", False),
+        ({"status": "completed", "conclusion": "timed_out"},
+         "completed_failure", False),
+        ({"status": "completed", "conclusion": None}, "unknown", False),
+    ]
+    for payload, expected, may_feed in cases:
+        run = dict(payload, id=4242, head_sha=HEAD40, workflow="ci")
+        assert classify_dispatch_run(run) == expected
+        status = ingest_dispatch_status(report, run)
+        assert status["classification"] == expected
+        assert status["may_feed_retirement_decision"] is may_feed
+        # Ingestion itself never retires, even on completed success.
+        assert status["retirement_eligible"] is False
+        assert status["auto_delete"] is False
+        assert status["prev_receipt_sha256"] == \
+            report["receipt"]["receipt_sha256"]
+    queued = ingest_dispatch_status(report, {
+        "status": "queued", "conclusion": None, "head_sha": HEAD40,
+        "workflow": "ci"}, poll_attempt=2)
+    assert queued["next_poll_delay_seconds"] == \
+        report["poll_plan"]["delays_seconds"][2]
+
+
+def test_status_ingestion_refuses_mismatched_head_or_workflow():
+    report = dispatch_happy([])
+    for run in ({"status": "completed", "conclusion": "success",
+                 "head_sha": "b" * 40, "workflow": "ci"},
+                {"status": "completed", "conclusion": "success",
+                 "head_sha": HEAD40, "workflow": "measurement"},
+                {"status": "completed", "conclusion": "success",
+                 "workflow": "ci"}):
+        status = ingest_dispatch_status(report, run)
+        assert status["classification"] == "refused"
+        assert status["may_feed_retirement_decision"] is False
+        assert status["refused"].startswith("refused_")
+    blocked = dispatch_happy([], authorized=False)
+    status = ingest_dispatch_status(blocked, {
+        "status": "completed", "conclusion": "success",
+        "head_sha": HEAD40, "workflow": "ci"})
+    assert status["classification"] == "refused"
+    assert "dispatch_not_dispatched" in status["refused"]
+
+
+def test_dispatch_runner_composes_with_execution_engine():
+    lane = layering_lane()
+    calls = []
+    runner = make_dispatch_runner(
+        workflow="ci", branch=lane["successor_branch"], head_sha=HEAD40,
+        authorized=True, external_authorized=True,
+        dispatcher=fixture_dispatcher(calls))
+    runners = all_runners([])
+    runners["dispatch_exact_head_ci"] = runner
+    report = execute_repair_lane(
+        lane, mode="execute", authorized=True, external_authorized=True,
+        runners=runners,
+        head_runs=[run("ci / layering (gate)", "success")],
+        base_runs=[run("ci / layering (gate)", "failure")],
+        head_sha=HEAD40, base_sha="base1", today=TODAY)
+    assert len(calls) == 1
+    dispatch_receipt = next(r for r in report["receipts"]
+                            if r["step_id"] == "dispatch_exact_head_ci")
+    assert dispatch_receipt["evidence"]["evidence_label"] == "fixture"
+    assert dispatch_receipt["evidence"]["live"] is False
+    assert dispatch_receipt["evidence"]["queued_is_not_green"] is True
+    assert verify_receipt_chain(report)["valid"] is True
+    # Rung-down dispatch fails the step by name and stops the lane.
+    runners["dispatch_exact_head_ci"] = make_dispatch_runner(
+        workflow="ci", branch=lane["successor_branch"], head_sha=HEAD40,
+        authorized=True, external_authorized=True, dispatcher=None)
+    stopped = execute_repair_lane(
+        lane, mode="execute", authorized=True, external_authorized=True,
+        runners=runners,
+        head_runs=[run("ci / layering (gate)", "success")],
+        base_runs=[run("ci / layering (gate)", "failure")],
+        head_sha=HEAD40, base_sha="base1", today=TODAY)
+    assert stopped["verdict"] == "stopped_step_failed"
+    assert "rung_down_dispatcher_not_injected" in stopped["stop_reason"]
+    assert stopped["retirement"]["eligible"] is False
+
+
+def test_endpoint_get_read_only_dispatch_post_only():
+    calls = []
+    lane = layering_lane()
+    payload = {"lane": lane, "workflow": "ci",
+               "branch": lane["successor_branch"], "head_sha": HEAD40,
+               "authorized": True, "external_authorized": True}
+    get = handle_dispatch_endpoint(
+        "GET", payload, dispatcher=fixture_dispatcher(calls))
+    assert get["status_code"] == 200 and get["read_only"] is True
+    assert get["body"]["allowlisted_workflows"] == ALLOWLISTED_WORKFLOWS
+    assert calls == []
+    for method in ("PUT", "DELETE", "PATCH", ""):
+        refused = handle_dispatch_endpoint(
+            method, payload, dispatcher=fixture_dispatcher(calls))
+        assert refused["status_code"] == 405
+    assert calls == []
+    post = handle_dispatch_endpoint(
+        "POST", payload, dispatcher=fixture_dispatcher(calls))
+    assert post["status_code"] == 202 and len(calls) == 1
+    assert post["body"]["evidence_label"] == "fixture"
+    unauth = handle_dispatch_endpoint(
+        "POST", dict(payload, authorized=False),
+        dispatcher=fixture_dispatcher(calls))
+    assert unauth["status_code"] == 403 and len(calls) == 1
+    duplicate = handle_dispatch_endpoint(
+        "POST", payload, dispatcher=fixture_dispatcher(calls),
+        prior_receipts=[post["body"]["receipt"]])
+    assert duplicate["status_code"] == 409 and len(calls) == 1
+    rung_down = handle_dispatch_endpoint("POST", payload, dispatcher=None)
+    assert rung_down["status_code"] == 503
+
+
+def test_committed_dispatch_index_plans_every_lane_none_dispatched():
+    index = json.loads(DISPATCH_INDEX.read_text(encoding="utf-8"))
+    plan = json.loads(PAYDOWN_PLAN.read_text(encoding="utf-8"))
+    assert index["schema"] == "gate-repair-live-dispatch-index/v1"
+    assert index["status"] == "planned_not_dispatched"
+    assert index["total_lanes"] == plan["repair_lanes"]["total"] == 7
+    assert index["dispatched"] == 0
+    assert index["retirement_eligible"] == 0
+    assert index["auto_delete"] is False
+    assert index["source_receipt_sha256"] == plan["receipt_sha256"]
+    prev = plan["receipt_sha256"]
+    for item in index["dispatches"]:
+        assert item["status"] == "planned_not_dispatched"
+        assert item["live"] is False and item["evidence_label"] is None
+        assert item["head_binding"] == \
+            "paydown_snapshot_head_not_successor_head"
+        assert item["prev_receipt_sha256"] == prev
+        prev = item["receipt_sha256"]
+    assert repair_dispatch_index(plan)["receipt_sha256"] == \
+        index["receipt_sha256"]
+
+
+def test_repair_dispatch_cli_exit_codes(tmp_path):
+    plan_path = tmp_path / "plan.json"
+    plan_path.write_text(PAYDOWN_PLAN.read_text(encoding="utf-8"))
+    out, md = tmp_path / "dispatch.json", tmp_path / "dispatch.md"
+    assert main(["repair-dispatch", "--plan", str(plan_path),
+                 "--out", str(out)]) == 0
+    assert json.loads(out.read_text())["dispatched"] == 0
+    argv = ["repair-dispatch", "--plan", str(plan_path),
+            "--gate", "ci / layering (gate)", "--out", str(out),
+            "--markdown", str(md)]
+    # CLI injects no dispatcher: authorized dispatch is a named
+    # rung-down (2), never fake-queued and never live.
+    assert main(argv + ["--authorized", "--external-authorized"]) == 2
+    report = json.loads(out.read_text())
+    assert report["verdict"] == "rung_down_dispatcher_not_injected"
+    assert report["live"] is False
+    assert "Gate repair live dispatch" in md.read_text()
+    assert main(argv) == 2
+    assert json.loads(out.read_text())["verdict"] == "blocked_unauthorized"
+    assert main(argv + ["--workflow", "deploy", "--authorized",
+                        "--external-authorized"]) == 3
+    # Status CLI: completed success on the exact head exits 0 and
+    # still retires nothing; queued exits 2.
+    dispatched = dispatch_happy([])
+    dispatch_path, run_path = tmp_path / "d.json", tmp_path / "r.json"
+    dispatch_path.write_text(json.dumps(dispatched))
+    run_path.write_text(json.dumps({
+        "id": 4242, "status": "completed", "conclusion": "success",
+        "head_sha": HEAD40, "workflow": "ci"}))
+    assert main(["repair-dispatch-status", "--dispatch",
+                 str(dispatch_path), "--run", str(run_path),
+                 "--out", str(out)]) == 0
+    assert json.loads(out.read_text())["retirement_eligible"] is False
+    run_path.write_text(json.dumps({
+        "id": 4242, "status": "queued", "conclusion": None,
+        "head_sha": HEAD40, "workflow": "ci"}))
+    assert main(["repair-dispatch-status", "--dispatch",
+                 str(dispatch_path), "--run", str(run_path)]) == 2

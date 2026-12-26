@@ -85,6 +85,21 @@ named external step, refused without separate external authorization
 and even then only delegated to an operator-injected runner (the CLI
 injects none, so CLI execute stops by name at the first runner step).
 
+``repair-dispatch`` is the live-dispatch successor: an authorized
+lane dispatches exactly one allowlisted workflow (measurement or ci)
+for an exact 40-hex head on its successor branch through an
+operator-injected dispatcher seam, with hash-chained receipts,
+duplicate refusal, a computed rate/backoff poll plan, named rung-down
+on dispatcher failure (never fake-queued), and honest run-status
+ingestion (queued/in_progress/completed; pending, skipped and
+cancelled never retire).  The CLI injects no dispatcher, so CLI
+dispatch is a named rung-down; live dispatch exists only through an
+injected real dispatcher and fixture results are labelled fixture,
+never live.  Dispatch is not retirement, queued is not green, and
+the organ never cancels CI, merges or mutates workflow files.
+Endpoint parity: GET is read-only, dispatch is POST-only
+(``handle_dispatch_endpoint``), with a plain-word summary per report.
+
 Exit codes: 0 clear (with or without recorded debt), 2 blocked,
 3 invalid input.  Repair-execute: 0 dry-run planned or retirement
 eligible, 2 blocked/stopped/not retired, 3 invalid input.  Snapshots may be a bare list, ``{"check_runs": [...]}``,
@@ -1221,6 +1236,554 @@ def render_repair_execution_markdown(report: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+# --- repair-lane live dispatch (successor to the execution engine) ---
+#
+# The execution engine names CI dispatch as an external step and
+# delegates it to an injected runner.  This section is that step made
+# real: an authorized repair lane may dispatch exactly one allowlisted
+# workflow (measurement or ci) for exactly one 40-hex head on exactly
+# the lane's successor branch, through an operator-injected dispatcher
+# seam.  The organ itself holds no credential and performs no network
+# action; live dispatch exists only when the operator injects a real
+# dispatcher, and every result is labelled live or fixture so a fake
+# can never be dressed up as a live run.  Dispatch is not retirement
+# and queued is not green: retirement stays with the execution
+# engine's proven-passing-evidence decision, auto_delete stays false,
+# and this section never cancels CI, merges, or mutates a workflow
+# file.  A duplicate dispatch for the same lane+head+workflow is
+# refused with the prior receipt (idempotent), a missing or failing
+# dispatcher is a named rung-down (never fake-queued), and run-status
+# ingestion classifies queued/in_progress/completed honestly —
+# pending, skipped and cancelled runs never retire debt.
+
+DISPATCH_SCHEMA = "gate-repair-live-dispatch/v1"
+DISPATCH_INDEX_SCHEMA = "gate-repair-live-dispatch-index/v1"
+DISPATCH_STATUS_SCHEMA = "gate-repair-live-dispatch-status/v1"
+ALLOWLISTED_WORKFLOWS = {"measurement": "measurement.yml", "ci": "ci.yml"}
+DISPATCH_EVIDENCE_LABELS = ("live", "fixture")
+_HEAD_SHA_CHARS = set("0123456789abcdef")
+_BRANCH_CHARS = set(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._/-")
+_RUN_PENDING = {"queued", "in_progress", "pending", "waiting", "requested"}
+_RUN_FAILURE_CONCLUSIONS = {
+    "failure", "timed_out", "action_required", "startup_failure"}
+
+
+def _validate_head_sha(head_sha: Any) -> str:
+    if (not isinstance(head_sha, str) or len(head_sha) != 40
+            or any(ch not in _HEAD_SHA_CHARS for ch in head_sha)):
+        raise InvalidInput(
+            f"head_sha must be an exact 40-hex lowercase sha, got {head_sha!r}")
+    return head_sha
+
+
+def _validate_branch(branch: Any) -> str:
+    if (not isinstance(branch, str) or not branch.strip()
+            or branch != branch.strip() or branch.startswith(("-", "/", "."))
+            or branch.endswith(("/", ".", ".lock")) or ".." in branch
+            or "//" in branch or "@{" in branch
+            or any(ch not in _BRANCH_CHARS for ch in branch)):
+        raise InvalidInput(f"branch is not a valid ref name: {branch!r}")
+    return branch
+
+
+def _validate_inputs(inputs: Any) -> dict[str, str]:
+    if inputs is None:
+        return {}
+    if not isinstance(inputs, dict) or len(inputs) > 16:
+        raise InvalidInput("dispatch inputs must be an object of <=16 entries")
+    for key, value in inputs.items():
+        if (not isinstance(key, str) or not key.strip()
+                or not isinstance(value, str) or len(value) > 512):
+            raise InvalidInput(
+                f"dispatch input {key!r}: string key and <=512-char "
+                "string value required")
+    return dict(sorted(inputs.items()))
+
+
+def validate_dispatch_request(
+    lane: dict[str, Any], *, workflow: str, branch: str, head_sha: str,
+    inputs: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Bind one dispatch to lane+workflow+branch+exact head+inputs hash.
+
+    Only allowlisted workflows may be dispatched, only on the lane's
+    own successor branch, only for an exact 40-hex head.  Anything
+    else is invalid input, refused before any dispatcher is touched.
+    """
+    validate_repair_lane(lane)
+    if workflow not in ALLOWLISTED_WORKFLOWS:
+        raise InvalidInput(
+            f"workflow {workflow!r} is not allowlisted; dispatchable "
+            f"workflows are exactly {sorted(ALLOWLISTED_WORKFLOWS)}")
+    branch = _validate_branch(branch)
+    if branch != lane["successor_branch"]:
+        raise InvalidInput(
+            f"branch {branch!r} is not the lane successor branch "
+            f"{lane['successor_branch']!r}; dispatch binds to the lane")
+    head_sha = _validate_head_sha(head_sha)
+    clean_inputs = _validate_inputs(inputs)
+    request: dict[str, Any] = {
+        "schema": DISPATCH_SCHEMA,
+        "lane_id": lane["lane_id"], "gate": lane["gate"],
+        "owner": lane["owner"], "workflow": workflow,
+        "workflow_file": ALLOWLISTED_WORKFLOWS[workflow],
+        "branch": branch, "head_sha": head_sha,
+        "inputs": clean_inputs,
+        "inputs_sha256": _canonical_sha(clean_inputs),
+        "auto_delete": False,
+        "forbidden_actions": ["cancel_ci", "merge", "mutate_workflow_file",
+                              "delete_ledger_entry"],
+    }
+    request["request_sha256"] = _canonical_sha(request)
+    return request
+
+
+def dispatch_poll_plan(seed_sha256: str, *, max_polls: int = 20) -> dict[str, Any]:
+    """Deterministic rate/backoff plan for polling a dispatched run.
+
+    Exponential backoff (30s doubling, capped at 600s) with jitter
+    derived from the request hash, so the same dispatch always plans
+    the same polls and parallel lanes do not poll in lockstep.  The
+    plan is computed, never slept on, by this organ.
+    """
+    if not isinstance(max_polls, int) or isinstance(max_polls, bool) \
+            or not 1 <= max_polls <= 60:
+        raise InvalidInput("max_polls must be an integer in 1..60")
+    seed = int(str(seed_sha256)[:8], 16) if seed_sha256 else 0
+    delays = []
+    for attempt in range(max_polls):
+        base = min(30 * (2 ** attempt), 600)
+        jitter = (seed >> (attempt % 24)) % 11
+        delays.append(base + jitter)
+    return {
+        "strategy": "exponential_backoff_deterministic_jitter",
+        "initial_delay_seconds": delays[0],
+        "multiplier": 2, "cap_seconds": 600,
+        "max_polls": max_polls, "delays_seconds": delays,
+        "total_window_seconds": sum(delays),
+        "rate": {"max_dispatches_per_lane_head_workflow": 1,
+                 "duplicate_dispatch": "refused_idempotent_prior_receipt",
+                 "min_poll_interval_seconds": min(delays)},
+    }
+
+
+def _dispatch_receipt(request, status, detail, evidence, prev_sha256):
+    receipt = {
+        "schema": DISPATCH_SCHEMA,
+        "lane_id": request["lane_id"], "gate": request["gate"],
+        "workflow": request["workflow"],
+        "workflow_file": request["workflow_file"],
+        "branch": request["branch"], "head_sha": request["head_sha"],
+        "inputs_sha256": request["inputs_sha256"],
+        "request_sha256": request["request_sha256"],
+        "status": status, "detail": detail, "evidence": evidence,
+        "prev_receipt_sha256": prev_sha256, "auto_delete": False,
+    }
+    receipt["receipt_sha256"] = _canonical_sha(receipt)
+    return receipt
+
+
+def verify_dispatch_receipt(receipt: Any) -> dict[str, Any]:
+    """Recompute one dispatch receipt; name tampering, never trust it."""
+    if not isinstance(receipt, dict) or receipt.get("schema") != DISPATCH_SCHEMA:
+        return {"valid": False, "broken_at": "schema"}
+    body = {k: v for k, v in receipt.items() if k != "receipt_sha256"}
+    if _canonical_sha(body) != receipt.get("receipt_sha256"):
+        return {"valid": False, "broken_at": "receipt_sha256"}
+    return {"valid": True, "broken_at": None,
+            "receipt_sha256": receipt["receipt_sha256"]}
+
+
+def dispatch_repair_lane(
+    lane: dict[str, Any], *, workflow: str, branch: str, head_sha: str,
+    authorized: bool = False, external_authorized: bool = False,
+    dispatcher: Any = None, inputs: dict[str, str] | None = None,
+    prior_receipts: Any = (), today: datetime.date | None = None,
+) -> dict[str, Any]:
+    """Dispatch one allowlisted workflow for one lane's exact head.
+
+    Strict-bool authorization (execute + external) is required before
+    the injected dispatcher is touched.  The dispatcher receives the
+    bound request and must return ``{"status": "dispatched"|"failed",
+    "evidence_label": "live"|"fixture", ...}``; a fixture result is
+    reported as fixture, never as live.  No dispatcher, a raising
+    dispatcher, an invalid result or a failed dispatch is a named
+    rung-down — never fake-queued.  A prior dispatched receipt for
+    the same lane+head+workflow refuses the duplicate idempotently.
+    Dispatch never retires debt and never deletes anything.
+    """
+    _strict_bool(authorized, "authorized")
+    _strict_bool(external_authorized, "external_authorized")
+    request = validate_dispatch_request(
+        lane, workflow=workflow, branch=branch, head_sha=head_sha,
+        inputs=inputs)
+    if dispatcher is not None and not callable(dispatcher):
+        raise InvalidInput("dispatcher must be a callable or None")
+    priors = list(prior_receipts or ())
+    for prior in priors:
+        if not verify_dispatch_receipt(prior)["valid"]:
+            raise InvalidInput("prior dispatch receipt fails verification")
+    today = today or datetime.date.today()
+    prev_sha256 = (priors[-1]["receipt_sha256"] if priors
+                   else request["request_sha256"])
+    duplicate = next(
+        (p for p in priors
+         if p["lane_id"] == request["lane_id"]
+         and p["head_sha"] == request["head_sha"]
+         and p["workflow"] == request["workflow"]
+         and p["status"] in ("dispatched", "duplicate_refused")),
+        None)
+
+    evidence_label = None
+    run_id = run_url = None
+    if authorized is not True:
+        status, verdict = "blocked", "blocked_unauthorized"
+        detail = ("dispatch requires authorized to be exactly True; "
+                  "no dispatcher was called")
+    elif external_authorized is not True:
+        status, verdict = "blocked", "stopped_external_authorization_required"
+        detail = ("live dispatch is an external action requiring "
+                  "external_authorized to be exactly True; no "
+                  "dispatcher was called")
+    elif duplicate is not None:
+        status, verdict = "duplicate_refused", "duplicate_dispatch_refused"
+        detail = ("same lane+head+workflow already dispatched; refused "
+                  "idempotently with the prior receipt, dispatcher not "
+                  "called again")
+        evidence_label = duplicate["evidence"].get("evidence_label")
+        run_id = duplicate["evidence"].get("run_id")
+        run_url = duplicate["evidence"].get("run_url")
+    elif dispatcher is None:
+        status, verdict = "rung_down", "rung_down_dispatcher_not_injected"
+        detail = ("no dispatcher injected: live dispatch rung is down, "
+                  "nothing was queued and nothing is claimed queued")
+    else:
+        try:
+            result = dispatcher(dict(request))
+        except Exception as exc:  # dispatcher failure is a named rung-down
+            result = None
+            status, verdict = "rung_down", "rung_down_dispatcher_exception"
+            detail = (f"dispatcher raised {type(exc).__name__}: {exc}; "
+                      "nothing is claimed queued")
+        if result is not None:
+            if (not isinstance(result, dict)
+                    or result.get("status") not in ("dispatched", "failed")
+                    or result.get("evidence_label")
+                    not in DISPATCH_EVIDENCE_LABELS):
+                status, verdict = "rung_down", "rung_down_dispatcher_result_invalid"
+                detail = ("dispatcher result must name status "
+                          "dispatched|failed and evidence_label "
+                          "live|fixture; nothing is claimed queued")
+            elif result["status"] == "failed":
+                status, verdict = "rung_down", "rung_down_dispatch_failed"
+                evidence_label = result["evidence_label"]
+                detail = (str(result.get("detail") or "dispatcher "
+                          "reported failure")
+                          + "; nothing is claimed queued")
+            else:
+                status, verdict = "dispatched", "dispatched_not_green"
+                evidence_label = result["evidence_label"]
+                run_id, run_url = result.get("run_id"), result.get("run_url")
+                detail = (str(result.get("detail") or "workflow dispatched")
+                          + "; dispatched/queued is not green and "
+                          "dispatch is not retirement")
+    evidence = {
+        "evidence_label": evidence_label, "run_id": run_id,
+        "run_url": run_url,
+        "live": evidence_label == "live" and status == "dispatched",
+        "fixture_not_live": evidence_label == "fixture",
+        "duplicate_of_receipt_sha256": (
+            duplicate["receipt_sha256"] if duplicate
+            and status == "duplicate_refused" else None),
+    }
+    receipt = _dispatch_receipt(request, status, detail, evidence, prev_sha256)
+    report: dict[str, Any] = {
+        "schema": DISPATCH_SCHEMA, "verdict": verdict, "status": status,
+        "lane_id": request["lane_id"], "gate": request["gate"],
+        "owner": request["owner"], "workflow": workflow,
+        "workflow_file": request["workflow_file"], "branch": branch,
+        "head_sha": head_sha, "today": today.isoformat(),
+        "authorized": authorized, "external_authorized": external_authorized,
+        "dispatcher_injected": dispatcher is not None,
+        "evidence_label": evidence_label,
+        "live": evidence["live"], "run_id": run_id, "run_url": run_url,
+        "queued_is_not_green": True, "dispatch_is_not_retirement": True,
+        "retirement_eligible": False, "auto_delete": False,
+        "request": request, "receipt": receipt,
+        "poll_plan": dispatch_poll_plan(request["request_sha256"]),
+        "detail": detail,
+    }
+    report["plain_word"] = render_dispatch_plain(report)
+    report["report_receipt_sha256"] = _canonical_sha(
+        {k: v for k, v in report.items() if k != "plain_word"})
+    return report
+
+
+def render_dispatch_plain(report: dict[str, Any]) -> str:
+    """One plain-word line naming exactly what did and did not happen."""
+    label = report.get("evidence_label") or "no-evidence"
+    return (
+        f"gate repair dispatch for {report['gate']} on "
+        f"{report['branch']}@{report['head_sha'][:12]} via "
+        f"{report['workflow']} workflow: {report['verdict']} "
+        f"({label}); queued is not green, dispatch is not retirement, "
+        "nothing was cancelled, merged or deleted")
+
+
+def render_dispatch_markdown(report: dict[str, Any]) -> str:
+    return "\n".join([
+        f"## Gate repair live dispatch: `{report['verdict']}`", "",
+        f"Gate `{report['gate']}` · lane `{report['lane_id']}` · "
+        f"workflow `{report['workflow']}` (`{report['workflow_file']}`) · "
+        f"branch `{report['branch']}` · head `{report['head_sha']}` · "
+        f"evidence `{report.get('evidence_label') or 'none'}` · "
+        f"receipt `{report['receipt']['receipt_sha256'][:12]}` · "
+        "auto-delete: never", "",
+        report["detail"], "",
+        f"Run: {report.get('run_id') or 'none'} "
+        f"{report.get('run_url') or ''}".rstrip(),
+        "Queued is not green; dispatch is not retirement; pending, "
+        "skipped or cancelled runs never retire debt.",
+    ]) + "\n"
+
+
+def classify_dispatch_run(run: Any) -> str:
+    """Classify one workflow-run payload honestly, by status+conclusion."""
+    if not isinstance(run, dict):
+        raise InvalidInput("workflow run payload must be an object")
+    status = str(run.get("status") or "").lower()
+    conclusion = run.get("conclusion")
+    conclusion = str(conclusion).lower() if conclusion else None
+    if status in _RUN_PENDING:
+        return "in_progress" if status == "in_progress" else "queued"
+    if status != "completed":
+        return "unknown"
+    if conclusion == "success":
+        return "completed_success"
+    if conclusion in _RUN_FAILURE_CONCLUSIONS:
+        return "completed_failure"
+    if conclusion == "cancelled":
+        return "completed_cancelled"
+    if conclusion == "skipped":
+        return "completed_skipped"
+    if conclusion == "neutral":
+        return "completed_neutral"
+    return "unknown"
+
+
+def ingest_dispatch_status(
+    dispatch_report: dict[str, Any], run: Any, *, poll_attempt: int = 0,
+) -> dict[str, Any]:
+    """Ingest a polled run status against its dispatch receipt.
+
+    The run must bind to the dispatched head and workflow or it is
+    refused by name.  Only ``completed_success`` may feed the
+    execution engine's retirement decision — and even then this
+    ingestion retires nothing itself.  Queued, in-progress, skipped
+    and cancelled runs never retire debt.
+    """
+    if (not isinstance(dispatch_report, dict)
+            or dispatch_report.get("schema") != DISPATCH_SCHEMA
+            or not verify_dispatch_receipt(
+                dispatch_report.get("receipt"))["valid"]):
+        raise InvalidInput("dispatch report with a valid receipt required")
+    if not isinstance(run, dict):
+        raise InvalidInput("workflow run payload must be an object")
+    if not isinstance(poll_attempt, int) or isinstance(poll_attempt, bool) \
+            or poll_attempt < 0:
+        raise InvalidInput("poll_attempt must be a non-negative integer")
+    receipt = dispatch_report["receipt"]
+    classification = classify_dispatch_run(run)
+    run_head = run.get("head_sha") or run.get("headSha")
+    run_workflow = run.get("workflow") or run.get("name")
+    refused = None
+    if dispatch_report["status"] != "dispatched":
+        refused = ("dispatch_not_dispatched: status ingestion needs a "
+                   "dispatched receipt, not "
+                   f"{dispatch_report['status']!r}")
+    elif run_head != receipt["head_sha"]:
+        refused = (f"refused_head_mismatch: run head {run_head!r} is not "
+                   f"the dispatched exact head {receipt['head_sha']!r}")
+    elif run_workflow not in (receipt["workflow"], receipt["workflow_file"],
+                              f".github/workflows/{receipt['workflow_file']}"):
+        refused = (f"refused_workflow_mismatch: run workflow "
+                   f"{run_workflow!r} is not the dispatched "
+                   f"{receipt['workflow']!r}")
+    plan = dispatch_report["poll_plan"]
+    delays = plan["delays_seconds"]
+    next_poll = (delays[min(poll_attempt, len(delays) - 1)]
+                 if classification in ("queued", "in_progress") else None)
+    may_prove = refused is None and classification == "completed_success"
+    status_report: dict[str, Any] = {
+        "schema": DISPATCH_STATUS_SCHEMA,
+        "lane_id": receipt["lane_id"], "gate": receipt["gate"],
+        "workflow": receipt["workflow"], "branch": receipt["branch"],
+        "head_sha": receipt["head_sha"],
+        "dispatch_receipt_sha256": receipt["receipt_sha256"],
+        "evidence_label": dispatch_report.get("evidence_label"),
+        "classification": classification if refused is None else "refused",
+        "run_classification": classification,
+        "refused": refused,
+        "run_id": run.get("id") or run.get("run_id"),
+        "run_status": run.get("status"), "run_conclusion": run.get("conclusion"),
+        "poll_attempt": poll_attempt, "next_poll_delay_seconds": next_poll,
+        "poll_plan_exhausted": poll_attempt >= plan["max_polls"],
+        "queued_is_not_green": True,
+        "may_feed_retirement_decision": may_prove,
+        "retirement_eligible": False, "auto_delete": False,
+        "detail": (refused or (
+            "completed success on the exact dispatched head may feed "
+            "the retirement decision; ingestion itself retires nothing"
+            if may_prove else
+            f"run is {classification}; pending, skipped, cancelled or "
+            "failing runs never retire debt")),
+        "prev_receipt_sha256": receipt["receipt_sha256"],
+    }
+    status_report["receipt_sha256"] = _canonical_sha(status_report)
+    return status_report
+
+
+def make_dispatch_runner(
+    *, workflow: str, branch: str, head_sha: str, authorized: bool,
+    external_authorized: bool, dispatcher: Any = None,
+    inputs: dict[str, str] | None = None, prior_receipts: Any = (),
+):
+    """Adapt live dispatch to the execution engine's runner seam.
+
+    The returned runner serves the ``dispatch_exact_head_ci`` step:
+    dispatched (live or fixture, labelled) succeeds the step with the
+    dispatch receipt as evidence; blocked, duplicate-refused and
+    rung-down fail the step by name so the lane stops honestly.
+    """
+    def runner(step, context):
+        report = dispatch_repair_lane(
+            context["lane"], workflow=workflow, branch=branch,
+            head_sha=head_sha, authorized=authorized,
+            external_authorized=external_authorized, dispatcher=dispatcher,
+            inputs=inputs, prior_receipts=prior_receipts)
+        evidence = {
+            "dispatch_verdict": report["verdict"],
+            "dispatch_status": report["status"],
+            "evidence_label": report["evidence_label"],
+            "live": report["live"], "run_id": report["run_id"],
+            "run_url": report["run_url"], "head_sha": report["head_sha"],
+            "workflow": report["workflow"],
+            "dispatch_receipt_sha256": report["receipt"]["receipt_sha256"],
+            "queued_is_not_green": True, "auto_delete": False,
+        }
+        if report["status"] == "dispatched":
+            return {"status": "succeeded", "detail": report["detail"],
+                    "evidence": evidence}
+        return {"status": "failed",
+                "detail": f"dispatch_{report['verdict']}: {report['detail']}",
+                "evidence": evidence}
+    return runner
+
+
+def handle_dispatch_endpoint(
+    method: str, payload: Any = None, *, dispatcher: Any = None,
+    prior_receipts: Any = (),
+) -> dict[str, Any]:
+    """Endpoint parity for the organ: GET read-only, dispatch POST-only.
+
+    GET returns the dispatch descriptor (allowlist, binding rules,
+    poll plan shape) and never touches a dispatcher, whatever the
+    payload carries.  POST dispatches through the injected seam.
+    Every other method is refused 405 by name.
+    """
+    method = str(method or "").upper()
+    if method == "GET":
+        return {"status_code": 200, "read_only": True, "body": {
+            "schema": DISPATCH_SCHEMA,
+            "allowlisted_workflows": dict(ALLOWLISTED_WORKFLOWS),
+            "dispatch_method": "POST", "get_is_read_only": True,
+            "binding": "lane successor branch + exact 40-hex head + "
+                       "inputs hash, hash-chained receipt",
+            "authorization": "strict-bool authorized and "
+                             "external_authorized",
+            "duplicate_dispatch": "refused_idempotent_prior_receipt",
+            "queued_is_not_green": True,
+            "dispatch_is_not_retirement": True, "auto_delete": False,
+            "forbidden_actions": ["cancel_ci", "merge",
+                                  "mutate_workflow_file",
+                                  "delete_ledger_entry"],
+        }}
+    if method != "POST":
+        return {"status_code": 405, "read_only": True, "body": {
+            "schema": DISPATCH_SCHEMA,
+            "error": f"method_not_allowed:{method or 'empty'}: dispatch "
+                     "is POST-only and GET is read-only",
+            "auto_delete": False}}
+    if not isinstance(payload, dict):
+        raise InvalidInput("POST dispatch payload must be an object")
+    report = dispatch_repair_lane(
+        payload.get("lane"), workflow=payload.get("workflow"),
+        branch=payload.get("branch"), head_sha=payload.get("head_sha"),
+        authorized=payload.get("authorized", False),
+        external_authorized=payload.get("external_authorized", False),
+        dispatcher=dispatcher, inputs=payload.get("inputs"),
+        prior_receipts=prior_receipts)
+    code = 202 if report["status"] == "dispatched" else \
+        409 if report["status"] == "duplicate_refused" else \
+        403 if report["status"] == "blocked" else 503
+    return {"status_code": code, "read_only": False, "body": report}
+
+
+def repair_dispatch_index(
+    paydown_report: dict[str, Any], *, workflow: str = "ci",
+) -> dict[str, Any]:
+    """Planned dispatch requests for every repair lane; none dispatched.
+
+    Each entry binds the lane, its successor branch and the paydown
+    snapshot head (labelled as such — the successor head is bound at
+    dispatch time, not here), hash-chained across lanes.  Zero
+    dispatched, zero retirement eligible: a plan, not a claim.
+    """
+    if paydown_report.get("schema") != PAYDOWN_SCHEMA:
+        raise InvalidInput(f"paydown schema must be {PAYDOWN_SCHEMA!r}")
+    head_sha = _validate_head_sha(paydown_report.get("head_sha"))
+    prev_sha256 = paydown_report.get("receipt_sha256")
+    entries = []
+    for entry in paydown_report["plan"]:
+        lane = entry.get("repair_lane")
+        if not lane:
+            continue
+        request = validate_dispatch_request(
+            lane, workflow=workflow, branch=lane["successor_branch"],
+            head_sha=head_sha)
+        planned = {
+            "lane_id": lane["lane_id"], "gate": lane["gate"],
+            "owner": lane["owner"], "workflow": workflow,
+            "workflow_file": request["workflow_file"],
+            "branch": lane["successor_branch"], "head_sha": head_sha,
+            "head_binding": "paydown_snapshot_head_not_successor_head",
+            "inputs_sha256": request["inputs_sha256"],
+            "request_sha256": request["request_sha256"],
+            "status": "planned_not_dispatched",
+            "authorized": False, "external_authorized": False,
+            "dispatcher_injected": False, "evidence_label": None,
+            "live": False, "retirement_eligible": False,
+            "auto_delete": False, "prev_receipt_sha256": prev_sha256,
+        }
+        planned["receipt_sha256"] = _canonical_sha(planned)
+        prev_sha256 = planned["receipt_sha256"]
+        entries.append(planned)
+    index: dict[str, Any] = {
+        "schema": DISPATCH_INDEX_SCHEMA, "source_schema": PAYDOWN_SCHEMA,
+        "source_receipt_sha256": paydown_report.get("receipt_sha256"),
+        "head_sha": head_sha, "base_sha": paydown_report.get("base_sha"),
+        "workflow": workflow, "status": "planned_not_dispatched",
+        "auto_delete": False, "total_lanes": len(entries),
+        "dispatched": 0, "retirement_eligible": 0,
+        "allowlisted_workflows": dict(ALLOWLISTED_WORKFLOWS),
+        "dispatches": entries,
+        "receipt_head_sha256": prev_sha256,
+    }
+    index["receipt_sha256"] = _canonical_sha(index)
+    return index
+
+
 def _load_json(path: str) -> Any:
     try:
         return json.loads(Path(path).read_text(encoding="utf-8"))
@@ -1267,6 +1830,24 @@ def main(argv: list[str] | None = None) -> int:
     repair_cmd.add_argument("--today")
     repair_cmd.add_argument("--out")
     repair_cmd.add_argument("--markdown")
+    dispatch_cmd = sub.add_parser("repair-dispatch")
+    dispatch_cmd.add_argument("--plan", required=True)
+    dispatch_cmd.add_argument("--gate")
+    dispatch_cmd.add_argument("--workflow", default="ci")
+    dispatch_cmd.add_argument("--branch")
+    dispatch_cmd.add_argument("--head-sha")
+    dispatch_cmd.add_argument("--authorized", action="store_true")
+    dispatch_cmd.add_argument("--external-authorized", action="store_true")
+    dispatch_cmd.add_argument("--inputs-json")
+    dispatch_cmd.add_argument("--prior")
+    dispatch_cmd.add_argument("--today")
+    dispatch_cmd.add_argument("--out")
+    dispatch_cmd.add_argument("--markdown")
+    status_cmd = sub.add_parser("repair-dispatch-status")
+    status_cmd.add_argument("--dispatch", required=True)
+    status_cmd.add_argument("--run", required=True)
+    status_cmd.add_argument("--poll-attempt", type=int, default=0)
+    status_cmd.add_argument("--out")
     args = parser.parse_args(argv)
 
     try:
@@ -1336,6 +1917,70 @@ def main(argv: list[str] | None = None) -> int:
             print(markdown, end="")
             return 0 if execution["verdict"] in (
                 "dry_run_planned", "completed_retirement_eligible") else 2
+        if args.command == "repair-dispatch":
+            paydown_report = _load_json(args.plan)
+            if (not isinstance(paydown_report, dict)
+                    or paydown_report.get("schema") != PAYDOWN_SCHEMA
+                    or not isinstance(paydown_report.get("plan"), list)):
+                raise InvalidInput(f"plan schema must be {PAYDOWN_SCHEMA!r}")
+            if args.gate is None:
+                index = repair_dispatch_index(paydown_report,
+                                              workflow=args.workflow)
+                if args.out:
+                    Path(args.out).write_text(
+                        json.dumps(index, indent=2) + "\n",
+                        encoding="utf-8")
+                print(f"gate repair live dispatch index: "
+                      f"{index['total_lanes']} lanes planned, "
+                      f"{index['dispatched']} dispatched, "
+                      f"{index['retirement_eligible']} retirement "
+                      f"eligible, receipt {index['receipt_sha256'][:12]}")
+                return 0
+            lane = next((e["repair_lane"] for e in paydown_report["plan"]
+                         if e["gate"] == args.gate and e.get("repair_lane")),
+                        None)
+            if lane is None:
+                raise InvalidInput(f"no repair lane for gate {args.gate!r}")
+            priors = []
+            if args.prior:
+                prior_payload = _load_json(args.prior)
+                priors = (prior_payload if isinstance(prior_payload, list)
+                          else [prior_payload.get("receipt")])
+            # The CLI injects no dispatcher: authorized CLI dispatch is
+            # a named rung-down, never a fake queue and never live.
+            report = dispatch_repair_lane(
+                lane, workflow=args.workflow,
+                branch=args.branch or lane["successor_branch"],
+                head_sha=args.head_sha or paydown_report.get("head_sha"),
+                authorized=args.authorized,
+                external_authorized=args.external_authorized,
+                dispatcher=None,
+                inputs=(json.loads(args.inputs_json)
+                        if args.inputs_json else None),
+                prior_receipts=priors,
+                today=_parse_date(args.today, "--today")
+                if args.today else None)
+            if args.out:
+                Path(args.out).write_text(
+                    json.dumps(report, indent=2) + "\n", encoding="utf-8")
+            markdown = render_dispatch_markdown(report)
+            if args.markdown:
+                Path(args.markdown).write_text(markdown, encoding="utf-8")
+            print(markdown, end="")
+            print(report["plain_word"])
+            return 0 if report["status"] == "dispatched" else 2
+        if args.command == "repair-dispatch-status":
+            status_report = ingest_dispatch_status(
+                _load_json(args.dispatch), _load_json(args.run),
+                poll_attempt=args.poll_attempt)
+            if args.out:
+                Path(args.out).write_text(
+                    json.dumps(status_report, indent=2) + "\n",
+                    encoding="utf-8")
+            print(f"gate repair dispatch status: "
+                  f"{status_report['classification']} — "
+                  f"{status_report['detail']}")
+            return 0 if status_report["may_feed_retirement_decision"] else 2
         entries = validate_ledger(_load_json(args.debt)) if args.debt else []
         report = compare(
             extract_check_runs(_load_json(args.head)),

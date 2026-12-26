@@ -30,6 +30,7 @@ on:
       - docs/gate-debt.json
       - docs/gate-debt-paydown.json
       - docs/gate-repair-execution.json
+      - docs/gate-repair-live-dispatch.json
       - .github/workflows/gate-attribution.yml
       - .github/workflows/shared-gate-attribution.yml
       - .github/workflows/shared-measurement.yml
@@ -60,6 +61,7 @@ on:
       - docs/gate-debt.json
       - docs/gate-debt-paydown.json
       - docs/gate-repair-execution.json
+      - docs/gate-repair-live-dispatch.json
       - .github/workflows/gate-attribution.yml
       - .github/workflows/shared-gate-attribution.yml
       - .github/workflows/shared-measurement.yml
