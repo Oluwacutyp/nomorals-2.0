@@ -13,6 +13,7 @@ import functools
 import unittest
 from types import SimpleNamespace
 
+from nomorals.tools.registry import ToolSpec
 from nomorals.tools.schema_handler_guard import (
     schema_handler_census,
     schema_handler_report,
@@ -66,6 +67,49 @@ class SchemaHandlerGuardTests(unittest.TestCase):
             "b": {"type": "integer", "required": True}}))
         self.assertEqual(_cats(report), {
             ("required_mismatch", "a"), ("required_mismatch", "b")})
+
+
+    def test_toolspec_reconciles_handler_required_upward(self):
+        def handler(slug, chapters=6):
+            return slug, chapters
+        spec = ToolSpec(
+            name="example", fn=handler, capability="fs.read",
+            parameters={
+                "slug": "str — the story slug",
+                "chapters": "int (optional, 6) — chapter count",
+            })
+        self.assertTrue(spec.parameters["slug"]["required"])
+        self.assertNotIn("required", spec.parameters["chapters"])
+        self.assertEqual(
+            spec.schema()["parameters"]["required"], ["slug"])
+        report = schema_handler_report(spec)
+        self.assertEqual(report.status, "clean")
+
+    def test_toolspec_preserves_semantic_required_with_default(self):
+        def handler(action=""):
+            return action
+        spec = ToolSpec(
+            name="example", fn=handler, capability="fs.read",
+            parameters={"action": {"type": "string",
+                                   "required": True}})
+        # Upward only: the author's semantic requirement stands and
+        # the guard keeps censusing the mismatch for argument.
+        self.assertTrue(spec.parameters["action"]["required"])
+        report = schema_handler_report(spec)
+        self.assertEqual(_cats(report),
+                         {("required_mismatch", "action")})
+
+    def test_toolspec_reconciliation_leaves_undeclared_alone(self):
+        def handler(url, token):
+            return url, token
+        spec = ToolSpec(
+            name="example", fn=handler, capability="net.out",
+            parameters={"url": "str — the url"})
+        self.assertTrue(spec.parameters["url"]["required"])
+        self.assertNotIn("token", spec.parameters)
+        report = schema_handler_report(spec)
+        self.assertEqual(_cats(report),
+                         {("undeclared_accepted", "token")})
 
     def test_variadic_names_in_schema_flagged(self):
         def handler(action="", *args, **kwargs):
@@ -127,6 +171,30 @@ class SchemaHandlerGuardTests(unittest.TestCase):
         self.assertIn("forwards", report.unknown_reason)
         # Swallowed cannot be proven under opaque forwarding.
         self.assertEqual(report.findings, ())
+
+
+    def test_sync_wrapper_forwarding_to_delegate_enumerated(self):
+        def impl(action, query="", **kwargs):
+            return query, kwargs.get("limit")
+        def handler(action, **kwargs):
+            return impl(action, **kwargs)
+        # impl is a closure cell of handler: resolvable one hop.
+        clean = schema_handler_report(_spec(handler, {
+            "action": {"required": True}, "query": {}, "limit": {}}))
+        self.assertEqual(clean.status, "clean")
+        self.assertEqual(clean.consumed_kwargs, ("limit", "query"))
+        hidden = schema_handler_report(_spec(handler, {
+            "action": {"required": True}}))
+        self.assertEqual(_cats(hidden), {
+            ("undeclared_delegated", "limit"),
+            ("undeclared_delegated", "query")})
+
+    def test_forwarding_cycle_stays_unknown(self):
+        def handler(action="", **kwargs):
+            return handler(action, **kwargs)
+        report = schema_handler_report(_spec(handler, {
+            "action": {}, "anything": {}}))
+        self.assertEqual(report.status, "unknown")
 
     def test_dynamic_key_is_unknown(self):
         def handler(key="", **kwargs):

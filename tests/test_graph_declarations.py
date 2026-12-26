@@ -11,7 +11,9 @@ from __future__ import annotations
 import unittest
 from types import SimpleNamespace
 
+from nomorals.core.policy import Capability
 from nomorals.tools.graph_declarations import (
+    _OUTPUT_BY_CAPABILITY,
     GRAPH_DIMENSIONS,
     graph_declaration_census,
     graph_declarations_for,
@@ -171,9 +173,46 @@ class GraphDeclarationTests(unittest.TestCase):
             capability="media.gen"))["outputs"]
         self.assertEqual(derived.status, "derived")
         self.assertEqual(derived.value, ("media.artifact",))
-        unknown = graph_declarations_for(_spec(
+        planned = graph_declarations_for(_spec(
             capability="agent.plan"))["outputs"]
+        self.assertEqual(planned.status, "derived")
+        self.assertEqual(planned.value, ("agent.plan",))
+        # capability="none" determines no artifact family: the
+        # honest remainder stays unknown, never generic-derived.
+        unknown = graph_declarations_for(_spec(
+            capability="none"))["outputs"]
         self.assertEqual(unknown.status, "unknown")
+        self.assertEqual(unknown.value, ())
+
+    def test_output_table_covers_capability_vocabulary(self):
+        # Every registered capability argues an output family; a
+        # new Capability.ALL entry fails here until its artifact
+        # family is named, instead of silently censusing unknown.
+        self.assertEqual(set(_OUTPUT_BY_CAPABILITY),
+                         set(Capability.ALL))
+        for capability, artifact in _OUTPUT_BY_CAPABILITY.items():
+            decl = graph_declarations_for(
+                _spec(capability=capability))["outputs"]
+            self.assertEqual(decl.status, "derived", capability)
+            self.assertEqual(decl.value, (artifact,), capability)
+            self.assertEqual(decl.rule,
+                             "derived:capability-artifact", capability)
+
+    def test_output_precedence_declared_then_protocol_then_capability(self):
+        declared = graph_declarations_for(_spec(
+            capability="model.call",
+            output_schema={"type": "object"},
+            result_protocol="raw"))["outputs"]
+        self.assertEqual(declared.status, "declared")
+        self.assertEqual(declared.rule, "declared:output-schema")
+        protocol = graph_declarations_for(_spec(
+            capability="model.call",
+            result_protocol="dict_ok"))["outputs"]
+        self.assertEqual(protocol.value, ("result:dict_ok",))
+        self.assertEqual(protocol.rule, "derived:result-protocol")
+        capability = graph_declarations_for(_spec(
+            capability="model.call"))["outputs"]
+        self.assertEqual(capability.value, ("model.response",))
 
     def test_idempotency_tri_state(self):
         declared = graph_declarations_for(_spec(

@@ -31,6 +31,7 @@ parameter (or the opaque verdict) only with a recorded reason in
 from __future__ import annotations
 
 import ast
+import contextlib
 import functools
 import inspect
 import textwrap
@@ -58,6 +59,12 @@ SCHEMA_HANDLER_CATEGORIES = (
     "undeclared_accepted",
     # Literal kwargs consumption absent from the schema.
     "undeclared_consumed",
+    # Literal consumption by a resolvable delegate the handler
+    # forwards **kwargs to, absent from the schema. Split from the
+    # direct category: the repair owner is the department dispatch
+    # surface, and revealing it must not silently re-baseline the
+    # direct ratchet.
+    "undeclared_delegated",
     # Schema parameter absorbed by **kwargs, consumed nowhere.
     "swallowed_unconsumed",
     # Schema/handler disagree on required for a shared parameter.
@@ -150,21 +157,59 @@ def _handler_source(fn: Any) -> str | None:
     return None
 
 
-def _consumed_kwargs(fn: Any, var_kw: str) -> tuple[set[str], bool]:
-    """(literal keys consumed, opaque?) for the ``**var_kw`` dict.
+def _resolve_callable(fn: Any, node: ast.expr) -> Any | None:
+    """Resolve a call target in ``fn``'s globals/closure, or None.
 
-    Tracks simple aliases (``params = kwargs``). Opaque means the dict
-    escapes literal analysis: forwarded ``**kwargs``, passed whole,
-    iterated, or read with a non-literal key — consumption then cannot
-    be enumerated and the verdict is unknown, not clean.
+    One-hop forwarding is the sync-wrapper shape — ``def tool(action,
+    **kwargs): return asyncio.run(impl(action, **kwargs))`` — where
+    the delegate's own literal consumption IS enumerable. Only a
+    plain name or attribute chain resolvable from the handler's
+    globals/closure is followed; anything computed stays opaque.
+    """
+    if isinstance(node, ast.Name):
+        closure = {}
+        code = getattr(fn, "__code__", None)
+        cells = getattr(fn, "__closure__", None) or ()
+        for var, cell in zip(
+                getattr(code, "co_freevars", ()), cells,
+                strict=False):
+            with contextlib.suppress(ValueError):
+                closure[var] = cell.cell_contents
+        target = closure.get(
+            node.id, getattr(fn, "__globals__", {}).get(node.id))
+        return target if callable(target) else None
+    if isinstance(node, ast.Attribute):
+        base = _resolve_callable(fn, node.value)             if isinstance(node.value, ast.Name) else None
+        if base is None:
+            base = getattr(fn, "__globals__", {}).get(
+                node.value.id) if isinstance(
+                    node.value, ast.Name) else None
+        target = getattr(base, node.attr, None)             if base is not None else None
+        return target if callable(target) else None
+    return None
+
+
+def _consumed_kwargs(
+        fn: Any, var_kw: str, _depth: int = 0,
+        _seen: frozenset = frozenset(),
+) -> tuple[set[str], set[str], bool]:
+    """(direct keys, delegated keys, opaque?) for ``**var_kw``.
+
+    Tracks simple aliases (``params = kwargs``) and one-hop
+    forwarding to a resolvable delegate, whose keyword parameters
+    and literal ``**kwargs`` consumption are enumerated recursively
+    (bounded depth, cycle-safe). Opaque means the dict escapes
+    literal analysis: forwarded to an unresolvable callable, passed
+    whole, iterated, or read with a non-literal key — consumption
+    then cannot be enumerated and the verdict is unknown, not clean.
     """
     source = _handler_source(fn)
     if source is None:
-        return set(), True
+        return set(), set(), True
     try:
         tree = ast.parse(source)
     except SyntaxError:
-        return set(), True
+        return set(), set(), True
     aliases = {var_kw}
     changed = True
     while changed:
@@ -178,15 +223,65 @@ def _consumed_kwargs(fn: Any, var_kw: str) -> tuple[set[str], bool]:
                         aliases.add(target.id)
                         changed = True
     consumed: set[str] = set()
+    delegated: set[str] = set()
     opaque = False
     for node in ast.walk(tree):
-        # f(**kwargs) forwarding.
+        # f(**kwargs) forwarding: follow a resolvable delegate.
         if isinstance(node, ast.Call):
             for keyword in node.keywords:
                 if keyword.arg is None and isinstance(
                         keyword.value, ast.Name) and \
                         keyword.value.id in aliases:
-                    opaque = True
+                    delegate = _resolve_callable(fn, node.func)
+                    followed = False
+                    if delegate is not None and _depth < 3 and \
+                            id(delegate) not in _seen and \
+                            id(delegate) != id(fn):
+                        try:
+                            delegate_params = list(
+                                inspect.signature(
+                                    delegate).parameters.values())
+                        except (TypeError, ValueError):
+                            delegate_params = None
+                        if delegate_params is not None:
+                            followed = True
+                            delegate_var_kw = None
+                            # Parameters the forwarding call already
+                            # supplies (positionally or by explicit
+                            # keyword) are not consumed from **kwargs.
+                            supplied = {
+                                kw.arg for kw in node.keywords
+                                if kw.arg}
+                            positional = [
+                                param.name
+                                for param in delegate_params
+                                if param.kind in (
+                                    inspect.Parameter.POSITIONAL_ONLY,
+                                    inspect.Parameter
+                                    .POSITIONAL_OR_KEYWORD)]
+                            supplied.update(
+                                positional[:len(node.args)])
+                            for param in delegate_params:
+                                if param.kind in (
+                                        inspect.Parameter
+                                        .POSITIONAL_OR_KEYWORD,
+                                        inspect.Parameter.KEYWORD_ONLY) \
+                                        and param.name not in supplied:
+                                    delegated.add(param.name)
+                                elif param.kind is inspect.Parameter \
+                                        .VAR_KEYWORD:
+                                    delegate_var_kw = param.name
+                            if delegate_var_kw:
+                                sub_direct, sub_delegated, \
+                                    sub_opaque = _consumed_kwargs(
+                                        delegate, delegate_var_kw,
+                                        _depth + 1,
+                                        _seen | {id(fn)})
+                                delegated.update(sub_direct)
+                                delegated.update(sub_delegated)
+                                opaque = opaque or sub_opaque
+                    if not followed:
+                        opaque = True
             # kwargs passed whole as an argument.
             for arg in node.args:
                 if isinstance(arg, ast.Name) and arg.id in aliases:
@@ -206,6 +301,11 @@ def _consumed_kwargs(fn: Any, var_kw: str) -> tuple[set[str], bool]:
             elif method in {"items", "keys", "values", "copy",
                             "update", "clear"}:
                 opaque = True
+        # return/yield kwargs whole: the dict escapes to the caller.
+        if isinstance(node, (ast.Return, ast.Yield)) and \
+                isinstance(node.value, ast.Name) and \
+                node.value.id in aliases:
+            opaque = True
         # kwargs["x"] / kwargs[dynamic]
         if isinstance(node, ast.Subscript) and isinstance(
                 node.value, ast.Name) and node.value.id in aliases:
@@ -224,7 +324,7 @@ def _consumed_kwargs(fn: Any, var_kw: str) -> tuple[set[str], bool]:
                 consumed.add(node.left.value)
             else:
                 opaque = True
-    return consumed, opaque
+    return consumed, delegated, opaque
 
 
 def schema_handler_report(spec: Any) -> SchemaHandlerReport:
@@ -291,9 +391,10 @@ def schema_handler_report(spec: Any) -> SchemaHandlerReport:
             "unbound handler: dispatch supplies no self/cls")
 
     consumed: set[str] = set()
+    delegated: set[str] = set()
     opaque = False
     if var_kw:
-        consumed, opaque = _consumed_kwargs(fn, var_kw)
+        consumed, delegated, opaque = _consumed_kwargs(fn, var_kw)
     for param in sorted(schema_params):
         if param in (var_pos, var_kw) or param in {
                 p.name for p in posonly}:
@@ -310,7 +411,8 @@ def schema_handler_report(spec: Any) -> SchemaHandlerReport:
                     "handler required" if handler_required
                     else "schema required, handler has a default")
         elif var_kw:
-            if param not in consumed and not opaque:
+            if param not in consumed and param not in delegated \
+                    and not opaque:
                 add("swallowed_unconsumed", param,
                     "absorbed by **kwargs, consumed nowhere")
         else:
@@ -330,6 +432,11 @@ def schema_handler_report(spec: Any) -> SchemaHandlerReport:
         if key not in schema_params and key not in keyword_params:
             add("undeclared_consumed", key,
                 "handler reads it from **kwargs, schema hides it")
+    for key in sorted(delegated - consumed):
+        if key not in schema_params and key not in keyword_params:
+            add("undeclared_delegated", key,
+                "delegate reads it from forwarded **kwargs, "
+                "schema hides it")
 
     kept: list[SchemaHandlerFinding] = []
     exempted: list[SchemaHandlerFinding] = []
@@ -355,7 +462,7 @@ def schema_handler_report(spec: Any) -> SchemaHandlerReport:
     return SchemaHandlerReport(
         tool=name, status=status, findings=tuple(kept),
         exempted=tuple(exempted), unknown_reason=unknown_reason,
-        consumed_kwargs=tuple(sorted(consumed)),
+        consumed_kwargs=tuple(sorted(consumed | delegated)),
         accepts_kwargs=bool(var_kw))
 
 

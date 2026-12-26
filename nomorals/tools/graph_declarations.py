@@ -147,23 +147,67 @@ def _declared_graph(spec: Any) -> dict[str, tuple[str, ...]]:
     return out
 
 
-# Capability -> produced artifact, only where the capability itself
-# determines the artifact family. Anything not listed stays unknown:
-# a generic "capability:<cap>" output would census every tool as
-# derived and tell the planner nothing it can chain on.
+# Capability -> produced artifact family. The capability is the
+# tool's MAXIMUM rung, so it determines the family of result the
+# planner can chain on even when a narrower action returns a
+# plainer record. Every registered Capability.ALL value is listed
+# (the gate test pins the table against that vocabulary, so a new
+# capability must argue its output family instead of silently
+# censusing unknown). Anything outside the vocabulary — notably
+# capability="none", which by definition determines nothing —
+# stays unknown: a generic "capability:<cap>" output would census
+# every tool as derived and tell the planner nothing it can use.
 _OUTPUT_BY_CAPABILITY = {
-    "media.gen": "media.artifact",
-    "social.post": "social.post",
-    "social.dm": "social.message",
-    "mem.write": "memory.record",
-    "mem.read": "memory.record",
-    "fs.write": "file.artifact",
     "fs.read": "file.artifact",
-    "db.write": "db.record",
-    "db.read": "db.record",
-    "finance": "finance.record",
-    "sched.write": "schedule.record",
+    "fs.write": "file.artifact",
+    "fs.delete": "file.deletion-result",
+    "exec.shell": "exec.result",
+    "exec.code": "exec.result",
+    "exec.install": "exec.install-result",
     "net.out": "net.response",
+    "net.download": "net.download-result",
+    "net.browser": "browser.session-state",
+    "model.call": "model.response",
+    "model.download": "model.artifact",
+    "train.run": "training.run",
+    "train.gpu": "training.run",
+    "mem.read": "memory.record",
+    "mem.write": "memory.record",
+    "db.read": "db.record",
+    "db.write": "db.record",
+    "db.admin": "db.record",
+    "agent.spawn": "agent.run",
+    "agent.plan": "agent.plan",
+    "agent.subagents": "agent.run",
+    "mission.start": "mission.run",
+    "social.post": "social.post",
+    "social.read": "social.record",
+    "social.dm": "social.message",
+    "social.bulk": "social.admin-result",
+    "social.play": "game.record",
+    "sys.config": "system.state",
+    "sys.backup": "system.backup",
+    "sys.shutdown": "system.state",
+    "sched.read": "schedule.record",
+    "sched.write": "schedule.record",
+    "media.gen": "media.artifact",
+    "research.advanced": "research.report",
+    "anime.lookup": "anime.record",
+    "builders.proxy": "builders.proxy-traffic",
+    "characters.manage": "character.record",
+    "community.miniapp": "community.miniapp-record",
+    "community.fun": "game.result",
+    "finance": "finance.record",
+    "location.manage": "location.record",
+    "publicface.manage": "publicface.record",
+    "pulses.manage": "pulse.record",
+    "shopping.deals": "shopping.deal-record",
+    "shows.manage": "show.record",
+    "stream.read": "stream.record",
+    "training.export": "training.dataset",
+    "travel.manage": "travel.record",
+    "travel.whitelabel": "travel.record",
+    "verify.run": "verification.report",
 }
 
 # Kind -> idempotent, mirroring registry.annotations_for_kind for the

@@ -266,6 +266,54 @@ def _normalize_parameters(parameters: dict[str, Any]) -> dict[str, Any]:
     return flat
 
 
+def _reconcile_required_parameters(
+        parameters: dict[str, Any], fn: Callable[..., Any],
+) -> dict[str, Any]:
+    """Mark handler-required declared parameters required in schema.
+
+    Explicit parameter declarations historically omitted ``required``
+    for parameters the handler cannot be dispatched without (the
+    string-spec form has no required marker at all), so the schema
+    advertised them optional and dispatch raised ``TypeError`` when
+    the model believed it. The handler signature is the dispatch
+    truth: a declared, keyword-capable parameter with no default is
+    required, whatever the declaration forgot to say.
+
+    Reconciliation is upward only. An explicit ``required: True`` on
+    a parameter the handler defaults is preserved — that is a
+    semantic requirement ("choose an action") the signature cannot
+    see, and the schema-handler guard keeps censusing it as a
+    required mismatch for the author to argue or exempt. Unreadable
+    signatures and undeclared parameters are left untouched: this
+    fixes the declared surface, it does not invent one.
+    """
+    if not isinstance(parameters, dict) or not parameters:
+        return parameters
+    try:
+        signature = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return parameters
+    out = dict(parameters)
+    for name, param in signature.parameters.items():
+        if name in {"self", "cls"} or name not in out:
+            continue
+        if param.kind not in (
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                inspect.Parameter.KEYWORD_ONLY):
+            continue
+        if param.default is not inspect.Parameter.empty:
+            continue
+        entry = out[name]
+        if isinstance(entry, dict):
+            if not entry.get("required"):
+                entry = dict(entry)
+                entry["required"] = True
+                out[name] = entry
+        else:
+            out[name] = {"type": "any", "required": True}
+    return out
+
+
 #: The brain listing's availability groups (doc 18 §3), decision order.
 LISTING_GROUPS = ("available now", "requires resource/lease",
                   "rejected unless authority", "known down")
@@ -385,7 +433,8 @@ class ToolSpec:
         # Accept a full JSON-Schema object as `parameters` (social.py /
         # whatsapp.py historically passed one) and normalize it to the
         # flat contract, so every consumer sees real parameter names.
-        self.parameters = _normalize_parameters(self.parameters)
+        self.parameters = _reconcile_required_parameters(
+            _normalize_parameters(self.parameters), self.fn)
         _ac: dict[str, str] = {}
         for _action, _cap in dict(self.action_capabilities or {}).items():
             _a = str(_action or "").strip().lower()

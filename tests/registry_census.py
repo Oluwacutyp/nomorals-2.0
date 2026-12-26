@@ -237,9 +237,19 @@ GRAPH_DECLARED = {
     "idempotency": 14,
     "surfaces": 1,
 }
+#: Verification successor (stacked on PR #31): handler-signature
+#: input derivation (variadic / positional-only / no-parameter)
+#: plus a complete Capability.ALL output-artifact table measured
+#: locally over register_builtins() at 1187 tools — inputs unknown
+#: 129 -> 0, outputs unknown 192 -> 2 (help / tools_list,
+#: capability="none" determines no artifact family). Ceilings
+#: tightened downward only; exact-head CI measurement is the
+#: confirming gate. Cost/latency/idempotency ceilings here predate
+#: PR #29's measured tightening (145/167/678) — the second merger
+#: of #29/#31 recounts, never raises.
 GRAPH_UNKNOWN_CEILING = {
-    "inputs": 129,
-    "outputs": 192,
+    "inputs": 0,
+    "outputs": 2,
     "cost": 884,
     "latency": 873,
     "idempotency": 1169,
@@ -264,15 +274,30 @@ GRAPH_UNKNOWN_CEILING = {
 #: category params rejected 6, undeclared_accepted 45,
 #: undeclared_consumed 98, required_mismatch 384, rest 0).
 #: Ceilings are per-category TOOL counts; only shrink from here.
+#: Verification successor (stacked on PR #31): ToolSpec reconciles
+#: handler-required declared parameters upward into the schema
+#: (378 of 384 required-mismatch params; the 6 remaining are
+#: semantic required-with-default, preserved for argument), and
+#: the guard follows one-hop **kwargs forwarding to a resolvable
+#: delegate, splitting delegated hidden consumption into its own
+#: category so revealing it does not re-baseline the direct
+#: ratchet. Measured locally over register_builtins() at 1187
+#: tools: required_mismatch 288 -> 3 tools (6 params), unknown
+#: 25 -> 9, direct undeclared_consumed unchanged, delegated
+#: 16 tools / 171 params locally. The delegated ceiling pins
+#: exactly from the exact-head CI artifact in a follow-up commit
+#: (None until then, the PR #31 precedent) — never raised,
+#: never blindly re-recorded.
 SCHEMA_HANDLER_CEILING = {
     "rejected": 3,
     "variadic_schema": 0,
     "undeclared_accepted": 40,
     "undeclared_consumed": 12,
+    "undeclared_delegated": None,
     "swallowed_unconsumed": 0,
-    "required_mismatch": 288,
+    "required_mismatch": 3,
     "unreachable_required": 0,
-    "unknown": 25,
+    "unknown": 9,
 }
 
 CONTROL_COMMAND_CENSUS = 1016
