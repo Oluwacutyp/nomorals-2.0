@@ -323,6 +323,9 @@ ACTIONS = ("status", "sources", "iss", "launches", "neo",
            "eccentric_planets",
            "super_earth_planets",
            "imaged_planets",
+           "microlensing_planets",
+           "pulsar_timing_planets",
+           "astrometry_planets",
            "ask")
 MAX_CONJUNCTION_DAYS = 366
 MAX_COMET_DAYS = 366
@@ -1035,6 +1038,54 @@ _SOURCES = {
         "pscomppars selection is oversize against "
         "the sealed 1MB rung cap, named not "
         "claimed, cap not raised",
+    "microlensing_planets":
+        "NASA Exoplanet Archive pscomppars TAP "
+        "(keyless) planets with discovery method "
+        "Microlensing: planet/host names, discovery "
+        "method, orbital period, distance and "
+        "discovery year as published, nulls stay "
+        "null; rows are sorted by distance here "
+        "because TAP top-N ordering is not "
+        "trusted, light-year distance and "
+        "nearest planet derived here, labelled "
+        "derived; discovery method is a catalog "
+        "label, microlensing is not proof of re-observation, and a "
+        "microlensing page is not a planet census; "
+        "the unbounded pscomppars selection is "
+        "oversize against the sealed 1MB rung "
+        "cap, named not claimed, cap not raised",
+    "pulsar_timing_planets":
+        "NASA Exoplanet Archive pscomppars TAP "
+        "(keyless) planets with discovery method "
+        "Pulsar Timing: planet/host names, discovery "
+        "method, orbital period, distance and "
+        "discovery year as published, nulls stay "
+        "null; rows are sorted by distance here "
+        "because TAP top-N ordering is not "
+        "trusted, light-year distance and "
+        "nearest planet derived here, labelled "
+        "derived; discovery method is a catalog "
+        "label, timing is not proof of a surface, and a "
+        "pulsar timing page is not a planet census; "
+        "the unbounded pscomppars selection is "
+        "oversize against the sealed 1MB rung "
+        "cap, named not claimed, cap not raised",
+    "astrometry_planets":
+        "NASA Exoplanet Archive pscomppars TAP "
+        "(keyless) planets with discovery method "
+        "Astrometry: planet/host names, discovery "
+        "method, orbital period, distance and "
+        "discovery year as published, nulls stay "
+        "null; rows are sorted by distance here "
+        "because TAP top-N ordering is not "
+        "trusted, light-year distance and "
+        "nearest planet derived here, labelled "
+        "derived; discovery method is a catalog "
+        "label, wobble is not proof of habitability, and a "
+        "astrometry page is not a planet census; "
+        "the unbounded pscomppars selection is "
+        "oversize against the sealed 1MB rung "
+        "cap, named not claimed, cap not raised",
 }
 _RUNGS = {
     "iss": "celestrak.org/NORAD/elements/gp.php?CATNR=25544",
@@ -1286,6 +1337,15 @@ _RUNGS = {
     "imaged_planets":
         "exoplanetarchive.ipac.caltech.edu/TAP/sync"
         "?query=pscomppars+discoverymethod=Imaging",
+    "microlensing_planets":
+        "exoplanetarchive.ipac.caltech.edu/TAP/sync"
+        "?query=pscomppars+discoverymethod=Microlensing",
+    "pulsar_timing_planets":
+        "exoplanetarchive.ipac.caltech.edu/TAP/sync"
+        "?query=pscomppars+discoverymethod=Pulsar+Timing",
+    "astrometry_planets":
+        "exoplanetarchive.ipac.caltech.edu/TAP/sync"
+        "?query=pscomppars+discoverymethod=Astrometry",
 }
 
 
@@ -10785,6 +10845,246 @@ def _imaged_planets(limit, fetch, now, evidence):
             "imaged_planets", now, evidence)}
 
 
+
+def _microlensing_planets(limit, fetch, now, evidence):
+    columns = ("pl_name,hostname,discoverymethod,"
+               "pl_orbper,sy_dist,disc_year")
+    adql = (f"select {columns} from pscomppars "
+            "where discoverymethod = 'Microlensing'")
+    qs = urllib.parse.urlencode(
+        {"query": adql, "format": "json"})
+    data = fetch(
+        "https://exoplanetarchive.ipac.caltech.edu/"
+        f"TAP/sync?{qs}")
+    if not isinstance(data, list) or not data:
+        raise ValueError(
+            "microlensing planets rung returned no rows")
+    rows = []
+    skipped_malformed = 0
+    for raw in data:
+        if not isinstance(raw, dict) or not isinstance(
+                raw.get("pl_name"), str) \
+                or not raw.get("pl_name"):
+            skipped_malformed += 1
+            continue
+        year = raw.get("disc_year")
+        dist_pc = _to_float(raw.get("sy_dist"))
+        rows.append({
+            "planet_name": raw["pl_name"],
+            "hostname": raw.get("hostname")
+                if isinstance(raw.get("hostname"), str)
+                and raw.get("hostname") else None,
+            "discovery_method": raw.get("discoverymethod")
+                if isinstance(
+                    raw.get("discoverymethod"), str)
+                and raw.get("discoverymethod") else None,
+            "orbital_period_days":
+                _to_float(raw.get("pl_orbper")),
+            "distance_pc": dist_pc,
+            "distance_ly_derived": (
+                round(dist_pc * PC_LY, 2)
+                if dist_pc is not None else None),
+            "discovery_year": year
+                if isinstance(year, int)
+                and not isinstance(year, bool) else None,
+            "provenance": _prov(
+                "microlensing_planets", now, evidence)})
+    if not rows:
+        raise ValueError(
+            "microlensing planets rung returned no rows")
+    rows.sort(key=lambda r: (
+        r["distance_pc"] is None,
+        r["distance_pc"] or 0.0, r["planet_name"]))
+    page = rows[:limit]
+    return {
+        "ok": True, "action": "microlensing_planets",
+        "count": len(page), "matched_rows": len(rows),
+        "page_cap": limit,
+        "more_named": len(rows) > len(page),
+        "skipped_malformed_rows": skipped_malformed,
+        "latest": page[-1] if page else None,
+        "nearest_derived": rows[0]["planet_name"],
+        "rows": page,
+        "note": "NASA Exoplanet Archive pscomppars "
+                "planets with discovery method "
+                "Microlensing as published; nulls stay "
+                "null; rows are sorted by distance "
+                "here because TAP top-N ordering "
+                "is not trusted, and light-year "
+                "distance and nearest planet are "
+                "derived here and labelled "
+                "derived; discovery method is a "
+                "catalog label, not proof of a "
+                "direct image in hand, and an "
+                "imaged page is not a planet "
+                "census; the unbounded pscomppars "
+                "selection is oversize against "
+                "the sealed 1MB rung cap, named "
+                "not claimed, cap not raised",
+        "provenance": _prov(
+            "microlensing_planets", now, evidence)}
+
+
+
+def _pulsar_timing_planets(limit, fetch, now, evidence):
+    columns = ("pl_name,hostname,discoverymethod,"
+               "pl_orbper,sy_dist,disc_year")
+    adql = (f"select {columns} from pscomppars "
+            "where discoverymethod = 'Pulsar Timing'")
+    qs = urllib.parse.urlencode(
+        {"query": adql, "format": "json"})
+    data = fetch(
+        "https://exoplanetarchive.ipac.caltech.edu/"
+        f"TAP/sync?{qs}")
+    if not isinstance(data, list) or not data:
+        raise ValueError(
+            "pulsar timing planets rung returned no rows")
+    rows = []
+    skipped_malformed = 0
+    for raw in data:
+        if not isinstance(raw, dict) or not isinstance(
+                raw.get("pl_name"), str) \
+                or not raw.get("pl_name"):
+            skipped_malformed += 1
+            continue
+        year = raw.get("disc_year")
+        dist_pc = _to_float(raw.get("sy_dist"))
+        rows.append({
+            "planet_name": raw["pl_name"],
+            "hostname": raw.get("hostname")
+                if isinstance(raw.get("hostname"), str)
+                and raw.get("hostname") else None,
+            "discovery_method": raw.get("discoverymethod")
+                if isinstance(
+                    raw.get("discoverymethod"), str)
+                and raw.get("discoverymethod") else None,
+            "orbital_period_days":
+                _to_float(raw.get("pl_orbper")),
+            "distance_pc": dist_pc,
+            "distance_ly_derived": (
+                round(dist_pc * PC_LY, 2)
+                if dist_pc is not None else None),
+            "discovery_year": year
+                if isinstance(year, int)
+                and not isinstance(year, bool) else None,
+            "provenance": _prov(
+                "pulsar_timing_planets", now, evidence)})
+    if not rows:
+        raise ValueError(
+            "pulsar timing planets rung returned no rows")
+    rows.sort(key=lambda r: (
+        r["distance_pc"] is None,
+        r["distance_pc"] or 0.0, r["planet_name"]))
+    page = rows[:limit]
+    return {
+        "ok": True, "action": "pulsar_timing_planets",
+        "count": len(page), "matched_rows": len(rows),
+        "page_cap": limit,
+        "more_named": len(rows) > len(page),
+        "skipped_malformed_rows": skipped_malformed,
+        "latest": page[-1] if page else None,
+        "nearest_derived": rows[0]["planet_name"],
+        "rows": page,
+        "note": "NASA Exoplanet Archive pscomppars "
+                "planets with discovery method "
+                "Pulsar Timing as published; nulls stay "
+                "null; rows are sorted by distance "
+                "here because TAP top-N ordering "
+                "is not trusted, and light-year "
+                "distance and nearest planet are "
+                "derived here and labelled "
+                "derived; discovery method is a "
+                "catalog label, not proof of a "
+                "direct image in hand, and an "
+                "imaged page is not a planet "
+                "census; the unbounded pscomppars "
+                "selection is oversize against "
+                "the sealed 1MB rung cap, named "
+                "not claimed, cap not raised",
+        "provenance": _prov(
+            "pulsar_timing_planets", now, evidence)}
+
+
+
+def _astrometry_planets(limit, fetch, now, evidence):
+    columns = ("pl_name,hostname,discoverymethod,"
+               "pl_orbper,sy_dist,disc_year")
+    adql = (f"select {columns} from pscomppars "
+            "where discoverymethod = 'Astrometry'")
+    qs = urllib.parse.urlencode(
+        {"query": adql, "format": "json"})
+    data = fetch(
+        "https://exoplanetarchive.ipac.caltech.edu/"
+        f"TAP/sync?{qs}")
+    if not isinstance(data, list) or not data:
+        raise ValueError(
+            "astrometry planets rung returned no rows")
+    rows = []
+    skipped_malformed = 0
+    for raw in data:
+        if not isinstance(raw, dict) or not isinstance(
+                raw.get("pl_name"), str) \
+                or not raw.get("pl_name"):
+            skipped_malformed += 1
+            continue
+        year = raw.get("disc_year")
+        dist_pc = _to_float(raw.get("sy_dist"))
+        rows.append({
+            "planet_name": raw["pl_name"],
+            "hostname": raw.get("hostname")
+                if isinstance(raw.get("hostname"), str)
+                and raw.get("hostname") else None,
+            "discovery_method": raw.get("discoverymethod")
+                if isinstance(
+                    raw.get("discoverymethod"), str)
+                and raw.get("discoverymethod") else None,
+            "orbital_period_days":
+                _to_float(raw.get("pl_orbper")),
+            "distance_pc": dist_pc,
+            "distance_ly_derived": (
+                round(dist_pc * PC_LY, 2)
+                if dist_pc is not None else None),
+            "discovery_year": year
+                if isinstance(year, int)
+                and not isinstance(year, bool) else None,
+            "provenance": _prov(
+                "astrometry_planets", now, evidence)})
+    if not rows:
+        raise ValueError(
+            "astrometry planets rung returned no rows")
+    rows.sort(key=lambda r: (
+        r["distance_pc"] is None,
+        r["distance_pc"] or 0.0, r["planet_name"]))
+    page = rows[:limit]
+    return {
+        "ok": True, "action": "astrometry_planets",
+        "count": len(page), "matched_rows": len(rows),
+        "page_cap": limit,
+        "more_named": len(rows) > len(page),
+        "skipped_malformed_rows": skipped_malformed,
+        "latest": page[-1] if page else None,
+        "nearest_derived": rows[0]["planet_name"],
+        "rows": page,
+        "note": "NASA Exoplanet Archive pscomppars "
+                "planets with discovery method "
+                "Astrometry as published; nulls stay "
+                "null; rows are sorted by distance "
+                "here because TAP top-N ordering "
+                "is not trusted, and light-year "
+                "distance and nearest planet are "
+                "derived here and labelled "
+                "derived; discovery method is a "
+                "catalog label, not proof of a "
+                "direct image in hand, and an "
+                "imaged page is not a planet "
+                "census; the unbounded pscomppars "
+                "selection is oversize against "
+                "the sealed 1MB rung cap, named "
+                "not claimed, cap not raised",
+        "provenance": _prov(
+            "astrometry_planets", now, evidence)}
+
+
 def parse_ask(text: str) -> dict[str, Any]:
     t = " ".join((text or "").strip().split())
     if not t:
@@ -10982,6 +11282,30 @@ def parse_ask(text: str) -> dict[str, Any]:
                  r"directly imaged planets|"
                  r"imaging planets)\b", low):
         out = {"action": "imaged_planets",
+               "limit": 10}
+        m = re.search(r"(\d+)\s+rows?", low)
+        if m:
+            out["limit"] = int(m.group(1))
+        return out
+    if re.search(r"\b(microlensing planets|"
+                 r"microlensing exoplanets)\b", low):
+        out = {"action": "microlensing_planets",
+               "limit": 10}
+        m = re.search(r"(\d+)\s+rows?", low)
+        if m:
+            out["limit"] = int(m.group(1))
+        return out
+    if re.search(r"\b(pulsar timing planets|"
+                 r"pulsar planets)\b", low):
+        out = {"action": "pulsar_timing_planets",
+               "limit": 10}
+        m = re.search(r"(\d+)\s+rows?", low)
+        if m:
+            out["limit"] = int(m.group(1))
+        return out
+    if re.search(r"\b(astrometry planets|"
+                 r"astrometric planets)\b", low):
+        out = {"action": "astrometry_planets",
                "limit": 10}
         m = re.search(r"(\d+)\s+rows?", low)
         if m:
@@ -11930,6 +12254,12 @@ def space_observatory(
                              MAX_LIMIT,
                          "imaged_planets_page_cap":
                              MAX_LIMIT,
+                         "microlensing_planets_page_cap":
+                             MAX_LIMIT,
+                         "pulsar_timing_planets_page_cap":
+                             MAX_LIMIT,
+                         "astrometry_planets_page_cap":
+                             MAX_LIMIT,
                          "observing_plan_kinds":
                              list(_PLAN_KINDS),
                          "pass_hours": f"1..{MAX_PASS_HOURS}",
@@ -12596,6 +12926,15 @@ def space_observatory(
         if action == "imaged_planets":
             return _imaged_planets(
                 limit_v, fetch, now, evidence)
+        if action == "microlensing_planets":
+            return _microlensing_planets(
+                limit_v, fetch, now, evidence)
+        if action == "pulsar_timing_planets":
+            return _pulsar_timing_planets(
+                limit_v, fetch, now, evidence)
+        if action == "astrometry_planets":
+            return _astrometry_planets(
+                limit_v, fetch, now, evidence)
         if action == "launches":
             return _launches(limit_v, fetch, now, evidence)
         if action == "neo":
@@ -12860,6 +13199,15 @@ def space_observatory(
                      5, fetch, now, evidence)),
                 ("imaged_planets",
                  lambda: _imaged_planets(
+                     5, fetch, now, evidence)),
+                ("microlensing_planets",
+                 lambda: _microlensing_planets(
+                     5, fetch, now, evidence)),
+                ("pulsar_timing_planets",
+                 lambda: _pulsar_timing_planets(
+                     5, fetch, now, evidence)),
+                ("astrometry_planets",
+                 lambda: _astrometry_planets(
                      5, fetch, now, evidence)),
             )
             for name, lane in lanes:
@@ -13221,7 +13569,10 @@ def register(registry: Any) -> None:
             "multiplanet_systems|small_body_group|"
             "hot_jupiters|binary_star_hosts|"
             "small_body_kind|eccentric_planets|"
-            "super_earth_planets|imaged_planets|ask."),
+            "super_earth_planets|imaged_planets|"
+            "microlensing_planets|"
+            "pulsar_timing_planets|"
+            "astrometry_planets|ask."),
         capability=Capability.NET_OUT,
         action_capabilities={
             "status": Capability.MEM_READ,
@@ -13331,6 +13682,9 @@ def register(registry: Any) -> None:
             "eccentric_planets": Capability.NET_OUT,
             "super_earth_planets": Capability.NET_OUT,
             "imaged_planets": Capability.NET_OUT,
+            "microlensing_planets": Capability.NET_OUT,
+            "pulsar_timing_planets": Capability.NET_OUT,
+            "astrometry_planets": Capability.NET_OUT,
             "ask": Capability.NET_OUT,
         },
         needs_brain=False,
@@ -13430,7 +13784,10 @@ def register(registry: Any) -> None:
                         "space.small_body_kind",
                         "space.eccentric_planets",
                         "space.super_earth_planets",
-                        "space.imaged_planets"],
+                        "space.imaged_planets",
+                        "space.microlensing_planets",
+                        "space.pulsar_timing_planets",
+                        "space.astrometry_planets"],
             "cost": ["network", "local"],
             "latency": ["network", "local"],
             "idempotency": "true",
@@ -13508,7 +13865,10 @@ def register(registry: Any) -> None:
                       "small_body_kind|"
                       "eccentric_planets|"
                       "super_earth_planets|"
-                      "imaged_planets|ask",
+                      "imaged_planets|"
+                      "microlensing_planets|"
+                      "pulsar_timing_planets|"
+                      "astrometry_planets|ask",
             "query": "str — exoplanet host/planet search, "
                      "satellite alias, planet name, eclipse "
                      "kind solar|lunar, star/constellation/"

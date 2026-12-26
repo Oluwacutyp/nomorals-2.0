@@ -1349,7 +1349,65 @@ IMAGED_PLANETS = [
     "malformed",
 ]
 
+MICROLENSING_PLANETS = [
+    {"pl_name": "OGLE-2016-BLG-1266L b",
+     "hostname": "OGLE-2016-BLG-1266L",
+     "discoverymethod": "Microlensing",
+     "pl_orbper": None, "sy_dist": 3080.0,
+     "disc_year": 2018},
+    {"pl_name": "TCP J05074264+2447555 b",
+     "hostname": "TCP J05074264+2447555",
+     "discoverymethod": "Microlensing",
+     "pl_orbper": None, "sy_dist": 400.0,
+     "disc_year": 2019},
+    {"pl_name": "OGLE-2017-BLG-1434L b",
+     "hostname": "OGLE-2017-BLG-1434L",
+     "discoverymethod": "Microlensing",
+     "pl_orbper": None, "sy_dist": 860.0,
+     "disc_year": 2018},
+    "malformed",
+]
+PULSAR_TIMING_PLANETS = [
+    {"pl_name": "PSR B0329+54 b",
+     "hostname": "PSR B0329+54",
+     "discoverymethod": "Pulsar Timing",
+     "pl_orbper": 10140.0, "sy_dist": 504.93312058,
+     "disc_year": 2017},
+    {"pl_name": "PSR J2322-2650 b",
+     "hostname": "PSR J2322-2650",
+     "discoverymethod": "Pulsar Timing",
+     "pl_orbper": 0.322964, "sy_dist": 230.0,
+     "disc_year": 2011},
+    {"pl_name": "PSR B1257+12 d",
+     "hostname": "PSR B1257+12",
+     "discoverymethod": "Pulsar Timing",
+     "pl_orbper": 98.2114, "sy_dist": 600.0,
+     "disc_year": 1992},
+    "malformed",
+]
+ASTROMETRY_PLANETS = [
+    {"pl_name": "HD 120056 b", "hostname": "HD 120056",
+     "discoverymethod": "Astrometry",
+     "pl_orbper": 324.5, "sy_dist": 95.5659,
+     "disc_year": 2026},
+    {"pl_name": "GJ 896 A b", "hostname": "GJ 896 A",
+     "discoverymethod": "Astrometry",
+     "pl_orbper": 284.39, "sy_dist": 6.25,
+     "disc_year": 2022},
+    {"pl_name": "Gaia-5 b", "hostname": "Gaia-5",
+     "discoverymethod": "Astrometry",
+     "pl_orbper": None, "sy_dist": 41.1813,
+     "disc_year": 2025},
+    "malformed",
+]
+
 def fetch(url):
+    if "discoverymethod" in url and "Microlensing" in url:
+        return MICROLENSING_PLANETS
+    if "discoverymethod" in url and "Pulsar" in url:
+        return PULSAR_TIMING_PLANETS
+    if "discoverymethod" in url and "Astrometry" in url:
+        return ASTROMETRY_PLANETS
     if "pl_orbeccen" in url:
         return ECCENTRIC_PLANETS
     if "between+1.25" in url:
@@ -6652,6 +6710,188 @@ class SpaceObservatorySuccessor32Tests(unittest.TestCase):
         for action in ("eccentric_planets",
                        "super_earth_planets",
                        "imaged_planets"):
+            self.assertIn("space." + action,
+                          graph["outputs"])
+            self.assertEqual(
+                captured["action_capabilities"][action],
+                "net_out")
+            self.assertIn(action,
+                          captured["parameters"]["action"])
+
+class SpaceObservatorySuccessor33Tests(unittest.TestCase):
+    """Microlensing + pulsar-timing + astrometry planets.
+
+    Fixture shapes mirror live payloads probed
+    2026-12-26 from exoplanetarchive pscomppars
+    discoverymethod=Microlensing (296 rows,
+    50530 bytes), Pulsar Timing (8 rows, 1314
+    bytes) and Astrometry (17 rows, 2730 bytes),
+    inside sealed 1MB rung cap, cap not raised;
+    injected evidence must read
+    injected_fixture, never live. Same tool,
+    same hosts, no keys, census delta zero.
+    LL2 429 debt named, not claimed, no UUID
+    guessed. Unbounded pscomppars selection
+    oversize against 1MB cap, named not
+    claimed. TAP top-N ordering not trusted:
+    rows sorted by distance here. Discovery
+    method is a catalog label, not proof of
+    re-observation, a surface or habitability.
+    """
+
+
+    def test_microlensing_planets(self):
+        out = call("microlensing_planets", limit=3)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_rows"], 3)
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertEqual(out["nearest_derived"],
+                         "TCP J05074264+2447555 b")
+        self.assertIsNone(
+            out["rows"][0]["orbital_period_days"])
+        self.assertIn("not proof", out["note"])
+        self.assertIn("oversize", out["note"])
+        self.assertEqual(
+            out["rows"][0]["provenance"]["evidence"],
+            "injected_fixture")
+
+
+    def test_pulsar_timing_planets(self):
+        out = call("pulsar_timing_planets", limit=3)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_rows"], 3)
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertEqual(out["nearest_derived"],
+                         "PSR J2322-2650 b")
+        self.assertIn("not proof", out["note"])
+        self.assertIn("oversize", out["note"])
+        self.assertEqual(
+            out["rows"][0]["provenance"]["evidence"],
+            "injected_fixture")
+
+
+    def test_astrometry_planets(self):
+        out = call("astrometry_planets", limit=3)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_rows"], 3)
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertEqual(out["nearest_derived"],
+                         "GJ 896 A b")
+        self.assertIsNone(
+            out["rows"][1]["orbital_period_days"])
+        self.assertIn("not proof", out["note"])
+        self.assertIn("oversize", out["note"])
+        self.assertEqual(
+            out["rows"][0]["provenance"]["evidence"],
+            "injected_fixture")
+
+
+    def test_successor33_caps_guard(self):
+        self.assertFalse(call(
+            "microlensing_planets", limit=26)["ok"])
+        self.assertFalse(call(
+            "pulsar_timing_planets", limit=True)["ok"])
+        self.assertFalse(call(
+            "astrometry_planets", limit=26)["ok"])
+        self.assertFalse(call(
+            "astrometry_planets", limit=0)["ok"])
+
+    def test_ask_parity_successor33(self):
+        self.assertEqual(
+            parse_ask("microlensing planets 5 rows"),
+            {"action": "microlensing_planets",
+             "limit": 5})
+        self.assertEqual(
+            parse_ask("pulsar timing planets 5 rows"),
+            {"action": "pulsar_timing_planets",
+             "limit": 5})
+        self.assertEqual(
+            parse_ask("astrometry planets 5 rows"),
+            {"action": "astrometry_planets",
+             "limit": 5})
+        self.assertEqual(
+            parse_ask("imaged planets 5 rows"),
+            {"action": "imaged_planets", "limit": 5})
+        # Predecessor routes unshadowed.
+        self.assertEqual(
+            parse_ask("eccentric planets")["action"],
+            "eccentric_planets")
+        self.assertEqual(
+            parse_ask("stellar hosts")["action"],
+            "stellar_hosts")
+        out = call("ask", text="microlensing planets")
+        self.assertTrue(out["ok"], out)
+
+    def test_sky_brief_includes_successor33_lanes(self):
+        out = call("sky_brief", latitude=6.45,
+                   longitude=3.39)
+        self.assertTrue(out["ok"], out)
+        for lane in ("microlensing_planets",
+                     "pulsar_timing_planets",
+                     "astrometry_planets",
+                     "eccentric_planets",
+                     "imaged_planets"):
+            self.assertTrue(out[lane]["ok"], lane)
+            self.assertNotIn(lane, out["rungs_failed"])
+
+    def test_status_sources_register_graph_surface(self):
+        status = call("status")
+        for action in ("microlensing_planets",
+                       "pulsar_timing_planets",
+                       "astrometry_planets"):
+            self.assertIn(action, status["actions"])
+            self.assertIn(action, ACTIONS)
+            self.assertIn(action + "_page_cap",
+                          status["caps"])
+        sources = call("sources")
+        for action in ("microlensing_planets",
+                       "pulsar_timing_planets",
+                       "astrometry_planets"):
+            self.assertIn(action, sources["sources"])
+            self.assertIn(action, sources["rungs"])
+        self.assertEqual(
+            sorted(sources["allowed_hosts"]),
+            ["api.wheretheiss.at", "celestrak.org",
+             "exoplanetarchive.ipac.caltech.edu",
+             "ll.thespacedevs.com",
+             "services.swpc.noaa.gov",
+             "ssd-api.jpl.nasa.gov"])
+        from nomorals.tools.space_observatory import register
+        captured = {}
+
+        class FakeRegistry:
+            def register(self, name, **kwargs):
+                captured["name"] = name
+                captured.update(kwargs)
+
+                def deco(fn):
+                    return fn
+                return deco
+
+        core = types.ModuleType("nomorals.core")
+        policy = types.ModuleType("nomorals.core.policy")
+
+        class Capability:
+            NET_OUT = "net_out"
+            MEM_READ = "mem_read"
+
+        policy.Capability = Capability
+        saved = {k: sys.modules.get(k) for k in
+                 ("nomorals.core", "nomorals.core.policy")}
+        sys.modules["nomorals.core"] = core
+        sys.modules["nomorals.core.policy"] = policy
+        try:
+            register(FakeRegistry())
+        finally:
+            for key, value in saved.items():
+                if value is None:
+                    sys.modules.pop(key, None)
+                else:
+                    sys.modules[key] = value
+        graph = captured["metadata"]["graph"]
+        for action in ("microlensing_planets",
+                       "pulsar_timing_planets",
+                       "astrometry_planets"):
             self.assertIn("space." + action,
                           graph["outputs"])
             self.assertEqual(
