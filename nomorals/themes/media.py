@@ -134,6 +134,11 @@ def prepare_custom_image(plaintext: bytes, transport: UploadTransport, *,
     ``encrypt(plaintext, keys) -> bytes`` lets the real bridge inject
     AES-CBC+HMAC; the default is the labelled fake.  A transport
     failure raises TransportError and no descriptor is produced."""
+    if not isinstance(plaintext, (bytes, bytearray)):
+        raise ValidationError("wallpaper image must be bytes")
+    if media_key is not None and not isinstance(
+            media_key, (bytes, bytearray)):
+        raise ValidationError("media key must be bytes")
     if not plaintext:
         raise ValidationError("wallpaper image is empty")
     if len(plaintext) > MAX_WALLPAPER_BYTES:

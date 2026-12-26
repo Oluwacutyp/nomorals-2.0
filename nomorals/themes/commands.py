@@ -76,7 +76,7 @@ def _doodle_flag(args: list[str]) -> tuple[bool | None, list[str]]:
         low = arg.lower()
         if low in ("doodle", "doodles"):
             doodle = True
-        elif low in ("no" + "doodle", "no-doodle", "doodle-off"):
+        elif low in ("nodoodle", "no-doodle", "doodle-off"):
             doodle = False
         else:
             rest.append(arg)
@@ -84,7 +84,9 @@ def _doodle_flag(args: list[str]) -> tuple[bool | None, list[str]]:
 
 
 def parse_command(text: str) -> CommandResult:
-    m = _PREFIX_RE.match((text or "").strip())
+    if not isinstance(text, str):
+        return _fail("theme command must be text")
+    m = _PREFIX_RE.match(text.strip())
     if not m:
         return CommandResult(False, None, "")
     word, rest = m.group(1).lower(), m.group(2).strip()

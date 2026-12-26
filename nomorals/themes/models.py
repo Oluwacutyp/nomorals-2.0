@@ -100,13 +100,15 @@ class Argb:
 
     def darkened(self, factor: float = 0.35) -> "Argb":
         """A dark-mode sibling: same hue, channels scaled down."""
-        if not 0.0 < factor <= 1.0:
+        if isinstance(factor, bool) or not isinstance(factor, (int, float)) \
+                or not 0.0 < factor <= 1.0:
             raise ValidationError("darken factor must be in (0, 1]")
         r, g, b = (round(c * factor) for c in (self.red, self.green, self.blue))
         return Argb((self.alpha << 24) | (r << 16) | (g << 8) | b)
 
     def with_alpha(self, alpha: int) -> "Argb":
-        if not 0 <= alpha <= 0xFF:
+        if isinstance(alpha, bool) or not isinstance(alpha, int) \
+                or not 0 <= alpha <= 0xFF:
             raise ValidationError("alpha must be 0..255")
         return Argb((alpha << 24) | (self.value & 0xFFFFFF))
 
@@ -277,7 +279,7 @@ class CustomImage:
     def __post_init__(self) -> None:
         if not isinstance(self.direct_path, str) or not self.direct_path.strip():
             raise ValidationError("custom image directPath must be non-empty")
-        if "://" in self.direct_path:
+        if "://" in self.direct_path or ".." in self.direct_path.split("/"):
             raise ValidationError(
                 "directPath is a CDN path (e.g. /v/t62...), not a URL")
         for name, blob, want in (
@@ -343,6 +345,8 @@ class ThemeSetting:
     @classmethod
     def preset(cls, preset_or_id: str, ts: int | None = None,
                **kw: Any) -> "ThemeSetting":
+        if not isinstance(preset_or_id, str):
+            raise ValidationError("color scheme id must be a string")
         p = find_preset(preset_or_id)
         scheme = p.color_scheme_id if p else preset_or_id.strip()
         if not scheme:
@@ -416,6 +420,19 @@ class ThemeSetting:
                 "colour scheme or wallpaper")
         if self.doodle_enabled is not None:
             validate_doodle(self.doodle_enabled)
+        if self.wallpaper_kind is not None and not isinstance(
+                self.wallpaper_kind, WallpaperKind):
+            raise ValidationError("wallpaper kind must be a WallpaperKind")
+        for pair in (self.background, self.doodle_colors):
+            if pair is not None and (not isinstance(pair, LightDarkPair)
+                    or not isinstance(pair.light, Argb)
+                    or not isinstance(pair.dark, Argb)):
+                raise ValidationError(
+                    "background colours must be a light/dark ARGB pair")
+        if self.custom_image is not None and not isinstance(
+                self.custom_image, CustomImage):
+            raise ValidationError(
+                "custom wallpaper needs an image descriptor")
         if self.dim_level is not None:
             self.dim_level = validate_dim(self.dim_level)
         kind = self.wallpaper_kind
@@ -439,10 +456,12 @@ class ThemeSetting:
         elif kind is WallpaperKind.DEFAULT:
             pass  # doodle toggle only
         elif kind is WallpaperKind.STOCK:
-            if not (self.stock_image_id or "").strip():
+            if not isinstance(self.stock_image_id, str) \
+                    or not self.stock_image_id.strip():
                 raise ValidationError("stock wallpaper needs a stock image id")
         elif kind is WallpaperKind.ANIMATED:
-            if not (self.animated_wallpaper_id or "").strip():
+            if not isinstance(self.animated_wallpaper_id, str) \
+                    or not self.animated_wallpaper_id.strip():
                 raise ValidationError("animated wallpaper needs an id")
         elif kind is WallpaperKind.CUSTOM:
             if self.custom_image is None:
@@ -573,8 +592,18 @@ class ChatRef:
     participants: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        if not self.tenant_id or not self.chat_id:
-            raise ValidationError("chat ref needs tenant_id and chat_id")
+        for value in (self.tenant_id, self.chat_id):
+            if not isinstance(value, str) or not value.strip():
+                raise ValidationError("chat ref needs tenant_id and chat_id")
+        if not isinstance(self.kind, ChatKind):
+            raise ValidationError("chat kind must be a ChatKind")
+        if isinstance(self.participants, str) or not isinstance(
+                self.participants, (tuple, list)) or any(
+                not isinstance(p, str) or not p.strip()
+                for p in self.participants):
+            raise ValidationError(
+                "participants must be a list of non-empty strings")
+        object.__setattr__(self, "participants", tuple(self.participants))
 
     @classmethod
     def from_jid(cls, tenant_id: str, jid: str,
@@ -593,6 +622,17 @@ class Actor:
     role: Role = Role.MEMBER
     is_system_owner: bool = False
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.id, str) or not self.id.strip():
+            raise ValidationError("actor id must be a non-empty string")
+        if isinstance(self.role, str) and self.role in (
+                r.value for r in Role):
+            object.__setattr__(self, "role", Role(self.role))
+        if not isinstance(self.role, Role):
+            raise ValidationError("actor role must be a Role")
+        if not isinstance(self.is_system_owner, bool):
+            raise ValidationError("is_system_owner must be a boolean")
+
 
 def authorize(chat: ChatRef, actor: Actor) -> None:
     """Per-chat authority; raises PermissionDeniedError.
@@ -608,14 +648,14 @@ def authorize(chat: ChatRef, actor: Actor) -> None:
         if actor.role in (Role.ADMIN, Role.OWNER, Role.SUPERADMIN):
             return
         raise PermissionDeniedError(
-            f"{actor.id} is not an admin of {chat.kind.value} "
-            f"{chat.chat_id}; only admins can change its shared theme")
+            f"actor is not an admin of this {chat.kind.value}; "
+            "only admins can change its shared theme")
     if chat.kind is ChatKind.DM:
         if actor.id in chat.participants or actor.id == chat.chat_id:
             return
         raise PermissionDeniedError(
-            f"{actor.id} is not a party to DM {chat.chat_id}; only "
-            "either party can change its shared theme")
+            "actor is not a party to this DM; only either party "
+            "can change its shared theme")
     raise PermissionDeniedError(
-        f"cannot authorize theme change for unknown chat kind "
-        f"{chat.chat_id!r}; failing closed")
+        "cannot authorize theme change for unknown chat kind; "
+        "failing closed")

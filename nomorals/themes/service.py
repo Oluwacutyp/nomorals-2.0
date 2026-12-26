@@ -82,10 +82,12 @@ class ThemeDepartment:
                  upload_transport: UploadTransport | None = None,
                  route: str = "baileys_vendored_fork",
                  sender: SenderContext | None = None) -> None:
+        if not isinstance(route, str) or not route.strip():
+            raise ThemeError("route must be a non-empty string")
         self.store = ThemeStore(home)
         self.transport = transport or FakeThemeTransport()
         self.upload_transport = upload_transport or FakeUploadTransport()
-        self.route = route
+        self.route = route.strip()
         # Default sender rights; per-call sender= overrides (rights
         # are per-chat, so the integrator should pass them per call
         # from the live roster / group metadata).
@@ -113,6 +115,8 @@ class ThemeDepartment:
         forced send is labelled discarded-risk and is NOT recorded
         as the current theme.  Unknown sender rights send with a
         warning and the discarded-risk verification state."""
+        if not isinstance(allow_discard_risk, bool):
+            raise ThemeError("allow_discard_risk must be a boolean")
         sender = sender or self.sender
         report = self.preflight(chat, actor, sender=sender)
 
@@ -368,7 +372,7 @@ class ThemeDepartment:
                     "Try .theme list")
         else:
             head = (f"🎨 current: {d['recorded_theme']} "
-                    f"(set by {d['recorded_by']}). {route_line}.")
+                    f"(recorded). {route_line}.")
         lines = [head,
                  "recorded state only -- WhatsApp has no theme query "
                  "verb; a sent theme is sent-unverified at best."]
@@ -383,8 +387,7 @@ class ThemeDepartment:
                 f"last attempt: {last['action']} -> {last['outcome']}"
                 + (f" [{last['verification_state']}]"
                    if last["verification_state"] else "")
-                + f" via {last['route']} by {last['actor_id']}"
-                + (f" -- {last['detail']}" if last["detail"] else ""))
+                + f" via {last['route']}")
         lines.append("field provenance:")
         for name, fp in d["field_provenance"].items():
             lines.append(f"  {name} = {fp['field']}: {fp['provenance']}")

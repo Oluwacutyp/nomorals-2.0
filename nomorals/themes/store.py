@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from typing import Any
 from pathlib import Path
 
-from .models import ChatRef, NotFoundError, ThemeSetting
+from .models import ChatRef, NotFoundError, ThemeError, ThemeSetting
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS theme_state (
@@ -99,8 +99,14 @@ class HistoryEntry:
 
 class ThemeStore:
     def __init__(self, home: str | Path | None = None) -> None:
-        base = Path(home or os.environ.get("NM_HOME") or Path.home() / ".nomorals")
+        raw = str(home).strip() if home is not None else (
+            (os.environ.get("NM_HOME") or "").strip()
+            or (os.environ.get("NOMORALS_HOME") or "").strip())
+        base = Path(raw).expanduser() if raw else Path.home() / ".nomorals"
         self.dir = base / "themes"
+        if base.is_symlink() or self.dir.is_symlink() or (
+                self.dir / "themes.db").is_symlink():
+            raise ThemeError("themes store must not be a symlink")
         self.dir.mkdir(parents=True, exist_ok=True)
         self.path = self.dir / "themes.db"
         self._lock = threading.Lock()
@@ -122,7 +128,14 @@ class ThemeStore:
                 "SELECT setting FROM theme_state "
                 "WHERE tenant_id=? AND chat_id=?",
                 (chat.tenant_id, chat.chat_id)).fetchone()
-        return ThemeSetting.from_dict(json.loads(row[0])) if row else None
+        if not row:
+            return None
+        try:
+            return ThemeSetting.from_dict(json.loads(row[0]))
+        except (ValueError, KeyError, TypeError, ThemeError) as exc:
+            raise ThemeError(
+                "themes record for this chat is damaged; quarantined "
+                "by name, refusing to empty it") from exc
 
     def record(self, chat: ChatRef, setting: ThemeSetting, *,
                action: str, actor_id: str,
@@ -150,15 +163,22 @@ class ThemeStore:
         return HistoryEntry(entry_id, action, setting, actor_id, receipt, now)
 
     def history(self, chat: ChatRef, limit: int = 20) -> list[HistoryEntry]:
+        if isinstance(limit, bool) or not isinstance(limit, int):
+            raise ThemeError("history limit must be an integer")
         with self._lock:
             rows = self._conn.execute(
                 "SELECT id, action, setting, actor_id, receipt, created_ms "
                 "FROM theme_history WHERE tenant_id=? AND chat_id=? "
                 "ORDER BY id DESC LIMIT ?",
                 (chat.tenant_id, chat.chat_id, max(1, limit))).fetchall()
-        return [HistoryEntry(r[0], r[1],
-                             ThemeSetting.from_dict(json.loads(r[2])),
-                             r[3], r[4], r[5]) for r in rows]
+        try:
+            return [HistoryEntry(r[0], r[1],
+                                 ThemeSetting.from_dict(json.loads(r[2])),
+                                 r[3], r[4], r[5]) for r in rows]
+        except (ValueError, KeyError, TypeError, ThemeError) as exc:
+            raise ThemeError(
+                "themes record for this chat is damaged; quarantined "
+                "by name, refusing to empty it") from exc
 
     def record_attempt(self, chat: ChatRef, *, action: str,
                        outcome: str,
@@ -207,7 +227,7 @@ class ThemeStore:
         entries = self.history(chat, limit=2)
         if not entries:
             raise NotFoundError(
-                f"no theme history for {chat.chat_id}; nothing to undo")
+                "no theme history for this chat; nothing to undo")
         if len(entries) == 1:
             return ThemeSetting.clear()
         return entries[1].setting

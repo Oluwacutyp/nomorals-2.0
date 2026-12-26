@@ -104,7 +104,9 @@ class EditInfoSetting(str, Enum):
             return cls.ADMINS_ONLY if raw else cls.ALL_MEMBERS
         if raw is None:
             return cls.UNKNOWN
-        s = str(raw).strip().lower().replace("-", "_").replace(" ", "_")
+        if not isinstance(raw, str):
+            raise ThemeError("unknown edit-info setting")
+        s = raw.strip().lower().replace("-", "_").replace(" ", "_")
         if s in ("all_members", "all", "everyone", "any_member",
                  "unrestricted"):
             return cls.ALL_MEMBERS
@@ -113,7 +115,7 @@ class EditInfoSetting(str, Enum):
             return cls.ADMINS_ONLY
         if s in ("unknown", ""):
             return cls.UNKNOWN
-        raise ThemeError(f"unknown edit-info setting: {raw!r}")
+        raise ThemeError("unknown edit-info setting")
 
 
 @dataclass(frozen=True)
@@ -129,10 +131,17 @@ class SenderContext:
     provenance: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        if self.sender_id is not None and (
+                not isinstance(self.sender_id, str)
+                or not self.sender_id.strip()):
+            raise ThemeError("sender id must be a non-empty string")
         object.__setattr__(self, "edit_info",
                            EditInfoSetting.parse(self.edit_info))
         if self.role is not None and not isinstance(self.role, Role):
-            object.__setattr__(self, "role", Role(str(self.role).lower()))
+            if not isinstance(self.role, str) or self.role.lower() not in (
+                    r.value for r in Role):
+                raise ThemeError("sender role must be a Role")
+            object.__setattr__(self, "role", Role(self.role.lower()))
 
     @property
     def is_admin(self) -> bool | None:
@@ -165,8 +174,9 @@ class SenderContext:
         {None, "admin", "superadmin"}; ``owner`` names the creator.
         Missing pieces stay UNKNOWN -- never guessed."""
         provenance: dict[str, str] = {}
-        if "restrict" in metadata and metadata["restrict"] is not None:
-            edit_info = EditInfoSetting.parse(bool(metadata["restrict"]))
+        if "restrict" in metadata and isinstance(
+                metadata["restrict"], bool):
+            edit_info = EditInfoSetting.parse(metadata["restrict"])
             provenance["edit_info"] = "group-metadata.restrict"
         else:
             edit_info = EditInfoSetting.UNKNOWN
@@ -176,7 +186,9 @@ class SenderContext:
             role = Role.OWNER
             provenance["role"] = "group-metadata.owner"
         else:
-            for p in metadata.get("participants") or ():
+            participants = metadata.get("participants")
+            for p in participants if isinstance(
+                    participants, (list, tuple)) else ():
                 if not isinstance(p, dict):
                     continue
                 if sender_id not in (p.get("id"), p.get("jid")):

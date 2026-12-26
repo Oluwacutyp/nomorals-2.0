@@ -35,6 +35,8 @@ from .preflight import (SENT_UNVERIFIED,
                         CheckStatus, DiscardPredictedError,
                         EditInfoSetting, PreflightReport, SenderContext,
                         preflight)
+from .query import (THEMES_QUERY_ACTIONS, format_themes_query,
+                    themes_is_write, themes_query)
 from .routes import ROUTE_CAPABILITIES, TG_PARITY, route_capability
 from .service import ApplyResult, FakeThemeTransport, ThemeDepartment
 from .store import AttemptEntry, HistoryEntry, ThemeStore
@@ -49,6 +51,8 @@ __all__ = [
     "MEDIA_TYPE_CHAT_WALLPAPER", "MMS_TYPE_IMAGE", "PRESETS",
     "PROTOCOL_TYPE_CHAT_THEME_SETTING", "ROUTE_CAPABILITIES",
     "SENT_UNVERIFIED", "SENT_UNVERIFIED_DISCARDED_RISK", "TG_PARITY",
+    "THEMES_QUERY_ACTIONS", "format_themes_query", "themes_is_write",
+    "themes_query",
     "Actor", "ApplyResult", "Argb", "AttemptEntry", "ChatKind",
     "ChatRef", "ChecklistItem", "CheckStatus", "CommandResult",
     "CustomImage", "DiscardPredictedError", "EditInfoSetting",
