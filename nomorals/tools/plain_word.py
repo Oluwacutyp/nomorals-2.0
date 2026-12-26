@@ -49,7 +49,9 @@ from datetime import datetime, timezone
 from collections import Counter
 from typing import Any
 
-__all__ = ["audit_learned_recovery_audit_watch_delivery",
+__all__ = ["watch_learned_recovery_audit_watch_delivery_audit",
+           "verify_learned_recovery_audit_watch_delivery_audit_watch",
+           "audit_learned_recovery_audit_watch_delivery",
            "verify_learned_recovery_audit_watch_delivery_audit",
            "execute_learned_recovery_audit_watch_delivery",
            "verify_learned_recovery_audit_watch_delivery_receipt",
@@ -6444,3 +6446,223 @@ def verify_learned_recovery_audit_watch_delivery_audit(
     return {"ok": not reasons,
             "status": "verified" if not reasons else "refused",
             "reasons": reasons, "audit_id": fresh["audit_id"]}
+
+
+_WATCH_DELIVERY_AUDIT_WATCH_EVENTS = frozenset({
+    "baseline", "no_change", "audit_status_changed",
+    "new_finding", "resolved_finding",
+    "critical_finding_present",
+    "tampered_threshold_exceeded",
+    "host_acknowledged_missing",
+    "host_acknowledged_gained",
+    "host_acknowledged_lost",
+    "receipt_count_changed"})
+_WATCH_DELIVERY_AUDIT_CRITICAL = frozenset({
+    "receipt_tampered", "fixture_claimed_live"})
+_WATCH_DELIVERY_AUDIT_WATCH_CORE_KEYS = (
+    "previous_audit_id", "current_audit_id",
+    "previous_status", "current_status", "events",
+    "new_findings", "resolved_findings", "thresholds",
+    "current_audit", "meaning", "delivery",
+    "external_send_performed", "proof_level", "fixed",
+    "resolved")
+
+
+def _watch_delivery_audit_intact(audit):
+    """Closed-shape + unkeyed-hash check of a delivery
+    audit receipt; values never echoed. Consistency
+    only, never authenticity. Hash-verifies a previous
+    audit receipt before any watch comparison: the
+    previous receipts are the caller's, so envelope
+    recomputation is what can be re-derived here."""
+    if not isinstance(audit, dict) or set(audit) != \
+            set(_WATCH_DELIVERY_AUDIT_CORE_KEYS) | {
+                "ok", "status", "audit_id"}:
+        return False
+    if audit.get("meaning") != \
+            "watch_delivery_audit_not_fixed" \
+            or audit.get("fixed") is not False \
+            or audit.get("resolved") is not False \
+            or audit.get("external_send_performed") is not False \
+            or audit.get("delivery") != \
+            "audit_only_no_external_send" \
+            or audit.get("status") not in ("clean", "attention") \
+            or audit.get("ok") is not \
+            (audit.get("status") == "clean") \
+            or not isinstance(audit.get("findings"), list) \
+            or not set(audit["findings"]) <= \
+            _WATCH_DELIVERY_AUDIT_FINDINGS:
+        return False
+    core = {k: audit[k]
+            for k in _WATCH_DELIVERY_AUDIT_CORE_KEYS}
+    try:
+        digest = hashlib.sha256(json.dumps(
+            core, sort_keys=True,
+            separators=(",", ":")).encode("utf-8")).hexdigest()
+    except (TypeError, ValueError):
+        return False
+    return digest == audit.get("audit_id")
+
+
+def watch_learned_recovery_audit_watch_delivery_audit(
+        previous_audit, receipts, plan, watch_receipt, *,
+        max_tampered=0, require_host_acknowledged=True):
+    """Audit-watch over recovery delivery-audit receipts.
+
+    Host/brain library only; receipt-only, sends and
+    stores nothing, caller keeps the previous audit
+    receipt and passes it back. Previous receipt is
+    hash-verified (closed envelope + findings
+    vocabulary) before comparison; tamper or unknown
+    secret-shaped keys refuse named, never echoed, and
+    a previous audit bound to a different delivery
+    plan refuses ``previous_audit_plan_mismatch``.
+    Thresholds are sealed into the watch core hash:
+    strict bool ``require_host_acknowledged`` and int
+    ``max_tampered`` cap refused named, never clamped.
+    Closed events name new/resolved findings, critical
+    findings (tamper / fixture-claimed-live), threshold
+    breach and host-ack gain/loss. Watch is not fixed:
+    quiet proves sender ack at most, never recipient
+    receipt; store/alert state is unchanged.
+    """
+    if not isinstance(require_host_acknowledged, bool):
+        return _watch_delivery_audit_refuse(
+            "require_host_acknowledged_must_be_bool")
+    if isinstance(max_tampered, bool) or \
+            not isinstance(max_tampered, int):
+        return _watch_delivery_audit_refuse(
+            "max_tampered_not_int")
+    if max_tampered < 0:
+        return _watch_delivery_audit_refuse(
+            "max_tampered_negative")
+    if max_tampered > _WATCH_DELIVERY_AUDIT_RECEIPTS_MAX:
+        return _watch_delivery_audit_refuse(
+            "max_tampered_cap_exceeded")
+    current = audit_learned_recovery_audit_watch_delivery(
+        receipts, plan, watch_receipt)
+    if current.get("status") == "refused":
+        return current
+    if previous_audit is not None:
+        if not _watch_delivery_audit_intact(previous_audit):
+            return _watch_delivery_audit_refuse(
+                "previous_audit_tampered")
+        if previous_audit["delivery_id"] != \
+                current["delivery_id"]:
+            return _watch_delivery_audit_refuse(
+                "previous_audit_plan_mismatch")
+    events = []
+    if previous_audit is None:
+        events.append("baseline")
+        new_findings = list(current["findings"])
+        resolved_findings = []
+    else:
+        prev_findings = set(previous_audit["findings"])
+        cur_findings = set(current["findings"])
+        new_findings = sorted(cur_findings - prev_findings)
+        resolved_findings = sorted(
+            prev_findings - cur_findings)
+        if previous_audit["status"] != current["status"]:
+            events.append("audit_status_changed")
+        if new_findings:
+            events.append("new_finding")
+        if resolved_findings:
+            events.append("resolved_finding")
+        if previous_audit["host_acknowledged"] == 0 and \
+                current["host_acknowledged"] > 0:
+            events.append("host_acknowledged_gained")
+        if previous_audit["host_acknowledged"] > 0 and \
+                current["host_acknowledged"] == 0:
+            events.append("host_acknowledged_lost")
+        if previous_audit["receipts"] != current["receipts"]:
+            events.append("receipt_count_changed")
+        if not events:
+            events.append("no_change")
+    critical = sorted(
+        set(current["findings"])
+        & _WATCH_DELIVERY_AUDIT_CRITICAL)
+    if critical:
+        events.append("critical_finding_present")
+    if current["tampered"] > max_tampered:
+        events.append("tampered_threshold_exceeded")
+    if require_host_acknowledged and \
+            current["host_acknowledged"] == 0:
+        events.append("host_acknowledged_missing")
+    events = sorted(set(events))
+    assert set(events) <= _WATCH_DELIVERY_AUDIT_WATCH_EVENTS
+    alert = bool(
+        critical
+        or current["tampered"] > max_tampered
+        or (require_host_acknowledged
+            and current["host_acknowledged"] == 0))
+    status = "alert" if alert else \
+        "quiet" if set(events) <= {"baseline", "no_change"} \
+        else "changed"
+    core = {
+        "previous_audit_id": (
+            previous_audit["audit_id"]
+            if previous_audit is not None else None),
+        "current_audit_id": current["audit_id"],
+        "previous_status": (
+            previous_audit["status"]
+            if previous_audit is not None else None),
+        "current_status": current["status"],
+        "events": events,
+        "new_findings": new_findings,
+        "resolved_findings": resolved_findings,
+        "thresholds": {
+            "max_tampered": max_tampered,
+            "require_host_acknowledged":
+                require_host_acknowledged},
+        "current_audit": current,
+        "meaning": "watch_delivery_audit_watch_not_fixed",
+        "delivery": "receipt_only_no_external_send",
+        "external_send_performed": False,
+        "proof_level": "encoded",
+        "fixed": False, "resolved": False,
+    }
+    watch_id = hashlib.sha256(json.dumps(
+        core, sort_keys=True,
+        separators=(",", ":")).encode("utf-8")).hexdigest()
+    return {"ok": status != "alert", "status": status,
+            "watch_id": watch_id, **core}
+
+
+def verify_learned_recovery_audit_watch_delivery_audit_watch(
+        receipt, previous_audit, receipts, plan,
+        watch_receipt):
+    """Re-derive an audit-watch receipt exactly.
+
+    Thresholds are read from the sealed receipt core
+    (closed shape, strict types) and the watch is
+    re-derived under them; softened events, forged
+    quiet, claimed fixed/external send, or unknown
+    keys refuse by name, never echoed. Unkeyed hashes
+    prove consistency, not authenticity.
+    """
+    if not isinstance(receipt, dict):
+        return {"ok": False, "status": "refused",
+                "reasons": ["watch_not_mapping"]}
+    thresholds = receipt.get("thresholds")
+    if not isinstance(thresholds, dict) or \
+            set(thresholds) != {"max_tampered",
+                                "require_host_acknowledged"}:
+        return {"ok": False, "status": "refused",
+                "reasons": ["thresholds_mismatch"]}
+    fresh = watch_learned_recovery_audit_watch_delivery_audit(
+        previous_audit, receipts, plan, watch_receipt,
+        max_tampered=thresholds["max_tampered"],
+        require_host_acknowledged=thresholds[
+            "require_host_acknowledged"])
+    if fresh.get("status") == "refused":
+        return {"ok": False, "status": "refused",
+                "reasons": [fresh["error_kind"]]}
+    reasons = []
+    if set(receipt) != set(fresh):
+        reasons.append("watch_keys_mismatch")
+    for key in sorted(set(fresh) & set(receipt)):
+        if receipt[key] != fresh[key]:
+            reasons.append(f"{key}_mismatch")
+    return {"ok": not reasons,
+            "status": "verified" if not reasons else "refused",
+            "reasons": reasons, "watch_id": fresh["watch_id"]}
