@@ -313,6 +313,20 @@ GRAPH_UNKNOWN_CEILING = {
 #: is a named blocker on a digested receipt. The measurement
 #: artifact now also carries head/run provenance lines so a stale
 #: artifact refuses itself even without run metadata.
+#: Ceiling-pin execution prep (stacked on PR #99): the pin itself
+#: is still owed — no exact-head artifact had landed when this lane
+#: was built, so the ceiling stays None. What lands instead is
+#: nomorals/tools/ceiling_pin_execution.py, the deterministic
+#: dry-run-by-default plan that executes the pin when the artifact
+#: arrives: fetch it from the named run, verify in-artifact
+#: provenance (required, so a forged artifact refuses by name),
+#: validate through the PR #99 gate, preview the exact one-line
+#: census edit and its reverse rollback patch, recount, dispatch a
+#: fresh measurement on the pin branch, and verify it. Strict-bool
+#: authorization gates an executable plan; the module never writes,
+#: never pins without the artifact, never raises a ceiling, and is
+#: idempotent once pinned at or below the measured residual. The
+#: plan hash binds artifact, census source, run, heads, and flags.
 SCHEMA_DELEGATED_BASELINE_TOOLS = 16
 SCHEMA_DELEGATED_BASELINE_PARAMS = 171
 SCHEMA_HANDLER_CEILING = {

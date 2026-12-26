@@ -16,6 +16,7 @@ on:
       - tests/test_graph_declarations.py
       - tests/test_schema_handler_guard.py
       - tests/test_ceiling_pin.py
+      - tests/test_ceiling_pin_execution.py
       - tests/test_temp_comms.py
       - tests/test_temp_comms.py
       - tests/test_sports.py
@@ -40,6 +41,7 @@ on:
       - tests/test_graph_declarations.py
       - tests/test_schema_handler_guard.py
       - tests/test_ceiling_pin.py
+      - tests/test_ceiling_pin_execution.py
       - tests/test_temp_comms.py
       - tests/test_sports.py
       - tests/test_devon_endpoint_honesty.py

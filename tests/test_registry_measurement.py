@@ -196,6 +196,15 @@ class RegistryMeasurementTests(unittest.TestCase):
                     "owed:exact-head-artifact"
                     if SCHEMA_HANDLER_CEILING["undeclared_delegated"]
                     is None else "pinned"),
+                # Execution prep (stacked on PR #99): the plan organ
+                # that would pin this artifact's exact residual;
+                # dry-run by default, strict-bool authorization,
+                # never writes. See
+                # nomorals/tools/ceiling_pin_execution.py.
+                "delegated_ceiling_pin_execution=" + (
+                    "dry-run-plan-owed:exact-head-artifact"
+                    if SCHEMA_HANDLER_CEILING["undeclared_delegated"]
+                    is None else "idempotent-check"),
                 f"tools={len(reg._tools)} expected={TOOL_CENSUS}",
                 f"needs_brain={counted} expected={NEEDS_BRAIN_CENSUS}",
                 f"needs_brain_split_pre_walk={pre_walk_split}",
