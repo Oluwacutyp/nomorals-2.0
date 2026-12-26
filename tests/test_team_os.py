@@ -3116,6 +3116,196 @@ class TeamOSTests(unittest.TestCase):
                       endpoint)
 
 
+    def _watch_delivery(self, path, previous, **kw):
+        kw.setdefault("now", self.now + 7200)
+        kw.setdefault("authorized", True)
+        kw.setdefault("member", "anu-muse")
+        kw.setdefault("recipients",
+                      [{"recipient": "merlin",
+                        "channel": "file"}])
+        kw.setdefault("cooldown_seconds", 3600)
+        return team_os(
+            action="delivery_ack_remediation_watch_delivery",
+            previous=previous, path=path, **kw)
+
+    def test_ack_watch_delivery_fixture_dedupe_cooldown(self):
+        path, _envelope = self._dead_letter_board()
+        before = self._remediation_audit(path)
+        calls = []
+
+        def fixture_sender(packet):
+            calls.append(packet)
+            return {"accepted": True, "receipt_id": "fx-1"}
+
+        out = self._watch_delivery(
+            path, before,
+            delivery_sender={"file": fixture_sender})
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["verdict"],
+                         "watch_delivery_complete")
+        row = out["outcomes"][0]
+        self.assertEqual(row["outcome"], "handed_off_fixture")
+        self.assertEqual(row["evidence_class"], "fixture")
+        self.assertFalse(out["fixed_claimed"])
+        self.assertFalse(
+            out["external_send_performed_by_organ"])
+        self.assertTrue(out["send_performed_by_injected_seam"])
+        self.assertIn("ack != fixed", out["proof_note"])
+        self.assertIn("cleared != fixed", out["proof_note"])
+        # Payload is watch summary only: no dead letters,
+        # no delivery keys ride the packet.
+        packet = calls[0]
+        self.assertEqual(
+            packet["payload"]["summary"]["dead_letters"], 1)
+        self.assertNotIn("delivery_key",
+                         json.dumps(packet["payload"]))
+        self.assertEqual(packet["payload_hash"],
+                         out["payload_hash"])
+        # Dedupe: same watch payload again sends nothing.
+        again = self._watch_delivery(
+            path, before, now=self.now + 7300,
+            delivery_sender={"file": fixture_sender})
+        self.assertEqual(again["outcomes"][0]["outcome"],
+                         "duplicate_suppressed")
+        self.assertEqual(len(calls), 1)
+        # Cooldown: a changed watch (dead letter cleared
+        # by execution, events differ) inside cooldown is
+        # suppressed named, not sent.
+        execution = self._execute(
+            path,
+            delivery_sender=lambda p: {
+                "accepted": True, "receipt_id": "fx"},
+            max_attempts=1,
+            delivery_sleeper=lambda s: None)
+        self.assertTrue(execution["ok"], execution)
+        cooled = self._watch_delivery(
+            path, before, now=self.now + 7400,
+            delivery_sender={"file": fixture_sender})
+        self.assertEqual(cooled["outcomes"][0]["outcome"],
+                         "cooldown_suppressed", cooled)
+        self.assertEqual(len(calls), 1)
+        # Verify re-derives receipt + ledger.
+        verify = team_os(
+            action="delivery_ack_remediation_watch_"
+                   "delivery_verify",
+            watch_delivery=out, path=path,
+            now=self.now + 7500)
+        self.assertTrue(verify["ok"], verify)
+        self.assertTrue(verify["verified"], verify)
+        self.assertFalse(team_module.team_os_is_write(
+            "delivery_ack_remediation_watch_delivery_verify"))
+        self.assertTrue(team_module.team_os_is_write(
+            "delivery_ack_remediation_watch_delivery"))
+
+    def test_ack_watch_delivery_strict_authorize_no_seam(self):
+        path, _envelope = self._dead_letter_board()
+        before = self._remediation_audit(path)
+        for over in ({"authorized": False},
+                     {"authorized": "true"},
+                     {"authorized": 1}):
+            out = self._watch_delivery(path, before, **over)
+            self.assertFalse(out["ok"], over)
+        # Plain words can never authorize a send.
+        plain = team_os(
+            action="plain",
+            query="deliver sync ack remediation watch",
+            previous=before, member="anu-muse",
+            recipients=[{"recipient": "merlin",
+                         "channel": "file"}],
+            path=path, now=self.now + 7200)
+        self.assertFalse(plain["ok"], plain)
+        # HTTP shape: authorized but no injected seam.
+        out = self._watch_delivery(path, before)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["verdict"],
+                         "watch_delivery_none_sent")
+        self.assertEqual(out["outcomes"][0]["outcome"],
+                         "sender_not_injected")
+        self.assertFalse(
+            out["send_performed_by_injected_seam"])
+        # Allowlist: non-member + channel outside allowlist.
+        out = self._watch_delivery(
+            path, before,
+            recipients=[{"recipient": "outsider",
+                         "channel": "file"}])
+        self.assertFalse(out["ok"])
+        out = self._watch_delivery(
+            path, before, allowed_channels=["telegram"])
+        self.assertFalse(out["ok"])
+
+    def test_ack_watch_delivery_retry_dead_letter(self):
+        path, _envelope = self._dead_letter_board()
+        before = self._remediation_audit(path)
+        calls, sleeps = [], []
+
+        def failing(packet):
+            calls.append(packet["attempt"])
+            return {"accepted": False}
+        failing.evidence_class = "live"
+
+        out = self._watch_delivery(
+            path, before, max_attempts=3,
+            base_delay_seconds=5, max_delay_seconds=60,
+            delivery_sender={"file": failing},
+            delivery_sleeper=sleeps.append)
+        self.assertTrue(out["ok"], out)
+        row = out["outcomes"][0]
+        self.assertEqual(row["outcome"], "dead_lettered")
+        self.assertEqual(row["attempts"], 3)
+        self.assertEqual(calls, [1, 2, 3])
+        self.assertEqual(len(sleeps), 2)
+        self.assertEqual(out["verdict"],
+                         "watch_delivery_none_sent")
+        # Dead-lettered payload may retry after cooldown
+        # with a working seam; fixture stays fixture.
+        retry = self._watch_delivery(
+            path, before, now=self.now + 20000,
+            delivery_sender={"file": lambda p: {
+                "accepted": True, "receipt_id": "fx-2"}})
+        self.assertEqual(retry["outcomes"][0]["outcome"],
+                         "handed_off_fixture", retry)
+        verify = team_os(
+            action="delivery_ack_remediation_watch_"
+                   "delivery_verify",
+            watch_delivery=retry, path=path,
+            now=self.now + 20100)
+        self.assertTrue(verify["verified"], verify)
+
+    def test_ack_watch_delivery_tamper_secret_endpoint(self):
+        path, _envelope = self._dead_letter_board()
+        before = self._remediation_audit(path)
+        forged = {**before, "verdict": "remediation_audit_ok"}
+        out = self._watch_delivery(
+            path, forged,
+            delivery_sender={"file": lambda p: {
+                "accepted": True}})
+        self.assertFalse(out["ok"], out)
+        secret = "sk-" + "A" * 40
+        leaky = {**before, "note": secret}
+        out = self._watch_delivery(path, leaky)
+        self.assertFalse(out["ok"])
+        self.assertNotIn(secret, json.dumps(out))
+        good = self._watch_delivery(
+            path, before,
+            delivery_sender={"file": lambda p: {
+                "accepted": True, "receipt_id": "fx"}})
+        tampered = {**good, "verdict": "watch_delivery_none_sent"}
+        verify = team_os(
+            action="delivery_ack_remediation_watch_"
+                   "delivery_verify",
+            watch_delivery=tampered, path=path,
+            now=self.now + 7300)
+        self.assertTrue(verify["ok"], verify)
+        self.assertFalse(verify["verified"], verify)
+        import pathlib
+        endpoint = pathlib.Path(
+            "nomorals/api/devon_endpoints.py").read_text()
+        self.assertIn(
+            "delivery_ack_remediation_watch_delivery",
+            endpoint)
+        self.assertIn("cooldown_seconds", endpoint)
+
+
 class TeamOSBreakerRegressionTests(unittest.TestCase):
     """Striker BROKEN findings 1-10 on a2bb4cc, each test-pinned."""
 
