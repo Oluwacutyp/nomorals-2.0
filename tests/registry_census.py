@@ -327,6 +327,18 @@ GRAPH_UNKNOWN_CEILING = {
 #: never pins without the artifact, never raises a ceiling, and is
 #: idempotent once pinned at or below the measured residual. The
 #: plan hash binds artifact, census source, run, heads, and flags.
+#: Ceiling-pin rehearsal (stacked on PR #112): the pin is still
+#: owed - no exact-head artifact had landed when this lane was
+#: built, so the ceiling stays None. What lands instead is
+#: nomorals/tools/ceiling_pin_rehearsal.py, the organ that proves
+#: PR #112's plan before any pin commit: it recomputes plan_sha256
+#: (hand edits refuse), names census/artifact drift, stale heads,
+#: and raise attempts, applies the plan's own patch to a temp copy
+#: only, re-parses it at exactly the measured residual, recounts
+#: every other pin unchanged, simulates the fresh measurement, and
+#: rolls the copy back byte-identically. The real census is only
+#: read; there is no --apply. Receipt hash binds plan, census,
+#: artifact, rehearsed copy, rollback, recount, and outcome.
 SCHEMA_DELEGATED_BASELINE_TOOLS = 16
 SCHEMA_DELEGATED_BASELINE_PARAMS = 171
 SCHEMA_HANDLER_CEILING = {

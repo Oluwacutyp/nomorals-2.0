@@ -205,6 +205,15 @@ class RegistryMeasurementTests(unittest.TestCase):
                     "dry-run-plan-owed:exact-head-artifact"
                     if SCHEMA_HANDLER_CEILING["undeclared_delegated"]
                     is None else "idempotent-check"),
+                # Rehearsal (stacked on PR #112): prove the plan on
+                # a temp copy - patch applied, ceiling re-parsed at
+                # the measured residual, pins recounted, rollback
+                # byte-identical - before any pin commit. See
+                # nomorals/tools/ceiling_pin_rehearsal.py.
+                "delegated_ceiling_pin_rehearsal=" + (
+                    "rehearsal-owed:exact-head-artifact"
+                    if SCHEMA_HANDLER_CEILING["undeclared_delegated"]
+                    is None else "idempotent-rehearsal"),
                 f"tools={len(reg._tools)} expected={TOOL_CENSUS}",
                 f"needs_brain={counted} expected={NEEDS_BRAIN_CENSUS}",
                 f"needs_brain_split_pre_walk={pre_walk_split}",
