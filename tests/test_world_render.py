@@ -5275,5 +5275,722 @@ class TestGalleryDeliveryAuditWatchDelivery(
 
 
 
+
+class TestGalleryDeliveryAuditWatchDeliveryAudit(
+        unittest.TestCase):
+    """Audit-watch delivery audit successor: read-only
+    re-derivation over caller-owned audit-watch delivery
+    receipts (PR202)."""
+
+    def _gallery(self, **kw):
+        kwargs = dict(action="gallery", scene=BALL_SCENE,
+                      frame_count=6, stride=20, fps=6,
+                      pixel_width=96, pixel_height=72,
+                      thumbnail_width=48, thumbnail_height=36,
+                      gallery_formats=["gif", "avi"],
+                      publish_title="drop gallery")
+        kwargs.update(kw)
+        out = world_render(**kwargs)
+        self.assertTrue(out["ok"], out)
+        return out
+
+    def _watch_receipt(self, fixture_live=False):
+        gallery = self._gallery()
+        watched = world_render(
+            action="gallery_audit_watch",
+            publish_packet=gallery["publish_packet"],
+            gallery_manifest=gallery["gallery_manifest"])
+        self.assertTrue(watched["ok"], watched)
+        spec = {"channel": "chat", "target_ref": "ops-room",
+                "label": "gallery watch"}
+        if fixture_live:
+            spec["fixture"] = True
+        acked = world_render(
+            action="gallery_audit_watch_deliver",
+            watch_receipt=watched["watch_receipt"],
+            delivery_spec=spec, delivery_authorize=True,
+            delivery_sender=lambda env: {"status": "ack"},
+            delivery_now=1000)
+        self.assertEqual(acked["status"], "acked")
+        receipt = acked["delivery_receipt"]
+        if fixture_live:
+            receipt = json.loads(json.dumps(receipt))
+            receipt["live"] = True
+        audit = world_render(
+            action="gallery_audit_watch_delivery_audit",
+            delivery_receipts=[receipt])
+        self.assertTrue(audit["ok"], audit)
+        out = world_render(
+            action="gallery_audit_watch_delivery_audit_"
+                   "watch",
+            delivery_audit_receipt=
+            audit["delivery_audit_receipt"],
+            delivery_audit_watch_label="nightly")
+        self.assertTrue(out["ok"], out)
+        return out["delivery_audit_watch_receipt"]
+
+    def _deliver(self, watch, **kw):
+        kwargs = dict(
+            action="gallery_audit_watch_delivery_audit_"
+                   "watch_deliver",
+            delivery_audit_watch_receipt=watch,
+            delivery_spec={"channel": "pager",
+                           "target_ref": "oncall-primary",
+                           "label": "audit watch",
+                           "min_severity": "info"})
+        kwargs.update(kw)
+        return world_render(**kwargs)
+
+    def _audit(self, receipts, **kw):
+        return world_render(
+            action="gallery_audit_watch_delivery_audit_"
+                   "watch_delivery_audit",
+            delivery_audit_watch_delivery_receipts=receipts,
+            **kw)
+
+    def _verify(self, receipt, **kw):
+        return world_render(
+            action="gallery_audit_watch_delivery_audit_"
+                   "watch_delivery_audit_verify",
+            delivery_audit_watch_delivery_audit_receipt=
+            receipt, **kw)
+
+    @staticmethod
+    def _codes(out):
+        return [row["code"] for row in out["findings"]]
+
+    @staticmethod
+    def _rehash(receipt):
+        receipt = json.loads(json.dumps(receipt))
+        core = {k: v for k, v in receipt.items()
+                if k != "delivery_audit_watch_delivery_"
+                        "hash"}
+        receipt["delivery_audit_watch_delivery_hash"] = \
+            kernel._hash(core)
+        return receipt
+
+    def test_clean_acked_partial_dead_letter_verify(self):
+        watch = self._watch_receipt()
+        acked = self._deliver(
+            watch, delivery_authorize=True,
+            delivery_sender=lambda env: {
+                "status": "ack", "ack_ref": "msg-1"},
+            delivery_now=2000)
+        self.assertEqual(acked["status"], "acked")
+        receipt = acked[
+            "delivery_audit_watch_delivery_receipt"]
+        out = self._audit(
+            [receipt], delivery_audit_watch_receipt=watch)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["verdict"], "clean", out)
+        self.assertTrue(out["valid"])
+        self.assertEqual(out["findings"], [])
+        self.assertEqual(out["attempts_checked"], 1)
+        self.assertEqual(
+            len(out["expected_envelopes"][0]
+                ["envelope_hashes"]), 1)
+        self.assertNotIn("oncall-primary", json.dumps(out))
+        self.assertNotIn("msg-1", json.dumps(out))
+        self.assertFalse(out["live"])
+        self.assertFalse(out["deployed"])
+        self.assertFalse(out["published"])
+        audit_receipt = out[
+            "delivery_audit_watch_delivery_audit_receipt"]
+        self.assertEqual(
+            audit_receipt["kind"],
+            "world-gallery-audit-watch-delivery-audit-"
+            "watch-delivery-audit/1")
+        verified = self._verify(
+            audit_receipt,
+            delivery_audit_watch_delivery_receipts=
+            [receipt],
+            delivery_audit_watch_receipt=watch)
+        self.assertTrue(verified["valid"], verified)
+        # Wrapped + JSON-text forms audit the same.
+        wrapped = self._audit(acked)
+        self.assertEqual(wrapped["verdict"], "clean")
+        as_text = self._audit(json.dumps([receipt]))
+        self.assertEqual(as_text["verdict"], "clean")
+        # Partial + dead-letter completeness re-derives.
+        def mixed(env):
+            if env["channel"] == "chat":
+                return {"status": "ack"}
+            return {"status": "nack", "retryable": False}
+
+        partial = self._deliver(
+            watch, delivery_spec={
+                "targets": [
+                    {"channel": "chat",
+                     "target_ref": "ops-room"},
+                    {"channel": "pager",
+                     "target_ref": "oncall-primary"}],
+                "min_severity": "info"},
+            delivery_authorize=True,
+            delivery_sender=mixed, delivery_now=3000)
+        self.assertEqual(partial["status"], "partial")
+        out = self._audit(
+            [partial["delivery_audit_watch_delivery_"
+                     "receipt"]])
+        self.assertEqual(out["verdict"], "clean", out)
+        dead = self._deliver(
+            watch, delivery_spec={
+                "channel": "log",
+                "target_ref": "audit-log",
+                "min_severity": "info", "max_attempts": 2},
+            delivery_authorize=True,
+            delivery_sender=lambda env: {
+                "status": "fail", "retryable": True},
+            delivery_now=4000)
+        self.assertEqual(dead["status"], "dead_letter")
+        out = self._audit(
+            [dead["delivery_audit_watch_delivery_"
+                  "receipt"]])
+        self.assertEqual(out["verdict"], "clean", out)
+        self.assertEqual(out["attempts_checked"], 2)
+        # Planned / rung_down / suppressed audit clean,
+        # and a suppressed repeat binds its prior.
+        planned = self._deliver(watch, delivery_now=5000)
+        self.assertEqual(planned["status"], "planned")
+        out = self._audit(
+            [planned["delivery_audit_watch_delivery_"
+                     "receipt"]])
+        self.assertEqual(out["verdict"], "clean", out)
+        rung = self._deliver(
+            watch, delivery_authorize=True,
+            delivery_now=6000)
+        self.assertEqual(rung["status"], "rung_down")
+        out = self._audit(
+            [rung["delivery_audit_watch_delivery_"
+                  "receipt"]])
+        self.assertEqual(out["verdict"], "clean", out)
+        suppressed = self._deliver(
+            watch, delivery_authorize=True,
+            delivery_sender=lambda env: {"status": "ack"},
+            prior_delivery=receipt, delivery_now=2100)
+        self.assertEqual(suppressed["status"],
+                         "suppressed")
+        out = self._audit(
+            [receipt,
+             suppressed["delivery_audit_watch_delivery_"
+                        "receipt"]],
+            delivery_audit_watch_receipt=watch)
+        self.assertEqual(out["verdict"], "clean", out)
+        # Empty audit / verify: rung_down, never clean.
+        out = self._audit([])
+        self.assertEqual(out["verdict"], "rung_down")
+        self.assertFalse(out["valid"])
+        self.assertFalse(out["published"])
+        verified = self._verify(None)
+        self.assertEqual(verified["status"], "rung_down")
+        self.assertFalse(verified["valid"])
+
+    def test_hash_chain_envelope_tamper_findings(self):
+        watch = self._watch_receipt()
+        calls = []
+
+        def flaky(env):
+            calls.append(env)
+            if len(calls) < 3:
+                return {"status": "nack",
+                        "retryable": True}
+            return {"status": "ack"}
+
+        acked = self._deliver(
+            watch, delivery_authorize=True,
+            delivery_sender=flaky, delivery_now=2000)
+        self.assertEqual(len(acked["attempts"]), 3)
+        receipt = acked[
+            "delivery_audit_watch_delivery_receipt"]
+        out = self._audit([receipt])
+        self.assertEqual(out["verdict"], "clean", out)
+        # Tampered attempt outcome without rehash: chain
+        # + delivery hash breaks named.
+        forged = json.loads(json.dumps(receipt))
+        forged["attempts"][0]["outcome"] = "acked"
+        out = self._audit([forged])
+        self.assertIn("attempt_hash_mismatch",
+                      self._codes(out))
+        self.assertIn("delivery_hash_mismatch",
+                      self._codes(out))
+        self.assertEqual(out["verdict"], "failed")
+        # Rehashed truncation: acked claimed over a final
+        # retryable nack fails completeness re-derivation.
+        forged = json.loads(json.dumps(receipt))
+        forged["attempts"] = forged["attempts"][:1]
+        forged["attempt_chain_hash"] = \
+            forged["attempts"][0]["attempt_hash"]
+        out = self._audit([self._rehash(forged)])
+        self.assertIn("status_inconsistent",
+                      self._codes(out))
+        self.assertIn("target_status_inconsistent",
+                      self._codes(out))
+        self.assertIn("retry_missing", self._codes(out))
+        self.assertIn("dead_letter_without_exhaustion",
+                      self._codes(out))
+        # Rehashed envelope drift: attempt channel no
+        # longer matches the sealed spec envelope.
+        forged = json.loads(json.dumps(receipt))
+        row = forged["attempts"][0]
+        row["channel"] = "email"
+        row_core = {k: v for k, v in row.items()
+                    if k != "attempt_hash"}
+        row["attempt_hash"] = kernel._hash(row_core)
+        out = self._audit([self._rehash(forged)])
+        self.assertIn("envelope_mismatch",
+                      self._codes(out))
+        # Spec seal + dedupe key re-derivation.
+        forged = json.loads(json.dumps(receipt))
+        forged["spec"]["min_severity"] = "critical"
+        out = self._audit([self._rehash(forged)])
+        self.assertIn("spec_seal_mismatch",
+                      self._codes(out))
+        forged = json.loads(json.dumps(receipt))
+        forged["dedupe_key"] = "0" * 64
+        out = self._audit([self._rehash(forged)])
+        self.assertIn("dedupe_key_mismatch",
+                      self._codes(out))
+        # Classification drift: primary/severity lies.
+        forged = json.loads(json.dumps(receipt))
+        forged["classification"]["severity"] = "critical"
+        out = self._audit([self._rehash(forged)])
+        self.assertIn("severity_mismatch",
+                      self._codes(out))
+        forged = json.loads(json.dumps(receipt))
+        forged["classification"]["events"] = ["bogus"]
+        out = self._audit([self._rehash(forged)])
+        self.assertIn("event_outside_vocabulary",
+                      self._codes(out))
+
+    def test_dedupe_cooldown_forged_exempt(self):
+        watch = self._watch_receipt()
+        acked = self._deliver(
+            watch, delivery_authorize=True,
+            delivery_sender=lambda env: {"status": "ack"},
+            delivery_now=2000)
+        receipt = acked[
+            "delivery_audit_watch_delivery_receipt"]
+        # Same dedupe_key delivered again inside cooldown
+        # (no prior binding): violation named.
+        repeat = self._deliver(
+            watch, delivery_authorize=True,
+            delivery_sender=lambda env: {"status": "ack"},
+            delivery_now=2010)
+        out = self._audit(
+            [receipt,
+             repeat["delivery_audit_watch_delivery_"
+                    "receipt"]])
+        self.assertIn("dedupe_cooldown_violation",
+                      self._codes(out))
+        self.assertIn("prior_chain_break",
+                      self._codes(out))
+        self.assertEqual(out["verdict"], "failed")
+        # Standing fixture_as_live forged claim alarms
+        # every poll: repeat inside cooldown audits clean.
+        forged_watch = self._watch_receipt(
+            fixture_live=True)
+        first = self._deliver(
+            forged_watch, delivery_authorize=True,
+            delivery_sender=lambda env: {"status": "ack"},
+            delivery_now=2000)
+        second = self._deliver(
+            forged_watch, delivery_authorize=True,
+            delivery_sender=lambda env: {"status": "ack"},
+            prior_delivery=first[
+                "delivery_audit_watch_delivery_receipt"],
+            delivery_now=2010)
+        self.assertEqual(second["status"], "acked")
+        out = self._audit(
+            [first["delivery_audit_watch_delivery_"
+                   "receipt"],
+             second["delivery_audit_watch_delivery_"
+                    "receipt"]],
+            delivery_audit_watch_receipt=forged_watch)
+        self.assertEqual(out["verdict"], "clean", out)
+        # Suppressing the forged claim is critical.
+        forged = json.loads(json.dumps(
+            second["delivery_audit_watch_delivery_"
+                   "receipt"]))
+        forged["status"] = "suppressed"
+        forged["reason"] = "dedupe_cooldown"
+        forged["attempts"] = []
+        forged.pop("attempt_chain_hash", None)
+        forged.pop("target_statuses", None)
+        out = self._audit([self._rehash(forged)])
+        self.assertIn("forged_claim_suppressed",
+                      self._codes(out))
+        self.assertEqual(out["verdict"], "critical")
+
+    def test_fixture_live_ack_fixed_deployed_critical(self):
+        watch = self._watch_receipt()
+        fixture = self._deliver(
+            watch, delivery_spec={
+                "channel": "log",
+                "target_ref": "audit-log",
+                "min_severity": "info", "fixture": True},
+            delivery_authorize=True,
+            delivery_sender=lambda env: {"status": "ack"},
+            delivery_now=2000)
+        self.assertEqual(fixture["status"], "acked")
+        receipt = fixture[
+            "delivery_audit_watch_delivery_receipt"]
+        out = self._audit([receipt])
+        self.assertEqual(out["verdict"], "clean", out)
+        for mutate, code in (
+                (lambda r: r.update(live=True),
+                 "fixture_as_live"),
+                (lambda r: r.update(deployed=True),
+                 "deployed_claim_forged"),
+                (lambda r: r.update(published=True),
+                 "published_claim_forged"),
+                (lambda r: r.update(
+                    publish_status="published"),
+                 "publish_status_claim_forged"),
+                (lambda r: r.update(fixed=True),
+                 "ack_as_fixed_claim"),
+                (lambda r: r.update(signed=True),
+                 "forged_authority_claim")):
+            forged = json.loads(json.dumps(receipt))
+            mutate(forged)
+            out = self._audit([self._rehash(forged)])
+            self.assertIn(code, self._codes(out), code)
+            self.assertEqual(out["verdict"], "critical")
+            severities = {row["code"]: row["severity"]
+                          for row in out["findings"]}
+            self.assertEqual(severities[code],
+                             "critical")
+        # Closed vocabulary: every finding code pinned.
+        for code in self._codes(out):
+            self.assertIn(
+                code,
+                kernel.DELIVERY_AUDIT_WATCH_DELIVERY_AUDIT_FINDING_SEVERITY)
+
+    def test_secret_path_refusal_no_echo_inapplicable(self):
+        watch = self._watch_receipt()
+        acked = self._deliver(
+            watch, delivery_authorize=True,
+            delivery_sender=lambda env: {"status": "ack"},
+            delivery_now=2000)
+        receipt = acked[
+            "delivery_audit_watch_delivery_receipt"]
+        poisoned = json.loads(json.dumps(receipt))
+        poisoned["api_key"] = "hunter2secret"
+        refused = self._audit([poisoned])
+        self.assertFalse(refused["ok"])
+        self.assertIn("never echoes", refused["error"])
+        self.assertNotIn("hunter2secret",
+                         json.dumps(refused))
+        poisoned = json.loads(json.dumps(receipt))
+        poisoned["spec"]["label"] = "/etc/passwd"
+        refused = self._audit([poisoned])
+        self.assertFalse(refused["ok"])
+        self.assertNotIn("/etc/passwd",
+                         json.dumps(refused))
+        # Over-cap sequence refuses named, never truncated.
+        refused = self._audit([receipt] * 51)
+        self.assertFalse(refused["ok"])
+        self.assertIn("50", refused["error"])
+        # Tampered prior anchor refuses named.
+        bad_prior = json.loads(json.dumps(receipt))
+        bad_prior["status"] = "planned"
+        refused = self._audit([receipt],
+                              prior_delivery=bad_prior)
+        self.assertFalse(refused["ok"])
+        self.assertIn("prior_delivery", refused["error"])
+        # Unverifiable supplied watch cross-binding.
+        tampered_watch = json.loads(json.dumps(watch))
+        tampered_watch["primary_event"] = "no_change"
+        out = self._audit(
+            [receipt],
+            delivery_audit_watch_receipt=tampered_watch)
+        self.assertIn("watch_receipt_unverifiable",
+                      self._codes(out))
+        # Inapplicable params refuse named.
+        out = world_render(
+            action="gallery_audit_watch_delivery_audit_"
+                   "watch",
+            delivery_audit_watch_delivery_receipts=[])
+        self.assertFalse(out["ok"])
+        self.assertIn("refused, never", out["error"])
+        out = world_render(
+            action="gallery_audit_watch_delivery_audit_"
+                   "watch_delivery_audit",
+            delivery_audit_watch_delivery_audit_receipt=
+            {})
+        self.assertFalse(out["ok"])
+
+    def test_verify_rederives_and_refuses_forgery(self):
+        watch = self._watch_receipt()
+        acked = self._deliver(
+            watch, delivery_authorize=True,
+            delivery_sender=lambda env: {"status": "ack"},
+            delivery_now=2000)
+        receipt = acked[
+            "delivery_audit_watch_delivery_receipt"]
+        audited = self._audit(
+            [receipt], delivery_audit_watch_receipt=watch)
+        audit_receipt = audited[
+            "delivery_audit_watch_delivery_audit_receipt"]
+        self.assertTrue(self._verify(audit_receipt)
+                        ["valid"])
+
+        def rehash_audit(row):
+            row = json.loads(json.dumps(row))
+            core = {k: v for k, v in row.items()
+                    if k != "delivery_audit_watch_"
+                            "delivery_audit_hash"}
+            row["delivery_audit_watch_delivery_audit_"
+                "hash"] = kernel._hash(core)
+            return row
+
+        tampered = json.loads(json.dumps(audit_receipt))
+        tampered["verdict"] = "critical"
+        verified = self._verify(tampered)
+        self.assertFalse(verified["valid"])
+        self.assertIn(
+            "delivery_audit_watch_delivery_audit_"
+            "hash_mismatch", verified["findings"])
+        # Rehashed forgeries still fail re-derivation:
+        # unkeyed sha256 is consistency, not authenticity.
+        for mutate, finding in (
+                (lambda r: r.update(deployed=True),
+                 "deployed_claim_forged"),
+                (lambda r: r.update(live=True),
+                 "live_claim_forged"),
+                (lambda r: r.update(verdict="critical"),
+                 "verdict_mismatch"),
+                (lambda r: r.update(findings=[{
+                    "code": "bogus", "severity": "low",
+                    "receipt_index": 0, "detail": "x"}]),
+                 "finding_outside_vocabulary")):
+            forged = json.loads(json.dumps(audit_receipt))
+            mutate(forged)
+            verified = self._verify(rehash_audit(forged))
+            self.assertFalse(verified["valid"], finding)
+            self.assertIn(finding, verified["findings"])
+        # Re-audit with different receipts mismatches.
+        other = self._deliver(watch, delivery_now=9000)
+        verified = self._verify(
+            audit_receipt,
+            delivery_audit_watch_delivery_receipts=[
+                other["delivery_audit_watch_delivery_"
+                      "receipt"]],
+            delivery_audit_watch_receipt=watch)
+        self.assertFalse(verified["valid"])
+        self.assertIn("reaudit_hash_mismatch",
+                      verified["findings"])
+
+    def test_plain_describe_register_endpoint(self):
+        self.assertEqual(
+            parse_ask("audit gallery delivery audit "
+                      "watch delivery receipts")["action"],
+            "gallery_audit_watch_delivery_audit_watch_"
+            "delivery_audit")
+        self.assertEqual(
+            parse_ask("verify gallery delivery audit "
+                      "watch delivery audit receipts")
+            ["action"],
+            "gallery_audit_watch_delivery_audit_watch_"
+            "delivery_audit_verify")
+        # Existing phrases keep their actions.
+        self.assertEqual(
+            parse_ask("deliver gallery delivery audit "
+                      "watch")["action"],
+            "gallery_audit_watch_delivery_audit_watch_"
+            "deliver")
+        self.assertEqual(
+            parse_ask("verify gallery delivery audit "
+                      "watch delivery")["action"],
+            "gallery_audit_watch_delivery_audit_watch_"
+            "delivery_verify")
+        self.assertEqual(
+            parse_ask("audit gallery delivery receipts")
+            ["action"],
+            "gallery_audit_watch_delivery_audit")
+        described = world_render(action="describe")
+        for action in (
+                "gallery_audit_watch_delivery_audit_watch_"
+                "delivery_audit",
+                "gallery_audit_watch_delivery_audit_watch_"
+                "delivery_audit_verify"):
+            self.assertIn(action, described["actions"])
+        self.assertIn(
+            "gallery_audit_watch_delivery_audit_watch_"
+            "delivery_audit", described["contracts"])
+        self.assertEqual(
+            described["caps"][
+                "delivery_audit_watch_delivery_audit_"
+                "receipts"], 50)
+        self.assertIn(
+            "fixture_as_live",
+            described["caps"][
+                "delivery_audit_watch_delivery_audit_"
+                "finding_codes"])
+        # Plain words audit only (no sender called).
+        watch = self._watch_receipt()
+        acked = self._deliver(
+            watch, delivery_authorize=True,
+            delivery_sender=lambda env: {"status": "ack"},
+            delivery_now=2000)
+        receipt = acked[
+            "delivery_audit_watch_delivery_receipt"]
+        out = world_render(
+            action="ask",
+            text="audit gallery delivery audit watch "
+                 "delivery receipts",
+            delivery_audit_watch_delivery_receipts=
+            [receipt],
+            delivery_audit_watch_receipt=watch)
+        self.assertEqual(out["verdict"], "clean", out)
+        self.assertFalse(out["published"])
+        import pathlib
+        endpoint = pathlib.Path(
+            "nomorals/api/devon_endpoints.py").read_text()
+        self.assertIn(
+            "delivery_audit_watch_delivery_receipts=",
+            endpoint)
+        from nomorals.api.devon_endpoints import (
+            DevonEndpoints, HttpError)
+        handler = DevonEndpoints.__new__(DevonEndpoints)
+
+        class FakeRequest:
+            def __init__(self, command, query, body=None):
+                self.query = query
+                self.handler = type(
+                    "H", (), {"command": command})
+                self._body = body or {}
+
+            def json(self):
+                return self._body
+
+        # POST audit + verify re-derive; delivery stays
+        # POST-only plans-only on this surface.
+        status, _ctype, payload = \
+            handler.h_devon_world_render(FakeRequest(
+                "POST", {}, {
+                    "action":
+                        "gallery_audit_watch_delivery_"
+                        "audit_watch_delivery_audit",
+                    "delivery_audit_watch_delivery_"
+                    "receipts": [receipt],
+                    "delivery_audit_watch_receipt":
+                        watch}))
+        self.assertEqual(status, 200)
+        audited = json.loads(payload)
+        self.assertEqual(audited["verdict"], "clean")
+        self.assertFalse(audited["published"])
+        status, _ctype, payload = \
+            handler.h_devon_world_render(FakeRequest(
+                "POST", {}, {
+                    "action":
+                        "gallery_audit_watch_delivery_"
+                        "audit_watch_delivery_audit_"
+                        "verify",
+                    "delivery_audit_watch_delivery_"
+                    "audit_receipt": audited[
+                        "delivery_audit_watch_delivery_"
+                        "audit_receipt"],
+                    "delivery_audit_watch_delivery_"
+                    "receipts": [receipt],
+                    "delivery_audit_watch_receipt":
+                        watch}))
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(payload)["valid"])
+        # GET audit/verify pure-read rung_down; GET
+        # deliver and payloads on GET refused POST-only.
+        for action in (
+                "gallery_audit_watch_delivery_audit_"
+                "watch_delivery_audit",
+                "gallery_audit_watch_delivery_audit_"
+                "watch_delivery_audit_verify"):
+            status, _ctype, payload = \
+                handler.h_devon_world_render(FakeRequest(
+                    "GET", {"action": action}))
+            self.assertEqual(status, 200)
+            pure = json.loads(payload)
+            self.assertEqual(pure["status"], "rung_down")
+            self.assertFalse(pure["valid"])
+            self.assertFalse(pure["published"])
+        for query in (
+                {"action":
+                 "gallery_audit_watch_delivery_audit_"
+                 "watch_deliver"},
+                {"action":
+                 "gallery_audit_watch_delivery_audit_"
+                 "watch_delivery_audit",
+                 "delivery_audit_watch_delivery_"
+                 "receipts": "[]"},
+                {"action":
+                 "gallery_audit_watch_delivery_audit_"
+                 "watch_delivery_audit_verify",
+                 "delivery_audit_watch_delivery_"
+                 "audit_receipt": "{}"}):
+            with self.assertRaises(HttpError) as caught:
+                handler.h_devon_world_render(
+                    FakeRequest("GET", query))
+            self.assertEqual(caught.exception.status, 400)
+            self.assertIn("POST-only",
+                          caught.exception.message)
+        # Register parity: MEM_READ, params, graph
+        # output, tool function audits from JSON strings.
+        captured = {}
+
+        class Registry:
+            def register(self, name, **kw):
+                captured.update(kw)
+                captured["name"] = name
+
+                def deco(fn):
+                    captured["func"] = fn
+                    return fn
+                return deco
+
+        import enum
+        import sys
+        import types
+        policy = types.ModuleType("nomorals.core.policy")
+        policy.Capability = enum.Enum(
+            "Capability", ["MEDIA", "MEM_READ"])
+        core = types.ModuleType("nomorals.core")
+        core.policy = policy
+        saved = {name: sys.modules.get(name) for name in
+                 ("nomorals.core", "nomorals.core.policy")}
+        sys.modules["nomorals.core"] = core
+        sys.modules["nomorals.core.policy"] = policy
+        try:
+            kernel.register(Registry())
+        finally:
+            for name, module in saved.items():
+                if module is None:
+                    sys.modules.pop(name, None)
+                else:
+                    sys.modules[name] = module
+        for action in (
+                "gallery_audit_watch_delivery_audit_watch_"
+                "delivery_audit",
+                "gallery_audit_watch_delivery_audit_watch_"
+                "delivery_audit_verify"):
+            self.assertEqual(
+                captured["action_capabilities"][action]
+                .name, "MEM_READ")
+        for param in (
+                "delivery_audit_watch_delivery_receipts",
+                "delivery_audit_watch_delivery_audit_"
+                "receipt"):
+            self.assertIn(param, captured["parameters"])
+        self.assertIn(
+            "render.gallery_audit_watch_delivery_audit_"
+            "watch_delivery_audit_receipt",
+            captured["metadata"]["graph"]["outputs"])
+        out = captured["func"](
+            action="gallery_audit_watch_delivery_audit_"
+                   "watch_delivery_audit",
+            delivery_audit_watch_delivery_receipts=
+            json.dumps([receipt]),
+            delivery_audit_watch_receipt=
+            json.dumps(watch))
+        self.assertEqual(out["verdict"], "clean", out)
+        self.assertFalse(out["published"])
+
+
 if __name__ == "__main__":
     unittest.main()
