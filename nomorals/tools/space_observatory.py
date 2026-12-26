@@ -197,7 +197,10 @@ on every row, rung-down named, never invented:
   "secondary electron flux",
   "secondary proton flux",
   "secondary magnetometer",
-  "secondary xray flux".
+  "secondary xray flux",
+  "differential electron flux 3 day",
+  "magnetometer 3 day",
+  "secondary differential proton flux".
 
 Every row carries provenance {source, retrieved_at, rung,
 evidence}; evidence is "live" only when the default network
@@ -253,6 +256,9 @@ ACTIONS = ("status", "sources", "iss", "launches", "neo",
            "proton_flux_secondary",
            "magnetometer_secondary",
            "xray_flux_secondary",
+           "differential_electron_flux_3day",
+           "magnetometer_3day",
+           "differential_proton_flux_secondary",
            "ask")
 MAX_CONJUNCTION_DAYS = 366
 MAX_COMET_DAYS = 366
@@ -555,6 +561,28 @@ _SOURCES = {
         "energy list derived here, labelled "
         "derived; secondary cross-check, not the "
         "primary flare-activity series",
+    "differential_electron_flux_3day":
+        "NOAA SWPC GOES primary differential-"
+        "electrons 3-day product (keyless): flux "
+        "by energy as published, null flux stays "
+        "null; max flux and energy list derived "
+        "here, labelled derived; differential "
+        "flux is not integral flux",
+    "magnetometer_3day":
+        "NOAA SWPC GOES primary magnetometers "
+        "3-day product (keyless): He/Hp/Hn/total "
+        "field as published, nulls stay null; max "
+        "total and arcjet-flag row count derived "
+        "here, labelled derived; 3-day primary "
+        "series",
+    "differential_proton_flux_secondary":
+        "NOAA SWPC GOES secondary differential-"
+        "protons 1-day product (keyless): flux by "
+        "energy channel as published, null flux "
+        "stays null; max flux, energy/channel "
+        "lists derived here, labelled derived; "
+        "secondary cross-check, differential flux "
+        "is not integral flux",
 }
 _RUNGS = {
     "iss": "celestrak.org/NORAD/elements/gp.php?CATNR=25544",
@@ -671,6 +699,15 @@ _RUNGS = {
     "xray_flux_secondary":
         "services.swpc.noaa.gov/json/goes/secondary/"
         "xrays-1-day.json",
+    "differential_electron_flux_3day":
+        "services.swpc.noaa.gov/json/goes/primary/"
+        "differential-electrons-3-day.json",
+    "magnetometer_3day":
+        "services.swpc.noaa.gov/json/goes/primary/"
+        "magnetometers-3-day.json",
+    "differential_proton_flux_secondary":
+        "services.swpc.noaa.gov/json/goes/secondary/"
+        "differential-protons-1-day.json",
 }
 
 
@@ -7148,6 +7185,209 @@ def _xray_flux_secondary(limit, fetch, now, evidence):
         "provenance": _prov(
             "xray_flux_secondary", now, evidence)}
 
+def _differential_electron_flux_3day(
+        limit, fetch, now, evidence):
+    data = fetch(
+        "https://services.swpc.noaa.gov/json/goes/"
+        "primary/differential-electrons-3-day.json")
+    if not isinstance(data, list) or not data:
+        raise ValueError(
+            "differential electron flux 3day rung "
+            "returned no series")
+    rows = []
+    skipped_malformed = 0
+    for raw in data:
+        if not isinstance(raw, dict) or not isinstance(
+                raw.get("time_tag"), str):
+            skipped_malformed += 1
+            continue
+        satellite = raw.get("satellite")
+        rows.append({
+            "time_tag": raw["time_tag"],
+            "satellite": satellite
+                if isinstance(satellite, int)
+                and not isinstance(satellite, bool)
+                else None,
+            "energy": raw.get("energy")
+                if isinstance(raw.get("energy"), str)
+                else None,
+            "flux": _to_float(raw.get("flux")),
+            "provenance": _prov(
+                "differential_electron_flux_3day",
+                now, evidence)})
+    if not rows:
+        raise ValueError(
+            "differential electron flux 3day rung "
+            "returned no series")
+    rows.sort(key=lambda r: (r["time_tag"],
+                             r["energy"] or ""))
+    page = rows[-limit:]
+    fluxes = [r["flux"] for r in rows
+              if r["flux"] is not None]
+    return {
+        "ok": True,
+        "action": "differential_electron_flux_3day",
+        "count": len(page), "matched_rows": len(rows),
+        "page_cap": limit,
+        "more_named": len(rows) > len(page),
+        "skipped_malformed_rows": skipped_malformed,
+        "latest": page[-1] if page else None,
+        "energies_derived": sorted({
+            r["energy"] for r in rows if r["energy"]}),
+        "max_flux_derived": max(fluxes) if fluxes else None,
+        "rows": page,
+        "note": "GOES primary differential electron "
+                "flux by energy, 3-day series as "
+                "published by SWPC; null flux, a "
+                "non-int satellite and a non-str "
+                "energy stay null; maximum flux and "
+                "energy list are derived here and "
+                "labelled derived; differential flux "
+                "is not integral flux",
+        "provenance": _prov(
+            "differential_electron_flux_3day",
+            now, evidence)}
+
+
+def _magnetometer_3day(limit, fetch, now, evidence):
+    data = fetch(
+        "https://services.swpc.noaa.gov/json/goes/"
+        "primary/magnetometers-3-day.json")
+    if not isinstance(data, list) or not data:
+        raise ValueError(
+            "magnetometer 3day rung returned "
+            "no series")
+    rows = []
+    skipped_malformed = 0
+    for raw in data:
+        if not isinstance(raw, dict) or not isinstance(
+                raw.get("time_tag"), str):
+            skipped_malformed += 1
+            continue
+        satellite = raw.get("satellite")
+        arcjet = raw.get("arcjet_flag")
+        rows.append({
+            "time_tag": raw["time_tag"],
+            "satellite": satellite
+                if isinstance(satellite, int)
+                and not isinstance(satellite, bool)
+                else None,
+            "he": _to_float(raw.get("He")),
+            "hp": _to_float(raw.get("Hp")),
+            "hn": _to_float(raw.get("Hn")),
+            "total": _to_float(raw.get("total")),
+            "arcjet_flag": arcjet
+                if isinstance(arcjet, bool) else None,
+            "provenance": _prov(
+                "magnetometer_3day", now, evidence)})
+    if not rows:
+        raise ValueError(
+            "magnetometer 3day rung returned "
+            "no series")
+    rows.sort(key=lambda r: r["time_tag"])
+    page = rows[-limit:]
+    totals = [r["total"] for r in rows
+              if r["total"] is not None]
+    return {
+        "ok": True, "action": "magnetometer_3day",
+        "count": len(page), "matched_rows": len(rows),
+        "page_cap": limit,
+        "more_named": len(rows) > len(page),
+        "skipped_malformed_rows": skipped_malformed,
+        "latest": page[-1] if page else None,
+        "max_total_derived":
+            max(totals) if totals else None,
+        "mean_total_derived": (
+            sum(totals) / len(totals)
+            if totals else None),
+        "arcjet_rows_derived": sum(
+            1 for r in rows if r["arcjet_flag"] is True),
+        "rows": page,
+        "note": "GOES primary magnetometer field "
+                "(He/Hp/Hn/total) 3-day series as "
+                "published by SWPC; null field values, "
+                "a non-int satellite and a non-bool "
+                "arcjet_flag stay null; maximum/mean "
+                "total and arcjet-flag row count are "
+                "derived here and labelled derived",
+        "provenance": _prov(
+            "magnetometer_3day", now, evidence)}
+
+
+def _differential_proton_flux_secondary(
+        limit, fetch, now, evidence):
+    data = fetch(
+        "https://services.swpc.noaa.gov/json/goes/"
+        "secondary/differential-protons-1-day.json")
+    if not isinstance(data, list) or not data:
+        raise ValueError(
+            "differential proton flux secondary rung "
+            "returned no series")
+    rows = []
+    skipped_malformed = 0
+    for raw in data:
+        if not isinstance(raw, dict) or not isinstance(
+                raw.get("time_tag"), str):
+            skipped_malformed += 1
+            continue
+        satellite = raw.get("satellite")
+        yaw = raw.get("yaw_flip")
+        rows.append({
+            "time_tag": raw["time_tag"],
+            "satellite": satellite
+                if isinstance(satellite, int)
+                and not isinstance(satellite, bool)
+                else None,
+            "energy": raw.get("energy")
+                if isinstance(raw.get("energy"), str)
+                else None,
+            "channel": raw.get("channel")
+                if isinstance(raw.get("channel"), str)
+                else None,
+            "flux": _to_float(raw.get("flux")),
+            "yaw_flip": yaw
+                if isinstance(yaw, int)
+                and not isinstance(yaw, bool)
+                else None,
+            "provenance": _prov(
+                "differential_proton_flux_secondary",
+                now, evidence)})
+    if not rows:
+        raise ValueError(
+            "differential proton flux secondary rung "
+            "returned no series")
+    rows.sort(key=lambda r: (r["time_tag"],
+                             r["channel"] or ""))
+    page = rows[-limit:]
+    fluxes = [r["flux"] for r in rows
+              if r["flux"] is not None]
+    return {
+        "ok": True,
+        "action": "differential_proton_flux_secondary",
+        "count": len(page), "matched_rows": len(rows),
+        "page_cap": limit,
+        "more_named": len(rows) > len(page),
+        "skipped_malformed_rows": skipped_malformed,
+        "latest": page[-1] if page else None,
+        "energies_derived": sorted({
+            r["energy"] for r in rows if r["energy"]}),
+        "channels_derived": sorted({
+            r["channel"] for r in rows if r["channel"]}),
+        "max_flux_derived": max(fluxes) if fluxes else None,
+        "rows": page,
+        "note": "GOES secondary differential proton "
+                "flux by energy channel, 1-day series "
+                "as published by SWPC; null flux, a "
+                "non-int satellite/yaw_flip and a "
+                "non-str energy/channel stay null; "
+                "maximum flux and energy/channel lists "
+                "are derived here and labelled "
+                "derived; differential flux is not "
+                "integral flux",
+        "provenance": _prov(
+            "differential_proton_flux_secondary",
+            now, evidence)}
+
 
 def parse_ask(text: str) -> dict[str, Any]:
     t = " ".join((text or "").strip().split())
@@ -7222,6 +7462,32 @@ def parse_ask(text: str) -> dict[str, Any]:
         return {"action": "close_approach_detail",
                 "query": m.group(1).strip(), "days": 366,
                 "max_dist_au": 0.5}
+    if re.search(r"\b(differential electron flux 3 day|"
+                 r"differential electrons 3 day)\b", low):
+        out = {"action": "differential_electron_flux_3day",
+               "limit": 10}
+        m = re.search(r"(\d+)\s+rows?", low)
+        if m:
+            out["limit"] = int(m.group(1))
+        return out
+    if re.search(r"\b(magnetometer 3 day|"
+                 r"goes magnetometer 3 day|"
+                 r"magnetometer 3day)\b", low):
+        out = {"action": "magnetometer_3day",
+               "limit": 10}
+        m = re.search(r"(\d+)\s+rows?", low)
+        if m:
+            out["limit"] = int(m.group(1))
+        return out
+    if re.search(r"\b(secondary differential proton flux|"
+                 r"differential proton flux secondary)\b", low):
+        out = {"action":
+               "differential_proton_flux_secondary",
+               "limit": 10}
+        m = re.search(r"(\d+)\s+rows?", low)
+        if m:
+            out["limit"] = int(m.group(1))
+        return out
     if re.search(r"\b(proton flux 3 day|"
                  r"protons last 3 days|"
                  r"integral protons 3 day)\b", low):
@@ -7818,6 +8084,12 @@ def space_observatory(
                              MAX_LIMIT,
                          "xray_flux_secondary_page_cap":
                              MAX_LIMIT,
+                         "differential_electron_flux_3day_page_cap":
+                             MAX_LIMIT,
+                         "magnetometer_3day_page_cap":
+                             MAX_LIMIT,
+                         "differential_proton_flux_secondary_page_cap":
+                             MAX_LIMIT,
                          "observing_plan_kinds":
                              list(_PLAN_KINDS),
                          "pass_hours": f"1..{MAX_PASS_HOURS}",
@@ -8327,6 +8599,15 @@ def space_observatory(
         if action == "xray_flux_secondary":
             return _xray_flux_secondary(
                 limit_v, fetch, now, evidence)
+        if action == "differential_electron_flux_3day":
+            return _differential_electron_flux_3day(
+                limit_v, fetch, now, evidence)
+        if action == "magnetometer_3day":
+            return _magnetometer_3day(
+                limit_v, fetch, now, evidence)
+        if action == "differential_proton_flux_secondary":
+            return _differential_proton_flux_secondary(
+                limit_v, fetch, now, evidence)
         if action == "launches":
             return _launches(limit_v, fetch, now, evidence)
         if action == "neo":
@@ -8462,6 +8743,15 @@ def space_observatory(
                      5, fetch, now, evidence)),
                 ("xray_flux_secondary",
                  lambda: _xray_flux_secondary(
+                     5, fetch, now, evidence)),
+                ("differential_electron_flux_3day",
+                 lambda: _differential_electron_flux_3day(
+                     5, fetch, now, evidence)),
+                ("magnetometer_3day",
+                 lambda: _magnetometer_3day(
+                     5, fetch, now, evidence)),
+                ("differential_proton_flux_secondary",
+                 lambda: _differential_proton_flux_secondary(
                      5, fetch, now, evidence)),
             )
             for name, lane in lanes:
@@ -8603,7 +8893,12 @@ def register(registry: Any) -> None:
             "(NOAA SWPC), GOES secondary "
             "magnetometer field as published "
             "(NOAA SWPC), GOES secondary X-ray flux "
-            "as published (NOAA SWPC), "
+            "as published (NOAA SWPC), GOES primary "
+            "differential electron flux 3-day series "
+            "as published (NOAA SWPC), GOES primary "
+            "magnetometer 3-day series as published "
+            "(NOAA SWPC), GOES secondary differential "
+            "proton flux as published (NOAA SWPC), "
             "all with observer alt-az where a point is given, "
             "composed sky briefs, "
             "provenance on every row, rung-down named, keyless "
@@ -8653,6 +8948,9 @@ def register(registry: Any) -> None:
             "'secondary proton flux', "
             "'secondary magnetometer', "
             "'secondary xray flux', "
+            "'differential electron flux 3 day', "
+            "'magnetometer 3 day', "
+            "'secondary differential proton flux', "
             "'asteroids near earth', 'space weather', "
             "'exoplanets for TRAPPIST-1'. Actions: status|"
             "sources|iss|launches|neo|solar|exoplanet|sky_brief|"
@@ -8680,6 +8978,9 @@ def register(registry: Any) -> None:
             "proton_flux_secondary|"
             "magnetometer_secondary|"
             "xray_flux_secondary|"
+            "differential_electron_flux_3day|"
+            "magnetometer_3day|"
+            "differential_proton_flux_secondary|"
             "ask."),
         capability=Capability.NET_OUT,
         action_capabilities={
@@ -8743,6 +9044,9 @@ def register(registry: Any) -> None:
             "proton_flux_secondary": Capability.NET_OUT,
             "magnetometer_secondary": Capability.NET_OUT,
             "xray_flux_secondary": Capability.NET_OUT,
+            "differential_electron_flux_3day": Capability.NET_OUT,
+            "magnetometer_3day": Capability.NET_OUT,
+            "differential_proton_flux_secondary": Capability.NET_OUT,
             "ask": Capability.NET_OUT,
         },
         needs_brain=False,
@@ -8797,7 +9101,10 @@ def register(registry: Any) -> None:
                         "space.electron_flux_secondary",
                         "space.proton_flux_secondary",
                         "space.magnetometer_secondary",
-                        "space.xray_flux_secondary"],
+                        "space.xray_flux_secondary",
+                        "space.differential_electron_flux_3day",
+                        "space.magnetometer_3day",
+                        "space.differential_proton_flux_secondary"],
             "cost": ["network", "local"],
             "latency": ["network", "local"],
             "idempotency": "true",
@@ -8834,7 +9141,10 @@ def register(registry: Any) -> None:
                       "electron_flux_secondary|"
                       "proton_flux_secondary|"
                       "magnetometer_secondary|"
-                      "xray_flux_secondary|ask",
+                      "xray_flux_secondary|"
+                      "differential_electron_flux_3day|"
+                      "magnetometer_3day|"
+                      "differential_proton_flux_secondary|ask",
             "query": "str — exoplanet host/planet search, "
                      "satellite alias, planet name, eclipse "
                      "kind solar|lunar, star/constellation/"
