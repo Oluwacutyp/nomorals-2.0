@@ -876,6 +876,31 @@ class RegistryMeasurementTests(unittest.TestCase):
                     "audit-watch-delivery-audit-watch-"
                     "delivery-audit-watch-delivery-audit-"
                     "watch-delivery-audit"),
+                # Delivery audit-watch delivery audit-
+                # watch delivery audit-watch successor
+                # (stacked PR #685): audit-watch +
+                # verify over hash-verified audit
+                # receipts, count-total-delta-delta-
+                # delta-delta naming bounded and
+                # watched int-or-null, CLI watch/
+                # verify only, no sender called.
+                "delegated_ceiling_pin_audit_watch_"
+                "delivery_audit_watch_delivery_audit_"
+                "watch_delivery_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_"
+                "delivery_audit_watch_delivery_audit_"
+                "watch_delivery_audit_watch_delivery_"
+                "audit_watch_delivery_audit_watch_"
+                "delivery_audit_watch=" + (
+                    "delivery-audit-watch-delivery-audit-"
+                    "watch-delivery-audit-watch-owed:exact-"
+                    "head-artifact"
+                    if SCHEMA_HANDLER_CEILING[
+                        "undeclared_delegated"]
+                    is None else
+                    "idempotent-audit-watch-delivery-audit-"
+                    "watch-delivery-audit-watch-delivery-"
+                    "audit-watch"),
                 f"tools={len(reg._tools)} expected={TOOL_CENSUS}",
                 f"needs_brain={counted} expected={NEEDS_BRAIN_CENSUS}",
                 f"needs_brain_split_pre_walk={pre_walk_split}",
