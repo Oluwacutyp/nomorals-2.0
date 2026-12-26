@@ -671,6 +671,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/anticipation", "devon_anticipation"),
     ("GET", "/v1/devon/tech-radar", "devon_tech_radar"),
     ("POST", "/v1/devon/tech-radar", "devon_tech_radar"),
+    ("GET", "/v1/devon/meta", "devon_meta"),
+    ("POST", "/v1/devon/meta", "devon_meta"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -958,6 +960,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/anticipation": "Anticipation pre_mortem/deploy/learn/drill/drill_live/tick/proof/command + dimensions/counterfactuals/curriculum/held_out/claims/claim/store/health/idle/evaluate scoped reads (JSON {action, text, contains, mechanism, mechanisms, guards, components, detail, weight, budget, seed, profile, full, tenant_id, owner_id, limit, offset}; text/detail/filters/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, budget=0 unlimited and weight=0 honoured, guard-claim status derived never stored-trusted, proven never minted without wiring+live, symlinked/corrupt proof store refused/unavailable never emptied)",
     "GET /v1/devon/tech-radar": "Tech-radar status/home/actions/help/departments/capabilities catalog reads paged (?action=departments&limit=2; catalog reads create nothing, reply/items stripped on GET, counts only, provenance tech_radar organ, no path/text echoed)",
     "POST /v1/devon/tech-radar": "Tech-radar ingest/scan_local/register_assumption/retire_assumption/mission/proof/command + assumptions/audit/producers/watchlist/signals/events/store/health/idle/ladder scoped reads (JSON {action, text, name, kind, summary, department, departments, capabilities, maturity, trust, cost, breaking, budget, assumption_id, full, tenant_id, owner_id, limit, offset}; text/summary/filters/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false/bare-string types named, budget=0 unlimited honoured, local scan is code-side no network, live fetch opt-in owner-enabled code-surface, symlinked/corrupt ledger refused/unavailable never emptied)",
+    "GET /v1/devon/meta": "Meta status/home/actions/help/specialists/capabilities catalog reads paged (?action=specialists&limit=2; catalog reads create nothing, reply/items stripped on GET, counts only, provenance meta organ, no path/text echoed)",
+    "POST /v1/devon/meta": "Meta scan/reconcile/snapshot/qa/proof/command/dispatch + entries/find/verify/status_counts/health/metrics/learning/store/diff scoped reads (JSON {action, text, contains, keyword, status, full, workers, scan_limit, tenant_id, owner_id, limit, offset}; keyword/filters/tenant POST-only never a query string, tenant+owner scoping fail-closed, garbage/false types named, workers=0 unlimited and scan_limit=0 truncated honoured, full-tree scan expensive and bounded by scan_limit, symlinked/corrupt snapshot refused/unavailable never emptied or overwritten)",
     "GET /v1/devon/paper-reader": "Paper-reader status/home/actions/styles/list/show/findings/questions/cite reads paged (?action=list&limit=2&offset=2 | ?action=findings&reading_id=<id> | ?action=cite&reading_id=<id>&style=bibtex; stored readings only, reads create nothing and check no scholarly source, every finding quoted verbatim from the paper, unknown reading 404, provenance named)",
     "POST /v1/devon/paper-reader": "Paper-reader read/explain/ask/paraphrase/explain_span + reads (JSON {action, query, reading_id, question, text, style, limit, offset}; content actions POST-only so pasted text, a question or a span never rides a query string, read/explain ingest from the open-access or arXiv PDF, the abstract, pasted text or a local file and store the reading, ask logs the question, style apa|mla|chicago|bibtex, no paper/reading/span 404, question the paper does not cover 403, unwritable store 503, dead paper source 502)",
     "GET /v1/devon/paper-record": "Paper-record status/home/actions/intents/list/show/influential/feeds reads paged (?action=list&limit=2&offset=2 | ?action=influential&record_id=<id> | ?action=intents; stored records and watched topics only, reads create nothing and check no scholarly source, TLDR is Semantic Scholar's own or generated locally and stored, unknown record 404, provenance named)",
@@ -13207,6 +13211,51 @@ class DevonEndpoints:
             raise HttpError(status, str(out.get("error_kind") or "tech_radar_failed"), str(out.get("error") or "tech_radar failed")[:400])
         return 200, "application/json", _json_bytes(_tech_radar_public(out, include_content=is_post))
 
+    def h_devon_meta(self, request: Request) -> tuple[int, str, bytes]:
+        from types import SimpleNamespace
+        from nomorals.meta.query import GET_READS, meta_is_write, meta_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = {"action","text","args","contains","keyword","status","full","workers","scan_limit","tenant_id","owner_id","actor_id","limit","offset"}
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(400, "bad_input", f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input", "action must be a string")
+        action = str(raw_action or "status").strip().lower().replace("-", "_")
+        if not is_post:
+            for name_ in allowed - {"action","limit","offset"}:
+                if name_ in src:
+                    raise HttpError(400, "bad_input", f"{name_} is POST-only and never rides a query string")
+            if meta_is_write(action) or action not in GET_READS:
+                raise HttpError(400, "bad_input", f"meta {action} is POST-only")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0), ("workers", None), ("scan_limit", None)):
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                if default is not None: fields[name_] = default
+                continue
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer")
+            try: fields[name_] = int(raw)
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer") from None
+            if isinstance(raw, str) and str(fields[name_]) != raw.strip().lstrip("+"):
+                raise HttpError(400, "bad_input", f"{name_} must be an integer")
+        for name_ in allowed - {"action","limit","offset","workers","scan_limit"}:
+            if name_ in src: fields[name_] = src.get(name_)
+        home = os.path.expanduser((os.environ.get("NM_HOME") or "").strip() or (os.environ.get("NOMORALS_HOME") or "").strip() or "~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(home_path=home),
+                                  actor="owner")
+        out = meta_query(action=action, context=context, **fields)
+        if not out.get("ok"):
+            status = {"bad_input":400,"not_found":404,"refused":403,"unavailable":503,"upstream":502}.get(str(out.get("error_kind")),502)
+            raise HttpError(status, str(out.get("error_kind") or "meta_failed"), str(out.get("error") or "meta failed")[:400])
+        return 200, "application/json", _json_bytes(_meta_public(out, include_content=is_post))
+
     def h_devon_family(self, request: Request) -> tuple[int, str, bytes]:
         # Wave 234: composed family query; GET reads only, add/revoke/role/item_add/item_share/item_delete/check/safety_set/export POST-only so a name, body, check text, term or export never rides a query string. Owner-context roster authority; root <home>/family (NM_FAMILY_ROOT honoured); reads create nothing; paths/terms never leave on GET.
         from types import SimpleNamespace
@@ -14538,6 +14587,25 @@ def _tech_radar_public(value: Any, *, include_content: bool) -> Any:
         return out
     if isinstance(value, list):
         return [_tech_radar_public(item, include_content=include_content) for item in value]
+    return value
+
+def _meta_public(value: Any, *, include_content: bool) -> Any:
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            if key in ("home", "root", "scan_root", "tenant_id",
+                       "owner_id", "api_key", "secret", "token",
+                       "password", "authorization"):
+                continue
+            if not include_content and key in ("reply", "items",
+                    "health", "metrics", "learning", "store",
+                    "diff", "scan", "reconcile", "snapshot",
+                    "proof", "commands", "surfaces"):
+                continue
+            out[key] = _meta_public(item, include_content=include_content)
+        return out
+    if isinstance(value, list):
+        return [_meta_public(item, include_content=include_content) for item in value]
     return value
 
 def _family_public(value: Any, *, include_content: bool) -> Any:

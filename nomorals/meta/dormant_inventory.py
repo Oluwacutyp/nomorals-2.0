@@ -539,16 +539,46 @@ def _facts_to_json(facts: _FileFacts, mtime_ns: int, size: int) -> dict[str, Any
 
 
 def _facts_from_json(path: Path, data: dict[str, Any]) -> _FileFacts:
+    # Strict types (wave 267): a bare string is never char-split
+    # into a set, "false" is never truthy, garbage is named.
+    if not isinstance(data, dict) \
+            or not isinstance(data.get("module"), str):
+        raise ValueError("cached facts row is damaged")
+    for key in ("mtime_ns", "size"):
+        value = data.get(key)
+        if value is not None and (
+                isinstance(value, bool)
+                or not isinstance(value, int) or value < 0):
+            raise ValueError(f"cached facts {key} is damaged")
+    lists: dict[str, list[str]] = {}
+    for key in ("imports", "string_refs", "iter_pkgs", "public_api"):
+        value = data.get(key)
+        if value is None:
+            lists[key] = []
+        elif isinstance(value, list) and all(
+                isinstance(item, str) for item in value):
+            lists[key] = list(value)
+        else:
+            raise ValueError(f"cached facts {key} is damaged")
+    flags: dict[str, bool] = {}
+    for key in ("has_main_guard", "has_dynamic_load", "unparsable"):
+        value = data.get(key)
+        if value is None:
+            flags[key] = False
+        elif isinstance(value, bool):
+            flags[key] = value
+        else:
+            raise ValueError(f"cached facts {key} is damaged")
     return _FileFacts(
-        module=str(data["module"]),
+        module=data["module"],
         path=path,
-        imports=set(data.get("imports") or []),
-        string_refs=set(data.get("string_refs") or []),
-        iter_pkgs=list(data.get("iter_pkgs") or []),
-        public_api=list(data.get("public_api") or []),
-        has_main_guard=bool(data.get("has_main_guard")),
-        has_dynamic_load=bool(data.get("has_dynamic_load")),
-        unparsable=bool(data.get("unparsable")),
+        imports=set(lists["imports"]),
+        string_refs=set(lists["string_refs"]),
+        iter_pkgs=lists["iter_pkgs"],
+        public_api=lists["public_api"],
+        has_main_guard=flags["has_main_guard"],
+        has_dynamic_load=flags["has_dynamic_load"],
+        unparsable=flags["unparsable"],
     )
 
 
@@ -601,6 +631,15 @@ def resolve_workers(workers: int | None = None, *,
     unlimited — sized to the work. Capability is invariant: every
     width produces the identical inventory; only speed adapts.
     """
+    # Strict types (wave 267): "false"/True are never lane widths.
+    if workers is not None and (
+            isinstance(workers, bool)
+            or not isinstance(workers, int)):
+        raise TypeError("workers must be an integer or None")
+    if items is not None and (
+            isinstance(items, bool)
+            or not isinstance(items, int) or items < 0):
+        raise TypeError("items must be an integer at least 0 or None")
     chosen = workers
     if chosen is None:
         raw = (os.environ.get("NM_META_WORKERS") or "").strip()
@@ -639,6 +678,24 @@ def scan(root: str | Path | None = None, *,
     facts (keyed by repo-relative path + mtime + size) as JSON so a
     later process can skip re-parsing unchanged files.
     """
+    # Strict types before any tree touch (wave 267): garbage is
+    # named, "false" is never truthy, limit 0 is honoured.
+    if root is not None and not isinstance(root, (str, os.PathLike)):
+        raise TypeError("root must be a path string or None")
+    if isinstance(root, str) and not root.strip():
+        raise ValueError("root must not be blank")
+    if limit is not None and (
+            isinstance(limit, bool)
+            or not isinstance(limit, int) or limit < 0):
+        raise TypeError("limit must be an integer at least 0 or None")
+    if cache_file is not None and not isinstance(
+            cache_file, (str, os.PathLike)):
+        raise TypeError("cache_file must be a path string or None")
+    if not isinstance(use_cache, bool):
+        raise TypeError("use_cache must be a boolean")
+    if progress is not None and not callable(progress):
+        raise TypeError("progress must be callable or None")
+    resolve_workers(workers)  # named before the tree is walked
     if root is None:
         root = Path(__file__).resolve().parent.parent.parent
     root = Path(root)
@@ -713,8 +770,8 @@ def scan(root: str | Path | None = None, *,
                         facts = _facts_from_json(path, cached)
                         with _cache_lock:
                             _FACTS_CACHE[stat_key] = facts
-            except OSError:
-                facts = None
+            except (OSError, ValueError):
+                facts = None  # damaged cache row = miss, re-analyse
         if facts is None:
             facts = _analyse(path, module)
             if use_cache and stat_key is not None:
@@ -763,8 +820,8 @@ def scan(root: str | Path | None = None, *,
                                 and cached.get("module") == module):
                             facts = _facts_from_json(path, cached)
                             _FACTS_CACHE[stat_key] = facts
-                except OSError:
-                    facts = None
+                except (OSError, ValueError):
+                    facts = None  # damaged cache row = miss
             if facts is None:
                 miss_slots.append(len(prepared))
                 misses.append((path, module))

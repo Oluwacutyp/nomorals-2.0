@@ -153,6 +153,15 @@ def record_outcome(action: str, success: bool, *, detail: str = "",
     True labels always (``denied`` = access path, never incompetence
     or success; ``errored`` = ran and failed). Fail-open.
     """
+    # Strict types (wave 267): "false" is never a success label.
+    if not isinstance(action, str) or not action.strip():
+        raise TypeError("action must be a non-empty string")
+    if not isinstance(success, bool):
+        raise TypeError("success must be a boolean")
+    if latency_ms is not None and (
+            isinstance(latency_ms, bool)
+            or not isinstance(latency_ms, (int, float))):
+        raise TypeError("latency_ms must be a number or None")
     _count(action, success, latency_ms, status)
     try:
         from ..core.department_learning import record_outcome as _shared
@@ -222,6 +231,11 @@ def parallel_map(fn: Callable[[Any], Any], items: Iterable[Any], *,
     without it the first failure in input order raises. Outcomes
     teach under true labels on every path.
     """
+    if not isinstance(capture_errors, bool):
+        raise TypeError("capture_errors must be a boolean")
+    if isinstance(items, (str, bytes)):
+        raise TypeError(
+            "items must be an iterable of work, not a bare string")
     seq = list(items)
     if not seq:
         return []
@@ -345,8 +359,14 @@ def reconcile(root: str | Path | None = None, *,
 
 def snapshot_path(path: str | Path | None = None) -> Path:
     """Snapshot file: explicit > ``NM_META_SNAPSHOT`` > ``$NM_HOME/meta``."""
-    if path:
-        return Path(path)
+    if path is not None:
+        # Strict (wave 267): a blank path never falls through to
+        # the env/home default as if it were absent.
+        if not isinstance(path, (str, os.PathLike)):
+            raise TypeError("path must be a path string or None")
+        if not str(path).strip():
+            raise ValueError("path must not be blank")
+        return Path(str(path).strip()).expanduser()
     override = (os.environ.get("NM_META_SNAPSHOT") or "").strip()
     if override:
         return Path(override).expanduser()
@@ -394,13 +414,25 @@ def snapshot(root: str | Path | None = None, *,
             "catalogue_counts": expose_dormant.status_counts(),
         }
         target = snapshot_path(path)
+        prev_path = target.with_name(target.name + ".prev")
+        if target.is_symlink() or prev_path.is_symlink():
+            raise ValueError(
+                "snapshot must not be a symlink; refusing to write")
+        for candidate in (target, prev_path):
+            if candidate.exists():
+                # Corrupt snapshot is named and quarantined in
+                # place (wave 267): never emptied or overwritten.
+                try:
+                    existing = json.loads(
+                        candidate.read_text(encoding="utf-8"))
+                    _dormant_set(existing)
+                except (OSError, ValueError, TypeError):
+                    raise ValueError(
+                        "existing snapshot is damaged; refusing "
+                        "to empty or overwrite it") from None
         if target.exists():
-            try:
-                prev = json.loads(target.read_text(encoding="utf-8"))
-                _atomic_json_write(
-                    target.with_name(target.name + ".prev"), prev)
-            except (OSError, ValueError):
-                pass  # prev is best-effort; the new snapshot is truth
+            prev = json.loads(target.read_text(encoding="utf-8"))
+            _atomic_json_write(prev_path, prev)
         _atomic_json_write(target, payload)
     except Exception as exc:  # noqa: BLE001
         record_outcome("snapshot", False,
@@ -418,9 +450,25 @@ def snapshot(root: str | Path | None = None, *,
 
 
 def _dormant_set(payload: dict[str, Any]) -> set[str]:
-    scan = payload.get("scan") or payload
-    return {str(d.get("module")) for d in scan.get("dormant") or []
-            if isinstance(d, dict)}
+    # Strict (wave 267): garbage rows are named, never laundered
+    # into a "None" module or silently dropped.
+    if not isinstance(payload, dict):
+        raise TypeError("snapshot payload must be a dict")
+    scan = payload.get("scan", payload)
+    if not isinstance(scan, dict):
+        raise TypeError("snapshot scan must be a dict")
+    dormant = scan.get("dormant", [])
+    if not isinstance(dormant, list):
+        raise TypeError("snapshot dormant must be a list")
+    modules: set[str] = set()
+    for row in dormant:
+        if not isinstance(row, dict) \
+                or not isinstance(row.get("module"), str) \
+                or not row["module"].strip():
+            raise TypeError(
+                "snapshot dormant rows need a module name")
+        modules.add(row["module"])
+    return modules
 
 
 def diff_snapshots(old: dict[str, Any],
@@ -436,7 +484,9 @@ def diff_snapshots(old: dict[str, Any],
 
 
 def _load_snapshot(path: Path) -> dict[str, Any]:
-    return json.loads(path.read_text(encoding="utf-8"))
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    _dormant_set(payload)  # damaged shape is named, never diffed
+    return payload
 
 
 # ---------------------------------------------------------------------------
@@ -450,12 +500,28 @@ def dispatch(action: str, **kwargs: Any) -> dict[str, Any]:
     teach ``errored``; nothing raises out of the surface.
     """
     started = time.perf_counter()
-    action = str(action or "").strip().lower()
+    if not isinstance(action, str):
+        record_outcome("dispatch:?", False,
+                       detail="action must be a string (access path)",
+                       status="denied")
+        return {"ok": False, "error": "action must be a string",
+                "actions": list(ACTIONS)}
+    action = action.strip().lower()
+    unknown = sorted(set(kwargs) - {
+        "root", "path", "status", "keyword", "full", "limit",
+        "workers"})
+    if unknown:
+        record_outcome(f"dispatch:{action or '?'}", False,
+                       detail="unknown field (access path)",
+                       status="denied")
+        return {"ok": False,
+                "error": f"unknown field(s): {', '.join(unknown)}",
+                "actions": list(ACTIONS)}
     if action not in ACTIONS:
         record_outcome(f"dispatch:{action or '?'}", False,
                        detail="unknown action (access path)",
                        status="denied")
-        return {"ok": False, "error": f"unknown action {action!r}",
+        return {"ok": False, "error": "unknown action",
                 "actions": list(ACTIONS)}
     try:
         result = _run(action, **kwargs)
@@ -485,6 +551,9 @@ def _run(action: str, **kw: Any) -> dict[str, Any]:
         qa = qa_self_check()
         return {"qa": qa, "qa_ok": qa["ok"]}
     if action == "scan":
+        if kw.get("full") is not None \
+                and not isinstance(kw["full"], bool):
+            raise TypeError("full must be a boolean")
         result = scan(kw.get("root"), limit=kw.get("limit"),
                       workers=kw.get("workers"))
         payload = result.to_dict()
@@ -684,6 +753,10 @@ def self_proof() -> dict[str, Any]:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI: ``python -m nomorals.meta [action] [--root R] [--path P]``."""
+    if argv is not None and (
+            isinstance(argv, (str, bytes))
+            or any(not isinstance(arg, str) for arg in argv)):
+        raise TypeError("argv must be a sequence of strings")
     parser = argparse.ArgumentParser(
         prog="python -m nomorals.meta",
         description="Meta department: inventory scan, catalogue, "

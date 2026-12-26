@@ -13,11 +13,15 @@ Two halves, both served by ``nm organs`` (and the chat/brain surface):
 from . import department, dormant_inventory, expose_dormant
 from .dormant_inventory import DormantModule, ScanResult, dormant_modules, scan
 from .expose_dormant import Entry, entries, find, status_counts, verify_all
+from .query import format_meta_query, meta_is_write, meta_query
 
 __all__ = [
     "department",
     "dormant_inventory",
     "expose_dormant",
+    "format_meta_query",
+    "meta_is_write",
+    "meta_query",
     "DormantModule",
     "ScanResult",
     "dormant_modules",

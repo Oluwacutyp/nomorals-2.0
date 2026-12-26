@@ -588,42 +588,72 @@ def context_data(action: str = "budget", text: str = "", *,
 
 
 def organs_data(action: str = "list", keyword: str = "") -> dict[str, Any]:
-    from ..meta.expose_dormant import entries, find, verify_all
+    """``/organs`` chat + brain surface, delegating to the meta
+    parity query (wave 267); legacy list/find/verify shapes kept.
+    Owner-only surface, so the local owner scope applies."""
+    from ..meta.query import meta_query
 
+    if not isinstance(action, str) or not isinstance(keyword, str):
+        return {"ok": False,
+                "error": "action and keyword must be strings",
+                "commands": ["/organs", "nm organs list"]}
     action = (action or "list").strip().lower()
+    scope = {"tenant_id": "local", "owner_id": "owner",
+             "limit": 1000}
     if action in ("list", "status", "dashboard"):
-        all_entries = entries()
-        counts: dict[str, int] = {}
-        for entry in all_entries:
-            counts[entry.status] = counts.get(entry.status, 0) + 1
-        shown = [e for e in all_entries if e.status != "wired"] \
-            if not keyword else find(keyword)
-        return {"ok": True, "action": "list", "counts": counts,
-                "total": len(all_entries),
-                "entries": [{"name": e.name, "module": e.module,
-                             "status": e.status, "what": e.what,
-                             "evidence": e.evidence} for e in shown],
+        if keyword:
+            out = meta_query("find", keyword=keyword, **scope)
+        else:
+            out = meta_query("entries", **scope)
+        if not out.get("ok"):
+            return {"ok": False, "error": out.get("error", "failed"),
+                    "commands": ["/organs", "nm organs list"]}
+        shown = out["items"] if keyword else [
+            e for e in out["items"] if e["status"] != "wired"]
+        return {"ok": True, "action": "list",
+                "counts": out["counts"], "total": out["total"]
+                if not keyword else sum(out["counts"].values()),
+                "entries": [{"name": e["name"],
+                             "module": e["module"],
+                             "status": e["status"],
+                             "what": e["what"],
+                             "evidence": e["evidence"]}
+                            for e in shown],
                 "commands": ["/organs", "/organs find context",
                              "/organs verify", "nm organs list"]}
     if action == "find":
         if not keyword:
             return {"ok": False, "error": "usage: find <keyword>",
                     "commands": ["/organs find context"]}
+        out = meta_query("find", keyword=keyword, **scope)
+        if not out.get("ok"):
+            return {"ok": False, "error": out.get("error", "failed"),
+                    "commands": ["/organs find context"]}
         return {"ok": True, "action": "find",
-                "entries": [{"name": e.name, "module": e.module,
-                             "status": e.status, "what": e.what,
-                             "invoke": e.invoke, "evidence": e.evidence}
-                            for e in find(keyword)],
+                "entries": [{"name": e["name"],
+                             "module": e["module"],
+                             "status": e["status"],
+                             "what": e["what"],
+                             "invoke": e["invoke"],
+                             "evidence": e["evidence"]}
+                            for e in out["items"]],
                 "commands": ["/organs", f"/organs find {keyword}",
                              f"nm organs find {keyword}"]}
     if action == "verify":
-        result = verify_all()
-        return {"ok": result["ok"], "action": "verify", **result,
+        out = meta_query("verify", **scope)
+        if not out.get("ok"):
+            return {"ok": False, "action": "verify",
+                    "error": out.get("error", "failed"),
+                    "commands": ["/organs verify", "nm organs list"]}
+        return {"ok": out["verify_ok"], "action": "verify",
+                "verified": out["verified"],
+                "problems": out["items"],
+                "skipped": [f"{row['name']}: {row['reason']}"
+                            for row in out["items"]],
                 "commands": ["/organs verify", "nm organs list"]}
-    return {"ok": False, "error": f"unknown action {action!r} "
+    return {"ok": False, "error": "unknown action "
             "(list|find|verify)",
             "commands": ["/organs", "nm organs list"]}
-
 
 # ── rendering ─────────────────────────────────────────────────────────
 

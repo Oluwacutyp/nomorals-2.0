@@ -395,8 +395,11 @@ def entries(status: str | None = None) -> list[Entry]:
     """All verified catalogue entries, optionally filtered by status."""
     if status is None:
         return list(REGISTRY)
+    # Strict types (wave 267): garbage named, never echoed.
+    if not isinstance(status, str):
+        raise TypeError("status must be a string or None")
     if status not in STATUSES:
-        raise ValueError(f"status must be one of {STATUSES}, got {status!r}")
+        raise ValueError(f"status must be one of {STATUSES}")
     return [e for e in REGISTRY if e.status == status]
 
 
@@ -446,6 +449,10 @@ def verify_all(workers: int | None = None
     partial evidence names an entry point (it must not claim there is
     none), entry names are unique, and the path matches the module.
     """
+    if workers is not None and (
+            isinstance(workers, bool)
+            or not isinstance(workers, int)):
+        raise TypeError("workers must be an integer or None")
     ok: list[Entry] = []
     problems: list[tuple[Entry, str]] = []
     seen_names: set[str] = set()
@@ -519,6 +526,8 @@ def verify_all(workers: int | None = None
 
 def find(keyword: str, status: str | None = None) -> list[Entry]:
     """Case-insensitive search over name / module / description / evidence."""
+    if not isinstance(keyword, str):
+        raise TypeError("keyword must be a string")
     needle = keyword.strip().lower()
     pool = entries(status)
     if not needle:
