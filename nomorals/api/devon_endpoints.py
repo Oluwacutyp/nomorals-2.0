@@ -367,6 +367,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("GET", "/v1/devon/radio", "devon_radio"),
     ("GET", "/v1/devon/card-arena", "devon_card_arena"),
     ("POST", "/v1/devon/card-arena", "devon_card_arena"),
+    ("GET", "/v1/devon/ocean-food", "devon_ocean_food"),
+    ("POST", "/v1/devon/ocean-food", "devon_ocean_food"),
     ("POST", "/v1/devon/translate", "devon_translate"),
     ("GET", "/v1/devon/anime", "devon_anime"),
     ("GET", "/v1/devon/shows", "devon_shows"),
@@ -581,6 +583,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/radio": "Live radio stations by place/genre/name (?place=Lagos | ?action=search&q=afrobeats | ?action=genres | ?action=places | ?action=near&lat=6.5&lon=3.4 | ?action=station&q=<name>)",
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
+    "GET /v1/devon/ocean-food": "Ocean waves/swell/SST, NOAA station tides, computed ephemeris, recipe/nutrition search, coastal brief (?action=ocean&latitude=6.45&longitude=3.39 | ?action=tides&station=9414290 | ?action=recipe&q=chicken | ?action=ask&text=waves+at+6.45,+3.39; provenance per row, rung-down named, caps refused not clamped)",
+    "POST /v1/devon/ocean-food": "Ocean/tides/ephemeris/recipe/nutrition/meal-plan (JSON {action, q, text, latitude, longitude, station, days, limit, ingredient, meal_id, barcode, meal_ids, factor, on})",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
     "GET /v1/devon/shows": "Devon shows list/show/episodes/rss/status paged (?action=list&limit=5&offset=5 | ?action=episodes&target=<show_id> | ?action=status)",
@@ -2466,6 +2470,48 @@ class DevonEndpoints:
             code = "bad_input" if status == 400 else "card_arena_failed"
             raise HttpError(status, code,
                             str(out.get("error") or "card arena failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_ocean_food(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import ocean_food as ocean_tool
+
+        params = dict(request.query)
+        if request.handler.command == "POST":
+            params.update({k: str(v) for k, v in request.json().items()})
+
+        def _num(name, cast, default):
+            raw = params.get(name)
+            if raw in (None, ""):
+                return default
+            try:
+                return cast(raw)
+            except ValueError:
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name} must be a number, got {raw!r}") from None
+
+        out = ocean_tool.ocean_food(
+            action=(params.get("action") or "status").strip(),
+            query=(params.get("q") or params.get("query")
+                   or "").strip(),
+            text=(params.get("text") or "").strip(),
+            latitude=_num("latitude", float, None),
+            longitude=_num("longitude", float, None),
+            station=(params.get("station") or "").strip(),
+            days=_num("days", int, 3),
+            limit=_num("limit", int, 10),
+            ingredient=(params.get("ingredient") or "").strip(),
+            meal_id=(params.get("meal_id") or "").strip(),
+            barcode=(params.get("barcode") or "").strip(),
+            meal_ids=(params.get("meal_ids") or "").strip(),
+            factor=_num("factor", float, 1),
+            on=(params.get("on") or "").strip())
+        if not out.get("ok"):
+            status = 400 if out.get("error_kind") == "bad_input" else 502
+            code = "bad_input" if status == 400 else "ocean_food_failed"
+            raise HttpError(status, code,
+                            str(out.get("error")
+                                or "ocean food failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_anime(self, request: Request) -> tuple[int, str, bytes]:
