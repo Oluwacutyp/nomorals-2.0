@@ -1,11 +1,12 @@
 """``nm facemcap`` — ARKit LiveLink CSV facial capture, as face
 takes, live from the terminal.
 
-Thin CLI over the facemcap organ: the same takes the
-``facemcap`` brain tool drives, from the terminal. A take is
-loaded from a ``.morph_anim.json`` manifest, a face-take
-``.json`` or a ``.csv``; driving it steps it through a rig
-session frame by frame.
+Thin CLI over the composed facemcap query (wave 213): the same
+takes the ``facemcap`` brain tool and ``/facemcap`` chat verb
+drive, from the terminal, legacy shapes and return codes kept.
+A take is loaded from a ``.morph_anim.json`` manifest, a
+face-take ``.json`` or a ``.csv``; driving it steps it through
+a rig session frame by frame.
 """
 
 from __future__ import annotations
@@ -18,15 +19,6 @@ import argparse
 import json
 import sys
 from typing import Any
-
-from ...media.facemcap import (
-    FaceMocapError,
-    drive_take,
-    drop_take,
-    get_take,
-    list_takes,
-    load_take,
-)
 
 
 def _out(args: argparse.Namespace, obj: Any) -> int:
@@ -41,87 +33,74 @@ def _out(args: argparse.Namespace, obj: Any) -> int:
     return 0
 
 
-def _rig_session(name: str) -> Any:
-    from ...media.rig import get_session as get_rig_session
-    return get_rig_session(name)
-
-
 def _cmd_facemcap(args: argparse.Namespace, context: Any) -> int:
-    """Route `nm facemcap` subcommands."""
+    """Route `nm facemcap` subcommands through facemcap_query."""
+    from ...tools.facemcap import facemcap_query
+
     action = args.facemcap_action
     name = (getattr(args, "session", "") or "").strip() or "default"
-    try:
-        if action == "list":
-            return _out(args, {"takes": list_takes()})
-        if action == "load":
-            take = load_take(
-                name, args.path,
-                mapping=(args.mapping or None),
-                root_name=(args.root or None),
-                fps=(args.fps if args.fps is not None else None))
-            return _out(args, dict(take.to_dict(), ok=True))
-        take = get_take(name)
-        if action == "status":
-            return _out(args, take.to_dict())
-        if action == "frame":
-            index = int(args.index)
-            if index < 0 or index >= take.total:
-                print(f"take {take.name!r} has frames "
-                      f"0..{take.total - 1}, got {index}",
-                      file=sys.stderr)
-                return 2
-            return _out(args, dict(take.frames[index].to_dict(),
-                                   take=take.name, index=index,
-                                   total=take.total))
-        if action == "drive":
-            session = _rig_session(args.rig)
-            posed = drive_take(session, take)
-            result: dict[str, Any] = {
-                "take": take.name,
-                "frames": len(posed),
-                "fps": take.fps,
-                "duration_s": round(take.duration_s, 3),
-                "rig_session": args.rig,
-                "rig": session.rig.name,
-            }
-            if getattr(args, "render_dir", ""):
-                result["rendered"] = session.render_take(
-                    posed, out_dir=args.render_dir)
-            if getattr(args, "export", ""):
-                result["export"] = session.export_bvh(
-                    posed, args.export)
-            return _out(args, result)
-        if action == "export":
-            if not args.out:
-                print("facemcap export needs --out <path.json>",
-                      file=sys.stderr)
-                return 2
-            target = args.out
-            from pathlib import Path
-            path = Path(target).expanduser().resolve()
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(take.to_json(), indent=1),
-                            encoding="utf-8")
-            return _out(args, {"take": take.name,
-                               "path": str(path),
-                               "frames": take.total})
-        if action == "render":
-            if not args.out:
-                print("facemcap render needs --out <path.png>",
-                      file=sys.stderr)
-                return 2
-            from ...media.facemcap.take import render_frame
-            session = _rig_session(args.rig)
-            return _out(args, render_frame(
-                session, take, int(args.index), args.out))
-        if action == "drop":
-            return _out(args, drop_take(name))
-        if action == "attach":
-            from ...media.show import get_show
-            show = get_show(args.show)
-            return _out(args, show.attach_face_take(take.player()))
-    except FaceMocapError as exc:
-        print(f"facemcap: {exc}", file=sys.stderr)
+    kwargs: dict[str, Any] = {
+        "name": "" if action == "list" else name,
+        "context": context, "limit": 1_000_000}
+    if action == "load":
+        if not args.path:
+            print("facemcap load needs --path "
+                  "<path.morph_anim.json|path.json|path.csv>",
+                  file=sys.stderr)
+            return 2
+        kwargs.update(
+            path=args.path, mapping=args.mapping or "",
+            root=args.root or "", fps=args.fps)
+    if action in ("drive", "render"):
+        kwargs["rig"] = args.rig or "default"
+    if action == "drive":
+        kwargs.update(
+            render_dir=getattr(args, "render_dir", "") or "",
+            export=getattr(args, "export", "") or "")
+    if action in ("frame", "render"):
+        kwargs["index"] = args.index
+    if action in ("export", "render"):
+        if not args.out:
+            need = "path.json" if action == "export" else "path.png"
+            print(f"facemcap {action} needs --out <{need}>",
+                  file=sys.stderr)
+            return 2
+        kwargs["output"] = args.out
+    if action == "attach":
+        kwargs["show"] = args.show
+    result = facemcap_query(action, **kwargs)
+    if not result.get("ok"):
+        error = str(result.get("error") or "facemcap failed")
+        print(f"facemcap: {error}", file=sys.stderr)
+        # Legacy return code: an out-of-range frame is a
+        # usage error (2), every other refusal is 1.
+        if action == "frame" \
+                and result.get("error_kind") == "not_found" \
+                and "has frames" in error:
+            return 2
         return 1
+    if action == "list":
+        return _out(args, {"takes": result["takes"]})
+    if action == "load":
+        return _out(args, dict(result["take"], ok=True))
+    if action == "status":
+        return _out(args, dict(result["take"]))
+    if action == "frame":
+        return _out(args, dict(result["frame"],
+                               take=result["name"],
+                               index=result["index"],
+                               total=result["total"]))
+    if action == "drive":
+        return _out(args, dict(result["drive"]))
+    if action == "export":
+        return _out(args, dict(result["export"]))
+    if action == "render":
+        return _out(args, dict(result["render"]))
+    if action == "drop":
+        return _out(args, {"ok": True,
+                           "take": result["dropped"],
+                           "frames": result["frames"]})
+    if action == "attach":
+        return _out(args, dict(result["attach"]))
     print(f"unknown facemcap action: {action}", file=sys.stderr)
     return 2

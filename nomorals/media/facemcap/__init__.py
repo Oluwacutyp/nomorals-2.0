@@ -32,13 +32,16 @@ from .registry import (
     get_take,
     list_takes,
     load_take,
+    peek_take,
     reset_takes,
+    takes_snapshot,
 )
 from .take import (
     FaceFrame,
     FaceTake,
     FaceTakePlayer,
     drive_take,
+    export_take_json,
     render_frame,
 )
 
@@ -57,12 +60,15 @@ __all__ = [
     "default_mapping_path",
     "drive_take",
     "drop_take",
+    "export_take_json",
     "get_take",
     "list_takes",
     "load_csv",
     "load_manifest",
     "load_take",
     "load_take_json",
+    "peek_take",
     "render_frame",
     "reset_takes",
+    "takes_snapshot",
 ]

@@ -563,6 +563,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/mocap", "devon_mocap"),
     ("GET", "/v1/devon/cloudcam", "devon_cloudcam"),
     ("POST", "/v1/devon/cloudcam", "devon_cloudcam"),
+    ("GET", "/v1/devon/facemcap", "devon_facemcap"),
+    ("POST", "/v1/devon/facemcap", "devon_facemcap"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -798,6 +800,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/mocap": "Mocap register/publish/claim/release/subscribe/poll/unsubscribe/bvh_write/bvh_read/kinect_fixture/kinect_record/kinect_playback/save/load/rig_load/rig_pose/rig_render/rig_drive/rig_export/ingest_start/ingest_stop/ingest_tick/ingest_publish/mvn_listen/mvn_send/mvn_replay/mvn_stop/mvn_decode + reads (JSON {action, query, name, value, path, output, params, limit, offset}; writes POST-only so a publish/subscriber payload, a rig frame/face/text, a path/output and recording tags never ride a query string, falsy payloads 0/false/empty are real and fps/width/port 0 refused while count/pace/avatar 0 honoured, booleans must be real booleans, a damaged store load leaves the live store running and load restores into the same shared store, duplicate ingest/MVN starts open no device and bind no socket, no channel/engine/session/file/take/device 404, ownership/duplicate/damaged-store/symlinked-output 403, missing Pillow/pyzmq/SDK or unwritable output 503, organ failure 502)",
     "GET /v1/devon/cloudcam": "Cloudcam status/home/actions/sources/sessions/session/points/bounds/latest reads paged (?action=sessions&limit=2&offset=2 | ?action=points&name=<session> | ?action=status&name=<session>; registry reads create no session and materialise no default, dropped frames counted, no session/latest 404, provenance the owner's own stream and the shared process registry)",
     "POST /v1/devon/cloudcam": "Cloudcam start/stop/tick/stage/export/render/drop + reads (JSON {action, query, name, source, endpoint, path, output, view, width, height, capacity, limit, offset}; writes POST-only so a frames-file path, a ZeroMQ endpoint and an output path never ride a query string, width/height/capacity 0 refused and never widened, a failed load leaves the old stream running and export/render write atomically, no session/file 404, no frame/damaged file/symlinked input or output 403, missing pyzmq/Pillow or unwritable output 503, organ failure 502)",
+    "GET /v1/devon/facemcap": "Facemcap status/home/actions/takes/take/frames/frame/morphs/unmapped/latest reads paged (?action=takes&limit=2&offset=2 | ?action=frames&name=<take> | ?action=status&name=<take>; registry reads create no take and materialise no default, unmapped morphs named, no take/frame/latest 404, provenance the owner's own recording and the shared process registry)",
+    "POST /v1/devon/facemcap": "Facemcap load/drive/export/render/attach/drop + reads (JSON {action, query, name, path, mapping, root, fps, rig, render_dir, export, output, show, index, limit, offset}; writes POST-only so a recording/mapping/output path never rides a query string, fps 0 refused and never widened while frame index 0 is the first frame, mapping/root/fps belong to a .csv load only, a damaged replacement leaves the old take loaded and export/render write atomically, no take/rig/show/file/frame 404, damaged recording/mapping or symlinked input or output 403, missing Pillow or unwritable output 503, organ failure 502)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -9251,6 +9255,106 @@ class DevonEndpoints:
                                 or "cloudcam_failed"),
                             str(out.get("error")
                                 or "cloudcam failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_facemcap(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 213: composed facemcap query; GET reads only
+        # (status/home/actions/takes/take/frames/frame/morphs/
+        # unmapped/latest), load/drive/export/render/attach/
+        # drop POST-only so a recording path, a mapping path
+        # and an output path never ride a query string.
+        # Home = NM_HOME or ~/.nomorals; takes are the shared
+        # process registry. Validation runs before any take,
+        # file, rig or show is touched.
+        from types import SimpleNamespace
+        from nomorals.tools.facemcap import (
+            facemcap_is_write, facemcap_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = {"action", "query", "name", "path", "mapping",
+                   "root", "fps", "rig", "render_dir", "export",
+                   "output", "show", "index", "limit", "offset"}
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(
+                400, "bad_input",
+                f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None \
+                and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input",
+                            "action must be a string")
+        action = str(raw_action or "status").strip().lower() \
+            .replace("-", "_")
+        if not is_post and facemcap_is_write(action):
+            raise HttpError(
+                400, "bad_input",
+                f"facemcap {action} is POST-only")
+        if not is_post:
+            content = sorted(set(src) - {"action", "query",
+                                         "name", "index",
+                                         "limit", "offset"})
+            if content:
+                raise HttpError(
+                    400, "bad_input",
+                    f"{', '.join(content)} is POST-only and never "
+                    "rides a query string")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0),
+                               ("index", None)):
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                fields[name_] = default
+                continue
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                fields[name_] = int(raw)
+            except (TypeError, ValueError):
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name_} must be an integer") from None
+            if isinstance(raw, str) and str(
+                    fields[name_]) != raw.strip().lstrip("+"):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+        raw_fps = src.get("fps")
+        if raw_fps is None or raw_fps == "":
+            fields["fps"] = None
+        elif isinstance(raw_fps, bool) or not isinstance(
+                raw_fps, (int, float)):
+            raise HttpError(400, "bad_input",
+                            "fps must be a number")
+        else:
+            fields["fps"] = raw_fps
+        for name_ in ("query", "name", "path", "mapping", "root",
+                      "rig", "render_dir", "export", "output",
+                      "show"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            fields[name_] = raw or ""
+        home = os.path.expanduser(
+            (os.environ.get("NM_HOME") or "").strip()
+            or "~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(
+            home_path=home))
+        out = facemcap_query(
+            action=action, context=context, **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "unavailable": 503,
+                      "upstream": 502}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "facemcap_failed"),
+                            str(out.get("error")
+                                or "facemcap failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_hashcrack(self, request: Request) -> tuple[int, str, bytes]:

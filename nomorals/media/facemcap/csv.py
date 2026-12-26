@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import csv
 import io
+import math
 from dataclasses import dataclass
 
 from .errors import FaceMocapError
@@ -52,6 +53,16 @@ class Timestamp:
     second: int
     frame: int
 
+    def __post_init__(self) -> None:
+        for value in (self.hour, self.minute, self.second,
+                      self.frame):
+            if isinstance(value, bool) \
+                    or not isinstance(value, int) \
+                    or not 0 <= value <= 255:
+                raise FaceMocapError(
+                    "timestamp segments must be integers "
+                    "in 0..255", kind="bad_timecode")
+
     @classmethod
     def parse(cls, text: str) -> Timestamp:
         """Parse ``HH:MM:SS:FF`` — segments may be missing from
@@ -59,7 +70,10 @@ class Timestamp:
         carry a fraction (``04.123`` floors to 4). An empty
         string, more than four segments, a non-number, or a
         segment above 255 is refused by name."""
-        raw = (text or "").strip()
+        if not isinstance(text, str):
+            raise FaceMocapError(
+                "the timestamp must be text", kind="bad_timecode")
+        raw = text.strip()
         if not raw:
             raise FaceMocapError(
                 "the timestamp is an empty string",
@@ -83,6 +97,11 @@ class Timestamp:
                     f"timestamp {raw!r}: {name} "
                     f"{segments[index]!r} is not a number",
                     kind="bad_timecode") from exc
+            if not math.isfinite(value):
+                raise FaceMocapError(
+                    f"timestamp {raw!r}: {name} "
+                    f"{segments[index]!r} is not a finite number",
+                    kind="bad_timecode")
             number = int(value // 1)
             if number < 0 or number > 255:
                 raise FaceMocapError(
@@ -99,9 +118,11 @@ class Timestamp:
     def to_seconds(self, fps: float) -> float:
         """The timecode as seconds from 00:00:00:00, at ``fps``
         frames per second."""
-        if fps <= 0:
+        if isinstance(fps, bool) \
+                or not isinstance(fps, (int, float)) \
+                or not math.isfinite(fps) or fps <= 0:
             raise FaceMocapError(
-                f"fps must be positive, got {fps}",
+                "fps must be a positive finite number",
                 kind="bad_timecode")
         return (self.hour * 3600 + self.minute * 60
                 + self.second + self.frame / fps)
@@ -115,6 +136,25 @@ class CSVFrame:
     timestamp: Timestamp
     morphs: tuple[float, ...]
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.timestamp, Timestamp):
+            raise FaceMocapError(
+                "a CSV frame needs a Timestamp",
+                kind="bad_timecode")
+        if isinstance(self.morphs, (str, bytes)) \
+                or not isinstance(self.morphs, (list, tuple)) \
+                or any(isinstance(v, bool)
+                       or not isinstance(v, (int, float))
+                       or not math.isfinite(v)
+                       for v in self.morphs):
+            raise FaceMocapError(
+                "CSV frame morphs must be finite numbers "
+                "(a bare string is never char-split)",
+                kind="bad_morph")
+        object.__setattr__(
+            self, "morphs",
+            tuple(float(v) for v in self.morphs))
+
 
 @dataclass
 class CSVAnimation:
@@ -125,12 +165,51 @@ class CSVAnimation:
     morph_names: list[str]
     fps: float
 
+    def __post_init__(self) -> None:
+        if isinstance(self.morph_names, (str, bytes)) \
+                or not isinstance(self.morph_names,
+                                  (list, tuple)) \
+                or not self.morph_names \
+                or any(not isinstance(m, str) or not m.strip()
+                       for m in self.morph_names):
+            raise FaceMocapError(
+                "a CSV animation needs morph names",
+                kind="no_morphs")
+        names = [m.strip() for m in self.morph_names]
+        if len(set(names)) != len(names):
+            raise FaceMocapError(
+                "the CSV header names a morph twice — "
+                "columns would silently collapse",
+                kind="invalid_csv")
+        self.morph_names = names
+        if isinstance(self.frames, (str, bytes)) \
+                or not isinstance(self.frames, (list, tuple)) \
+                or not self.frames \
+                or not all(isinstance(f, CSVFrame)
+                           for f in self.frames) \
+                or any(len(f.morphs) != len(names)
+                       for f in self.frames):
+            raise FaceMocapError(
+                "a CSV animation needs frames matching its "
+                "morph columns", kind="no_frames")
+        self.frames = list(self.frames)
+        if isinstance(self.fps, bool) \
+                or not isinstance(self.fps, (int, float)) \
+                or not math.isfinite(self.fps) or self.fps <= 0:
+            raise FaceMocapError(
+                "fps must be a positive finite number",
+                kind="bad_timecode")
+        self.fps = float(self.fps)
+
     @classmethod
     def parse(cls, text: str) -> CSVAnimation:
         """Parse LiveLink CSV text. An empty file, a header with
         no morphs, a file with no frames, a bad timecode, a bad
         morph value, or a ragged row is refused by name."""
-        if not (text or "").strip():
+        if not isinstance(text, str):
+            raise FaceMocapError(
+                "CSV input must be text", kind="invalid_csv")
+        if not text.strip():
             raise FaceMocapError("empty CSV file",
                                  kind="empty_csv")
         try:
@@ -145,10 +224,15 @@ class CSVAnimation:
                                  kind="empty_csv")
         header = [cell.strip() for cell in rows[0]]
         morph_names = header[_SKIP_COLUMNS_BEFORE_MORPH + 1:]
-        if not morph_names:
+        if not morph_names or any(not m for m in morph_names):
             raise FaceMocapError(
                 "no morphs available in the CSV file",
                 kind="no_morphs")
+        if len(set(morph_names)) != len(morph_names):
+            raise FaceMocapError(
+                "the CSV header names a morph twice — "
+                "columns would silently collapse",
+                kind="invalid_csv")
         width = len(header)
         frames: list[CSVFrame] = []
         max_frame = 0
@@ -165,13 +249,20 @@ class CSVAnimation:
             for index, cell in enumerate(
                     row[_SKIP_COLUMNS_BEFORE_MORPH + 1:]):
                 try:
-                    morphs.append(float(cell.strip()))
+                    value = float(cell.strip())
                 except ValueError as exc:
                     raise FaceMocapError(
                         f"CSV row {line_no}: morph "
                         f"{morph_names[index]!r} value "
                         f"{cell!r} is not a number",
                         kind="bad_morph") from exc
+                if not math.isfinite(value):
+                    raise FaceMocapError(
+                        f"CSV row {line_no}: morph "
+                        f"{morph_names[index]!r} value "
+                        f"{cell!r} is not a finite number",
+                        kind="bad_morph")
+                morphs.append(value)
             if timestamp.frame > max_frame:
                 max_frame = timestamp.frame
             frames.append(CSVFrame(timestamp=timestamp,

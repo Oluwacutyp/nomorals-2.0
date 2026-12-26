@@ -152,6 +152,15 @@ class MorphMapping:
 
     blendshape: str
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.blendshape, str) \
+                or not self.blendshape.strip():
+            raise FaceMocapError(
+                "a morph mapping needs a blendshape name",
+                kind="bad_mapping")
+        object.__setattr__(
+            self, "blendshape", self.blendshape.strip())
+
 
 @dataclass(frozen=True)
 class BoneMapping:
@@ -164,6 +173,44 @@ class BoneMapping:
     axis: tuple[float, float, float]
     offset: float = 0.0
     scale: float = 1.0
+
+    def __post_init__(self) -> None:
+        if isinstance(self.path, (str, bytes)) \
+                or not isinstance(self.path, (list, tuple)) \
+                or not self.path \
+                or any(not isinstance(p, str) or not p.strip()
+                       for p in self.path):
+            raise FaceMocapError(
+                "a bone mapping needs a non-empty path of "
+                "bone names (a bare string is never "
+                "char-split)", kind="bad_mapping")
+        object.__setattr__(
+            self, "path",
+            tuple(p.strip() for p in self.path))
+        if isinstance(self.axis, (str, bytes)) \
+                or not isinstance(self.axis, (list, tuple)) \
+                or len(self.axis) != 3 \
+                or any(isinstance(v, bool)
+                       or not isinstance(v, (int, float))
+                       or not math.isfinite(v)
+                       for v in self.axis) \
+                or not any(self.axis):
+            raise FaceMocapError(
+                "a bone mapping axis must be three finite "
+                "numbers with a direction",
+                kind="bad_mapping")
+        object.__setattr__(
+            self, "axis",
+            tuple(float(v) for v in self.axis))
+        for label, value in (("offset", self.offset),
+                             ("scale", self.scale)):
+            if isinstance(value, bool) \
+                    or not isinstance(value, (int, float)) \
+                    or not math.isfinite(value):
+                raise FaceMocapError(
+                    f"bone {label} must be a finite number",
+                    kind="bad_mapping")
+            object.__setattr__(self, label, float(value))
 
     @property
     def bone(self) -> str:
@@ -178,6 +225,42 @@ class FaceMapping:
     blendshape set; bone entries rotate bones."""
 
     entries: list[tuple[MorphMapping | BoneMapping, str]]
+
+    def __post_init__(self) -> None:
+        if isinstance(self.entries, (str, bytes)) \
+                or not isinstance(self.entries, (list, tuple)):
+            raise FaceMocapError(
+                "mapping entries must be [mapping, csv_name] "
+                "pairs (a bare string is never char-split)",
+                kind="bad_mapping")
+        cleaned: list[tuple[MorphMapping | BoneMapping, str]] = []
+        targets: set[str] = set()
+        for item in self.entries:
+            if isinstance(item, (str, bytes)) \
+                    or not isinstance(item, (list, tuple)) \
+                    or len(item) != 2:
+                raise FaceMocapError(
+                    "mapping entries must be [mapping, "
+                    "csv_name] pairs", kind="bad_mapping")
+            mapping, csv_name = item
+            if not isinstance(mapping,
+                              (MorphMapping, BoneMapping)) \
+                    or not isinstance(csv_name, str) \
+                    or not csv_name.strip():
+                raise FaceMocapError(
+                    "a mapping entry needs a morph/bone "
+                    "mapping and a csv column name",
+                    kind="bad_mapping")
+            if isinstance(mapping, MorphMapping):
+                if mapping.blendshape in targets:
+                    raise FaceMocapError(
+                        "the mapping drives blendshape "
+                        f"{mapping.blendshape!r} twice — one "
+                        "column would silently win",
+                        kind="bad_mapping")
+                targets.add(mapping.blendshape)
+            cleaned.append((mapping, csv_name.strip()))
+        self.entries = cleaned
 
     @classmethod
     def from_json(cls, blob: Any, *, where: str = "mapping"
@@ -198,7 +281,8 @@ class FaceMapping:
                     f"[mapping, csv_name] pair",
                     kind="bad_mapping")
             raw, csv_name = item
-            if not isinstance(csv_name, str) or not csv_name:
+            if not isinstance(csv_name, str) \
+                    or not csv_name.strip():
                 raise FaceMocapError(
                     f"{where} entry {index} needs a non-empty "
                     f"csv column name",
@@ -225,19 +309,28 @@ class FaceMapping:
     @classmethod
     def from_file(cls, path: str | Path) -> FaceMapping:
         """Load a mapping JSON file. A missing or malformed file
-        is refused by name."""
-        target = Path(path).expanduser()
-        if not target.exists():
+        is refused by name; a symlinked mapping is refused,
+        never followed, and no path is echoed back."""
+        if not isinstance(path, (str, Path)) \
+                or not str(path).strip() or "\x00" in str(path):
             raise FaceMocapError(
-                f"no mapping file at {target}",
-                kind="missing_mapping")
+                "mapping path must be a path string",
+                kind="bad_mapping")
+        target = Path(path).expanduser()
+        if target.is_symlink():
+            raise FaceMocapError(
+                "refusing to load a mapping through a symlink",
+                kind="symlink_mapping")
+        if not target.is_file():
+            raise FaceMocapError(
+                "no mapping file there", kind="missing_mapping")
         try:
             blob = json.loads(target.read_text(encoding="utf-8"))
         except (ValueError, OSError) as exc:
             raise FaceMocapError(
-                f"mapping file at {target} is unreadable: {exc}",
+                "the mapping file is unreadable or damaged",
                 kind="bad_mapping") from exc
-        return cls.from_json(blob, where=f"mapping file {target}")
+        return cls.from_json(blob, where="the mapping file")
 
     # -- applying -------------------------------------------------
 
@@ -252,6 +345,18 @@ class FaceMapping:
         entry named (reported, never silently dropped). A morph
         entry naming a blendshape the rig does not have is
         refused by name when ``rig_blendshapes`` is given."""
+        if not isinstance(animation, CSVAnimation):
+            raise FaceMocapError(
+                "a mapping applies to a parsed CSV animation",
+                kind="bad_mapping")
+        if rig_blendshapes is not None and (
+                isinstance(rig_blendshapes, (str, bytes))
+                or not isinstance(rig_blendshapes,
+                                  (list, tuple))):
+            raise FaceMocapError(
+                "rig_blendshapes must be a list of names "
+                "(a bare string is never char-split)",
+                kind="bad_mapping")
         order = {name: index for index, name in
                  enumerate(animation.morph_names)}
         morph_entries = [(m, csv_name) for m, csv_name in
@@ -312,7 +417,8 @@ def _bone_mapping(raw: dict[str, Any], where: str,
     """One bone object: ``{path, axis, offset?, scale?}``."""
     path = raw.get("path")
     if (not isinstance(path, list) or not path
-            or not all(isinstance(p, str) and p for p in path)):
+            or not all(isinstance(p, str) and p.strip()
+                       for p in path)):
         raise FaceMocapError(
             f"{where} entry {index}: a bone mapping needs a "
             f"non-empty 'path' list of bone names",
@@ -328,7 +434,10 @@ def _bone_mapping(raw: dict[str, Any], where: str,
                 f"must be X, Y, Z, or [x, y, z]",
                 kind="bad_mapping")
     elif (isinstance(axis, list) and len(axis) == 3
-            and all(isinstance(v, (int, float)) for v in axis)):
+            and all(not isinstance(v, bool)
+                    and isinstance(v, (int, float))
+                    and math.isfinite(v) for v in axis)
+            and any(axis)):
         vector = (float(axis[0]), float(axis[1]),
                   float(axis[2]))
     else:
@@ -338,17 +447,26 @@ def _bone_mapping(raw: dict[str, Any], where: str,
             kind="bad_mapping")
     offset = raw.get("offset", 0.0)
     scale = raw.get("scale", 1.0)
-    if not isinstance(offset, (int, float)):
+    # offset 0 and scale 0 are real (held at rest / held at
+    # the offset), never widened to a default; bool/NaN/inf
+    # are refused by name.
+    if isinstance(offset, bool) \
+            or not isinstance(offset, (int, float)) \
+            or not math.isfinite(offset):
         raise FaceMocapError(
             f"{where} entry {index}: bone offset must be a "
-            f"number (degrees)",
+            f"finite number (degrees)",
             kind="bad_mapping")
-    if not isinstance(scale, (int, float)):
+    if isinstance(scale, bool) \
+            or not isinstance(scale, (int, float)) \
+            or not math.isfinite(scale):
         raise FaceMocapError(
-            f"{where} entry {index}: bone scale must be a number",
+            f"{where} entry {index}: bone scale must be a "
+            f"finite number",
             kind="bad_mapping")
-    return BoneMapping(path=tuple(path), axis=vector,
-                       offset=float(offset), scale=float(scale))
+    return BoneMapping(
+        path=tuple(p.strip() for p in path), axis=vector,
+        offset=float(offset), scale=float(scale))
 
 
 def default_arkit_mapping() -> FaceMapping:

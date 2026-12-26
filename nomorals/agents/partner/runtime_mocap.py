@@ -679,32 +679,78 @@ class RuntimeMocapMixin:
         /facemcap render <name> [n]     one frame as a PNG
         /facemcap attach <name> <show>  attach the take to a show
         /facemcap drop [name]           drop a take
+        /facemcap takes|frames|morphs|unmapped|latest|home|actions
+                                        paged plain-words reads
+
+        Wave 213: delegates to facemcap_query — the same
+        composed organ the brain tool, CLI and endpoint
+        drive — legacy chat shapes kept.
         """
-        from ...media.facemcap import (
-            drive_take,
-            drop_take,
-            get_take,
-            list_takes,
-            load_take,
-            render_frame,
-        )
-        from ...media.facemcap.errors import FaceMocapError
+        from ...tools.facemcap import facemcap_query
 
         parts = (tail or "").split()
         if not parts:
             return self._control_facemcap_help()
-        verb = parts[0]
+        verb = parts[0].lower()
         rest = parts[1:]
+        if verb not in ("load", "list", "status", "drive",
+                        "frame", "export", "render", "attach",
+                        "drop", "takes", "take", "frames",
+                        "morphs", "unmapped", "latest", "home",
+                        "actions"):
+            return self._control_facemcap_help()
         name = "default"
-        if verb in ("status", "drive", "frame", "export", "render",
-                    "attach", "drop") and rest:
+        if verb in ("status", "drive", "frame", "export",
+                    "render", "attach", "drop", "take",
+                    "frames", "morphs", "unmapped") and rest:
             name = rest[0]
             rest = rest[1:]
         try:
-            if verb == "list":
-                takes = list_takes()
+            kwargs: dict[str, Any] = {"limit": 100}
+            if verb == "load":
+                if not rest:
+                    return self._control_facemcap_help()
+                kwargs["path"] = rest[0]
+                if len(rest) > 1:
+                    name = rest[1]
+            if verb == "drive":
+                kwargs["rig"] = rest[0] if rest else "default"
+            if verb in ("frame", "render"):
+                try:
+                    kwargs["index"] = int(rest[0]) if rest else 0
+                except ValueError:
+                    return ("facemcap: the frame number must "
+                            "be a whole number")
+            if verb == "export":
+                kwargs["output"] = f"facemcap-{name}.json"
+            if verb == "render":
+                kwargs["rig"] = rest[1] if len(rest) > 1 \
+                    else "default"
+                kwargs["output"] = (
+                    f"facemcap-{name}-{kwargs['index']}.png")
+            if verb == "attach":
+                if not rest:
+                    return self._control_facemcap_help()
+                kwargs["show"] = rest[0]
+            result = facemcap_query(
+                verb, name=name if verb not in (
+                    "list", "takes", "latest", "home",
+                    "actions") else "", **kwargs)
+            if not result.get("ok"):
+                error = str(result.get("error")
+                            or "facemcap failed")
+                if verb == "frame" and "has frames" in error:
+                    return (f"facemcap {name} has frames "
+                            f"0..{result.get('total', 1) - 1}, "
+                            f"got {kwargs['index']}")
+                return f"facemcap: {error}"
+            if verb in ("list", "takes"):
                 lines = ["facemcap takes:"]
-                for entry in takes:
+                for entry in result["takes"]:
+                    if entry.get("damaged"):
+                        lines.append(
+                            f"  {entry['name']}: damaged")
+                        continue
                     lines.append(
                         f"  {entry['name']}: {entry['frames']} "
                         f"frames, {entry['fps']}fps, "
@@ -715,93 +761,57 @@ class RuntimeMocapMixin:
                            if entry['unmapped'] else ""))
                 return "\n".join(lines)
             if verb == "load":
-                if not rest:
-                    return self._control_facemcap_help()
-                path = rest[0]
-                if len(rest) > 1:
-                    name = rest[1]
-                take = load_take(name, path)
-                return (f"facemcap {take.name} loaded: "
-                        f"{take.total} frames, {take.fps}fps, "
-                        f"{take.duration_s:.2f}s, root "
-                        f"{take.root_name or '(none)'}, "
-                        f"{len(take.morph_names)} morphs"
-                        + (f", {len(take.unmapped)} unmapped: "
-                           f"{', '.join(take.unmapped)}"
-                           if take.unmapped else ""))
-            if verb == "status":
-                take = get_take(name)
-                return json.dumps(take.to_dict(), indent=2)
+                row = result["take"]
+                return (f"facemcap {row['name']} loaded: "
+                        f"{row['frames']} frames, {row['fps']}fps, "
+                        f"{row['duration_s']:.2f}s, root "
+                        f"{row['root'] or '(none)'}, "
+                        f"{len(row['morphs'])} morphs"
+                        + (f", {len(row['unmapped'])} unmapped: "
+                           f"{', '.join(row['unmapped'])}"
+                           if row['unmapped'] else ""))
+            if verb in ("status", "take"):
+                return json.dumps(result["take"], indent=2)
             if verb == "drive":
-                take = get_take(name)
-                from ...media.rig import get_session as get_rig
-                rig_name = rest[0] if rest else "default"
-                session = get_rig(rig_name)
-                posed = drive_take(session, take)
-                return (f"facemcap {take.name} driven through rig "
-                        f"{session.rig.name}: {len(posed)} frames, "
-                        f"{take.fps}fps")
+                row = result["drive"]
+                return (f"facemcap {row['take']} driven through "
+                        f"rig {row['rig']}: {row['frames']} "
+                        f"frames, {row['fps']}fps")
             if verb == "frame":
-                take = get_take(name)
-                index = int(rest[0]) if rest else 0
-                if index < 0 or index >= take.total:
-                    return (f"facemcap {take.name} has frames "
-                            f"0..{take.total - 1}, got {index}")
                 return json.dumps(
-                    dict(take.frames[index].to_dict(),
-                         take=take.name, index=index,
-                         total=take.total), indent=2)
+                    dict(result["frame"], take=result["name"],
+                         index=result["index"],
+                         total=result["total"]), indent=2)
             if verb == "export":
-                take = get_take(name)
-                target = f"facemcap-{name}.json"
-                Path(target).write_text(
-                    json.dumps(take.to_json(), indent=1),
-                    encoding="utf-8")
-                return (f"facemcap {take.name} exported: "
-                        f"{take.total} frames to "
-                        f"{Path(target).resolve()}")
+                row = result["export"]
+                return (f"facemcap {row['take']} exported: "
+                        f"{row['frames']} frames to {row['path']}")
             if verb == "render":
-                take = get_take(name)
-                from ...media.rig import get_session as get_rig
-                index = int(rest[0]) if rest else 0
-                rig_name = rest[1] if len(rest) > 1 else "default"
-                session = get_rig(rig_name)
-                result = render_frame(
-                    session, take, index,
-                    f"facemcap-{name}-{index}.png")
-                return (f"facemcap {take.name} frame {index} "
-                        f"rendered to {result['path']}")
+                row = result["render"]
+                return (f"facemcap {row['take']} frame "
+                        f"{row['frame']} rendered to "
+                        f"{row['path']}")
             if verb == "attach":
-                if not rest:
-                    return self._control_facemcap_help()
-                take = get_take(name)
-                from ...media.show import get_show
-                show = get_show(rest[0])
-                result = show.attach_face_take(take.player())
-                return (f"facemcap {take.name} attached to show "
-                        f"{show.name}: {result['face_take']}")
+                return (f"facemcap {name} attached to show "
+                        f"{kwargs['show']}: "
+                        f"{result['attach']['face_take']}")
             if verb == "drop":
-                result = drop_take(name)
                 return (f"facemcap {name} dropped"
                         + (f" ({result['frames']} frames)"
                            if result['frames'] else ""))
-        except FaceMocapError as exc:
-            record_failure(
-                "runtime_mocap.RuntimeMocapMixin._control_facemcap",
-                exc)
-            return f"facemcap: {exc}"
+            return result.get("reply") or "facemcap: done"
         except Exception as exc:  # noqa: BLE001 - chat never dies
             record_failure(
                 "runtime_mocap.RuntimeMocapMixin._control_facemcap",
                 exc)
             return f"facemcap failed: {exc}"
-        return self._control_facemcap_help()
 
     def _control_facemcap_help(self) -> str:
         return (
             "/facemcap load <path> [name] | list | status [name] | "
             "drive <name> [rig] | frame <name> [n] | export <name> | "
-            "render <name> [n] | attach <name> <show> | drop [name]")
+            "render <name> [n] | attach <name> <show> | drop [name] | "
+            "takes | frames [name] | morphs [name] | latest | actions")
 
     # ── facemesh: /facemesh ───────────────────────────────────────
     def _control_facemesh(self, tail: str, chat_key: str,

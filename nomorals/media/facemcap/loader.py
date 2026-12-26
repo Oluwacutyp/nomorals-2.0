@@ -16,7 +16,9 @@ defaults to the file's stem and the fps is the deduced one.
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
+from typing import Any
 
 from ..rig.rig import ARKIT_BLENDSHAPES
 from .csv import CSVAnimation
@@ -31,15 +33,79 @@ __all__ = [
 ]
 
 
+def _check_path(path: Any, *, what: str,
+                kind: str = "bad_take") -> Path:
+    """A caller path validated before any file is touched:
+    a real path string, never a symlink (refused, not
+    followed), and no path echoed in a refusal."""
+    if not isinstance(path, (str, Path)) \
+            or not str(path).strip() or "\x00" in str(path):
+        raise FaceMocapError(
+            f"{what} path must be a path string", kind=kind)
+    target = Path(path).expanduser()
+    if target.is_symlink():
+        raise FaceMocapError(
+            f"refusing to load {what} through a symlink",
+            kind="symlink_file")
+    return target
+
+
+def _check_fps(fps: Any) -> float | None:
+    """An fps override: None (deduce) or a positive finite
+    number. 0/true/"30"/NaN are refused by name, never
+    laundered into a deduced or default fps."""
+    if fps is None:
+        return None
+    if isinstance(fps, bool) \
+            or not isinstance(fps, (int, float)) \
+            or not math.isfinite(fps) or fps <= 0:
+        raise FaceMocapError(
+            "fps must be a positive finite number "
+            "(0 is refused, never widened)",
+            kind="bad_manifest")
+    return float(fps)
+
+
+def _check_root(root_name: Any) -> str | None:
+    if root_name is None:
+        return None
+    if not isinstance(root_name, str) or not root_name.strip():
+        raise FaceMocapError(
+            "root_name must be a non-empty name",
+            kind="bad_manifest")
+    return root_name.strip()
+
+
+def _check_name(name: Any) -> str | None:
+    if name is None:
+        return None
+    if not isinstance(name, str) or not name.strip():
+        raise FaceMocapError(
+            "take name must be a non-empty name",
+            kind="bad_take")
+    return name.strip()
+
+
 def _resolve(base: Path, raw: str, *, what: str) -> Path:
     """A manifest-relative path: absolute stays absolute,
-    relative resolves against the manifest's directory."""
-    candidate = Path(raw).expanduser()
+    relative resolves against the manifest's directory. A
+    symlinked target is refused, never followed, and no
+    path is echoed back."""
+    if not isinstance(raw, str) or not raw.strip() \
+            or "\x00" in raw:
+        raise FaceMocapError(
+            f"manifest {what} must be a path string",
+            kind="bad_manifest")
+    candidate = Path(raw.strip()).expanduser()
     if not candidate.is_absolute():
         candidate = base / candidate
-    if not candidate.exists():
+    if candidate.is_symlink():
         raise FaceMocapError(
-            f"no {what} at {candidate}", kind="missing_file")
+            f"refusing to load the manifest's {what} "
+            "through a symlink", kind="symlink_file")
+    if not candidate.is_file():
+        raise FaceMocapError(
+            f"no {what} there", kind="missing_file")
     return candidate
 
 
@@ -50,11 +116,8 @@ def _build(name: str, animation: CSVAnimation, *,
     """Parse + map + take. ``mapping=None`` means identity:
     CSV columns drive same-named rig blendshapes, and bone
     entries are impossible without a mapping file."""
-    use_fps = float(fps) if fps is not None else animation.fps
-    if use_fps <= 0:
-        raise FaceMocapError(
-            f"fps must be positive, got {use_fps}",
-            kind="bad_manifest")
+    checked = _check_fps(fps)
+    use_fps = checked if checked is not None else animation.fps
     if mapping is not None:
         use_mapping = mapping
     else:
@@ -94,21 +157,27 @@ def load_csv(path: str | Path, *, name: str | None = None,
     """Load a LiveLink CSV directly. ``mapping`` is a mapping
     object, a path to a mapping JSON file, the literal
     ``"arkit"`` (the bundled 52-name rename table), or None
-    (identity — CSV columns drive same-named blendshapes)."""
-    target = Path(path).expanduser()
-    if not target.exists():
+    (identity — CSV columns drive same-named blendshapes).
+    Garbage fps/root/mapping types are refused before the
+    file is touched; a symlinked CSV is refused, never
+    followed, and no path is echoed back."""
+    checked_fps = _check_fps(fps)
+    checked_root = _check_root(root_name)
+    checked_name = _check_name(name)
+    use_mapping = _coerce_mapping(mapping)
+    target = _check_path(path, what="CSV", kind="bad_csv")
+    if not target.is_file():
         raise FaceMocapError(
-            f"no CSV file at {target}", kind="missing_csv")
+            "no CSV file there", kind="missing_csv")
     try:
         text = target.read_text(encoding="utf-8")
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         raise FaceMocapError(
-            f"CSV file at {target} is unreadable: {exc}",
-            kind="bad_csv") from exc
+            "the CSV file is unreadable", kind="bad_csv") from exc
     animation = CSVAnimation.parse(text)
-    use_mapping = _coerce_mapping(mapping)
-    return _build(name or target.stem, animation,
-                  root_name=root_name or target.stem, fps=fps,
+    return _build(checked_name or target.stem, animation,
+                  root_name=checked_root or target.stem,
+                  fps=checked_fps,
                   mapping=use_mapping, source=str(target))
 
 
@@ -117,87 +186,101 @@ def load_manifest(path: str | Path, *,
     """Load a ``.morph_anim.json`` manifest: ``{csv,
     root_name, fps?, mapping?}``. A missing file, a malformed
     manifest, a missing key, or an unreadable CSV/mapping is
-    refused by name."""
-    target = Path(path).expanduser()
-    if not target.exists():
+    refused by name; symlinks are refused, never followed,
+    and no path is echoed back."""
+    checked_name = _check_name(name)
+    target = _check_path(path, what="manifest",
+                         kind="bad_manifest")
+    if not target.is_file():
         raise FaceMocapError(
-            f"no manifest at {target}", kind="missing_manifest")
+            "no manifest there", kind="missing_manifest")
     try:
         blob = json.loads(target.read_text(encoding="utf-8"))
-    except (ValueError, OSError) as exc:
+    except (ValueError, OSError, UnicodeDecodeError) as exc:
         raise FaceMocapError(
-            f"manifest at {target} is unreadable: {exc}",
+            "the manifest is unreadable or damaged",
             kind="bad_manifest") from exc
     if not isinstance(blob, dict):
         raise FaceMocapError(
-            f"manifest at {target} must be a JSON object",
+            "the manifest must be a JSON object",
             kind="bad_manifest")
     csv_raw = blob.get("csv")
     root_name = blob.get("root_name")
     if not isinstance(csv_raw, str) or not csv_raw.strip():
         raise FaceMocapError(
-            f"manifest at {target} needs a 'csv' path",
+            "the manifest needs a 'csv' path",
             kind="bad_manifest")
     if not isinstance(root_name, str) or not root_name.strip():
         raise FaceMocapError(
-            f"manifest at {target} needs a 'root_name'",
+            "the manifest needs a 'root_name'",
             kind="bad_manifest")
+    # fps true/0/NaN in a manifest is refused, never
+    # laundered into 1fps or the deduced fps.
+    checked_fps = _check_fps(blob.get("fps"))
     base = target.parent
     csv_path = _resolve(base, csv_raw, what="CSV file")
-    fps = blob.get("fps")
-    if fps is not None and not isinstance(fps, (int, float)):
-        raise FaceMocapError(
-            f"manifest at {target}: 'fps' must be a number",
-            kind="bad_manifest")
     mapping: FaceMapping | None = None
     mapping_raw = blob.get("mapping")
     if mapping_raw is not None:
         if not isinstance(mapping_raw, str) \
                 or not mapping_raw.strip():
             raise FaceMocapError(
-                f"manifest at {target}: 'mapping' must be a "
-                f"path string",
+                "the manifest 'mapping' must be a path string",
                 kind="bad_manifest")
         if mapping_raw.strip() == "arkit":
             mapping = default_arkit_mapping()
         else:
             mapping = FaceMapping.from_file(
                 _resolve(base, mapping_raw, what="mapping file"))
-    text = csv_path.read_text(encoding="utf-8")
+    try:
+        text = csv_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise FaceMocapError(
+            "the manifest's CSV file is unreadable",
+            kind="bad_csv") from exc
     animation = CSVAnimation.parse(text)
-    return _build(name or target.stem, animation,
-                  root_name=root_name,
-                  fps=(float(fps) if fps is not None else None),
+    return _build(checked_name or target.stem, animation,
+                  root_name=root_name.strip(),
+                  fps=checked_fps,
                   mapping=mapping, source=str(target))
 
 
 def _coerce_mapping(
         mapping: FaceMapping | str | None) -> FaceMapping | None:
     """A mapping argument into a mapping object (or None for
-    identity)."""
+    identity). ``False``/``0``/``"false"`` are refused by
+    name, never laundered into the identity mapping."""
     if mapping is None or isinstance(mapping, FaceMapping):
         return mapping
-    if mapping == "arkit":
+    if isinstance(mapping, str) and mapping.strip() == "arkit":
         return default_arkit_mapping()
-    return FaceMapping.from_file(mapping)
+    if isinstance(mapping, (str, Path)) \
+            and str(mapping).strip() \
+            and str(mapping).strip().lower() != "false":
+        return FaceMapping.from_file(mapping)
+    raise FaceMocapError(
+        "mapping must be 'arkit', a mapping file path, or "
+        "omitted for identity", kind="bad_mapping")
 
 
 def load_take_json(path: str | Path, *,
                    name: str | None = None) -> FaceTake:
     """Load a face take from its own JSON shape (what
     :meth:`FaceTake.to_json` writes). A missing or malformed
-    file is refused by name."""
-    target = Path(path).expanduser()
-    if not target.exists():
+    file is refused by name; a symlinked take is refused,
+    never followed, and no path is echoed back."""
+    checked_name = _check_name(name)
+    target = _check_path(path, what="face take")
+    if not target.is_file():
         raise FaceMocapError(
-            f"no face take at {target}", kind="missing_take")
+            "no face take there", kind="missing_take")
     try:
         blob = json.loads(target.read_text(encoding="utf-8"))
-    except (ValueError, OSError) as exc:
+    except (ValueError, OSError, UnicodeDecodeError) as exc:
         raise FaceMocapError(
-            f"face take at {target} is unreadable: {exc}",
+            "the face take file is unreadable or damaged",
             kind="bad_take") from exc
-    take = FaceTake.from_json(blob, where=f"face take {target}")
-    if name is not None:
-        take.name = name
+    take = FaceTake.from_json(blob, where="the face take file")
+    if checked_name is not None:
+        take.name = checked_name
     return take

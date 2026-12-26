@@ -296,8 +296,11 @@ class Show:
         return player.to_dict()
 
     def attach_face_take(self, player: Any) -> dict[str, Any]:
-        """Attach a face player (replacing any attached one)."""
-        if player is None:
+        """Attach a face player (replacing any attached one).
+        A garbage player is refused before anything is
+        stored — never a half-attached resource that crashes
+        on its name afterwards (wave 213)."""
+        if not isinstance(player, FaceTakePlayer):
             raise ShowError("attach_face_take needs a face player",
                             kind="bad_face_take")
         self.set_resource("face_take", player)

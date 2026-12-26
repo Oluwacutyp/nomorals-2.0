@@ -21,6 +21,10 @@ it; the driven poses export through the rig's BVH export).
 
 from __future__ import annotations
 
+import json
+import math
+import os
+import tempfile
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -34,8 +38,15 @@ __all__ = [
     "FaceTake",
     "FaceTakePlayer",
     "drive_take",
+    "export_take_json",
     "render_frame",
 ]
+
+
+def _finite(value: Any) -> bool:
+    return not isinstance(value, bool) \
+        and isinstance(value, (int, float)) \
+        and math.isfinite(value)
 
 
 @dataclass(frozen=True)
@@ -47,6 +58,48 @@ class FaceFrame:
     time_s: float
     blendshapes: dict[str, float]
     bones: dict[str, tuple[float, float, float]]
+
+    def __post_init__(self) -> None:
+        # Wave 213: garbage is refused at construction — a
+        # bool/NaN weight or a bare-string bone ("123" would
+        # char-split into three rotations) never reaches a
+        # drive, a render or an export.
+        if not _finite(self.time_s) or self.time_s < 0:
+            raise FaceMocapError(
+                "a face frame time must be a finite number "
+                ">= 0 (0 is the first frame, kept real)",
+                kind="bad_take")
+        object.__setattr__(self, "time_s", float(self.time_s))
+        if not isinstance(self.blendshapes, dict) \
+                or any(not isinstance(k, str) or not k.strip()
+                       or not _finite(v)
+                       for k, v in self.blendshapes.items()):
+            raise FaceMocapError(
+                "face frame blendshapes must map names to "
+                "finite weights (0.0 is a real weight)",
+                kind="bad_take")
+        object.__setattr__(self, "blendshapes", {
+            k.strip(): float(v)
+            for k, v in self.blendshapes.items()})
+        if not isinstance(self.bones, dict):
+            raise FaceMocapError(
+                "face frame bones must map names to "
+                "(z, x, y) rotations", kind="bad_take")
+        bones: dict[str, tuple[float, float, float]] = {}
+        for name, values in self.bones.items():
+            if not isinstance(name, str) or not name.strip() \
+                    or isinstance(values, (str, bytes)) \
+                    or not isinstance(values, (list, tuple)) \
+                    or len(values) != 3 \
+                    or any(not _finite(v) for v in values):
+                raise FaceMocapError(
+                    "face frame bones must map names to three "
+                    "finite (z, x, y) rotations",
+                    kind="bad_take")
+            bones[name.strip()] = (
+                float(values[0]), float(values[1]),
+                float(values[2]))
+        object.__setattr__(self, "bones", bones)
 
     def to_dict(self) -> dict[str, Any]:
         """The frame as plain JSON-able data."""
@@ -80,6 +133,16 @@ class FaceTake:
                 or not self.name.strip():
             raise FaceMocapError(
                 "a face take needs a name", kind="bad_take")
+        self.name = self.name.strip()
+        if not isinstance(self.root_name, str):
+            raise FaceMocapError(
+                "a face take root must be a name",
+                kind="bad_take")
+        self.root_name = self.root_name.strip()
+        if not isinstance(self.source, str):
+            raise FaceMocapError(
+                "a face take source must be text",
+                kind="bad_take")
         if not isinstance(self.frames, (list, tuple)) \
                 or not self.frames \
                 or not all(isinstance(f, FaceFrame)
@@ -87,20 +150,37 @@ class FaceTake:
             raise FaceMocapError(
                 "a face take needs at least one FaceFrame",
                 kind="bad_take")
-        if isinstance(self.fps, bool) \
-                or not isinstance(self.fps, (int, float)) \
-                or self.fps != self.fps \
-                or self.fps in (float("inf"), float("-inf")) \
-                or self.fps <= 0:
+        if not _finite(self.fps) or self.fps <= 0:
             raise FaceMocapError(
-                f"face take fps must be positive, got {self.fps}",
+                "face take fps must be a positive finite "
+                "number (0 is refused, never widened)",
                 kind="bad_take")
-        if not isinstance(self.morph_names, (list, tuple)) \
-                or not all(isinstance(m, str)
+        self.fps = float(self.fps)
+        if isinstance(self.morph_names, (str, bytes)) \
+                or not isinstance(self.morph_names,
+                                  (list, tuple)) \
+                or not all(isinstance(m, str) and m.strip()
                            for m in self.morph_names):
             raise FaceMocapError(
-                "a face take morph_names must be names",
+                "a face take morph_names must be names "
+                "(a bare string is never char-split)",
                 kind="bad_take")
+        self.morph_names = [m.strip()
+                            for m in self.morph_names]
+        if len(set(self.morph_names)) != len(self.morph_names):
+            raise FaceMocapError(
+                "a face take names a morph twice",
+                kind="bad_take")
+        if isinstance(self.unmapped, (str, bytes)) \
+                or not isinstance(self.unmapped, (list, tuple)) \
+                or not all(isinstance(u, str) and u.strip()
+                           for u in self.unmapped):
+            raise FaceMocapError(
+                "a face take unmapped must be morph names "
+                "(a bare string is never char-split)",
+                kind="bad_take")
+        self.unmapped = tuple(u.strip() for u in self.unmapped)
+        self.frames = list(self.frames)
 
     @property
     def total(self) -> int:
@@ -141,7 +221,12 @@ class FaceTake:
             "duration_s": round(self.duration_s, 3),
             "morphs": list(self.morph_names),
             "unmapped": list(self.unmapped),
-            "source": self.source,
+            # Summary only: the file's name, never the
+            # owner's full path (wave 213 path-echo fix;
+            # to_json keeps the recorded source for the
+            # owner's own round-trip file).
+            "source": Path(self.source).name
+            if self.source else "",
         }
 
     def to_json(self) -> dict[str, Any]:
@@ -174,9 +259,10 @@ class FaceTake:
                 f"(format={blob.get('format')!r})",
                 kind="bad_take")
         fps = blob.get("fps")
-        if not isinstance(fps, (int, float)) or fps <= 0:
+        if not _finite(fps) or fps <= 0:
             raise FaceMocapError(
-                f"{where} needs a positive 'fps'",
+                f"{where} needs a positive finite 'fps' "
+                "(true/0/NaN are refused, never widened)",
                 kind="bad_take")
         raw_frames = blob.get("frames")
         if not isinstance(raw_frames, list) or not raw_frames:
@@ -197,44 +283,61 @@ class FaceTake:
                     f"{where} frame {index} needs 'blendshapes' "
                     f"and 'bones' objects",
                     kind="bad_take")
+            # FaceFrame refuses bool/NaN/string values and a
+            # bare-string bone (never char-split); time_s 0
+            # is the first frame, kept real.
+            time_s = raw.get("time_s", index / fps)
+            if not _finite(time_s):
+                raise FaceMocapError(
+                    f"{where} frame {index} needs a finite "
+                    "'time_s'", kind="bad_take")
             try:
                 frames.append(FaceFrame(
-                    time_s=float(raw.get("time_s", index / fps)),
-                    blendshapes={str(k): float(v)
-                                 for k, v in blend.items()},
-                    bones={str(k): tuple(float(v) for v in vals)
-                           for k, vals in bones.items()}))
-            except (TypeError, ValueError) as exc:
+                    time_s=float(time_s),
+                    blendshapes=dict(blend),
+                    bones=dict(bones)))
+            except FaceMocapError as exc:
                 raise FaceMocapError(
-                    f"{where} frame {index} has a non-numeric "
-                    f"value: {exc}",
+                    f"{where} frame {index}: {exc}",
                     kind="bad_take") from exc
-            for name, values in frames[-1].bones.items():
-                if len(values) != 3:
-                    raise FaceMocapError(
-                        f"{where} frame {index} bone {name!r} "
-                        f"needs 3 rotation values",
-                        kind="bad_take")
         morphs = blob.get("morphs")
-        if not isinstance(morphs, list):
+        if not isinstance(morphs, list) \
+                or not all(isinstance(m, str) and m.strip()
+                           for m in morphs):
             raise FaceMocapError(
-                f"{where} needs a 'morphs' list",
+                f"{where} needs a 'morphs' list of names",
+                kind="bad_take")
+        unmapped = blob.get("unmapped", [])
+        if not isinstance(unmapped, list) \
+                or not all(isinstance(u, str) and u.strip()
+                           for u in unmapped):
+            raise FaceMocapError(
+                f"{where} 'unmapped' must be a list of names "
+                "(a bare string is never char-split)",
+                kind="bad_take")
+        name = blob.get("name", "from-json")
+        root = blob.get("root", "")
+        source = blob.get("source", "")
+        if not isinstance(name, str) or not name.strip() \
+                or not isinstance(root, str) \
+                or not isinstance(source, str):
+            raise FaceMocapError(
+                f"{where} name/root/source must be text",
                 kind="bad_take")
         return cls(
-            name=str(blob.get("name") or "from-json"),
-            root_name=str(blob.get("root") or ""),
-            fps=float(fps),
-            morph_names=[str(m) for m in morphs],
-            frames=frames,
-            unmapped=tuple(
-                str(u) for u in (blob.get("unmapped") or [])),
-            source=str(blob.get("source") or ""))
+            name=name, root_name=root, fps=float(fps),
+            morph_names=list(morphs), frames=frames,
+            unmapped=tuple(unmapped), source=source)
 
 
 class FaceTakePlayer:
     """One face take, played frame by frame."""
 
     def __init__(self, take: FaceTake) -> None:
+        if not isinstance(take, FaceTake):
+            raise FaceMocapError(
+                "a face player needs a FaceTake",
+                kind="bad_take")
         self.take = take
         self.name = take.name
         self._index = 0
@@ -270,6 +373,10 @@ class FaceTakePlayer:
         """One frame as a ``face``-channel payload — the shape
         the rig plugin reads back: blendshapes, bone rotations,
         the frame number and its time."""
+        if not isinstance(frame, FaceFrame):
+            raise FaceMocapError(
+                "a face payload needs a FaceFrame",
+                kind="bad_take")
         return {
             "blendshapes": dict(frame.blendshapes),
             "bones": {name: list(values)
@@ -305,9 +412,15 @@ def drive_take(session: Any, take: FaceTake) -> list[Any]:
     carried or dropped. The driver's smoothing state resets
     first, so a second drive of the same take plays the same
     poses."""
-    if take.total == 0:
-        raise FaceMocapError("drive_take needs at least one frame",
+    if not isinstance(take, FaceTake) or take.total == 0:
+        raise FaceMocapError("drive_take needs a face take "
+                             "with at least one frame",
                              kind="bad_take")
+    if session is None or not hasattr(session, "drive_frame") \
+            or not hasattr(session, "driver") \
+            or not hasattr(session, "rig"):
+        raise FaceMocapError(
+            "drive_take needs a rig session", kind="bad_rig")
     session.driver.reset()
     rig_bones = {bone.name for bone in session.rig.bones}
     faces = take.to_face_inputs()
@@ -328,21 +441,99 @@ def drive_take(session: Any, take: FaceTake) -> list[Any]:
     return posed
 
 
+def _output_target(output: Any, *, suffix: str,
+                   what: str) -> Path:
+    """An output path validated before anything is written:
+    a real path string with the right suffix, never a
+    symlink (refused, not followed onto its victim), never
+    a directory. No path is echoed in a refusal."""
+    if not isinstance(output, (str, Path)) \
+            or not str(output).strip() or "\x00" in str(output):
+        raise FaceMocapError(
+            f"{what} output must be a path string",
+            kind="bad_output")
+    target = Path(output).expanduser()
+    if target.suffix.lower() != suffix:
+        raise FaceMocapError(
+            f"{what} output must end in {suffix}",
+            kind="bad_output")
+    if target.is_symlink():
+        raise FaceMocapError(
+            f"refusing to write {what} through a symlink",
+            kind="symlink_output")
+    if target.is_dir():
+        raise FaceMocapError(
+            f"{what} output is a directory",
+            kind="bad_output")
+    return target
+
+
+def _atomic_write(target: Path, data: bytes, *,
+                  what: str) -> Path:
+    """Write bytes atomically beside the target, then
+    replace — a failure mid-write leaves the old file (or
+    no file), never a half-written take/render."""
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(
+            dir=str(target.parent), prefix=".facemcap-",
+            suffix=".tmp")
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp_name, target)
+        except BaseException:
+            Path(tmp_name).unlink(missing_ok=True)
+            raise
+    except OSError as exc:
+        raise FaceMocapError(
+            f"cannot write {what} output",
+            kind="unwritable_output") from exc
+    return target.resolve()
+
+
+def export_take_json(take: FaceTake,
+                     output: str | Path) -> dict[str, Any]:
+    """Write the take as a face-take JSON file, atomically.
+    A symlinked output is refused, never followed."""
+    if not isinstance(take, FaceTake):
+        raise FaceMocapError(
+            "export needs a face take", kind="bad_take")
+    target = _output_target(output, suffix=".json",
+                            what="export")
+    data = json.dumps(take.to_json(), indent=1).encode(
+        "utf-8")
+    written = _atomic_write(target, data, what="export")
+    return {"take": take.name, "path": str(written),
+            "frames": take.total}
+
+
 def render_frame(session: Any, take: FaceTake, index: int,
                  output: str | Path) -> dict[str, Any]:
     """Render one frame of a take as a PNG: the take is driven
     to that frame (smoothing state matters), then the pose
     renders to exactly ``output``. An out-of-range frame is
-    refused by name."""
+    refused by name; validation (index, output, Pillow)
+    runs before the drive or any directory is created, and
+    the PNG lands atomically — a symlinked output is
+    refused, never followed."""
+    if not isinstance(take, FaceTake):
+        raise FaceMocapError(
+            "render needs a face take", kind="bad_take")
+    if isinstance(index, bool) or not isinstance(index, int):
+        raise FaceMocapError(
+            "frame index must be an integer "
+            "(0 is the first frame, kept real)",
+            kind="bad_frame")
     if index < 0 or index >= take.total:
         raise FaceMocapError(
             f"take {take.name!r} has frames 0..{take.total - 1}, "
             f"got {index}",
             kind="bad_frame")
-    posed = drive_take(session, take)
-    rgb = session.render_frame(posed[index])
-    target = Path(output).expanduser().resolve()
-    target.parent.mkdir(parents=True, exist_ok=True)
+    target = _output_target(output, suffix=".png",
+                            what="render")
     try:
         from PIL import Image
     except ImportError as exc:
@@ -350,8 +541,14 @@ def render_frame(session: Any, take: FaceTake, index: int,
             "rendering a face frame needs Pillow — it is not "
             "installed on this machine (pip install Pillow)",
             kind="missing_pil") from exc
+    posed = drive_take(session, take)
+    rgb = session.render_frame(posed[index])
+    import io
+    buffer = io.BytesIO()
     Image.frombytes("RGB", (session.width, session.height),
-                    rgb).save(target)
+                    rgb).save(buffer, format="PNG")
+    written = _atomic_write(target, buffer.getvalue(),
+                            what="render")
     return {"take": take.name, "frame": index,
-            "path": str(target), "rig": session.rig.name,
+            "path": str(written), "rig": session.rig.name,
             "width": session.width, "height": session.height}
