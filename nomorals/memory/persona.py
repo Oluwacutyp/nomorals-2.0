@@ -20,18 +20,17 @@ Design notes (survey-first, per the standing rule):
 from __future__ import annotations
 
 import json
-import math
 import re
 import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..core.ids import new_id
 from ..core.limits import register_cap, take
 from ..core.logging_setup import get_logger
 from .base import MemoryKind, MemoryRecord
 from .failures import record_failure
+from ..core.ids import new_id
 
 _log = get_logger(__name__)
 
@@ -1122,8 +1121,9 @@ def register(registry: Any) -> None:
                 return {"ok": False, "error": "dest required"}
             return backup_to(manager, dest)
         if action == "import":
-            from .backup import import_records
             import json as _json
+
+            from .backup import import_records
             if not path:
                 return {"ok": False, "error": "path required"}
             try:

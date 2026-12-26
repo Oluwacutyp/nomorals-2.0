@@ -31,6 +31,17 @@ learning/health/QA/speed.
 
 from __future__ import annotations
 
+from .composition import (
+    ShardComposition,
+    attach_shard,
+    compose_shard,
+    discover_peers,
+    parse_peers,
+    probe_peers,
+    register_peer,
+    shard_status,
+    unregister_peer,
+)
 from .errors import (
     AuthError,
     CircuitOpen,
@@ -51,14 +62,6 @@ from .http_transport import (
     HttpTransport,
 )
 from .node import MeshNode, NodeRegistry, format_nodes_table
-from .tasks import (
-    BROADCAST_TOPIC,
-    MESH_MAX_PAYLOAD_BYTES,
-    MeshTask,
-    MeshTasks,
-    RetryPolicy,
-    format_tasks_table,
-)
 from .shard import (
     Envelope,
     LinkDown,
@@ -69,18 +72,15 @@ from .shard import (
     rank_nodes,
     shard_for_key,
 )
-from .composition import (
-    ShardComposition,
-    attach_shard,
-    compose_shard,
-    discover_peers,
-    parse_peers,
-    probe_peers,
-    register_peer,
-    shard_status,
-    unregister_peer,
-)
 from .shard_wire import HubShardService, ShardWireError, ShardWireTransport
+from .tasks import (
+    BROADCAST_TOPIC,
+    MESH_MAX_PAYLOAD_BYTES,
+    MeshTask,
+    MeshTasks,
+    RetryPolicy,
+    format_tasks_table,
+)
 from .transport import LocalTransport, Transport
 
 __all__ = [

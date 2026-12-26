@@ -26,8 +26,7 @@ and queue display, not just a record field.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from typing import Any
+from dataclasses import dataclass
 
 from .track import Track, normalize_text
 

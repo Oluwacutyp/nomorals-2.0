@@ -32,6 +32,13 @@ the standalone proof (``python -m nomorals.matching``).
 
 from __future__ import annotations
 
+from .batches import (
+    Candidate,
+    DailyBatchStore,
+    curate_daily,
+    explain_pick,
+    mmr_rerank,
+)
 from .department import (
     MECHANISMS,
     SPECIALISTS,
@@ -58,13 +65,6 @@ from .department import (
     score_many,
     self_proof,
     verify_many,
-)
-from .batches import (
-    Candidate,
-    DailyBatchStore,
-    curate_daily,
-    explain_pick,
-    mmr_rerank,
 )
 from .questionnaire import (
     IMPORTANCE_WEIGHTS,

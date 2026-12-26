@@ -39,8 +39,8 @@ from typing import Any, Callable
 from ..core.logging_setup import get_logger
 from ..core.profiles import get_profile_kind
 from .generate import (
-    CONTRACT_OPS,
     _TERMINAL_STATES,
+    CONTRACT_OPS,
     Estimate,
     GenerativeBackend,
     GenerativeEditError,

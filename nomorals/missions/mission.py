@@ -28,16 +28,20 @@ from ..core.ids import new_id
 from ..core.logging_setup import get_logger
 from ..core.tasks import AcceptanceCriterion
 from ..storage.repository import Repository
+from .progress import _step_name as _plan_step_name
 from .progress import (
     clear_stall as _clear_stall_entry,
+)
+from .progress import (
     estimate_eta,
     eta_breakdown,
     fmt_duration,
     output_step_order,
     real_plan_steps,
+)
+from .progress import (
     record_stall as _record_stall_entry,
 )
-from .progress import _step_name as _plan_step_name
 
 __all__ = [
     "MissionStatus",

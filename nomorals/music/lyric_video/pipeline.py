@@ -6,13 +6,13 @@ streaming render, QA gate with rework.
 
 from __future__ import annotations
 
-import concurrent.futures
 import os
 import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from ...core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from .common import QUALITY_TIERS, JobContext, LyricScript
 from .config import lyric_video_max_rework, resolve_renderer
 from .html_canvas import HtmlCanvasDept
@@ -20,7 +20,6 @@ from .lyrics import LyricsDept
 from .quality import QaDept, QAReport
 from .rendering import RenderingDept
 from .timing import TimingDept
-from ...core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 #: Fallback renderers the rework loop cycles through, in order.
 #: ``shader`` is not a separate renderer — it is the python pipe

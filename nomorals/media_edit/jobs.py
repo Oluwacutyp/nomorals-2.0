@@ -475,8 +475,7 @@ class JobManager:
         the result dict; artifacts land in ``edited/`` next to the input
         (or ``./edited/`` when there is no input file).
         """
-        from .generate import (op_generative_edit, op_img2img, op_inpaint,
-                               op_txt2img)
+        from .generate import op_generative_edit, op_img2img, op_inpaint, op_txt2img
         op_fns = {
             "txt2img": op_txt2img,
             "img2img": op_img2img,
@@ -500,6 +499,7 @@ class JobManager:
             result = op_fn(**p)
             images = result if isinstance(result, list) else [result]
             from pathlib import Path as _Path
+
             from .images import save_image
             base = _Path(input_ref).parent if input_ref else _Path(".")
             out_dir = base / "edited"

@@ -79,8 +79,8 @@ def _memory_files(manager: Any) -> dict[str, Path]:
     except Exception:  # noqa: BLE001
         _log.debug("backup: memories DB inventory failed", exc_info=True)
 
-    from .repetition import repetition_db_path
     from .delivery import knowledge_state_db_path
+    from .repetition import repetition_db_path
     from .tiers import two_tier_db_path
     from .types import entity_home
     _resolve(repetition_db_path, "repetition.db")

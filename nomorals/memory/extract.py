@@ -31,9 +31,9 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..llm.brain import brain_for
 from ..core.limits import register_cap, take
 from ..core.logging_setup import get_logger
+from ..llm.brain import brain_for
 from .base import ALL_KINDS, MemoryKind
 
 _log = get_logger(__name__)
@@ -505,8 +505,7 @@ class MemoryExtractor:
         contradictions: list[Any] = []
         if self._wants_contra_check(cand):
             try:
-                from .contradictions import (AUTO_RESOLVE_CONFIDENCE,
-                                             detect_against)
+                from .contradictions import AUTO_RESOLVE_CONFIDENCE, detect_against
                 probe = _MemoryRecord(id="", kind=cand.kind, content=content)
                 found = detect_against(probe, existing.records)
                 contradictions = [c for c in found

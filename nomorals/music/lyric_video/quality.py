@@ -95,8 +95,8 @@ class QaDept:
               ) -> QAReport:
         if max_bytes is None:
             max_bytes = lyric_video_max_bytes()
-        from ...media_edit.videos import video_probe
         from ...media.edit_engine import qa_measure as _qm
+        from ...media_edit.videos import video_probe
 
         checks: dict[str, Any] = {}
         try:

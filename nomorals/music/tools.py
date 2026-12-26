@@ -208,8 +208,7 @@ def register(registry: Any) -> None:
     def music_album(action: str = "pick", artist: str = "",
                     order: str = "in-order", prefer_full: bool = True,
                     variant: str = "") -> dict[str, Any]:
-        from ...media.play_album import (
-            find_album_for_artist, list_albums)
+        from ...media.play_album import find_album_for_artist, list_albums
         if action == "list":
             albums = list_albums(artist)
             return {"action": "list", "artist": artist,

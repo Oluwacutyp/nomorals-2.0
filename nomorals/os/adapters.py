@@ -15,7 +15,6 @@ a minimal :class:`Session` whose ``state`` records what was unavailable.
 from __future__ import annotations
 
 import logging
-import time
 from typing import Any
 
 from ..core.ids import new_short_id

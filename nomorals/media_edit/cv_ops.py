@@ -49,8 +49,8 @@ def _require_pillow() -> None:
             "(pip install Pillow)")
 
 
-from .images import MediaEditError
 from ..core.logging_setup import get_logger
+from .images import MediaEditError
 
 _log = get_logger(__name__)
 
@@ -677,7 +677,6 @@ def _pencil_sketch_pillow(img: Any, blur_sigma: float,
                           shade: float) -> Any:
     """Pillow-only dodge blend: invert + blur + ImageMath dodge."""
     _require_pillow()
-    from PIL import ImageMath  # noqa: PLC0415
 
     gray = img.convert("L")
     inv = ImageOps.invert(gray)
@@ -1008,7 +1007,6 @@ rescale_hq = rescale_ski
 # ---------------------------------------------------------------------------
 
 def _gamma_lut(gamma: float) -> list[int]:
-    import math  # noqa: PLC0415
 
     return [min(255, int(round(255 * (i / 255) ** gamma))) for i in range(256)]
 
@@ -1210,8 +1208,7 @@ def adaptive_threshold(img: Any, method: str = "sauvola",
         return _adaptive_threshold_pillow(gray, method, int(window))
     gray = _gray_array(img, np)
     if ski is not None:
-        from skimage.filters import (threshold_niblack,  # noqa: PLC0415
-                                     threshold_otsu, threshold_sauvola)
+        from skimage.filters import threshold_niblack, threshold_otsu, threshold_sauvola  # noqa: PLC0415
 
         if method == "otsu":
             t = threshold_otsu(gray)

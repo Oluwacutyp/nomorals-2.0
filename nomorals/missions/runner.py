@@ -35,17 +35,21 @@ import os
 import random
 import threading
 import time
-from collections import deque
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
 from ..agents.autonomy_ledger import record_ledger
-from ..agents.orchestrator import MasterOrchestrator
 from ..core.errors import NoMoralsError, ValidationError, classify
 from ..core.events import Event, global_bus
 from ..core.logging_setup import get_logger
 from ..core.tasks import TaskKind
+from .idempotency import (
+    IdempotencyStore,
+    dedupe,
+    idempotency_key,
+    step_idempotency_key,
+)
 from .mission import (
     Mission,
     MissionStatus,
@@ -56,12 +60,6 @@ from .mission import (
     step_role_problem,
     validate_plan_roles,
 )
-from .idempotency import (
-    IdempotencyStore,
-    dedupe,
-    idempotency_key,
-    step_idempotency_key,
-)
 from .progress import (
     STALL_AFTER_FAILURES,
     MissionMilestones,
@@ -70,6 +68,7 @@ from .progress import (
     record_stall,
     render_result_card,
 )
+from ..agents.orchestrator import MasterOrchestrator
 
 __all__ = [
     "StepOutcome",
@@ -1930,8 +1929,7 @@ class MissionRunner:
         # mission's steps take the reserved INTERACTIVE lane and
         # never wait behind background missions. Per-mission settle
         # order is preserved by the caller (plan-order settle).
-        from ..core.lanes import INTERACTIVE, STANDARD, \
-            PriorityLaneExecutor
+        from ..core.lanes import INTERACTIVE, STANDARD, PriorityLaneExecutor
         owner_mission = bool((mission.metadata or {}).get("owner")
                              or (mission.metadata or {}).get(
                                  "owner_override"))
@@ -2914,8 +2912,7 @@ class MissionRunner:
                 MissionStatus.CANCELLED: "cancelled",
             }.get(status, verdict.status)
             if error and status != MissionStatus.DONE:
-                from ..planning.verdict import FailureLabel, \
-                    classify_failure
+                from ..planning.verdict import FailureLabel, classify_failure
                 label = classify_failure(error)
                 if not any(f.label == label and f.detail == error[:500]
                            for f in verdict.failure_labels):

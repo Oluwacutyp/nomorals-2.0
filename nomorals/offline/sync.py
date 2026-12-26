@@ -56,11 +56,11 @@ import os
 import threading
 import time
 import uuid
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from .queue import OfflineAction, OfflineQueue
 
 __all__ = ["Conflict", "SyncEngine", "SyncResult", "RESOLUTIONS"]

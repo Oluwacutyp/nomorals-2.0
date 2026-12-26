@@ -26,7 +26,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from .track import Track, track_key
+from .track import Track
 
 __all__ = ["UnifiedSearch", "SearchResult", "SourceFn", "SOURCE_PRIORITY"]
 

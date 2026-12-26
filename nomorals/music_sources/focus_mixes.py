@@ -59,8 +59,8 @@ import re
 import threading
 import time
 import urllib.error
-import uuid
 import urllib.request
+import uuid
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from dataclasses import dataclass, field

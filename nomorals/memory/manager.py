@@ -23,12 +23,12 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Sequence
 
-from ..llm.brain import brain_for
 from ..core.errors import classify
 from ..core.ids import new_id
 from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..core.text import approx_token_count, chunk_text, dedupe_by_simhash, summarize
+from ..llm.brain import brain_for
 from ..storage.db import Database
 from ..storage.fts import FTSIndex
 from ..storage.repository import Repository
@@ -44,10 +44,10 @@ from .base import (
 )
 from .cadence import maintenance_status as _maintenance_cadence_status
 from .cadence import status as _cadence_status
+from .convergence import canonical_surface, normalize_strategy
 from .embeddings import Embedder
 from .failures import record_failure
 from .learning import record_outcome as _record_outcome
-from .convergence import canonical_surface, normalize_strategy
 from .namespaces import MemoryNamespace, namespace_descriptor
 from .scopes import normalize_scope, record_matches_scope, scope_tag
 from .vector_backends import (

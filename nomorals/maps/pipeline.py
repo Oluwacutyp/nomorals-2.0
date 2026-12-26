@@ -38,7 +38,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .failures import record_failure
 from ..core.logging_setup import get_logger
 from .definitions import (
     BUILDER_NE_RASTER,
@@ -49,6 +48,7 @@ from .definitions import (
     get_pack,
     get_source,
 )
+from .failures import record_failure
 from .manifest import build_manifest, load_manifest, write_manifest
 from .mbtiles import extract_mbtiles
 from .neraster import build_ne_tiles
