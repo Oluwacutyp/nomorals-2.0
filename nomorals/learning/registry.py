@@ -154,7 +154,7 @@ def _dotted_path(fn: Any) -> str:
 
 def resolve_callable(dotted: str) -> Callable | None:
     """Import ``module:qualname``; None when it cannot be resolved."""
-    if not dotted or ":" not in str(dotted):
+    if not isinstance(dotted, str) or not dotted or ":" not in dotted:
         return None
     module_name, _, qualname = str(dotted).partition(":")
     try:
@@ -164,7 +164,7 @@ def resolve_callable(dotted: str) -> Callable | None:
         for part in qualname.split("."):
             obj = getattr(obj, part)
     except Exception as exc:  # noqa: BLE001 - unresolvable is a refusal
-        _log.debug("learn resolve %r failed: %s", dotted, exc)
+        _log.debug("learn resolve failed: %s", type(exc).__name__)
         return None
     return obj if callable(obj) else None
 
@@ -177,15 +177,31 @@ class ModuleRegistration:
                  registered_at: float | None = None,
                  last_attempted_at: float = 0.0,
                  attempts: int = 0) -> None:
-        self.name = str(name or "").strip()
-        self.interests = [str(i or "").strip() for i in (interests or ())
-                          if str(i or "").strip()]
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("module name must be a non-empty string")
+        if isinstance(interests, (str, bytes)) or interests is None:
+            interests = () if interests is None else (interests,)
+        cleaned = []
+        for i in interests:
+            if not isinstance(i, str):
+                raise ValueError("interests must be strings")
+            if i.strip():
+                cleaned.append(i.strip())
+        self.name = name.strip()
+        self.interests = cleaned
         self.verify_path = _dotted_path(verify)
         self.implement_path = _dotted_path(implement)
         self.registered_at = (registered_at if registered_at is not None
                               else time.time())
+        for label, val in (("registered_at", registered_at),
+                           ("last_attempted_at", last_attempted_at)):
+            if val is not None and (isinstance(val, bool)
+                                    or not isinstance(val, (int, float))):
+                raise ValueError(f"{label} must be a number")
+        if isinstance(attempts, bool) or not isinstance(attempts, int):
+            raise ValueError("attempts must be an integer")
         self.last_attempted_at = float(last_attempted_at or 0.0)
-        self.attempts = int(attempts or 0)
+        self.attempts = attempts
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -231,7 +247,7 @@ def register_module(name: str, *, interests: Any = (),
     persist immediately; otherwise the registration lives in memory
     until :func:`sync_modules` runs (the tick does this).
     """
-    if not str(name or "").strip():
+    if not isinstance(name, str) or not name.strip():
         raise ValueError("register_module needs a module name")
     reg = ModuleRegistration(name, interests=interests,
                              verify=verify, implement=implement)
@@ -690,10 +706,16 @@ class LearnedRegistry:
         return run_id
 
     def runs(self, *, limit: int = 20) -> list[dict[str, Any]]:
+        if isinstance(limit, bool) or not isinstance(limit, int):
+            raise ValueError("limit must be an integer")
         try:
-            rows = self.db.query(
-                "SELECT report FROM learn_runs ORDER BY finished_at"
-                " DESC LIMIT ?", (int(limit),))
+            if limit > 0:
+                rows = self.db.query(
+                    "SELECT report FROM learn_runs ORDER BY finished_at"
+                    " DESC LIMIT ?", (limit,))
+            else:  # 0 = unlimited, like skills/frontier
+                rows = self.db.query(
+                    "SELECT report FROM learn_runs ORDER BY finished_at DESC")
         except Exception:  # noqa: BLE001 - read is best-effort
             return []
         out = []

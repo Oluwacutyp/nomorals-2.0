@@ -1145,6 +1145,10 @@ def demo() -> dict[str, Any]:
 def run_learning_department(action: str, args: str = "",
                             context: Any = None) -> dict[str, Any]:
     """Dispatch one department action; unknown actions raise ValueError."""
+    if action is not None and not isinstance(action, str):
+        return {"ok": False, "error": "action must be a string"}
+    if args is not None and not isinstance(args, str):
+        return {"ok": False, "error": "args must be a string"}
     act = (action or "").strip().lower()
     tail = (args or "").strip()
     started = time.perf_counter()
@@ -1177,7 +1181,7 @@ def run_learning_department(action: str, args: str = "",
                 act or "unknown", False,
                 detail="unknown department action", status="errored")
             raise ValueError(
-                f"unknown learning department action {action!r} — "
+                "unknown learning department action — "
                 + " | ".join(TOOL_SPEC["department_actions"]))
     except ValueError:
         raise
@@ -1209,7 +1213,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "action", nargs="?", default="doctor",
         choices=["doctor", "capabilities", "teach", "batch",
                  "stats", "self-test", "demo", "speed-proof",
-                 "status", "qa"])
+                 "status", "qa", "skills", "modules", "runs",
+                 "frontier", "config", "actions"])
     parser.add_argument("text", nargs="*", default=[],
                         help="capability area for teach")
     parser.add_argument("--areas", type=int, default=12,
@@ -1217,7 +1222,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--live", action="store_true",
                         help="teach with the live researcher + store")
     args = parser.parse_args(list(argv) if argv is not None else None)
-    if args.action == "doctor":
+    if args.action in ("skills", "modules", "runs", "frontier",
+                       "config", "actions"):
+        from .query import learning_query
+        payload = learning_query(args.action,
+                                 text=" ".join(args.text))
+    elif args.action == "doctor":
         payload: Any = doctor()
     elif args.action == "capabilities":
         payload = {"registry": specialist_registry(),

@@ -34,10 +34,16 @@ DEFAULT_MAX_TECHNIQUES = 0
 
 
 def _int_env(name: str, default: int) -> int:
-    try:
-        return int(os.environ.get(name, "") or default)
-    except ValueError:
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
         return default
+    try:
+        value = int(raw)
+    except ValueError:
+        raise ValueError(f"{name} must be an integer") from None
+    if str(value) != raw.lstrip("+") or value < 0:
+        raise ValueError(f"{name} must be a non-negative integer")
+    return value
 
 
 def learn_config() -> dict:
@@ -59,6 +65,7 @@ def default_registry_path() -> str:
     uses): an isolated/test/standalone run must never write into the
     owner's real ``~/.nomorals`` just because no DB was injected.
     """
-    home = (os.environ.get("NM_HOME") or "").strip()
+    home = (os.environ.get("NM_HOME") or "").strip() or \
+        (os.environ.get("NOMORALS_HOME") or "").strip()
     base = Path(home).expanduser() if home else Path.home() / ".nomorals"
     return str(base / "data" / "learning.db")

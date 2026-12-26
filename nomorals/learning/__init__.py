@@ -36,6 +36,8 @@ See ``docs/LEARNING_SUBSTRATE.md`` for the full pattern.
 from __future__ import annotations
 
 from .config import default_registry_path, learn_config
+from .query import (LEARNING_QUERY_ACTIONS, format_learning_query,
+                    learning_is_write, learning_query)
 from .learner import UniversalLearner, feed_to_spine, get_learner
 from .registry import (
     LearnedRegistry,
@@ -74,6 +76,8 @@ __all__ = [
     "resolve_callable",
     "run_learning_tick",
     "sync_modules",
+    "LEARNING_QUERY_ACTIONS", "learning_query", "learning_is_write",
+    "format_learning_query",
 ]
 
 

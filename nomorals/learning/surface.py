@@ -40,6 +40,8 @@ def _db_of(context: Any) -> Any:
 
 def control_system(tail: str, context: Any = None) -> str:
     """``/learn system ...`` — never raises."""
+    if tail is not None and not isinstance(tail, str):
+        return "Learn (system): command needs text"
     try:
         return _control_system((tail or "").strip(), context=context)
     except Exception as exc:  # noqa: BLE001 — never raise from chat
