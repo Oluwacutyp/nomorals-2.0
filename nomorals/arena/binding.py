@@ -91,11 +91,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from .commands import (catalog_entries, dispatch,
-                       dispatch_menu_reply, resolve_command)
+from .commands import catalog_entries, dispatch, dispatch_menu_reply, resolve_command
 from .engine import Arena, quest_events_for
-from .scheduling import (ARENA_TICK_TOOL, DEFAULT_INTERVAL_S,
-                         ensure_arena_tick_jobs, run_tick_batch)
+from .scheduling import ARENA_TICK_TOOL, DEFAULT_INTERVAL_S, ensure_arena_tick_jobs, run_tick_batch
 
 __all__ = [
     "ARENA_KINDS", "ARENA_VERBS", "PRESERVED_ARENA_VERBS",
@@ -845,8 +843,7 @@ def _resolve_ledger(context: Any, explicit: Any = None) -> Any:
         return extras["notification_ledger"]
     db = getattr(context, "db", None)
     if db is not None:
-        from ..social.chat.notification_ledger import (
-            notification_ledger_for)
+        from ..social.chat.notification_ledger import notification_ledger_for
         return notification_ledger_for(db)
     return None
 
@@ -1298,8 +1295,7 @@ def handle_arena_command(
                        ledger=ledger, gateway=gateway,
                        transport=transport, now=now)
     if command in DESIGN_KINDS:
-        from ..social.chat.design_wiring import \
-            handle_design_command
+        from ..social.chat.design_wiring import handle_design_command
         out = handle_design_command(
             command, args, ctx.tenant, ctx.member,
             platform=ctx.platform,
@@ -1390,8 +1386,7 @@ def _hub_session_claims(session, raw: str) -> bool:
     bare = raw.lstrip("/")
     action_id = ""
     if bare.startswith("ix:"):
-        from ..social.chat.interactive import (
-            resolve_wire_action_id)
+        from ..social.chat.interactive import resolve_wire_action_id
         action_id = resolve_wire_action_id(bare)
     elif bare.startswith("arena:"):
         action_id = bare.split(":", 1)[1].strip()
@@ -1460,8 +1455,7 @@ def handle_arena_menu_text(
     # arena:design[_<verb>] route to design_wiring, never the hub
     if bare.startswith("design:") or bare == "arena:design" \
             or bare.startswith("arena:design_"):
-        from ..social.chat.design_wiring import \
-            handle_design_menu_text
+        from ..social.chat.design_wiring import handle_design_menu_text
         design_out = handle_design_menu_text(
             raw, ctx.tenant, ctx.member, platform=ctx.platform,
             op_id=menu_op, now=now, context=context)
@@ -1557,8 +1551,7 @@ def handle_arena_menu_text(
         # most recently opened menu wins the bare number/label
         design_session = None
         try:
-            from ..social.chat.design_wiring import \
-                design_menu_session
+            from ..social.chat.design_wiring import design_menu_session
             design_session = design_menu_session(
                 ctx.tenant, ctx.member, now=now,
                 context=context)
@@ -1573,8 +1566,7 @@ def handle_arena_menu_text(
             if hub_claims:
                 rivals.append(_session_opened_at(hub_session))
             if not rivals or design_opened >= max(rivals):
-                from ..social.chat.design_wiring import \
-                    handle_design_menu_text
+                from ..social.chat.design_wiring import handle_design_menu_text
                 design_out = handle_design_menu_text(
                     raw, ctx.tenant, ctx.member,
                     platform=ctx.platform, op_id=menu_op,

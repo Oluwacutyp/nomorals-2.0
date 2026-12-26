@@ -21,7 +21,7 @@ import tarfile
 import time
 import zipfile
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 from ..core.errors import ToolError
 from .digest import sha256_bytes, sha256_file

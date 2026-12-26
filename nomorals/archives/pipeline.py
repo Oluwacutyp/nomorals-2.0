@@ -16,9 +16,10 @@ from __future__ import annotations
 import os
 import threading
 import time
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Sequence
+
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 
 if TYPE_CHECKING:
     from .index import ArchiveIndex

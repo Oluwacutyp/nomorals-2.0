@@ -27,7 +27,6 @@ Rules enforced here (not in prompts):
 """
 from __future__ import annotations
 
-import re
 from typing import Any
 
 __all__ = [

@@ -238,7 +238,8 @@ def understand_audio(path: str, *,
     to skip re-reading the file; otherwise ``fingerprint.analyze``
     runs.  Failures land in ``ok/reason`` — never raised, never faked.
     """
-    from .fingerprint import analyze as _analyze, read_mono
+    from .fingerprint import analyze as _analyze
+    from .fingerprint import read_mono
 
     result = AudioUnderstanding(path=str(path))
     if analysis is None:

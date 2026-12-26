@@ -35,25 +35,27 @@ from __future__ import annotations
 import hashlib
 import json
 import time
-from typing import Any, Callable
+from typing import Any
 
 from ..core.progress import (
     counted,
     current_worker_abandoned,
 )
+from .checker import Checker
+from .deliberation import DeliberationLoop
+from .digestion import Claim, digest, record_outcome
+from .domains import LEAD_TRANSITIONS, social_next_action
+from .followthrough import STOP_REASONS, PlanTracker, WaitRecord
 from .initiatives import Initiative, InitiativeStore
 from .knowledge import KnowledgeStore
-from .checker import Checker
-from .digestion import Claim, digest, record_outcome
-from .followthrough import STOP_REASONS, PlanTracker, WaitRecord
-from .rotation import RotationScheduler, SystemSlot, WorkResult
-from .deliberation import DeliberationLoop
-from .domains import LEAD_TRANSITIONS, social_next_action
-from .views import now_view, reconciled_agenda, since_view, why_view
 from .proactive import (
-    detect_triggers, fire_triggers, load_proactive_state,
+    detect_triggers,
+    fire_triggers,
+    load_proactive_state,
     save_proactive_state,
 )
+from .rotation import RotationScheduler, SystemSlot, WorkResult
+from .views import now_view, reconciled_agenda, since_view, why_view
 
 __all__ = ["ActiveSystems", "SYSTEM_NAMES", "SYSTEM_WEIGHTS"]
 

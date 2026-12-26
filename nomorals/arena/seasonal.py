@@ -100,16 +100,20 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable
 
 from ..community.group_economy import canonical_member_key
-from ..designux.identity import (THEME_NAMES, rotation_schedule,
-                                 season_for, theme_family,
-                                 theme_for_day, themed_identity)
+from ..designux.identity import (
+    THEME_NAMES,
+    rotation_schedule,
+    season_for,
+    theme_family,
+    theme_for_day,
+    themed_identity,
+)
 from .carnival import CarnivalGrounds
 from .clock import local_dt, tzinfo_for
 from .empire import redact_phones, safe_name
 from .events import EFFECT_RANGES
 from .festival import generate_world_map
-from .menus import (Menu, MenuAction, render_numbered,
-                    render_telegram, render_whatsapp)
+from .menus import Menu, MenuAction, render_numbered, render_telegram, render_whatsapp
 
 __all__ = [
     "SeasonalError", "SEASONAL_COMMAND_INTENTS",

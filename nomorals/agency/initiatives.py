@@ -31,7 +31,7 @@ import json
 import math
 import time
 import uuid
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field
 from typing import Any
 
 __all__ = ["Initiative", "InitiativeStore", "StaleInitiativeLease"]

@@ -39,7 +39,7 @@ import math
 import random
 import re
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any, Callable
 
 from .clock import local_date, local_dt, tzinfo_for

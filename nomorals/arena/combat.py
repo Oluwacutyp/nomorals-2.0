@@ -56,8 +56,7 @@ from ..community.group_economy import canonical_member_key
 from .clock import local_date
 from .config import format_money
 from .engine import Arena, _Refuse
-from .menus import (Menu, MenuAction, bind_menu, render_numbered,
-                    render_telegram, render_whatsapp)
+from .menus import Menu, MenuAction, render_numbered, render_telegram, render_whatsapp
 
 __all__ = [
     "ArenaCombat", "CombatDepartment", "COMBAT_COMMAND_INTENTS",
@@ -2193,8 +2192,7 @@ def combat_menu_reply(text: Any, menu: Menu) -> str | None:
     if not raw:
         return None
     if raw.startswith("ix:"):
-        from ..social.chat.interactive import (
-            resolve_wire_action_id)
+        from ..social.chat.interactive import resolve_wire_action_id
         action_id = resolve_wire_action_id(raw)
         if action_id in menu.action_ids():
             return action_id

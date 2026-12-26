@@ -17,7 +17,7 @@ expired, poor net value, no execution path — not just why it started.
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Callable
 
 __all__ = ["WaitRecord", "PlanTracker", "STOP_REASONS"]

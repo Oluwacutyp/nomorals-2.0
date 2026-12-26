@@ -38,6 +38,7 @@ import random
 from pathlib import Path
 from typing import Any
 
+from ..caps import cap
 from .engine import (
     BAND_FREQS,
     MAX_DURATION_S,
@@ -50,7 +51,6 @@ from .engine import (
     wav_bytes_sha256,
     write_stereo_wav,
 )
-from ..caps import cap
 from .generators import PRESETS, resolve_generator
 from .stems import STEMS
 from .store import SoundscapeStore, SoundscapeStoreError

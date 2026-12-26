@@ -44,7 +44,7 @@ import json
 import random
 import time
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any
 
 from ..core.errors import NoMoralsError
 from ..core.ids import new_id

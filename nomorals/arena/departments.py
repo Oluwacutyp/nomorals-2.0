@@ -64,32 +64,28 @@ import secrets
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from ..community.group_economy import canonical_member_key
 from .card_delivery import CARD_COMMAND_INTENTS
 from .careers import CAREER_COMMAND_INTENTS, CareerBook
-from .casino import CasinoEngine
-from .dice import DICE_COMMAND_INTENTS, DiceTable, parse_dice_args
-from .combat import (COMBAT_COMMAND_INTENTS, CombatDepartment,
-                     dispatch_combat)
-from .justice import Justice
-from .life_sim import LIFE_SIM_INTENTS, LifeSim
-from .land import (LAND_COMMANDS, LandOffice, dispatch_land,
-                   dispatch_land_action)
-from .markets import MarketEngine
-from .menus import Menu, MenuAction, render_numbered, \
-    render_telegram, render_whatsapp
-from .clock import local_date
-from .quests import EVENT_ALIASES, QUEST_COMMAND_INTENTS, \
-    QuestBook
 from .carnival import CARNIVAL_COMMAND_INTENTS
+from .casino import CasinoEngine
+from .clock import local_date
+from .combat import COMBAT_COMMAND_INTENTS, CombatDepartment, dispatch_combat
+from .dice import DICE_COMMAND_INTENTS, DiceTable, parse_dice_args
 from .guilds import GUILD_COMMAND_INTENTS
+from .justice import Justice
+from .land import LAND_COMMANDS, LandOffice, dispatch_land, dispatch_land_action
+from .life_sim import LIFE_SIM_INTENTS, LifeSim
+from .markets import MarketEngine
+from .menus import Menu, MenuAction, render_numbered, render_telegram, render_whatsapp
 from .motion_card_delivery import MOTION_COMMAND_INTENTS
+from .quests import EVENT_ALIASES, QUEST_COMMAND_INTENTS, QuestBook
 from .seasonal import SEASONAL_COMMAND_INTENTS
-from .wave46_saga import SAGA_COMMAND_INTENTS
 from .tournament import TOURNAMENT_COMMAND_INTENTS
 from .vaults import Vaults
+from .wave46_saga import SAGA_COMMAND_INTENTS
 from .world import WORLD_COMMANDS, World, economy_hooks
 
 __all__ = [
@@ -2475,9 +2471,7 @@ class DepartmentHub:
                                 "already_explored_today"})
                         continue
                 try:
-                    from .tick_hooks import (
-                        _hook_ids, _new_hooks,
-                        publish_guild_hooks)
+                    from .tick_hooks import _hook_ids, _new_hooks, publish_guild_hooks
                     before = _hook_ids(hall, tenant)
                     result = hall.record_event(
                         tenant, who, event,
@@ -2894,8 +2888,10 @@ class DepartmentHub:
         poster photo lane result + buttons/numbered. Fake legs
         labelled; live tap/photo proof owed."""
         from .motion_card_delivery import (
-            build_motion_card_packet, motion_card_result,
-            parse_motion_args)
+            build_motion_card_packet,
+            motion_card_result,
+            parse_motion_args,
+        )
         parsed = parse_motion_args(
             argv, allow_moment=name == "arena_moment_card")
         if parsed.get("unknown"):
@@ -2968,11 +2964,13 @@ class DepartmentHub:
         list, or the championship public cup.  Read-only,
         public-first; refusals/usage answer in words with
         buttons, never silent."""
-        from .card_delivery import (build_tournament_card_packet,
-                                    land_card_actions,
-                                    parse_card_args,
-                                    rich_list_card_actions,
-                                    tournament_card_actions)
+        from .card_delivery import (
+            build_tournament_card_packet,
+            land_card_actions,
+            parse_card_args,
+            rich_list_card_actions,
+            tournament_card_actions,
+        )
         parsed = parse_card_args(
             argv, allow_district=name == "arena_land_card")
         if parsed["unknown"]:
@@ -3130,8 +3128,7 @@ class DepartmentHub:
         the saga brief bends a fresh season's genesis.
         Authority is tenant law: any stranger may view/enter/
         back; only this room's owner/admin may force/cancel."""
-        from .tick_hooks import (publish_tournament_hooks,
-                                 saga_brief_for)
+        from .tick_hooks import publish_tournament_hooks, saga_brief_for
         hall = self.tournament
         args = [str(a) for a in argv]
         sub = args[0].lower() if args else ""
@@ -3328,10 +3325,12 @@ class DepartmentHub:
         tenant+member-bound hub session (WA buttons/list +
         TG keyboard + numbered fallback).  Usage/refusal
         results still carry the live dynamic menu."""
-        from .tick_hooks import (_new_hooks,
-                                 publish_carnival_hooks,
-                                 publish_guild_hooks,
-                                 publish_seasonal_hooks)
+        from .tick_hooks import (
+            _new_hooks,
+            publish_carnival_hooks,
+            publish_guild_hooks,
+            publish_seasonal_hooks,
+        )
         publish = {
             "carnival_action": publish_carnival_hooks,
             "seasonal_action": publish_seasonal_hooks,
@@ -3864,8 +3863,7 @@ class DepartmentHub:
         from datetime import date as _date
 
         from .clock import local_date
-        from .seasonal import (observance_on,
-                               resolve_seasonal_profile)
+        from .seasonal import observance_on, resolve_seasonal_profile
         deep_kinds = {
             "arena_seasonal_arc", "arena_seasonal_combo",
             "arena_seasonal_personal", "arena_seasonal_economy",
@@ -4040,8 +4038,7 @@ class DepartmentHub:
         under the caller's dispatch/menu receipt."""
         moment = float(now if now is not None else time.time())
         try:
-            from .tick_hooks import (_hook_ids,
-                                     publish_seasonal_hooks)
+            from .tick_hooks import _hook_ids, publish_seasonal_hooks
             before = _hook_ids(self.seasonal, tenant)
             out = self.seasonal.record_action(
                 tenant, member, kind, count,
@@ -4501,9 +4498,7 @@ class DepartmentHub:
         council appointment is group owner/admin in-room,
         jail/pardon/decree are council law inside the world,
         a fake checkout confirms only for its own member."""
-        from .empire import (DECREE_KINDS, PASS_TIERS,
-                                      VEHICLES, EmpireError,
-                                      format_big)
+        from .empire import DECREE_KINDS, PASS_TIERS, VEHICLES, EmpireError, format_big
         world = self.empire
         verb = name[len("arena_empire"):]
         verb = verb[1:] if verb.startswith("_") else "home"
@@ -6006,8 +6001,7 @@ class DepartmentHub:
                               "seasonal": "seasonal"}.get(prefix)
                     action_id = ""
                     if raw.startswith("ix:"):
-                        from ..social.chat.interactive import (
-                            resolve_wire_action_id)
+                        from ..social.chat.interactive import resolve_wire_action_id
                         action_id = resolve_wire_action_id(raw)
                     elif raw.startswith("arena:"):
                         action_id = raw.split(":", 1)[1]
@@ -6093,8 +6087,7 @@ class DepartmentHub:
                     # once; views/refusals feed nothing)
                     result = out.get("result") or {}
                     if raw.startswith("ix:"):
-                        from ..social.chat.interactive import (
-                            resolve_wire_action_id)
+                        from ..social.chat.interactive import resolve_wire_action_id
                         tap_id = resolve_wire_action_id(raw)
                     else:
                         tap_id = raw.split(":", 1)[1] \
@@ -6212,8 +6205,7 @@ class DepartmentHub:
 
         action_id = ""
         if raw.startswith("ix:"):
-            from ..social.chat.interactive import (
-                resolve_wire_action_id, wire_binding_state)
+            from ..social.chat.interactive import resolve_wire_action_id, wire_binding_state
             if wire_binding_state(raw, now=now) in (
                     "expired", "consumed"):
                 return _stale(resolve_wire_action_id(raw))

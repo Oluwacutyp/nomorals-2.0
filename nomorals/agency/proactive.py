@@ -21,8 +21,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from .initiatives import Initiative, InitiativeStore
 from .failures import record_failure
+from .initiatives import Initiative, InitiativeStore
 
 __all__ = [
     "AgencyTrigger", "Trigger", "fire_triggers", "detect_triggers", "scan_proactive",

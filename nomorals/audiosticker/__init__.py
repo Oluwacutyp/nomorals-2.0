@@ -5,14 +5,27 @@ Feature idea + headline protocol claims come from a third-party snippet
 is labelled unverified until checked against a real client.  See
 git history.
 """
-from .commands import (ALIASES, DeclaredIntent, IntentKind, ParityPlan,
-                       parity_plan, parse_command)
+from .commands import ALIASES, DeclaredIntent, IntentKind, ParityPlan, parity_plan, parse_command
 from .exif import PackMetadata, read_pack_metadata, write_pack_metadata
-from .media import (MAX_AUDIO_SECONDS, MAX_WEBP_BYTES, STICKER_SIZE,
-                    MediaPipeline, probe_ffmpeg, waveform_from_pcm_s16le)
-from .protocol import (ALL_CLAIMS, AudioMedia, AudioStickerMessage,
-                       FieldClaim, Provenance, ProtoExtensionPlan,
-                       StickerMedia, decode_future_proof, encode_future_proof)
+from .media import (
+                       MAX_AUDIO_SECONDS,
+                       MAX_WEBP_BYTES,
+                       STICKER_SIZE,
+                       MediaPipeline,
+                       probe_ffmpeg,
+                       waveform_from_pcm_s16le,
+)
+from .protocol import (
+                       ALL_CLAIMS,
+                       AudioMedia,
+                       AudioStickerMessage,
+                       FieldClaim,
+                       ProtoExtensionPlan,
+                       Provenance,
+                       StickerMedia,
+                       decode_future_proof,
+                       encode_future_proof,
+)
 from .service import AudioStickerService, BuildResult
 from .session import Principal, Session, SessionState, SessionStore
 

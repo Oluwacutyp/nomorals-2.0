@@ -50,8 +50,8 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..core.logging_setup import get_logger
-from .edit import _LANG_ALIASES
 from .caps import subprocess_timeout
+from .edit import _LANG_ALIASES
 
 _log = get_logger(__name__)
 

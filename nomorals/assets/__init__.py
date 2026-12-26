@@ -6,6 +6,7 @@ forecasts, auditable costs, durable/recovery ledger). Corporation:
 Surface: :mod:`.surface` (tool registration + API-shaped dispatch).
 """
 
+from .interchange import export_assets_csv, import_assets_csv
 from .maintenance import (
     ASSET_KINDS,
     Asset,
@@ -15,8 +16,6 @@ from .maintenance import (
     known_kinds,
     register_kind,
 )
-
-from .interchange import export_assets_csv, import_assets_csv
 from .valuation import replacement_horizon, value_asset, value_portfolio
 from .warranty import expiring_warranties, warranty_status
 

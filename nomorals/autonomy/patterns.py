@@ -24,7 +24,6 @@ what to actually do. Models never act directly — they inform.
 
 from __future__ import annotations
 
-import json
 import math
 import re
 import time
@@ -236,7 +235,6 @@ def next_activity(db: Any, tz_offset: float = 0.0) -> dict[str, Any]:
         confidence = "medium"
     else:
         confidence = "low"
-    import datetime as _dt
     names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
     return {
         "predicted": True,

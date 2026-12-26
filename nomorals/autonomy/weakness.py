@@ -51,9 +51,9 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
+from .. import organs as _organs
 from ..core.events import Event, global_bus
 from ..core.logging_setup import get_logger
-from .. import organs as _organs
 from .failures import record_failure
 
 _log = get_logger(__name__)

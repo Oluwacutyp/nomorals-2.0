@@ -68,8 +68,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from ..community.group_economy import canonical_member_key
-from .menus import Menu, MenuAction, render_numbered, render_telegram, \
-    render_whatsapp
+from .menus import Menu, MenuAction, render_numbered, render_telegram, render_whatsapp
 
 __all__ = [
     "EmpireError", "EmpireWorld", "PASS_TIERS", "VEHICLES",

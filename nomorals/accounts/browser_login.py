@@ -39,10 +39,10 @@ live in the credential's metadata: ``login_url`` (required),
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Callable
 
-from ..core.errors import NoMoralsError, NotFound
+from ..core.errors import NoMoralsError
 from ..core.logging_setup import get_logger
 from ..core.proxy_tiers import TierGate
 

@@ -36,145 +36,227 @@ role/message-id exactly-once, and preserves the PvP/content
 Wave-by-wave arena reports are in git history
 (compacted wave 62).
 """
-from .clock import local_date, phase_at
-from .commands import (HANDLERS, catalog_entries, dispatch,
-                       dispatch_menu_reply, help_text,
-                       parse_command_text, resolve_command)
-from .config import PRESETS, format_money, resolve_config
-from .engine import Arena, ArenaError
-from .events import (advance_events, calendar_anchors,
-                     culture_profile, generate_event,
-                     novelty_score, validate_candidate)
-from .living import (advance_living, headline_novelty,
-                     living_effects, living_snapshot, news_feed)
-from .menus import (COMMAND_INTENTS, MENUS, build_menu,
-                    declared_commands, parse_reply,
-                    render_numbered, render_telegram,
-                    render_whatsapp)
-from .binding import (ALL_ARENA_KINDS, ARENA_KINDS,
-                      ARENA_MENU_KINDS, ARENA_VERBS,
-                      DEPARTMENT_KINDS, DEPARTMENT_MENU_KINDS,
-                      DESIGN_KINDS, DESIGN_MENU_KINDS,
-                      LIFE_KINDS, LIFE_MENU_KINDS,
-                      EMPIRE_KINDS, EMPIRE_MENU_KINDS,
-                      TOURNAMENT_KINDS,
-                      TOURNAMENT_MENU_KINDS,
-                      CARD_KINDS, CARD_MENU_KINDS,
-                      DICE_KINDS, DICE_MENU_KINDS,
-                      CARNIVAL_KINDS, CARNIVAL_MENU_KINDS,
-                      GUILD_KINDS, GUILD_MENU_KINDS,
-                      SEASONAL_KINDS, SEASONAL_MENU_KINDS,
-                      PRESERVED_ARENA_VERBS, ArenaCommandContext,
-                      ArenaResult, classify_arena_verb,
-                      deliver_arena_notifications,
-                      ensure_arena_tick_jobs_at_boot,
-                      handle_arena_command, handle_arena_menu_text,
-                      is_arena_kind, notify_destination,
-                      resolve_arena, run_arena_tick_tool)
-from .festival import (FESTIVAL_COMMAND_INTENTS, design_audit,
-                       generate_festival_month, generate_world_map,
-                       world_chronicle)
-from .today import (LIVING_DAY_COMMAND_INTENTS, ClaimLedger,
-                    contrast_ratio, generate_journey,
-                    living_day_packet, poster_packet)
-from .snapshots import (SnapshotCorrupt, SnapshotStore,
-                        regenerate_packet, snapshot_world)
-from .scheduling import (ARENA_TICK_BACKSTOP_JOB, ARENA_TICK_JOB,
-                         ARENA_TICK_TOOL, catch_up_plan,
-                         dry_run_plan, ensure_arena_tick_jobs,
-                         plan_tick_batch, run_tick_batch,
-                         tenant_daily_spec, tick_job_specs,
-                         tick_slot)
-
-from .quests import QuestBook
-from .careers import CareerBook
-from .land import LandOffice
-from .combat import CombatDepartment
-from .justice import Justice
-from .vaults import Vaults
-from .markets import MarketEngine
-from .casino import CasinoEngine
-from .world import World
-from .life_sim import (LIFE_SIM_INTENTS, LifeSim,
-                         generate_life_world)
-from .departments import (DEPARTMENT_INTENTS, LIFE_INTENTS,
-                          EMPIRE_INTENTS, TOURNAMENT_INTENTS,
-                          CARD_INTENTS, DICE_INTENTS,
-                          CARNIVAL_INTENTS, GUILD_INTENTS,
-                          SEASONAL_INTENTS,
-                          DepartmentHub,
-                          all_catalog_entries,
-                          department_catalog_entries,
-                          life_catalog_entries,
-                          empire_catalog_entries,
-                          tournament_catalog_entries,
-                          card_catalog_entries,
-                          dice_catalog_entries,
-                          carnival_catalog_entries,
-                          guild_catalog_entries,
-                          seasonal_catalog_entries,
-                          resolve_department_command,
-                          resolve_departments)
-from .wave46_saga import (SAGA_COMMAND_INTENTS, advance_saga,
-                          choose_stance, declared_saga_commands,
-                          dispatch_saga, generate_saga,
-                          npc_greeting, npc_memory_view,
-                          reputation_view, resolve_saga_policy,
-                          saga_department_brief, saga_menu_payloads,
-                          saga_view, title_for)
 # Wave-50 naming: importing the canonical modules registers
 # their hidden pre-rename import aliases (rich_list/land_card/
 # board tails) so old import paths keep resolving.
 from . import board as _board  # noqa: F401
 from . import land_card as _land_card  # noqa: F401
 from . import rich_list as _rich_list  # noqa: F401
-from .tournament import (TOURNAMENT_COMMAND_INTENTS,
-                         TournamentError, TournamentHall,
-                         audit_tournament,
-                         declared_tournament_commands,
-                         generate_championship,
-                         resolve_tournament_policy,
-                         tournament_integrator_bundle)
-from .carnival import (CARNIVAL_COMMAND_INTENTS,
-                       CarnivalError, CarnivalGrounds,
+from .binding import (
+                       ALL_ARENA_KINDS,
+                       ARENA_KINDS,
+                       ARENA_MENU_KINDS,
+                       ARENA_VERBS,
+                       CARD_KINDS,
+                       CARD_MENU_KINDS,
+                       CARNIVAL_KINDS,
+                       CARNIVAL_MENU_KINDS,
+                       DEPARTMENT_KINDS,
+                       DEPARTMENT_MENU_KINDS,
+                       DESIGN_KINDS,
+                       DESIGN_MENU_KINDS,
+                       DICE_KINDS,
+                       DICE_MENU_KINDS,
+                       EMPIRE_KINDS,
+                       EMPIRE_MENU_KINDS,
+                       GUILD_KINDS,
+                       GUILD_MENU_KINDS,
+                       LIFE_KINDS,
+                       LIFE_MENU_KINDS,
+                       PRESERVED_ARENA_VERBS,
+                       SEASONAL_KINDS,
+                       SEASONAL_MENU_KINDS,
+                       TOURNAMENT_KINDS,
+                       TOURNAMENT_MENU_KINDS,
+                       ArenaCommandContext,
+                       ArenaResult,
+                       classify_arena_verb,
+                       deliver_arena_notifications,
+                       ensure_arena_tick_jobs_at_boot,
+                       handle_arena_command,
+                       handle_arena_menu_text,
+                       is_arena_kind,
+                       notify_destination,
+                       resolve_arena,
+                       run_arena_tick_tool,
+)
+from .careers import CareerBook
+from .carnival import (
+                       CARNIVAL_COMMAND_INTENTS,
+                       CarnivalError,
+                       CarnivalGrounds,
                        audit_carnival,
                        carnival_integrator_bundle,
                        declared_carnival_commands,
                        generate_carnival,
-                       resolve_carnival_policy)
-from .guilds import (GUILD_COMMAND_INTENTS, GuildError,
-                     GuildHall, audit_guilds,
-                     declared_guild_commands,
-                     generate_charter, generate_quest_board,
-                     guild_integrator_bundle,
-                     resolve_guild_policy)
-from .seasonal import (SEASONAL_COMMAND_INTENTS,
+                       resolve_carnival_policy,
+)
+from .casino import CasinoEngine
+from .clock import local_date, phase_at
+from .combat import CombatDepartment
+from .commands import (
+                       HANDLERS,
+                       catalog_entries,
+                       dispatch,
+                       dispatch_menu_reply,
+                       help_text,
+                       parse_command_text,
+                       resolve_command,
+)
+from .config import PRESETS, format_money, resolve_config
+from .departments import (
+                       CARD_INTENTS,
+                       CARNIVAL_INTENTS,
+                       DEPARTMENT_INTENTS,
+                       DICE_INTENTS,
+                       EMPIRE_INTENTS,
+                       GUILD_INTENTS,
+                       LIFE_INTENTS,
+                       SEASONAL_INTENTS,
+                       TOURNAMENT_INTENTS,
+                       DepartmentHub,
+                       all_catalog_entries,
+                       card_catalog_entries,
+                       carnival_catalog_entries,
+                       department_catalog_entries,
+                       dice_catalog_entries,
+                       empire_catalog_entries,
+                       guild_catalog_entries,
+                       life_catalog_entries,
+                       resolve_department_command,
+                       resolve_departments,
+                       seasonal_catalog_entries,
+                       tournament_catalog_entries,
+)
+from .engine import Arena, ArenaError
+from .events import (
+                       advance_events,
+                       calendar_anchors,
+                       culture_profile,
+                       generate_event,
+                       novelty_score,
+                       validate_candidate,
+)
+from .festival import (
+                       FESTIVAL_COMMAND_INTENTS,
+                       design_audit,
+                       generate_festival_month,
+                       generate_world_map,
+                       world_chronicle,
+)
+from .guilds import (
+                       GUILD_COMMAND_INTENTS,
+                       GuildError,
+                       GuildHall,
+                       audit_guilds,
+                       declared_guild_commands,
+                       generate_charter,
+                       generate_quest_board,
+                       guild_integrator_bundle,
+                       resolve_guild_policy,
+)
+from .justice import Justice
+from .land import LandOffice
+from .life_sim import LIFE_SIM_INTENTS, LifeSim, generate_life_world
+from .living import advance_living, headline_novelty, living_effects, living_snapshot, news_feed
+from .markets import MarketEngine
+from .menus import (
+                       COMMAND_INTENTS,
+                       MENUS,
+                       build_menu,
+                       declared_commands,
+                       parse_reply,
+                       render_numbered,
+                       render_telegram,
+                       render_whatsapp,
+)
+from .quests import QuestBook
+from .scheduling import (
+                       ARENA_TICK_BACKSTOP_JOB,
+                       ARENA_TICK_JOB,
+                       ARENA_TICK_TOOL,
+                       catch_up_plan,
+                       dry_run_plan,
+                       ensure_arena_tick_jobs,
+                       plan_tick_batch,
+                       run_tick_batch,
+                       tenant_daily_spec,
+                       tick_job_specs,
+                       tick_slot,
+)
+from .seasonal import (
+                       SEASONAL_COMMAND_INTENTS,
                        SEASONAL_DEEP_COMMAND_INTENTS,
-                       SeasonalError, SeasonalGrounds,
+                       SeasonalError,
+                       SeasonalGrounds,
                        audit_seasonal,
                        christmas_eve_carnival,
                        declared_seasonal_commands,
                        declared_seasonal_deep_commands,
-                       seasonal_integrator_bundle)
-from .tick_hooks import (ArenaDepartments, EconomyBinding,
-                         claim_and_pay,
-                         build_departments, career_slice,
-                         carnival_snapshot_path,
-                         departments_for, guild_snapshot_path,
-                         life_snapshot_path,
-                         load_carnival_snapshot,
-                         load_guild_snapshot,
-                         load_life_snapshot,
-                         publish_carnival_hooks,
-                         publish_guild_hooks,
-                         publish_seasonal_hooks, quest_slice,
-                         run_department_ticks,
-                         save_carnival_snapshot,
-                         save_guild_snapshot,
-                         save_life_snapshot,
-                         seasonal_snapshot_path,
-                         load_seasonal_snapshot,
-                         save_seasonal_snapshot)
+                       seasonal_integrator_bundle,
+)
+from .snapshots import SnapshotCorrupt, SnapshotStore, regenerate_packet, snapshot_world
+from .tick_hooks import (
+                       ArenaDepartments,
+                       EconomyBinding,
+                       build_departments,
+                       career_slice,
+                       carnival_snapshot_path,
+                       claim_and_pay,
+                       departments_for,
+                       guild_snapshot_path,
+                       life_snapshot_path,
+                       load_carnival_snapshot,
+                       load_guild_snapshot,
+                       load_life_snapshot,
+                       load_seasonal_snapshot,
+                       publish_carnival_hooks,
+                       publish_guild_hooks,
+                       publish_seasonal_hooks,
+                       quest_slice,
+                       run_department_ticks,
+                       save_carnival_snapshot,
+                       save_guild_snapshot,
+                       save_life_snapshot,
+                       save_seasonal_snapshot,
+                       seasonal_snapshot_path,
+)
+from .today import (
+                       LIVING_DAY_COMMAND_INTENTS,
+                       ClaimLedger,
+                       contrast_ratio,
+                       generate_journey,
+                       living_day_packet,
+                       poster_packet,
+)
+from .tournament import (
+                       TOURNAMENT_COMMAND_INTENTS,
+                       TournamentError,
+                       TournamentHall,
+                       audit_tournament,
+                       declared_tournament_commands,
+                       generate_championship,
+                       resolve_tournament_policy,
+                       tournament_integrator_bundle,
+)
+from .vaults import Vaults
+from .wave46_saga import (
+                       SAGA_COMMAND_INTENTS,
+                       advance_saga,
+                       choose_stance,
+                       declared_saga_commands,
+                       dispatch_saga,
+                       generate_saga,
+                       npc_greeting,
+                       npc_memory_view,
+                       reputation_view,
+                       resolve_saga_policy,
+                       saga_department_brief,
+                       saga_menu_payloads,
+                       saga_view,
+                       title_for,
+)
+from .world import World
 
 __all__ = [
     "ArenaDepartments", "EconomyBinding", "build_departments",

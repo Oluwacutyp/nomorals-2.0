@@ -63,10 +63,19 @@ from typing import Any, Callable
 
 from ..community.group_economy import GroupEconomy
 from .justice import (
-    JusticeError, _Refuse, _TenantStore, _a, _authority,
-    _clean_text, _council_seats, _member_key, _notify,
-    _require_admin, _require_key, _require_role, _fp,
-    normalize_role, parse_button, render_buttons)
+    _a,
+    _authority,
+    _clean_text,
+    _fp,
+    _member_key,
+    _notify,
+    _Refuse,
+    _require_key,
+    _require_role,
+    _TenantStore,
+    parse_button,
+    render_buttons,
+)
 
 __all__ = ["Vaults", "VAULT_MENUS", "DEFAULT_VAULT_CONFIG",
            "fee_for"]

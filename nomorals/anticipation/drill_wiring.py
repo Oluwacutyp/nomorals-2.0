@@ -301,8 +301,9 @@ class ProofStore:
                         data.get("proofs"), dict):
                     raise ValueError("proof store wrong shape")
             except Exception as exc:  # unreadable is not empty
-                from ..core.storeguard import quarantine_file
                 import logging
+
+                from ..core.storeguard import quarantine_file
                 try:
                     q = quarantine_file(
                         self.path, site="anticipation.drill_proofs",
@@ -376,8 +377,7 @@ def _p_duplicate(tmp: Path) -> ProbeResult:
     # Durable leg executed (wave 62): conversation claim ledger on
     # a real tmp DB; a second ledger instance (twin surface) over
     # the same store must stand down, clean keys still claim.
-    from ..agents.partner.command_claims import (
-        DurableConversationClaimLedger)
+    from ..agents.partner.command_claims import DurableConversationClaimLedger
     from ..core.idempotency_keys import derive_idempotency_key
     db = _durable_db(tmp, "claims.db")
     try:
@@ -440,7 +440,7 @@ def _p_fanout() -> ProbeResult:
 
 
 def _p_cross_tenant() -> ProbeResult:
-    from ..community.tenancy import TenantScope, TenantIsolationError
+    from ..community.tenancy import TenantIsolationError, TenantScope
     backing: dict[str, Any] = {}
     a, b = TenantScope("tg:group-a", backing), \
         TenantScope("tg:group-b", backing)
@@ -495,8 +495,7 @@ def _p_identity() -> ProbeResult:
 
 
 def _p_deputy() -> ProbeResult:
-    from ..core.hijack_guard import (DelegatedWrite, OwnerScope,
-                                     check_write)
+    from ..core.hijack_guard import DelegatedWrite, OwnerScope, check_write
     scope = OwnerScope("edit the report",
                        allowed_prefixes=("workspace/report",))
     clean = check_write(scope, DelegatedWrite(
@@ -514,8 +513,9 @@ def _p_deputy() -> ProbeResult:
 
 
 def _p_wedged() -> ProbeResult:
-    from ..core.progress import ProgressLedger
     import threading as _t
+
+    from ..core.progress import ProgressLedger
     led = ProgressLedger()
     ident = _t.get_ident()
     led.register(ident, unit="rows", total=100)
@@ -603,9 +603,7 @@ def _p_ordering() -> ProbeResult:
 
 
 def _p_retry_storm() -> ProbeResult:
-    from ..core.retry import (RetryBudgetRegistry,
-                              reset_shared_retry_budgets,
-                              shared_retry_budget)
+    from ..core.retry import RetryBudgetRegistry, reset_shared_retry_budgets, shared_retry_budget
     from ..social.chat.send_retry import get_retry_budget
     # Shared registry: every caller of one dependency, one bucket.
     registry = RetryBudgetRegistry(retry_ratio=0.1, min_tokens=20.0)
@@ -653,10 +651,15 @@ def _p_false_ack() -> ProbeResult:
 
 
 def _p_clock() -> ProbeResult:
-    from ..core.clock import (SCHEDULING_DEPARTMENTS, FakeClock,
-                              SystemClock, classify_clock_line,
-                              clock_inventory, deadline_after,
-                              remaining)
+    from ..core.clock import (
+        SCHEDULING_DEPARTMENTS,
+        FakeClock,
+        SystemClock,
+        classify_clock_line,
+        clock_inventory,
+        deadline_after,
+        remaining,
+    )
     fake = FakeClock(start=1000.0)
     deadline = deadline_after(60, clock=fake)
     fake.skew_wall(-3600)         # wall jumps back an hour (NTP)
@@ -694,7 +697,7 @@ def _p_clock() -> ProbeResult:
 
 
 def _p_resource() -> ProbeResult:
-    from ..core.lanes import BACKGROUND, INTERACTIVE, LaneFull
+    from ..core.lanes import BACKGROUND, LaneFull
     ex = _lane_executor(workers=1, interactive_reserve=0,
                         max_pending={BACKGROUND: 2})
     gate = threading.Event()
@@ -719,9 +722,10 @@ def _p_resource() -> ProbeResult:
 
 def _p_schema(tmp: Path) -> ProbeResult:
     # One payload-contract validator (wave 62) + storeguard leg.
+    import logging
+
     from ..core.contracts import Contract, Field, validate_payload
     from ..core.storeguard import read_json_file
-    import logging
     contract = Contract("drill_message", {
         "kind": Field("str", enum=("send", "edit")),
         "chat_key": Field("str", allow_empty=False),
@@ -757,6 +761,7 @@ def _p_race() -> ProbeResult:
 def _p_poison() -> ProbeResult:
     # Shared intake guard (bytes AND depth) at real intakes.
     import gzip
+
     from ..core.decoder import analyze
     from ..core.http import HttpResponse
     from ..core.intake import IntakeLimits, check_intake
@@ -881,8 +886,7 @@ def _p_irreversible() -> ProbeResult:
 
 
 def _p_audience() -> ProbeResult:
-    from ..community.member_registry import (
-        BotApiLimitedRosterAdapter, CallableRosterAdapter)
+    from ..community.member_registry import BotApiLimitedRosterAdapter, CallableRosterAdapter
     full = CallableRosterAdapter(
         lambda gk: [{"user_id": "speaker"}, {"user_id": "silent-1"}])
     fetch = full.fetch_roster("tg:group-a")
@@ -897,11 +901,14 @@ def _p_audience() -> ProbeResult:
 
 
 def _p_deploy(tmp: Path) -> ProbeResult:
-    from ..agents.partner.command_claims import (check_peer_stamp,
-                                                 claim_build_stamp)
-    from ..version import (build_deploy_manifest, component_census,
-                           register_all_components,
-                           verify_deploy_manifest, verify_handshake)
+    from ..agents.partner.command_claims import check_peer_stamp, claim_build_stamp
+    from ..version import (
+        build_deploy_manifest,
+        component_census,
+        register_all_components,
+        verify_deploy_manifest,
+        verify_handshake,
+    )
     # All-components registration on the real tree: census derived
     # from the filesystem, every component stamped, peer missing
     # any one component named incompatible.
@@ -956,8 +963,7 @@ def _p_deploy(tmp: Path) -> ProbeResult:
 
 
 def _p_quota() -> ProbeResult:
-    from ..core.egress import (ActionLeg, EgressClient, EgressDenied,
-                               EgressToken)
+    from ..core.egress import ActionLeg, EgressClient, EgressDenied, EgressToken
 
     class _Registry:
         def record_issuance(self, *a, **kw):
@@ -1001,8 +1007,7 @@ def _p_quota() -> ProbeResult:
 def _p_replay(tmp: Path) -> ProbeResult:
     # Durable ledger executed across a real restart (wave 62):
     # claim, close, reopen the same tmp DB, replay must stand down.
-    from ..agents.partner.command_claims import (
-        DurableCommandClaimLedger)
+    from ..agents.partner.command_claims import DurableCommandClaimLedger
     db = _durable_db(tmp, "replay.db")
     try:
         ledger = DurableCommandClaimLedger(db, window_s=3600)
@@ -1362,8 +1367,7 @@ class LiveDrillWiring:
         # Self-evolution feed: generate+teach a focused curriculum
         # for exactly the missed mechanism (discriminative learning).
         try:
-            from .self_evolution import (generate_curriculum,
-                                         teach_generated)
+            from .self_evolution import generate_curriculum, teach_generated
             plan = generate_curriculum(seed=61, count=12,
                                        focus=[mechanism])
             event["self_evolution"] = teach_generated(

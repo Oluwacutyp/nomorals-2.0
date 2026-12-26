@@ -45,18 +45,23 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..community.department import safe_group_stem
-from ..community.group_economy import (
-    CURRENCY_DISCLAIMER, GroupEconomy, canonical_member_key)
+from ..community.group_economy import CURRENCY_DISCLAIMER, GroupEconomy, canonical_member_key
 from ..community.tenancy import Principal, can, tenant_id_of
+from .board import CHANCE_CARDS, JAIL_INDEX, board_for, owns_set, render_board, rent_for
 from .clock import local_date, phase_at, window_label
 from .config import (
-    ASSETS, BOTTLES, HEIST_ROLES, HEIST_TARGETS, JOB_LADDER,
-    PRESETS, PROPERTIES, format_money, resolve_config,
-    validate_patch)
-from .menus import build_menu, parse_reply, render_numbered, \
-    render_telegram, render_whatsapp
-from .board import JAIL_INDEX, CHANCE_CARDS, board_for, \
-    owns_set, rent_for, render_board
+    ASSETS,
+    BOTTLES,
+    HEIST_ROLES,
+    HEIST_TARGETS,
+    JOB_LADDER,
+    PRESETS,
+    PROPERTIES,
+    format_money,
+    resolve_config,
+    validate_patch,
+)
+from .menus import build_menu, parse_reply, render_numbered, render_telegram, render_whatsapp
 
 __all__ = ["Arena", "ArenaError", "CORE_QUEST_EVENTS",
            "quest_events_for"]
@@ -3232,9 +3237,7 @@ class Arena:
         hook output is reported even when the core slot was
         already claimed.  One department's failure is isolated
         in ``hook_errors``; the rest of the world still ticks."""
-        from .tick_hooks import (run_department_ticks,
-                                 tick_base_op,
-                                 world_season_reset_hook)
+        from .tick_hooks import run_department_ticks, tick_base_op, world_season_reset_hook
         moment = float(now if now is not None else time.time())
         base_op = tick_base_op(tenant, op_id, slot)
         # a tenant that disabled the arena disabled its
@@ -3324,9 +3327,7 @@ class Arena:
             notify: list[dict[str, Any]] = []
             catch_up = None
             if slot is not None:
-                from .scheduling import (DEFAULT_INTERVAL_S,
-                                         catch_up_plan,
-                                         claim_tick_slot)
+                from .scheduling import DEFAULT_INTERVAL_S, catch_up_plan, claim_tick_slot
                 interval = float(interval_s or DEFAULT_INTERVAL_S)
                 catch_up = catch_up_plan(state, moment,
                                          interval_s=interval)
@@ -3626,8 +3627,7 @@ class Arena:
     def living_events(self, tenant: str, *,
                       now: float | None = None) -> dict[str, Any]:
         def fn(state, cfg, moment):
-            from .events import (active_events, calendar_anchors,
-                                 culture_profile, merged_effects)
+            from .events import active_events, calendar_anchors, culture_profile, merged_effects
             today = local_date(cfg["timezone"], moment)
             return {"ok": True,
                     "active": active_events(state, moment),

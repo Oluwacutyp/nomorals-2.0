@@ -466,8 +466,7 @@ def parse_reply(text: Any, menu: Menu) -> str | None:
         # bound wire id: the registry owns resolution/binding;
         # a plain tail names the menu action, an indirect tail
         # (~<index>, long ids) resolves through the registration
-        from ..social.chat.interactive import (
-            resolve_wire_action_id)
+        from ..social.chat.interactive import resolve_wire_action_id
         action_id = resolve_wire_action_id(raw)
         action_id = LEGACY_ACTION_IDS.get(action_id, action_id)
         if action_id in menu.action_ids():

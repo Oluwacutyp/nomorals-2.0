@@ -79,9 +79,14 @@ import time
 from typing import Any, Callable, Iterable
 
 from ..community.group_economy import canonical_member_key
-from .wave46_saga import (SAGA_COMMAND_INTENTS, advance_saga,
-                          dispatch_saga, ensure_saga_slice,
-                          saga_menu_payloads, saga_view)
+from .wave46_saga import (
+    SAGA_COMMAND_INTENTS,
+    advance_saga,
+    dispatch_saga,
+    ensure_saga_slice,
+    saga_menu_payloads,
+    saga_view,
+)
 
 __all__ = [
     "SAGA_KINDS", "SAGA_MENU_KINDS", "SAGA_VERBS",
@@ -589,8 +594,7 @@ def _action_from_text(text: str,
         return None
     bare = raw.lstrip("/")
     if bare.startswith("ix:"):
-        from ..social.chat.interactive import (
-            resolve_wire_action_id)
+        from ..social.chat.interactive import resolve_wire_action_id
         action_id = resolve_wire_action_id(bare)
         if _SAGA_ACTION_RE.match(action_id):
             return action_id

@@ -44,23 +44,40 @@ import re
 import shlex
 from typing import Any, Iterable
 
-from .config import ASSETS, BOTTLES, HEIST_ROLES, HEIST_TARGETS, \
-    JOB_LADDER, PROPERTIES
-from .fun import (FUN_COMMAND_INTENTS, ArenaFunEngine,
-                  daily_delight_packet, grade_minigame,
-                  minigame_card, streak_celebration,
-                  streak_progress)
-from .fun_deeper import (DEEPER_COMMAND_INTENTS, CoopQuest,
-                         font_specimen, generate_coop_quest,
-                         generate_duel, generate_season)
-from .festival import (FESTIVAL_COMMAND_INTENTS, design_audit,
-                       generate_festival_month, generate_world_map,
-                       world_chronicle)
-from .snapshots import SnapshotStore
-from .today import (LIVING_DAY_COMMAND_INTENTS, ClaimLedger,
-                    generate_journey, living_day_packet,
-                    poster_packet)
+from .config import ASSETS, BOTTLES, HEIST_ROLES, HEIST_TARGETS, JOB_LADDER, PROPERTIES
+from .festival import (
+    FESTIVAL_COMMAND_INTENTS,
+    design_audit,
+    generate_festival_month,
+    generate_world_map,
+    world_chronicle,
+)
+from .fun import (
+    FUN_COMMAND_INTENTS,
+    ArenaFunEngine,
+    daily_delight_packet,
+    grade_minigame,
+    minigame_card,
+    streak_celebration,
+    streak_progress,
+)
+from .fun_deeper import (
+    DEEPER_COMMAND_INTENTS,
+    CoopQuest,
+    font_specimen,
+    generate_coop_quest,
+    generate_duel,
+    generate_season,
+)
 from .menus import COMMAND_INTENTS, MENUS
+from .snapshots import SnapshotStore
+from .today import (
+    LIVING_DAY_COMMAND_INTENTS,
+    ClaimLedger,
+    generate_journey,
+    living_day_packet,
+    poster_packet,
+)
 
 #: Wave 36/37/38/39 fun intents join the catalog (integrator
 #: wiring): 43 living-world + 6 fun + 4 deeper + 4 festival

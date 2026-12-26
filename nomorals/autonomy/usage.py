@@ -20,6 +20,7 @@ given; without a path the tracker is in-memory.
 
 from __future__ import annotations
 
+import json
 import os
 import threading
 import time
@@ -28,7 +29,6 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .unified import atomic_write_json
-import json
 
 __all__ = ["UsageTracker"]
 

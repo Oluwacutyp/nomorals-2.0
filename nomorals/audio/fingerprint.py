@@ -47,10 +47,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
-from ..core.logging_setup import get_logger
-
 from .caps import cap, cap_int, subprocess_timeout
 from .failures import record_failure
+from ..core.logging_setup import get_logger
 
 _log = logging.getLogger(__name__)
 

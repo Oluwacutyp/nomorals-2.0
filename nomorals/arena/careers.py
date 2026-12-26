@@ -67,8 +67,14 @@ from ..community.tenancy import tenant_id_of
 from .clock import local_date, phase_at, window_label
 from .config import JOB_LADDER, resolve_config
 from .menus import Menu, MenuAction
-from .quests import (CreditFn, QuestBook, Refuse, ensure_state,
-                     menu_payloads, quest_menu, run_receipt_op)
+from .quests import (
+    CreditFn,
+    QuestBook,
+    Refuse,
+    ensure_state,
+    menu_payloads,
+    run_receipt_op,
+)
 
 __all__ = [
     "DEFAULT_CAREER_POLICY", "resolve_career_policy",

@@ -22,8 +22,7 @@ from dataclasses import dataclass, field
 from typing import Any, Iterable, Iterator
 
 from ..core.lanes import IDLE_CATEGORIES
-from .scenarios import (DIMENSIONS, MECHANISMS, Scenario,
-                        enumerate_scenarios)
+from .scenarios import DIMENSIONS, MECHANISMS, Scenario, enumerate_scenarios
 from .world import ActionSpec, WorldModel
 
 __all__ = ["PreMortem", "PreparedMitigation", "AnticipationEngine"]
