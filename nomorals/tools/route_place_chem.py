@@ -57,6 +57,13 @@ invented:
   returned; a clean alternative MOTIS did not return is
   invisible here, and all-disrupted/empty is named honestly,
   never invented service.
+- ``transit_reroute_watch`` — one poll of ``transit_reroute``
+  compared against a caller-supplied previous receipt/snapshot:
+  named change events (best_changed, arrival_slipped,
+  watched_cancelled, new_alert, recovered, no_change,
+  rung_down), a hash receipt binding spec + previous + current,
+  caller-owned watch state (no persistence claimed, delivery is
+  receipt-only, no external send).
 - ``isochrone`` — reachability contours by deterministic local
   computation over one OSRM table request: sampled grid durations,
   per-contour reachable cells, cell-count area estimate, compass
@@ -114,7 +121,7 @@ ACTIONS = ("status", "sources", "geocode", "reverse", "places",
            "route", "matrix", "nearest", "transit_route",
            "transit_stops", "transit_departures",
            "transit_alerts", "transit_vehicles", "transit_trip",
-           "transit_reroute",
+           "transit_reroute", "transit_reroute_watch",
            "isochrone",
            "reachable", "element", "compound",
            "formula", "molar_mass", "constants", "convert",
@@ -149,6 +156,11 @@ _SOURCES = {
     "transit_reroute": "local disruption scoring over "
                        "Transitous MOTIS plan pool (GTFS + "
                        "GTFS-RT alerts, keyless)",
+    "transit_reroute_watch": "local change comparison over "
+                       "transit_reroute polls vs caller-owned "
+                       "previous receipt/snapshot (Transitous "
+                       "MOTIS pool, keyless; receipt-only "
+                       "delivery, no external send)",
     "isochrone": "local sampled-grid hull over OSRM table",
     "reachable": "local composition over Overpass + OSRM table",
     "element": "local periodic table (standard atomic weights)",
@@ -2063,6 +2075,663 @@ def _transit_reroute(origin_pt: tuple, dest_pt: tuple,
                  "rung; scoring/filtering derived locally")}
 
 
+
+# ── transit reroute watch: caller-owned change detection ─────────
+# One poll of the transit_reroute organ compared against a
+# caller-supplied previous receipt/snapshot. The organ keeps no
+# watch state: persistence is the caller's, delivery is the
+# receipt in this response only (no external send is made or
+# claimed), and a hash receipt binds spec + previous + current
+# snapshot + emitted events so the next poll can prove what it
+# compared against. Absence from the MOTIS pool is named as
+# absence, never upgraded to a cancellation; empty,
+# all-disrupted, and rung-down are three distinct named states.
+MAX_WATCH_PREVIOUS_CHARS = 200_000
+MAX_WATCH_WINDOW_S = 48 * 3600
+MAX_WATCH_THRESHOLD_MINUTES = 1440
+MAX_WATCH_SNAPSHOT_ENTRIES = 200
+WATCH_EVENTS = ("best_changed", "arrival_slipped",
+                "watched_cancelled", "new_alert", "recovered",
+                "no_change", "rung_down",
+                "baseline_established")
+_WATCH_DELIVERY = "receipt_only_no_external_send"
+_SEVERITY_RANK = {None: 0, "UNKNOWN_SEVERITY": 0, "INFO": 1,
+                  "WARNING": 2, "SEVERE": 3}
+_CANCEL_REASON_KINDS = frozenset({
+    "leg_cancelled_by_feed", "cancelled_trip",
+    "cancelled_route", "cancelled_stop"})
+
+
+def _watch_prov(note: str) -> dict[str, Any]:
+    # Snapshot provenance carries no retrieved_at: the snapshot
+    # is hashed into the receipt, and identical polls must hash
+    # identically. The full current_reroute rows keep timed
+    # provenance; the receipt carries issued_at_epoch outside
+    # the hash.
+    return {"organ": "route_place_chem",
+            "action": "transit_reroute_watch",
+            "source": _SOURCES["transit_reroute_watch"],
+            "note": note}
+
+
+def _canonical_hash(obj: Any) -> str:
+    import hashlib
+    raw = json.dumps(obj, sort_keys=True,
+                     separators=(",", ":"),
+                     ensure_ascii=False, default=str)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _parse_watch_time(name: str, value: Any) -> str | dict:
+    """Timezone-aware ISO8601 or a named refusal. Watch times
+    are never defaulted and never naive: a change comparison
+    across an ambiguous local time is meaningless."""
+    import datetime
+    if not isinstance(value, str) or not value.strip():
+        return _bad(f"{name} is required as ISO8601 with a "
+                    "timezone (Z or +HH:MM)")
+    text = value.strip()
+    if len(text) > 40:
+        return _bad(f"{name} must be <= 40 chars ISO8601")
+    try:
+        parsed = datetime.datetime.fromisoformat(
+            text.replace("Z", "+00:00"))
+    except ValueError:
+        return _bad(f"{name} {text!r} is not ISO8601; use "
+                    "2026-12-28T10:00:00Z")
+    if parsed.tzinfo is None:
+        return _bad(f"{name} must carry a timezone (Z or "
+                    "+HH:MM); a naive local time is ambiguous")
+    return parsed.astimezone(
+        datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _tz_aware(value: Any) -> bool:
+    import datetime
+    if not isinstance(value, str) or not value:
+        return False
+    try:
+        parsed = datetime.datetime.fromisoformat(
+            value.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return parsed.tzinfo is not None
+
+
+def _itinerary_identity(itin: dict) -> dict[str, Any]:
+    legs = []
+    routes, trips = [], []
+    for leg in itin.get("legs") or []:
+        legs.append([
+            leg.get("mode"), leg.get("route_short_name"),
+            leg.get("route_id"), leg.get("trip_id"),
+            leg.get("scheduled_start_time")
+            or leg.get("start_time"),
+            (leg.get("from") or {}).get("stop_id")
+            or (leg.get("from") or {}).get("name"),
+            (leg.get("to") or {}).get("stop_id")
+            or (leg.get("to") or {}).get("name")])
+        if leg.get("route_short_name"):
+            routes.append(leg["route_short_name"])
+        if leg.get("trip_id"):
+            trips.append(leg["trip_id"])
+    return {
+        "identity_hash": _canonical_hash(legs),
+        "label": "+".join(routes) if routes else "walk",
+        "routes": routes, "trip_ids": trips,
+        "departure": itin.get("start_time"),
+        "arrival": itin.get("end_time")}
+
+
+def _snapshot_from_reroute(reroute: dict,
+                           window_end_epoch: float | None,
+                           derived_note: str) -> dict[str, Any]:
+    alternatives = reroute.get("alternatives") or []
+    excluded = reroute.get("excluded") or []
+    within, outside = [], 0
+    for row in alternatives:
+        dep = _iso_to_epoch(
+            (row.get("itinerary") or {}).get("start_time"))
+        if window_end_epoch is not None and (
+                dep is None or dep > window_end_epoch):
+            outside += 1
+        else:
+            within.append(row)
+    best = None
+    if within:
+        row = within[0]
+        ident = _itinerary_identity(row["itinerary"])
+        score = row.get("score") or {}
+        best = {**ident,
+                "score_s": score.get("score_s"),
+                "max_leg_delay_s":
+                    score.get("max_leg_delay_s"),
+                "disrupted_named":
+                    bool(row.get("disrupted_named")),
+                "rank": row.get("rank"),
+                "arrival_timezone_absent_named":
+                    not _tz_aware(ident["arrival"]),
+                "provenance": _watch_prov(derived_note)}
+    excluded_rows, disrupted_rows, pool_rows = [], [], []
+    for row in alternatives + excluded:
+        ident = _itinerary_identity(row["itinerary"])
+        reasons = [r for leg in row.get("disrupted_legs") or []
+                   for r in leg.get("reasons") or []]
+        pool_rows.append({
+            "identity_hash": ident["identity_hash"],
+            "label": ident["label"],
+            "routes": ident["routes"],
+            "trip_ids": ident["trip_ids"],
+            "excluded_named": row in excluded,
+            "provenance": _watch_prov(derived_note)})
+        if reasons:
+            disrupted_rows.append({
+                "identity_hash": ident["identity_hash"],
+                "label": ident["label"],
+                "routes": ident["routes"],
+                "trip_ids": ident["trip_ids"],
+                "excluded_named": row in excluded,
+                "reason_kinds": [r.get("kind")
+                                 for r in reasons],
+                "reasons": reasons,
+                "provenance": _watch_prov(derived_note)})
+    for row in excluded:
+        ident = _itinerary_identity(row["itinerary"])
+        excluded_rows.append({
+            "identity_hash": ident["identity_hash"],
+            "label": ident["label"],
+            "routes": ident["routes"],
+            "trip_ids": ident["trip_ids"],
+            "arrival": ident["arrival"],
+            "provenance": _watch_prov(derived_note)})
+    alerts: dict[str, dict] = {}
+    rows = list(alternatives) + list(excluded)
+    if reroute.get("baseline"):
+        rows.append(reroute["baseline"])
+    for row in rows:
+        for leg in (row.get("itinerary") or {}).get(
+                "legs") or []:
+            for alert in leg.get("alerts") or []:
+                key = _canonical_hash([
+                    alert.get("code"),
+                    alert.get("header_text"),
+                    alert.get("description_text"),
+                    alert.get("effect"),
+                    alert.get("severity_level")])
+                if key not in alerts:
+                    alerts[key] = {
+                        "alert_key": key,
+                        "code": alert.get("code"),
+                        "severity_level":
+                            alert.get("severity_level"),
+                        "severity_absent_named": bool(
+                            alert.get(
+                                "severity_absent_named")),
+                        "effect": alert.get("effect"),
+                        "header_text":
+                            alert.get("header_text"),
+                        "provenance": _watch_prov(
+                            derived_note)}
+    baseline = reroute.get("baseline")
+    baseline_ident = (_itinerary_identity(baseline["itinerary"])
+                      if baseline else None)
+    return {
+        "best": best,
+        "best_outside_window_named": bool(
+            alternatives and not within),
+        "alternatives_outside_window_named": outside,
+        "excluded_identities": sorted(
+            r["identity_hash"] for r in excluded_rows),
+        "excluded_rows": excluded_rows,
+        "disrupted_rows": disrupted_rows,
+        "pool_rows": pool_rows,
+        "alerts": [alerts[k] for k in sorted(alerts)],
+        "pool_itineraries_named":
+            reroute.get("pool_itineraries_named"),
+        "empty_named": bool(reroute.get("empty_named")),
+        "all_disrupted_named": bool(
+            reroute.get("all_disrupted_named")),
+        "baseline_identity_hash": (
+            baseline_ident["identity_hash"]
+            if baseline_ident else None),
+        "baseline_arrival": (
+            baseline_ident["arrival"]
+            if baseline_ident else None),
+        "provenance": _watch_prov(derived_note)}
+
+
+def _validate_snapshot(snapshot: Any) -> dict | None:
+    """None when valid, else the bad_input refusal. Caller
+    snapshots are untrusted input: caps and timezone-aware
+    times are enforced named, never repaired silently."""
+    if not isinstance(snapshot, dict):
+        return _bad("previous snapshot must be an object")
+    best = snapshot.get("best")
+    if best is not None:
+        if not isinstance(best, dict):
+            return _bad("previous snapshot best must be an "
+                        "object or null")
+        for field in ("arrival", "departure"):
+            value = best.get(field)
+            if value is not None and not _tz_aware(value):
+                return _bad(
+                    f"previous snapshot best {field} must "
+                    "carry a timezone (Z or +HH:MM), got "
+                    f"{value!r}")
+    for field in ("excluded_identities", "excluded_rows",
+                  "disrupted_rows", "pool_rows", "alerts"):
+        value = snapshot.get(field) or []
+        if not isinstance(value, list) or \
+                len(value) > MAX_WATCH_SNAPSHOT_ENTRIES:
+            return _bad(
+                f"previous snapshot {field} must be a list "
+                f"of <= {MAX_WATCH_SNAPSHOT_ENTRIES} entries "
+                "(refused, not truncated)")
+    return None
+
+
+def _parse_previous(previous: Any) -> tuple:
+    """(snapshot, previous_hash, previous_spec, present,
+    previous_rung_down, error). Accepts a watch receipt, a
+    whole previous watch result, a transit_reroute result, or
+    a bare snapshot, as a dict or a JSON string."""
+    if previous is None or (isinstance(previous, str)
+                            and not previous.strip()):
+        return None, None, None, False, False, None
+    obj = previous
+    if isinstance(previous, str):
+        if len(previous) > MAX_WATCH_PREVIOUS_CHARS:
+            return (None, None, None, True, False, _bad(
+                f"previous must be <= "
+                f"{MAX_WATCH_PREVIOUS_CHARS} chars (refused, "
+                "not truncated)"))
+        try:
+            obj = json.loads(previous)
+        except ValueError:
+            return (None, None, None, True, False, _bad(
+                "previous must be a JSON string carrying a "
+                "watch receipt/snapshot or a transit_reroute "
+                "result"))
+    if not isinstance(obj, dict):
+        return (None, None, None, True, False, _bad(
+            "previous must be an object or JSON string"))
+    if len(json.dumps(obj, default=str)) \
+            > MAX_WATCH_PREVIOUS_CHARS:
+        return (None, None, None, True, False, _bad(
+            f"previous must be <= {MAX_WATCH_PREVIOUS_CHARS} "
+            "chars serialised (refused, not truncated)"))
+    previous_hash = _canonical_hash(obj)
+    receipt = obj.get("receipt") if obj.get("action") == \
+        "transit_reroute_watch" else obj
+    if isinstance(receipt, dict) and \
+            receipt.get("receipt_hash"):
+        expected = _canonical_hash({
+            "spec": receipt.get("spec"),
+            "previous_hash": receipt.get("previous_hash"),
+            "snapshot": receipt.get("snapshot"),
+            "event_names": receipt.get("event_names")})
+        if expected != receipt["receipt_hash"]:
+            return (None, None, None, True, False, _bad(
+                "previous receipt hash mismatch: the receipt "
+                "does not bind its spec/previous/snapshot/"
+                "events (tampered or mismatched receipt "
+                "refused named)"))
+        snapshot = receipt.get("snapshot")
+        if snapshot is not None:
+            error = _validate_snapshot(snapshot)
+            if error:
+                return (None, None, None, True, False, error)
+        return (snapshot, previous_hash, receipt.get("spec"),
+                True, bool(receipt.get("rung_down_named")),
+                None)
+    if obj.get("action") == "transit_reroute" and \
+            "alternatives" in obj:
+        snapshot = _snapshot_from_reroute(
+            obj, None,
+            "derived from caller-supplied previous "
+            "transit_reroute result")
+        return snapshot, previous_hash, None, True, False, None
+    if "best" in obj or "excluded_identities" in obj:
+        error = _validate_snapshot(obj)
+        if error:
+            return (None, None, None, True, False, error)
+        return obj, previous_hash, None, True, False, None
+    return (None, None, None, True, False, _bad(
+        "previous is not a watch receipt, a "
+        "transit_reroute_watch result, a transit_reroute "
+        "result, or a snapshot with best/excluded_identities"))
+
+
+def _watch_finish(spec: dict, previous: tuple,
+                  reroute: dict | None, rung_error: str | None,
+                  now: float) -> dict[str, Any]:
+    (prev_snapshot, previous_hash, prev_spec, present,
+     prev_rung_down, _error) = previous
+    thresholds = spec["thresholds"]
+    window_end_epoch = _iso_to_epoch(
+        spec.get("depart_window_end"))
+    current = None
+    if reroute is not None:
+        current = _snapshot_from_reroute(
+            reroute, window_end_epoch,
+            "derived from this poll's transit_reroute pool")
+    events: list[dict[str, Any]] = []
+
+    def emit(name: str, **detail: Any) -> None:
+        events.append({"event": name, **detail,
+                       "provenance": _watch_prov(
+                           "change comparison over caller-"
+                           "supplied previous vs this poll")})
+
+    new_alerts_below = 0
+    watched_status: list[dict[str, Any]] = []
+    if rung_error is not None:
+        # Rung failure is its own named state: no comparison is
+        # claimed, no_change is never emitted here, and the
+        # previous best is carried named so the caller can see
+        # what remains unrefreshed.
+        emit("rung_down", error=rung_error,
+             previous_best_carried_named=(
+                 (prev_snapshot or {}).get("best")),
+             comparison_claimed_named=False)
+    elif not present or prev_snapshot is None:
+        if prev_rung_down and current and current["best"]:
+            emit("recovered",
+                 detail="previous poll was rung_down; this "
+                        "poll returned a best alternative",
+                 current_best=current["best"])
+        else:
+            emit("baseline_established",
+                 detail="no comparable previous snapshot; "
+                        "this receipt is the baseline the "
+                        "caller stores for the next poll",
+                 previous_present_named=present)
+    else:
+        prev_best = prev_snapshot.get("best")
+        curr_best = current["best"]
+        prev_id = (prev_best or {}).get("identity_hash")
+        curr_id = (curr_best or {}).get("identity_hash")
+        if prev_id != curr_id:
+            emit("best_changed",
+                 previous_best=prev_best,
+                 current_best=curr_best,
+                 previous_empty_named=bool(
+                     prev_snapshot.get("empty_named")),
+                 previous_all_disrupted_named=bool(
+                     prev_snapshot.get(
+                         "all_disrupted_named")),
+                 current_empty_named=current["empty_named"],
+                 current_all_disrupted_named=
+                     current["all_disrupted_named"])
+        # Arrival slip and/or best-delay breach.
+        slip_s = None
+        if prev_best and curr_best:
+            p_arr = _iso_to_epoch(prev_best.get("arrival"))
+            c_arr = _iso_to_epoch(curr_best.get("arrival"))
+            if p_arr is not None and c_arr is not None:
+                slip_s = int(round(c_arr - p_arr))
+        slip_threshold_s = thresholds[
+            "arrival_slip_minutes"] * 60
+        delay_threshold_s = thresholds[
+            "watch_delay_minutes"] * 60
+        curr_delay = (curr_best or {}).get("max_leg_delay_s")
+        prev_delay = (prev_best or {}).get("max_leg_delay_s")
+        slip_fires = slip_s is not None and slip_s > 0 \
+            and slip_s >= slip_threshold_s
+        delay_fires = curr_delay is not None \
+            and curr_delay > 0 \
+            and curr_delay >= delay_threshold_s \
+            and (prev_delay is None
+                 or prev_delay < delay_threshold_s
+                 or (delay_threshold_s == 0
+                     and prev_delay == 0))
+        if slip_fires or delay_fires:
+            emit("arrival_slipped",
+                 triggers_named=[
+                     name for name, fired in (
+                         ("arrival_slip", slip_fires),
+                         ("delay_threshold", delay_fires))
+                     if fired],
+                 arrival_slip_s=slip_s,
+                 arrival_slip_threshold_s=slip_threshold_s,
+                 previous_best_arrival=(
+                     prev_best or {}).get("arrival"),
+                 current_best_arrival=(
+                     curr_best or {}).get("arrival"),
+                 previous_best_max_leg_delay_s=prev_delay,
+                 current_best_max_leg_delay_s=curr_delay,
+                 watch_delay_threshold_s=delay_threshold_s,
+                 delay_unknown_named=curr_delay is None)
+        # Watched route/trip (plus the previous best, watched
+        # implicitly) now cancelled in the pool. Absence from
+        # the pool is named separately, never a cancellation.
+        watched_routes = list(spec["watched_routes"])
+        watched_trips = list(spec["watched_trips"])
+        for route in (prev_best or {}).get("routes") or []:
+            if route not in watched_routes:
+                watched_routes.append(route)
+        for trip in (prev_best or {}).get("trip_ids") or []:
+            if trip not in watched_trips:
+                watched_trips.append(trip)
+        cancelled_hits = []
+        for row in current["disrupted_rows"]:
+            kinds = [k for k in row["reason_kinds"]
+                     if k in _CANCEL_REASON_KINDS]
+            if not kinds:
+                continue
+            route_hit = [r for r in watched_routes
+                         if r.lower() in [x.lower() for x in
+                                          row["routes"]]]
+            trip_hit = [t for t in watched_trips
+                        if t in row["trip_ids"]]
+            prev_best_hit = prev_id is not None and \
+                row["identity_hash"] == prev_id
+            if route_hit or trip_hit or prev_best_hit:
+                cancelled_hits.append({
+                    "identity_hash": row["identity_hash"],
+                    "label": row["label"],
+                    "excluded_named": row["excluded_named"],
+                    "cancel_reason_kinds": kinds,
+                    "watched_routes_matched": route_hit,
+                    "watched_trips_matched": trip_hit,
+                    "previous_best_matched_named":
+                        prev_best_hit,
+                    "provenance": _watch_prov(
+                        "cancelled in this poll's pool")})
+        if cancelled_hits:
+            emit("watched_cancelled", hits=cancelled_hits)
+        # New alerts at or above the severity threshold.
+        # Absent severity ranks 0 and is named, never
+        # defaulted upward to fire the event.
+        prev_alert_keys = {
+            a.get("alert_key") for a in
+            prev_snapshot.get("alerts") or []}
+        threshold_rank = _SEVERITY_RANK.get(
+            thresholds["alert_severity_threshold"], 2)
+        fresh = [a for a in current["alerts"]
+                 if a["alert_key"] not in prev_alert_keys]
+        firing = [a for a in fresh
+                  if _SEVERITY_RANK.get(
+                      a.get("severity_level"), 0)
+                  >= threshold_rank]
+        new_alerts_below = len(fresh) - len(firing)
+        if firing:
+            emit("new_alert", alerts=firing,
+                 alert_severity_threshold=thresholds[
+                     "alert_severity_threshold"],
+                 new_alerts_below_threshold_named=
+                     new_alerts_below)
+        # Recovery: previously empty/all-disrupted (or the
+        # best was delay-breaching) and now a best survives.
+        prev_degraded = bool(
+            prev_snapshot.get("empty_named")
+            or prev_snapshot.get("all_disrupted_named")
+            or (prev_best is None and present)
+            or (prev_delay is not None
+                and delay_threshold_s > 0
+                and prev_delay >= delay_threshold_s))
+        if prev_degraded and curr_best and not (
+                curr_delay is not None
+                and delay_threshold_s > 0
+                and curr_delay >= delay_threshold_s):
+            emit("recovered",
+                 previous_empty_named=bool(
+                     prev_snapshot.get("empty_named")),
+                 previous_all_disrupted_named=bool(
+                     prev_snapshot.get(
+                         "all_disrupted_named")),
+                 previous_best_max_leg_delay_s=prev_delay,
+                 current_best=curr_best)
+        if not events:
+            emit("no_change",
+                 best_identity_hash=curr_id,
+                 best_arrival=(curr_best or {}).get(
+                     "arrival"),
+                 best_score_s=(curr_best or {}).get(
+                     "score_s"),
+                 excluded_identities_unchanged_named=(
+                     sorted(prev_snapshot.get(
+                         "excluded_identities") or [])
+                     == current["excluded_identities"]),
+                 new_alerts_below_threshold_named=
+                     new_alerts_below)
+    # Watched presence is reported on every poll, baseline
+    # included; on rung-down it is unknown, never absent.
+    if current is not None:
+        pool_routes = {r.lower() for row in
+                       current["pool_rows"]
+                       for r in row["routes"]}
+        pool_trips = {t for row in current["pool_rows"]
+                      for t in row["trip_ids"]}
+        for kind, values, pool in (
+                ("route", spec["watched_routes"],
+                 pool_routes),
+                ("trip", spec["watched_trips"], pool_trips)):
+            for value in values:
+                key = value.lower() if kind == "route" \
+                    else value
+                watched_status.append({
+                    "kind": kind, "value": value,
+                    "status": (
+                        "present_in_pool" if key in pool
+                        else "absent_from_pool_named"),
+                    "absence_is_not_cancellation_named":
+                        key not in pool,
+                    "provenance": _watch_prov(
+                        "watched presence in this poll's "
+                        "pool; pool cap "
+                        f"{MAX_ITINERARIES}")})
+    elif rung_error is not None:
+        for kind, values in (
+                ("route", spec["watched_routes"]),
+                ("trip", spec["watched_trips"])):
+            for value in values:
+                watched_status.append({
+                    "kind": kind, "value": value,
+                    "status": "unknown_rung_down_named",
+                    "absence_is_not_cancellation_named":
+                        True,
+                    "provenance": _watch_prov(
+                        "rung down; watched presence "
+                        "unknown this poll")})
+    event_names = [e["event"] for e in events]
+    receipt = {
+        "receipt_version": 1,
+        "kind": "transit_reroute_watch_receipt",
+        "spec": spec,
+        "previous_hash": previous_hash,
+        "snapshot": current,
+        "event_names": event_names,
+        "rung_down_named": rung_error is not None,
+        "issued_at_epoch": now,
+        "delivery": _WATCH_DELIVERY,
+        "watch_state_owner": "caller",
+        "persistence_claimed": False}
+    receipt["receipt_hash"] = _canonical_hash({
+        "spec": spec, "previous_hash": previous_hash,
+        "snapshot": current, "event_names": event_names})
+    spec_changed_keys = []
+    if isinstance(prev_spec, dict):
+        spec_changed_keys = sorted(
+            k for k in set(prev_spec) | set(spec)
+            if prev_spec.get(k) != spec.get(k))
+    return {
+        "ok": True, "action": "transit_reroute_watch",
+        "delivery": _WATCH_DELIVERY,
+        "watch_state": {
+            "owner": "caller",
+            "persistence_claimed": False,
+            "note": "the organ stores no watch state; the "
+                    "caller persists receipt and passes it "
+                    "as previous on the next poll. No "
+                    "external send was made or is claimed"},
+        "spec": spec,
+        "spec_changed_named": bool(spec_changed_keys),
+        "spec_changed_keys": spec_changed_keys,
+        "previous_present_named": present,
+        "previous_hash": previous_hash,
+        "previous_snapshot_summary": (
+            None if prev_snapshot is None else {
+                "best": prev_snapshot.get("best"),
+                "excluded_count_named": len(
+                    prev_snapshot.get(
+                        "excluded_identities") or []),
+                "alert_count_named": len(
+                    prev_snapshot.get("alerts") or []),
+                "empty_named": bool(
+                    prev_snapshot.get("empty_named")),
+                "all_disrupted_named": bool(
+                    prev_snapshot.get(
+                        "all_disrupted_named")),
+                "provenance": _watch_prov(
+                    "caller-supplied previous, summarised")}),
+        "current_snapshot": current,
+        "events": events,
+        "event_names": event_names,
+        "change_detected": event_names not in (
+            ["no_change"], ["baseline_established"]),
+        "new_alerts_below_threshold_named": new_alerts_below,
+        "watched_status": watched_status,
+        "empty_named": bool(current
+                            and current["empty_named"]),
+        "all_disrupted_named": bool(
+            current and current["all_disrupted_named"]),
+        "rung_down_named": rung_error is not None,
+        "rung_error_named": rung_error,
+        "current_reroute": reroute,
+        "receipt": receipt,
+        "coverage_note": (
+            "comparison is over the itineraries MOTIS "
+            "returned this poll (pool cap "
+            f"{MAX_ITINERARIES}) against the caller-supplied "
+            "previous snapshot; a service outside the pool "
+            "is invisible, absence from the pool is not a "
+            "cancellation, empty/all-disrupted/rung-down are "
+            "distinct named states, and no service, alert, "
+            "or delivery is invented"),
+        "provenance": _prov(
+            "transit_reroute_watch", now,
+            note="one transit_reroute poll compared locally "
+                 "against caller-owned previous state")}
+
+
+def _transit_reroute_watch(origin_pt: tuple, dest_pt: tuple,
+                           origin_name: str, dest_name: str,
+                           spec: dict, previous: tuple,
+                           fetch: Callable,
+                           now: float) -> dict:
+    try:
+        reroute = _transit_reroute(
+            origin_pt, dest_pt, origin_name, dest_name,
+            spec["depart_at"], spec["modes"], spec["limit"],
+            spec["disruption"], fetch, now)
+    except Exception as exc:  # rung failure is a watch event
+        return _watch_finish(
+            spec, previous, None,
+            f"transit_reroute rung failed: {exc}", now)
+    return _watch_finish(spec, previous, reroute, None, now)
+
+
 def _parse_contours(contours: str) -> list[int] | dict:
     text = (contours or "15,30").strip()
     parts = [p.strip() for p in text.split(",") if p.strip()]
@@ -2433,6 +3102,39 @@ def parse_ask(text: str) -> dict[str, Any]:
         if word in low:
             profile = prof
     m = re.search(
+        r"(?:watch|monitor)(?:\s+transit)?\s+"
+        r"(?:reroute\s+)?from\s+(.+?)\s+to\s+"
+        r"(.+?)(?:\s+(?:avoiding|without|if)\s+"
+        r"(?:route|trip|stop)\s+.+)?$", t, re.I)
+    if m:
+        out = {"action": "transit_reroute_watch",
+               "origin": m.group(1).strip(),
+               "destination": m.group(2).strip()}
+        clause = re.search(
+            r"\s+(?:avoiding|without|if)\s+"
+            r"(route|trip|stop)\s+(.+)$", t, re.I)
+        if clause:
+            kind = clause.group(1).lower()
+            value = re.sub(r"\s+is cancelled$", "",
+                           clause.group(2).strip(),
+                           flags=re.I)
+            out[{"route": "cancelled_routes",
+                 "trip": "cancelled_trips",
+                 "stop": "cancelled_stops"}[kind]] = value
+            out["destination"] = re.sub(
+                r"\s+(?:avoiding|without|if)\s+"
+                r"(?:route|trip|stop)\s+.+$", "",
+                out["destination"], flags=re.I).strip()
+        return out
+    m = re.search(
+        r"watch\s+route\s+(\S+)\s+from\s+(.+?)\s+to\s+"
+        r"(.+)$", t, re.I)
+    if m:
+        return {"action": "transit_reroute_watch",
+                "watched_routes": m.group(1).strip(),
+                "origin": m.group(2).strip(),
+                "destination": m.group(3).strip()}
+    m = re.search(
         r"(?:transit\s+)?(?:reroute|alternative(?:s)?|"
         r"another way)\s+(?:transit\s+)?from\s+(.+?)\s+to\s+"
         r"(.+?)(?:\s+(?:avoiding|without|if)\s+(?:route|trip|"
@@ -2577,7 +3279,9 @@ def parse_ask(text: str) -> dict[str, Any]:
     m = re.search(r"brief (?:for|on)\s+(.+)$", t, re.I)
     if m:
         return {"action": "brief", "query": m.group(1).strip()}
-    return _bad("could not parse ask; try 'reroute from "
+    return _bad("could not parse ask; try 'watch reroute "
+                "from Berlin Hauptbahnhof to Alexanderplatz "
+                "avoiding route S5', 'reroute from "
                 "Berlin Hauptbahnhof to Alexanderplatz "
                 "avoiding route S5', 'alerts at Amsterdam "
                 "Centraal', 'vehicles near "
@@ -2611,6 +3315,13 @@ def route_place_chem(action: str = "status", query: str = "",
                      alert_severities: Any = "",
                      alert_effects: Any = "",
                      exclude_disrupted: Any = True,
+                     depart_window_end: str = "",
+                     watched_routes: Any = "",
+                     watched_trips: Any = "",
+                     watch_delay_minutes: Any = 10,
+                     arrival_slip_minutes: Any = 5,
+                     alert_severity_threshold: str = "WARNING",
+                     previous: Any = "",
                      fetch: Callable | None = None,
                      now: float | None = None) -> dict[str, Any]:
     fetch = fetch or _fetch_json
@@ -2626,6 +3337,22 @@ def route_place_chem(action: str = "status", query: str = "",
         merged = dict(parsed)
         merged.setdefault("fetch", fetch)
         merged.setdefault("now", now)
+        # Plain words carry the journey; the watch/reroute
+        # instants and caller-owned previous receipt travel
+        # alongside ask as explicit parameters.
+        for key, value in (
+                ("depart_at", depart_at),
+                ("depart_window_end", depart_window_end),
+                ("previous", previous),
+                ("watched_routes", watched_routes),
+                ("watched_trips", watched_trips),
+                ("cancelled_trips", cancelled_trips),
+                ("cancelled_routes", cancelled_routes),
+                ("cancelled_stops", cancelled_stops),
+                ("alert_severities", alert_severities),
+                ("alert_effects", alert_effects)):
+            if value and key not in merged:
+                merged[key] = value
         return route_place_chem(**merged)
     if action == "status":
         return {"ok": True, "action": "status",
@@ -2656,7 +3383,17 @@ def route_place_chem(action: str = "status", query: str = "",
                          "disruption_entries_per_list":
                              MAX_DISRUPTION_ENTRIES,
                          "delay_threshold_s":
-                             MAX_DELAY_THRESHOLD_S},
+                             MAX_DELAY_THRESHOLD_S,
+                         "watch_window_s":
+                             MAX_WATCH_WINDOW_S,
+                         "watch_threshold_minutes":
+                             MAX_WATCH_THRESHOLD_MINUTES,
+                         "watch_previous_chars":
+                             MAX_WATCH_PREVIOUS_CHARS,
+                         "watch_snapshot_entries":
+                             MAX_WATCH_SNAPSHOT_ENTRIES},
+                "watch_events": list(WATCH_EVENTS),
+                "watch_delivery": _WATCH_DELIVERY,
                 "provenance": {"organ": "route_place_chem",
                                "action": "status",
                                "retrieved_at": now}}
@@ -2737,27 +3474,31 @@ def route_place_chem(action: str = "status", query: str = "",
                       "transit_departures", "transit_alerts",
                       "transit_vehicles", "transit_trip",
                       "transit_reroute",
+                      "transit_reroute_watch",
                       "isochrone", "reachable"):
             mode_list = _parse_modes(modes)
             if isinstance(mode_list, dict):
                 return mode_list
-            if action == "transit_reroute" and not (
+            if action in ("transit_reroute",
+                          "transit_reroute_watch") and not (
                     depart_at and str(depart_at).strip()):
                 return _bad(
-                    "transit_reroute depart_at is required "
+                    f"{action} depart_at is required "
                     "with a timezone (Z or +HH:MM); a "
                     "disruption decision needs an explicit "
                     "departure instant, not a defaulted now")
             depart = _parse_depart_at(depart_at, now)
             if isinstance(depart, dict):
                 return depart
-            if action in ("transit_route", "transit_reroute"):
+            if action in ("transit_route", "transit_reroute",
+                          "transit_reroute_watch"):
                 if lim > MAX_ITINERARIES:
                     return _bad(
                         f"{action} limit must be "
                         f"1..{MAX_ITINERARIES}, got {lim}")
                 disruption = None
-                if action == "transit_reroute":
+                if action in ("transit_reroute",
+                              "transit_reroute_watch"):
                     disruption = {}
                     for name, value, chars, nws in (
                             ("cancelled_trips",
@@ -2795,6 +3536,82 @@ def route_place_chem(action: str = "status", query: str = "",
                     if isinstance(exclude, dict):
                         return exclude
                     disruption["exclude_disrupted"] = exclude
+                watch_spec = None
+                watch_previous = None
+                if action == "transit_reroute_watch":
+                    window_end = None
+                    if depart_window_end and str(
+                            depart_window_end).strip():
+                        window_end = _parse_watch_time(
+                            "depart_window_end",
+                            depart_window_end)
+                        if isinstance(window_end, dict):
+                            return window_end
+                        span = _iso_to_epoch(window_end) \
+                            - _iso_to_epoch(depart)
+                        if span < 0:
+                            return _bad(
+                                "depart_window_end must not "
+                                "precede depart_at")
+                        if span > MAX_WATCH_WINDOW_S:
+                            return _bad(
+                                "depart window must be <= "
+                                f"{MAX_WATCH_WINDOW_S // 3600}"
+                                "h (refused, not clamped)")
+                    watched = {}
+                    for name, value, chars, nws in (
+                            ("watched_routes",
+                             watched_routes, 100, False),
+                            ("watched_trips",
+                             watched_trips, 300, True)):
+                        parsed_list = _parse_csv_list(
+                            name, value, chars, nws)
+                        if isinstance(parsed_list, dict):
+                            return parsed_list
+                        watched[name] = parsed_list
+                    delay_min = _int(
+                        "watch_delay_minutes",
+                        watch_delay_minutes, 0,
+                        MAX_WATCH_THRESHOLD_MINUTES)
+                    if isinstance(delay_min, dict):
+                        return delay_min
+                    slip_min = _int(
+                        "arrival_slip_minutes",
+                        arrival_slip_minutes, 0,
+                        MAX_WATCH_THRESHOLD_MINUTES)
+                    if isinstance(slip_min, dict):
+                        return slip_min
+                    severity = str(
+                        alert_severity_threshold or ""
+                    ).strip().upper().replace(" ", "_")
+                    if severity not in _ALERT_SEVERITIES:
+                        return _bad(
+                            "unknown "
+                            "alert_severity_threshold "
+                            f"{severity!r}; vocabulary: "
+                            + ",".join(
+                                sorted(_ALERT_SEVERITIES)))
+                    watch_previous = _parse_previous(previous)
+                    if watch_previous[5] is not None:
+                        return watch_previous[5]
+                    watch_spec = {
+                        "origin": origin,
+                        "destination": destination,
+                        "points": points or None,
+                        "depart_at": depart,
+                        "depart_window_end": window_end,
+                        "modes": mode_list,
+                        "limit": lim,
+                        "disruption": disruption,
+                        "thresholds": {
+                            "watch_delay_minutes": delay_min,
+                            "arrival_slip_minutes": slip_min,
+                            "alert_severity_threshold":
+                                severity},
+                        "watched_routes":
+                            watched["watched_routes"],
+                        "watched_trips":
+                            watched["watched_trips"]}
                 if points:
                     pts = _parse_points(points)
                     if isinstance(pts, dict):
@@ -2803,6 +3620,11 @@ def route_place_chem(action: str = "status", query: str = "",
                         return _bad(f"{action} points must "
                                     "be exactly 2 'lat,lon' "
                                     "entries")
+                    if action == "transit_reroute_watch":
+                        return _transit_reroute_watch(
+                            pts[0], pts[1], origin,
+                            destination, watch_spec,
+                            watch_previous, fetch, now)
                     if action == "transit_reroute":
                         return _transit_reroute(
                             pts[0], pts[1], origin,
@@ -2818,14 +3640,38 @@ def route_place_chem(action: str = "status", query: str = "",
                     q = _query_text(label, name)
                     if isinstance(q, dict):
                         return q
-                    found = _transit_geocode(q, fetch)
+                    try:
+                        found = _transit_geocode(q, fetch)
+                    except Exception as exc:
+                        if action == \
+                                "transit_reroute_watch":
+                            return _watch_finish(
+                                watch_spec, watch_previous,
+                                None,
+                                "transit geocode rung "
+                                f"failed for {label} "
+                                f"{q!r}: {exc}", now)
+                        raise
                     if found is None:
+                        if action == \
+                                "transit_reroute_watch":
+                            return _watch_finish(
+                                watch_spec, watch_previous,
+                                None,
+                                "transit geocode found "
+                                f"nothing for {label} "
+                                f"{q!r}", now)
                         return _rung(
                             f"transit geocode found nothing "
                             f"for {label} {q!r}")
                     ends.append((float(found["lat"]),
                                  float(found["lon"])))
                     names.append(found.get("name") or q)
+                if action == "transit_reroute_watch":
+                    return _transit_reroute_watch(
+                        ends[0], ends[1], names[0], names[1],
+                        watch_spec, watch_previous, fetch,
+                        now)
                 if action == "transit_reroute":
                     return _transit_reroute(
                         ends[0], ends[1], names[0], names[1],
@@ -3081,7 +3927,9 @@ def register(registry: Any) -> None:
             "(Nominatim/Overpass OSM), car/foot/bike routing, "
             "duration-distance matrix, nearest road (OSRM), "
             "public transit itineraries/stops/departures/"
-            "alerts/vehicles/trip-updates/reroute "
+            "alerts/vehicles/trip-updates/reroute/"
+            "reroute-watch (caller-owned previous receipt, "
+            "named change events, receipt-only delivery) "
             "(Transitous MOTIS "
             "GTFS+GTFS-RT, keyless; alerts composed from v6 "
             "stoptimes attachments, empty never proof none "
@@ -3100,14 +3948,17 @@ def register(registry: Any) -> None:
             "'departures from Alexanderplatz', 'alerts at "
             "Amsterdam Centraal', 'reroute from Berlin "
             "Hauptbahnhof to Alexanderplatz avoiding route "
-            "S5', 'vehicles near 52.52, "
+            "S5', 'watch reroute from Berlin Hauptbahnhof "
+            "to Alexanderplatz avoiding route S5', "
+            "'vehicles near 52.52, "
             "13.405', 'isochrone "
             "15,30 minutes walk from 52.52, 13.405'. Actions: "
             "status|sources|geocode|reverse|places|route|"
             "matrix|nearest|transit_route|transit_stops|"
             "transit_departures|transit_alerts|"
             "transit_vehicles|transit_trip|"
-            "transit_reroute|isochrone|"
+            "transit_reroute|transit_reroute_watch|"
+            "isochrone|"
             "reachable|element|"
             "compound|formula|molar_mass|constants|convert|"
             "brief|ask."),
@@ -3128,6 +3979,7 @@ def register(registry: Any) -> None:
             "transit_vehicles": Capability.NET_OUT,
             "transit_trip": Capability.NET_OUT,
             "transit_reroute": Capability.NET_OUT,
+            "transit_reroute_watch": Capability.NET_OUT,
             "isochrone": Capability.NET_OUT,
             "reachable": Capability.NET_OUT,
             "element": Capability.MEM_READ,
@@ -3150,6 +4002,7 @@ def register(registry: Any) -> None:
                         "geo.transit_vehicle",
                         "geo.transit_trip_update",
                         "geo.transit_reroute",
+                        "geo.transit_reroute_watch",
                         "geo.isochrone", "geo.reachability",
                         "chem.element", "chem.compound",
                         "science.constant", "science.conversion"],
@@ -3164,6 +4017,7 @@ def register(registry: Any) -> None:
                       "transit_stops|transit_departures|"
                       "transit_alerts|transit_vehicles|"
                       "transit_trip|transit_reroute|"
+                      "transit_reroute_watch|"
                       "isochrone|reachable|"
                       "element|compound|"
                       "formula|molar_mass|constants|convert|"
@@ -3208,6 +4062,22 @@ def register(registry: Any) -> None:
                       "transit_reroute",
             "exclude_disrupted": "bool — exclude hard-disrupted (default true) or penalise, "
                       "transit_reroute",
+            "depart_window_end": "str — ISO8601 with timezone, "
+                      "watch depart window end (<=48h span)",
+            "watched_routes": "str — csv route names/ids watched "
+                      "for cancellation, transit_reroute_watch",
+            "watched_trips": "str — csv trip ids watched for "
+                      "cancellation, transit_reroute_watch",
+            "watch_delay_minutes": "int — best-delay breach "
+                      "threshold 0..1440 (default 10), watch",
+            "arrival_slip_minutes": "int — best-arrival slip "
+                      "threshold 0..1440 (default 5), watch",
+            "alert_severity_threshold": "str — severity "
+                      "vocabulary floor for new_alert "
+                      "(default WARNING), watch",
+            "previous": "str — JSON watch receipt/snapshot or "
+                      "transit_reroute result, caller-owned, "
+                      "transit_reroute_watch",
         },
         examples=["route from Lagos to Ibadan",
                   "pharmacies near 6.52, 3.38",
@@ -3222,6 +4092,8 @@ def register(registry: Any) -> None:
                   "alerts at Amsterdam Centraal",
                   "reroute from Berlin Hauptbahnhof to "
                   "Alexanderplatz avoiding route S5",
+                  "watch reroute from Berlin Hauptbahnhof "
+                  "to Alexanderplatz avoiding route S5",
                   "vehicles near 52.52, 13.405",
                   "isochrone 15,30 minutes walk from "
                   "52.52, 13.405",
@@ -3248,7 +4120,14 @@ def register(registry: Any) -> None:
             delay_threshold_s: Any = 300,
             alert_severities: Any = "",
             alert_effects: Any = "",
-            exclude_disrupted: Any = True) -> dict[str, Any]:
+            exclude_disrupted: Any = True,
+            depart_window_end: str = "",
+            watched_routes: Any = "",
+            watched_trips: Any = "",
+            watch_delay_minutes: Any = 10,
+            arrival_slip_minutes: Any = 5,
+            alert_severity_threshold: str = "WARNING",
+            previous: Any = "") -> dict[str, Any]:
         return route_place_chem(
             action=action, query=query, text=text,
             latitude=latitude, longitude=longitude,
@@ -3267,4 +4146,12 @@ def register(registry: Any) -> None:
             delay_threshold_s=delay_threshold_s,
             alert_severities=alert_severities,
             alert_effects=alert_effects,
-            exclude_disrupted=exclude_disrupted)
+            exclude_disrupted=exclude_disrupted,
+            depart_window_end=depart_window_end,
+            watched_routes=watched_routes,
+            watched_trips=watched_trips,
+            watch_delay_minutes=watch_delay_minutes,
+            arrival_slip_minutes=arrival_slip_minutes,
+            alert_severity_threshold=
+                alert_severity_threshold,
+            previous=previous)
