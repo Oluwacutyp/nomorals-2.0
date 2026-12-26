@@ -117,6 +117,49 @@ def _check_parent(pages: dict[str, Page], parent: str,
     return parent
 
 
+def _clean_order(order: Any) -> int | None:
+    """Order is an int or None — garbage must never enter the sort."""
+    if order is None:
+        return None
+    if isinstance(order, bool) or not isinstance(order, int):
+        raise ValueError("wiki: order must be an integer or null")
+    return order
+
+
+def _clean_tags(tags: Any) -> list[str]:
+    """Tags are a list of strings (a comma string splits, never chars)."""
+    if tags is None:
+        return []
+    if isinstance(tags, str):
+        tags = tags.split(",")
+    if not isinstance(tags, (list, tuple)):
+        raise ValueError("wiki: tags must be a list of strings")
+    out = []
+    for tag in tags:
+        if not isinstance(tag, str):
+            raise ValueError("wiki: tags must be a list of strings")
+        if tag.strip():
+            out.append(tag.strip())
+    return out
+
+
+def _clean_type(type_: Any) -> str:
+    cleaned = str(type_ or "guide").strip().lower() or "guide"
+    if cleaned not in PAGE_TYPES:
+        raise ValueError(
+            f"wiki: unknown page type {type_!r} — one of "
+            + ", ".join(sorted(PAGE_TYPES)))
+    return cleaned
+
+
+def _clean_text(name: str, value: Any) -> str:
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ValueError(f"wiki: {name} must be a string")
+    return value.strip()
+
+
 def _migrate(payload: dict[str, Any]) -> dict[str, Any]:
     """Schema migration pipeline: any older payload -> current shape."""
     version = int(payload.get("version", 0) or 0)
@@ -341,6 +384,7 @@ class WikiStore:
         with self._lock:
             self._refresh()
             pages = list(self._pages.values())
+        category = str(category or "")
         if category:
             pages = [p for p in pages
                      if p.category.lower() == category.lower()]
@@ -350,10 +394,12 @@ class WikiStore:
         with self._lock:
             self._refresh()
             seen: list[str] = []
+            lowered: set[str] = set()
             for page in self._pages.values():
-                if page.category and page.category not in seen:
+                if page.category and page.category.lower() not in lowered:
+                    lowered.add(page.category.lower())
                     seen.append(page.category)
-            return sorted(seen)
+            return sorted(seen, key=str.lower)
 
     def snapshot(self) -> list[Page]:
         """Deep-copied pages — safe to index/render off-lock."""
@@ -363,10 +409,13 @@ class WikiStore:
 
     def audit(self, limit: int = 50) -> list[dict[str, Any]]:
         """Recent audit events, oldest first."""
+        if isinstance(limit, bool) or not isinstance(limit, int) \
+                or limit < 1:
+            raise ValueError("wiki: audit limit must be an integer >= 1")
         with self._lock:
             self._refresh()
             events = [dict(e) for e in self._audit]
-        return events[-max(1, int(limit)):]
+        return events[-limit:]
 
     def stats(self) -> dict[str, Any]:
         """Store metrics: corpus shape, version, recovery, op counts."""
@@ -406,30 +455,55 @@ class WikiStore:
                subcategory: str = "", cover: str = "",
                prev: str = "", next: str = "") -> Page:
         """Create a page. Empty title/body and unknown types are errors."""
-        with recorded("create", detail=str(title)[:80]), self._write_txn():
-            title = str(title or "").strip()
-            body = str(body or "")
-            if not title:
-                raise ValueError("wiki: a page needs a title")
-            if not body.strip():
-                raise ValueError("wiki: a page needs a body")
-            if type not in PAGE_TYPES:
-                raise ValueError(
-                    f"wiki: unknown page type {type!r} — one of "
-                    + ", ".join(sorted(PAGE_TYPES)))
-            cover = validate_cover(cover)
+        # Pure validation first: garbage never touches the store file
+        # (but a failed create still teaches department learning).
+        try:
+            return self._create_validated(
+                title, body, type=type, category=category,
+                parent=parent, order=order, summary=summary, tags=tags,
+                subcategory=subcategory, cover=cover, prev=prev,
+                next=next)
+        except ValueError as exc:
+            record_outcome("create", False,
+                           detail=f"ValueError: {exc}")
+            raise
+
+    def _create_validated(self, title: str, body: str, *,
+                          type: str = "guide", category: str = "",
+                          parent: str = "", order: int | None = None,
+                          summary: str = "",
+                          tags: list[str] | None = None,
+                          subcategory: str = "", cover: str = "",
+                          prev: str = "", next: str = "") -> Page:
+        if not isinstance(title, str) or not title.strip():
+            raise ValueError("wiki: a page needs a title")
+        if not isinstance(body, str) or not body.strip():
+            raise ValueError("wiki: a page needs a body")
+        title = title.strip()
+        slugify(title)  # a title with no letter/digit is an error
+        type = _clean_type(type)
+        order = _clean_order(order)
+        tags = _clean_tags(tags)
+        category = _clean_text("category", category)
+        summary = _clean_text("summary", summary)
+        subcategory = _clean_text("subcategory", subcategory)
+        prev = _clean_text("prev", prev).lower()
+        next = _clean_text("next", next).lower()
+        cover = validate_cover(_clean_text("cover", cover))
+        parent = _clean_text("parent", parent)
+        with recorded("create", detail=title[:80]), self._write_txn():
             parent = _check_parent(self._pages, parent)
             now = _now()
             page = Page(
                 slug=self._unique_slug(title), title=title, body=body,
-                type=type, category=str(category or "").strip(),
+                type=type, category=category,
                 parent=parent, order=order,
-                summary=str(summary or "").strip(),
-                tags=[str(t).strip() for t in (tags or []) if str(t).strip()],
-                subcategory=str(subcategory or "").strip(),
+                summary=summary,
+                tags=tags,
+                subcategory=subcategory,
                 cover=cover,
-                prev=str(prev or "").strip().lower(),
-                next=str(next or "").strip().lower(),
+                prev=prev,
+                next=next,
                 created_at=now, updated_at=now)
             self._pages[page.slug] = page
             self._audit_event("create", page.slug, page.title)
@@ -491,29 +565,34 @@ class WikiStore:
         if unknown:
             raise ValueError(
                 f"wiki: unknown metadata fields {sorted(unknown)}")
+        # Validate/clean every field before touching the store, so a
+        # garbage field can never half-apply or poison the sort.
+        cleaned: dict[str, Any] = {}
+        for key, value in fields.items():
+            if key == "type":
+                cleaned[key] = _clean_type(value)
+            elif key == "order":
+                cleaned[key] = _clean_order(value)
+            elif key == "tags":
+                cleaned[key] = _clean_tags(value)
+            elif key == "cover":
+                cleaned[key] = validate_cover(_clean_text(key, value))
+            elif key in ("prev", "next", "parent"):
+                cleaned[key] = _clean_text(key, value).lower()
+            else:
+                cleaned[key] = _clean_text(key, value)
+        fields = cleaned
         with recorded("update_metadata", detail=str(slug)) as outcome, \
                 self._write_txn():
             page = self._pages.get(str(slug or "").strip().lower())
             if page is None:
                 outcome["success"] = False
                 return False
-            if "type" in fields and fields["type"] not in PAGE_TYPES:
-                raise ValueError(
-                    f"wiki: unknown page type {fields['type']!r}")
-            if "cover" in fields:
-                fields["cover"] = validate_cover(str(fields["cover"] or ""))
             if "parent" in fields:
                 fields["parent"] = _check_parent(
-                    self._pages, str(fields["parent"] or ""),
+                    self._pages, fields["parent"],
                     self_slug=page.slug)
             for key, value in fields.items():
-                if key == "tags":
-                    value = [str(t).strip() for t in (value or [])
-                             if str(t).strip()]
-                elif key in ("prev", "next"):
-                    value = str(value or "").strip().lower()
-                elif isinstance(value, str):
-                    value = value.strip()
                 setattr(page, key, value)
             page.updated_at = _now()
             self._audit_event("update_metadata", page.slug,
@@ -523,6 +602,10 @@ class WikiStore:
 
     def revert(self, slug: str, rev: int) -> bool:
         """Restore a page's body from revision ``rev`` (1-based)."""
+        if isinstance(rev, bool) or not isinstance(rev, int) or rev < 1:
+            record_outcome("revert", False,
+                           detail=f"bad revision {rev!r}")
+            return False
         with self._lock:
             self._refresh()
             page = self._pages.get(str(slug or "").strip().lower())
@@ -531,7 +614,7 @@ class WikiStore:
                 return False
             wanted = None
             for entry in page.revisions:
-                if int(entry.get("rev", 0)) == int(rev):
+                if entry.get("rev") == rev:
                     wanted = entry
                     break
             if wanted is None:
@@ -752,6 +835,8 @@ class WikiStore:
         Validates every page before touching the corpus; a malformed
         payload raises and changes nothing (atomic batch).
         """
+        if not isinstance(replace, bool):
+            raise ValueError("wiki: restore replace must be a boolean")
         if not isinstance(payload, dict) or not isinstance(
                 payload.get("pages"), dict):
             record_outcome("restore", False, detail="malformed payload")
@@ -783,7 +868,13 @@ class WikiStore:
 
     def backup(self, destination: Path | str) -> Path:
         """Write a whole-wiki backup file atomically; return its path."""
+        if isinstance(destination, bool) or not str(
+                destination or "").strip():
+            raise ValueError("wiki: backup needs a destination path")
         destination = Path(destination)
+        if destination.is_dir():
+            raise ValueError(
+                f"wiki: backup destination {destination} is a directory")
         destination.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=str(destination.parent),
                                    prefix=".wiki-backup-", suffix=".tmp")

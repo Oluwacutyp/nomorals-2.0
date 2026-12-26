@@ -74,6 +74,14 @@ def _parse_ts(value: str) -> float | None:
 def stale_pages(store: Any, *, days: int = STALE_DAYS,
                 now: float | None = None) -> list[dict[str, Any]]:
     """Pages not updated in ``days`` — the freshness report."""
+    import math
+
+    if isinstance(days, bool) or not isinstance(days, int) or days < 0:
+        raise ValueError("wiki: stale days must be an integer >= 0")
+    if now is not None and (isinstance(now, bool)
+                            or not isinstance(now, (int, float))
+                            or not math.isfinite(float(now))):
+        raise ValueError("wiki: stale now must be a finite number")
     now = time.time() if now is None else now
     cutoff = now - days * 86400
     out = []

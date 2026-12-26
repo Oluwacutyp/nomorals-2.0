@@ -150,6 +150,9 @@ class WikiIndex:
         intersection instead of scanning the corpus).  ``prefix``
         additionally matches tokens the query token prefixes.
         """
+        if isinstance(limit, bool) or not isinstance(limit, int) \
+                or limit < 1:
+            raise ValueError("wiki: search limit must be an integer >= 1")
         query = str(query or "").strip()
         tokens = tokenize(query)
         if not tokens:
@@ -190,10 +193,13 @@ class WikiIndex:
                 score += 5.0
             scored.append((score, page))
         scored.sort(key=lambda pair: (-pair[0], pair[1].title.lower()))
-        return [page for _, page in scored[:max(1, int(limit))]]
+        return [page for _, page in scored[:limit]]
 
     def related(self, slug: str, *, limit: int = 5) -> list[dict[str, Any]]:
         """Pages most related to ``slug`` by shared tokens/tags/links."""
+        if isinstance(limit, bool) or not isinstance(limit, int) \
+                or limit < 1:
+            raise ValueError("wiki: related limit must be an integer >= 1")
         slug = str(slug or "").strip().lower()
         if slug not in self.pages:
             return []
@@ -222,7 +228,7 @@ class WikiIndex:
                  "token_overlap": round(jaccard, 4),
                  "shared_tags": tag_overlap}
                 for score, page, jaccard, tag_overlap
-                in scored[:max(1, int(limit))]]
+                in scored[:limit]]
 
     def duplicates(self, *, threshold: float = 0.8) -> list[dict[str, Any]]:
         """Near-duplicate page pairs by body-token Jaccard similarity.
@@ -230,6 +236,15 @@ class WikiIndex:
         Candidate pairs come from shared rare tokens via the
         postings, so this is not an O(n²) all-pairs scan.
         """
+        import math
+
+        if isinstance(threshold, bool) \
+                or not isinstance(threshold, (int, float)) \
+                or not math.isfinite(float(threshold)) \
+                or not 0.0 <= float(threshold) <= 1.0:
+            raise ValueError(
+                "wiki: duplicates threshold must be a number in 0..1")
+        threshold = float(threshold)
         pair_shared: Counter = Counter()
         for posting in self.postings.values():
             slugs = sorted(posting)

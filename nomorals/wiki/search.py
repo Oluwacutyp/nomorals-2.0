@@ -43,7 +43,7 @@ def search_pages(store: Any, query: str, *, limit: int = 20,
             tag=tag, parent=parent, prefix=prefix)
     except Exception as exc:  # noqa: BLE001 - record, then surface
         record_outcome("search", False,
-                       detail=f"{type(exc).__name__}: {exc} query={query!r}",
+                       detail=f"{exc.__class__.__name__}: {exc} query={query!r}",
                        latency_ms=(time.perf_counter() - started) * 1000.0)
         raise
     record_outcome(

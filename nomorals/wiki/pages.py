@@ -119,23 +119,44 @@ class Page:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Page:
+        # A restored/loaded payload must never poison the corpus: a
+        # garbage order ("x", true) used to crash every later sort, a
+        # string tags value exploded into one-letter tags, and a
+        # non-list revisions value crashed the load. Sanitize here,
+        # the one door every persisted page walks through.
+        order = data.get("order")
+        if isinstance(order, bool) or not isinstance(order, int):
+            try:
+                order = int(str(order).strip()) \
+                    if isinstance(order, str) and order.strip() else None
+            except ValueError:
+                order = None
+        raw_tags = data.get("tags") or []
+        if isinstance(raw_tags, str):
+            raw_tags = raw_tags.split(",")
+        elif not isinstance(raw_tags, (list, tuple)):
+            raw_tags = []
+        type_ = str(data.get("type", "guide") or "guide").strip().lower()
+        raw_revs = data.get("revisions") or []
         return cls(
-            slug=str(data.get("slug", "")),
-            title=str(data.get("title", "")),
-            body=str(data.get("body", "")),
-            type=str(data.get("type", "guide")),
-            category=str(data.get("category", "")),
-            parent=str(data.get("parent", "")),
-            order=data.get("order"),
-            summary=str(data.get("summary", "")),
-            tags=[str(t) for t in (data.get("tags") or [])],
+            slug=str(data.get("slug", "") or "").strip().lower(),
+            title=str(data.get("title", "") or ""),
+            body=str(data.get("body", "") or ""),
+            type=type_ if type_ in PAGE_TYPES else "guide",
+            category=str(data.get("category", "") or ""),
+            parent=str(data.get("parent", "") or "").strip().lower(),
+            order=order,
+            summary=str(data.get("summary", "") or ""),
+            tags=[str(t).strip() for t in raw_tags if str(t).strip()],
             subcategory=str(data.get("subcategory", "") or ""),
             cover=str(data.get("cover", "") or ""),
-            prev=str(data.get("prev", "") or ""),
-            next=str(data.get("next", "") or ""),
-            created_at=str(data.get("created_at", "")),
-            updated_at=str(data.get("updated_at", "")),
-            revisions=[dict(r) for r in (data.get("revisions") or [])],
+            prev=str(data.get("prev", "") or "").strip().lower(),
+            next=str(data.get("next", "") or "").strip().lower(),
+            created_at=str(data.get("created_at", "") or ""),
+            updated_at=str(data.get("updated_at", "") or ""),
+            revisions=[dict(r) for r in raw_revs
+                       if isinstance(r, dict)]
+            if isinstance(raw_revs, list) else [],
         )
 
 
@@ -165,7 +186,9 @@ def parse_frontmatter(text: str) -> tuple[dict[str, Any], str]:
                 fields["order"] = None
         else:
             fields[key] = value
-    type_ = str(fields.get("type", "") or "")
+    type_ = str(fields.get("type", "") or "").strip().lower()
+    if type_:
+        fields["type"] = type_
     if type_ and type_ not in PAGE_TYPES:
         raise ValueError(
             f"wiki: unknown page type {type_!r} — one of "

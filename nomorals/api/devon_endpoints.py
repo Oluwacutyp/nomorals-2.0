@@ -489,6 +489,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/datasci", "devon_datasci"),
     ("GET", "/v1/devon/studio", "devon_studio"),
     ("POST", "/v1/devon/studio", "devon_studio"),
+    ("GET", "/v1/devon/wiki", "devon_wiki"),
+    ("POST", "/v1/devon/wiki", "devon_wiki"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -650,6 +652,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/datasci": "Datasci load/query/sql/aggregate/merge/clean/export/plot/drop/rename + reads (JSON {action, name, path, expr, statement, column, as_name, by, agg, left, right, on, how, a, b, old, new, kind, x, y, title, theme, format, coerce, drop_na, n, seed, bins, top_n, overwrite, drop_duplicates, trend, limit, offset}; writes POST-only, expr/statement never in a query string)",
     "GET /v1/devon/studio": "Studio status/home/actions/looks/effects/formats/templates/easings/detect_scenes/scopes/keyframe/fade/zoom_ramp/timeline_new paged (?action=looks&limit=2&offset=2 | ?action=detect_scenes&path=clip.mp4 | ?action=status; workspace-confined media reads, provenance named)",
     "POST /v1/devon/studio": "Studio cut_silences/split_scenes/reframe/remove_background/rough_cut/batch/grade_lut/grade_curves/grade_wheels/auto_grade/match_shot/look/render_timeline/apply_effect/edit_template + reads (JSON {action, path, paths, lut, reference, image, background, tier, segmentation, aspect, op, look, effect, param, clip_id, keys, easing, direction, format, template, name, out_name, master, red, green, blue, params, timeline, beats, words, noise_db, min_duration, padding, threshold, min_length, strength, at, start, duration, end, z0, z1, still_duration, lift_r, lift_g, lift_b, gamma_r, gamma_g, gamma_b, gain_r, gain_g, gain_b, limit, offset}; writes POST-only, paths confined to the workspace)",
+    "GET /v1/devon/wiki": "Wiki status/home/actions/types/categories/list/read/search/links/backlinks/orphans/broken/history/nav/sitemap/sidebar/canonical/related/duplicates/graph/stale/health/doctor/integrity/stats/audit/learning/export paged (?action=list&limit=5&offset=5 | ?action=search&query=alpha | ?action=status; local wiki store, provenance named)",
+    "POST /v1/devon/wiki": "Wiki create/edit/retitle/revert/template/import/from_memory/board/remove/reparent/move/metadata/canonical_new/backup/repair/restore + reads (JSON {action, slug, title, body, query, text, type, category, parent, summary, note, subcategory, cover, prev, next, path, new_slug, tag, tags, order, rev, days, threshold, payload, replace, prefix, limit, offset}; writes POST-only, backup confined to the workspace)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -6321,6 +6325,116 @@ class DevonEndpoints:
                                 or "studio_failed"),
                             str(out.get("error")
                                 or "studio failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_wiki(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 176: composed wiki query; GET reads only, writes
+        # POST-only, backup confined to the workspace
+        # (<NM_HOME>/workspace); the store is <NM_HOME>/wiki/wiki.json,
+        # the same file the wiki tool and /wiki verb read.
+        from types import SimpleNamespace
+
+        from nomorals.tools.wiki import wiki_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        action = str(src.get("action") or "status").strip().lower() \
+            .replace("-", "_")
+        reads = ("status", "home", "actions", "types", "categories",
+                 "list", "read", "search", "links", "backlinks",
+                 "orphans", "broken", "history", "nav", "sitemap",
+                 "sidebar", "canonical", "related", "duplicates",
+                 "graph", "stale", "health", "doctor", "integrity",
+                 "stats", "audit", "learning", "export")
+        writes = ("create", "edit", "retitle", "revert", "template",
+                  "import", "from_memory", "board", "remove",
+                  "reparent", "move", "metadata", "canonical_new",
+                  "backup", "repair", "restore")
+        if not is_post and action not in reads:
+            raise HttpError(
+                400, "bad_input",
+                f"{action} is POST-only" if action in writes
+                else f"unknown wiki action {action!r}")
+        fields = {}
+        for name_, default in (("limit", 20), ("offset", 0),
+                               ("rev", 0), ("days", 180)):
+            raw = src.get(name_)
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                fields[name_] = int(raw) if raw not in (None, "") \
+                    else default
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer") from None
+        raw = src.get("order")
+        if raw not in (None, ""):
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                "order must be an integer")
+            try:
+                fields["order"] = int(raw)
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                "order must be an integer") from None
+        raw = src.get("threshold")
+        if raw not in (None, ""):
+            if isinstance(raw, bool):
+                raise HttpError(400, "bad_input",
+                                "threshold must be a number")
+            try:
+                fields["threshold"] = float(raw)
+            except (TypeError, ValueError):
+                raise HttpError(400, "bad_input",
+                                "threshold must be a number") from None
+        for name_ in ("slug", "title", "body", "query", "text",
+                      "type", "category", "parent", "summary", "note",
+                      "subcategory", "cover", "prev", "next", "path",
+                      "new_slug", "tag"):
+            raw = src.get(name_)
+            if raw is None:
+                continue
+            if not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            fields[name_] = raw
+        for name_ in ("tags", "payload"):
+            raw = src.get(name_)
+            if raw is not None:
+                fields[name_] = raw
+        for name_ in ("replace", "prefix"):
+            raw = src.get(name_)
+            if raw is None:
+                continue
+            if isinstance(raw, str):
+                if raw.strip().lower() not in ("true", "false"):
+                    raise HttpError(400, "bad_input",
+                                    f"{name_} must be a boolean")
+                fields[name_] = raw.strip().lower() == "true"
+            elif isinstance(raw, bool):
+                fields[name_] = raw
+            else:
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a boolean")
+        home = os.environ.get("NM_HOME") or os.path.expanduser(
+            "~/.nomorals")
+        workspace = os.path.join(home, "workspace")
+        context = SimpleNamespace(
+            settings=SimpleNamespace(home_path=home), memory=None)
+        out = wiki_query(action=action, context=context,
+                         confine_root=workspace, **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403,
+                      "unavailable": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "wiki_failed"),
+                            str(out.get("error")
+                                or "wiki failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_figcraft(self, request: Request) -> tuple[int, str, bytes]:

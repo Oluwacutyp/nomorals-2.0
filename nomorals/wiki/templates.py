@@ -81,6 +81,7 @@ def template_body(type: str, title: str) -> str:
     The title is not baked into the body — the page carries it as
     metadata, the way craft-wiki's frontmatter carries it.
     """
+    type = str(type or "").strip().lower()
     if type not in PAGE_TYPES:
         raise ValueError(
             f"wiki: unknown page type {type!r} — one of "
@@ -109,6 +110,7 @@ def canonical_body(slug: str) -> str:
     per-app template craft-wiki's docs describe but its page types do
     not cover. A slug outside the five is an error, never a guess.
     """
+    slug = str(slug or "").strip().lower()
     if slug not in CANONICAL_PAGES:
         raise ValueError(
             f"wiki: {slug!r} is not a canonical page — one of "
