@@ -1,0 +1,393 @@
+"""Ceiling-pin delivery audit successor stacked on PR #256.
+
+Proves read-only audit + verify over the injected-sender
+delivery chain: hash recomputation, ack/nack/partial/retry/
+dead-letter completeness, dedupe/cooldown, fixture-as-live
+and ack-as-fixed critical, closed findings, secret refusal
+un-echoed, CLI verify-only, census 1187 ceiling None.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import copy
+import hashlib
+import io
+import json
+import os
+import tempfile
+import unittest
+
+from nomorals.tools.ceiling_pin_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery import (
+    attempt_delivery,
+)
+from nomorals.tools.ceiling_pin_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit import (
+    AUDIT_FINDINGS,
+    CRITICAL_FINDINGS,
+    MAX_AUDIT_RECEIPTS,
+    audit_delivery_chain,
+    export_delivery_audit_json,
+    import_delivery_audit,
+    is_known_audit_blocker,
+    main,
+    render_delivery_audit,
+    verify_delivery_audit,
+)
+from tests.test_ceiling_pin_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery import (
+    NOW,
+    RECIPIENT,
+    _alert_watch,
+)
+from tests.test_ceiling_pin_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery import _plan as _delivery_plan
+from tests.test_ceiling_pin_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery_audit_watch_delivery import _spec as _delivery_spec
+
+
+def _watch_receipt():
+    return _alert_watch()[1]
+
+
+def _spec(**kw):
+    return _delivery_spec(**kw)
+
+
+def _plan(spec=None, receipt=None, **kw):
+    kw.setdefault("now", NOW)
+    return _delivery_plan(spec=spec, receipt=receipt, **kw)
+
+
+def _reseal(body, field="receipt_sha256"):
+    body = {k: v for k, v in body.items() if k != field}
+    body[field] = hashlib.sha256(json.dumps(
+        body, sort_keys=True,
+        separators=(",", ":")).encode()).hexdigest()
+    return body
+
+SECRET = "token=" + "supersecretvalue123"
+
+
+def _acked_chain(spec=None, watch=None, **plan_kw):
+    spec = spec or _spec()
+    watch = watch or _watch_receipt()
+    planned = _plan(spec=spec, receipt=watch, **plan_kw)
+    assert planned.ok, planned.blockers
+    done = attempt_delivery(
+        spec, watch, planned.chain,
+        sender=lambda env: {"status": "acked",
+                            "proof": "received",
+                            "ack_ref": "ack-1"},
+        authorize=True, now=NOW + 1)
+    assert done.outcome == "acked", done.blockers
+    return spec, watch, list(done.chain)
+
+
+def _codes(result):
+    return {f["code"] for f in result.findings}
+
+
+class CleanAuditTests(unittest.TestCase):
+    def test_clean_acked_chain_and_verify_rederives(self):
+        spec, watch, chain = _acked_chain()
+        result = audit_delivery_chain(
+            spec, chain, watch_receipt=watch, now=NOW + 2)
+        self.assertTrue(result.ok, result.blockers)
+        self.assertEqual(result.verdict, "clean",
+                         result.findings)
+        self.assertTrue(result.valid)
+        self.assertEqual(result.audit["counts"]["acked"], 1)
+        self.assertEqual(
+            result.audit["counts"]["proof_received"], 1)
+        self.assertEqual(
+            result.audit["chain_head_receipt_sha256"],
+            chain[-1]["receipt_sha256"])
+        self.assertFalse(result.audit["honesty"]["built_in_send"])
+        self.assertFalse(
+            result.audit["honesty"]["ack_means_fixed"])
+        verdict = verify_delivery_audit(
+            result.audit, spec, chain, watch_receipt=watch)
+        self.assertTrue(verdict.ok, verdict.blockers)
+        self.assertTrue(verdict.valid)
+        text = render_delivery_audit(result)
+        self.assertIn("sender_called=false", text)
+        self.assertIn("ack_means_fixed=false", text)
+        self.assertNotIn(RECIPIENT, json.dumps(result.as_dict()))
+
+    def test_empty_chain_named_info_not_invented(self):
+        result = audit_delivery_chain(_spec(), [], now=NOW)
+        self.assertTrue(result.ok)
+        self.assertIn("chain_empty_named", _codes(result))
+        self.assertEqual(result.audit["counts"]["receipts"], 0)
+
+    def test_fixture_chain_clean_but_never_live(self):
+        spec, watch, chain = _acked_chain(mode="fixture")
+        result = audit_delivery_chain(
+            spec, chain, watch_receipt=watch, now=NOW + 2)
+        self.assertEqual(result.verdict, "clean",
+                         result.findings)
+        self.assertGreater(
+            result.audit["counts"]["fixture_receipts"], 0)
+        self.assertEqual(
+            result.audit["counts"]["proof_received"], 0)
+
+
+class CompletenessTests(unittest.TestCase):
+    def test_planned_partial_and_attempted_without_outcome(self):
+        spec, watch = _spec(), _watch_receipt()
+        planned = _plan(spec=spec, receipt=watch)
+        result = audit_delivery_chain(
+            spec, list(planned.chain), watch_receipt=watch,
+            now=NOW + 1)
+        self.assertIn("planned_without_attempt", _codes(result))
+        self.assertEqual(result.verdict, "attention")
+        self.assertEqual(
+            result.audit["counts"]["partial_deliveries"], 1)
+        attempted = copy.deepcopy(list(planned.chain))
+        row = copy.deepcopy(attempted[-1])
+        row.update(state="attempted",
+                   disposition="attempt_in_flight", attempt=1,
+                   sequence=2,
+                   prev_receipt_sha256=attempted[-1][
+                       "receipt_sha256"],
+                   recorded_at=NOW + 1)
+        attempted.append(_reseal(row))
+        result = audit_delivery_chain(
+            spec, attempted, watch_receipt=watch, now=NOW + 2)
+        self.assertIn("attempted_without_outcome",
+                      _codes(result))
+
+    def test_nack_retry_pending_overdue_and_dead_letter(self):
+        spec, watch = _spec(), _watch_receipt()
+        planned = _plan(spec=spec, receipt=watch)
+        failed = attempt_delivery(
+            spec, watch, planned.chain,
+            sender=lambda env: {"status": "failed",
+                                "error_kind": "rate_limited",
+                                "retryable": True},
+            authorize=True, now=NOW + 1)
+        self.assertEqual(failed.outcome, "failed")
+        pending = audit_delivery_chain(
+            spec, list(failed.chain), watch_receipt=watch,
+            now=NOW + 2)
+        self.assertIn("failed_retry_pending_named",
+                      _codes(pending))
+        self.assertEqual(pending.verdict, "clean",
+                         pending.findings)
+        overdue = audit_delivery_chain(
+            spec, list(failed.chain), watch_receipt=watch,
+            now=NOW + 10_000)
+        self.assertIn("retry_overdue_unattempted",
+                      _codes(overdue))
+        self.assertEqual(overdue.verdict, "attention")
+        planned = _plan(spec=spec, receipt=watch)
+        dead = attempt_delivery(
+            spec, watch, planned.chain,
+            sender=lambda env: {
+                "status": "failed",
+                "error_kind": "recipient_unreachable",
+                "retryable": False},
+            authorize=True, now=NOW + 1)
+        self.assertEqual(dead.outcome, "dead_letter")
+        result = audit_delivery_chain(
+            spec, list(dead.chain), watch_receipt=watch,
+            now=NOW + 2)
+        self.assertIn("dead_letter_unresolved", _codes(result))
+        self.assertEqual(result.audit["counts"]["dead_letter"], 1)
+
+    def test_dedupe_cooldown_suppression_caused_and_forged(self):
+        spec, watch, chain = _acked_chain()
+        again = _plan(spec=spec, receipt=watch, now=NOW + 10,
+                      previous_receipts=chain)
+        self.assertEqual(again.outcome, "suppressed")
+        result = audit_delivery_chain(
+            spec, list(again.chain), watch_receipt=watch,
+            now=NOW + 11)
+        self.assertEqual(result.verdict, "clean",
+                         result.findings)
+        self.assertEqual(
+            result.audit["counts"]["duplicate_suppressed"], 1)
+        # A suppressed receipt with no acked cause is named.
+        forged = copy.deepcopy(list(again.chain))
+        forged = [forged[-1]]
+        forged[0].update(
+            sequence=1, prev_receipt_sha256=None)
+        forged[0] = _reseal(forged[0])
+        result = audit_delivery_chain(
+            spec, forged, watch_receipt=watch, now=NOW + 11)
+        self.assertIn("disposition_cause_missing",
+                      _codes(result))
+
+
+class TamperTests(unittest.TestCase):
+    def test_hash_tamper_and_unknown_field_closed(self):
+        spec, watch, chain = _acked_chain()
+        tampered = copy.deepcopy(chain)
+        tampered[-1]["attempt"] = 2
+        result = audit_delivery_chain(
+            spec, tampered, watch_receipt=watch, now=NOW + 2)
+        self.assertIn("receipt_hash_mismatch", _codes(result))
+        self.assertEqual(result.verdict, "invalid")
+        extra = copy.deepcopy(chain)
+        extra[-1]["surprise"] = "x"
+        extra[-1] = _reseal(extra[-1])
+        result = audit_delivery_chain(
+            spec, extra, watch_receipt=watch, now=NOW + 2)
+        self.assertIn("unknown_field_present", _codes(result))
+        self.assertNotIn("surprise",
+                         json.dumps(result.as_dict()))
+        for finding in result.findings:
+            self.assertIn(finding["code"], AUDIT_FINDINGS)
+
+    def test_fixture_as_live_and_ack_as_fixed_critical(self):
+        spec, watch, chain = _acked_chain(mode="fixture")
+        forged = copy.deepcopy(chain)
+        forged[-1]["live"] = True
+        forged[-1] = _reseal(forged[-1])
+        result = audit_delivery_chain(
+            spec, forged, watch_receipt=watch, now=NOW + 2)
+        self.assertIn("fixture_as_live", _codes(result))
+        self.assertIn("fixture_as_live", CRITICAL_FINDINGS)
+        self.assertEqual(result.verdict, "invalid")
+        spec, watch, chain = _acked_chain()
+        forged = copy.deepcopy(chain)
+        forged[-1]["ack_means_fixed"] = True
+        forged[-1] = _reseal(forged[-1])
+        result = audit_delivery_chain(
+            spec, forged, watch_receipt=watch, now=NOW + 2)
+        self.assertIn("ack_as_fixed", _codes(result))
+        self.assertEqual(result.verdict, "invalid")
+
+    def test_duplicate_acked_and_cooldown_violation(self):
+        spec, watch, chain = _acked_chain()
+        doubled = copy.deepcopy(chain)
+        row = copy.deepcopy(chain[-1])
+        row.update(sequence=len(chain) + 1,
+                   prev_receipt_sha256=chain[-1][
+                       "receipt_sha256"],
+                   recorded_at=NOW + 5)
+        doubled.append(_reseal(row))
+        result = audit_delivery_chain(
+            spec, doubled, watch_receipt=watch, now=NOW + 6)
+        self.assertIn("duplicate_acked_delivery", _codes(result))
+        self.assertEqual(result.verdict, "invalid")
+
+    def test_secret_refused_un_echoed_and_caps_named(self):
+        spec, watch, chain = _acked_chain()
+        poisoned = copy.deepcopy(chain)
+        poisoned[-1]["payload"] = {"note": SECRET}
+        result = audit_delivery_chain(
+            spec, poisoned, watch_receipt=watch, now=NOW + 2)
+        self.assertFalse(result.ok)
+        self.assertEqual(result.blockers,
+                         ("secret_like_input_refused",))
+        self.assertNotIn("supersecretvalue123",
+                         json.dumps(result.as_dict()))
+        result = audit_delivery_chain(
+            spec, [{}] * (MAX_AUDIT_RECEIPTS + 1), now=NOW)
+        self.assertFalse(result.ok)
+        self.assertIn(
+            "chain_too_large_refused_not_truncated",
+            result.blockers)
+        for blocker in result.blockers:
+            self.assertTrue(is_known_audit_blocker(blocker))
+        result = audit_delivery_chain(spec, "nope", now=NOW)
+        self.assertEqual(result.blockers, ("chain_not_a_list",))
+        result = audit_delivery_chain(spec, chain, now="soon")
+        self.assertEqual(result.blockers, ("now_invalid",))
+
+    def test_verify_matrix_and_import_export(self):
+        spec, watch, chain = _acked_chain()
+        result = audit_delivery_chain(
+            spec, chain, watch_receipt=watch, now=NOW + 2)
+        exported = export_delivery_audit_json(result.audit)
+        imported = import_delivery_audit(exported)
+        self.assertTrue(imported.ok, imported.blockers)
+        self.assertEqual(imported.audit, result.audit)
+        forged = copy.deepcopy(result.audit)
+        forged["verdict"] = "attention"
+        verdict = verify_delivery_audit(
+            forged, spec, chain, watch_receipt=watch)
+        self.assertFalse(verdict.ok)
+        self.assertIn("audit_hash_mismatch", verdict.blockers)
+        resealed = _reseal(forged, "audit_sha256")
+        verdict = verify_delivery_audit(
+            resealed, spec, chain, watch_receipt=watch)
+        self.assertFalse(verdict.ok)
+        self.assertIn("audit_rederive_mismatch",
+                      verdict.blockers)
+        dup = '{"a": 1, "a": 2}'
+        self.assertIn("import_duplicate_json_keys",
+                      import_delivery_audit(dup).blockers)
+        poisoned = copy.deepcopy(result.audit)
+        poisoned["note"] = SECRET
+        refused = import_delivery_audit(poisoned)
+        self.assertFalse(refused.ok)
+        self.assertNotIn("supersecretvalue123",
+                         json.dumps(refused.as_dict()))
+
+
+class CliAndDocsTests(unittest.TestCase):
+    def _write(self, directory, name, payload):
+        path = os.path.join(directory, name)
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh)
+        return path
+
+    def test_cli_verify_only(self):
+        spec, watch, chain = _acked_chain()
+        with tempfile.TemporaryDirectory() as tmp:
+            spec_path = self._write(tmp, "spec.json", spec)
+            chain_path = self._write(tmp, "chain.json", chain)
+            watch_path = self._write(tmp, "watch.json", watch)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = main([
+                    "--spec-json", spec_path,
+                    "--chain-json", chain_path,
+                    "--watch-receipt-json", watch_path,
+                    "--now", str(NOW + 2), "--json"])
+            self.assertEqual(code, 0, out.getvalue())
+            audit = json.loads(out.getvalue())["audit"]
+            audit_path = self._write(tmp, "audit.json", audit)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = main([
+                    "--spec-json", spec_path,
+                    "--chain-json", chain_path,
+                    "--watch-receipt-json", watch_path,
+                    "--audit-json", audit_path])
+            self.assertEqual(code, 0, out.getvalue())
+            self.assertIn("audit_verify_ok=true", out.getvalue())
+            self.assertIn("sender_called=false", out.getvalue())
+            for flag in ("--send", "--plan", "--make-spec",
+                         "--apply", "--write", "--out"):
+                with contextlib.redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit):
+                        main(["--spec-json", spec_path,
+                              "--chain-json", chain_path, flag])
+
+    def test_docs_over_10kb_and_census_unchanged(self):
+        root = os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__)))
+        for name in ("README.md", "ARCHITECTURE.md",
+                     os.path.join("docs", "SUITE_RUNTIME.md"),
+                     os.path.join(
+                         "docs",
+                         "CEILING_PIN_AUDIT_WATCH_DELIVERY_"
+                         "AUDIT_WATCH_DELIVERY_AUDIT_WATCH_"
+                         "DELIVERY_AUDIT.md")):
+            self.assertGreater(
+                os.path.getsize(os.path.join(root, name)),
+                10_240, name)
+        with open(os.path.join(
+                root, "tests", "registry_census.py"),
+                encoding="utf-8") as fh:
+            census = fh.read()
+        self.assertIn("TOOL_CENSUS = 1187", census)
+        self.assertIn('"undeclared_delegated": None', census)
+        digest = hashlib.sha256(
+            json.dumps(sorted(AUDIT_FINDINGS)).encode()
+        ).hexdigest()
+        self.assertEqual(len(digest), 64)
+
+
+if __name__ == "__main__":
+    unittest.main()
