@@ -101,6 +101,25 @@ class Signal:
     @classmethod
     def from_dict(cls, data: dict[str, Any], *, source: str = "",
                   now: float | None = None) -> "Signal":
+        # Strict types: "false" is never truthy, garbage numbers and
+        # bare containers are named, never laundered (wave 266).
+        if not isinstance(data, dict):
+            raise TypeError("signal data must be a dict")
+        for key in ("trust", "cost", "published_at",
+                    "discovered_at"):
+            value = data.get(key)
+            if value is not None and (
+                    isinstance(value, bool)
+                    or not isinstance(value, (int, float))):
+                raise TypeError(f"{key} must be a number")
+        if data.get("breaking") is not None and not isinstance(
+                data["breaking"], bool):
+            raise TypeError("breaking must be a boolean")
+        for key in ("capabilities", "departments", "evidence"):
+            value = data.get(key)
+            if value is not None and not isinstance(
+                    value, (str, list, tuple)):
+                raise TypeError(f"{key} must be a list of strings")
         kind = data.get("kind", SignalKind.API)
         maturity = data.get("maturity", Maturity.BETA)
         return cls(

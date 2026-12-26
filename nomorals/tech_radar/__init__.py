@@ -35,6 +35,8 @@ from .idle import (IdleScheduleSpec, register_idle_schedule,
 from .evolution_velocity import (VelocitySample,
                                  evolution_velocity_report,
                                  velocity_from_ladder_entries)
+from .query import (format_tech_radar_query, tech_radar_is_write,
+                    tech_radar_query)
 from .sandbox import Sandbox
 from .fetchers import (FeedFetcher, FeedWatch, FetchError,
                        GitHubReleasesFetcher, HttpClient, PackageWatch,

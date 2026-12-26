@@ -123,3 +123,22 @@ evals, prototype 7200s speculative, assumption audit 86400s
 learning), all labelled/cooperative/preemptible for the farm idle
 lane. Re-call `idle_schedule()` after scans — new signals add jobs.
 Detail: `git history`.
+
+## Parity surface (wave 266)
+
+`GET/POST /v1/devon/tech-radar`,
+`python -m nomorals.tech_radar <action>` and plain
+`tech radar <verb>` delegate to `nomorals.tech_radar.query` —
+catalog reads paged and create-nothing (counts only), scoped
+reads/writes POST-only behind tenant+owner,
+garbage/`"false"`/bare-string/falsy-zero types named (producer
+budget 0 = owner-unlimited, trust 0 honoured), local producer
+scan is code-side with no network and live fetch stays opt-in
+owner-enabled code-surface, registered assumptions/signals replay
+from the durable ledger, symlinked/corrupt ledger
+refused/unavailable and never emptied (scoped `store` names the
+damage). No brain-tool surface exists for this organ; none was
+invented.
+
+Tests: `tests/test_tech_radar_query.py` (wave 266) plus the
+wave-17/22/23/24/32 radar suites.
