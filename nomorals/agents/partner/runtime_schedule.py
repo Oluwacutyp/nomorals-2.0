@@ -292,6 +292,16 @@ class RuntimeScheduleMixin:
                       ("🗓️ Jobs", "schedule list")]])
             if verb == "cron":
                 return self._schedule_cron(parts[1:])
+            if verb in {"legacy-check", "legacy_check",
+                        "old-scheduler"}:
+                from ...scheduler.migration import \
+                    legacy_machine_verdict
+
+                verdict = legacy_machine_verdict()
+                return self._sched_actionable(
+                    verdict["reply"],
+                    [[("❤️ Health", "schedule health"),
+                      ("🗓️ Jobs", "schedule list")]])
             if verb == "migrate":
                 from ...scheduler.migration import migrate_legacy_jobs
 

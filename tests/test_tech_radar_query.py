@@ -25,7 +25,7 @@ def test_status_and_catalog_absent_create_nothing(tmp_path):
     assert out["stats"]["producers"] == 4
     assert out["stats"]["watchlist_enabled"] is False
     actions = tech_radar_query("actions", root=root, limit=2)
-    assert actions["total"] == 23 and len(actions["items"]) == 2
+    assert actions["total"] == 24 and len(actions["items"]) == 2
     assert "Tech radar actions" in format_tech_radar_query(actions)
     depts = tech_radar_query("departments", root=root, limit=3)
     assert depts["total"] == 7 and depts["has_more"]

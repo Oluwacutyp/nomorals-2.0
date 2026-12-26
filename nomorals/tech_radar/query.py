@@ -46,7 +46,7 @@ from typing import Any
 READS = ("status", "home", "actions", "help", "departments",
          "capabilities", "assumptions", "audit", "producers",
          "watchlist", "signals", "events", "store", "health",
-         "idle", "ladder")
+         "idle", "ladder", "deadlines")
 WRITES = ("ingest", "scan_local", "register_assumption",
           "retire_assumption", "mission", "proof", "command")
 TECH_RADAR_QUERY_ACTIONS = READS + WRITES
@@ -345,7 +345,7 @@ def tech_radar_query(action: Any = "status", *,
             "status", "home", "help", "actions", "departments",
             "capabilities", "assumptions", "audit", "producers",
             "watchlist", "signals", "events", "store", "health",
-            "idle", "ladder", "proof", "scan_local")}
+            "idle", "ladder", "proof", "scan_local", "deadlines")}
         simple.update({"doctor": "health", "demo": "proof",
                        "scan": "scan_local"})
         if verb in simple and not rest:
@@ -455,6 +455,18 @@ def tech_radar_query(action: Any = "status", *,
     try:
         dept = _department(home, durable=act in WRITES)
         radar = dept.radar
+        if act == "deadlines":
+            from .deadlines import platform_deadlines
+            items = platform_deadlines()
+            if contains:
+                needle = contains.lower()
+                items = [i for i in items if needle in
+                         i["route"].lower() or needle in
+                         i["state"].lower()]
+            return {**base, **_page(items, limit, offset),
+                    "reply": "Platform deadlines: " + "; ".join(
+                        f"{i['date']} {i['title']} [{i['state']}]"
+                        for i in items)}
         if act == "assumptions":
             items = [_sanitize(a.to_dict(), home)
                      for a in radar.assumptions.all()]

@@ -112,6 +112,7 @@ __all__ = [
     "deletion_readiness",
     "scan_legacy_gate", "make_legacy_gate_proof", "legacy_gate_home",
     "verify_legacy_gate_proof", "discover_legacy_dbs",
+    "legacy_machine_verdict",
     "LEGACY_GATE_SCANNER_VERSION", "LEGACY_GATE_TABLES",
     "LIVE_STATUSES", "TERMINAL_STATUSES", "UNMIGRATABLE_CLASSES",
 ]
@@ -2318,4 +2319,51 @@ def verify_legacy_gate_proof(proof: dict[str, Any], *,
         "current_verdict": rescan["verdict"],
         "problems": problems,
         "warnings": warnings,
+    }
+
+
+def legacy_machine_verdict(home: Any = None, *,
+                           machine_label: str | None = None,
+                           now: float | None = None) -> dict[str, Any]:
+    """Plain-words per-machine verdict for the retired scheduler.
+
+    Idea verification 2026-12-26: the gate tooling existed but no
+    one-phrase door answered "is the old scheduler empty on THIS
+    machine?" Read-only scan, creates nothing. ``empty`` is True
+    only on a clean ready scan; any blocker, unreadable database
+    or unknown home is ``empty: False`` with state ``unknown`` or
+    ``live_rows`` — an unchecked machine is never called empty,
+    and this verdict alone never deletes anything.
+    """
+    if machine_label is not None and (
+            not isinstance(machine_label, str)
+            or not machine_label.strip()):
+        raise TypeError("machine_label must be a non-empty string")
+    scan = scan_legacy_gate(home, now=now)
+    totals = scan["totals"]
+    if scan["verdict"] == "ready":
+        state, empty = "empty", True
+        reply = ("Yes — the old scheduler is empty on this "
+                 "machine: every database scanned readable, no "
+                 "live, orphan or unproven rows.")
+    elif totals.get("live"):
+        state, empty = "live_rows", False
+        reply = (f"No — {totals['live']} live legacy row(s) "
+                 "remain on this machine; migrate/resolve them, "
+                 "then ask again.")
+    else:
+        state, empty = "unknown", False
+        reply = ("Unknown — this machine could not be proven "
+                 "empty: " + "; ".join(
+                     str(b.get("reason") or b.get("class"))
+                     for b in scan["blockers"][:3])
+                 + ". Unknown is never empty.")
+    return {
+        "machine_label": machine_label,
+        "state": state, "empty": empty, "reply": reply,
+        "verdict": scan["verdict"], "totals": totals,
+        "blockers": scan["blockers"],
+        "fingerprint": scan["fingerprint"],
+        "scanned_at_iso": scan["scanned_at_iso"],
+        "read_only": True, "deletes_nothing": True,
     }
