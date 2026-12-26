@@ -768,9 +768,9 @@ def course_tutor(course: Course, *, mode: str = "socratic",
     Grounded like tutor_from_files: the course markdown is indexed and every
     turn carries citations back to the lesson it came from.
     """
-    from .tutor import TutorSession, TutorError
     from ..documents.index import DocumentIndex
     from ..documents.model import Document, Section
+    from .tutor import TutorError, TutorSession
 
     if not course.lessons:
         raise TutorError("course is empty")

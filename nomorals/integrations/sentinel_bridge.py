@@ -698,7 +698,6 @@ class RiskGuard:
 
     def record_trade(self, pnl_pct: float) -> None:
         """Feed closed-trade PnL (drives consecutive-loss + daily PnL)."""
-        import time as _t
         import datetime as _dt
         today = _dt.datetime.now().strftime("%Y-%m-%d")
         if today != self._day:

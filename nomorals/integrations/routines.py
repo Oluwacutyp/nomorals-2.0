@@ -933,11 +933,9 @@ def register_local(engine: Any, routine: Routine) -> Any | None:
     if engine is None:
         return None
     try:
-        from ..triggers.models import (SOURCE_ENTITY_STATE,
-                                        SOURCE_SCHEDULE)
+        from ..triggers.models import SOURCE_ENTITY_STATE, SOURCE_SCHEDULE
     except ImportError:  # pragma: no cover
-        from nomorals.triggers.models import (SOURCE_ENTITY_STATE,
-                                              SOURCE_SCHEDULE)
+        from nomorals.triggers.models import SOURCE_ENTITY_STATE, SOURCE_SCHEDULE
     s = routine.starter
     notify = {"title": f"Routine fired: {routine.name}",
               "body": "{{evidence}}"}

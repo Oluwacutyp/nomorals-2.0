@@ -22,10 +22,10 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable
-from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from ..core.logging_setup import get_logger
 
 __all__ = ["Source", "Researcher", "default_research", "research_queries"]

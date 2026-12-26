@@ -49,30 +49,6 @@ from .bidi import (
     ltr,
     strip_isolates,
 )
-from .control import USAGE as I18N_USAGE
-from .control import VERBS as I18N_VERBS
-from .control import control_i18n
-from .department import (
-    SPECIALISTS,
-    i18n_health,
-    learning_stats,
-    metrics,
-    parallel_map,
-    qa_self_check,
-    resolve_workers,
-    self_proof,
-)
-from .format import (
-    FORMAT_LOCALES,
-    format_currency,
-    format_date,
-    format_datetime,
-    format_info,
-    format_number,
-    format_percent,
-    format_time,
-    supported_format_locales,
-)
 from .catalog import (
     Catalog,
     CatalogError,
@@ -97,7 +73,31 @@ from .check import (
     render_parity,
     upstream_coverage,
 )
+from .control import USAGE as I18N_USAGE
+from .control import VERBS as I18N_VERBS
+from .control import control_i18n
+from .department import (
+    SPECIALISTS,
+    i18n_health,
+    learning_stats,
+    metrics,
+    parallel_map,
+    qa_self_check,
+    resolve_workers,
+    self_proof,
+)
 from .fold import Folded, Folder
+from .format import (
+    FORMAT_LOCALES,
+    format_currency,
+    format_date,
+    format_datetime,
+    format_info,
+    format_number,
+    format_percent,
+    format_time,
+    supported_format_locales,
+)
 from .locale import DEFAULT_LOCALE, fallback_chain, language_of, normalize_locale
 from .parity import run_case, run_i18n_parity
 from .plural import plural_categories, plural_category
@@ -110,7 +110,6 @@ from .runtime import (
     translate,
     translate_detailed,
 )
-from .store import LocaleStore, StoreError, default_store
 from .scripts import (
     Direction,
     base_direction,
@@ -120,6 +119,7 @@ from .scripts import (
     scripts,
     usual_script,
 )
+from .store import LocaleStore, StoreError, default_store
 from .upstream import UpstreamCatalogSet, candidates
 
 __all__ = [

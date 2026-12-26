@@ -14,14 +14,13 @@ a truncated file is never mistaken for a model.
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any, Callable
 
-from ..core.errors import DownloadError, NotFound, ValidationError
+from ..core.errors import DownloadError, NotFound
 from ..core.http import HttpClient
 from ..core.logging_setup import get_logger
 

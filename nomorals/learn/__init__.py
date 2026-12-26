@@ -14,7 +14,6 @@ linkage, male achiasmy), chi-square, prediction scoring, six lessons.
 from .curriculum import (
     EXAM_FORMATS,
     MISCONCEPTION_BANK,
-    Misconception,
     SCOPING_QUESTIONS,
     SUBJECTS,
     SYLLABI,
@@ -23,6 +22,7 @@ from .curriculum import (
     CourseScope,
     ExamSim,
     Lesson,
+    Misconception,
     StudyPlan,
     SyllabusTopic,
     answer_scope,
@@ -68,8 +68,8 @@ from .dialect import (
 )
 from .flashcards import (
     FSRS,
-    FSRSCardState,
     FSRS_DEFAULT_W,
+    FSRSCardState,
     MistakeCard,
     MistakeNotebook,
     card_from_mistake,
@@ -101,7 +101,6 @@ from .tutor import (
     BKT_DEFAULTS,
     Expectation,
     MasteryModel,
-    Misconception as TutorMisconception,
     QuestionScript,
     SocraticEngine,
     TutorError,
@@ -116,6 +115,9 @@ from .tutor import (
     set_session,
     tutor_from_files,
     tutor_from_photo,
+)
+from .tutor import (
+    Misconception as TutorMisconception,
 )
 
 __all__ = [
@@ -219,6 +221,9 @@ __all__ = [
 
 from .department import (
     TOOL_SPEC as LEARN_TOOL_SPEC,
+)
+from .department import (
     run_learn_department,
 )
+
 __all__ = [*__all__, "LEARN_TOOL_SPEC", "run_learn_department"]

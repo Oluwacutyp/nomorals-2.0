@@ -20,13 +20,13 @@ behaviour has not been exercised against the live API here.
 from __future__ import annotations
 
 import base64
-import json
 import os
 import time
 from typing import Any, Sequence
 
-from ...core.errors import ModelError, ProviderError, RateLimited, classify, is_auth_error
+from ...core.errors import ModelError, ProviderError, classify, is_auth_error
 from ...core.http import HttpClient
+from ...core.logging_setup import get_logger
 from ...core.retry import BackoffPolicy, retry_call
 from ..base import (
     LLMProvider,
@@ -39,7 +39,6 @@ from ..base import (
     split_reasoning,
     validate_messages,
 )
-from ...core.logging_setup import get_logger
 
 _log = get_logger(__name__)
 

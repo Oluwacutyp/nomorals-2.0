@@ -12,9 +12,9 @@ __all__ = [
 ]
 
 from . import classify as _classify
+from . import feasible as _feasible
 from . import first_principles as _fp
 from . import formulate as _formulate
-from . import feasible as _feasible
 from . import human as _human
 from . import hypothesis as _hypothesis
 from . import lattice as _lattice

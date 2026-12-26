@@ -29,15 +29,12 @@ process on the same port is detected and reported.
 from __future__ import annotations
 
 import contextlib
-import glob
 import json
 import os
 import platform
 import shutil
-import signal
 import socket
 import subprocess
-import sys
 import threading
 import time
 from dataclasses import dataclass, field

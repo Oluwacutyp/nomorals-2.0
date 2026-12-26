@@ -26,7 +26,6 @@ from .curriculum import (
     EXAM_FORMATS,
     MISCONCEPTION_BANK,
     SUBJECTS,
-    SYLLABI,
     find_topic,
     misconceptions_for,
     subject_topics,

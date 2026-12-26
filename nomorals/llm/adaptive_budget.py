@@ -41,7 +41,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
 
 from ..core.logging_setup import get_logger
-from .base import Message, estimate_messages
+from .base import Message
 
 _log = get_logger(__name__)
 

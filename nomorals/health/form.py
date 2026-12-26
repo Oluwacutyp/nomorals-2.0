@@ -46,10 +46,10 @@ from ..core.paths import nm_home
 from .coach import guard_coaching
 from .failures import record_failure
 from .training import (
+    TRAINING_DISCLAIMER,
     Exercise,
     TrainingCoach,
     Workout,
-    TRAINING_DISCLAIMER,
 )
 
 _log = logging.getLogger(__name__)

@@ -25,14 +25,6 @@ from ...core.errors import CapabilityDenied
 from .arbitrage import EnergyArbitrage, MarketSlot
 from .away import Command, CommandQueue, StateSync
 from .bridges import MultiAdmin, export_devices, parity_report
-from .matter_ha import (
-    FakeHATransport,
-    FakeMatterTransport,
-    HomeAssistantBridgeBackend,
-    MatterBridgeBackend,
-)
-from .patrol import SecurityPatrol
-from .tenants import HomeTenancy
 from .contract import HomeBackend
 from .energy import EnergyLedger
 from .energy_opt import DeferrableLoad, EnergyOptimizer, Slot
@@ -42,11 +34,19 @@ from .gate import ControlGate
 from .geofence import AwayPlanner, GeofenceEngine, LocationFix, Zone
 from .health import DeviceHealthMonitor
 from .learning import ObservedAction, RoutineLearner
+from .matter_ha import (
+    FakeHATransport,
+    FakeMatterTransport,
+    HomeAssistantBridgeBackend,
+    MatterBridgeBackend,
+)
+from .patrol import SecurityPatrol
 from .presence import PresenceTracker
 from .registry import DeviceRegistry
 from .safety import InterlockEngine, Principal
 from .scenes import RoutineEngine
 from .sun import SunTimesProvider, provider_from_env
+from .tenants import HomeTenancy
 
 __all__ = ["HomeHub"]
 

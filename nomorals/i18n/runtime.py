@@ -343,8 +343,7 @@ class Translator:
         (missing parameter, bad locale) is an error row, never a
         failed batch. Aggregate outcome records into learning.
         """
-        from .department import parallel_map, record_outcome, \
-            resolve_workers, suppress_learning
+        from .department import parallel_map, record_outcome, resolve_workers, suppress_learning
 
         started = time.perf_counter()
         seq = list(jobs or [])

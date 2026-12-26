@@ -52,35 +52,6 @@ from .context_fit import (
     trim_tool_results,
     with_cache_breakpoints,
 )
-from .failures import (
-    FailureClass,
-    FailureInfo,
-    RecoveryPolicy,
-    RECOVERY,
-    RetryBudget,
-    backoff_delay,
-    classify_failure,
-    is_retryable,
-    parse_retry_after,
-    retry_after_s,
-    should_failover,
-)
-from .lifecycle import (
-    LifecycleError,
-    LocalGGUFProvisioner,
-    ManagedModel,
-    ModelLifecycle,
-    ModelProvisioner,
-    STAGES,
-)
-from .router import CostLog, LLMRouter, ProviderHealth, estimate_cost
-from .prompts import (
-    PromptLibrary,
-    get_library,
-    render_prompt,
-    rubric_prompt,
-    system_prompt_for,
-)
 from .cost_display import (
     CostDisplay,
     budget_alert_line,
@@ -97,6 +68,35 @@ from .download import (
     format_progress,
     validate_gguf,
 )
+from .failures import (
+    RECOVERY,
+    FailureClass,
+    FailureInfo,
+    RecoveryPolicy,
+    RetryBudget,
+    backoff_delay,
+    classify_failure,
+    is_retryable,
+    parse_retry_after,
+    retry_after_s,
+    should_failover,
+)
+from .lifecycle import (
+    STAGES,
+    LifecycleError,
+    LocalGGUFProvisioner,
+    ManagedModel,
+    ModelLifecycle,
+    ModelProvisioner,
+)
+from .prompts import (
+    PromptLibrary,
+    get_library,
+    render_prompt,
+    rubric_prompt,
+    system_prompt_for,
+)
+from .router import CostLog, LLMRouter, ProviderHealth, estimate_cost
 
 __all__ = [
     "Adaptation",

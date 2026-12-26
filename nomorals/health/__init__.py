@@ -6,13 +6,26 @@ Standalone surfaces: ``service.health_action`` / ``control_health``
 ``limits`` (NM_HEALTH_* knobs, 0 = unlimited).
 """
 
+from .challenges import (
+    CHALLENGE_TYPES,
+    MONTHLY_TEMPLATES,
+    PROOF_METHODS,
+    SQUAD_MAX,
+    SQUAD_MIN,
+    Challenge,
+    ChallengeStore,
+    Proof,
+    Squad,
+    control_challenge,
+    verify_proof_photo,
+)
 from .coach import (
+    ReadinessPoint,
     guard_coaching,
     progress_bar,
+    readiness_band_advice,
     sleep_need,
     sleep_score_vs_need,
-    readiness_band_advice,
-    ReadinessPoint,
 )
 from .drift import (
     ACTIVITY_DROP_RATIO,
@@ -40,37 +53,6 @@ from .drift import (
     recovery_plan,
     run_health_drift_tick_once,
 )
-from .training import (
-    BioMetrics,
-    Cue,
-    Exercise,
-    MUSCLE_GROUPS,
-    PersonalRecord,
-    Plan,
-    TrainingPlan,
-    ReadinessInfo,
-    TrainingCoach,
-    TRAINING_DISCLAIMER,
-    VOLUME_LANDMARKS,
-    coaching_cues,
-    compute_readiness,
-    control_train,
-    generate_plan,
-    muscle_groups_for,
-)
-from .challenges import (
-    CHALLENGE_TYPES,
-    MONTHLY_TEMPLATES,
-    PROOF_METHODS,
-    SQUAD_MAX,
-    SQUAD_MIN,
-    Challenge,
-    ChallengeStore,
-    Proof,
-    Squad,
-    control_challenge,
-    verify_proof_photo,
-)
 from .form import (
     ANGLE_RULES,
     CHECKPOINTS,
@@ -95,25 +77,7 @@ from .form import (
     mediapipe_available,
     mobility_for,
 )
-from .previsit import (
-    CRISIS_RESOURCES,
-    NAVIGATION_DISCLAIMER,
-    PREVISIT_BANNED_PHRASES,
-    ROUTE_LEVELS,
-    Route,
-    VisitRecap,
-    answer_clarifications,
-    clarify_questions,
-    consultation_costs,
-    format_costs,
-    format_recap,
-    format_route,
-    handover_report,
-    prepare_visit,
-    route_with_context,
-    summarize_visit,
-    triage_route,
-)
+from .limits import limits_report, render_limits
 from .nutrition import (
     MACRO_TARGETS,
     NIGERIAN_FOODS,
@@ -141,6 +105,8 @@ from .nutrition import (
 )
 from .patterns import (
     BANNED_PHRASES as PATTERNS_BANNED_PHRASES,
+)
+from .patterns import (
     CAUSATION_PHRASES,
     FACTOR_DEFS,
     MoodStats,
@@ -153,6 +119,27 @@ from .patterns import (
     mood_map,
     mood_stats,
 )
+from .previsit import (
+    CRISIS_RESOURCES,
+    NAVIGATION_DISCLAIMER,
+    PREVISIT_BANNED_PHRASES,
+    ROUTE_LEVELS,
+    Route,
+    VisitRecap,
+    answer_clarifications,
+    clarify_questions,
+    consultation_costs,
+    format_costs,
+    format_recap,
+    format_route,
+    handover_report,
+    prepare_visit,
+    route_with_context,
+    summarize_visit,
+    triage_route,
+)
+from .service import ACTIONS as HEALTH_ACTIONS
+from .service import control_health, health_action, health_buttons
 from .timeline import (
     BANNED_PHRASES,
     EVENT_TYPES,
@@ -166,10 +153,24 @@ from .timeline import (
     parse_measurement,
     sparkline,
 )
-
-from .limits import limits_report, render_limits
-from .service import ACTIONS as HEALTH_ACTIONS
-from .service import control_health, health_action, health_buttons
+from .training import (
+    MUSCLE_GROUPS,
+    TRAINING_DISCLAIMER,
+    VOLUME_LANDMARKS,
+    BioMetrics,
+    Cue,
+    Exercise,
+    PersonalRecord,
+    Plan,
+    ReadinessInfo,
+    TrainingCoach,
+    TrainingPlan,
+    coaching_cues,
+    compute_readiness,
+    control_train,
+    generate_plan,
+    muscle_groups_for,
+)
 
 __all__ = [
     "HEALTH_ACTIONS",
@@ -325,10 +326,18 @@ __all__ = [
 # corporation organ (wave 9): specialists/pipeline/metrics/learning/QA/proof
 from .department import (  # noqa: E402
     department_status as health_department_status,
+)
+from .department import (
     health as health_department_health,
+)
+from .department import (
     qa_self_check as health_qa_self_check,
+)
+from .department import (
     record_health_outcome,
     run_health_batch,
     run_health_department,
+)
+from .department import (
     self_proof as health_self_proof,
 )

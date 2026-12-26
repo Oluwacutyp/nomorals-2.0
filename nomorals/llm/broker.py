@@ -36,8 +36,8 @@ from __future__ import annotations
 
 import statistics
 import threading
-from dataclasses import dataclass, field
-from typing import Any, Iterable, Mapping
+from dataclasses import dataclass
+from typing import Any, Mapping
 
 from ..core.logging_setup import get_logger
 from .benchmarks import SCORE_WINDOW, BenchmarkDB

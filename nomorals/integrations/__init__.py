@@ -32,33 +32,32 @@ of the sweep surface is exposed lazily via ``__getattr__`` so that
 ``LazyImportTests``.
 """
 
-from .email_integration import EmailIntegration, EmailMessage, format_digest
+from . import market_data, routines
 from .calendar_integration import (
-    CalendarIntegration,
     CalendarEvent,
+    CalendarIntegration,
     format_agenda,
     format_event,
 )
-from .shopping_integration import (
-    ShoppingIntegration,
-    Product,
-    PriceComparison,
-)
-from .naija_deals import NaijaDealHunter, Deal, PriceAlert
+from .digital_twin import HomeTwin
+from .email_integration import EmailIntegration, EmailMessage, format_digest
+from .mqtt_client import MQTTBridge
+from .naija_deals import Deal, NaijaDealHunter, PriceAlert
 from .naija_shopping import NaijaShoppingEngine, Steal
+from .payment_integration import PaymentIntegration, Transaction
+from .shopping_integration import (
+    PriceComparison,
+    Product,
+    ShoppingIntegration,
+)
 from .smarthome_integration import (
-    SmartHomeIntegration,
-    HAWebSocket,
     Device,
     DeviceState,
+    HAWebSocket,
     Scene,
+    SmartHomeIntegration,
 )
-from .mqtt_client import MQTTBridge
-from .digital_twin import HomeTwin
-from . import routines
-from . import market_data
-from .payment_integration import PaymentIntegration, Transaction
-from .voice_integration import VoiceIntegration, TTSEngine
+from .voice_integration import TTSEngine, VoiceIntegration
 
 __all__ = [
     # eager (light)
