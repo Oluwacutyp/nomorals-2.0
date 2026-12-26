@@ -83,6 +83,15 @@ Hard bounds, stated in every relevant output:
   and issues ack/nack receipts. The organ performs no external
   send: encoded is not handed off, handed off (a caller claim)
   is not received, and received is not applied.
+* The decision ledger exports verified boards into a
+  hash-chained audit ledger: export and import/audit both
+  re-verify every bundle by recomputation, dissent is retained
+  verbatim at least as long as the decision it dissented from,
+  a promote_to_review decision expires by TTL or head movement
+  into changes_requested instead of clearing a moved head, and
+  an audit digest binds ledger hash, outcomes and as-of time.
+  Past dissent retention an entry is named purge_eligible --
+  the organ never deletes caller data.
 """
 
 from __future__ import annotations
@@ -105,7 +114,8 @@ __all__ = [
     "promotion_packet", "propose_candidate", "recall_lessons",
     "review_board", "review_board_import",
     "board_transport_encode", "board_transport_decode",
-    "board_transport_receipt", "remember_lesson",
+    "board_transport_receipt", "board_ledger_export",
+    "board_ledger_audit", "remember_lesson",
     "run_experiment", "run_live_experiment", "self_evolving_dev",
     "verify_receipt",
     "register",
@@ -4010,6 +4020,410 @@ def board_transport_receipt(spec: Any) -> dict[str, Any]:
             "gain_claimed": False}
 
 
+# -- board decision ledger: audit, retention, expiry ----------
+#
+# A decision is evidence with a shelf life, not a permanent
+# clear. The ledger exports verified board bundles into a
+# hash-chained decision ledger: every entry is re-verified by
+# recomputation at export AND at import/audit, dissent is
+# retained verbatim (hash-chained) at least as long as the
+# decision it dissented from, a promote_to_review decision
+# expires (TTL or head movement) into changes_requested
+# instead of clearing a head it never saw, and the audit
+# digest binds ledger hash + per-entry outcomes + as-of time
+# so two auditors over the same ledger derive the same
+# digest. The organ never deletes caller data: past dissent
+# retention an entry is named purge_eligible, never purged.
+# merge_authorized is always False.
+
+_LEDGER_MAX_ENTRIES = 200
+_LEDGER_DECISION_TTL_DEFAULT = 604800        # 7 days
+_LEDGER_DISSENT_TTL_DEFAULT = 7776000        # 90 days
+_LEDGER_TTL_MIN = 60
+_LEDGER_TTL_MAX = 31536000                   # 365 days
+
+
+def _ledger_retention(spec: dict[str, Any]
+                      ) -> tuple[dict[str, int], list[str],
+                                 str | None]:
+    raw = spec.get("retention") \
+        if isinstance(spec.get("retention"), dict) else {}
+    findings: list[str] = []
+    out: dict[str, int] = {}
+    for field, default in (
+            ("decision_ttl_seconds",
+             _LEDGER_DECISION_TTL_DEFAULT),
+            ("dissent_retention_seconds",
+             _LEDGER_DISSENT_TTL_DEFAULT)):
+        value = raw.get(field, spec.get(field, default))
+        if isinstance(value, bool) \
+                or not isinstance(value, int) \
+                or not _LEDGER_TTL_MIN <= value \
+                <= _LEDGER_TTL_MAX:
+            return {}, findings, (
+                f"retention.{field} must be an int "
+                f"{_LEDGER_TTL_MIN}..{_LEDGER_TTL_MAX} "
+                "(refused, never clamped)")
+        out[field] = value
+    if out["dissent_retention_seconds"] \
+            < out["decision_ttl_seconds"]:
+        # Dissent outlives the decision it dissented from; a
+        # shorter dissent retention is raised to the decision
+        # TTL and named, never silently honoured.
+        out["dissent_retention_seconds"] = \
+            out["decision_ttl_seconds"]
+        findings.append(
+            "dissent_retention_raised_to_decision_ttl")
+    return out, findings, None
+
+
+def _ledger_entry_core(entry: dict[str, Any]) -> dict[str, Any]:
+    return {k: entry.get(k) for k in (
+        "sequence", "board_hash", "packet_id", "packet_hash",
+        "candidate_head_sha", "decision", "approvals",
+        "breaker_approvals", "dissent_count", "dissent_hash",
+        "verdict_chain_hash", "recorded_at", "decision_expires_at",
+        "dissent_retain_until", "prev_entry_hash")}
+
+
+def board_ledger_export(spec: Any) -> dict[str, Any]:
+    """Export verified board bundles into a decision ledger.
+
+    Inputs: {bundles|boards: [bundle | {bundle, recorded_at}],
+    recorded_at?, retention {decision_ttl_seconds,
+    dissent_retention_seconds}}. Every bundle is re-verified by
+    recomputation (review_board_import) before it earns an
+    entry; an invalid bundle is named in ``rejected`` with its
+    findings and never enters the ledger as a trusted decision.
+    A duplicate board_hash is named and counted once. A later
+    entry for the same packet+head supersedes the earlier
+    decision, but both entries -- and both dissent chains --
+    stay in the ledger. Entries hash-chain in input order.
+    """
+    spec, problem = _coerce(spec, "ledger", {})
+    if problem:
+        return _err("bad_input", problem)
+    if not isinstance(spec, dict):
+        return _err("bad_input", "ledger spec must be an object")
+    secret = _secret_value_scan(spec)
+    if secret:
+        return _err("bad_input", secret)
+    retention, findings, problem = _ledger_retention(spec)
+    if problem:
+        return _err("bad_input", problem)
+    raw_items = spec.get("bundles") or spec.get("boards") \
+        or spec.get("entries")
+    if raw_items is None and isinstance(spec.get("bundle"), dict):
+        raw_items = [spec["bundle"]]
+    if not isinstance(raw_items, list) \
+            or not 1 <= len(raw_items) <= _LEDGER_MAX_ENTRIES:
+        return _err(
+            "bad_input",
+            f"bundles must be a list of "
+            f"1..{_LEDGER_MAX_ENTRIES} board bundles")
+    default_recorded = _parse_iso(spec.get("recorded_at")) \
+        or datetime.now(timezone.utc)
+    entries: list[dict[str, Any]] = []
+    rejected: list[dict[str, Any]] = []
+    seen_boards: set[str] = set()
+    prev_hash = "0" * 64
+    for index, item in enumerate(raw_items):
+        recorded = default_recorded
+        bundle = item
+        if isinstance(item, dict) and isinstance(
+                item.get("bundle") or item.get("export"), dict):
+            bundle = item.get("bundle") or item.get("export")
+            parsed = _parse_iso(item.get("recorded_at"))
+            if item.get("recorded_at") and parsed is None:
+                return _err(
+                    "bad_input",
+                    f"entries[{index}].recorded_at must be "
+                    "ISO-8601")
+            recorded = parsed or recorded
+        if not isinstance(bundle, dict):
+            rejected.append({"index": index,
+                             "findings": ["bundle_not_object"]})
+            continue
+        checked = review_board_import({"bundle": bundle})
+        if not checked.get("valid"):
+            rejected.append({
+                "index": index,
+                "board_hash": bundle.get("board_hash"),
+                "findings": checked.get("findings") or
+                ["bundle_does_not_verify"]})
+            continue
+        core = bundle["core"]
+        board_hash = bundle["board_hash"]
+        if board_hash in seen_boards:
+            findings.append("duplicate_board_not_double_counted")
+            rejected.append({
+                "index": index, "board_hash": board_hash,
+                "findings": ["duplicate_board_hash"]})
+            continue
+        seen_boards.add(board_hash)
+        dissent = core.get("dissent_chain") or []
+        entry = {
+            "sequence": len(entries) + 1,
+            "board_hash": board_hash,
+            "packet_id": core.get("packet_id"),
+            "packet_hash": core.get("packet_hash"),
+            "candidate_head_sha":
+                core.get("candidate_head_sha"),
+            "decision": core.get("decision"),
+            "approvals": core.get("approvals"),
+            "breaker_approvals": core.get("breaker_approvals"),
+            "dissent_count": len(dissent),
+            "dissent_hash": _hash(dissent),
+            "verdict_chain_hash":
+                _hash(core.get("verdict_chain") or []),
+            "recorded_at": _iso(recorded),
+            "decision_expires_at": _iso(recorded + timedelta(
+                seconds=retention["decision_ttl_seconds"])),
+            "dissent_retain_until": _iso(recorded + timedelta(
+                seconds=retention[
+                    "dissent_retention_seconds"])),
+            "prev_entry_hash": prev_hash,
+            # The full bundle rides the entry so import can
+            # re-verify by recomputation, and the dissent chain
+            # is retained verbatim -- never summarised away.
+            "dissent_chain": dissent,
+            "bundle": bundle,
+        }
+        entry["entry_hash"] = _hash(_ledger_entry_core(entry))
+        prev_hash = entry["entry_hash"]
+        entries.append(entry)
+    # Supersession: latest entry per packet+head is current;
+    # earlier ones are superseded, dissent retained regardless.
+    latest: dict[tuple, int] = {}
+    for entry in entries:
+        latest[(entry["packet_id"],
+                entry["candidate_head_sha"])] = entry["sequence"]
+    for entry in entries:
+        entry["superseded"] = latest[(
+            entry["packet_id"],
+            entry["candidate_head_sha"])] != entry["sequence"]
+    ledger_core = {
+        "kind": "experiment-board-decision-ledger",
+        "version": 1,
+        "retention": retention,
+        "entry_hashes": [e["entry_hash"] for e in entries],
+        "head_entry_hash": prev_hash if entries else None,
+        "merge_authorized": False,
+    }
+    ledger_hash = _hash(ledger_core)
+    ledger = {**ledger_core, "ledger_hash": ledger_hash,
+              "entries": entries,
+              "receipt": _receipt(
+                  "experiment-board-decision-ledger",
+                  {"ledger_hash": ledger_hash,
+                   "entries": len(entries)})}
+    dissent_total = sum(e["dissent_count"] for e in entries)
+    summary = (
+        f"Decision ledger exported: {len(entries)} verified "
+        f"entr{'y' if len(entries) == 1 else 'ies'}, "
+        f"{len(rejected)} rejected, {dissent_total} dissent "
+        "entr" + ("y" if dissent_total == 1 else "ies") +
+        " retained verbatim; decisions expire after "
+        f"{retention['decision_ttl_seconds']}s, dissent "
+        f"retained {retention['dissent_retention_seconds']}s. "
+        "Merge is not authorised by this ledger.")
+    return {"ok": True, "action": "board_ledger_export",
+            "ledger": ledger, "ledger_hash": ledger_hash,
+            "entries": len(entries), "rejected": rejected,
+            "dissent_retained": dissent_total,
+            "findings": findings, "summary": summary,
+            "merge_authorized": False, "gain_claimed": False}
+
+
+def board_ledger_audit(spec: Any) -> dict[str, Any]:
+    """Import and audit a decision ledger by re-verification.
+
+    Inputs: {ledger, as_of?, current_head_sha?}. The ledger
+    hash, entry hash chain, and every embedded bundle are
+    re-verified (bundle by recomputation, dissent chain against
+    its retained hash). Per entry the outcome is named:
+    current | expired | stale_head | superseded | invalid.
+    An expired or stale promote_to_review downgrades to
+    changes_requested -- it clears nothing. Dissent stays
+    retained through decision expiry; past its retention it is
+    named purge_eligible, never deleted by the organ. The
+    audit_digest binds ledger hash, outcomes and as-of time.
+    """
+    spec, problem = _coerce(spec, "ledger_audit", {})
+    if problem:
+        return _err("bad_input", problem)
+    if not isinstance(spec, dict):
+        return _err("bad_input",
+                    "ledger audit spec must be an object")
+    secret = _secret_value_scan(spec)
+    if secret:
+        return _err("bad_input", secret)
+    ledger = spec.get("ledger") or spec
+    if not isinstance(ledger, dict) \
+            or ledger.get("kind") != \
+            "experiment-board-decision-ledger":
+        return _err("bad_input",
+                    "ledger must be an exported decision ledger")
+    as_of = _parse_iso(spec.get("as_of") or spec.get("now")) \
+        or datetime.now(timezone.utc)
+    if (spec.get("as_of") or spec.get("now")) \
+            and _parse_iso(spec.get("as_of")
+                           or spec.get("now")) is None:
+        return _err("bad_input", "as_of must be ISO-8601")
+    current_head = _sha40(spec.get("current_head_sha")
+                          or spec.get("head_sha"))
+    findings: list[str] = []
+    if ledger.get("merge_authorized"):
+        findings.append("ledger_claims_merge_authorization")
+    entries = ledger.get("entries")
+    if not isinstance(entries, list) \
+            or len(entries) > _LEDGER_MAX_ENTRIES:
+        return _err("bad_input",
+                    f"ledger entries must be a list of "
+                    f"<= {_LEDGER_MAX_ENTRIES}")
+    core = {k: ledger.get(k) for k in (
+        "kind", "version", "retention", "entry_hashes",
+        "head_entry_hash", "merge_authorized")}
+    if _hash(core) != ledger.get("ledger_hash"):
+        findings.append("ledger_hash_mismatch")
+    if ledger.get("entry_hashes") != [
+            e.get("entry_hash") if isinstance(e, dict) else None
+            for e in entries]:
+        findings.append("entry_hash_list_mismatch")
+    receipt = ledger.get("receipt")
+    checked_receipt = verify_receipt(receipt, {
+        "ledger_hash": ledger.get("ledger_hash"),
+        "entries": len(entries)}) \
+        if isinstance(receipt, dict) else {"valid": False}
+    if not checked_receipt.get("valid"):
+        findings.append("ledger_receipt_invalid")
+    outcomes: list[dict[str, Any]] = []
+    prev_hash = "0" * 64
+    for index, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            outcomes.append({"index": index,
+                             "outcome": "invalid",
+                             "findings": ["entry_not_object"]})
+            findings.append("entry_not_object")
+            continue
+        entry_findings: list[str] = []
+        if entry.get("sequence") != index + 1:
+            entry_findings.append("sequence_mismatch")
+        if entry.get("prev_entry_hash") != prev_hash:
+            entry_findings.append("entry_chain_mismatch")
+        if _hash(_ledger_entry_core(entry)) \
+                != entry.get("entry_hash"):
+            entry_findings.append("entry_hash_mismatch")
+        prev_hash = str(entry.get("entry_hash") or prev_hash)
+        dissent = entry.get("dissent_chain")
+        if not isinstance(dissent, list) \
+                or _hash(dissent) != entry.get("dissent_hash") \
+                or len(dissent) != entry.get("dissent_count"):
+            entry_findings.append("dissent_retention_mismatch")
+        bundle = entry.get("bundle")
+        checked = review_board_import({"bundle": bundle}) \
+            if isinstance(bundle, dict) else {"valid": False,
+                                              "findings": [
+                                                  "bundle_missing"]}
+        if not checked.get("valid"):
+            entry_findings.append("bundle_reverify_failed")
+            entry_findings.extend(
+                f"bundle:{f}" for f in
+                (checked.get("findings") or []))
+        elif checked.get("board_hash") \
+                != entry.get("board_hash") \
+                or checked.get("decision") \
+                != entry.get("decision"):
+            entry_findings.append("entry_bundle_mismatch")
+        expires = _parse_iso(entry.get("decision_expires_at"))
+        retain_until = _parse_iso(
+            entry.get("dissent_retain_until"))
+        if expires is None or retain_until is None:
+            entry_findings.append("retention_timestamps_invalid")
+        decision = entry.get("decision")
+        stale = bool(current_head
+                     and entry.get("candidate_head_sha")
+                     and current_head
+                     != entry["candidate_head_sha"])
+        expired = bool(expires and as_of > expires)
+        if entry_findings:
+            outcome = "invalid"
+        elif entry.get("superseded"):
+            outcome = "superseded"
+        elif stale:
+            outcome = "stale_head"
+        elif expired:
+            outcome = "expired"
+        else:
+            outcome = "current"
+        effective = decision if outcome == "current" else (
+            "changes_requested"
+            if decision == "promote_to_review"
+            and outcome in ("expired", "stale_head",
+                            "superseded")
+            else decision if outcome != "invalid" else None)
+        dissent_status = (
+            "retained" if retain_until and as_of <= retain_until
+            else "purge_eligible_retention_elapsed")
+        outcomes.append({
+            "sequence": entry.get("sequence"),
+            "board_hash": entry.get("board_hash"),
+            "packet_id": entry.get("packet_id"),
+            "candidate_head_sha":
+                entry.get("candidate_head_sha"),
+            "decision": decision,
+            "effective_decision": effective,
+            "outcome": outcome,
+            "expired": expired, "stale_head": stale,
+            "superseded": bool(entry.get("superseded")),
+            "dissent_count": entry.get("dissent_count"),
+            "dissent_status": dissent_status,
+            "dissent_retained": dissent_status == "retained",
+            "decision_expires_at":
+                entry.get("decision_expires_at"),
+            "dissent_retain_until":
+                entry.get("dissent_retain_until"),
+            "findings": entry_findings})
+        findings.extend(entry_findings)
+    valid = not findings
+    counts: dict[str, int] = {}
+    for row in outcomes:
+        counts[row["outcome"]] = counts.get(row["outcome"], 0) + 1
+    audit_digest = _hash({
+        "ledger_hash": ledger.get("ledger_hash"),
+        "as_of": _iso(as_of),
+        "current_head_sha": current_head,
+        "outcomes": [{k: row.get(k) for k in (
+            "sequence", "board_hash", "outcome",
+            "effective_decision", "dissent_status")}
+            for row in outcomes],
+        "valid": valid})
+    current_promotions = sum(
+        1 for row in outcomes
+        if row["outcome"] == "current"
+        and row["effective_decision"] == "promote_to_review")
+    summary = (
+        f"Ledger audit at {_iso(as_of)}: "
+        + ("verifies" if valid else "does NOT verify")
+        + f"; {len(outcomes)} entries "
+        + ", ".join(f"{k}={v}" for k, v in sorted(counts.items()))
+        + f"; {current_promotions} current promote_to_review; "
+        "expired/stale decisions clear nothing, dissent "
+        "retained per retention. Merge is not authorised.")
+    return {"ok": True, "action": "board_ledger_audit",
+            "valid": valid, "findings": sorted(set(findings)),
+            "ledger_hash": ledger.get("ledger_hash"),
+            "audit_digest": audit_digest,
+            "as_of": _iso(as_of),
+            "current_head_sha": current_head,
+            "outcomes": outcomes, "outcome_counts": counts,
+            "current_promotions": current_promotions,
+            "summary": summary,
+            "merge_authorized": False,
+            "gain_claimed": bool(valid and current_promotions)}
+
+
+
 def _now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -4225,6 +4639,12 @@ _ASK_ROUTES = (
     ("recall", re.compile(
         r"\b(recall|remembered|learned|last time|"
         r"what did we learn)\b")),
+    ("board_ledger_export", re.compile(
+        r"\b(export|build|record)\b[^.]*\bledger\b|"
+        r"\bledger\b[^.]*\b(export|build|record)\b")),
+    ("board_ledger_audit", re.compile(
+        r"\bledger\b|\bdecision audit\b|"
+        r"\baudit\b[^.]*\bboard\b")),
     ("board_transport_receipt", re.compile(
         r"\b(transport|envelope)\b[^.]*"
         r"\b(receipt|handed off|handoff)\b|"
@@ -4266,7 +4686,8 @@ def _ask(text: str, snapshot: Any, gap: Any, evidence: Any,
          memory: Any, lesson: Any, receipt: Any, limit: int,
          surface: str, runner: Any = None,
          board: Any = None,
-         transport: Any = None) -> dict[str, Any]:
+         transport: Any = None,
+         ledger: Any = None) -> dict[str, Any]:
     words = text.strip()
     if not words or len(words) > _MAX_TEXT:
         return _err("bad_input", f"text must be 1..{_MAX_TEXT} chars")
@@ -4296,6 +4717,11 @@ def _ask(text: str, snapshot: Any, gap: Any, evidence: Any,
     if route == "run":
         return run_experiment(runner if runner is not None
                               else evidence)
+    if route in ("board_ledger_export", "board_ledger_audit"):
+        payload = ledger if ledger is not None else evidence
+        return {"board_ledger_export": board_ledger_export,
+                "board_ledger_audit":
+                board_ledger_audit}[route](payload)
     if route in ("board_transport_encode",
                  "board_transport_decode",
                  "board_transport_receipt"):
@@ -4328,6 +4754,7 @@ def self_evolving_dev(action: str = "status", text: str = "",
                       runner: Any = None, packet: Any = None,
                       board: Any = None,
                       transport: Any = None,
+                      ledger: Any = None,
                       limit: int = 20, *,
                       surface: str = "full") -> dict[str, Any]:
     """Plain-word self-evolving Dev surface.
@@ -4335,7 +4762,8 @@ def self_evolving_dev(action: str = "status", text: str = "",
     Actions: status|gaps|experiment|run|live_run|propose|evaluate|
     promotion_packet|review_board|review_board_import|
     board_transport_encode|board_transport_decode|
-    board_transport_receipt|verify|remember|recall|ask.
+    board_transport_receipt|board_ledger_export|
+    board_ledger_audit|verify|remember|recall|ask.
     Structured
     inputs accept objects
     or JSON
@@ -4371,7 +4799,8 @@ def self_evolving_dev(action: str = "status", text: str = "",
                             "review_board_import",
                             "board_transport_encode",
                             "board_transport_decode",
-                            "board_transport_receipt", "verify",
+                            "board_transport_receipt", "board_ledger_export",
+                            "board_ledger_audit", "verify",
                             "remember", "recall", "ask"],
                 "live_sources": sorted(_LIVE_TEMPLATES),
                 "get_actions": list(_GET_ACTIONS),
@@ -4380,6 +4809,7 @@ def self_evolving_dev(action: str = "status", text: str = "",
                            "promotion packet spec",
                            "review board spec/bundle",
                            "board transport envelope/chunks",
+                           "board decision ledger",
                            "caller-owned learned memory"],
                 "bounds": {"max_tools": _MAX_TOOLS,
                            "max_goals": _MAX_GOALS,
@@ -4428,6 +4858,12 @@ def self_evolving_dev(action: str = "status", text: str = "",
     if action == "board_transport_receipt":
         return board_transport_receipt(
             transport if transport is not None else evidence)
+    if action == "board_ledger_export":
+        return board_ledger_export(
+            ledger if ledger is not None else evidence)
+    if action == "board_ledger_audit":
+        return board_ledger_audit(
+            ledger if ledger is not None else evidence)
     if action == "verify":
         receipt_value, problem = _coerce(receipt, "receipt", {})
         if problem:
@@ -4445,15 +4881,15 @@ def self_evolving_dev(action: str = "status", text: str = "",
     if action == "ask":
         return _ask(text, snapshot, gap, evidence, memory, lesson,
                     receipt, limit_i, surface, runner, board,
-                    transport)
+                    transport, ledger)
     return _err("bad_input",
                 "action must be status|gaps|experiment|run|live_run|"
                 "propose|evaluate|promotion_packet|"
                 "review_board|review_board_import|"
                 "board_transport_encode|"
                 "board_transport_decode|"
-                "board_transport_receipt|verify|"
-                "remember|recall|ask")
+                "board_transport_receipt|board_ledger_export|"
+                "board_ledger_audit|verify|remember|recall|ask")
 
 
 def register(registry: Any) -> None:
@@ -4494,7 +4930,15 @@ def register(registry: Any) -> None:
             "out-of-order/expired/stale named, ack/nack "
             "receipts, dissent preserved; codec and plan only, "
             "no external send, encoded is not handed off is "
-            "not received is not applied), verify unsigned "
+            "not received is not applied), export/audit a "
+            "hash-chained decision ledger (every bundle "
+            "re-verified by recomputation at export and "
+            "import, dissent retained verbatim at least as "
+            "long as its decision, promote_to_review expires "
+            "by TTL or head movement into "
+            "changes_requested, audit digest binds outcomes "
+            "and as-of time, purge_eligible named never "
+            "auto-purged), verify unsigned "
             "tamper-evidence receipts, and recall hash-chained "
             "learned lessons. Plain words: 'what capability gaps "
             "should we fix next', 'design an experiment for this "
@@ -4519,6 +4963,7 @@ def register(registry: Any) -> None:
                 "board_transport_encode",
                 "board_transport_decode",
                 "board_transport_receipt",
+                "board_ledger_export", "board_ledger_audit",
                 "verify", "remember", "recall", "ask")
         },
         needs_brain=False,
@@ -4532,6 +4977,7 @@ def register(registry: Any) -> None:
                        "review.board-envelope",
                        "review.board-chunks",
                        "review.board-ledger",
+                       "review.decision-ledger",
                        "memory.lessons"],
             "outputs": ["capability.gap-report",
                         "experiment.design",
@@ -4545,6 +4991,8 @@ def register(registry: Any) -> None:
                         "review.board-envelope",
                         "review.board-chunks",
                         "review.board-transport-receipt",
+                        "review.decision-ledger",
+                        "review.decision-audit",
                         "memory.lessons"],
             "cost": ["local", "net.out"],
             "latency": ["local", "network"],
@@ -4557,7 +5005,9 @@ def register(registry: Any) -> None:
                       "review_board|review_board_import|"
                       "board_transport_encode|"
                       "board_transport_decode|"
-                      "board_transport_receipt|verify|"
+                      "board_transport_receipt|"
+                      "board_ledger_export|board_ledger_audit|"
+                      "verify|"
                       "remember|recall|ask",
             "text": "str — plain-word request or recall query",
             "snapshot": "object|JSON — {tools, goals, "
@@ -4639,6 +5089,23 @@ def register(registry: Any) -> None:
                          "proof handed_off/received/applied "
                          "never blurred; merge never "
                          "authorised",
+            "ledger": "object|JSON — board_ledger_export: "
+                      "{bundles [{bundle, recorded_at?}], "
+                      "recorded_at?, retention "
+                      "{decision_ttl_seconds, "
+                      "dissent_retention_seconds>=decision "
+                      "TTL}} every bundle re-verified, "
+                      "invalid/duplicate named rejected, "
+                      "dissent retained verbatim, entries "
+                      "hash-chained; board_ledger_audit: "
+                      "{ledger, as_of?, current_head_sha?} "
+                      "re-verifies ledger/entry/bundle/"
+                      "dissent hashes, outcomes current|"
+                      "expired|stale_head|superseded|"
+                      "invalid, expired/stale promotion "
+                      "downgrades to changes_requested, "
+                      "audit_digest binds outcomes+as_of; "
+                      "merge never authorised",
             "limit": "int — gaps/lessons returned, 1..50",
         },
         examples=[
@@ -4651,6 +5118,8 @@ def register(registry: Any) -> None:
             "assemble the promotion packet",
             "convene the review board",
             "transport the review board envelope",
+            "export the board decision ledger",
+            "audit the board decision ledger",
             "receive the board transport envelope",
             "what did we learn last time",
         ],
@@ -4665,9 +5134,11 @@ def register(registry: Any) -> None:
                                packet: Any = None,
                                board: Any = None,
                                transport: Any = None,
+                               ledger: Any = None,
                                limit: int = 20) -> dict[str, Any]:
         return self_evolving_dev(
             action=action, text=text, snapshot=snapshot, gap=gap,
             evidence=evidence, memory=memory, lesson=lesson,
             receipt=receipt, runner=runner, packet=packet,
-            board=board, transport=transport, limit=limit)
+            board=board, transport=transport, ledger=ledger,
+            limit=limit)

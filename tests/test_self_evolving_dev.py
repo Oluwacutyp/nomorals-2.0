@@ -2364,5 +2364,291 @@ class BoardTransportTests(unittest.TestCase):
         self.assertFalse(out["merge_authorized"])
 
 
+def _ledger_board(verdicts=None):
+    return _transport_board(verdicts)[1]
+
+
+def _ledger_export(boards, **over):
+    spec = {"bundles": [{"bundle": b["export"],
+                         "recorded_at": "2026-12-25T20:00:00Z"}
+                        for b in boards],
+            "retention": {"decision_ttl_seconds": 86400,
+                          "dissent_retention_seconds": 604800}}
+    spec.update(over)
+    return self_evolving_dev("board_ledger_export", ledger=spec)
+
+
+class BoardLedgerTests(unittest.TestCase):
+    def test_export_audit_current_and_digest_deterministic(self):
+        board = _ledger_board()
+        out = _ledger_export([board])
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["entries"], 1)
+        self.assertEqual(out["rejected"], [])
+        self.assertFalse(out["merge_authorized"])
+        entry = out["ledger"]["entries"][0]
+        self.assertEqual(entry["decision"], "promote_to_review")
+        self.assertEqual(entry["decision_expires_at"],
+                         "2026-12-26T20:00:00Z")
+        self.assertEqual(entry["dissent_retain_until"],
+                         "2027-01-01T20:00:00Z")
+        audit = self_evolving_dev(
+            "board_ledger_audit",
+            ledger={"ledger": out["ledger"],
+                    "as_of": "2026-12-26T00:00:00Z",
+                    "current_head_sha": "a" * 40})
+        self.assertTrue(audit["valid"], audit)
+        self.assertEqual(audit["outcomes"][0]["outcome"],
+                         "current")
+        self.assertEqual(
+            audit["outcomes"][0]["effective_decision"],
+            "promote_to_review")
+        self.assertEqual(audit["current_promotions"], 1)
+        self.assertFalse(audit["merge_authorized"])
+        again = self_evolving_dev(
+            "board_ledger_audit",
+            ledger={"ledger": out["ledger"],
+                    "as_of": "2026-12-26T00:00:00Z",
+                    "current_head_sha": "a" * 40})
+        self.assertEqual(audit["audit_digest"],
+                         again["audit_digest"])
+
+    def test_dissent_retained_through_decision_expiry(self):
+        packet_out = _board_packet()
+        packet = packet_out["packet"]
+        verdicts = [_verdict(packet, "Merlin"),
+                    _verdict(packet, "Striker"),
+                    _verdict(packet, "Vrede",
+                             decision="changes_requested",
+                             note="measurement still queued")]
+        board = _ledger_board(verdicts)
+        self.assertEqual(board["decision"],
+                         "changes_requested")
+        self.assertGreater(
+            len(board["board"]["dissent_chain"]), 0)
+        out = _ledger_export([board])
+        self.assertGreater(out["dissent_retained"], 0)
+        entry = out["ledger"]["entries"][0]
+        self.assertEqual(entry["dissent_chain"],
+                         board["board"]["dissent_chain"])
+        # Decision expired, dissent retention still running.
+        audit = self_evolving_dev(
+            "board_ledger_audit",
+            ledger={"ledger": out["ledger"],
+                    "as_of": "2026-12-28T00:00:00Z",
+                    "current_head_sha": "a" * 40})
+        self.assertTrue(audit["valid"], audit)
+        row = audit["outcomes"][0]
+        self.assertEqual(row["outcome"], "expired")
+        self.assertTrue(row["dissent_retained"])
+        self.assertEqual(row["dissent_status"], "retained")
+        # Past dissent retention: named purge-eligible, and
+        # the chain is still present -- never auto-purged.
+        late = self_evolving_dev(
+            "board_ledger_audit",
+            ledger={"ledger": out["ledger"],
+                    "as_of": "2027-02-01T00:00:00Z",
+                    "current_head_sha": "a" * 40})
+        row = late["outcomes"][0]
+        self.assertEqual(
+            row["dissent_status"],
+            "purge_eligible_retention_elapsed")
+        self.assertFalse(row["dissent_retained"])
+        self.assertEqual(
+            out["ledger"]["entries"][0]["dissent_chain"],
+            board["board"]["dissent_chain"])
+
+    def test_expired_and_stale_promotion_clears_nothing(self):
+        out = _ledger_export([_ledger_board()])
+        expired = self_evolving_dev(
+            "board_ledger_audit",
+            ledger={"ledger": out["ledger"],
+                    "as_of": "2026-12-27T00:00:00Z",
+                    "current_head_sha": "a" * 40})
+        row = expired["outcomes"][0]
+        self.assertEqual(row["outcome"], "expired")
+        self.assertEqual(row["effective_decision"],
+                         "changes_requested")
+        self.assertEqual(expired["current_promotions"], 0)
+        stale = self_evolving_dev(
+            "board_ledger_audit",
+            ledger={"ledger": out["ledger"],
+                    "as_of": "2026-12-26T00:00:00Z",
+                    "current_head_sha": "c" * 40})
+        row = stale["outcomes"][0]
+        self.assertEqual(row["outcome"], "stale_head")
+        self.assertEqual(row["effective_decision"],
+                         "changes_requested")
+        self.assertNotEqual(expired["audit_digest"],
+                            stale["audit_digest"])
+
+    def test_tampered_bundle_rejected_at_export_and_audit(self):
+        board = _ledger_board()
+        forged = copy.deepcopy(board["export"])
+        forged["decision"] = "promote_to_review"
+        forged["core"]["approvals"] = 99
+        out = self_evolving_dev(
+            "board_ledger_export",
+            ledger={"bundles": [forged, board["export"]],
+                    "recorded_at": "2026-12-25T20:00:00Z"})
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["entries"], 1)
+        self.assertEqual(len(out["rejected"]), 1)
+        self.assertTrue(out["rejected"][0]["findings"])
+        ledger = copy.deepcopy(out["ledger"])
+        ledger["entries"][0]["decision"] = "rejected"
+        audit = self_evolving_dev(
+            "board_ledger_audit",
+            ledger={"ledger": ledger,
+                    "as_of": "2026-12-26T00:00:00Z"})
+        self.assertFalse(audit["valid"])
+        self.assertEqual(audit["outcomes"][0]["outcome"],
+                         "invalid")
+        self.assertIsNone(
+            audit["outcomes"][0]["effective_decision"])
+        self.assertIn("entry_hash_mismatch",
+                      audit["findings"])
+        # Tampering retained dissent breaks its hash too.
+        ledger2 = copy.deepcopy(out["ledger"])
+        ledger2["entries"][0]["dissent_chain"] = [
+            {"reviewer": "Ghost", "decision": "reject"}]
+        audit2 = self_evolving_dev(
+            "board_ledger_audit",
+            ledger={"ledger": ledger2,
+                    "as_of": "2026-12-26T00:00:00Z"})
+        self.assertFalse(audit2["valid"])
+        self.assertIn("dissent_retention_mismatch",
+                      audit2["findings"])
+
+    def test_duplicate_and_superseded_decisions(self):
+        packet_out = _board_packet()
+        packet = packet_out["packet"]
+        first = _ledger_board(
+            [_verdict(packet, "Merlin"),
+             _verdict(packet, "Striker"),
+             _verdict(packet, "Vrede",
+                      decision="changes_requested")])
+        second = _ledger_board()
+        out = _ledger_export([first, second, second])
+        self.assertEqual(out["entries"], 2)
+        self.assertEqual(len(out["rejected"]), 1)
+        self.assertEqual(out["rejected"][0]["findings"],
+                         ["duplicate_board_hash"])
+        entries = out["ledger"]["entries"]
+        self.assertTrue(entries[0]["superseded"])
+        self.assertFalse(entries[1]["superseded"])
+        self.assertEqual(entries[1]["prev_entry_hash"],
+                         entries[0]["entry_hash"])
+        audit = self_evolving_dev(
+            "board_ledger_audit",
+            ledger={"ledger": out["ledger"],
+                    "as_of": "2026-12-26T00:00:00Z",
+                    "current_head_sha": "a" * 40})
+        self.assertTrue(audit["valid"], audit)
+        self.assertEqual(
+            [r["outcome"] for r in audit["outcomes"]],
+            ["superseded", "current"])
+        # Superseded entry's dissent is still retained.
+        self.assertTrue(audit["outcomes"][0]["dissent_retained"])
+        self.assertGreater(
+            audit["outcomes"][0]["dissent_count"], 0)
+
+    def test_retention_floor_and_bounds(self):
+        board = _ledger_board()
+        out = _ledger_export(
+            [board],
+            retention={"decision_ttl_seconds": 86400,
+                       "dissent_retention_seconds": 3600})
+        self.assertIn(
+            "dissent_retention_raised_to_decision_ttl",
+            out["findings"])
+        entry = out["ledger"]["entries"][0]
+        self.assertEqual(entry["dissent_retain_until"],
+                         entry["decision_expires_at"])
+        for bad in ({"decision_ttl_seconds": 10},
+                    {"decision_ttl_seconds": True},
+                    {"dissent_retention_seconds": 99999999}):
+            refused = _ledger_export([board], retention=bad)
+            self.assertFalse(refused["ok"], bad)
+        empty = self_evolving_dev(
+            "board_ledger_export", ledger={"bundles": []})
+        self.assertFalse(empty["ok"])
+        secret = self_evolving_dev(
+            "board_ledger_export",
+            ledger={"bundles": [board["export"]],
+                    "note": "ghp_" + "x" * 30})
+        self.assertFalse(secret["ok"])
+        self.assertNotIn("ghp_", secret["error"])
+
+    def test_plain_words_status_and_register(self):
+        board = _ledger_board()
+        exported = self_evolving_dev(
+            "ask", text="export the board decision ledger",
+            ledger={"bundles": [board["export"]],
+                    "recorded_at": "2026-12-25T20:00:00Z"})
+        self.assertEqual(exported["action"],
+                         "board_ledger_export")
+        audited = self_evolving_dev(
+            "ask", text="audit the board decision ledger",
+            ledger={"ledger": exported["ledger"],
+                    "as_of": "2026-12-26T00:00:00Z"})
+        self.assertEqual(audited["action"],
+                         "board_ledger_audit")
+        self.assertTrue(audited["valid"], audited)
+        status = self_evolving_dev("status")
+        self.assertIn("board_ledger_export", status["actions"])
+        self.assertIn("board_ledger_audit", status["actions"])
+        captured = {}
+
+        class Registry:
+            def register(self, name, **kw):
+                captured.update(kw)
+                captured["name"] = name
+
+                def deco(fn):
+                    captured["func"] = fn
+                    return fn
+                return deco
+
+        import enum
+        import pathlib
+        import sys
+        import types
+        endpoint = pathlib.Path(
+            "nomorals/api/devon_endpoints.py").read_text()
+        self.assertIn("board_ledger_export", endpoint)
+        self.assertIn('ledger=params.get("ledger")', endpoint)
+        policy = types.ModuleType("nomorals.core.policy")
+        policy.Capability = enum.Enum(
+            "Capability", ["AGENT_PLAN"])
+        core = types.ModuleType("nomorals.core")
+        core.policy = policy
+        saved = {name: sys.modules.get(name) for name in
+                 ("nomorals.core", "nomorals.core.policy")}
+        sys.modules["nomorals.core"] = core
+        sys.modules["nomorals.core.policy"] = policy
+        try:
+            evolve_module.register(Registry())
+        finally:
+            for name, module in saved.items():
+                if module is None:
+                    sys.modules.pop(name, None)
+                else:
+                    sys.modules[name] = module
+        for action in ("board_ledger_export",
+                       "board_ledger_audit"):
+            self.assertIn(action,
+                          captured["action_capabilities"])
+        self.assertIn("ledger", captured["parameters"])
+        self.assertIn("review.decision-ledger",
+                      captured["metadata"]["graph"]["outputs"])
+        out = captured["func"](
+            action="board_ledger_audit",
+            ledger={"ledger": exported["ledger"],
+                    "as_of": "2026-12-26T00:00:00Z"})
+        self.assertTrue(out["valid"], out)
+        self.assertFalse(out["merge_authorized"])
+
+
 if __name__ == "__main__":
     unittest.main()
