@@ -828,9 +828,46 @@ DIFFERENTIAL_PROTON_SECONDARY = [
     "malformed",
 ]
 
+MAGNETOMETER_SECONDARY_3DAY = [
+    {"time_tag": "2026-12-23T08:44:00Z", "satellite": 18,
+     "He": 5.29, "Hp": 64.38, "Hn": 13.43,
+     "total": 65.99, "arcjet_flag": False},
+    {"time_tag": "2026-12-26T08:30:00Z", "satellite": 18,
+     "He": None, "Hp": 70.0, "Hn": 10.0,
+     "total": 93.64, "arcjet_flag": True},
+    {"time_tag": "2026-12-26T08:31:00Z", "satellite": "18",
+     "He": 1.0, "Hp": 2.0, "Hn": 3.0,
+     "total": None, "arcjet_flag": "yes"},
+    "malformed",
+]
+PROTON_FLUX_SECONDARY_3DAY = [
+    {"time_tag": "2026-12-23T08:45:00Z", "satellite": 19,
+     "flux": 4.297, "energy": ">=1 MeV"},
+    {"time_tag": "2026-12-26T08:30:00Z", "satellite": 19,
+     "flux": 12.5, "energy": ">=10 MeV"},
+    {"time_tag": "2026-12-26T08:31:00Z", "satellite": "19",
+     "flux": None, "energy": ">=60 MeV"},
+    "malformed",
+]
+DIFFERENTIAL_ELECTRON_SECONDARY = [
+    {"time_tag": "2026-12-25T08:45:00Z", "satellite": 19,
+     "flux": 100.5, "energy": "275 keV"},
+    {"time_tag": "2026-12-26T08:30:00Z", "satellite": 19,
+     "flux": 2500.5, "energy": "865 keV"},
+    {"time_tag": "2026-12-26T08:31:00Z", "satellite": "19",
+     "flux": None, "energy": "275 keV"},
+    "malformed",
+]
+
 def fetch(url):
     if "celestrak.org" in url and "GROUP=" in url:
         return SAT_GROUP
+    if "secondary/magnetometers-3-day" in url:
+        return MAGNETOMETER_SECONDARY_3DAY
+    if "secondary/integral-protons-3-day" in url:
+        return PROTON_FLUX_SECONDARY_3DAY
+    if "secondary/differential-electrons-1-day" in url:
+        return DIFFERENTIAL_ELECTRON_SECONDARY
     if "primary/differential-electrons-3-day" in url:
         return DIFFERENTIAL_ELECTRON_3DAY
     if "primary/magnetometers-3-day" in url:
@@ -2973,6 +3010,173 @@ class SpaceObservatorySuccessor13Tests(unittest.TestCase):
         for action in ("xray_flare_latest",
                        "solar_cycle_observed",
                        "solar_cycle_predicted"):
+            self.assertIn(action, sources["sources"])
+            self.assertIn("services.swpc.noaa.gov",
+                          sources["rungs"][action])
+        self.assertEqual(
+            sorted(sources["allowed_hosts"]),
+            ["api.wheretheiss.at", "celestrak.org",
+             "exoplanetarchive.ipac.caltech.edu",
+             "ll.thespacedevs.com",
+             "services.swpc.noaa.gov",
+             "ssd-api.jpl.nasa.gov"])
+
+
+class SpaceObservatorySuccessor19Tests(unittest.TestCase):
+    """Secondary magnetometer 3-day, secondary
+    proton 3-day, secondary differential-electron.
+
+    Fixture shapes mirror the live payloads probed
+    2026-12-26 from SWPC goes/secondary/
+    magnetometers-3-day, integral-protons-3-day
+    and differential-electrons-1-day; injected
+    evidence
+    must read injected_fixture, never live. Same
+    tool, same SWPC host, no keys, census delta
+    zero. LL2 launch_windows intermittent 429 debt
+    named in the PR packet, no UUID guessed.
+    """
+
+    def test_magnetometer_secondary_3day(self):
+        out = call("magnetometer_secondary_3day",
+                   limit=2)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_rows"], 3)
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertIsNone(out["latest"]["total"])
+        self.assertIsNone(out["latest"]["satellite"])
+        self.assertIsNone(out["latest"]["arcjet_flag"])
+        self.assertEqual(out["max_total_derived"], 93.64)
+        self.assertAlmostEqual(
+            out["mean_total_derived"], 79.815)
+        self.assertEqual(out["arcjet_rows_derived"], 1)
+        self.assertIn("cross-check", out["note"])
+        self.assertEqual(
+            out["rows"][0]["provenance"]["evidence"],
+            "injected_fixture")
+
+    def test_proton_flux_secondary_3day(self):
+        out = call("proton_flux_secondary_3day",
+                   limit=2)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_rows"], 3)
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertIsNone(out["latest"]["flux"])
+        self.assertIsNone(out["latest"]["satellite"])
+        self.assertEqual(out["max_flux_derived"], 12.5)
+        self.assertEqual(
+            out["s1_threshold_rows_derived"], 1)
+        self.assertIn(">=10 MeV",
+                      out["energies_derived"])
+        self.assertIn("not declared", out["note"])
+        self.assertEqual(
+            out["rows"][0]["provenance"]["evidence"],
+            "injected_fixture")
+
+    def test_differential_electron_flux_secondary(self):
+        out = call("differential_electron_flux_secondary",
+                   limit=2)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["matched_rows"], 3)
+        self.assertEqual(out["skipped_malformed_rows"], 1)
+        self.assertIsNone(out["latest"]["flux"])
+        self.assertIsNone(out["latest"]["satellite"])
+        self.assertEqual(out["max_flux_derived"], 2500.5)
+        self.assertIn("865 keV",
+                      out["energies_derived"])
+        self.assertIn("not integral", out["note"])
+        self.assertEqual(
+            out["rows"][0]["provenance"]["evidence"],
+            "injected_fixture")
+
+    def test_successor19_caps_guard(self):
+        self.assertFalse(call(
+            "magnetometer_secondary_3day", limit=26)["ok"])
+        self.assertFalse(call(
+            "proton_flux_secondary_3day",
+            limit=0)["ok"])
+        self.assertFalse(call(
+            "differential_electron_flux_secondary",
+            limit=True)["ok"])
+
+    def test_ask_parity_successor19(self):
+        self.assertEqual(
+            parse_ask("secondary magnetometer "
+                      "3 day 5 rows"),
+            {"action": "magnetometer_secondary_3day",
+             "limit": 5})
+        self.assertEqual(
+            parse_ask("secondary proton flux 3 day"),
+            {"action": "proton_flux_secondary_3day",
+             "limit": 10})
+        self.assertEqual(
+            parse_ask("secondary differential "
+                      "electron flux"),
+            {"action":
+             "differential_electron_flux_secondary",
+             "limit": 10})
+        # Predecessor routes unshadowed.
+        self.assertEqual(
+            parse_ask("secondary xray flux")["action"],
+            "xray_flux_secondary")
+        self.assertEqual(
+            parse_ask("secondary magnetometer")
+            ["action"], "magnetometer_secondary")
+        self.assertEqual(
+            parse_ask("secondary proton flux")
+            ["action"], "proton_flux_secondary")
+        self.assertEqual(
+            parse_ask("magnetometer 3 day")["action"],
+            "magnetometer_3day")
+        self.assertEqual(
+            parse_ask("secondary differential "
+                      "proton flux")["action"],
+            "differential_proton_flux_secondary")
+        self.assertEqual(
+            parse_ask("differential electron flux "
+                      "3 day")["action"],
+            "differential_electron_flux_3day")
+        self.assertEqual(
+            parse_ask("differential proton flux "
+                      "last 24 hours")["action"],
+            "differential_proton_flux")
+        self.assertEqual(
+            parse_ask("differential electron flux "
+                      "last 24 hours")["action"],
+            "differential_electron_flux")
+        self.assertEqual(
+            parse_ask("proton flux 3 day")["action"],
+            "proton_flux_3day")
+        out = call("ask",
+                   text="secondary magnetometer 3 day")
+        self.assertTrue(out["ok"], out)
+
+    def test_sky_brief_includes_successor19_lanes(self):
+        out = call("sky_brief", latitude=6.45,
+                   longitude=3.39)
+        self.assertTrue(out["ok"], out)
+        for lane in ("magnetometer_secondary_3day",
+                     "proton_flux_secondary_3day",
+                     "differential_electron_flux_secondary",
+                     "differential_proton_flux_secondary"):
+            self.assertTrue(out[lane]["ok"], lane)
+            self.assertNotIn(lane, out["rungs_failed"])
+
+    def test_status_sources_register_graph_surface(self):
+        status = call("status")
+        for action in ("magnetometer_secondary_3day",
+                       "proton_flux_secondary_3day",
+                       "differential_electron_flux_secondary"):
+            self.assertIn(action, status["actions"])
+            self.assertIn(action, ACTIONS)
+        self.assertEqual(
+            status["caps"]
+            ["magnetometer_secondary_3day_page_cap"],
+            25)
+        sources = call("sources")
+        for action in ("magnetometer_secondary_3day",
+                       "proton_flux_secondary_3day",
+                       "differential_electron_flux_secondary"):
             self.assertIn(action, sources["sources"])
             self.assertIn("services.swpc.noaa.gov",
                           sources["rungs"][action])
