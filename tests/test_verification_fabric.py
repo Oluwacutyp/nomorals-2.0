@@ -12,11 +12,13 @@ from unittest.mock import patch
 
 from nomorals.tools import verification_fabric as fabric
 from nomorals.tools.verification_fabric import (
-    EXECUTE_ACTIONS, ProofLedger, chain_receipts, contract_check,
+    EXECUTE_ACTIONS, ProofLedger, acknowledge_proof_alert,
+    chain_receipts, contract_check,
     contract_hash, fuzz_tool, generate_cases, method_gate,
     live_registry_sweep, minimize_case, mutate_contracts,
     normalize_spec, parse_plain, proof_coverage_dashboard,
-    proof_paydown_plan, proof_paydown_run, resolve_action,
+    proof_paydown_plan, proof_paydown_run, proof_trend_alerts,
+    resolve_action,
     resolve_registry, run_cases, safety_class, sweep_registry,
     verification_fabric, verify_chain,
 )
@@ -2050,6 +2052,408 @@ class DashboardTests(unittest.TestCase):
                       out["rendered"]["content"]
                       .replace("\\n", " ")
                       + out["denominator"]["note"])
+
+class AlertTests(unittest.TestCase):
+    NOW = "2026-01-03T00:00:00+00:00"
+
+    def _snap(self, states, denom="auto", fingerprint=None):
+        from nomorals.tools import verification_fabric as fabric
+        counts = {state: 0 for state in fabric.PROOF_STATES}
+        for value in states.values():
+            counts[value] += 1
+        denominator = {
+            "tools": len(states) if denom == "auto" else denom,
+            "source": "injected_specs", "complete": None,
+            "fingerprint_sha256": fingerprint,
+        }
+        rows = [{"tool": tool, "state": state}
+                for tool, state in states.items()]
+        return fabric._dashboard_snapshot(
+            denominator, counts, rows)
+
+    def _pair(self):
+        prior = self._snap({
+            "t1": "live", "t2": "live", "t3": "fixture",
+            "t4": "missing"})
+        current = self._snap({
+            "t1": "stale", "t2": "fixture", "t3": "fixture",
+            "t4": "missing", "t5": "missing"})
+        return prior, current
+
+    def test_all_rules_fire_with_evidence_and_arithmetic(self):
+        prior, current = self._pair()
+        out = proof_trend_alerts(
+            [prior, current], tool_ages={"t1": 999_999},
+            now=self.NOW)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["delivery"],
+                         "digest_only_no_external_send")
+        rules = {a["rule"]: a for a in out["alerts"]}
+        self.assertEqual(set(rules), {
+            "coverage_regression_live_down",
+            "coverage_regression_stale_up",
+            "coverage_regression_missing_up",
+            "denominator_changed", "fixture_inflation",
+            "debt_queue_growth", "stale_age_breach"})
+        live = rules["coverage_regression_live_down"]
+        self.assertEqual(live["severity"], "critical")
+        self.assertEqual(live["tools"], ["t1", "t2"])
+        arith = live["delta_arithmetic"]
+        self.assertEqual(
+            (arith["prior"], arith["current"], arith["delta"]),
+            (2, 0, -2))
+        self.assertEqual(
+            arith["delta"], arith["current"] - arith["prior"])
+        self.assertEqual(
+            live["evidence"]["prior_snapshot_sha256"],
+            prior["snapshot_sha256"])
+        self.assertEqual(
+            live["evidence"]["current_snapshot_sha256"],
+            current["snapshot_sha256"])
+        self.assertEqual(len(live["evidence_sha256"]), 64)
+        self.assertEqual(len(live["dedupe_key"]), 64)
+        fixture = rules["fixture_inflation"]
+        self.assertEqual(fixture["severity"], "high")
+        self.assertEqual(
+            fixture["delta_arithmetic"]["live_delta"], -2)
+        self.assertIn("not live coverage", fixture["summary"])
+        denom = rules["denominator_changed"]
+        self.assertEqual(denom["denominator"]["delta"], 1)
+        self.assertEqual(
+            denom["delta_arithmetic"]["tools_added"], ["t5"])
+        debt = rules["debt_queue_growth"]["delta_arithmetic"]
+        self.assertEqual((debt["prior"], debt["current"]), (2, 5))
+        stale_age = rules["stale_age_breach"]
+        self.assertEqual(stale_age["tools"], ["t1"])
+        self.assertEqual(
+            stale_age["delta_arithmetic"]["ages_s"],
+            {"t1": 999_999})
+        self.assertIn("never proof", out["plain_summary"])
+        self.assertIn("no external send", out["honesty"])
+        again = proof_trend_alerts(
+            [prior, current], tool_ages={"t1": 999_999},
+            now=self.NOW)
+        self.assertEqual(again["digest_receipt_sha256"],
+                         out["digest_receipt_sha256"])
+
+    def test_strict_threshold_boundary(self):
+        prior, current = self._pair()
+        # Live fell by exactly 2: threshold 2 must not fire
+        # (strict greater-than), threshold 1 must.
+        at = proof_trend_alerts(
+            [prior, current], thresholds={"live_drop": 2},
+            now=self.NOW)
+        self.assertNotIn(
+            "coverage_regression_live_down",
+            {a["rule"] for a in at["alerts"]})
+        beyond = proof_trend_alerts(
+            [prior, current], thresholds={"live_drop": 1},
+            now=self.NOW)
+        self.assertIn(
+            "coverage_regression_live_down",
+            {a["rule"] for a in beyond["alerts"]})
+        self.assertIn("strict", beyond["threshold_semantics"])
+        with self.assertRaises(ValueError):
+            proof_trend_alerts(
+                [prior, current],
+                thresholds={"live_dropp": 1}, now=self.NOW)
+        with self.assertRaises(ValueError):
+            proof_trend_alerts(
+                [prior, current],
+                thresholds={"live_drop": -1}, now=self.NOW)
+
+    def test_no_regression_no_alerts_and_fixture_with_live_up(self):
+        prior = self._snap({"t1": "fixture", "t2": "missing"})
+        current = self._snap({"t1": "live", "t2": "fixture"})
+        out = proof_trend_alerts([prior, current], now=self.NOW)
+        self.assertEqual(out["alerts_total"], 0)
+        self.assertIn("No proof trend alerts",
+                      out["plain_summary"])
+        # Fixture up with live also up is not inflation.
+        prior = self._snap({"t1": "missing", "t2": "missing"})
+        current = self._snap({"t1": "live", "t2": "fixture"})
+        out = proof_trend_alerts([prior, current], now=self.NOW)
+        self.assertNotIn("fixture_inflation",
+                         {a["rule"] for a in out["alerts"]})
+
+    def test_denominator_unknown_pct_null_never_rebaselined(self):
+        prior = self._snap({"t1": "live", "t2": "missing"})
+        current = self._snap({"t1": "live"}, denom=None)
+        out = proof_trend_alerts([prior, current], now=self.NOW)
+        rules = {a["rule"]: a for a in out["alerts"]}
+        self.assertIn("denominator_unknown", rules)
+        changed = rules["denominator_changed"]
+        self.assertEqual(changed["severity"], "critical")
+        self.assertIsNone(changed["denominator"]["delta"])
+        self.assertIsNone(
+            changed["denominator"]["current_live_pct"])
+        self.assertIsNone(out["coverage"]["live"]["pct"])
+        self.assertIsNone(out["coverage"]["live"]["denominator"])
+        self.assertIn("never silently rebaselined",
+                      changed["denominator"]["note"])
+
+    def test_dedupe_occurrences_and_tamper_refused(self):
+        prior, current = self._pair()
+        out = proof_trend_alerts(
+            [prior, current, prior, current], now=self.NOW)
+        live = next(a for a in out["alerts"] if a["rule"]
+                    == "coverage_regression_live_down")
+        self.assertEqual(live["occurrences"], 2)
+        self.assertEqual(live["pair_indices"], [1, 3])
+        keys = [a["dedupe_key"] for a in out["alerts"]]
+        self.assertEqual(len(keys), len(set(keys)))
+        tampered = dict(current)
+        tampered["counts_by_state"] = dict(
+            current["counts_by_state"], live=99)
+        with self.assertRaises(ValueError):
+            proof_trend_alerts([prior, tampered], now=self.NOW)
+        with self.assertRaises(ValueError):
+            proof_trend_alerts([], now=self.NOW)
+
+    def test_ack_chain_expiry_and_history_retained(self):
+        prior, current = self._pair()
+        out = proof_trend_alerts([prior, current], now=self.NOW)
+        target = out["alerts"][0]
+        ack = acknowledge_proof_alert(
+            target, actor="anu", reason="seen, paydown queued",
+            expires_at="2026-01-10T00:00:00+00:00",
+            now=self.NOW)
+        self.assertEqual(ack["receipt"]["seq"], 1)
+        self.assertEqual(ack["receipt"]["prev_receipt_sha256"],
+                         "genesis")
+        self.assertIn("not a fix", ack["honesty"])
+        marked = proof_trend_alerts(
+            [prior, current],
+            acknowledgements=ack["acknowledgements"],
+            now=self.NOW)
+        # Acked alert stays listed; total is unchanged.
+        self.assertEqual(marked["alerts_total"],
+                         out["alerts_total"])
+        first = marked["alerts"][0]
+        self.assertEqual(first["status"], "acknowledged")
+        self.assertEqual(
+            first["acknowledgement"]["actor"], "anu")
+        self.assertEqual(marked["acknowledgements"]["receipts"],
+                         1)
+        expired = proof_trend_alerts(
+            [prior, current],
+            acknowledgements=ack["acknowledgements"],
+            now="2026-01-11T00:00:00+00:00")
+        self.assertEqual(expired["alerts"][0]["status"],
+                         "active")
+        self.assertEqual(
+            expired["alerts"][0]["acknowledgement"]["status"],
+            "ack_expired")
+        second = acknowledge_proof_alert(
+            target, actor="merlin", reason="re-ack",
+            expires_at="2026-01-20T00:00:00+00:00",
+            acknowledgements=ack["acknowledgements"],
+            now="2026-01-11T00:00:00+00:00")
+        self.assertEqual(second["receipt"]["seq"], 2)
+        self.assertEqual(
+            second["receipt"]["prev_receipt_sha256"],
+            ack["receipt"]["receipt_sha256"])
+        forged = [dict(ack["acknowledgements"][0],
+                       actor="mallory")]
+        with self.assertRaises(ValueError):
+            proof_trend_alerts(
+                [prior, current], acknowledgements=forged,
+                now=self.NOW)
+        with self.assertRaises(ValueError):
+            acknowledge_proof_alert(
+                target, actor="",
+                expires_at="2026-01-10T00:00:00+00:00",
+                now=self.NOW)
+        with self.assertRaises(ValueError):
+            acknowledge_proof_alert(
+                target, actor="anu",
+                expires_at="2026-01-01T00:00:00+00:00",
+                now=self.NOW)
+
+    def test_suppression_quiet_period_receipted_retained(self):
+        prior, current = self._pair()
+        window = {
+            "rule": "debt_queue_growth", "actor": "anu",
+            "reason": "planned registry import",
+            "starts_at": "2026-01-02T00:00:00+00:00",
+            "ends_at": "2026-01-04T00:00:00+00:00"}
+        out = proof_trend_alerts(
+            [prior, current], suppressions=[window], now=self.NOW)
+        debt = next(a for a in out["alerts"] if a["rule"]
+                    == "debt_queue_growth")
+        self.assertEqual(debt["status"], "suppressed")
+        self.assertEqual(
+            len(debt["suppression"]["windows"][0][
+                "suppression_receipt_sha256"]), 64)
+        self.assertTrue(out["suppressions"][0]["active_now"])
+        self.assertEqual(out["alerts_by_status"]["suppressed"],
+                         1)
+        later = proof_trend_alerts(
+            [prior, current], suppressions=[window],
+            now="2026-01-05T00:00:00+00:00")
+        debt = next(a for a in later["alerts"] if a["rule"]
+                    == "debt_queue_growth")
+        self.assertEqual(debt["status"], "active")
+        self.assertFalse(later["suppressions"][0]["active_now"])
+        for bad in (dict(window, rule="nope"),
+                    dict(window, actor=""),
+                    dict(window,
+                         ends_at="2026-01-01T00:00:00+00:00")):
+            with self.assertRaises(ValueError):
+                proof_trend_alerts(
+                    [prior, current], suppressions=[bad],
+                    now=self.NOW)
+
+    def test_rendering_escaped_deterministic_digest_only(self):
+        prior = self._snap({"evil|<script>": "live",
+                            "t2": "live"})
+        current = self._snap({"evil|<script>": "stale",
+                              "t2": "live"})
+        for fmt, needle in (("markdown", "digest only"),
+                            ("html", "digest only"),
+                            ("ascii", "digest only")):
+            out = proof_trend_alerts(
+                [prior, current], now=self.NOW,
+                tool_ages={"evil|<script>": 999_999},
+                alert_format=fmt)
+            content = out["rendered"]["content"]
+            self.assertIn(needle, content, fmt)
+            self.assertIn("never counted live", content, fmt)
+            again = proof_trend_alerts(
+                [prior, current], now=self.NOW,
+                tool_ages={"evil|<script>": 999_999},
+                alert_format=fmt)
+            self.assertEqual(again["rendered"]["content"],
+                             content, fmt)
+        html_out = proof_trend_alerts(
+            [prior, current], now=self.NOW,
+            tool_ages={"evil|<script>": 999_999},
+            alert_format="html")["rendered"]["content"]
+        self.assertNotIn("<script>", html_out)
+        self.assertIn("evil|&lt;script&gt;", html_out)
+        md_out = proof_trend_alerts(
+            [prior, current], now=self.NOW,
+            tool_ages={"evil|<script>": 999_999},
+            alert_format="markdown")["rendered"]["content"]
+        self.assertIn("evil\\|\\<script\\>", md_out)
+
+    def test_caps_refuse_named_and_paging(self):
+        prior, current = self._pair()
+        with self.assertRaises(ValueError):
+            proof_trend_alerts([prior] * 65, now=self.NOW)
+        for kwargs in ({"cap": 0}, {"cap": 257},
+                       {"offset": -1},
+                       {"alert_format": "pdf"}):
+            with self.assertRaises(ValueError, msg=str(kwargs)):
+                proof_trend_alerts([prior, current],
+                                   now=self.NOW, **kwargs)
+        with self.assertRaises(ValueError):
+            proof_trend_alerts(
+                [prior, current], now=self.NOW,
+                suppressions=[{"rule": "*", "actor": "a",
+                               "starts_at": self.NOW,
+                               "ends_at":
+                               "2026-01-04T00:00:00+00:00"}] * 129)
+        page = proof_trend_alerts(
+            [prior, current], now=self.NOW, cap=2)
+        self.assertEqual(page["selected"], 2)
+        self.assertEqual(page["next_offset"], 2)
+        self.assertEqual(
+            page["truncated"], page["alerts_total"] - 2)
+        rest = proof_trend_alerts(
+            [prior, current], now=self.NOW, cap=2, offset=2)
+        self.assertNotEqual(
+            rest["alerts"][0]["dedupe_key"],
+            page["alerts"][0]["dedupe_key"])
+
+    def test_single_snapshot_trend_named_unavailable(self):
+        current = self._snap({"t1": "stale", "t2": "live"})
+        out = proof_trend_alerts(
+            [current], tool_ages={"t1": 999_999, "t2": 999_999},
+            now=self.NOW)
+        self.assertFalse(out["trend_available"])
+        self.assertIn("one snapshot", out["trend_note"])
+        # Stale-age still runs; a live tool never breaches.
+        self.assertEqual(
+            [a["rule"] for a in out["alerts"]],
+            ["stale_age_breach"])
+        self.assertEqual(out["alerts"][0]["tools"], ["t1"])
+
+    def test_surface_plain_words_and_ack_post_only(self):
+        from nomorals.tools.verification_fabric import (
+            EXECUTE_ACTIONS, READ_ACTIONS)
+        self.assertIn("alerts", READ_ACTIONS)
+        self.assertIn("alert_ack", EXECUTE_ACTIONS)
+        self.assertEqual(
+            parse_plain("proof trend alerts markdown cap 9"),
+            {"action": "alerts", "seed": 1,
+             "alert_format": "markdown", "cap": 9})
+        self.assertEqual(
+            parse_plain("run proof alerts html")["action"],
+            "alerts")
+        # B3 normalization: hyphenated/curly forms still read,
+        # never alert_ack.
+        self.assertEqual(
+            parse_plain("proof-trend alerts")["action"],
+            "alerts")
+        self.assertEqual(
+            parse_plain("don’t run proof alerts")["action"],
+            "alerts")
+        specs = DashboardTests()._specs()
+        book = DashboardTests()._book(specs)
+        prior = proof_coverage_dashboard(
+            specs, ledger=ProofLedger(),
+            now=DashboardTests.NOW)["snapshot"]
+        out = verification_fabric(
+            "alerts", specs=specs, ledger=book,
+            snapshots=[prior], now=DashboardTests.NOW,
+            alert_format="ascii")
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["snapshot_count"], 2)
+        self.assertEqual(out["rendered"]["format"], "ascii")
+        self.assertEqual(book.summary()["entries"], 4)
+        status = verification_fabric("status")
+        self.assertIn("alerts", status["actions"])
+        self.assertIn("alert_ack",
+                      status["execute_actions_post_only"])
+        self.assertIn("coverage_regression_live_down",
+                      status["bounds"]["alert_rules"])
+
+    def test_surface_ack_flow_and_unknown_alert(self):
+        specs = DashboardTests()._specs()
+        book = DashboardTests()._book(specs)
+        # Prior had every tool live, so current regresses.
+        prior = self._snap(
+            {name: "live" for name in specs})
+        digest = verification_fabric(
+            "alerts", specs=specs, ledger=book,
+            snapshots=[prior], now=DashboardTests.NOW)
+        self.assertTrue(digest["ok"], digest)
+        self.assertGreater(digest["alerts_total"], 0)
+        target = digest["alerts"][0]
+        ack = verification_fabric(
+            "alert_ack", specs=specs, ledger=book,
+            snapshots=[prior], now=DashboardTests.NOW,
+            alert_dedupe_key=target["dedupe_key"],
+            actor="anu", reason="seen",
+            expires_at="2026-01-10T00:00:00+00:00")
+        self.assertTrue(ack["ok"], ack)
+        self.assertEqual(ack["receipt"]["actor"], "anu")
+        marked = verification_fabric(
+            "alerts", specs=specs, ledger=book,
+            snapshots=[prior], now=DashboardTests.NOW,
+            acknowledgements=ack["acknowledgements"])
+        first = next(a for a in marked["alerts"]
+                     if a["dedupe_key"]
+                     == target["dedupe_key"])
+        self.assertEqual(first["status"], "acknowledged")
+        unknown = verification_fabric(
+            "alert_ack", specs=specs, ledger=book,
+            snapshots=[prior], now=DashboardTests.NOW,
+            alert_dedupe_key="0" * 64, actor="anu",
+            expires_at="2026-01-10T00:00:00+00:00")
+        self.assertFalse(unknown["ok"])
+        self.assertEqual(unknown["error_kind"], "unknown_alert")
 
 
 if __name__ == "__main__":

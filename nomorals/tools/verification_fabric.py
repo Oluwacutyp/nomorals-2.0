@@ -73,6 +73,20 @@ top debt queue in paydown order, rendered as deterministic
 escaped markdown/html/ascii. Fixture proof is never counted
 live, and an unknown or partial denominator is named with null
 or resolved-only percentages, never rounded up to the registry.
+
+Proof trend alerts run rules over consecutive hash-bound
+dashboard snapshots: coverage regression (live down, stale up,
+missing up beyond strict thresholds), denominator change named
+never silently rebaselined, fixture inflation (fixture up while
+live flat or down), debt-queue growth, and stale-age breach.
+Each alert carries severity, evidence snapshot hashes, and
+recomputable delta arithmetic, deduped by rule + evidence hash;
+acknowledgements are hash-chained receipts with actor and
+expiry that never delete alert history and never count as a
+fix, and quiet-period suppressions are explicit and receipted.
+The output is a plain-word summary plus an escaped
+markdown/html/ascii digest only — no external send happens or
+is claimed, and an alert is a signal, never proof.
 """
 
 from __future__ import annotations
@@ -4706,6 +4720,811 @@ def render_proof_dashboard(dashboard: dict[str, Any],
     return rendered
 
 
+# ------------------------------------------------------------------
+# Proof trend alerts: rules over hash-bound dashboard snapshots.
+# An alert is a named regression signal, never proof; an
+# acknowledgement is a receipt that someone saw it, never a fix;
+# fixture growth while live is flat or falling is inflation, not
+# coverage. Digests only: nothing is sent anywhere from here.
+# ------------------------------------------------------------------
+
+ALERT_FORMAT = "verification-fabric-proof-trend-alerts/1"
+ALERT_ACK_FORMAT = "verification-fabric-proof-alert-ack/1"
+ALERT_SUPPRESSION_FORMAT = (
+    "verification-fabric-proof-alert-suppression/1")
+ALERT_RULES = (
+    "coverage_regression_live_down",
+    "coverage_regression_stale_up",
+    "coverage_regression_missing_up",
+    "denominator_changed",
+    "denominator_unknown",
+    "fixture_inflation",
+    "debt_queue_growth",
+    "stale_age_breach",
+)
+ALERT_SEVERITIES = ("critical", "high", "medium", "low")
+MAX_ALERT_SNAPSHOTS = 64
+MAX_ALERTS = 512
+MAX_ALERT_ACKS = 512
+MAX_ALERT_SUPPRESSIONS = 128
+MAX_ALERT_PAGE = 256
+MAX_ALERT_TOOLS = 64
+# Thresholds are strict exclusive bounds: a rule fires only when
+# the adverse magnitude is greater than its threshold, so a delta
+# exactly at the threshold is named in the arithmetic but does
+# not fire. Defaults fire on any adverse movement at all.
+ALERT_THRESHOLD_DEFAULTS = {
+    "live_drop": 0,
+    "stale_rise": 0,
+    "missing_rise": 0,
+    "fixture_rise": 0,
+    "debt_growth": 0,
+    "denominator_delta": 0,
+    "stale_age_s": 604_800,
+}
+
+
+def _alert_thresholds(thresholds: Any) -> dict[str, int]:
+    merged = dict(ALERT_THRESHOLD_DEFAULTS)
+    if thresholds is None:
+        return merged
+    if not isinstance(thresholds, dict):
+        raise ValueError("alert thresholds must be an object")
+    for key, value in thresholds.items():
+        if key not in ALERT_THRESHOLD_DEFAULTS:
+            raise ValueError(
+                f"unknown alert threshold {key!r}; known: "
+                f"{sorted(ALERT_THRESHOLD_DEFAULTS)}; refused, "
+                "a typo must not silently widen a rule")
+        high = (MAX_PROOF_AGE_S if key == "stale_age_s"
+                else MAX_SWEEP_TOOLS)
+        merged[key] = _bounded_int(
+            value, f"threshold {key}", 0, high)
+    return merged
+
+
+def _alert_actor(value: Any, field: str) -> str:
+    text = str(value or "").strip()
+    if not text or len(text) > 128:
+        raise ValueError(
+            f"{field} must be 1..128 characters; an unnamed "
+            "actor cannot acknowledge or suppress an alert")
+    return text
+
+
+def _verify_ack_chain(acknowledgements: Any) -> list[dict]:
+    """Validate hash-chained ack receipts; tamper is refused."""
+    if acknowledgements is None:
+        return []
+    if not isinstance(acknowledgements, list):
+        raise ValueError("acknowledgements must be a list of "
+                         "ack receipts")
+    if len(acknowledgements) > MAX_ALERT_ACKS:
+        raise ValueError(
+            f"{len(acknowledgements)} ack receipts exceeds cap "
+            f"{MAX_ALERT_ACKS}; refused, never truncated into a "
+            "shorter history")
+    receipts = []
+    prev = "genesis"
+    for index, receipt in enumerate(acknowledgements):
+        if not isinstance(receipt, dict) \
+                or receipt.get("format") != ALERT_ACK_FORMAT:
+            raise ValueError(
+                f"ack receipt {index} format is not "
+                f"{ALERT_ACK_FORMAT!r}; refused")
+        body = {key: receipt.get(key) for key in (
+            "format", "seq", "alert_dedupe_key", "rule",
+            "evidence_sha256", "actor", "reason",
+            "acknowledged_at", "expires_at",
+            "prev_receipt_sha256")}
+        if receipt.get("seq") != index + 1 \
+                or receipt.get("prev_receipt_sha256") != prev \
+                or not _is_hash(receipt.get("alert_dedupe_key")) \
+                or not _is_hash(receipt.get("evidence_sha256")) \
+                or receipt.get("rule") not in ALERT_RULES:
+            raise ValueError(
+                f"ack chain broken at receipt {index}: seq, "
+                "prev hash, or alert binding invalid; refused")
+        _alert_actor(receipt.get("actor"), "ack actor")
+        _parse_time(receipt.get("acknowledged_at"))
+        _parse_time(receipt.get("expires_at"))
+        if receipt.get("receipt_sha256") != _sha(body):
+            raise ValueError(
+                f"ack receipt {index} hash mismatch; a tampered "
+                "acknowledgement history is refused")
+        prev = receipt["receipt_sha256"]
+        receipts.append(receipt)
+    return receipts
+
+
+def acknowledge_proof_alert(alert: Any, *, actor: Any,
+                            reason: Any = "",
+                            expires_at: Any,
+                            acknowledgements: Any = None,
+                            now: str | None = None) -> dict[str, Any]:
+    """Append a hash-chained acknowledgement receipt for an alert.
+
+    The receipt binds the alert's dedupe key, rule, and evidence
+    hash to an actor and an expiry. Acknowledging never deletes
+    or edits the alert or any earlier receipt, and it is not a
+    fix: the regression stands until the evidence moves.
+    """
+    if not isinstance(alert, dict) \
+            or not _is_hash(alert.get("dedupe_key")) \
+            or alert.get("rule") not in ALERT_RULES \
+            or not _is_hash(alert.get("evidence_sha256")):
+        raise ValueError(
+            "acknowledge needs an alert object with dedupe_key, "
+            "rule, and evidence_sha256 from proof_trend_alerts")
+    moment = _parse_time(now) if now else datetime.now(timezone.utc)
+    expiry = _parse_time(expires_at)
+    if expiry <= moment:
+        raise ValueError(
+            "ack expires_at must be after now; an already-expired "
+            "acknowledgement acknowledges nothing")
+    chain = _verify_ack_chain(acknowledgements)
+    if len(chain) >= MAX_ALERT_ACKS:
+        raise ValueError(
+            f"ack chain at cap {MAX_ALERT_ACKS}; refused")
+    body = {
+        "format": ALERT_ACK_FORMAT,
+        "seq": len(chain) + 1,
+        "alert_dedupe_key": alert["dedupe_key"],
+        "rule": alert["rule"],
+        "evidence_sha256": alert["evidence_sha256"],
+        "actor": _alert_actor(actor, "ack actor"),
+        "reason": str(reason or "")[:500],
+        "acknowledged_at": moment.isoformat(),
+        "expires_at": expiry.isoformat(),
+        "prev_receipt_sha256": (
+            chain[-1]["receipt_sha256"] if chain else "genesis"),
+    }
+    receipt = {**body, "receipt_sha256": _sha(body)}
+    return {
+        "ok": True, "organ": "verification_fabric",
+        "action": "alert_ack",
+        "receipt": receipt,
+        "acknowledgements": chain + [receipt],
+        "chain_head_sha256": receipt["receipt_sha256"],
+        "honesty": "acknowledgement records that a named actor "
+                   "saw the alert until the expiry; it is not a "
+                   "fix, deletes no alert history, and the alert "
+                   "returns to active when the ack expires",
+    }
+
+
+def _alert_suppressions(suppressions: Any,
+                        moment: datetime) -> list[dict]:
+    if suppressions is None:
+        return []
+    if not isinstance(suppressions, list):
+        raise ValueError("suppressions must be a list of "
+                         "quiet-period windows")
+    if len(suppressions) > MAX_ALERT_SUPPRESSIONS:
+        raise ValueError(
+            f"{len(suppressions)} suppression windows exceeds "
+            f"cap {MAX_ALERT_SUPPRESSIONS}; refused")
+    windows = []
+    for index, window in enumerate(suppressions):
+        if not isinstance(window, dict):
+            raise ValueError(f"suppression {index} must be an "
+                             "object")
+        rule = window.get("rule") or "*"
+        if rule != "*" and rule not in ALERT_RULES:
+            raise ValueError(
+                f"suppression {index} rule {rule!r} unknown; "
+                "refused")
+        dedupe = window.get("alert_dedupe_key")
+        if dedupe is not None and not _is_hash(dedupe):
+            raise ValueError(
+                f"suppression {index} alert_dedupe_key invalid")
+        starts = _parse_time(window.get("starts_at"))
+        ends = _parse_time(window.get("ends_at"))
+        if ends <= starts:
+            raise ValueError(
+                f"suppression {index} ends_at must be after "
+                "starts_at; a backwards quiet period is refused")
+        body = {
+            "format": ALERT_SUPPRESSION_FORMAT,
+            "rule": rule,
+            "alert_dedupe_key": dedupe,
+            "actor": _alert_actor(
+                window.get("actor"), "suppression actor"),
+            "reason": str(window.get("reason") or "")[:500],
+            "starts_at": starts.isoformat(),
+            "ends_at": ends.isoformat(),
+        }
+        windows.append({
+            **body,
+            "active_now": starts <= moment < ends,
+            "suppression_receipt_sha256": _sha(body),
+        })
+    return windows
+
+
+def _alert_tools(prior: dict, current: dict,
+                 predicate: Callable[[str, str], bool],
+                 ) -> tuple[list[str], int]:
+    prior_states = prior["tool_states"]
+    current_states = current["tool_states"]
+    tools = sorted(
+        tool for tool in set(prior_states) & set(current_states)
+        if predicate(prior_states[tool], current_states[tool]))
+    return tools[:MAX_ALERT_TOOLS], max(
+        0, len(tools) - MAX_ALERT_TOOLS)
+
+
+def proof_trend_alerts(snapshots: Any, *,
+                       thresholds: Any = None,
+                       acknowledgements: Any = None,
+                       suppressions: Any = None,
+                       tool_ages: Any = None,
+                       now: str | None = None,
+                       alert_format: str = "json",
+                       cap: int = 64,
+                       offset: int = 0) -> dict[str, Any]:
+    """Alert rules over consecutive hash-bound dashboard snapshots.
+
+    Rules: live count down, stale up, missing up (coverage
+    regression, strict thresholds), denominator change (named,
+    never silently rebaselined; percentages stay null while a
+    denominator is unknown), fixture inflation (fixture up while
+    live flat or down), debt-queue growth (not-live count), and
+    stale-age breach over caller-supplied current tool ages.
+    Every alert carries severity, both evidence snapshot hashes,
+    and recomputable delta arithmetic; duplicates by rule +
+    evidence hash collapse into one alert with an occurrence
+    count. Acknowledgements and quiet-period suppressions mark
+    alerts, never delete them. The result is a digest only: no
+    external send happens or is claimed. An alert is a signal
+    over evidence, not proof of anything by itself.
+    """
+    if alert_format not in DASHBOARD_FORMATS:
+        raise ValueError(
+            f"alert_format must be one of {DASHBOARD_FORMATS}, "
+            f"got {alert_format!r}")
+    cap = _bounded_int(cap, "cap", 1, MAX_ALERT_PAGE)
+    offset = _bounded_int(offset, "offset", 0, MAX_ALERTS)
+    limits = _alert_thresholds(thresholds)
+    moment = _parse_time(now) if now else datetime.now(timezone.utc)
+    if not isinstance(snapshots, (list, tuple)) or not snapshots:
+        raise ValueError(
+            "alerts need at least one dashboard snapshot; pass "
+            "the dashboard's snapshot back to trend against")
+    if len(snapshots) > MAX_ALERT_SNAPSHOTS:
+        raise ValueError(
+            f"{len(snapshots)} snapshots exceeds cap "
+            f"{MAX_ALERT_SNAPSHOTS}; refused, never windowed "
+            "silently into a shorter trend")
+    verified = [_verify_dashboard_snapshot(s) for s in snapshots]
+    acks = _verify_ack_chain(acknowledgements)
+    windows = _alert_suppressions(suppressions, moment)
+    ages: dict[str, int] = {}
+    if tool_ages is not None:
+        if not isinstance(tool_ages, dict) \
+                or len(tool_ages) > MAX_SWEEP_TOOLS:
+            raise ValueError(
+                f"tool_ages must be an object of at most "
+                f"{MAX_SWEEP_TOOLS} tools; refused")
+        for tool, age in tool_ages.items():
+            if age is None:
+                continue
+            ages[str(tool)] = _bounded_int(
+                age, f"tool_ages[{tool}]", 0, MAX_PROOF_AGE_S)
+
+    alerts: dict[str, dict[str, Any]] = {}
+
+    def emit(rule: str, severity: str, summary: str,
+             prior: dict | None, current: dict,
+             arithmetic: dict[str, Any],
+             tools: list[str], tools_truncated: int,
+             pair_index: int | None) -> None:
+        evidence = {
+            "rule": rule,
+            "prior_snapshot_sha256": (
+                prior["snapshot_sha256"] if prior else None),
+            "current_snapshot_sha256":
+                current["snapshot_sha256"],
+            "arithmetic": {
+                k: v for k, v in arithmetic.items()
+                if k != "ages_s"},
+        }
+        evidence_hash = _sha(evidence)
+        dedupe_key = _sha({
+            "rule": rule, "evidence_sha256": evidence_hash})
+        existing = alerts.get(dedupe_key)
+        if existing is not None:
+            existing["occurrences"] += 1
+            existing["pair_indices"].append(pair_index)
+            return
+        prior_denom = ((prior.get("denominator") or {}).get(
+            "tools") if prior else None)
+        current_denom = (current.get("denominator") or {}).get(
+            "tools")
+        alerts[dedupe_key] = {
+            "alert_id": dedupe_key,
+            "dedupe_key": dedupe_key,
+            "rule": rule,
+            "severity": severity,
+            "summary": summary,
+            "evidence_sha256": evidence_hash,
+            "evidence": {
+                "prior_snapshot_sha256":
+                    evidence["prior_snapshot_sha256"],
+                "current_snapshot_sha256":
+                    evidence["current_snapshot_sha256"],
+                "prior_counts_by_state": (
+                    prior["counts_by_state"] if prior else None),
+                "current_counts_by_state":
+                    current["counts_by_state"],
+            },
+            "delta_arithmetic": arithmetic,
+            "denominator": {
+                "prior_tools": prior_denom,
+                "current_tools": current_denom,
+                "delta": (current_denom - prior_denom
+                          if isinstance(prior_denom, int)
+                          and isinstance(current_denom, int)
+                          else None),
+                "prior_live_pct": _pct(
+                    prior["counts_by_state"]["live"], prior_denom)
+                if prior else None,
+                "current_live_pct": _pct(
+                    current["counts_by_state"]["live"],
+                    current_denom),
+                "note": "percentages are null while either "
+                        "denominator is unknown; a denominator "
+                        "change is named, never silently "
+                        "rebaselined",
+            },
+            "tools": tools,
+            "tools_truncated": tools_truncated,
+            "occurrences": 1,
+            "pair_indices": [pair_index],
+        }
+
+    def delta_arith(metric: str, prior_value: int,
+                    current_value: int, threshold: int,
+                    adverse: str) -> dict[str, Any]:
+        return {
+            "metric": metric,
+            "prior": prior_value,
+            "current": current_value,
+            "delta": current_value - prior_value,
+            "threshold": threshold,
+            "comparison": (
+                f"adverse magnitude {abs(current_value - prior_value)}"
+                f" > threshold {threshold} (strict)"),
+            "adverse_direction": adverse,
+            "recompute": "delta = current - prior from the "
+                         "evidence snapshot counts",
+        }
+
+    for index in range(1, len(verified)):
+        prior, current = verified[index - 1], verified[index]
+        pc, cc = prior["counts_by_state"], current["counts_by_state"]
+        live_delta = cc["live"] - pc["live"]
+        if -live_delta > limits["live_drop"]:
+            tools, truncated = _alert_tools(
+                prior, current,
+                lambda a, b: a == "live" and b != "live")
+            emit("coverage_regression_live_down", "critical",
+                 f"live proof fell {pc['live']} -> {cc['live']} "
+                 f"({live_delta:+d}); fixture proof is not live "
+                 "proof and does not offset this",
+                 prior, current,
+                 delta_arith("live", pc["live"], cc["live"],
+                             limits["live_drop"], "down"),
+                 tools, truncated, index)
+        for state, rule, key in (
+                ("stale", "coverage_regression_stale_up",
+                 "stale_rise"),
+                ("missing", "coverage_regression_missing_up",
+                 "missing_rise")):
+            rise = cc[state] - pc[state]
+            if rise > limits[key]:
+                tools, truncated = _alert_tools(
+                    prior, current,
+                    lambda a, b, s=state: b == s and a != s)
+                emit(rule, "high",
+                     f"{state} proof rose {pc[state]} -> "
+                     f"{cc[state]} ({rise:+d})",
+                     prior, current,
+                     delta_arith(state, pc[state], cc[state],
+                                 limits[key], "up"),
+                     tools, truncated, index)
+        prior_denom = (prior.get("denominator") or {}).get("tools")
+        current_denom = (current.get("denominator") or {}).get(
+            "tools")
+        prior_fp = (prior.get("denominator") or {}).get(
+            "fingerprint_sha256")
+        current_fp = (current.get("denominator") or {}).get(
+            "fingerprint_sha256")
+        denom_moved = (
+            prior_denom != current_denom
+            or (prior_fp is not None and current_fp is not None
+                and prior_fp != current_fp))
+        denom_delta = (current_denom - prior_denom
+                       if isinstance(prior_denom, int)
+                       and isinstance(current_denom, int)
+                       else None)
+        if denom_moved and (denom_delta is None
+                            or abs(denom_delta)
+                            > limits["denominator_delta"]
+                            or prior_fp != current_fp):
+            added = sorted(set(current["tool_states"])
+                           - set(prior["tool_states"]))
+            removed = sorted(set(prior["tool_states"])
+                             - set(current["tool_states"]))
+            emit("denominator_changed",
+                 "critical" if current_denom is None else "high",
+                 f"registry denominator changed "
+                 f"{prior_denom} -> {current_denom} "
+                 f"({len(added)} tools added, {len(removed)} "
+                 "removed); trend percentages across this seam "
+                 "are not comparable until rebaselined by name",
+                 prior, current,
+                 {**delta_arith(
+                     "denominator_tools",
+                     prior_denom if isinstance(prior_denom, int)
+                     else -1,
+                     current_denom
+                     if isinstance(current_denom, int) else -1,
+                     limits["denominator_delta"], "either"),
+                  "prior_tools": prior_denom,
+                  "current_tools": current_denom,
+                  "delta": denom_delta,
+                  "prior_fingerprint_sha256": prior_fp,
+                  "current_fingerprint_sha256": current_fp,
+                  "tools_added": added[:MAX_ALERT_TOOLS],
+                  "tools_removed": removed[:MAX_ALERT_TOOLS],
+                  "recompute": "denominator read from each "
+                               "hash-bound snapshot; -1 in "
+                               "prior/current marks unknown"},
+                 (added + removed)[:MAX_ALERT_TOOLS],
+                 max(0, len(added) + len(removed)
+                     - MAX_ALERT_TOOLS),
+                 index)
+        fixture_rise = cc["fixture"] - pc["fixture"]
+        if fixture_rise > limits["fixture_rise"] \
+                and live_delta <= 0:
+            tools, truncated = _alert_tools(
+                prior, current,
+                lambda a, b: b == "fixture" and a != "fixture")
+            emit("fixture_inflation",
+                 "high" if live_delta < 0 else "medium",
+                 f"fixture proof rose {pc['fixture']} -> "
+                 f"{cc['fixture']} ({fixture_rise:+d}) while "
+                 f"live proof moved {live_delta:+d}; fixture "
+                 "growth is not live coverage",
+                 prior, current,
+                 {**delta_arith("fixture", pc["fixture"],
+                                cc["fixture"],
+                                limits["fixture_rise"], "up"),
+                  "live_delta": live_delta,
+                  "live_prior": pc["live"],
+                  "live_current": cc["live"]},
+                 tools, truncated, index)
+        prior_debt = sum(pc.values()) - pc["live"]
+        current_debt = sum(cc.values()) - cc["live"]
+        if current_debt - prior_debt > limits["debt_growth"]:
+            tools, truncated = _alert_tools(
+                prior, current,
+                lambda a, b: a == "live" and b != "live")
+            emit("debt_queue_growth", "medium",
+                 f"proof debt queue grew {prior_debt} -> "
+                 f"{current_debt} "
+                 f"({current_debt - prior_debt:+d} not-live "
+                 "tools in paydown debt)",
+                 prior, current,
+                 delta_arith("debt_not_live", prior_debt,
+                             current_debt, limits["debt_growth"],
+                             "up"),
+                 tools, truncated, index)
+
+    current = verified[-1]
+    current_denom = (current.get("denominator") or {}).get("tools")
+    if current_denom is None:
+        emit("denominator_unknown", "medium",
+             "current denominator is unknown; coverage "
+             "percentages are null and counts cover evidence "
+             "rows only, not the registry",
+             verified[-2] if len(verified) > 1 else None,
+             current,
+             {"metric": "denominator_tools", "prior": None,
+              "current": None, "delta": None,
+              "threshold": limits["denominator_delta"],
+              "comparison": "current denominator is null",
+              "adverse_direction": "unknown",
+              "recompute": "denominator read from the current "
+                           "hash-bound snapshot"},
+             [], 0, None)
+    breaching = sorted(
+        tool for tool, age in ages.items()
+        if age > limits["stale_age_s"]
+        and current["tool_states"].get(tool) != "live")
+    if breaching:
+        emit("stale_age_breach", "high",
+             f"{len(breaching)} tools carry proof older than "
+             f"{limits['stale_age_s']}s without fresh live "
+             "proof: " + ", ".join(breaching[:8]),
+             verified[-2] if len(verified) > 1 else None,
+             current,
+             {"metric": "stale_age_s",
+              "threshold": limits["stale_age_s"],
+              "comparison": "age_s > threshold (strict)",
+              "adverse_direction": "up",
+              "ages_s": {tool: ages[tool]
+                         for tool in breaching[:MAX_ALERT_TOOLS]},
+              "recompute": "each listed age_s exceeds the "
+                           "threshold; ages are caller/dashboard "
+                           "evidence, the snapshot binds states"},
+             breaching[:MAX_ALERT_TOOLS],
+             max(0, len(breaching) - MAX_ALERT_TOOLS), None)
+
+    if len(alerts) > MAX_ALERTS:
+        raise ValueError(
+            f"{len(alerts)} deduped alerts exceeds cap "
+            f"{MAX_ALERTS}; refused, never truncated into a "
+            "quieter digest")
+
+    latest_ack: dict[str, dict] = {}
+    for receipt in acks:
+        latest_ack[receipt["alert_dedupe_key"]] = receipt
+    ordered = sorted(
+        alerts.values(),
+        key=lambda a: (ALERT_SEVERITIES.index(a["severity"]),
+                       a["rule"], a["dedupe_key"]))
+    for alert in ordered:
+        receipt = latest_ack.get(alert["dedupe_key"])
+        if receipt is None:
+            alert["acknowledgement"] = {
+                "status": "unacknowledged", "actor": None,
+                "expires_at": None, "receipt_sha256": None}
+        else:
+            active = _parse_time(receipt["expires_at"]) > moment
+            alert["acknowledgement"] = {
+                "status": ("acknowledged" if active
+                           else "ack_expired"),
+                "actor": receipt["actor"],
+                "reason": receipt["reason"],
+                "acknowledged_at": receipt["acknowledged_at"],
+                "expires_at": receipt["expires_at"],
+                "receipt_sha256": receipt["receipt_sha256"],
+                "note": "acknowledgement is not a fix; the "
+                        "alert and its history remain listed",
+            }
+        matching = [w for w in windows if w["active_now"] and (
+            w["alert_dedupe_key"] == alert["dedupe_key"]
+            or (w["alert_dedupe_key"] is None
+                and w["rule"] in ("*", alert["rule"])))]
+        alert["suppression"] = {
+            "status": "suppressed" if matching else "not_suppressed",
+            "windows": [{
+                "actor": w["actor"], "reason": w["reason"],
+                "starts_at": w["starts_at"],
+                "ends_at": w["ends_at"],
+                "suppression_receipt_sha256":
+                    w["suppression_receipt_sha256"],
+            } for w in matching],
+            "note": "a quiet period marks the alert suppressed; "
+                    "it deletes nothing",
+        }
+        alert["status"] = (
+            "suppressed" if matching else
+            "acknowledged"
+            if alert["acknowledgement"]["status"]
+            == "acknowledged" else "active")
+
+    selected = ordered[offset:offset + cap]
+    truncated = max(0, len(ordered) - offset - len(selected))
+    by_severity = {sev: 0 for sev in ALERT_SEVERITIES}
+    by_status = {"active": 0, "acknowledged": 0, "suppressed": 0}
+    by_rule = {rule: 0 for rule in ALERT_RULES}
+    for alert in ordered:
+        by_severity[alert["severity"]] += 1
+        by_status[alert["status"]] += 1
+        by_rule[alert["rule"]] += 1
+    live_pct = _pct(current["counts_by_state"]["live"],
+                    current_denom)
+    if not ordered:
+        plain = ("No proof trend alerts: live, stale, missing, "
+                 "fixture, debt, denominator, and stale-age "
+                 "rules all stayed within their strict "
+                 "thresholds over the supplied snapshots. "
+                 "That is a signal over evidence, not proof.")
+    else:
+        plain = (
+            f"{len(ordered)} proof trend alert(s): "
+            f"{by_status['active']} active, "
+            f"{by_status['acknowledged']} acknowledged (not "
+            f"fixed), {by_status['suppressed']} suppressed by "
+            "a receipted quiet period. Worst first: "
+            + "; ".join(
+                f"[{a['severity']}] {a['summary']}"
+                for a in ordered[:3])
+            + ". Fixture proof is never live proof, an "
+              "acknowledgement is never a fix, and an alert is "
+              "never proof.")
+    digest: dict[str, Any] = {
+        "ok": True, "organ": "verification_fabric",
+        "action": "alerts", "format": ALERT_FORMAT,
+        "checked_at": moment.isoformat(),
+        "delivery": "digest_only_no_external_send",
+        "snapshot_count": len(verified),
+        "trend_available": len(verified) > 1,
+        "trend_note": (
+            None if len(verified) > 1 else
+            "one snapshot only: regression rules need a prior "
+            "snapshot; denominator and stale-age rules still ran"),
+        "snapshot_hashes": [s["snapshot_sha256"]
+                            for s in verified],
+        "thresholds": limits,
+        "threshold_semantics": "strict exclusive bounds: a "
+                               "rule fires only when the "
+                               "adverse magnitude exceeds its "
+                               "threshold",
+        "current_counts_by_state": current["counts_by_state"],
+        "coverage": {
+            "live": {"numerator":
+                     current["counts_by_state"]["live"],
+                     "denominator": current_denom,
+                     "pct": live_pct},
+            "fixture": {"numerator":
+                        current["counts_by_state"]["fixture"],
+                        "denominator": current_denom,
+                        "pct": _pct(
+                            current["counts_by_state"]["fixture"],
+                            current_denom),
+                        "note": "fixture is never live coverage"},
+        },
+        "alerts_total": len(ordered),
+        "alerts_by_severity": by_severity,
+        "alerts_by_status": by_status,
+        "alerts_by_rule": by_rule,
+        "alerts": selected,
+        "offset": offset, "cap": cap,
+        "selected": len(selected), "truncated": truncated,
+        "next_offset": (offset + len(selected)
+                        if truncated else None),
+        "acknowledgements": {
+            "receipts": len(acks),
+            "chain_valid": True,
+            "chain_head_sha256": (
+                acks[-1]["receipt_sha256"] if acks else "genesis"),
+            "history": acks,
+            "note": "ack receipts are hash-chained and never "
+                    "delete alert history; expired acks return "
+                    "alerts to active",
+        },
+        "suppressions": windows,
+        "plain_summary": plain,
+        "honesty": "alerts are regression signals over "
+                   "hash-bound dashboard snapshots, not proof; "
+                   "fixture growth is never live coverage; "
+                   "acknowledgement is never a fix; suppression "
+                   "is a receipted quiet period, never deletion; "
+                   "this digest is returned only — no external "
+                   "send happens or is claimed",
+    }
+    digest["digest_receipt_sha256"] = _sha({
+        "snapshot_hashes": digest["snapshot_hashes"],
+        "thresholds": limits,
+        "alerts": [{"dedupe_key": a["dedupe_key"],
+                    "rule": a["rule"], "severity": a["severity"],
+                    "status": a["status"],
+                    "occurrences": a["occurrences"]}
+                   for a in ordered],
+        "ack_chain_head": digest["acknowledgements"][
+            "chain_head_sha256"],
+        "suppression_receipts": [
+            w["suppression_receipt_sha256"] for w in windows],
+    })
+    if alert_format != "json":
+        rendered = render_proof_alerts(digest, alert_format)
+        digest["rendered"] = {
+            "format": alert_format, "content": rendered,
+            "bytes": len(rendered.encode()),
+            "sha256": hashlib.sha256(
+                rendered.encode()).hexdigest(),
+        }
+    else:
+        digest["rendered"] = None
+    return digest
+
+
+def render_proof_alerts(digest: dict[str, Any],
+                        alert_format: str) -> str:
+    """Deterministic escaped alert digest rendering.
+
+    Same digest in, same bytes out; every interpolated name is
+    escaped for the target format and an over-cap rendering is
+    refused rather than truncated mid-table. The rendering is
+    a digest for the caller to carry; it sends nothing.
+    """
+    if alert_format not in ("markdown", "html", "ascii"):
+        raise ValueError(
+            f"render format must be markdown, html, or ascii, "
+            f"got {alert_format!r}")
+    alerts = digest["alerts"]
+    live = digest["coverage"]["live"]
+    live_text = ("unknown (denominator unknown; percentage "
+                 "null)" if live["pct"] is None
+                 else f"{live['pct']:.2f}%")
+    if alert_format == "markdown":
+        lines = [
+            "# Proof trend alerts (digest only, not sent)", "",
+            f"- {_md_escape(digest['plain_summary'])}",
+            f"- Live coverage: {live['numerator']} tools "
+            f"({live_text}); fixture "
+            f"{digest['coverage']['fixture']['numerator']} "
+            "(never counted live)",
+            f"- Receipt: `{digest['digest_receipt_sha256']}`",
+            "", "| Severity | Rule | Status | Alert |",
+            "| --- | --- | --- | --- |",
+        ]
+        lines += [
+            f"| {a['severity']} | {_md_escape(a['rule'])} | "
+            f"{a['status']} | {_md_escape(a['summary'])} |"
+            for a in alerts]
+        if digest["truncated"]:
+            lines.append(
+                f"\n_{digest['truncated']} more alerts not "
+                "rendered; page with offset._")
+        lines += ["", f"_{_md_escape(digest['honesty'])}_"]
+        rendered = "\n".join(lines) + "\n"
+    elif alert_format == "html":
+        esc = html.escape
+        rows = "".join(
+            f"<tr><td>{esc(a['severity'])}</td>"
+            f"<td>{esc(a['rule'])}</td><td>{esc(a['status'])}"
+            f"</td><td>{esc(a['summary'])}</td></tr>"
+            for a in alerts)
+        note = (f"<p>{digest['truncated']} more alerts not "
+                "rendered; page with offset.</p>"
+                if digest["truncated"] else "")
+        rendered = (
+            "<section class=\"proof-trend-alerts\">"
+            "<h1>Proof trend alerts (digest only, not sent)</h1>"
+            f"<p>{esc(digest['plain_summary'])}</p>"
+            f"<p>Live coverage: {live['numerator']} tools "
+            f"({esc(live_text)}); fixture "
+            f"{digest['coverage']['fixture']['numerator']} "
+            "(never counted live)</p>"
+            f"<p>Receipt: <code>"
+            f"{esc(digest['digest_receipt_sha256'])}</code></p>"
+            "<table><thead><tr><th>Severity</th><th>Rule</th>"
+            "<th>Status</th><th>Alert</th></tr></thead>"
+            f"<tbody>{rows}</tbody></table>{note}"
+            f"<p>{esc(digest['honesty'])}</p></section>\n")
+    else:
+        lines = [
+            "Proof trend alerts (digest only, not sent)",
+            _ascii_text(digest["plain_summary"]),
+            f"Live coverage: {live['numerator']} tools "
+            f"({live_text}); fixture "
+            f"{digest['coverage']['fixture']['numerator']} "
+            "(never counted live)",
+            f"Receipt: {digest['digest_receipt_sha256']}", "",
+        ]
+        lines += [
+            f"  [{a['severity']}] {_ascii_text(a['rule'])} "
+            f"({a['status']}): {_ascii_text(a['summary'])}"
+            for a in alerts]
+        if digest["truncated"]:
+            lines.append(
+                f"  ... {digest['truncated']} more alerts not "
+                "rendered; page with offset")
+        lines += ["", _ascii_text(digest["honesty"])]
+        rendered = "\n".join(lines) + "\n"
+    if len(rendered.encode()) > MAX_DASHBOARD_RENDER_BYTES:
+        raise ValueError(
+            f"alert digest rendering {len(rendered.encode())} "
+            f"bytes exceeds cap {MAX_DASHBOARD_RENDER_BYTES}; "
+            "refused, never truncated mid-table")
+    return rendered
+
+
 def _live_specs() -> dict[str, dict[str, Any]]:
     return resolve_registry(_build_live_registry())["specs"]
 
@@ -4742,6 +5561,24 @@ def parse_plain(text: str) -> dict[str, Any] | None:
         action = {"verify": "run", "test": "run", "fuzz": "fuzz",
                   "mutate": "mutate"}.get(verb, "contract")
         return {"action": action, "tool": tool, "seed": seed}
+    if "alert" in cleaned and ("proof" in cleaned
+                               or "trend" in cleaned
+                               or "digest" in cleaned):
+        # Alerts are a read over snapshots; acknowledging needs
+        # a named actor and expiry over POST, never plain words.
+        fmt = ("markdown" if re.search(r"\b(markdown|md)\b",
+                                       cleaned)
+               else "html" if "html" in cleaned
+               else "ascii" if re.search(
+                   r"\b(ascii|text)\b", cleaned)
+               else "json")
+        parsed_alerts: dict[str, Any] = {
+            "action": "alerts", "seed": seed,
+            "alert_format": fmt}
+        cap_match = re.search(r"cap\s+(\d+)", cleaned)
+        if cap_match:
+            parsed_alerts["cap"] = int(cap_match.group(1))
+        return parsed_alerts
     if re.search(r"\bdashboard\b", cleaned) \
             or "proof coverage" in cleaned:
         # A dashboard is a read: a stray "run" verb never turns
@@ -4829,9 +5666,10 @@ def parse_plain(text: str) -> dict[str, Any] | None:
 READ_ACTIONS = ("status", "contract", "generate", "mutate",
                 "sweep", "live_sweep", "ledger_summary",
                 "ledger_latest", "ledger_stale", "ledger_export",
-                "ledger_paydown_plan", "dashboard")
+                "ledger_paydown_plan", "dashboard", "alerts")
 EXECUTE_ACTIONS = ("run", "fuzz", "sweep_run", "live_sweep_run",
-                   "ledger_import", "ledger_paydown_run")
+                   "ledger_import", "ledger_paydown_run",
+                   "alert_ack")
 ACTIONS = READ_ACTIONS + EXECUTE_ACTIONS + ("ask",)
 EXECUTING_ACTIONS = frozenset(EXECUTE_ACTIONS)
 
@@ -4858,6 +5696,7 @@ def resolve_action(action: str = "status", text: str = "",
                 "registry proof sweep', 'run live registry "
                 "proof sweep cap 32', 'proof ledger summary', "
                 "'stale proofs', 'proof coverage dashboard "
+                "markdown', 'proof trend alerts "
                 "markdown', or 'proof status'")
         if normalized not in ("ask", "status") \
                 and parsed["action"] != normalized:
@@ -4869,7 +5708,8 @@ def resolve_action(action: str = "status", text: str = "",
                     "tool": parsed.get("tool", tool),
                     "seed": parsed.get("seed", seed)}
         for key in ("cap", "max_age_s", "offset",
-                    "dashboard_format"):
+                    "dashboard_format",
+                    "alert_format"):
             if key in parsed:
                 resolved[key] = parsed[key]
         return resolved
@@ -4924,15 +5764,16 @@ def verification_fabric(action: str = "status", *, tool: str = "",
                         dashboard_format: str = "json",
                         sweep_data: Any = None,
                         prior_snapshot: Any = None,
-                        now: str | None = None,
-                        ) -> dict[str, Any]:
-    """Verification fabric surface.
-
-    No proof_level parameter exists: provenance is derived from
-    how the tool was resolved and executed. An injected spec/fn
-    is fixture proof; a named live tool executed through registry
-    dispatch is live proof; everything else is unknown.
-    """
+                        snapshots: Any = None,
+                        thresholds: Any = None,
+                        acknowledgements: Any = None,
+                        suppressions: Any = None,
+                        tool_ages: Any = None,
+                        alert_format: str = "json",
+                        alert_dedupe_key: str = "",
+                        actor: str = "", reason: str = "",
+                        expires_at: str | None = None,
+                        now: str | None = None) -> dict[str, Any]:
     try:
         resolved = resolve_action(action, text, tool, seed)
         if not resolved.get("ok"):
@@ -4945,6 +5786,8 @@ def verification_fabric(action: str = "status", *, tool: str = "",
         max_age_s = resolved.get("max_age_s", max_age_s)
         dashboard_format = resolved.get(
             "dashboard_format", dashboard_format)
+        alert_format = resolved.get(
+            "alert_format", alert_format)
         if action == "status":
             return {
                 "ok": True, "organ": "verification_fabric",
@@ -4982,7 +5825,14 @@ def verification_fabric(action: str = "status", *, tool: str = "",
                         DEFAULT_LIVE_SWEEP_CAP,
                     "max_dashboard_debt": MAX_DASHBOARD_DEBT,
                     "dashboard_formats":
-                        list(DASHBOARD_FORMATS)},
+                        list(DASHBOARD_FORMATS),
+                    "max_alert_snapshots":
+                        MAX_ALERT_SNAPSHOTS,
+                    "max_alerts": MAX_ALERTS,
+                    "max_alert_acks": MAX_ALERT_ACKS,
+                    "alert_rules": list(ALERT_RULES),
+                    "alert_threshold_defaults":
+                        dict(ALERT_THRESHOLD_DEFAULTS)},
                 "registry_cached": "registry" in _REGISTRY_CACHE,
                 "honesty": (
                     "unsafe/unallowlisted tools contract-only, "
@@ -4993,6 +5843,98 @@ def verification_fabric(action: str = "status", *, tool: str = "",
                     "unauthenticated recorded claims (unkeyed "
                     "hash chain), import extend-only"),
             }
+        if action in ("alerts", "alert_ack"):
+            book = ledger if ledger is not None else _LEDGER
+            # Prior snapshots ride in from the caller; the
+            # current dashboard is built read-only (injected
+            # specs are named as such, the live surface resolves
+            # the real registry) and appended unless the caller
+            # already ended the chain with it. Tool ages come
+            # from the current dashboard rows unless supplied.
+            # Absent cap (None sentinel) defaults to 64 for
+            # both the debt queue and the alert page; an
+            # explicit cap above 256 refuses in
+            # proof_trend_alerts, never clamped. Validate
+            # before building so a refused cap does no work.
+            if cap is not None:
+                _bounded_int(cap, "cap", 1, MAX_ALERT_PAGE)
+            dash_cap = 64 if cap is None else cap
+            if specs is not None:
+                current_dash = proof_coverage_dashboard(
+                    specs, ledger=book, sweep=sweep_data,
+                    max_age_s=max_age_s, cap=dash_cap, now=now)
+            else:
+                registry_resolved = resolve_registry(
+                    _build_live_registry())
+                resolved_specs = registry_resolved["specs"]
+                fingerprint = _sha([{
+                    "tool": name,
+                    "contract_hash": contract_hash(
+                        resolved_specs[name]),
+                    "handler": _handler_identity(
+                        resolved_specs[name]["fn"])["handler"],
+                } for name in sorted(resolved_specs)])
+                failed = registry_resolved["failed_modules"]
+                current_dash = proof_coverage_dashboard(
+                    resolved_specs, ledger=book, sweep=sweep_data,
+                    max_age_s=max_age_s, cap=dash_cap, now=now,
+                    denominator_source="live_registry_resolution",
+                    registry_complete=(not failed
+                                       if failed is not None
+                                       else None),
+                    failed_modules=failed,
+                    unresolved_tools=[row["tool"] for row in
+                                      resolved["unresolved"]],
+                    registry_fingerprint=fingerprint)
+            chain = list(snapshots or [])
+            current_snap = current_dash["snapshot"]
+            if not chain or not isinstance(chain[-1], dict) \
+                    or chain[-1].get("snapshot_sha256") \
+                    != current_snap["snapshot_sha256"]:
+                chain.append(current_snap)
+            ages = tool_ages
+            if ages is None:
+                ages = {row["tool"]: row["age_s"]
+                        for row in current_dash["rows"]
+                        if row["age_s"] is not None}
+            alert_cap = 64 if cap is None else cap
+            digest = proof_trend_alerts(
+                chain, thresholds=thresholds,
+                acknowledgements=acknowledgements,
+                suppressions=suppressions, tool_ages=ages,
+                now=now, alert_format=alert_format,
+                cap=alert_cap, offset=offset)
+            if action == "alerts":
+                digest["current_dashboard_receipt_sha256"] = \
+                    current_dash["dashboard_receipt_sha256"]
+                digest["current_denominator"] = \
+                    current_dash["denominator"]
+                return digest
+            target = next(
+                (a for a in digest["alerts"]
+                 if a["dedupe_key"] == alert_dedupe_key), None)
+            if target is None:
+                # The ack target may sit beyond the page; widen
+                # once to the full deduped set before refusing.
+                full = proof_trend_alerts(
+                    chain, thresholds=thresholds,
+                    acknowledgements=acknowledgements,
+                    suppressions=suppressions, tool_ages=ages,
+                    now=now, cap=MAX_ALERT_PAGE)
+                target = next(
+                    (a for a in full["alerts"]
+                     if a["dedupe_key"] == alert_dedupe_key),
+                    None)
+            if target is None:
+                return _err(
+                    f"no alert with dedupe_key "
+                    f"{alert_dedupe_key!r} in the current "
+                    "evidence; nothing acknowledged",
+                    "unknown_alert")
+            return acknowledge_proof_alert(
+                target, actor=actor, reason=reason,
+                expires_at=expires_at,
+                acknowledgements=acknowledgements, now=now)
         if action == "dashboard":
             book = ledger if ledger is not None else _LEDGER
             # Absent cap (None sentinel) defaults to the debt
@@ -5271,24 +6213,40 @@ def register(registry: Any) -> None:
             "queue in paydown order, escaped markdown/html/"
             "ascii rendering; fixture never counted live, "
             "unknown denominator named with null percentages; "
-            "dashboard is a read, executes nothing). "
+            "dashboard is a read, executes nothing), "
+            "proof trend alerts over hash-bound snapshots "
+            "(coverage regression beyond strict thresholds, "
+            "denominator change named never rebaselined, "
+            "fixture-inflation detection, debt-queue growth, "
+            "stale-age breach; severity, evidence hashes, "
+            "recomputable deltas, dedupe by rule+evidence, "
+            "hash-chained acknowledgement receipts with actor "
+            "and expiry that never delete history or count as "
+            "a fix, receipted quiet-period suppressions, "
+            "escaped digest only with no external send; an "
+            "alert is a signal, never proof). "
             "This tool is not read-only: "
             "run/fuzz/sweep_run/live_sweep_run/"
             "ledger_paydown_run execute "
             "other tools and append ledger entries, "
-            "ledger_import extends the ledger. "
+            "ledger_import extends the ledger, "
+            "alert_ack records an acknowledgement "
+            "receipt. "
             "action=<status|contract|generate|run|fuzz|mutate|"
             "ask|sweep|sweep_run|live_sweep|live_sweep_run|"
             "ledger_summary|ledger_latest|ledger_stale|"
             "ledger_export|ledger_import|ledger_paydown_plan|"
-            "ledger_paydown_run|dashboard>; plain words via "
+            "ledger_paydown_run|dashboard|alerts|alert_ack>; "
+            "plain words via "
             "text='verify tool <name> seed 7', 'fuzz <name>', "
             "'sweep registry proofs', 'live registry proof "
             "sweep', 'run live registry proof sweep cap 32', "
             "'proof ledger summary', 'plan stale proof "
-            "paydown', 'run pay down stale proofs', or 'proof "
-            "coverage dashboard markdown' (negation/plan-only "
-            "never executes; dashboard never executes). Caps "
+            "paydown', 'run pay down stale proofs', 'proof "
+            "coverage dashboard markdown', or 'proof trend "
+            "alerts markdown' (negation/plan-only "
+            "never executes; dashboard/alerts never "
+            "execute). Caps "
             "refuse, never clamp."),
         capability=Capability.VERIFY_RUN,
         annotations={"read_only": False, "destructive": False,
@@ -5316,6 +6274,7 @@ def register(registry: Any) -> None:
                       append_ledger: bool = True,
                       ledger_data: dict[str, Any] | None = None,
                       dashboard_format: str = "json",
+                      alert_format: str = "json",
                       ) -> dict[str, Any]:
         return verification_fabric(
             action, tool=tool, text=text, seed=seed, count=count,
@@ -5326,4 +6285,5 @@ def register(registry: Any) -> None:
             expected_plan_hash=expected_plan_hash or None,
             append_ledger=append_ledger,
             ledger_data=ledger_data,
-            dashboard_format=dashboard_format)
+            dashboard_format=dashboard_format,
+            alert_format=alert_format)

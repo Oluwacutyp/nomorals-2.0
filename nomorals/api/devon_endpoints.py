@@ -588,8 +588,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/news": "News headlines/search/trending/sources composed from live RSS + topic rung (?category=tech | ?action=search&q=Dangote | ?action=trending | ?action=sources)",
     "GET /v1/devon/radio": "Live radio stations by place/genre/name (?place=Lagos | ?action=search&q=afrobeats | ?action=genres | ?action=places | ?action=near&lat=6.5&lon=3.4 | ?action=station&q=<name>)",
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
-    "GET /v1/devon/verify-fabric": "Verification fabric reads only: status/contract/generate/mutate, contract sweep (?action=sweep&cap=256), live registry proof sweep plan (?action=live_sweep&cap=128; resolves live specs/handlers, failed modules named, executes nothing), proof coverage dashboard (?action=dashboard&format=markdown|html|ascii&cap=64; per-tool live/fixture/contract-only/blocked/stale/missing over the resolved registry denominator, fixture never counted live, unknown/partial denominator named, executes nothing), proof-ledger summary/latest/stale/export/paydown-plan (?action=ledger_paydown_plan&cap=64, cap<=256 refused above, never clamped); fresh requires latest passed proof on current contract, contract-only stays unknown debt; text/plain words and execution are POST-only in every casing, proof labelled fixture/live/unknown by derived provenance, ledger entries unauthenticated recorded claims",
-    "POST /v1/devon/verify-fabric": "Verification fabric run/fuzz/ask/sweep_run/live_sweep_run/ledger_import/ledger_paydown_run POST-only, dashboard read with caller evidence (JSON {action, tool, text, seed, count, deadline_s, total_budget_s, cap, offset, sweep_deadline_s, max_age_s, names, ledger, expected_plan_hash, append_ledger, format, sweep, prior_snapshot}; only allowlisted or author-opted-in safe tools execute through registry dispatch under one total budget, live sweep resolves handlers and guards per-case capability rungs with proof live only for executed live handlers, executing sweep/paydown appends proof-ledger entries under a hard sweep deadline with ledger capacity reserved first, only executed passed current-contract proof leaves paydown debt, ledger import extend-only so rollback/divergent imports refused, dashboard sweep/prior_snapshot hash-verified and executes nothing, unsafe refused by name)",
+    "GET /v1/devon/verify-fabric": "Verification fabric reads only: status/contract/generate/mutate, contract sweep (?action=sweep&cap=256), live registry proof sweep plan (?action=live_sweep&cap=128; resolves live specs/handlers, failed modules named, executes nothing), proof coverage dashboard (?action=dashboard&format=markdown|html|ascii&cap=64; per-tool live/fixture/contract-only/blocked/stale/missing over the resolved registry denominator, fixture never counted live, unknown/partial denominator named, executes nothing), proof trend alerts digest (?action=alerts&format=markdown|html|ascii&cap=64; regression/denominator/fixture-inflation/debt/stale-age rules over hash-bound snapshots, digest only, no external send, alert is not proof), proof-ledger summary/latest/stale/export/paydown-plan (?action=ledger_paydown_plan&cap=64, cap<=256 refused above, never clamped); fresh requires latest passed proof on current contract, contract-only stays unknown debt; text/plain words and execution are POST-only in every casing, proof labelled fixture/live/unknown by derived provenance, ledger entries unauthenticated recorded claims",
+    "POST /v1/devon/verify-fabric": "Verification fabric run/fuzz/ask/sweep_run/live_sweep_run/ledger_import/ledger_paydown_run/alert_ack POST-only, dashboard/alerts reads with caller evidence (JSON {action, tool, text, seed, count, deadline_s, total_budget_s, cap, offset, sweep_deadline_s, max_age_s, names, ledger, expected_plan_hash, append_ledger, format, sweep, prior_snapshot, snapshots, thresholds, acknowledgements, suppressions, tool_ages, alert_dedupe_key, actor, reason, expires_at}; only allowlisted or author-opted-in safe tools execute through registry dispatch under one total budget, live sweep resolves handlers and guards per-case capability rungs with proof live only for executed live handlers, executing sweep/paydown appends proof-ledger entries under a hard sweep deadline with ledger capacity reserved first, only executed passed current-contract proof leaves paydown debt, ledger import extend-only so rollback/divergent imports refused, dashboard sweep/prior_snapshot and alerts snapshots/thresholds/acknowledgements/suppressions hash-verified and execute nothing, alert_ack hash-chained receipt with actor/reason/expiry, ack is not a fix and deletes no history, unsafe refused by name)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
@@ -2445,7 +2445,9 @@ class DevonEndpoints:
         from nomorals.tools import verification_fabric as fabric
 
         # GET reads only (status/contract/generate/mutate, the
-        # contract sweep, dashboard, proof-ledger reads).
+        # contract sweep, dashboard, alerts, proof-ledger
+        # reads); alert_ack is POST-only so actor/reason/
+        # expiry never ride a query string.
         # The effective
         # action is resolved before the method gate: casing,
         # whitespace and plain words (text=) can never smuggle
@@ -2461,7 +2463,11 @@ class DevonEndpoints:
                    "names", "ledger", "expected_plan_hash",
                    "append_ledger", "format",
                    "dashboard_format", "sweep",
-                   "prior_snapshot"}
+                   "prior_snapshot", "snapshots",
+                   "thresholds", "acknowledgements",
+                   "suppressions", "tool_ages",
+                   "alert_format", "alert_dedupe_key",
+                   "actor", "reason", "expires_at"}
         unknown = sorted(set(src) - allowed)
         if unknown:
             raise HttpError(
@@ -2469,7 +2475,9 @@ class DevonEndpoints:
                 f"unknown field(s): {', '.join(unknown)}")
         for name in ("action", "tool", "text",
                      "expected_plan_hash", "format",
-                     "dashboard_format"):
+                     "dashboard_format", "alert_format",
+                     "alert_dedupe_key", "actor", "reason",
+                     "expires_at"):
             if src.get(name) is not None \
                     and not isinstance(src.get(name), str):
                 raise HttpError(400, "bad_input",
@@ -2494,12 +2502,20 @@ class DevonEndpoints:
             raise HttpError(
                 400, "bad_input",
                 "ledger must be an exported ledger object")
-        for name in ("sweep", "prior_snapshot"):
+        for name in ("sweep", "prior_snapshot",
+                     "thresholds", "tool_ages"):
             if src.get(name) is not None and not isinstance(
                     src.get(name), dict):
                 raise HttpError(
                     400, "bad_input",
                     f"{name} must be an object")
+        for name in ("snapshots", "acknowledgements",
+                     "suppressions"):
+            if src.get(name) is not None and not isinstance(
+                    src.get(name), list):
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name} must be a list")
         numbers: dict[str, int] = {}
         for name, default in (("seed", 1), ("count", 8),
                               ("deadline_s", 5),
@@ -2589,9 +2605,24 @@ class DevonEndpoints:
                 or src.get("format") or "json").strip().lower(),
             sweep_data=src.get("sweep"),
             prior_snapshot=src.get("prior_snapshot"),
+            snapshots=src.get("snapshots"),
+            thresholds=src.get("thresholds"),
+            acknowledgements=src.get("acknowledgements"),
+            suppressions=src.get("suppressions"),
+            tool_ages=src.get("tool_ages"),
+            alert_format=str(
+                src.get("alert_format")
+                or src.get("format") or "json").strip().lower(),
+            alert_dedupe_key=str(
+                src.get("alert_dedupe_key") or "").strip(),
+            actor=str(src.get("actor") or "").strip(),
+            reason=str(src.get("reason") or ""),
+            expires_at=(str(src["expires_at"]).strip()
+                        if src.get("expires_at") else None),
             ledger_data=ledger_data)
         if not out.get("ok"):
             status = {"bad_input": 400, "unknown_tool": 404,
+                      "unknown_alert": 404,
                       "unsafe_to_execute": 403,
                       "unsupported_schema": 422,
                       "no_runner": 422}.get(
