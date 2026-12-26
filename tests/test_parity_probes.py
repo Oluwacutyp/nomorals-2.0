@@ -19,6 +19,11 @@ from nomorals.tools.parity_probes import (
     _doh_delivery_audit, _doh_delivery_audit_verify,
     _doh_delivery_audit_watch,
     _doh_delivery_audit_watch_verify,
+    _doh_delivery_audit_watch_delivery_execute,
+    _doh_delivery_audit_watch_delivery_plan,
+    _doh_delivery_audit_watch_delivery_receipt_verify,
+    _doh_delivery_audit_watch_delivery_verify,
+    _doh_delivery_audit_watch_digest,
     _doh_delivery_status,
     _doh_cache_observability,
     _doh_cache_stats, _public_host,
@@ -197,6 +202,240 @@ class SpeedTests(unittest.TestCase):
         self.assertEqual(out["doh_cache"]["max_entries"], 256)
         self.assertFalse(parity_probes("nope")["ok"])
         self.assertFalse(parity_probes("dns", "x" * 3000)["ok"])
+
+
+
+class DohDeliveryAuditWatchDeliveryTests(unittest.TestCase):
+    """DoH delivery audit watch delivery: verified watch ->
+    strict authorize plan (dedupe/cooldown) -> injected
+    sender only, ack hashes, fixture never live proof, ack
+    is not fixed. Mirrored verbatim in the sibling organ's
+    suite."""
+
+    def setUp(self):
+        _doh_cache_clear()
+        self.now = [4000.0]
+        self.recorded = [0]
+        result = _doh_alert_evaluate(
+            now=self.now[0], observability=self.snap([
+                self.event("private_reanswer",
+                           "private_reanswer")]))
+        self.alert_id = result["fired"][0]["alert_id"]
+
+    def event(self, kind, reason, host="watch-secret.example"):
+        self.recorded[0] += 1
+        return {"seq": self.recorded[0], "kind": kind,
+                "host_hash": hashlib.sha256(
+                    host.encode()).hexdigest()[:16],
+                "families": [4], "reason_kind": reason,
+                "at_monotonic": self.now[0]}
+
+    def snap(self, events):
+        self.recorded[0] += 1
+        return {"events": events,
+                "events_recorded": self.recorded[0],
+                "hit_ratio_basis": {"hits": 0, "misses": 0,
+                                    "negative_hits": 0}}
+
+    def plan_delivery(self, **overrides):
+        plan = _doh_delivery_plan(
+            self.alert_id, channel="telegram",
+            recipient_ref="ops-secret-recipient",
+            authorize=True, now=self.now[0], **overrides)
+        self.assertTrue(plan["ok"], plan)
+        return plan
+
+    def alert_watch(self):
+        planned = self.plan_delivery()
+        prev = _doh_delivery_audit(now=self.now[0])
+        _doh_delivery_attempt(
+            planned["delivery"]["delivery_id"], authorize=True,
+            now=self.now[0], sleeper=lambda seconds: None,
+            sender=lambda *a: {"ok": False,
+                               "error_kind": "timeout"})
+        watch = _doh_delivery_audit_watch(
+            prev, now=self.now[0] + 60)
+        self.assertEqual(watch["status"], "alert", watch)
+        return watch
+
+    def plan(self, watch, previous=None, **overrides):
+        kwargs = dict(authorize=True, channel="digest",
+                      recipient_ref="ops-secret-recipient",
+                      chunk_chars=64, now=10000.0)
+        kwargs.update(overrides)
+        return _doh_delivery_audit_watch_delivery_plan(
+            watch, previous, **kwargs)
+
+    def test_host_ack_all_chunks_ack_not_fixed(self):
+        watch = self.alert_watch()
+        plan = self.plan(watch)
+        self.assertEqual(plan["status"], "planned", plan)
+        self.assertNotIn("ops-secret-recipient",
+                         json.dumps(plan))
+        self.assertNotIn("watch-secret", json.dumps(plan))
+        seen = []
+
+        def sender(text, index, count):
+            seen.append((index, count, text))
+            return {"ack_ref": f"ack-secret-{index}"}
+
+        out = _doh_delivery_audit_watch_delivery_execute(
+            plan, watch, authorize=True, sender=sender,
+            sender_kind="host", now=10000.0)
+        self.assertEqual(out["status"], "sender_acknowledged")
+        self.assertTrue(out["external_send_performed"])
+        self.assertFalse(out["fixed"])
+        self.assertEqual(
+            "".join(t for _i, _c, t in seen),
+            _doh_delivery_audit_watch_digest(watch))
+        self.assertNotIn("ack-secret", json.dumps(out))
+        checked = \
+            _doh_delivery_audit_watch_delivery_receipt_verify(
+                out, plan, watch)
+        self.assertTrue(checked["ok"], checked)
+
+    def test_fixture_sender_never_live_proof(self):
+        watch = self.alert_watch()
+        plan = self.plan(watch)
+        out = _doh_delivery_audit_watch_delivery_execute(
+            plan, watch, authorize=True,
+            sender=lambda t, i, c: "fixture-ack",
+            sender_kind="fixture", now=10000.0)
+        self.assertEqual(out["status"], "fixture_delivered")
+        self.assertEqual(out["proof_level"], "fixture")
+        self.assertFalse(out["external_send_performed"])
+        forged = dict(out, proof_level="sender_acknowledged",
+                      external_send_performed=True)
+        checked = \
+            _doh_delivery_audit_watch_delivery_receipt_verify(
+                forged, plan, watch)
+        self.assertFalse(checked["ok"])
+
+    def test_strict_authorize_channel_caps(self):
+        watch = self.alert_watch()
+        for overrides, kind in [
+                (dict(authorize=1), "authorize_must_be_bool"),
+                (dict(authorize=False),
+                 "delivery_not_authorized"),
+                (dict(channel="sms"), "unknown_channel"),
+                (dict(recipient_ref=""), "recipient_ref_invalid"),
+                (dict(chunk_chars=8), "chunk_cap_below_minimum"),
+                (dict(chunk_chars=2000), "chunk_cap_exceeded"),
+                (dict(cooldown_s=-1), "cooldown_negative"),
+                (dict(cooldown_s=90000), "cooldown_cap_exceeded"),
+                (dict(deliver_statuses=("quiet",)),
+                 "watch_status_not_deliverable")]:
+            out = self.plan(watch, **overrides)
+            self.assertEqual(out["error_kind"], kind, overrides)
+            self.assertFalse(out["external_send_performed"])
+
+    def test_dedupe_and_cooldown(self):
+        watch = self.alert_watch()
+        plan = self.plan(watch)
+        receipt = _doh_delivery_audit_watch_delivery_execute(
+            plan, watch, authorize=True,
+            sender=lambda t, i, c: "ack", sender_kind="host",
+            now=10000.0)
+        dup = self.plan(watch, receipt, now=20000.0)
+        self.assertEqual(dup["error_kind"], "duplicate_delivery")
+        prev = _doh_delivery_audit(now=self.now[0])
+        watch2 = _doh_delivery_audit_watch(
+            prev, now=self.now[0])
+        cool = self.plan(watch2, receipt, cooldown_s=3600.0,
+                         now=11000.0,
+                         deliver_statuses=("alert", "changed",
+                                           "quiet"))
+        self.assertEqual(cool["error_kind"],
+                         "delivery_cooldown_active")
+        later = self.plan(watch2, receipt, cooldown_s=3600.0,
+                          now=20000.0,
+                          deliver_statuses=("alert", "changed",
+                                            "quiet"))
+        self.assertEqual(later["status"], "planned")
+        tampered = dict(receipt, fixed=True)
+        out = self.plan(watch2, tampered, now=20000.0,
+                        deliver_statuses=("alert", "changed",
+                                          "quiet"))
+        self.assertEqual(out["error_kind"],
+                         "previous_receipt_tampered")
+
+    def test_tampered_watch_and_plan_sender_never_called(self):
+        watch = self.alert_watch()
+        forged = dict(watch)
+        forged["events"] = []
+        forged["api_key"] = "sk-secret-value"
+        out = self.plan(forged)
+        self.assertEqual(out["error_kind"],
+                         "watch_receipt_tampered")
+        self.assertNotIn("sk-secret", json.dumps(out))
+        self.assertEqual(
+            _doh_delivery_audit_watch_digest(forged), "")
+        plan = self.plan(watch)
+        bad_plan = dict(plan, event_count=0)
+        calls = []
+        out = _doh_delivery_audit_watch_delivery_execute(
+            bad_plan, watch, authorize=True,
+            sender=lambda t, i, c: calls.append(i) or "ack",
+            sender_kind="host")
+        self.assertEqual(out["error_kind"], "plan_tampered")
+        self.assertEqual(calls, [])
+
+    def test_sender_raise_partial_no_raw_error_echo(self):
+        watch = self.alert_watch()
+        plan = self.plan(watch)
+        self.assertGreater(plan["chunk_count"], 1)
+
+        def sender(text, index, count):
+            if index == 1:
+                raise RuntimeError("boom-secret-detail")
+            return "ack-0"
+
+        out = _doh_delivery_audit_watch_delivery_execute(
+            plan, watch, authorize=True, sender=sender,
+            sender_kind="host", now=10000.0)
+        self.assertEqual(out["status"], "partial")
+        self.assertEqual(out["error_kind"], "sender_raised")
+        self.assertEqual(out["proof_level"], "encoded")
+        self.assertNotIn("boom-secret", json.dumps(out))
+        checked = \
+            _doh_delivery_audit_watch_delivery_receipt_verify(
+                out, plan, watch)
+        self.assertTrue(checked["ok"], checked)
+
+    def test_ack_shape_invalid_stops_no_echo(self):
+        watch = self.alert_watch()
+        plan = self.plan(watch)
+        out = _doh_delivery_audit_watch_delivery_execute(
+            plan, watch, authorize=True,
+            sender=lambda t, i, c: {"ack_ref": "x",
+                                    "token": "sk-secret"},
+            sender_kind="host")
+        self.assertEqual(out["status"], "failed")
+        self.assertEqual(out["error_kind"], "ack_shape_invalid")
+        self.assertNotIn("sk-secret", json.dumps(out))
+
+    def test_verify_tamper_matrix(self):
+        watch = self.alert_watch()
+        plan = self.plan(watch)
+        self.assertTrue(
+            _doh_delivery_audit_watch_delivery_verify(
+                plan, watch)["ok"])
+        receipt = _doh_delivery_audit_watch_delivery_execute(
+            plan, watch, authorize=True,
+            sender=lambda t, i, c: "ack", sender_kind="host",
+            now=10000.0)
+        for mutate in (
+                lambda r: r.update(fixed=True),
+                lambda r: r.update(event_count=0),
+                lambda r: r.update(status="fixture_delivered"),
+                lambda r: r.update(extra_key="sk-secret")):
+            forged = dict(receipt)
+            mutate(forged)
+            checked = \
+                _doh_delivery_audit_watch_delivery_receipt_verify(
+                    forged, plan, watch)
+            self.assertFalse(checked["ok"])
+            self.assertNotIn("sk-secret", json.dumps(checked))
 
 
 if __name__ == "__main__":
