@@ -40,6 +40,7 @@ from tests.registry_census import (
     NEEDS_BRAIN_DECLARED_TRUE,
     NEEDS_BRAIN_DERIVED_TRUE_CEILING,
     NEEDS_BRAIN_UNDECLARED_CEILING,
+    SCHEMA_DELEGATED_BASELINE_TOOLS,
     SCHEMA_HANDLER_CEILING,
     TOOL_CENSUS,
 )
@@ -180,6 +181,21 @@ class RegistryMeasurementTests(unittest.TestCase):
         with open("registry-measurement.txt", "a", encoding="utf-8") as fh:
             fh.write("\n".join([
                 "REGISTRY MEASUREMENT KNOWNS",
+                # Provenance so a ceiling pin can bind this artifact
+                # to the exact head/run that measured it (see
+                # nomorals/tools/ceiling_pin.py); absent locally,
+                # where no pin may rest on the file anyway.
+                *([f"measurement_head_sha={os.environ['GITHUB_SHA']}"]
+                  if os.environ.get("GITHUB_SHA") else []),
+                *([f"measurement_run_id={os.environ['GITHUB_RUN_ID']}"]
+                  if os.environ.get("GITHUB_RUN_ID") else []),
+                *([f"measurement_ref={os.environ['GITHUB_REF']}"]
+                  if os.environ.get("GITHUB_REF") else []),
+                f"schema_handler_ceiling={SCHEMA_HANDLER_CEILING}",
+                "delegated_ceiling_pin=" + (
+                    "owed:exact-head-artifact"
+                    if SCHEMA_HANDLER_CEILING["undeclared_delegated"]
+                    is None else "pinned"),
                 f"tools={len(reg._tools)} expected={TOOL_CENSUS}",
                 f"needs_brain={counted} expected={NEEDS_BRAIN_CENSUS}",
                 f"needs_brain_split_pre_walk={pre_walk_split}",
@@ -263,7 +279,17 @@ class RegistryMeasurementTests(unittest.TestCase):
                         if category == "unknown" else
                         schema_census["category_tools"][category])
             if ceiling is None:
+                # Unpinned is only honest for the delegated
+                # category, and only until its exact-head artifact
+                # passes nomorals/tools/ceiling_pin.py; every other
+                # category must carry a real ceiling.
+                self.assertEqual(category, "undeclared_delegated")
                 continue
+            if category == "undeclared_delegated":
+                self.assertLessEqual(
+                    ceiling, SCHEMA_DELEGATED_BASELINE_TOOLS,
+                    "delegated ceiling pinned above the pre-paydown "
+                    "baseline: ceilings only shrink")
             self.assertLessEqual(
                 measured, ceiling,
                 f"schema-handler {category} rose above its ceiling: "

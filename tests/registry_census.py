@@ -302,6 +302,19 @@ GRAPH_UNKNOWN_CEILING = {
 #: local baseline or a predicted residual would be a blind
 #: re-record, and the pin may only land at or below the measured
 #: residual, never above the 16-tool baseline.
+#: Ceiling-pin prep (stacked on PR #87): PR #87's measurement run
+#: 51903068762 was still queued with no artifact when this lane was
+#: built, so the ceiling stays None — honestly unpinned, not
+#: predicted. nomorals/tools/ceiling_pin.py is the gate the pin
+#: must pass when the artifact lands: strict artifact parse with
+#: findings cross-check, run bound to the exact head, completed
+#: successful run, pin at/below the measured residual and the
+#: baseline below, never raising a pinned ceiling; every refusal
+#: is a named blocker on a digested receipt. The measurement
+#: artifact now also carries head/run provenance lines so a stale
+#: artifact refuses itself even without run metadata.
+SCHEMA_DELEGATED_BASELINE_TOOLS = 16
+SCHEMA_DELEGATED_BASELINE_PARAMS = 171
 SCHEMA_HANDLER_CEILING = {
     "rejected": 3,
     "variadic_schema": 0,
@@ -350,6 +363,8 @@ __all__ = [
     "NEEDS_BRAIN_UNDECLARED_CEILING",
     "GRAPH_DECLARED",
     "GRAPH_UNKNOWN_CEILING",
+    "SCHEMA_DELEGATED_BASELINE_TOOLS",
+    "SCHEMA_DELEGATED_BASELINE_PARAMS",
     "SCHEMA_HANDLER_CEILING",
     "CONTROL_COMMAND_CENSUS",
     "PUBLIC_COMMAND_CENSUS",
