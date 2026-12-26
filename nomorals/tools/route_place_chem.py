@@ -33,6 +33,19 @@ invented:
 - ``transit_departures`` — departure board for a stop id or stop
   name: route, headsign, agency, scheduled vs real-time,
   cancellations.
+- ``transit_alerts`` — GTFS-RT service alerts affecting a stop
+  (id/name) or an area (nearest sampled stops): cause/effect/
+  severity closed vocabularies, impact/communication periods,
+  active-at-departure honesty, deduped with affected routes.
+  MOTIS has no standalone alerts endpoint; alerts are composed
+  from v6 stoptimes attachments, and empty is never proof no
+  alerts exist.
+- ``transit_vehicles`` — trip segments in a radius/window
+  (MOTIS map/trips): mode, route, scheduled vs realtime delays.
+  Honestly segments between stops, not GPS vehicle positions.
+- ``transit_trip`` — one trip by id (MOTIS v6 trip): legs,
+  intermediate stops with scheduled vs predicted times, delays,
+  track changes, cancellations, leg alerts.
 - ``isochrone`` — reachability contours by deterministic local
   computation over one OSRM table request: sampled grid durations,
   per-contour reachable cells, cell-count area estimate, compass
@@ -88,7 +101,9 @@ __all__ = ["route_place_chem", "parse_ask", "register", "ACTIONS",
 
 ACTIONS = ("status", "sources", "geocode", "reverse", "places",
            "route", "matrix", "nearest", "transit_route",
-           "transit_stops", "transit_departures", "isochrone",
+           "transit_stops", "transit_departures",
+           "transit_alerts", "transit_vehicles", "transit_trip",
+           "isochrone",
            "reachable", "element", "compound",
            "formula", "molar_mass", "constants", "convert",
            "brief", "ask")
@@ -114,6 +129,11 @@ _SOURCES = {
     "transit_route": "Transitous MOTIS plan (GTFS feeds, keyless)",
     "transit_stops": "Transitous MOTIS map stops (GTFS, keyless)",
     "transit_departures": "Transitous MOTIS stoptimes (GTFS)",
+    "transit_alerts": "Transitous MOTIS v6 stoptimes alert "
+                      "attachments (GTFS-RT/SIRI, keyless)",
+    "transit_vehicles": "Transitous MOTIS map trips segments "
+                        "(GTFS, keyless)",
+    "transit_trip": "Transitous MOTIS v6 trip (GTFS, keyless)",
     "isochrone": "local sampled-grid hull over OSRM table",
     "reachable": "local composition over Overpass + OSRM table",
     "element": "local periodic table (standard atomic weights)",
@@ -947,6 +967,9 @@ def _transit_route(origin_pt: tuple, dest_pt: tuple,
                     for s in stops[:25]],
                 "intermediate_stops_truncated_named":
                     len(stops) > 25,
+                "alerts": [
+                    _alert_row(a, "transit_route", now, None)
+                    for a in (leg.get("alerts") or [])[:10]],
                 "provenance": _prov("transit_route", now)})
         itineraries.append({
             "duration_s": itin.get("duration"),
@@ -1061,6 +1084,10 @@ def _transit_departures(stop_id: str, stop_name: str,
             "trip_from": (entry.get("tripFrom") or {}).get(
                 "name"),
             "trip_to": (entry.get("tripTo") or {}).get("name"),
+            "alerts": [
+                _alert_row(a, "transit_departures", now, None)
+                for a in list(entry.get("alerts") or [])
+                + list(place.get("alerts") or [])][:10],
             "provenance": _prov("transit_departures", now)})
     return {"ok": True, "action": "transit_departures",
             "stop_id": stop_id, "stop_name": stop_name or None,
@@ -1075,6 +1102,561 @@ def _transit_departures(stop_id: str, stop_name: str,
             "provenance": _prov(
                 "transit_departures", now,
                 note="scheduled times unless real_time=true")}
+
+
+# ── realtime alerts / vehicles / trip updates ────────────────────
+# MOTIS has no standalone alerts endpoint (live-probed 2026-12-26:
+# /api/v1/alerts and /api/v1/map/alerts both 404). GTFS-RT service
+# alerts ride embedded on places and legs: in v6 stoptimes they
+# appear on each entry's place (Amsterdam Centraal: 89 alert
+# attachments over 25 departures; Paris Gare du Nord: 38), and in
+# v6 plan on legs (RER B technical-problem alert, active) and
+# places. map/stops carries no alerts (175 Amsterdam stops, 0).
+# So transit_alerts composes stoptimes scans; an empty result is
+# a named empty over the scanned departures/stops, never proof
+# that no alerts exist for the stop, route, or area.
+_TRANSIT_BASE_V6 = "https://api.transitous.org/api/v6"
+_ALERT_CAUSES = frozenset({
+    "UNKNOWN_CAUSE", "OTHER_CAUSE", "TECHNICAL_PROBLEM",
+    "STRIKE", "DEMONSTRATION", "ACCIDENT", "HOLIDAY", "WEATHER",
+    "MAINTENANCE", "CONSTRUCTION", "POLICE_ACTIVITY",
+    "MEDICAL_EMERGENCY"})
+_ALERT_EFFECTS = frozenset({
+    "NO_SERVICE", "REDUCED_SERVICE", "SIGNIFICANT_DELAYS",
+    "DETOUR", "ADDITIONAL_SERVICE", "MODIFIED_SERVICE",
+    "OTHER_EFFECT", "UNKNOWN_EFFECT", "STOP_MOVED", "NO_EFFECT",
+    "ACCESSIBILITY_ISSUE"})
+_ALERT_SEVERITIES = frozenset({
+    "UNKNOWN_SEVERITY", "INFO", "WARNING", "SEVERE"})
+MAX_ALERT_STOPS = 5
+MAX_ALERT_SCAN = 25
+MAX_VEHICLE_RADIUS_M = 3000
+MAX_VEHICLE_WINDOW_MIN = 30
+MAX_TRIP_LEGS = 10
+MAX_TRIP_STOPS = 50
+_ALERT_TEXT_CAP = 1000
+
+
+def _clean_alert_text(value: Any) -> tuple[str, bool]:
+    """Feed text arrives as HTML with entities (live-observed);
+    strip tags, unescape, collapse whitespace, cap named."""
+    import html as _html
+    text = _html.unescape(str(value or ""))
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = " ".join(text.split())
+    if len(text) > _ALERT_TEXT_CAP:
+        return text[:_ALERT_TEXT_CAP], True
+    return text, False
+
+
+def _iso_to_epoch(value: Any) -> float | None:
+    import datetime
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.datetime.fromisoformat(
+            value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(
+            tzinfo=datetime.timezone.utc)
+    return parsed.timestamp()
+
+
+def _delay_s(actual: Any, scheduled: Any) -> int | None:
+    a, s = _iso_to_epoch(actual), _iso_to_epoch(scheduled)
+    if a is None or s is None:
+        return None
+    return int(round(a - s))
+
+
+def _alert_vocab(raw: Any, vocab: frozenset,
+                 unknown: str) -> tuple[str, Any]:
+    """Closed vocabulary: known values pass, anything else is
+    normalised to the unknown member with the raw value named,
+    never silently dropped or invented."""
+    if isinstance(raw, str) and raw in vocab:
+        return raw, None
+    return unknown, raw
+
+
+def _alert_periods(raw: Any) -> tuple[list[dict], bool]:
+    rows = []
+    periods = raw if isinstance(raw, list) else []
+    for period in periods[:10]:
+        if isinstance(period, dict):
+            rows.append({"start": period.get("start"),
+                         "end": period.get("end")})
+    return rows, len(periods) > 10
+
+
+def _alert_row(raw: Any, action: str, now: float,
+               depart_epoch: float | None) -> dict:
+    raw = raw if isinstance(raw, dict) else {}
+    cause, cause_raw = _alert_vocab(
+        raw.get("cause"), _ALERT_CAUSES, "UNKNOWN_CAUSE")
+    effect, effect_raw = _alert_vocab(
+        raw.get("effect"), _ALERT_EFFECTS, "UNKNOWN_EFFECT")
+    severity_raw = raw.get("severityLevel")
+    if severity_raw is None:
+        # Live feeds overwhelmingly omit severity (229/229 probed
+        # alerts); absent is named, never defaulted to INFO.
+        severity, severity_absent = None, True
+    else:
+        severity, _ = _alert_vocab(
+            severity_raw, _ALERT_SEVERITIES, "UNKNOWN_SEVERITY")
+        severity_absent = False
+    header, header_trunc = _clean_alert_text(
+        raw.get("headerText"))
+    description, desc_trunc = _clean_alert_text(
+        raw.get("descriptionText"))
+    impact, impact_trunc = _alert_periods(
+        raw.get("impactPeriod"))
+    comms, comms_trunc = _alert_periods(
+        raw.get("communicationPeriod"))
+    url = raw.get("url")
+    url_dropped = False
+    if url is not None and not (
+            isinstance(url, str)
+            and url.startswith(("https://", "http://"))):
+        url, url_dropped = None, True
+    active = None
+    if impact and depart_epoch is not None:
+        active = any(
+            (_iso_to_epoch(p["start"]) is None
+             or _iso_to_epoch(p["start"]) <= depart_epoch)
+            and (_iso_to_epoch(p["end"]) is None
+                 or depart_epoch <= _iso_to_epoch(p["end"]))
+            for p in impact)
+    return {
+        "code": raw.get("code"),
+        "cause": cause, "cause_raw_named": cause_raw,
+        "cause_detail": raw.get("causeDetail"),
+        "effect": effect, "effect_raw_named": effect_raw,
+        "effect_detail": raw.get("effectDetail"),
+        "severity_level": severity,
+        "severity_absent_named": severity_absent,
+        "header_text": header,
+        "header_truncated_named": header_trunc,
+        "description_text": description,
+        "description_truncated_named": desc_trunc,
+        "url": url, "url_dropped_named": url_dropped,
+        "impact_periods": impact,
+        "impact_periods_truncated_named": impact_trunc,
+        "communication_periods": comms,
+        "communication_periods_truncated_named": comms_trunc,
+        "active_at_depart_at": active,
+        "active_unknown_named": active is None,
+        "provenance": _prov(action, now)}
+
+
+def _alert_key(row: dict) -> tuple:
+    return (row.get("code"), row["header_text"],
+            row["description_text"],
+            tuple((p["start"], p["end"])
+                  for p in row["impact_periods"]))
+
+
+def _scan_stoptimes_alerts(stop_id: str, depart_at: str,
+                           scan: int, fetch: Callable,
+                           now: float,
+                           depart_epoch: float | None
+                           ) -> tuple[dict, dict]:
+    """One v6 stoptimes scan: deduped alerts with affected
+    routes/modes, plus a derived disruption summary that is
+    labelled derived, never presented as alerts."""
+    qs = urllib.parse.urlencode({
+        "stopId": stop_id, "time": depart_at, "n": scan})
+    data = fetch(f"{_TRANSIT_BASE_V6}/stoptimes?{qs}")
+    if not isinstance(data, dict):
+        raise ValueError("alerts stoptimes rung returned "
+                         "non-object")
+    found: dict[tuple, dict] = {}
+    cancelled = delayed = realtime = 0
+    entries = data.get("stopTimes") or []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        place = entry.get("place") or {}
+        if entry.get("cancelled") or entry.get("tripCancelled"):
+            cancelled += 1
+        if entry.get("realTime"):
+            realtime += 1
+        delay = _delay_s(place.get("departure"),
+                         place.get("scheduledDeparture"))
+        if delay is not None and delay >= 300:
+            delayed += 1
+        raw_alerts = list(entry.get("alerts") or []) + list(
+            place.get("alerts") or [])
+        for raw in raw_alerts:
+            row = _alert_row(raw, "transit_alerts", now,
+                             depart_epoch)
+            key = _alert_key(row)
+            if key not in found:
+                row["affected_routes"] = []
+                row["affected_modes"] = []
+                row["attachments_named"] = 0
+                found[key] = row
+            agg = found[key]
+            agg["attachments_named"] += 1
+            route = entry.get("routeShortName")
+            if route and route not in agg["affected_routes"] \
+                    and len(agg["affected_routes"]) < 10:
+                agg["affected_routes"].append(route)
+            mode = entry.get("mode")
+            if mode and mode not in agg["affected_modes"] \
+                    and len(agg["affected_modes"]) < 10:
+                agg["affected_modes"].append(mode)
+    summary = {
+        "departures_scanned_named": len(entries),
+        "cancelled_named": cancelled,
+        "delayed_300s_or_more_named": delayed,
+        "real_time_named": realtime,
+        "scheduled_only_named": len(entries) - realtime,
+        "note": ("derived from the scanned departures; "
+                 "cancellations/delays are not service "
+                 "alerts and are reported separately")}
+    return found, summary
+
+
+def _finish_alerts(found: dict, scope: dict, route_name: str,
+                   mode_list: list[str], limit: int,
+                   now: float, extra: dict) -> dict:
+    rows = list(found.values())
+    route_filtered = mode_filtered = 0
+    if route_name:
+        kept = []
+        for row in rows:
+            if any(r.lower() == route_name.lower()
+                   for r in row["affected_routes"]):
+                kept.append(row)
+            else:
+                route_filtered += 1
+        rows = kept
+    if mode_list:
+        kept = []
+        for row in rows:
+            if set(mode_list) & set(row["affected_modes"]):
+                kept.append(row)
+            else:
+                mode_filtered += 1
+        rows = kept
+
+    def sort_key(row: dict) -> tuple:
+        starts = [p["start"] for p in row["impact_periods"]
+                  if p["start"]]
+        active_rank = {True: 0, None: 1, False: 2}[
+            row["active_at_depart_at"]]
+        return (active_rank, min(starts) if starts else "")
+
+    rows.sort(key=sort_key)
+    total = len(rows)
+    return {"ok": True, "action": "transit_alerts",
+            "scope": scope,
+            "route_filter": route_name or None,
+            "modes": mode_list,
+            "count": min(total, limit),
+            "alerts_found_named": total,
+            "active_named": sum(
+                1 for r in rows
+                if r["active_at_depart_at"] is True),
+            "inactive_or_future_named": sum(
+                1 for r in rows
+                if r["active_at_depart_at"] is False),
+            "active_unknown_named": sum(
+                1 for r in rows
+                if r["active_at_depart_at"] is None),
+            "route_filtered_named": route_filtered,
+            "mode_filtered_named": mode_filtered,
+            "truncated_named": total > limit,
+            "results": rows[:limit],
+            "empty_named": total == 0,
+            "coverage_note": (
+                "alerts are GTFS-RT/SIRI feed attachments on "
+                "scanned departures; no alerts found is not "
+                "proof no alerts exist for this stop, route, "
+                "or area — feeds without realtime alerts, "
+                "alerts on unscanned departures, and future "
+                "alerts outside the scan are all invisible "
+                "here"),
+            **extra,
+            "provenance": _prov(
+                "transit_alerts", now,
+                note="MOTIS has no standalone alerts "
+                     "endpoint; alerts composed from v6 "
+                     "stoptimes place/leg attachments")}
+
+
+def _transit_alerts_stop(stop_id: str, stop_name: str,
+                         depart_at: str, route_name: str,
+                         mode_list: list[str], limit: int,
+                         fetch: Callable, now: float) -> dict:
+    found, summary = _scan_stoptimes_alerts(
+        stop_id, depart_at, MAX_ALERT_SCAN, fetch, now,
+        _iso_to_epoch(depart_at))
+    return _finish_alerts(
+        found, {"kind": "stop", "stop_id": stop_id,
+                "stop_name": stop_name or None,
+                "depart_at": depart_at},
+        route_name, mode_list, limit, now,
+        {"disruption_summary_derived": summary})
+
+
+def _transit_alerts_area(lat: float, lon: float, radius: int,
+                         depart_at: str, route_name: str,
+                         mode_list: list[str], limit: int,
+                         fetch: Callable, now: float) -> dict:
+    stops_out = _transit_stops(lat, lon, radius, [],
+                               MAX_ALERT_STOPS, fetch, now)
+    sampled = [r for r in stops_out["results"]
+               if r.get("stop_id")]
+    found: dict[tuple, dict] = {}
+    summaries, failed = [], []
+    for stop in sampled:
+        try:
+            stop_found, summary = _scan_stoptimes_alerts(
+                stop["stop_id"], depart_at, 10, fetch, now,
+                _iso_to_epoch(depart_at))
+        except Exception as exc:  # per-stop rung named
+            failed.append({"stop_id": stop["stop_id"],
+                           "stop_name": stop.get("name"),
+                           "error": str(exc)})
+            continue
+        summary["stop_id"] = stop["stop_id"]
+        summary["stop_name"] = stop.get("name")
+        summaries.append(summary)
+        for key, row in stop_found.items():
+            if key not in found:
+                row["affected_stops"] = []
+                found[key] = row
+            agg = found[key]
+            if agg is not row:
+                agg["attachments_named"] += \
+                    row["attachments_named"]
+                for field in ("affected_routes",
+                              "affected_modes"):
+                    for value in row[field]:
+                        if value not in agg[field] and \
+                                len(agg[field]) < 10:
+                            agg[field].append(value)
+            name = stop.get("name")
+            if name and name not in agg["affected_stops"] \
+                    and len(agg["affected_stops"]) < 10:
+                agg["affected_stops"].append(name)
+    if sampled and len(failed) == len(sampled):
+        return _rung("transit_alerts area scan failed for "
+                     f"every sampled stop: {failed}")
+    return _finish_alerts(
+        found, {"kind": "area", "latitude": lat,
+                "longitude": lon, "radius_m": radius,
+                "depart_at": depart_at},
+        route_name, mode_list, limit, now,
+        {"stops_within_radius_named":
+             stops_out["stops_within_radius_named"],
+         "stops_sampled_named": len(sampled),
+         "stops_sample_cap_named": MAX_ALERT_STOPS,
+         "sampling_gap_note": (
+             "only the nearest sampled stops were scanned; "
+             "alerts at other stops in the radius are not "
+             "covered"),
+         "failed_stops_named": failed,
+         "disruption_summaries_derived": summaries})
+
+
+def _transit_vehicles(lat: float, lon: float, radius: int,
+                      depart_at: str, window_min: int,
+                      mode_list: list[str], limit: int,
+                      fetch: Callable, now: float) -> dict:
+    import datetime
+    start = _iso_to_epoch(depart_at)
+    end = datetime.datetime.fromtimestamp(
+        start + window_min * 60,
+        datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    dlat = radius / 111320.0
+    coslat = max(0.01, abs(math.cos(math.radians(lat))))
+    dlon = radius / (111320.0 * coslat)
+    qs = urllib.parse.urlencode({
+        "min": f"{lat - dlat},{lon - dlon}",
+        "max": f"{lat + dlat},{lon + dlon}",
+        "zoom": 15, "startTime": depart_at, "endTime": end})
+    data = fetch(f"{_TRANSIT_BASE}/map/trips?{qs}")
+    if not isinstance(data, list):
+        raise ValueError("vehicles map/trips rung returned "
+                         "non-list")
+    rows, mode_filtered, outside = [], 0, 0
+    for seg in data:
+        if not isinstance(seg, dict):
+            continue
+        if mode_list and seg.get("mode") not in mode_list:
+            mode_filtered += 1
+            continue
+        from_place = seg.get("from") or {}
+        to_place = seg.get("to") or {}
+        near = False
+        for place in (from_place, to_place):
+            if isinstance(place.get("lat"), (int, float)) \
+                    and isinstance(place.get("lon"),
+                                   (int, float)) \
+                    and _haversine_m(
+                        (lat, lon),
+                        (place["lat"], place["lon"])) \
+                    <= radius:
+                near = True
+        if not near:
+            outside += 1
+            continue
+        trips = seg.get("trips") or []
+        rows.append({
+            "mode": seg.get("mode"),
+            "route_short_names": [
+                t.get("routeShortName") for t in trips[:5]
+                if isinstance(t, dict)],
+            "trip_ids": [t.get("tripId") for t in trips[:5]
+                         if isinstance(t, dict)],
+            "trips_truncated_named": len(trips) > 5,
+            "from": _place_row(from_place,
+                               "transit_vehicles", now),
+            "to": _place_row(to_place,
+                             "transit_vehicles", now),
+            "departure": seg.get("departure"),
+            "scheduled_departure":
+                seg.get("scheduledDeparture"),
+            "departure_delay_s": _delay_s(
+                seg.get("departure"),
+                seg.get("scheduledDeparture")),
+            "arrival": seg.get("arrival"),
+            "scheduled_arrival": seg.get("scheduledArrival"),
+            "arrival_delay_s": _delay_s(
+                seg.get("arrival"),
+                seg.get("scheduledArrival")),
+            "real_time": bool(seg.get("realTime")),
+            "segment_distance_m": seg.get("distance"),
+            "polyline_omitted_named": bool(
+                seg.get("polyline")),
+            "provenance": _prov("transit_vehicles", now)})
+    rows.sort(key=lambda r: r["departure"] or "")
+    total = len(rows)
+    return {"ok": True, "action": "transit_vehicles",
+            "point": {"latitude": lat, "longitude": lon},
+            "radius_m": radius, "window_start": depart_at,
+            "window_end": end, "window_minutes": window_min,
+            "modes": mode_list,
+            "count": min(total, limit),
+            "segments_found_named": total,
+            "segments_returned_by_rung_named": len(data),
+            "mode_filtered_named": mode_filtered,
+            "outside_radius_filtered_named": outside,
+            "truncated_named": total > limit,
+            "real_time_named": sum(
+                1 for r in rows if r["real_time"]),
+            "results": rows[:limit],
+            "empty_named": total == 0,
+            "position_honesty_note": (
+                "map/trips segments are scheduled/realtime "
+                "trip legs between stops in the window, not "
+                "GPS vehicle positions; no vehicle id, "
+                "occupancy, or exact position is in this "
+                "rung, and real_time=false segments are "
+                "pure schedule"),
+            "coverage_note": (
+                "Transitous coverage is GTFS-feed dependent; "
+                "no segments is not proof no vehicles run "
+                "here"),
+            "provenance": _prov("transit_vehicles", now)}
+
+
+def _trip_place_row(place: Any, now: float) -> dict:
+    place = place if isinstance(place, dict) else {}
+    row = _place_row(place, "transit_trip", now)
+    row.update({
+        "arrival": place.get("arrival"),
+        "scheduled_arrival": place.get("scheduledArrival"),
+        "arrival_delay_s": _delay_s(
+            place.get("arrival"),
+            place.get("scheduledArrival")),
+        "departure": place.get("departure"),
+        "scheduled_departure":
+            place.get("scheduledDeparture"),
+        "departure_delay_s": _delay_s(
+            place.get("departure"),
+            place.get("scheduledDeparture")),
+        "cancelled": bool(place.get("cancelled")),
+        "arrival_timestamp_reason":
+            place.get("arrivalTimestampReason"),
+        "departure_timestamp_reason":
+            place.get("departureTimestampReason"),
+        "pickup_type": place.get("pickupType"),
+        "dropoff_type": place.get("dropoffType")})
+    return row
+
+
+def _transit_trip(trip_id: str, fetch: Callable,
+                  now: float) -> dict:
+    qs = urllib.parse.urlencode({"tripId": trip_id})
+    data = fetch(f"{_TRANSIT_BASE_V6}/trip?{qs}")
+    if not isinstance(data, dict):
+        raise ValueError("trip rung returned non-object")
+    raw_legs = data.get("legs") or []
+    legs = []
+    for leg in raw_legs[:MAX_TRIP_LEGS]:
+        stops = leg.get("intermediateStops") or []
+        legs.append({
+            "mode": leg.get("mode"),
+            "route_short_name": leg.get("routeShortName"),
+            "route_long_name": leg.get("routeLongName")
+            or None,
+            "headsign": leg.get("headsign"),
+            "agency": leg.get("agencyName"),
+            "trip_id": leg.get("tripId"),
+            "start_time": leg.get("startTime"),
+            "end_time": leg.get("endTime"),
+            "scheduled_start_time":
+                leg.get("scheduledStartTime"),
+            "scheduled_end_time":
+                leg.get("scheduledEndTime"),
+            "start_delay_s": _delay_s(
+                leg.get("startTime"),
+                leg.get("scheduledStartTime")),
+            "duration_s": leg.get("duration"),
+            "real_time": bool(leg.get("realTime")),
+            "scheduled": leg.get("scheduled"),
+            "cancelled": bool(leg.get("cancelled")),
+            "from": _trip_place_row(leg.get("from"), now),
+            "to": _trip_place_row(leg.get("to"), now),
+            "intermediate_stops": [
+                _trip_place_row(s, now)
+                for s in stops[:MAX_TRIP_STOPS]],
+            "intermediate_stops_truncated_named":
+                len(stops) > MAX_TRIP_STOPS,
+            "alerts": [
+                _alert_row(a, "transit_trip", now, None)
+                for a in (leg.get("alerts") or [])[:10]],
+            "alerts_truncated_named":
+                len(leg.get("alerts") or []) > 10,
+            "provenance": _prov("transit_trip", now)})
+    return {"ok": True, "action": "transit_trip",
+            "trip_id": trip_id,
+            "duration_s": data.get("duration"),
+            "start_time": data.get("startTime"),
+            "end_time": data.get("endTime"),
+            "transfers": data.get("transfers"),
+            "count": len(legs),
+            "legs_returned_by_rung_named": len(raw_legs),
+            "legs_truncated_named":
+                len(raw_legs) > MAX_TRIP_LEGS,
+            "legs": legs,
+            "empty_named": len(legs) == 0,
+            "coverage_note": (
+                "trip ids are feed- and date-scoped; an "
+                "unknown or expired trip id is a rung "
+                "failure, never proof the trip did not run"),
+            "provenance": _prov(
+                "transit_trip", now,
+                note="scheduled times unless a leg/place "
+                     "carries real_time or a predicted "
+                     "timestamp reason")}
+
 
 
 def _parse_contours(contours: str) -> list[int] | dict:
@@ -1446,6 +2028,22 @@ def parse_ask(text: str) -> dict[str, Any]:
                        ("bike", "bike"), ("cycl", "bike")):
         if word in low:
             profile = prof
+    m = re.search(r"(?:transit\s+)?(?:alerts|disruptions) "
+                  r"(?:at|for|near)\s+(.+)$", t, re.I)
+    if m and not re.search(r"\d+\s*,\s*\d+", m.group(1)):
+        return {"action": "transit_alerts",
+                "query": m.group(1).strip()}
+    m = re.search(r"(?:transit\s+)?vehicles near\s+"
+                  r"(-?\d+(?:\.\d+)?)\s*,\s*"
+                  r"(-?\d+(?:\.\d+)?)", low)
+    if m:
+        return {"action": "transit_vehicles",
+                "latitude": float(m.group(1)),
+                "longitude": float(m.group(2))}
+    m = re.search(r"transit trip\s+(\S+)$", t, re.I)
+    if m:
+        return {"action": "transit_trip",
+                "trip_id": m.group(1).strip()}
     m = re.search(r"(?:transit|public transport|train|bus|tram|"
                   r"metro|subway) from\s+(.+?)\s+to\s+(.+)$",
                   t, re.I)
@@ -1550,7 +2148,8 @@ def parse_ask(text: str) -> dict[str, Any]:
     m = re.search(r"brief (?:for|on)\s+(.+)$", t, re.I)
     if m:
         return {"action": "brief", "query": m.group(1).strip()}
-    return _bad("could not parse ask; try 'transit from Berlin "
+    return _bad("could not parse ask; try 'alerts at Amsterdam Centraal', 'vehicles near "
+                "52.52, 13.405', 'transit from Berlin "
                 "Hauptbahnhof to Alexanderplatz', 'departures "
                 "from Alexanderplatz', 'isochrone 15,30 minutes "
                 "walk from 52.52, 13.405', 'route from Lagos to "
@@ -1571,7 +2170,8 @@ def route_place_chem(action: str = "status", query: str = "",
                      zoom: Any = 14, depart_at: str = "",
                      stop_id: str = "", minutes: Any = 15,
                      contours: str = "", modes: str = "",
-                     grid: Any = 9,
+                     grid: Any = 9, route_name: str = "",
+                     trip_id: str = "",
                      fetch: Callable | None = None,
                      now: float | None = None) -> dict[str, Any]:
     fetch = fetch or _fetch_json
@@ -1596,13 +2196,22 @@ def route_place_chem(action: str = "status", query: str = "",
                 "elements": len(ELEMENTS),
                 "constants": sorted(CONSTANTS),
                 "transit_modes": sorted(_TRANSIT_MODES),
+                "alert_causes": sorted(_ALERT_CAUSES),
+                "alert_effects": sorted(_ALERT_EFFECTS),
+                "alert_severities": sorted(_ALERT_SEVERITIES),
                 "caps": {"limit": MAX_LIMIT, "points": MAX_POINTS,
                          "radius_m": MAX_RADIUS_M,
                          "query_chars": MAX_QUERY,
                          "itineraries": MAX_ITINERARIES,
                          "contours": MAX_CONTOURS,
                          "minutes": MAX_MINUTES,
-                         "grid": MAX_GRID},
+                         "grid": MAX_GRID,
+                         "alert_stops_sampled":
+                             MAX_ALERT_STOPS,
+                         "vehicle_radius_m":
+                             MAX_VEHICLE_RADIUS_M,
+                         "vehicle_window_minutes":
+                             MAX_VEHICLE_WINDOW_MIN},
                 "provenance": {"organ": "route_place_chem",
                                "action": "status",
                                "retrieved_at": now}}
@@ -1680,8 +2289,9 @@ def route_place_chem(action: str = "status", query: str = "",
                 out["destination_name"] = destination
             return out
         if action in ("transit_route", "transit_stops",
-                      "transit_departures", "isochrone",
-                      "reachable"):
+                      "transit_departures", "transit_alerts",
+                      "transit_vehicles", "transit_trip",
+                      "isochrone", "reachable"):
             mode_list = _parse_modes(modes)
             if isinstance(mode_list, dict):
                 return mode_list
@@ -1745,6 +2355,79 @@ def route_place_chem(action: str = "status", query: str = "",
                 return _transit_departures(
                     sid, sname, depart, mode_list, lim,
                     fetch, now)
+            if action == "transit_trip":
+                tid = (trip_id or query or text or "").strip()
+                if not tid or len(tid) > 300 or any(
+                        ch.isspace() for ch in tid):
+                    return _bad("trip_id must be 1..300 chars "
+                                "with no whitespace")
+                return _transit_trip(tid, fetch, now)
+            if action == "transit_alerts":
+                rname = (route_name or "").strip()
+                if len(rname) > 100:
+                    return _bad("route_name must be <= 100 "
+                                "chars")
+                sid = (stop_id or "").strip()
+                if sid:
+                    if len(sid) > 200 or any(
+                            ch.isspace() for ch in sid):
+                        return _bad("stop_id must be <= 200 "
+                                    "chars with no whitespace")
+                    return _transit_alerts_stop(
+                        sid, "", depart, rname, mode_list,
+                        lim, fetch, now)
+                if latitude is not None or \
+                        longitude is not None:
+                    pt = _point(latitude, longitude)
+                    if isinstance(pt, dict):
+                        return pt
+                    rad = _int("radius_m", radius_m, 50,
+                               5000)
+                    if isinstance(rad, dict):
+                        return rad
+                    return _transit_alerts_area(
+                        pt[0], pt[1], rad, depart, rname,
+                        mode_list, lim, fetch, now)
+                q = _query_text("query", query or text)
+                if isinstance(q, dict):
+                    return q
+                found = _transit_geocode(
+                    q, fetch, prefer_stop=True)
+                if found is None or not found.get("id"):
+                    return _rung(
+                        f"transit geocode found no stop "
+                        f"for {q!r}")
+                return _transit_alerts_stop(
+                    str(found["id"]),
+                    found.get("name") or q, depart, rname,
+                    mode_list, lim, fetch, now)
+            if action == "transit_vehicles":
+                if latitude is None and longitude is None \
+                        and (query or text):
+                    q = _query_text("query", query or text)
+                    if isinstance(q, dict):
+                        return q
+                    geo = _geocode(q, 1, fetch, now)
+                    if not geo["results"]:
+                        return _rung(
+                            f"geocode found nothing for {q!r}")
+                    top = geo["results"][0]
+                    latitude, longitude = (
+                        top["latitude"], top["longitude"])
+                pt = _point(latitude, longitude)
+                if isinstance(pt, dict):
+                    return pt
+                rad = _int("radius_m", radius_m, 50,
+                           MAX_VEHICLE_RADIUS_M)
+                if isinstance(rad, dict):
+                    return rad
+                window = _int("minutes", minutes, 1,
+                              MAX_VEHICLE_WINDOW_MIN)
+                if isinstance(window, dict):
+                    return window
+                return _transit_vehicles(
+                    pt[0], pt[1], rad, depart, window,
+                    mode_list, lim, fetch, now)
             # point-based actions; query name geocodes first
             if latitude is None and longitude is None \
                     and (query or text):
@@ -1895,8 +2578,12 @@ def register(registry: Any) -> None:
             "Atlas-lab department: geocode/reverse/places "
             "(Nominatim/Overpass OSM), car/foot/bike routing, "
             "duration-distance matrix, nearest road (OSRM), "
-            "public transit itineraries/stops/departures "
-            "(Transitous MOTIS GTFS, keyless), isochrone "
+            "public transit itineraries/stops/departures/"
+            "alerts/vehicles/trip-updates (Transitous MOTIS "
+            "GTFS+GTFS-RT, keyless; alerts composed from v6 "
+            "stoptimes attachments, empty never proof none "
+            "exist; vehicles are trip segments, not GPS), "
+            "isochrone "
             "contours + reachable-places (sampled-grid local "
             "hull over OSRM table, honestly labelled), "
             "periodic table (118 elements), PubChem compounds + "
@@ -1907,11 +2594,15 @@ def register(registry: Any) -> None:
             "'element iron', 'compound caffeine', 'molar mass of "
             "H2SO4', 'convert 5 miles to km', 'transit from "
             "Berlin Hauptbahnhof to Alexanderplatz', "
-            "'departures from Alexanderplatz', 'isochrone "
+            "'departures from Alexanderplatz', 'alerts at "
+            "Amsterdam Centraal', 'vehicles near 52.52, "
+            "13.405', 'isochrone "
             "15,30 minutes walk from 52.52, 13.405'. Actions: "
             "status|sources|geocode|reverse|places|route|"
             "matrix|nearest|transit_route|transit_stops|"
-            "transit_departures|isochrone|reachable|element|"
+            "transit_departures|transit_alerts|"
+            "transit_vehicles|transit_trip|isochrone|"
+            "reachable|element|"
             "compound|formula|molar_mass|constants|convert|"
             "brief|ask."),
         capability=Capability.NET_OUT,
@@ -1927,6 +2618,9 @@ def register(registry: Any) -> None:
             "transit_route": Capability.NET_OUT,
             "transit_stops": Capability.NET_OUT,
             "transit_departures": Capability.NET_OUT,
+            "transit_alerts": Capability.NET_OUT,
+            "transit_vehicles": Capability.NET_OUT,
+            "transit_trip": Capability.NET_OUT,
             "isochrone": Capability.NET_OUT,
             "reachable": Capability.NET_OUT,
             "element": Capability.MEM_READ,
@@ -1945,6 +2639,9 @@ def register(registry: Any) -> None:
             "outputs": ["geo.place", "geo.route", "geo.matrix",
                         "geo.transit_itinerary",
                         "geo.transit_stop", "geo.departure",
+                        "geo.transit_alert",
+                        "geo.transit_vehicle",
+                        "geo.transit_trip_update",
                         "geo.isochrone", "geo.reachability",
                         "chem.element", "chem.compound",
                         "science.constant", "science.conversion"],
@@ -1957,7 +2654,9 @@ def register(registry: Any) -> None:
             "action": "str — status|sources|geocode|reverse|places|"
                       "route|matrix|nearest|transit_route|"
                       "transit_stops|transit_departures|"
-                      "isochrone|reachable|element|compound|"
+                      "transit_alerts|transit_vehicles|"
+                      "transit_trip|isochrone|reachable|"
+                      "element|compound|"
                       "formula|molar_mass|constants|convert|"
                       "brief|ask",
             "query": "str — place/element/compound/constant (<=200)",
@@ -1984,6 +2683,8 @@ def register(registry: Any) -> None:
             "contours": "str — isochrone minutes '15,30' (<=4)",
             "modes": "str — transit modes 'BUS,TRAM' vocabulary",
             "grid": "int — isochrone grid 5|7|9|11",
+            "route_name": "str — alerts route filter e.g. S5",
+            "trip_id": "str — Transitous trip id, transit_trip",
         },
         examples=["route from Lagos to Ibadan",
                   "pharmacies near 6.52, 3.38",
@@ -1995,6 +2696,8 @@ def register(registry: Any) -> None:
                   "transit from Berlin Hauptbahnhof to "
                   "Alexanderplatz",
                   "departures from Alexanderplatz",
+                  "alerts at Amsterdam Centraal",
+                  "vehicles near 52.52, 13.405",
                   "isochrone 15,30 minutes walk from "
                   "52.52, 13.405",
                   "pharmacies within 15 minutes walk from "
@@ -2012,7 +2715,8 @@ def register(registry: Any) -> None:
             zoom: Any = 14, depart_at: str = "",
             stop_id: str = "", minutes: Any = 15,
             contours: str = "", modes: str = "",
-            grid: Any = 9) -> dict[str, Any]:
+            grid: Any = 9, route_name: str = "",
+            trip_id: str = "") -> dict[str, Any]:
         return route_place_chem(
             action=action, query=query, text=text,
             latitude=latitude, longitude=longitude,
@@ -2023,4 +2727,5 @@ def register(registry: Any) -> None:
             from_unit=from_unit, to_unit=to_unit, zoom=zoom,
             depart_at=depart_at, stop_id=stop_id,
             minutes=minutes, contours=contours, modes=modes,
-            grid=grid)
+            grid=grid, route_name=route_name,
+            trip_id=trip_id)
