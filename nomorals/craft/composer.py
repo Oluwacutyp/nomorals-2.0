@@ -259,9 +259,18 @@ def compose_plan(goal: str, *, preset: str = "pipeline",
     effects; they ride the preset's primary producing step, where
     the shipped rule reads them.
     """
-    goal = str(goal or "").strip()
+    if not isinstance(goal, str):
+        raise ComposerError("a composition goal must be a string")
+    goal = goal.strip()
     if not goal:
         raise ComposerError("a composition needs a goal")
+    if isinstance(writes, (str, bytes)) or not isinstance(
+            writes, (tuple, list)) or any(
+            not isinstance(w, str) or not w.strip()
+            for w in writes):
+        raise ComposerError(
+            "declared writes must be a list of non-empty "
+            "strings (a bare string is never char-split)")
     pack_id = ""
     pack_draft = False
     if pack is not None:

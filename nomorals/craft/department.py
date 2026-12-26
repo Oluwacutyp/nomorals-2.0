@@ -33,8 +33,8 @@ __all__ = [
 
 DEPARTMENT = "craft"
 SCHEMA = "craft-department/1"
-MODULES = ('__init__', 'composer', 'coverage', 'graph', 'levels', 'pilots', 'receipts', 'run', 'seed', 'temporary', 'department')
-CAPABILITIES = ('graph', 'receipts', 'levels', 'seed', 'pilots', 'composer', 'temporary', 'coverage', 'run', 'learning', 'health_qa', 'speed_proof', 'parallel_lanes', 'backend_honesty')
+MODULES = ('__init__', 'composer', 'coverage', 'graph', 'levels', 'pilots', 'receipts', 'run', 'seed', 'temporary', 'query', 'department')
+CAPABILITIES = ('graph', 'receipts', 'levels', 'seed', 'pilots', 'composer', 'temporary', 'coverage', 'run', 'parity_query', 'learning', 'health_qa', 'speed_proof', 'parallel_lanes', 'backend_honesty')
 
 
 def _spec(name: str, unit: str, caps: tuple[str, ...],
@@ -62,6 +62,11 @@ SPECIALISTS = (
           'nomorals.craft.seed', 'Taxonomy seed data for the CraftGraph (L5) — docs 22+23, P1.'),
     _spec('temporary', 'temporary', ('temporary',),
           'nomorals.craft.temporary', 'Temporary competence machinery (L5) — docs 22+23, Stage C P9.'),
+    _spec('parity_query', 'query', ('parity_query',),
+          'nomorals.craft.query',
+          'One validated parity surface: catalog counts create '
+          'nothing, goals/writes tenant+owner scoped, corrupt/'
+          'symlinked ledger refused, never emptied.'),
     _spec("department", "department",
           ("learning", "health_qa", "speed_proof", "parallel_lanes",
            "backend_honesty"),
@@ -111,6 +116,10 @@ def record_craft_outcome(action: str, success: bool, *,
     (access-path blocked, department untested), ``stale``
     (abandoned/cancelled — silence is failure), ``permission``
     (allowed, no work yet — never success)."""
+    if not isinstance(action, str) or not action.strip():
+        raise ValueError("action must be a non-empty string")
+    if not isinstance(success, bool):
+        raise ValueError("success must be a boolean")
     try:
         from ..core.department_learning import record_outcome
         return record_outcome(DEPARTMENT, action, success,
