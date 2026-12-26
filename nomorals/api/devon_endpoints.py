@@ -588,8 +588,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/news": "News headlines/search/trending/sources composed from live RSS + topic rung (?category=tech | ?action=search&q=Dangote | ?action=trending | ?action=sources)",
     "GET /v1/devon/radio": "Live radio stations by place/genre/name (?place=Lagos | ?action=search&q=afrobeats | ?action=genres | ?action=places | ?action=near&lat=6.5&lon=3.4 | ?action=station&q=<name>)",
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
-    "GET /v1/devon/plain-word": "Plain-word intent compiler status/compile/render/parity/handoff (?action=compile&text=search+memory+for+tide+then+summarise&surface=whatsapp; entities, candidate tools, ambiguity questions, plan receipt, unknowns named never defaulted; brain_check/goal_execution POST-only)",
-    "POST /v1/devon/plain-word": "Plain-word intent compiler + brain validate/dry-run (JSON {action, text, surface, max_candidates, answers, authorize, goal, have, policy, allow_derived, allow_widening}; brain_check validates + dry-runs only; goal_execution returns awaiting-brain-runner receipt, never executes over HTTP)",
+    "GET /v1/devon/plain-word": "Plain-word intent compiler status/compile/render/parity/handoff (?action=compile&text=search+memory+for+tide+then+summarise&surface=whatsapp; entities, candidate tools, ambiguity questions, plan receipt, unknowns named never defaulted; brain_check/goal_execution/learned_audit POST-only)",
+    "POST /v1/devon/plain-word": "Plain-word intent compiler + brain validate/dry-run (JSON {action, text, surface, max_candidates, answers, authorize, goal, have, policy, allow_derived, allow_widening}; brain_check validates + dry-runs only; goal_execution returns awaiting-brain-runner receipt, learned_audit audits caller-supplied learned entries without reuse authorization, neither executes over HTTP)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
@@ -2461,10 +2461,11 @@ class DevonEndpoints:
                             f"{raw_limit!r}") from None
         answers = params.get("answers")
         if str(params.get("action") or "").strip() in (
-                "brain_check", "goal_execution") \
+                "brain_check", "goal_execution",
+                "learned_audit") \
                 and request.handler.command != "POST":
             raise HttpError(400, "bad_input",
-                            "brain_check/goal_execution are "
+                            "brain_check/goal_execution/learned_audit are "
                             "POST-only; authorization and policy "
                             "never ride a query string")
         out = plain_tool.plain_word(
@@ -2481,7 +2482,10 @@ class DevonEndpoints:
             policy=params.get("policy") if isinstance(
                 params.get("policy"), dict) else None,
             allow_derived=params.get("allow_derived") is True,
-            allow_widening=params.get("allow_widening") is True)
+            allow_widening=params.get("allow_widening") is True,
+            learned_store=params.get("learned_store")
+            if isinstance(params.get("learned_store"),
+                          (list, dict)) else None)
         if not out.get("ok"):
             status = {"bad_input": 400}.get(str(out.get("error_kind")),
                                             502)

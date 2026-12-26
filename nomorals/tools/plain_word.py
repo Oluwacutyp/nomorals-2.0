@@ -59,6 +59,8 @@ from collections import Counter
 from typing import Any
 
 __all__ = ["authorized_goal_execution",
+           "learned_chain_reuse_audit",
+           "plain_chain_spec_fingerprint",
            "brain_validate_dry_run", "compile_intent",
            "execution_handoff", "extract_entities", "plain_word",
            "register", "render_plan"]
@@ -1371,6 +1373,339 @@ def authorized_goal_execution(
     return receipt
 
 
+
+def plain_chain_spec_fingerprint(specs: Any, chain: Any) -> str:
+    """Fingerprint current registry contracts for an exact chain.
+
+    Binds each tool's capability rungs, needs-brain declaration,
+    parameter names/types, annotations and declared graph
+    inputs/outputs. A learned chain carrying an older fingerprint
+    is drift, not a reusable proof.
+    """
+    by_name = {}
+    for spec in specs or ():
+        name = _spec_field(spec, "name")
+        if isinstance(name, str) and name:
+            by_name[name] = spec
+    rows = []
+    for tool in chain or ():
+        spec = by_name.get(tool)
+        if spec is None:
+            rows.append({"tool": tool, "missing": True})
+            continue
+        metadata = _spec_field(spec, "metadata") or {}
+        graph = metadata.get("graph") if isinstance(
+            metadata, dict) else {}
+        if not isinstance(graph, dict):
+            graph = {}
+        params = _spec_field(spec, "parameters") or {}
+        if isinstance(params, dict):
+            param_rows = {str(k): str(v) for k, v in
+                          sorted(params.items())}
+        else:
+            param_rows = {"_shape": type(params).__name__}
+        actions = _spec_field(spec, "action_capabilities") or {}
+        rows.append({
+            "tool": tool,
+            "capability": str(_spec_field(spec, "capability")),
+            "action_capabilities": {
+                str(k): str(v) for k, v in sorted(
+                    actions.items())} if isinstance(
+                        actions, dict) else {},
+            "needs_brain": _spec_field(spec, "needs_brain"),
+            "parameters": param_rows,
+            "annotations": _spec_field(spec, "annotations") or {},
+            "graph_inputs": graph.get("inputs"),
+            "graph_outputs": graph.get("outputs"),
+            "deprecated": bool(_spec_field(spec, "deprecated")),
+        })
+    return _sha({"schema": "plain-chain-spec-fingerprint/1",
+                 "chain": list(chain or ()), "tools": rows})
+
+
+_LEARNED_VALUE_KEYS = frozenset({
+    "parameters", "parameter_values", "caller_inputs", "inputs",
+    "values", "outputs", "results", "result", "output",
+    "runner_outputs", "artifacts_values"})
+_MAX_LEARNED_ENTRIES = 500
+_MAX_LEARNED_ROWS = 100
+
+
+def _learned_entries(store: Any) -> tuple[list[Any] | None,
+                                           str | None]:
+    if store is None:
+        return None, "absent"
+    if callable(getattr(store, "snapshot", None)):
+        store = store.snapshot()
+    elif callable(getattr(store, "to_dict", None)):
+        store = store.to_dict()
+    elif hasattr(store, "entries"):
+        store = store.entries
+    if isinstance(store, dict):
+        for key in ("entries", "learned", "chains", "items"):
+            if key in store:
+                store = store[key]
+                break
+        else:
+            store = [store] if store else []
+    if not isinstance(store, (list, tuple)):
+        return None, "malformed"
+    return list(store), None
+
+
+def _learned_chain(entry: dict[str, Any]) -> list[str]:
+    raw = entry.get("chain") or entry.get("brain_chain") \
+        or entry.get("tools") or entry.get("steps") or []
+    chain = []
+    if isinstance(raw, (list, tuple)):
+        for item in raw:
+            if isinstance(item, str):
+                chain.append(item)
+            elif isinstance(item, dict) and isinstance(
+                    item.get("tool"), str):
+                chain.append(item["tool"])
+            else:
+                chain.append("")
+    return chain
+
+
+def _contains_learned_values(value: Any, depth: int = 0) -> bool:
+    if depth > 8:
+        return True
+    if isinstance(value, dict):
+        for key, item in value.items():
+            lowered = str(key).lower()
+            if lowered in _LEARNED_VALUE_KEYS \
+                    or lowered in _SECRET_KEYS:
+                return True
+            if _contains_learned_values(item, depth + 1):
+                return True
+    elif isinstance(value, (list, tuple)):
+        return any(_contains_learned_values(item, depth + 1)
+                   for item in value)
+    return False
+
+
+def learned_chain_reuse_audit(
+        plan: Any, specs: Any, learned_store: Any = None,
+        goal: str = "", have: Any = ()) -> dict[str, Any]:
+    """Audit learned chains for reuse against a plain-word plan.
+
+    Read-only and never executes. A candidate is reusable only
+    for the next brain validate + dry-run when it proves the
+    exact current chain and goal, completed goal-reached exact
+    execution provenance, a current spec fingerprint, no stored
+    caller/runner values, and a clean success/failure record.
+    Drift, tamper-shaped entries, duplicates and missing proof
+    are named blockers; reuse is never authorized here.
+    """
+    packet = execution_handoff(plan, authorize=False, goal=goal,
+                               have=have)
+    if not packet.get("ok"):
+        return packet
+    chain = list(packet["brain_chain"])
+    goal_artifacts = list(packet["goal_artifacts"])
+    goal_token = goal or (goal_artifacts[0] if len(
+        goal_artifacts) == 1 else None)
+    warnings = [b for b in packet["blockers"]
+                if b.get("kind") == "unknown" and str(
+                    b.get("detail") or "").startswith(
+                        "census-unknown dimensions")]
+    plan_blockers = [b for b in packet["blockers"]
+                     if b.get("kind") != "composition_absent"
+                     and b not in warnings]
+    if goal_token is None:
+        plan_blockers.append({
+            "kind": "goal_ambiguous",
+            "detail": "explicit goal required; final step "
+                      f"declares {goal_artifacts}"})
+    spec_list = list(specs or ())
+    fingerprint = plain_chain_spec_fingerprint(spec_list, chain)
+    entries, store_error = _learned_entries(learned_store)
+    if entries is not None and len(entries) > _MAX_LEARNED_ENTRIES:
+        return _err("bad_input",
+                    f"learned_store cap {_MAX_LEARNED_ENTRIES} "
+                    f"entries, got {len(entries)}; refused, "
+                    "never truncated silently")
+    rows: list[dict[str, Any]] = []
+    seen_ids: dict[str, int] = {}
+    if entries:
+        for entry in entries:
+            if isinstance(entry, dict):
+                learned_id = entry.get("learned_id") \
+                    or entry.get("id")
+                if isinstance(learned_id, str) and learned_id:
+                    seen_ids[learned_id] = seen_ids.get(
+                        learned_id, 0) + 1
+    for index, entry in enumerate(entries or []):
+        blockers: list[dict[str, str]] = []
+        if not isinstance(entry, dict):
+            rows.append({"index": index, "learned_id": None,
+                         "chain": [], "reusable": False,
+                         "blockers": [{"kind": "entry_malformed",
+                                       "detail": "learned entry "
+                                                 "must be an "
+                                                 "object"}]})
+            continue
+        learned_id = entry.get("learned_id") or entry.get("id")
+        entry_chain = _learned_chain(entry)
+        if not isinstance(learned_id, str) or not learned_id:
+            blockers.append({"kind": "learned_id_missing",
+                             "detail": "candidate has no stable "
+                                       "learned_id"})
+            learned_id = None
+        elif seen_ids.get(learned_id, 0) > 1:
+            blockers.append({"kind": "learned_id_duplicate",
+                             "detail": "learned_id appears "
+                                       f"{seen_ids[learned_id]} "
+                                       "times; identity ambiguous"})
+        if entry_chain != chain:
+            blockers.append({"kind": "chain_mismatch",
+                             "detail": f"learned chain "
+                                       f"{entry_chain} != plain "
+                                       f"chain {chain}; never "
+                                       "silently swapped"})
+        if entry.get("goal") != goal_token:
+            blockers.append({"kind": "goal_mismatch",
+                             "detail": f"learned goal "
+                                       f"{entry.get('goal')!r} != "
+                                       f"{goal_token!r}"})
+        learned_have = entry.get("have") or entry.get(
+            "starting_artifacts") or []
+        if not isinstance(learned_have, (list, tuple)) or not all(
+                isinstance(h, str) for h in learned_have):
+            blockers.append({"kind": "have_malformed",
+                             "detail": "learned have must be "
+                                       "artifact names"})
+        elif not set(learned_have) <= set(packet["have"]):
+            blockers.append({"kind": "have_not_satisfied",
+                             "detail": "learned starting artifacts "
+                                       f"{sorted(set(learned_have) - set(packet['have']))} "
+                                       "not in current have"})
+        if entry.get("status") != "completed" \
+                or entry.get("goal_reached") is not True:
+            blockers.append({"kind": "not_completed_goal_reached",
+                             "detail": "only completed, "
+                                       "goal-reached exact-plan "
+                                       "executions teach reuse; "
+                                       f"status={entry.get('status')!r} "
+                                       "goal_reached="
+                                       f"{entry.get('goal_reached')!r}"})
+        provenance = {key: entry.get(key) for key in (
+            "goal_execution_id", "execution_id", "plan_id")}
+        if not all(isinstance(v, str) and v
+                   for v in provenance.values()):
+            blockers.append({"kind": "provenance_missing",
+                             "detail": "goal_execution_id, "
+                                       "execution_id and plan_id "
+                                       "must bind the learned "
+                                       "execution"})
+        entry_fingerprint = entry.get("spec_fingerprint") \
+            or entry.get("registry_fingerprint") \
+            or entry.get("chain_spec_fingerprint")
+        if not isinstance(entry_fingerprint, str) \
+                or not entry_fingerprint:
+            blockers.append({"kind": "spec_drift_unproven",
+                             "detail": "learned entry carries no "
+                                       "spec fingerprint; current "
+                                       "registry drift cannot be "
+                                       "ruled out"})
+        elif entry_fingerprint != fingerprint:
+            blockers.append({"kind": "spec_drift",
+                             "detail": "learned spec fingerprint "
+                                       "differs from current "
+                                       "registry contracts"})
+        successes = entry.get("successes", entry.get(
+            "success_count", entry.get("count")))
+        failures = entry.get("failures", entry.get(
+            "failure_count", 0))
+        if isinstance(successes, bool) \
+                or not isinstance(successes, int) \
+                or successes < 1:
+            blockers.append({"kind": "success_record_invalid",
+                             "detail": "successes must be an "
+                                       "integer >= 1"})
+        if isinstance(failures, bool) \
+                or not isinstance(failures, int) or failures < 0:
+            blockers.append({"kind": "failure_record_invalid",
+                             "detail": "failures must be an "
+                                       "integer >= 0"})
+        elif failures:
+            blockers.append({"kind": "failure_recorded",
+                             "detail": f"{failures} recorded "
+                                       "failure(s); trust must be "
+                                       "re-earned through brain "
+                                       "check, not reuse"})
+        if _contains_learned_values(entry):
+            blockers.append({"kind": "values_present",
+                             "detail": "learned entry carries "
+                                       "caller/runner values or "
+                                       "secret-shaped keys; values "
+                                       "withheld and reuse refused"})
+        rows.append({
+            "index": index, "learned_id": learned_id,
+            "chain": entry_chain, "goal": entry.get("goal"),
+            "status": entry.get("status"),
+            "goal_reached": entry.get("goal_reached") is True,
+            "successes": successes if isinstance(
+                successes, int) and not isinstance(
+                    successes, bool) else None,
+            "failures": failures if isinstance(
+                failures, int) and not isinstance(
+                    failures, bool) else None,
+            "provenance": provenance,
+            "spec_fingerprint": entry_fingerprint,
+            "reusable": not blockers and not plan_blockers,
+            "blockers": blockers})
+    reusable = [row for row in rows if row["reusable"]]
+    if plan_blockers:
+        status = "blocked_plan"
+    elif store_error == "absent":
+        status = "store_absent"
+    elif store_error:
+        status = "store_malformed"
+    elif reusable:
+        status = "reusable_candidate"
+    else:
+        status = "no_reusable_candidate"
+    shown = rows[:_MAX_LEARNED_ROWS]
+    audit: dict[str, Any] = {
+        "ok": True, "action": "learned_audit",
+        "schema": "plain-word-learned-chain-reuse-audit/1",
+        "status": status, "executed": False, "invoked": [],
+        "reuse_authorized": False,
+        "plan_hash": packet["plan_hash"],
+        "handoff_id": packet["handoff_id"],
+        "brain_chain": chain, "goal": goal_token,
+        "have": packet["have"],
+        "spec_fingerprint": fingerprint,
+        "entries_considered": len(rows),
+        "rows_shown": len(shown),
+        "rows_truncated": len(rows) - len(shown),
+        "reusable_count": len(reusable),
+        "reusable_learned_ids": [row["learned_id"]
+                                 for row in reusable],
+        "candidates": shown,
+        "plan_blockers": plan_blockers, "warnings": warnings,
+        "next_actions": [
+            "brain_validate_dry_run with strict authorize=True",
+            "authorized_goal_execution with brain runner only"],
+        "honesty": "audit only; a reusable candidate still needs "
+                   "brain validate + dry-run and authorization, "
+                   "stored values are never echoed",
+    }
+    audit["audit_id"] = _sha({
+        "schema": audit["schema"], "status": status,
+        "plan_hash": audit["plan_hash"], "chain": chain,
+        "goal": goal_token, "have": audit["have"],
+        "spec_fingerprint": fingerprint,
+        "candidates": [{k: row.get(k) for k in (
+            "learned_id", "chain", "goal", "reusable",
+            "blockers")} for row in rows],
+        "plan_blockers": plan_blockers})
+    return audit
+
+
 _DEFAULT_SPECS: list[Any] | None = None
 
 
@@ -1390,13 +1725,15 @@ def plain_word(action: str = "status", text: str = "",
                specs: Any = None, authorize: Any = False,
                goal: str = "", have: Any = (),
                policy: Any = None, allow_derived: Any = False,
-               allow_widening: Any = False) -> dict[str, Any]:
+               allow_widening: Any = False,
+               learned_store: Any = None) -> dict[str, Any]:
     act = str(action or "status").strip().lower()
     if act not in {"status", "compile", "render", "parity",
-                   "handoff", "brain_check", "goal_execution"}:
+                   "handoff", "brain_check", "goal_execution",
+                   "learned_audit"}:
         return _err("bad_input",
                     "action must be status|compile|render|parity|"
-                    f"handoff|brain_check|goal_execution, "
+                    f"handoff|brain_check|goal_execution|learned_audit, "
                     f"got {act!r}")
     if act == "status":
         return {"ok": True, "action": "status",
@@ -1424,6 +1761,10 @@ def plain_word(action: str = "status", text: str = "",
             have=have, policy=policy,
             allow_derived=allow_derived,
             allow_widening=allow_widening)
+    if act == "learned_audit":
+        return learned_chain_reuse_audit(
+            plan, spec_list, learned_store=learned_store,
+            goal=goal, have=have)
     if act == "goal_execution":
         # No runner on the tool surface, ever: this returns the
         # awaiting/blocked receipt. The brain layer executes via
@@ -1496,6 +1837,7 @@ def register(registry: Any) -> None:
             "handoff": Capability.AGENT_PLAN,
             "brain_check": Capability.AGENT_PLAN,
             "goal_execution": Capability.AGENT_PLAN,
+            "learned_audit": Capability.AGENT_PLAN,
         },
         needs_brain=False,
         annotations={"idempotent": True, "read_only": True,
@@ -1506,14 +1848,15 @@ def register(registry: Any) -> None:
                         "intent.questions",
                         "plan.execution_handoff",
                         "plan.brain_check",
-                        "plan.goal_execution_receipt"],
+                        "plan.goal_execution_receipt",
+                        "plan.learned_chain_audit"],
             "cost": ["local"],
             "latency": ["local"],
             "idempotency": "true",
             "surfaces": ["brain", "http", "telegram", "whatsapp"],
         }},
         parameters={
-            "action": "str — status|compile|render|parity|handoff|brain_check|goal_execution",
+            "action": "str — status|compile|render|parity|handoff|brain_check|goal_execution|learned_audit",
             "text": "str — plain-word utterance (cap 2000 chars, "
                     "8 clauses)",
             "surface": "str — plain|telegram|whatsapp|http|brain",
