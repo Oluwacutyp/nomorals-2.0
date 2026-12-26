@@ -5415,6 +5415,15 @@ class RuntimeReachMixin:
                     actor_id=_owner_actor()))
             if _res is not None:
                 return self._owner_config_reply(_res)
+        if verb in ("actions", "board", "digests", "locales",
+                    "doctor", "health", "metrics", "learning",
+                    "lanes", "department", "qa", "capabilities",
+                    "search"):
+            from ...family.query import family_query
+            _kw = {"query": rest} if verb == "search" else {}
+            _out = family_query(
+                verb, context=getattr(self, "context", None), **_kw)
+            return _out.get("reply") or "family: ok"
         try:
             if verb == "":
                 members = household.list_members(actor_role="owner")

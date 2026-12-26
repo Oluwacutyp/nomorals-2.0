@@ -82,6 +82,8 @@ from .department import (
 )
 from .locales import DEFAULT_LOCALE, LOCALE_PACKS, get_locale_pack, list_locale_packs
 from .members import Household
+from .query import (FAMILY_QUERY_ACTIONS, family_is_write,
+                    family_query, format_family_query)
 from .policy import FAMILY_CAPABILITIES, check_capability, family_policy
 from .registry import FAMILY_TOOL_NAMES, family_registry
 from .roles import CHILD, ADULT, OWNER, TEEN, can, role_rank
@@ -102,7 +104,8 @@ __all__ = [
     "record_outcome", "resolve_workers", "run_department_action",
     "search_visible", "self_proof", "shared_board", "validate_export",
     "DEFAULT_LOCALE", "LOCALE_PACKS", "get_locale_pack", "list_locale_packs",
-    "Household", "FAMILY_CAPABILITIES", "check_capability", "family_policy",
+    "Household", "FAMILY_QUERY_ACTIONS", "family_query",
+    "family_is_write", "format_family_query", "FAMILY_CAPABILITIES", "check_capability", "family_policy",
     "FAMILY_TOOL_NAMES", "family_registry",
     "CHILD", "ADULT", "OWNER", "TEEN", "can", "role_rank",
     "filter_for_role", "is_kid_safe", "scan_text",

@@ -32,7 +32,9 @@ __all__ = ["_cmd_family", "run_family_cli", "resolve_root", "FAMILY_VERBS"]
 
 FAMILY_VERBS = ("status", "list", "add", "revoke", "role", "item",
                 "items", "show", "share", "delete", "audit", "check",
-                "policy", "safety")
+                "policy", "safety", "actions", "board", "digests",
+                "locales", "doctor", "health", "metrics", "learning",
+                "lanes", "department", "qa", "capabilities", "search")
 
 _USAGE = ("usage: nm family list | add <person_id> <name> "
           "[| role | locale] | revoke <person_id> [reason] "
@@ -76,6 +78,16 @@ def run_family_cli(argv: list[str], root: Any = None) -> tuple[int, Any]:
     from ...family.policy import family_policy
     from ...family.registry import family_registry
 
+    _verb0 = (argv[0].lower() if argv else "status")
+    if _verb0 in ("actions", "board", "digests", "locales",
+                  "doctor", "health", "metrics", "learning",
+                  "lanes", "department", "qa", "capabilities",
+                  "search"):
+        from ...family.query import family_query
+        _kw = {"query": " ".join(argv[1:])} if _verb0 == "search" else {}
+        _out = family_query(_verb0, root=root, **_kw)
+        return (0 if _out.get("ok") else 1,
+                {"text": _out.get("reply", ""), **_out})
     registry = family_registry(root) if root else family_registry()
     household = registry.household
     tail = " ".join(argv)

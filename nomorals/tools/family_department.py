@@ -1,19 +1,10 @@
-"""family department tool surface (wave 6). Corporation: nomorals.family.department."""
+"""family_department tool surface: delegates to family_query (wave 234)."""
 from __future__ import annotations
 from typing import Any
 __all__=["register"]
 def register(registry: Any) -> Any:
-    @registry.register("family_department", description="family department: health, metrics, learning, QA. Complete corporation, standalone-proven, learns success and failure.", capability="fs.read", parameters={"action":"str — health|metrics|learning|qa"})
-    def _tool(action: str="health") -> dict[str, Any]:
-        from ..family import department as _d
-        if action=="health":
-            fn=getattr(_d,"health",None) or getattr(_d,"family_health",None) or getattr(_d,"department_status")
-            return {"ok":True,"health":fn()}
-        if action=="metrics":
-            return {"ok":True,"metrics":_d.metrics()}
-        if action=="learning":
-            return {"ok":True,"learning":_d.learning_stats()}
-        if action=="qa":
-            qa=_d.qa_self_check(); return {"ok":bool(qa.get("ok",True)),"qa":qa}
-        return {"ok":False,"error":f"unknown action {action!r}","actions":["health","metrics","learning","qa"]}
+    @registry.register("family_department", description="family department: status/list/search/show/items/board/audit/policy/safety/locales/digests/health/metrics/learning/lanes/qa reads + add/revoke/role/item_add/item_share/item_delete/check/safety_set/export writes via the one family_query (GET/POST /v1/devon/family, nm family, /family parity). Private household, roster authority, owner-configured safety only.", capability="fs.read", parameters={"action":"str — family_query action"})
+    def _tool(action: str="health", **kwargs: Any) -> dict[str, Any]:
+        from ..family.query import family_query
+        return family_query(action, **kwargs)
     return _tool
