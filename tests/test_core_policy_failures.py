@@ -23,8 +23,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
-from nomorals.core import failures as cf
 from nomorals.core import failure_store as fs
+from nomorals.core import failures as cf
 from nomorals.core.policy import (
     PermissionGradient,
     Policy,

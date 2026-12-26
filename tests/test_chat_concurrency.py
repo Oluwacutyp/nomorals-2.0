@@ -39,8 +39,8 @@ from types import SimpleNamespace
 from typing import Any
 
 from nomorals.agents.context import build_context
-from nomorals.agents.partner_runtime import PartnerBrain, PartnerRuntime
 from nomorals.agents.partner.runtime import _NeedsBrain
+from nomorals.agents.partner_runtime import PartnerBrain, PartnerRuntime
 from nomorals.core.config import load_settings
 from nomorals.llm.base import LLMResponse, Message, SamplingParams
 from nomorals.social.chat.base import (

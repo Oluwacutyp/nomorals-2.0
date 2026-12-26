@@ -59,7 +59,6 @@ empty stores.
 
 from __future__ import annotations
 
-import importlib
 import json
 import os
 import subprocess
@@ -94,7 +93,6 @@ from tests.caps_census import (  # noqa: E402
     CAPS_UNLIMITED,
     EXPECTED_AREAS,
 )
-
 
 # ── registry completeness ────────────────────────────────────────────
 
@@ -699,8 +697,7 @@ def test_parity_streaming_agrees_with_nonstreaming():
     ids as the in-memory comparator — the streaming twin is exact,
     not approximate. (a1..a3 differ, a6/a7 only in a, a8 only in a.)
     """
-    from nomorals.storage.parity import (
-        check_document_parity, check_document_parity_streaming)
+    from nomorals.storage.parity import check_document_parity, check_document_parity_streaming
 
     docs_a, docs_b = _parity_docs()
     plain = check_document_parity(_FakePagedStore(docs_a),

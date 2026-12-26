@@ -3,7 +3,6 @@ failure-loop proposals, mission brain parity, golden/health jobs,
 agency/autonomy/braineval chat verbs, congestion/logistics seams."""
 from __future__ import annotations
 
-import os
 from types import SimpleNamespace
 
 import pytest
@@ -128,8 +127,7 @@ def test_proposal_mode_off_and_autonomous(ctx, monkeypatch):
 
 
 def test_weakness_approve_seam(ctx):
-    from nomorals.autonomy.weakness import (
-        open_weaknesses, report_weakness, weakness_approve)
+    from nomorals.autonomy.weakness import open_weaknesses, report_weakness, weakness_approve
     wid = report_weakness(ctx.db, "tool_failure", "flaky_tool",
                           {"failures": 5}, fuzzy=False)
     result = weakness_approve(ctx.db, wid, context=ctx)
@@ -177,8 +175,7 @@ def test_mission_tool_start_status_list_pause_cancel(ctx):
 
 
 def test_chat_verbs_render_copyable(ctx):
-    from nomorals.agents.partner.runtime_cognition import (
-        RuntimeCognitionMixin)
+    from nomorals.agents.partner.runtime_cognition import RuntimeCognitionMixin
 
     class FakeRuntime(RuntimeCognitionMixin):
         context = ctx
@@ -269,7 +266,10 @@ def test_cognition_reply_framer_is_injected(ctx, monkeypatch):
 
 def test_golden_and_health_job_registrars(ctx):
     from nomorals.missions.golden import (
-        ensure_golden_job, ensure_mission_health_job, mission_health_tick)
+        ensure_golden_job,
+        ensure_mission_health_job,
+        mission_health_tick,
+    )
 
     class FakeScheduler:
         def __init__(self):
@@ -328,8 +328,10 @@ def test_golden_suite_regression_files_weakness(ctx, monkeypatch):
 
 def test_braineval_feed_blend_and_job(ctx):
     from nomorals.agents.improvement import (
-        blend_braineval_dimensions, braineval_dimensions,
-        ensure_braineval_job)
+        blend_braineval_dimensions,
+        braineval_dimensions,
+        ensure_braineval_job,
+    )
 
     class FakeEngine:
         def last(self):
@@ -367,8 +369,7 @@ def test_braineval_feed_blend_and_job(ctx):
 
 def test_congestion_fanout_and_logistics(ctx):
     from nomorals.planning.commerce_logistics import enrich_plan_steps
-    from nomorals.planning.congestion import (
-        ContentionMonitor, fanout_plan, guarded_fanout)
+    from nomorals.planning.congestion import ContentionMonitor, fanout_plan, guarded_fanout
 
     monitor = ContentionMonitor(in_memory=True)
     monitor.register("ep1", kind="endpoint", capacity=4)

@@ -6,7 +6,6 @@ person + deadline edges, kept-status refresh, overdue detection,
 and the empty-ledger case.
 """
 
-import time
 
 import pytest
 

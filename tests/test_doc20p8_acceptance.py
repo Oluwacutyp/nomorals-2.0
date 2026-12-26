@@ -131,10 +131,10 @@ from nomorals.core.budgets import BudgetManager
 from nomorals.core.degradation import LadderManager
 from nomorals.core.diff import unified_diff
 from nomorals.core.egress import EgressToken
-from nomorals.core.policy import CapabilitySet
 from nomorals.core.error_system import ErrorSystem, set_error_system
 from nomorals.core.grant_registry import GrantRegistry, police_revoke_fn
 from nomorals.core.incidents import IncidentJournal, RecoveryRecord
+from nomorals.core.policy import CapabilitySet
 from nomorals.immune import wiring
 from nomorals.immune.antibodies import AntibodyStore
 from nomorals.immune.casefile import build_case

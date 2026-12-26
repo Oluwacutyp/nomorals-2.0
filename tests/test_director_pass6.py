@@ -15,13 +15,28 @@ import pytest
 
 from nomorals.llm.base import LLMResponse
 from nomorals.media.director import (
-    Director, DirectorError, STYLE_PACKS, assemble_prompt, break_down,
-    cover_script, design_shot, get_style_pack, parse_screenplay,
+    STYLE_PACKS,
+    Director,
+    DirectorError,
+    assemble_prompt,
+    break_down,
+    cover_script,
+    design_shot,
+    get_style_pack,
+    parse_screenplay,
     refine_design,
 )
 from nomorals.media.director.design import (
-    ANGLES, COLOR_TEMPS, EXPOSURE_INTENTS, FILL_RATIOS, FOCUS_INTENTS,
-    KEY_DIRECTIONS, KEY_QUALITIES, KEY_SOURCES, LENS_FEELS, MOVEMENTS,
+    ANGLES,
+    COLOR_TEMPS,
+    EXPOSURE_INTENTS,
+    FILL_RATIOS,
+    FOCUS_INTENTS,
+    KEY_DIRECTIONS,
+    KEY_QUALITIES,
+    KEY_SOURCES,
+    LENS_FEELS,
+    MOVEMENTS,
     SHOT_SIZES,
 )
 from nomorals.media.videogen import VideogenError

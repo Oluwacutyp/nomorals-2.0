@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import tempfile
 from typing import Any
 
@@ -16,12 +15,11 @@ from nomorals.connectors.duffel import (
 )
 from nomorals.connectors.registry import get_connector
 from nomorals.finance.mandate import (
+    SCOPE_TRAVEL,
     MandateStore,
     issue_mandate,
-    SCOPE_TRAVEL,
 )
 from nomorals.storage.db import Database
-
 
 # ── fakes ──────────────────────────────────────────────────────────────
 

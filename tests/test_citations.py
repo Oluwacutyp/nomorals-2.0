@@ -17,7 +17,6 @@ from nomorals.research.citations import (
     verify_claims,
 )
 
-
 # ── CitationManager: register / dedupe / hash ─────────────────────────────
 
 def _mgr():
@@ -236,11 +235,11 @@ def test_synthesize_still_strips_invented_labels():
 # ── DeepReport carries the audit trail ────────────────────────────────────
 
 def test_research_deep_report_carries_citations():
-    from types import SimpleNamespace
 
     from nomorals.core.result import Ok
     from nomorals.research.pipeline import (
-        ResearchContext, research_deep,
+        ResearchContext,
+        research_deep,
     )
     from nomorals.storage.db import Database
 

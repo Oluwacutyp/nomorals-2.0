@@ -1,14 +1,9 @@
 """Tests for nomorals.media.dj — radio DJ with trending + voice breaks."""
 
-import json
 import os
-import tempfile
 import wave
 from array import array
-from pathlib import Path
 from unittest.mock import MagicMock, patch
-
-import pytest
 
 from nomorals.media import dj as dj_mod
 from nomorals.media.dj import (
@@ -19,7 +14,6 @@ from nomorals.media.dj import (
     _render_sting,
     fetch_trending,
 )
-
 
 FAKE_BILLBOARD_HTML = """
 <html><head><title>Hot 100</title></head><body>
@@ -265,7 +259,7 @@ def test_build_show_empty_chart_still_uses_originals(tmp_path):
 # ── command wiring ───────────────────────────────────────────────────────────
 
 def test_control_dj_registered():
-    from nomorals.social.chat.control import CONTROL_COMMANDS, COMMAND_DETAILS
+    from nomorals.social.chat.control import COMMAND_DETAILS, CONTROL_COMMANDS
     assert "dj" in CONTROL_COMMANDS
     assert "dj" in COMMAND_DETAILS
 

@@ -1,6 +1,5 @@
 """Wave 126: documents_query composition over documents organ."""
-from nomorals.tools.documents import (
-    documents_query, format_documents_query)
+from nomorals.tools.documents import documents_query, format_documents_query
 
 
 def _doc(tmp_path, name="note.md", body=None):

@@ -1,6 +1,5 @@
 """Wave 113: card_arena_query composition over the card arena organ."""
-from nomorals.tools.card_arena import (card_arena_query,
-                                       format_card_arena_query)
+from nomorals.tools.card_arena import card_arena_query, format_card_arena_query
 
 
 def _card(i):

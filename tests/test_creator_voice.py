@@ -1,16 +1,15 @@
 """Voice-trained brand voice + virality + evergreen + auto-plug (build-map #44)."""
-import json
 
 import pytest
 
 from nomorals.social.voice import (
+    VIRALITY_WARN_THRESHOLD,
+    AutoPlug,
+    EvergreenQueue,
     VoiceProfile,
     apply_voice,
-    virality_score,
     check_virality,
-    VIRALITY_WARN_THRESHOLD,
-    EvergreenQueue,
-    AutoPlug,
+    virality_score,
 )
 
 

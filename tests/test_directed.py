@@ -3,11 +3,15 @@
 import numpy as np
 from PIL import Image
 
-from nomorals.media.directed.pose_rig import (
-    build_track, list_actions, resolve_action, rest_pose, render_pose_video,
-    N_KP,
-)
 from nomorals.media.directed import camera as cam
+from nomorals.media.directed.pose_rig import (
+    N_KP,
+    build_track,
+    list_actions,
+    render_pose_video,
+    resolve_action,
+    rest_pose,
+)
 
 
 def test_action_resolution():
@@ -93,7 +97,10 @@ def test_looks_list():
 def test_animator_routing_no_torch(tmp_path):
     # no torch here: neural must raise ModelUnavailable, auto must warp
     from nomorals.media.directed.animator import (
-        direct_animate, mimicmotion_status, ModelUnavailable)
+        ModelUnavailable,
+        direct_animate,
+        mimicmotion_status,
+    )
     st = mimicmotion_status()
     assert not st["available"]
     assert "MimicMotion" in st["reason"]
@@ -133,8 +140,7 @@ def test_lipsync_backends_report_unavailable(monkeypatch):
     import nomorals.media.directed.lipsync as ls
     monkeypatch.setattr(ls, "_has_torch_cuda", lambda: (False, False))
     monkeypatch.setattr(ls, "_venv_has_torch", lambda python: False)
-    from nomorals.media.directed.lipsync import (
-        wav2lip_status, latentsync_status, sadtaker_status)
+    from nomorals.media.directed.lipsync import latentsync_status, sadtaker_status, wav2lip_status
     for fn in (wav2lip_status, latentsync_status, sadtaker_status):
         s = fn()
         assert s["available"] is False
@@ -147,8 +153,8 @@ def test_lipsync_backends_report_unavailable(monkeypatch):
 
 
 def test_envelope_speech_vs_silence(tmp_path):
-    import subprocess
     import wave
+
     from nomorals.media.directed.lipsync import audio_envelope
     sr = 16000
     t = __import__("numpy").arange(sr * 2) / sr
@@ -165,8 +171,8 @@ def test_envelope_speech_vs_silence(tmp_path):
 
 
 def test_face_box_from_pose():
-    from nomorals.media.directed.pose_rig import build_track
     from nomorals.media.directed.lipsync import face_box_from_pose
+    from nomorals.media.directed.pose_rig import build_track
     tr = build_track("nod", n_frames=8)
     box = face_box_from_pose(tr)
     assert len(box) == 4
@@ -178,7 +184,9 @@ def test_face_box_from_pose():
 
 def test_warp_lipsync_changes_mouth(tmp_path):
     import subprocess
+
     from PIL import Image, ImageDraw
+
     from nomorals.media.directed.lipsync import envelope_warp_sync
     for i in range(12):
         img = Image.new("RGB", (120, 120), (30, 30, 40))
@@ -190,6 +198,7 @@ def test_warp_lipsync_changes_mouth(tmp_path):
                     "-pix_fmt","yuv420p",str(tmp_path/"v.mp4")],
                    check=True, capture_output=True)
     import wave
+
     import numpy as np
     sr = 16000
     sig = (np.sin(2*np.pi*440*np.arange(sr)/sr) * 0.5).astype(np.float32)
@@ -219,7 +228,8 @@ def test_prompt_engine_structure():
 
 def test_filler_frames_and_extend(tmp_path):
     from PIL import Image
-    from nomorals.media.directed.filler import fill_frames, extend_background
+
+    from nomorals.media.directed.filler import extend_background, fill_frames
     a = Image.new("RGB", (48, 48), (200, 50, 50))
     b = Image.new("RGB", (48, 48), (50, 50, 200))
     mids = fill_frames(a, b, 3)
@@ -243,10 +253,14 @@ def test_interpolation_backend_is_honest():
 def test_motion_compensated_tracks_translation():
     """A square panning left→right: the middle frame should keep ONE
     square near the midpoint — not the two ghosts a crossfade makes."""
-    from PIL import Image, ImageDraw
     import numpy as np
+    from PIL import Image, ImageDraw
+
     from nomorals.media.directed.filler import (
-        fill_frames, _motion_compensated_frames, _morph_blend_frames)
+        _morph_blend_frames,
+        _motion_compensated_frames,
+        fill_frames,
+    )
 
     def square(x0):
         img = Image.new("RGB", (64, 64), (0, 0, 0))
@@ -286,6 +300,7 @@ def test_fill_frames_backend_override_falls_back():
     """Explicit backend names route correctly; an unknown backend name
     degrades to the morph blend instead of raising."""
     from PIL import Image
+
     from nomorals.media.directed.filler import fill_frames
     a = Image.new("RGB", (32, 32), (10, 10, 10))
     b = Image.new("RGB", (32, 32), (240, 240, 240))
@@ -296,6 +311,7 @@ def test_fill_frames_backend_override_falls_back():
 
 def test_ai_edit_cpu_ops():
     from PIL import Image, ImageDraw
+
     from nomorals.media.directed import ai_edit as ae
     img = Image.new("RGB", (64, 64), (120, 100, 90))
     mask = Image.new("L", (64, 64), 0)
@@ -386,8 +402,7 @@ def test_negative_prompt_builder():
 
 
 def test_composition_vocabulary_extracted():
-    from nomorals.media.directed.prompt_engine import (
-        structure, COMPOSITION)
+    from nomorals.media.directed.prompt_engine import COMPOSITION, structure
     assert "leading lines" in COMPOSITION and "headroom" in COMPOSITION
     sp = structure("portrait with leading lines and deep headroom")
     assert len(sp.composition) >= 2

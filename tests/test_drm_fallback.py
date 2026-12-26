@@ -12,7 +12,6 @@ from unittest.mock import MagicMock
 
 from nomorals.media.playback import is_protection_error
 
-
 # ── is_protection_error ──────────────────────────────────────────────
 
 

@@ -1,7 +1,6 @@
 """Tests for /download any-URL media downloader."""
 
-import pytest
-from nomorals.social.chat.control import parse_control, CONTROL_COMMANDS
+from nomorals.social.chat.control import CONTROL_COMMANDS, parse_control
 
 
 def test_download_registered():

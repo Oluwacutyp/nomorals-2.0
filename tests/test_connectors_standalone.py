@@ -34,10 +34,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
-import pytest
-
 from nomorals.accounts.vault import CredentialVault
-from nomorals.core.policy import CapabilitySet
 from nomorals.agents.partner.runtime_system import RuntimeSystemMixin
 from nomorals.connectors import limits as _limits
 from nomorals.connectors.base import ConnectorError, paginate
@@ -45,6 +42,7 @@ from nomorals.connectors.registry import (
     health_snapshot,
     list_connectors,
 )
+from nomorals.core.policy import CapabilitySet
 from nomorals.storage.db import Database
 
 

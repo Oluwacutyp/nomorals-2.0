@@ -37,7 +37,6 @@ from pathlib import Path
 
 import nomorals.core.events as ev
 
-
 # ── 119: Event.from_dict corrupt sentinel ──────────────────────────────────
 
 def test_119_from_dict_failure_returns_corrupt_sentinel(caplog):

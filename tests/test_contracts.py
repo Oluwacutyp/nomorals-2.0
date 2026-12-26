@@ -10,15 +10,15 @@ from __future__ import annotations
 import unittest
 
 from nomorals.legal.contracts import (
-    DISCLAIMER,
-    CONTRACT_TYPES,
     _PLAYBOOKS,
+    CONTRACT_TYPES,
+    DISCLAIMER,
+    control_contract,
     detect_contract_type,
     extract_clauses,
     format_review,
     information_only_check,
     review_contract,
-    control_contract,
 )
 
 TENANCY_BAD = """

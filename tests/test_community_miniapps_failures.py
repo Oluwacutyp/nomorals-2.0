@@ -33,9 +33,7 @@ Verdict notes (full grounds in the tail-45 SURVEY.md):
 - 1457: render_panel failure -> name-only render; asserts
   nothing (the "no data yet" line is success-path only).
 """
-import sys
 import time
-
 
 from nomorals.agents import failures as ag_fail
 from nomorals.community import miniapps as mp

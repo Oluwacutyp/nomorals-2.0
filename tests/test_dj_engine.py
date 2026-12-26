@@ -10,10 +10,10 @@ pins the late-peak truth under its corrected name.
 import math
 from array import array
 
-import pytest
-
 from nomorals.media import dj_engine as eng
 from nomorals.media.dj_engine import (
+    TASTE_FEATURE_SCHEMA,
+    HeuristicTaste,
     TrackAnalysis,
     analyze_track,
     camelot_code,
@@ -23,8 +23,6 @@ from nomorals.media.dj_engine import (
     plan_energy_arc,
     plan_transition,
     track_energy,
-    HeuristicTaste,
-    TASTE_FEATURE_SCHEMA,
 )
 
 SR = 22050
@@ -57,8 +55,8 @@ def _chord_tones(freqs: list[float], seconds: float = 20.0) -> array:
 
 
 def _write_wav(path, samples: array) -> str:
-    import wave
     import struct
+    import wave
     with wave.open(str(path), "wb") as f:
         f.setnchannels(1)
         f.setsampwidth(2)

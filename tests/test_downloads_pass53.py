@@ -51,7 +51,6 @@ from __future__ import annotations
 
 import http.server
 import sqlite3
-import subprocess
 import threading
 import time
 from pathlib import Path
@@ -726,8 +725,7 @@ def test_restart_mid_download_is_reported_once_not_silently_lost():
 
 
 def test_resolver_chain_falls_through_with_real_errors_recorded():
-    from nomorals.media.resolver import (
-        ResolutionError, ResolvedAudio, SourceResolver)
+    from nomorals.media.resolver import ResolutionError, ResolvedAudio, SourceResolver
 
     resolver = SourceResolver(None)
     result = ResolvedAudio()

@@ -33,7 +33,7 @@ def _snap(**over):
 
 class PaletteSweepTests(unittest.TestCase):
     def test_hex_color(self):
-        from nomorals.console.palette import hex_color, strip_ansi
+        from nomorals.console.palette import hex_color
 
         code = hex_color("#00F0FF")
         self.assertTrue(code.startswith("\033[38;2;0;240;255m"))
@@ -84,7 +84,10 @@ class PaletteSweepTests(unittest.TestCase):
 
     def test_box_glyph_sets(self):
         from nomorals.console.palette import (
-            BOX_DOUBLE, BOX_HEAVY, BOX_ROUNDED, BOX_SINGLE,
+            BOX_DOUBLE,
+            BOX_HEAVY,
+            BOX_ROUNDED,
+            BOX_SINGLE,
         )
 
         for box in (BOX_SINGLE, BOX_DOUBLE, BOX_ROUNDED, BOX_HEAVY):
@@ -103,7 +106,10 @@ class ThemeSweepTests(unittest.TestCase):
 
     def test_all_themes_validate(self):
         from nomorals.console.themes import (
-            assert_no_banned_codes, get_theme, list_themes, validate_theme,
+            assert_no_banned_codes,
+            get_theme,
+            list_themes,
+            validate_theme,
         )
 
         self.assertEqual(assert_no_banned_codes(), [])
@@ -196,7 +202,10 @@ class AvatarSweepTests(unittest.TestCase):
 
     def test_original_art_untouched(self):
         from nomorals.console.avatar import (
-            NINJA_HEIGHT, NINJA_MINI_HEIGHT, render_avatar, render_ninja,
+            NINJA_HEIGHT,
+            NINJA_MINI_HEIGHT,
+            render_avatar,
+            render_ninja,
             render_ninja_mini,
         )
 
@@ -288,7 +297,8 @@ class CommandSweepTests(unittest.TestCase):
 class DashboardSweepTests(unittest.TestCase):
     def test_new_views(self):
         from nomorals.console.dashboard import (
-            render_adapters_view, render_health_view, render_summary,
+            render_adapters_view,
+            render_health_view,
             render_top_view,
         )
 
@@ -859,7 +869,6 @@ class GodConsoleSweepTests(unittest.TestCase):
         self.assertIsNotNone(gc._input.highlighter)
 
     def test_render_frame_positions(self):
-        from unittest.mock import patch
 
         from nomorals.console.godconsole import GodConsole
         from nomorals.console.palette import strip_ansi

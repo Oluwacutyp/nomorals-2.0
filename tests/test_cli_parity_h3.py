@@ -16,7 +16,6 @@ from __future__ import annotations
 import importlib
 import unittest
 
-
 # Names external importers actually use (grep over tests/, __main__,
 # vendor/).  A subset of the full surface, pinned explicitly so a future
 # refactor cannot silently drop one.

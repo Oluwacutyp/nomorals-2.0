@@ -395,8 +395,7 @@ class BackupCancelTest(unittest.TestCase):
 
 class OsintCampaignCancelTest(unittest.TestCase):
     def _runner(self):
-        from nomorals.agents.osint_graph import (
-            CampaignRunner, IdentityGraph)
+        from nomorals.agents.osint_graph import CampaignRunner, IdentityGraph
 
         ctx = SimpleNamespace(db=None)
         graph = IdentityGraph(ctx)
@@ -453,8 +452,7 @@ class DirectorShootProgressTest(unittest.TestCase):
         return director
 
     def _production(self, director, tmp: str):
-        from nomorals.media.director.production import (
-            Production, Screenplay, Shot)
+        from nomorals.media.director.production import Production, Screenplay, Shot
 
         prod = Production(
             id="prod1", title="Test", style_pack="neutral",

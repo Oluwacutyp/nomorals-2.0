@@ -49,7 +49,6 @@ import sys
 import time
 import zipfile
 from collections import Counter
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -151,7 +150,6 @@ from tests.caps_census import (  # noqa: E402
     CAPS_UNLIMITED,
     EXPECTED_AREAS,
 )
-
 
 # ── registry completeness ────────────────────────────────────────────
 
@@ -301,6 +299,7 @@ def test_archive_list_cap_at_zero(monkeypatch, tmp_path):
     import zipfile
 
     from nomorals.archives import Archivist
+
     # Patch where Archivist reads the cap: archives.core imported
     # the name from archives.safety, so patching the package
     # attribute never reached the enforcement point.
@@ -543,8 +542,8 @@ def test_memory_per_turn_at_zero(monkeypatch):
 def test_memory_guide_max_lines_at_zero(monkeypatch):
     """Persona guide: 12 lines keep 10 by default and all 12 at 0
     (the old ``list(lines)[:0]`` kept none)."""
-    from nomorals.memory.persona import PersonaGuide
     from nomorals.memory import persona as persona_mod
+    from nomorals.memory.persona import PersonaGuide
 
     lines = [f"line {i}" for i in range(12)]
     assert len(PersonaGuide(lines).lines) == 10
@@ -569,8 +568,7 @@ def test_missions_digest_step_caps_at_zero():
     """Mission digests: a 2500-char step output truncates to 2000
     per step and 600 in the digest by default; both stay whole
     at 0 (the old ``text[:0]`` returned an empty string)."""
-    from nomorals.missions.progress import (
-        final_result_digest, render_results_text)
+    from nomorals.missions.progress import final_result_digest, render_results_text
 
     mission = SimpleNamespace(
         name="m", status="done",
@@ -611,8 +609,8 @@ def test_wiki_revisions_at_zero(monkeypatch, tmp_path):
     all 5 at 0 (the old ``[-0:]`` kept everything only by accident
     — ``-0 == 0`` — so this pins the explicit ``tail()`` contract
     instead of the accident)."""
-    from nomorals.wiki.store import WikiStore
     from nomorals.wiki import store as store_mod
+    from nomorals.wiki.store import WikiStore
 
     store = WikiStore(tmp_path / "wiki.json")
     page = store.create("Test Page", "v0")
@@ -657,8 +655,8 @@ def test_computer_frames_at_zero(monkeypatch, tmp_path):
     """Computer frames: 5 saved frames keep 2 at cap 2 and all 5
     at 0 (the old ``frames[:-0]`` kept everything only by
     accident — ``[:-0]`` is ``[:0]``)."""
-    from nomorals.computer.sessions import ComputerSessionManager
     from nomorals.computer import sessions as sess_mod
+    from nomorals.computer.sessions import ComputerSessionManager
 
     mgr = ComputerSessionManager(home=tmp_path)
     monkeypatch.setattr(sess_mod, "MAX_FRAMES_PER_SESSION", 2)
@@ -684,8 +682,8 @@ def test_execbox_output_at_zero(monkeypatch):
 def test_router_telemetry_goal_chars_at_zero(monkeypatch):
     """Re-evaluation goal: 250 chars persist as 200 by default
     and whole at 0 (the old inline ``[:0]`` persisted nothing)."""
-    from nomorals.storage.db import Database
     from nomorals.storage import router_telemetry
+    from nomorals.storage.db import Database
 
     db = Database(":memory:")
     db.migrate()

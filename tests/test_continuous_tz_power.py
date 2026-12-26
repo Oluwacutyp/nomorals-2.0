@@ -72,6 +72,7 @@ class TestSafeZoneinfo(unittest.TestCase):
 class TestBriefingTzPaths(unittest.TestCase):
     def test_today_str_no_tzdata(self):
         from zoneinfo import ZoneInfoNotFoundError
+
         from nomorals.agents import morning_briefing as mb
 
         real_zoneinfo = sys.modules.get("zoneinfo")
@@ -98,6 +99,7 @@ class TestBriefingTzPaths(unittest.TestCase):
 
     def test_weather_zone_no_tzdata(self):
         from zoneinfo import ZoneInfoNotFoundError
+
         from nomorals.agents import weather as wx
 
         real_zoneinfo = sys.modules.get("zoneinfo")

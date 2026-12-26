@@ -28,8 +28,8 @@ from __future__ import annotations
 import os
 import tempfile
 import threading
-import uuid
 import unittest
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 

@@ -10,7 +10,6 @@ journaling side effects, and configurable caps (params / NM_CONTEXT_*).
 from __future__ import annotations
 
 import inspect
-import json
 import os
 import re
 import tempfile

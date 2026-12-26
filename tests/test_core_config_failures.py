@@ -45,7 +45,6 @@ import typing
 import urllib.parse
 from dataclasses import dataclass, fields
 
-
 from nomorals.agents import failures as ag_fail
 from nomorals.core import config as cfg
 

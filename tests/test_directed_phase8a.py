@@ -2,13 +2,11 @@
 depth warp, beat alignment, consolidation. New tests; test_directed.py
 stays untouched."""
 
-import math
 
 import numpy as np
 import pytest
 
 from nomorals.media.directed import motion_score as ms
-
 
 # ── easing library ───────────────────────────────────────────────────
 
@@ -435,9 +433,8 @@ def test_generate_track_with_audio_snaps_to_beats():
 
 # ── consolidation (Phase 8A.8) ──────────────────────────────────────
 def test_grading_dedupes_to_edit_engine():
+    from nomorals.media.edit_engine.effects import color_grade_chain, list_color_grades
     from nomorals.media.motion_studio import grading as G
-    from nomorals.media.edit_engine.effects import (
-        color_grade_chain, list_color_grades)
     assert set(list_color_grades()) == {
         "cool", "faded", "noir", "teal_orange", "vibrant", "warm"}
     for shared in ("warm", "noir", "faded", "vibrant"):
@@ -462,6 +459,7 @@ def test_core_ease_routes_through_directed():
 
 def test_multilayer_drift_uses_shared_depth():
     import inspect as _inspect
+
     from nomorals.media.motion_studio import kenburns as KB
     src = _inspect.getsource(KB.multilayer_drift)
     assert "estimate_depth" in src

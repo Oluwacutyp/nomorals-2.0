@@ -1,6 +1,5 @@
 """Wave 166: designcraft parity composition."""
-from nomorals.tools.designcraft import (
-    designcraft_query, format_designcraft_query)
+from nomorals.tools.designcraft import designcraft_query, format_designcraft_query
 
 
 def _runner(calls):

@@ -8,15 +8,12 @@ stubbed; the wiring — verbs, gates, jobs, buttons — is real.
 import json
 import time
 from datetime import datetime
-from pathlib import Path
 from types import SimpleNamespace
-from unittest import mock
 
 import pytest
 
 from nomorals.community.groups import GroupStore, control_cgroup
 from tests.frozen_clock import MIDDAY_TS, FrozenClock
-
 
 # ── harness ──────────────────────────────────────────────────────────────
 
@@ -175,9 +172,8 @@ def test_health_report_names_real_stats(tmp_path):
 
 
 def test_quiet_gate_holds_overnight_and_sends_by_day(tmp_path):
-    from nomorals.community.groups import (
-        _quiet_hours_assess, _control_quiet)
     from nomorals.community.group_extras import should_send_quiet
+    from nomorals.community.groups import _control_quiet, _quiet_hours_assess
 
     ctx, chat = _ctx(tmp_path), _chat()
     gid = _new_group(ctx, chat)
@@ -374,8 +370,7 @@ def test_party_next_track_plays_audio_and_groups_stay_separate(tmp_path):
 
 def test_digest_tick_publishes_busy_group_and_watermarks(tmp_path,
                                                          monkeypatch):
-    from nomorals.community.groups import (
-        run_themed_group_digest_tick_once)
+    from nomorals.community.groups import run_themed_group_digest_tick_once
 
     ctx, chat = _ctx(tmp_path), _chat()
     gid = _new_group(ctx, chat)
@@ -450,8 +445,7 @@ def test_digest_tick_small_hours_posts_count_at_morning_tick(tmp_path,
 
 
 def test_digest_tick_skips_quiet_group(tmp_path):
-    from nomorals.community.groups import (
-        run_themed_group_digest_tick_once)
+    from nomorals.community.groups import run_themed_group_digest_tick_once
 
     ctx, chat = _ctx(tmp_path), _chat()
     gid = _new_group(ctx, chat)
@@ -490,7 +484,6 @@ def test_lyric_video_preset_and_grade_reach_renderer(monkeypatch):
 
 
 def test_lyric_video_buttons_offer_every_preset_and_grade(monkeypatch):
-    from nomorals.media.picklist import PickCache
 
     rt = _media_handler()
     chat = SimpleNamespace(platform="telegram", chat_id="12345")
@@ -881,8 +874,7 @@ def test_party_tool_request_and_next(tmp_path):
 
 
 def test_party_job_ensure_is_idempotent():
-    from nomorals.community.party_jobs import (
-        PARTY_JOB, ensure_party_job)
+    from nomorals.community.party_jobs import PARTY_JOB, ensure_party_job
 
     class _Sched:
         def __init__(self):
@@ -959,8 +951,7 @@ def test_devon_fm_tick_skips_without_config(tmp_path):
 # ── digest job ensure ────────────────────────────────────────────────────
 
 def test_digest_job_ensure_is_idempotent():
-    from nomorals.community.groups import (
-        THEMED_DIGEST_JOB, ensure_themed_group_digest_job)
+    from nomorals.community.groups import THEMED_DIGEST_JOB, ensure_themed_group_digest_job
 
     class _Sched:
         def __init__(self):

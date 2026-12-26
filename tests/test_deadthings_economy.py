@@ -20,14 +20,19 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from nomorals.community.group_exchange import (
-    EXCHANGE_DEFAULTS, GemExchange, gem_forward_estate,
-    gem_reverse_game, render_gem_purses,
+    GemExchange,
+    gem_forward_estate,
+    gem_reverse_game,
+    render_gem_purses,
 )
 from nomorals.community.token_economy import TokenEconomy
 from nomorals.games import achievements as ach
 from nomorals.games import economy as game_econ
 from nomorals.games.reward_ladder import (
-    apply_reward, prestige_badges, prestige_line, prestige_title,
+    apply_reward,
+    prestige_badges,
+    prestige_line,
+    prestige_title,
     reward_for,
 )
 from nomorals.games.titles import TitleStore, unlock_title_for_achievement

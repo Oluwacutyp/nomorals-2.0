@@ -23,7 +23,6 @@ import zipfile
 
 from nomorals.documents import (
     Document,
-    DocumentComparison,
     DocumentError,
     DocumentIndex,
     Section,
@@ -33,7 +32,6 @@ from nomorals.documents import (
     detect_format,
     diff_documents,
     extract_text_tables,
-    full_text,
     keyphrases,
     keywords,
     new_document,
@@ -43,13 +41,11 @@ from nomorals.documents import (
     ocr_pdf_hocr,
     ocr_pdf_words,
     parse_bytes,
-    parse_path,
     render_html,
     render_markdown,
     render_terminal,
     score_table,
     similarity,
-    summarize,
     summarize_abstractive,
     summarize_query,
     summarize_sections,
@@ -62,8 +58,6 @@ from nomorals.documents import (
     to_html,
     to_json,
     to_markdown,
-    to_pdf,
-    to_text,
     word_diff,
 )
 
@@ -490,8 +484,8 @@ class TestIndexUpgrades(unittest.TestCase):
             self.index.facet("nope")
 
     def test_save_load_round_trip(self) -> None:
-        import tempfile
         import os
+        import tempfile
         path = os.path.join(tempfile.mkdtemp(), "idx.db")
         self.index.save(path)
         loaded = DocumentIndex.load(path)

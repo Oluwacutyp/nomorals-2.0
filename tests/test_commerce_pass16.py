@@ -98,8 +98,7 @@ class ExplicitChatPathPinTests(unittest.TestCase):
 
     def test_money_not_public(self):
         """/money stays off the public command list (owner-only gate)."""
-        from nomorals.social.chat.control import (
-            PUBLIC_COMMANDS, caller_may_run)
+        from nomorals.social.chat.control import PUBLIC_COMMANDS, caller_may_run
         self.assertNotIn("money", PUBLIC_COMMANDS)
         self.assertTrue(caller_may_run("money", True))
         self.assertFalse(caller_may_run("money", False))

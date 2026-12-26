@@ -1,9 +1,12 @@
 """Wave 136: compress_query + /v1/devon/compress. Local fixtures only."""
-from types import SimpleNamespace
 import zipfile
+from types import SimpleNamespace
+
 import pytest
+
 from nomorals.api.devon_endpoints import DevonEndpoints, HttpError
 from nomorals.tools.compress import compress_query, format_compress_query
+
 
 def ctx(tmp): return SimpleNamespace(settings=SimpleNamespace(workspace_dir=str(tmp)))
 

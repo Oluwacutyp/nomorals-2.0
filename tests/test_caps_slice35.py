@@ -41,7 +41,6 @@ tools +1 (probe ports).
 
 from __future__ import annotations
 
-import importlib
 import json
 import os
 import subprocess
@@ -74,7 +73,6 @@ from tests.caps_census import (  # noqa: E402
     CAPS_UNLIMITED,
     EXPECTED_AREAS,
 )
-
 
 # ── registry completeness ────────────────────────────────────────────
 
@@ -390,8 +388,7 @@ def test_media_defaults_unified_to_twenty():
     no separate rationale, so the settings value wins."""
     import inspect
 
-    from nomorals.social.chat.telegram import (
-        TelegramAdapter, TelegramBotAdapter)
+    from nomorals.social.chat.telegram import TelegramAdapter, TelegramBotAdapter
     from nomorals.social.chat.two_bots import TwoBotConfig
 
     assert inspect.signature(

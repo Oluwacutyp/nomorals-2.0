@@ -19,7 +19,6 @@
 
 from __future__ import annotations
 
-import os
 import time
 
 import pytest
@@ -27,10 +26,9 @@ import pytest
 from nomorals.core.correlation import correlation_context
 from nomorals.core.events import global_bus
 from nomorals.core.oversight import is_oversight_target
-from nomorals.core.process_isolation import fork_supported, run_isolated
 from nomorals.core.policy import CapabilitySet
+from nomorals.core.process_isolation import fork_supported, run_isolated
 from nomorals.tools.registry import ToolRegistry
-
 
 # ── 1. idempotency: tool version binding ──────────────────────────────
 

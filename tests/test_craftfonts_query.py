@@ -1,8 +1,7 @@
 """Wave 167: craftfonts parity composition."""
 from pathlib import Path
 
-from nomorals.tools.craftfonts import (
-    craftfonts_query, format_craftfonts_query)
+from nomorals.tools.craftfonts import craftfonts_query, format_craftfonts_query
 
 _FIXTURES = Path(__file__).resolve().parent / "fixtures" / "craftfonts"
 _HEBREW_SHA = ("671951828bd5c95db818e5bb12dcea2d0c0dda00311888522"

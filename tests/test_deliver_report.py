@@ -267,7 +267,6 @@ class DeliverReportTests(unittest.TestCase):
                               sender=lambda *a, **k: {})
 
     def test_real_send_edge_with_fake_gateway(self) -> None:
-        from nomorals.tools.filesend import send_file
 
         ctx = _context()
         ctx.extras = {"gateway": FakeGateway()}
@@ -405,7 +404,11 @@ class ChatWiringTests(unittest.TestCase):
 
     def test_control_details_and_catalog_cover_deliver(self) -> None:
         from nomorals.social.chat.control import (
-            COMMAND_DETAILS, LIST_GROUPS, help_text, list_catalog)
+            COMMAND_DETAILS,
+            LIST_GROUPS,
+            help_text,
+            list_catalog,
+        )
 
         self.assertIn("deliver", COMMAND_DETAILS)
         self.assertTrue(any("deliver" in cmds for _, cmds in LIST_GROUPS))

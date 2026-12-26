@@ -16,6 +16,7 @@ from PIL import Image, ImageDraw
 from nomorals.media_edit import cv_ops as C
 from nomorals.media_edit import images as IM
 
+
 def _needs_cv2():
     try:
         import cv2  # noqa: F401

@@ -18,7 +18,10 @@ from nomorals.characters import Character, CharacterStore
 from nomorals.characters import dialogue as dialogue_mod
 from nomorals.characters import processing as processing_mod
 from nomorals.characters.failures import (
-    clear_failures, failure_count, format_failures, recent_failures,
+    clear_failures,
+    failure_count,
+    format_failures,
+    recent_failures,
     record_failure,
 )
 

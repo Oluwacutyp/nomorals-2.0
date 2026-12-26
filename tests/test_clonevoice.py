@@ -9,7 +9,7 @@ import unittest
 import wave
 from unittest import mock
 
-from nomorals.voice.catalogue import VoiceCatalogue, default_catalogue
+from nomorals.voice.catalogue import VoiceCatalogue
 
 
 def _write_ref_wav(path):
@@ -288,7 +288,6 @@ class PersistenceRoundtripTests(unittest.TestCase):
     def test_xtts_backend_receives_speaker_wav(self):
         """The XTTS synthesize path gets the cloned reference audio."""
         from nomorals.voice.catalogue import VoiceCatalogue
-        from nomorals.voice import tts as tts_mod
 
         tmp = tempfile.mkdtemp(prefix="voices_xtts_")
         wav = _write_ref_wav(os.path.join(tmp, "src.wav"))

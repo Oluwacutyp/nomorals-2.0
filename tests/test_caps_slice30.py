@@ -53,8 +53,6 @@ from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
-
 from nomorals.core.limits import cap_value, registered_caps
 from nomorals.tools.core_surfaces import CAP_OWNER_MODULES, caps_data
 
@@ -124,7 +122,6 @@ from tests.caps_census import (  # noqa: E402
     CAPS_UNLIMITED,
     EXPECTED_AREAS,
 )
-
 
 # ── registry completeness ────────────────────────────────────────────
 
@@ -243,9 +240,9 @@ def test_kv_scan_cap_at_zero(monkeypatch):
     """KV scan page: 5 keys, cap 2 returns 2, cap 0 returns all 5;
     the document-store backend's namespaces listing caps the same
     way (3 namespaces, cap 2 sees 2, cap 0 sees all 3)."""
+    from nomorals.storage import kv as kv_mod
     from nomorals.storage.db import Database
     from nomorals.storage.kv import KVStore
-    from nomorals.storage import kv as kv_mod
 
     db = Database(":memory:")
     db.migrate()
@@ -310,8 +307,8 @@ def test_parity_max_reported_at_zero():
 def test_router_telemetry_error_len_at_zero(monkeypatch):
     """Plan-error text: clipped to 500 by default, to the lowered
     cap when set, kept whole at 0."""
-    from nomorals.storage.db import Database
     from nomorals.storage import router_telemetry
+    from nomorals.storage.db import Database
 
     db = Database(":memory:")
     db.migrate()
@@ -330,8 +327,8 @@ def test_router_telemetry_error_len_at_zero(monkeypatch):
 def test_share_journal_cap_at_zero(monkeypatch, tmp_path):
     """Share journal: 5 receipts, cap 2 keeps 2 (in memory and on
     disk), cap 0 keeps all 5."""
-    from nomorals.storage.share import ShareStore
     from nomorals.storage import share as share_mod
+    from nomorals.storage.share import ShareStore
 
     store = ShareStore(home=str(tmp_path))
     for i in range(5):
@@ -354,8 +351,8 @@ def test_share_journal_cap_at_zero(monkeypatch, tmp_path):
 def test_db_inline_restart_guard_at_zero(monkeypatch):
     """Inline-restart guard: 3 restarts in the window blocks the
     next one at the default 3; at 0 the guard is gone."""
-    from nomorals.storage.db import Database
     from nomorals.storage import db as db_mod
+    from nomorals.storage.db import Database
 
     db = Database(":memory:")
     now = time.monotonic()

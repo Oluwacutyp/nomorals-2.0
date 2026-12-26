@@ -9,10 +9,12 @@ import pytest
 from nomorals.api.devon_endpoints import DevonEndpoints, HttpError
 from nomorals.core.errors import ToolError
 from nomorals.tools import connectors as conn_tool
-from nomorals.tools.connectors import (ConnectorRegistry,
-                                       connectors_is_write,
-                                       connectors_query,
-                                       format_connectors_query)
+from nomorals.tools.connectors import (
+    ConnectorRegistry,
+    connectors_is_write,
+    connectors_query,
+    format_connectors_query,
+)
 
 
 class _Resp:

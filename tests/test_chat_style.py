@@ -2,7 +2,7 @@
 
 import unittest
 
-from nomorals.social.chat.style import section, cmd, cta, bar, escape
+from nomorals.social.chat.style import bar, cmd, cta, escape, section
 
 
 class StyleTests(unittest.TestCase):
@@ -32,18 +32,21 @@ class StyleTests(unittest.TestCase):
 class ParseModeTests(unittest.TestCase):
     def test_telegram_honors_parse_mode(self):
         import inspect
+
         from nomorals.social.chat.telegram import TelegramBotAdapter
         sig = inspect.signature(TelegramBotAdapter.send)
         self.assertIn("parse_mode", sig.parameters)
 
     def test_gateway_threads_parse_mode(self):
         import inspect
+
         from nomorals.social.chat.gateway import ChatGateway
         sig = inspect.signature(ChatGateway.send)
         self.assertIn("parse_mode", sig.parameters)
 
     def test_base_signature(self):
         import inspect
+
         from nomorals.social.chat.base import ChatAdapter
         sig = inspect.signature(ChatAdapter.send)
         self.assertIn("parse_mode", sig.parameters)

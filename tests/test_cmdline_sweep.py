@@ -28,7 +28,6 @@ from pathlib import Path
 from unittest import mock
 
 from nomorals.cmdline import (
-    CLI_ALIASES,
     _COMMANDS,
     _canonical_command,
     _cli_overview,
@@ -36,8 +35,8 @@ from nomorals.cmdline import (
     _parser,
     _suggest_command,
     register_command,
+    style,
 )
-from nomorals.cmdline import style
 from nomorals.cmdline.commands.completion import _collect
 from nomorals.cmdline.dispatch import _CommandSpec
 
@@ -151,8 +150,8 @@ class SuggestCommandTests(unittest.TestCase):
     def test_unknown_command_message(self):
         # End-to-end through _dispatch with stubbed settings/config.
         # load_settings is imported inside _dispatch, so patch its source.
-        from nomorals.cmdline import dispatch as d
         import nomorals.core.config as cfg
+        from nomorals.cmdline import dispatch as d
 
         args = argparse.Namespace(command="stauts", config=None,
                                   log_level="CRITICAL")

@@ -23,7 +23,6 @@ from nomorals.datasci import (
     DatasetNotFound,
     DataWorkspace,
     ExportError,
-    LoadError,
     PlotError,
     QueryError,
     render_plot,

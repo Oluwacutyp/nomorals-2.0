@@ -76,6 +76,7 @@ def test_upstream_named_not_faked():
 
 def test_legacy_deals_shape_kept():
     import asyncio
+
     from nomorals.tools.deals import deals
     out = asyncio.run(deals("scan", query="phone", _engine=_Engine()))
     assert out["results_count"] == 12 and len(out["results"]) == 12

@@ -11,8 +11,6 @@ import time
 import unittest
 from typing import Any
 
-from tests.test_search_and_model import _FakeRouter
-
 from nomorals.agents.context import build_context
 from nomorals.agents.power import power_mode_for
 from nomorals.agents.search.deep import (
@@ -26,6 +24,7 @@ from nomorals.agents.search.engine import SearchEngine
 from nomorals.core.config import load_settings
 from nomorals.core.errors import ToolError
 from nomorals.core.policy import Capability, CapabilitySet
+from tests.test_search_and_model import _FakeRouter
 
 YEAR = time.localtime().tm_year
 

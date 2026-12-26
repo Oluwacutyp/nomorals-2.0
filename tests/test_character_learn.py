@@ -8,15 +8,20 @@ default unchanged, tool `learned` action, NM_HOME independence, and
 to_dict shape stability.
 """
 import json
-import os
 
 import pytest
 
 from nomorals.characters import Character, CharacterStore
 from nomorals.characters.learn import (
-    LearnStore, attach, detach, get_handle,
-    score_candidates, pick_best, extract_features,
-    DEFAULT_WEIGHTS, MAX_ENTRIES, SESSION_GRADES,
+    DEFAULT_WEIGHTS,
+    MAX_ENTRIES,
+    LearnStore,
+    attach,
+    detach,
+    extract_features,
+    get_handle,
+    pick_best,
+    score_candidates,
 )
 
 

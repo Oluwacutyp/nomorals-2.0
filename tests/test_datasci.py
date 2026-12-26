@@ -7,7 +7,6 @@ import unittest
 from pathlib import Path
 
 from nomorals.datasci import (
-    DataSciError,
     DatasetExists,
     DatasetNotFound,
     DataWorkspace,

@@ -1,6 +1,5 @@
 """Test ContextEngine memory integration."""
 import unittest
-from types import SimpleNamespace
 
 from nomorals.context.engine import ContextEngine
 

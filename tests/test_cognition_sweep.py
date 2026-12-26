@@ -30,7 +30,6 @@ from nomorals.cognition import (
 from nomorals.cognition.failure_kb import guidance_for
 from nomorals.cognition.representation import RepresentationLedger
 
-
 # ── helpers ──────────────────────────────────────────────────────────────
 
 def make_store(tmp_path, name="cog.db"):

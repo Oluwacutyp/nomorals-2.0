@@ -1,6 +1,5 @@
 """Offline tests for conversational story characters (#105)."""
 
-import pytest
 
 from nomorals.audio.characters import (
     Character,

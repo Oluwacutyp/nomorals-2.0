@@ -13,7 +13,6 @@ from unittest import mock
 
 from nomorals.tools import captcha as cap
 
-
 # ── fixture pages ────────────────────────────────────────────────────────────
 
 V2_HTML = """
@@ -979,7 +978,6 @@ class BrowserCheckCaptchaTests(unittest.TestCase):
         return sess
 
     def test_check_captcha_stashes_token(self):
-        from nomorals.tools import browser as _bmod
         html = ("<html><body><div class='g-recaptcha' "
                 "data-sitekey='SITEKEY-1'></div></body></html>")
         sess = self._session_with(html)

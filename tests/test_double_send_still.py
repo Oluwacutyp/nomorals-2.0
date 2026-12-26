@@ -41,13 +41,11 @@ from nomorals.agents.partner.failures import clear_failures, recent_failures
 from nomorals.agents.partner_runtime import PartnerRuntime
 from nomorals.social.chat.base import (
     ChatKind,
-    ChatRef,
 )
 from nomorals.social.chat.gateway import ChatGateway
 from tests.test_double_send_apps import (
     BOT_TG_ID,
     OWNER_TG_ID,
-    PERSONAL_BOT_TG_ID,
     TG_GROUP_KEY_USER,
     TgBotAdapter,
     TgUserAdapter,
@@ -62,7 +60,6 @@ from tests.test_double_send_apps import (
     _texts,
     _tg_group_msg,
     _uniq_id,
-    shared_claims_file,
 )
 from tests.test_double_send_sweep import _bot_dm_answer
 

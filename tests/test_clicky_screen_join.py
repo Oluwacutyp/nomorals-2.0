@@ -25,7 +25,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from nomorals.computer import loop, provision  # noqa: E402
+from nomorals.computer import provision  # noqa: E402
 from nomorals.computer.screen_join import (  # noqa: E402
     click_point,
     drive_click,

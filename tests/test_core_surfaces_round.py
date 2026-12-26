@@ -131,8 +131,7 @@ class SurfacesTest(unittest.TestCase):
         self.assertIn("`/core explain llm.provider`", text)
 
     def test_context_data_budget_preview(self):
-        from nomorals.tools.core_surfaces import (context_data,
-                                                  format_context_reply)
+        from nomorals.tools.core_surfaces import context_data, format_context_reply
         data = context_data("budget")
         self.assertTrue(data["ok"])
         self.assertAlmostEqual(sum(data["allocations"].values()), 1.0,
@@ -143,8 +142,7 @@ class SurfacesTest(unittest.TestCase):
         self.assertIn("`/context`", format_context_reply(data))
 
     def test_organs_data(self):
-        from nomorals.tools.core_surfaces import (format_organs_reply,
-                                                  organs_data)
+        from nomorals.tools.core_surfaces import format_organs_reply, organs_data
         data = organs_data("list")
         self.assertTrue(data["ok"], data)
         self.assertGreater(data["counts"]["wired"], 0)

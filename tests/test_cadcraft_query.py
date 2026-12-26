@@ -7,8 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from nomorals.api.devon_endpoints import DevonEndpoints, HttpError
-from nomorals.tools.cadcraft import (
-    cadcraft_query, format_cadcraft_query)
+from nomorals.tools.cadcraft import cadcraft_query, format_cadcraft_query
 
 
 def _home(tmp_path):

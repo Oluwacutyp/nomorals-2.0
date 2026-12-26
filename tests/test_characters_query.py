@@ -1,7 +1,9 @@
 """Wave 146: characters parity composition."""
 from nomorals.tools.characters import (
-    CHARACTERS_QUERY_ACTIONS, characters_query,
-    format_characters_query)
+    CHARACTERS_QUERY_ACTIONS,
+    characters_query,
+    format_characters_query,
+)
 
 
 def _organ(action, target="", text="", n=1):

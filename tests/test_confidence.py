@@ -1,19 +1,15 @@
 """Calibrated confidence UX (build-map #34) — all offline."""
 import json
 
-import pytest
-
 from nomorals.agents.confidence import (
+    HIGH_THRESHOLD,
+    VERY_LOW_THRESHOLD,
     Confidence,
     assess_confidence,
     format_with_confidence,
-    HIGH_THRESHOLD,
-    MEDIUM_THRESHOLD,
-    VERY_LOW_THRESHOLD,
 )
 from nomorals.agents.orchestration.loop import AgenticLoop, LoopResult
 from nomorals.agents.orchestration.tools import ToolAdapter
-
 
 # ── assess_confidence ────────────────────────────────────────────────
 

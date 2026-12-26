@@ -307,8 +307,7 @@ class DeliveryOutcomeTests(unittest.TestCase):
 
 class NotifyHonestyTests(unittest.TestCase):
     def _run_notify(self, ctx, gw, arg="10"):
-        from nomorals.agents.partner.runtime_schedule import (
-            RuntimeScheduleMixin)
+        from nomorals.agents.partner.runtime_schedule import RuntimeScheduleMixin
         stub = SimpleNamespace(context=ctx, gateway=gw)
         return RuntimeScheduleMixin._control_notify(stub, arg)
 
