@@ -30,10 +30,11 @@ Honesty rules, mirroring the parity-wave query compositions
 * ``status``/``home`` touch nothing — no provider construction
   that opens a socket, no store.
 
-Wiring (brain tool registration + registry census, chat verb,
-HTTP endpoint) is the follow-on claim; this slice is the
-composition those doors will delegate to, so every door answers
-identically by construction.
+Doors delegate to this composition so every door answers
+identically by construction: the HTTP door landed in slice 2
+(``GET /v1/devon/places``), the brain tool registers below
+(``register`` — read-only ``net.out``, declared needs-brain
+False), and chat verb / CLI remain follow-on claims.
 """
 
 from __future__ import annotations
@@ -42,7 +43,8 @@ import math
 import os
 from typing import Any
 
-__all__ = ["places_query", "format_places_query", "CATEGORIES"]
+__all__ = ["register", "places_query", "format_places_query",
+           "CATEGORIES"]
 
 # Category -> the OSM search term composed with the place/near
 # text.  Aliases collapse to one canonical category so every
@@ -291,3 +293,83 @@ def format_places_query(result: dict[str, Any]) -> str:
         lines.append(f"…more available (offset "
                      f"{result['offset'] + result['count']})")
     return "\n".join(lines)
+
+
+def register(registry: Any) -> None:
+    """Brain door: one read-only ``places`` tool over places_query.
+
+    Capability is the maximum the tool can exercise —
+    ``net.out`` for the policy-permitted OSM federation search,
+    exactly as the sports/streaming parity tools declare it.
+    There is no audience field in the registry; visibility and
+    dispatch ride the caller's capability grant.  Booking-shaped
+    actions stay on this same rung so the composition's
+    ``spend_gate`` refusal surfaces identically instead of a
+    capability denial masking it — no spend path exists here.
+    """
+    from ..core.policy import Capability
+
+    @registry.register(
+        "places",
+        description=(
+            "Food, hotels and places search over the keyless "
+            "OpenStreetMap federation (Nominatim/Overpass). "
+            "Plain words: 'restaurants in Lekki', 'hotels in "
+            "Lagos', 'pharmacy near Ikeja', 'groceries near "
+            "home'. Actions: status/home, search (category "
+            "and/or query, near place), or a category action "
+            "food|cafe|hotel|grocery|pharmacy|place. Every "
+            "result names its source rung; rating, price, "
+            "opening hours and availability are unknown from "
+            "OSM and stay unknown, never invented. Live search "
+            "runs only when owner policy "
+            "NM_MAPS_GEOCODE_FEDERATION permits the federation; "
+            "policy off answers not_configured by name. "
+            "Search only: booking, reserving and ordering "
+            "refuse spend_gate (separate claim with the finance "
+            "gate and a confirm flow). No silent default city: "
+            "a search without query or near refuses."
+        ),
+        capability=Capability.NET_OUT,
+        needs_brain=False,
+        read_only=True,
+        annotations={"idempotent": True, "open_world": True},
+        parameters={
+            "action": "str — status|home|search|food|cafe|hotel|"
+                      "grocery|pharmacy|place (default status); "
+                      "book|reserve|order refuse spend_gate",
+            "query": "str — search text, e.g. a place or hotel name",
+            "category": "str — food|cafe|hotel|grocery|pharmacy|"
+                        "place (aliases like restaurants/hotels "
+                        "collapse to the canonical category)",
+            "near": "str — place to search in/near, e.g. Lekki; "
+                    "no default city is assumed",
+            "limit": "int — page size 1-50 (default 10)",
+            "offset": "int — paging offset (default 0)",
+        },
+        examples=["restaurants in Lekki",
+                  "hotels in Lagos",
+                  "pharmacy near Ikeja",
+                  "groceries near Surulere"],
+    )
+    def places_tool(action: str = "status", query: str = "",
+                    category: str = "", near: str = "",
+                    limit: int = 10, offset: int = 0,
+                    **unknown: Any) -> dict[str, Any]:
+        # Unknown arguments refuse by name, mirroring
+        # places_query — and ``provider`` in particular is never
+        # brain-suppliable: an injected provider would bypass
+        # the owner-policy federation gate, so it is an unknown
+        # argument here even though the composition accepts it
+        # from trusted in-process callers (tests, doors).
+        if not isinstance(action, str):
+            return places_query(action, query=query,
+                                category=category, near=near,
+                                limit=limit, offset=offset)
+        if unknown:
+            return _bad(action.strip().lower() or "status",
+                        "unknown argument(s): "
+                        + ", ".join(sorted(unknown)))
+        return places_query(action, query=query,
+                            category=category, near=near,
+                            limit=limit, offset=offset)

@@ -94,6 +94,19 @@ EXPECTED_ALIAS_LIKE_METADATA = {}
 # from the measured 1186-name list (run 51821261828 on
 # f214d89, artifact 17862791323; base list re-hashes to
 # fa26ce54...) plus that one name, 1187 names.
+# 6b places brain door adds exactly places (1187 -> 1188): the
+# hash below is deliberately NOT recomputed in that stacked
+# change — its authoring environment could not fetch the
+# measured 1187-name artifact list (GitHub API-key helper only;
+# artifact zip download is a redirect the helper refuses), and
+# inventing a hash from an unmeasured list would fake the
+# identity pin. Owed at retarget to main, before merge: run
+# this measurement, diff the registry-measurement.txt artifact
+# name list against the previous artifact to prove the only
+# addition is places, then update EXPECTED_TOOL_NAMES_SHA256
+# from that measured 1188-name list in the same reviewed
+# change. Needs-brain hash is unchanged (places declares
+# needs_brain=False).
 EXPECTED_TOOL_NAMES_SHA256 = (
     "d5a0fe2013d172904d83777d23ad1a78734e4025d7d71c1a055178ab5e412173")
 EXPECTED_NEEDS_BRAIN_NAMES_SHA256 = (

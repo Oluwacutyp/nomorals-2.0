@@ -123,7 +123,12 @@ from __future__ import annotations
 #: tempnumber, sports tools, all declared needs_brain=False).
 #: 1187 after Wave-1 shoob parity (+ card_arena tool, declared
 #: needs_brain=False, graph dimensions author-declared).
-TOOL_CENSUS = 1187
+#: 1188 after 6b places brain door (+ places tool, declared
+#: needs_brain=False, read-only net.out over places_query;
+#: stacked on the #424 composition + #428 HTTP door — recount
+#: owed at retarget/rebase, second-to-land against every other
+#: census-moving claim).
+TOOL_CENSUS = 1188
 
 #: Tools whose derived needs-brain flag is set, same registry.
 #: Slice 42 fixed the voice_status derivation (it used to raise
@@ -171,8 +176,11 @@ NEEDS_BRAIN_CENSUS = 83
 #: undeclared ceiling unchanged (1186 - 8 - 11 = 1167).
 #: Card-arena parity: +1 declared-False (11 -> 12), undeclared
 #: ceiling unchanged (1187 - 8 - 12 = 1167).
+#: Places brain door: +1 declared-False (12 -> 13), undeclared
+#: ceiling unchanged (1188 - 8 - 13 = 1167); needs-brain census
+#: still 83 (places makes no model call).
 NEEDS_BRAIN_DECLARED_TRUE = 8
-NEEDS_BRAIN_DECLARED_FALSE = 12
+NEEDS_BRAIN_DECLARED_FALSE = 13
 NEEDS_BRAIN_DERIVED_TRUE_CEILING = 75
 NEEDS_BRAIN_UNDECLARED_CEILING = 1167
 
@@ -229,12 +237,18 @@ NEEDS_BRAIN_UNDECLARED_CEILING = 1167
 #: declared count +1 (idempotency 13 -> 14) and every unknown
 #: ceiling unchanged; surfaces declared 1 + derived 1186
 #: (1105 brain + 81 internal).
+#: Places brain door (1188 tools): places follows the
+#: sports/streaming parity shape — parameters schema + net.out
+#: derive inputs/outputs/cost/latency/surfaces (1106 brain + 81
+#: internal derived surfaces) and the idempotent annotation
+#: declares idempotency (14 -> 15); every unknown ceiling
+#: unchanged.
 GRAPH_DECLARED = {
     "inputs": 1,
     "outputs": 1,
     "cost": 1,
     "latency": 1,
-    "idempotency": 14,
+    "idempotency": 15,
     "surfaces": 1,
 }
 GRAPH_UNKNOWN_CEILING = {
