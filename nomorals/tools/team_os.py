@@ -84,6 +84,18 @@ default ``~/.nomorals/team_os.json``):
   injected seam they still require, and planning upgrades no
   proof. ``delivery_ack_remediation_verify`` re-derives the plan
   and names drift. Pure reads; neither mutates or saves.
+- ack remediation execution: ``delivery_ack_remediation_execute``
+  executes only the plan steps marked requires_authorization
+  whose action kind is replay-shaped and whose delivery_key
+  still names a dead letter, through the bounded replay
+  engine and a sender injected in code under strict-boolean
+  authorization; a supplied plan must hash-verify and
+  re-derive first, every other step is skipped named with
+  its dead-letter entry intact (HTTP has no seam), and an
+  ack is evidence never the finding fixed -- the receipt
+  carries a post-execution re-audit and fixed is never
+  claimed. ``delivery_ack_remediation_execute_verify``
+  re-derives the receipt and current audit, naming drift.
 
 Reads vs writes, truthfully declared: ``snapshot`` / ``train`` /
 ``verify`` / ``members`` / ``lanes`` / ``decisions`` never mutate and
@@ -5715,6 +5727,328 @@ def _delivery_ack_remediation_verify(state, params, now):
                           "nothing"}
 
 
+# ------------------------------------------- ack remediation execute
+# Execution successor to the remediation plan. Only steps the
+# plan marked requires_authorization, whose action kind is
+# replay-shaped and whose delivery_key still names a dead
+# letter, are executed -- through the existing bounded replay
+# engine and therefore only through a sender callable
+# injected in code, under strict-boolean authorization for
+# this batch. Every other step is skipped named, never faked:
+# quarantine/downgrade/identity/sequence/secret steps are
+# operator work, and HTTP (no seam) skips every replay step
+# with its dead-letter entry intact. A supplied plan must
+# hash-verify and re-derive against current state before
+# anything executes. An ack arriving during execution is
+# reported as ack evidence, never as the finding fixed: the
+# receipt carries a post-execution re-audit and fixed is
+# never claimed. Verify re-derives the receipt hash and the
+# current audit and names drift.
+
+REMEDIATION_EXECUTE_SCHEMA = \
+    "team-os-delivery-ack-remediation-execution/1"
+MAX_REMEDIATION_EXECUTE_ATTEMPTS = 32
+_EXECUTABLE_ACTION_KINDS = ("await_or_replay_ack",
+                            "resend_missing_chunks",
+                            "dead_letter_triage")
+_EXECUTE_OUTCOMES = (
+    "executed_ack_verified_delivered",
+    "executed_fixture_ack_not_live",
+    "executed_ack_received_not_applied",
+    "executed_handed_off_ack_pending",
+    "executed_still_dead_lettered",
+    "executed_status_named",
+    "covered_by_prior_step",
+    "skipped_not_executable_named",
+    "skipped_no_dead_letter_named",
+    "skipped_sender_not_injected",
+    "skipped_recipient_not_member",
+    "skipped_replay_cap_reached",
+    "skipped_envelope_not_tracked",
+    "skipped_secret_shaped_payload",
+    "skipped_attempt_cap",
+    "failed_named")
+
+
+def _execute_outcome(delivery):
+    status = delivery.get("status")
+    proof = delivery.get("proof_level")
+    if status == "delivered" and proof == "applied_by_peer":
+        return "executed_ack_verified_delivered"
+    if status == "delivered":
+        return "executed_fixture_ack_not_live"
+    if status == "received_not_applied":
+        return "executed_ack_received_not_applied"
+    if status in ("handed_off", "pending_ack",
+                  "pending_retry", "pending"):
+        return "executed_handed_off_ack_pending"
+    if status == "dead_lettered":
+        return "executed_still_dead_lettered"
+    return "executed_status_named"
+
+
+def _delivery_ack_remediation_execute(state, params, now):
+    _strict_authorized(params)
+    supplied = params.get("remediation")
+    if supplied is not None:
+        supplied = _object_param(supplied, "remediation")
+        secret = _secret_shaped(supplied)
+        if secret:
+            raise TeamOSError(
+                f"secret-shaped remediation plan refused "
+                f"({secret}); nothing was executed",
+                "unauthorized")
+        check = _delivery_ack_remediation_verify(
+            state, params, now)
+        if not check["verified"]:
+            raise TeamOSError(
+                "supplied remediation plan does not verify "
+                "against current state ("
+                + ",".join(check["mismatches"])
+                + "); nothing was executed", "conflict")
+    # Execute the re-derived plan, never supplied step fields.
+    plan = _delivery_ack_remediation_plan(state, params, now)
+    delivery = _delivery_state(state, create=True)
+    outcomes, executed_keys = [], {}
+    attempts = 0
+    for step in plan["steps"]:
+        row = {"step_id": step["step_id"],
+               "finding_kind": step["finding_kind"],
+               "action_kind": step["action_kind"],
+               "delivery_key": step["delivery_key"],
+               "recipient": step["recipient"],
+               "channel": step["channel"],
+               "outcome": None, "status": None,
+               "proof_level": None, "evidence_class": None,
+               "error_kind": None}
+        key = step["delivery_key"]
+        if not step["requires_authorization"] or \
+                step["action_kind"] not in \
+                _EXECUTABLE_ACTION_KINDS:
+            row["outcome"] = "skipped_not_executable_named"
+        elif key in executed_keys:
+            row["outcome"] = "covered_by_prior_step"
+            row.update(executed_keys[key])
+        elif not key or key not in delivery["dead_letters"]:
+            row["outcome"] = "skipped_no_dead_letter_named"
+        elif attempts >= MAX_REMEDIATION_EXECUTE_ATTEMPTS:
+            row["outcome"] = "skipped_attempt_cap"
+        else:
+            entry = delivery["dead_letters"][key]
+            channel = entry.get("channel")
+            # Preflight seam/member/cap/envelope/secret so a
+            # letter that cannot run keeps its entry instead
+            # of being popped into pending by the engine.
+            if _seam_for(params.get("_delivery_sender"),
+                         channel) is None:
+                row["outcome"] = "skipped_sender_not_injected"
+            elif entry.get("recipient") not in \
+                    state["members"]:
+                row["outcome"] = \
+                    "skipped_recipient_not_member"
+            elif entry.get("replay_count", 0) >= \
+                    MAX_DEAD_LETTER_REPLAYS:
+                row["outcome"] = "skipped_replay_cap_reached"
+            else:
+                outbound = _find_outbound(
+                    state, entry.get("sender"),
+                    entry.get("stream"), entry.get("sequence"))
+                if outbound is None or outbound["envelope"][
+                        "envelope_hash"] != entry.get(
+                        "envelope_hash"):
+                    row["outcome"] = \
+                        "skipped_envelope_not_tracked"
+                elif _secret_shaped(
+                        outbound["envelope"].get("payload")):
+                    row["outcome"] = \
+                        "skipped_secret_shaped_payload"
+                else:
+                    attempts += 1
+                    try:
+                        replayed = _delivery_replay(
+                            state,
+                            {**params, "delivery_key": key,
+                             "authorized": True}, now)
+                    except TeamOSError as exc:
+                        row["outcome"] = "failed_named"
+                        row["error_kind"] = exc.kind
+                    else:
+                        record = replayed["delivery"]
+                        row["outcome"] = _execute_outcome(
+                            record)
+                        row["status"] = record.get("status")
+                        row["proof_level"] = record.get(
+                            "proof_level")
+                        row["evidence_class"] = record.get(
+                            "evidence_class")
+                    executed_keys[key] = {
+                        "status": row["status"],
+                        "proof_level": row["proof_level"],
+                        "evidence_class":
+                            row["evidence_class"],
+                        "error_kind": row["error_kind"]}
+        outcomes.append(row)
+    post_audit = _delivery_ack_audit(state, params, now)
+    counts: dict[str, int] = {}
+    for row in outcomes:
+        counts[row["outcome"]] = \
+            counts.get(row["outcome"], 0) + 1
+    executed = sum(1 for row in outcomes
+                   if row["outcome"].startswith("executed_"))
+    skipped = sum(1 for row in outcomes
+                  if row["outcome"].startswith("skipped_"))
+    if not outcomes:
+        verdict = "execution_none"
+    elif executed and not skipped and not counts.get(
+            "failed_named"):
+        verdict = "execution_all_attempted"
+    elif executed:
+        verdict = "execution_partial"
+    else:
+        verdict = "execution_none_attempted"
+    core = {
+        "schema": REMEDIATION_EXECUTE_SCHEMA,
+        "executed_at": now,
+        "plan_hash": plan["plan_hash"],
+        "plan_verdict": plan["verdict"],
+        "audit_hash_before": plan["audit_hash"],
+        "params": {"audit_params":
+                   plan["params"]["audit_params"],
+                   "max_steps": plan["params"]["max_steps"]},
+        "summary": {
+            "steps": len(outcomes), "attempts": attempts,
+            "executed": executed, "skipped": skipped,
+            "failed": counts.get("failed_named", 0),
+            "outcome_counts": counts,
+            "post_audit_verdict": post_audit["verdict"],
+            "post_audit_findings":
+                len(post_audit["findings"])},
+        "outcomes": outcomes, "verdict": verdict,
+        "post_audit_hash": post_audit["audit_hash"],
+        "fixed_claimed": False}
+    execution_hash = _hash(core)
+    lines = ["# Team sync ack remediation execution", "",
+             f"- verdict: `{verdict}`",
+             f"- executed: {executed}  skipped: {skipped}  "
+             f"failed: {counts.get('failed_named', 0)}",
+             f"- post_audit_verdict: "
+             f"`{post_audit['verdict']}` "
+             f"({len(post_audit['findings'])} finding(s))",
+             f"- execution_hash: `{execution_hash}`", ""]
+    for row in outcomes[:50]:
+        lines.append(
+            "- {sid} {action} {who}: {outcome}".format(
+                sid=row["step_id"], action=row["action_kind"],
+                who=html.escape(str(row["recipient"] or "-"))
+                .replace("|", "\\|"),
+                outcome=row["outcome"]))
+    if len(outcomes) > 50:
+        lines.append(f"- ... {len(outcomes) - 50} more "
+                     "outcomes in JSON")
+    lines.append("")
+    lines.append("Skipped steps were not faked and keep "
+                 "their dead-letter entries; an ack is "
+                 "evidence, not the finding fixed -- "
+                 "re-audit before claiming remediation.")
+    return {**core, "execution_hash": execution_hash,
+            "digest_markdown": "\n".join(lines),
+            "outcome_vocabulary": list(_EXECUTE_OUTCOMES),
+            "proof_note": "execution proof follows the "
+                          "delivery ladder; fixture != live, "
+                          "handed_off != delivered, ack != "
+                          "fixed, delivered requires a peer "
+                          "ack and fixed requires a clean "
+                          "re-audit"}
+
+
+def _delivery_ack_remediation_execute_verify(state, params,
+                                             now):
+    supplied = _object_param(params.get("execution"),
+                             "execution")
+    if not isinstance(supplied, dict) or supplied.get(
+            "schema") != REMEDIATION_EXECUTE_SCHEMA:
+        raise TeamOSError(
+            f"execution must be a "
+            f"{REMEDIATION_EXECUTE_SCHEMA} object from "
+            "delivery_ack_remediation_execute")
+    secret = _secret_shaped(supplied)
+    if secret:
+        raise TeamOSError(
+            f"secret-shaped execution receipt refused "
+            f"({secret})", "unauthorized")
+    core_fields = ("schema", "executed_at", "plan_hash",
+                   "plan_verdict", "audit_hash_before",
+                   "params", "summary", "outcomes",
+                   "verdict", "post_audit_hash",
+                   "fixed_claimed")
+    supplied_core = {field: supplied.get(field)
+                     for field in core_fields}
+    mismatches = []
+    try:
+        self_hash_ok = supplied.get("execution_hash") == \
+            _hash(supplied_core)
+    except (TypeError, ValueError):
+        self_hash_ok = False
+    if not self_hash_ok:
+        mismatches.append("execution_hash_mismatch")
+    outcomes = supplied.get("outcomes")
+    if not isinstance(outcomes, list) or any(
+            not isinstance(row, dict)
+            or row.get("outcome") not in _EXECUTE_OUTCOMES
+            for row in outcomes):
+        mismatches.append("outcome_vocabulary_mismatch")
+        outcomes = outcomes if isinstance(outcomes, list) \
+            else []
+    if supplied.get("fixed_claimed") is not False:
+        mismatches.append("fixed_claimed_mismatch")
+    recorded = supplied.get("params") or {}
+    audit_params = recorded.get("audit_params") or {}
+    if not isinstance(recorded, dict) or not isinstance(
+            audit_params, dict):
+        raise TeamOSError("execution params malformed")
+    replay_params = {
+        "recipient": audit_params.get("recipient") or "",
+        "channel": audit_params.get("channel") or "",
+        "envelope_hash": audit_params.get(
+            "envelope_hash") or "",
+        "sequence": audit_params.get("sequence") or 0,
+        "ack_timeout_seconds": audit_params.get(
+            "ack_timeout_seconds") or 0,
+        "stale_after_seconds": audit_params.get(
+            "stale_after_seconds") or 0,
+        "recipients": audit_params.get(
+            "expected_targets") or []}
+    if not isinstance(supplied.get("executed_at"),
+                      (int, float)) or isinstance(
+            supplied.get("executed_at"), bool):
+        raise TeamOSError("execution executed_at malformed")
+    # Re-derive at the recorded execution time: the audit
+    # hash binds audited_at, so a later clock alone is not
+    # drift; state change since execution is.
+    current_audit = _delivery_ack_audit(
+        state, replay_params,
+        float(supplied["executed_at"]))
+    if current_audit["audit_hash"] != supplied.get(
+            "post_audit_hash"):
+        mismatches.append("audit_changed_since_execution")
+    return {"verified": not mismatches,
+            "mismatches": mismatches,
+            "execution_hash": supplied.get("execution_hash"),
+            "verdict": supplied.get("verdict"),
+            "post_audit_hash": supplied.get(
+                "post_audit_hash"),
+            "current_audit_hash":
+                current_audit["audit_hash"],
+            "current_audit_verdict": current_audit["verdict"],
+            "current_audit_findings":
+                len(current_audit["findings"]),
+            "fixed_claimed": False,
+            "proof_note": "verify re-derives the receipt "
+                          "hash and the current audit; it "
+                          "executes, sends and mutates "
+                          "nothing, and ack != fixed"}
+
+
 _LEGACY_STATES = {
     "open": "active", "in_progress": "active", "active": "active",
     "claimed": "active", "waiting": "blocked", "blocked": "blocked",
@@ -5992,6 +6326,14 @@ _PLAIN = (
     (re.compile(r"^(?:verify sync ack remediation plan|"
                 r"verify ack remediation plan)$"),
      "delivery_ack_remediation_verify", {}),
+    # Plain words can never authorize execution either.
+    (re.compile(r"^(?:execute sync ack remediation|"
+                r"execute ack remediation|"
+                r"run sync ack remediation)$"),
+     "delivery_ack_remediation_execute", {}),
+    (re.compile(r"^(?:verify sync ack remediation execution|"
+                r"verify ack remediation execution)$"),
+     "delivery_ack_remediation_execute_verify", {}),
     # Plain words can never authorize a send: this routes to the
     # delivery action, which refuses without strict-boolean
     # authorization and an injected sender seam.
@@ -6045,6 +6387,7 @@ def _plain(query: str) -> tuple[str, dict[str, Any]]:
         "'sync retry plan', 'sync delivery status', "
         "'sync dead letters', 'plan sync delivery', 'sync ack audit', "
         "'sync ack remediation plan', "
+        "'execute sync ack remediation', "
         "'claim <title> for <member>', "
         "'heartbeat <lane> by <member>', "
         "'block <lane> on ci by <member>: <detail>', "
@@ -6066,6 +6409,8 @@ _ACTIONS = {
     "transport_mark_sent": _transport_mark_sent,
     "delivery_deliver": _delivery_deliver,
     "delivery_replay": _delivery_replay,
+    "delivery_ack_remediation_execute":
+        _delivery_ack_remediation_execute,
     "migrate_claims": _migrate_claims,
 }
 
@@ -6082,7 +6427,8 @@ TRANSPORT_READ_ACTIONS = ("transport_status",
                           "delivery_ack_audit",
                           "delivery_ack_audit_verify",
                           "delivery_ack_remediation_plan",
-                          "delivery_ack_remediation_verify")
+                          "delivery_ack_remediation_verify",
+                          "delivery_ack_remediation_execute_verify")
 _TRANSPORT_READS = {
     "transport_status": _transport_status,
     "transport_retry_plan": _transport_retry_plan,
@@ -6097,6 +6443,8 @@ _TRANSPORT_READS = {
         _delivery_ack_remediation_plan,
     "delivery_ack_remediation_verify":
         _delivery_ack_remediation_verify,
+    "delivery_ack_remediation_execute_verify":
+        _delivery_ack_remediation_execute_verify,
 }
 READ_ACTIONS = ("snapshot", "train", "verify", "members", "lanes",
                 "decisions") + TRANSPORT_READ_ACTIONS
@@ -6149,6 +6497,7 @@ def team_os(action: str = "snapshot", query: str = "",
             delivery_key: str = "", envelope_hash: str = "",
             stale_after_seconds: int = 0, audit: Any = None,
             remediation: Any = None, max_steps: int = 0,
+            execution: Any = None,
             delivery_sender: Any = None,
             delivery_ack_waiter: Any = None,
             delivery_clock: Any = None,
@@ -6206,6 +6555,12 @@ def team_os(action: str = "snapshot", query: str = "",
                       "delivery_ack_remediation_plan",
                   "verify_ack_remediation_plan":
                       "delivery_ack_remediation_verify",
+                  "ack_remediation_execute":
+                      "delivery_ack_remediation_execute",
+                  "execute_ack_remediation":
+                      "delivery_ack_remediation_execute",
+                  "verify_ack_remediation_execution":
+                      "delivery_ack_remediation_execute_verify",
                   "claim_migration": "migrate_claims"}.get(
                       action, action)
         moment = _now(now)
@@ -6248,6 +6603,7 @@ def team_os(action: str = "snapshot", query: str = "",
                   "audit": audit,
                   "remediation": remediation,
                   "max_steps": max_steps,
+                  "execution": execution,
                   # Injected seams are Python-caller only; they
                   # never ride JSON, receipts, or the endpoint.
                   "_delivery_sender": delivery_sender,
@@ -6365,7 +6721,14 @@ def register(registry: Any) -> None:
             "repair, rotate secret; executes nothing, "
             "resend/replay steps still require strict "
             "authorization + injected seam, hash receipt + "
-            "verify re-derivation), and "
+            "verify re-derivation), ack remediation "
+            "execution of only the authorized replay-shaped "
+            "dead-letter steps through the injected seam "
+            "under strict authorization (supplied plan "
+            "hash-verified first, other steps skipped named "
+            "with entries intact, HTTP skips for lack of a "
+            "seam, ack is evidence never the finding fixed, "
+            "post-execution re-audit in the receipt), and "
             "legacy claim "
             "migration (import/sync/migration require a named member "
             "known to the board unless dry_run). "
@@ -6377,7 +6740,8 @@ def register(registry: Any) -> None:
             "'handover <lane> to <member> by <member>', 'pack sync "
             "snapshot', 'sync transport status', 'sync "
             "delivery status', 'sync dead letters', "
-            "'sync ack audit', 'sync ack remediation plan'. "
+            "'sync ack audit', 'sync ack remediation plan', "
+            "'execute sync ack remediation'. "
             "It "
             "coordinates claims and emits work; it does not execute "
             "lanes or merge PRs."
@@ -6407,6 +6771,10 @@ def register(registry: Any) -> None:
                 Capability.DB_READ,
             "delivery_ack_remediation_verify":
                 Capability.DB_READ,
+            "delivery_ack_remediation_execute":
+                Capability.DB_WRITE,
+            "delivery_ack_remediation_execute_verify":
+                Capability.DB_READ,
         },        needs_brain=False,
         annotations={"idempotent": False, "open_world": False},
         metadata={"graph": {
@@ -6426,7 +6794,8 @@ def register(registry: Any) -> None:
                         "team.sync-delivery",
                         "team.dead-letter",
                         "team.ack-audit",
-                        "team.ack-remediation-plan"],
+                        "team.ack-remediation-plan",
+                        "team.ack-remediation-execution"],
             "cost": ["local"],
             "latency": ["local"],
             "idempotency": "false",
@@ -6440,6 +6809,7 @@ def register(registry: Any) -> None:
                       "sync_board|transport_pack|"
                       "transport_receive|transport_mark_sent|"
                       "delivery_deliver|delivery_replay|"
+                      "delivery_ack_remediation_execute|"
                       "migrate_claims (writes) | "
                       "snapshot|train|verify|members|lanes|"
                       "decisions|transport_status|"
@@ -6449,7 +6819,8 @@ def register(registry: Any) -> None:
                       "delivery_ack_audit|"
                       "delivery_ack_audit_verify|"
                       "delivery_ack_remediation_plan|"
-                      "delivery_ack_remediation_verify "
+                      "delivery_ack_remediation_verify|"
+                      "delivery_ack_remediation_execute_verify "
                       "(pure reads) | plain",
             "query": "str — plain words for action=plain",
             "member": "str — acting member name (required for "
@@ -6553,6 +6924,10 @@ def register(registry: Any) -> None:
             "max_steps": "int — remediation step cap "
                          "1..512 (0 = 128), truncation "
                          "named, refused not clamped",
+            "execution": "object|JSON — supplied ack "
+                         "remediation execution receipt "
+                         "(delivery_ack_remediation_"
+                         "execute_verify re-derives it)",
         },
         examples=["status board", "who is idle", "export board",
                   "diff board", "sync board dry run",
@@ -6561,6 +6936,7 @@ def register(registry: Any) -> None:
                   "sync dead letters", "plan sync delivery",
                   "sync ack audit",
                   "sync ack remediation plan",
+                  "execute sync ack remediation",
                   "render board as markdown",
                   "render board as html",
                   "claim ci queue audit for Striker",
@@ -6606,7 +6982,8 @@ def register(registry: Any) -> None:
                      stale_after_seconds: int = 0,
                      audit: Any = None,
                      remediation: Any = None,
-                     max_steps: int = 0) -> dict[str, Any]:
+                     max_steps: int = 0,
+                     execution: Any = None) -> dict[str, Any]:
         return team_os(            action=action, query=query, member=member, lane=lane,
             title=title, department=department,
             departments=departments, files=files,
@@ -6637,4 +7014,4 @@ def register(registry: Any) -> None:
             envelope_hash=envelope_hash,
             stale_after_seconds=stale_after_seconds,
             audit=audit, remediation=remediation,
-            max_steps=max_steps)
+            max_steps=max_steps, execution=execution)
