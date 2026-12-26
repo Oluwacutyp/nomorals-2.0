@@ -25,7 +25,7 @@ from nomorals.agents.partner.runtime_robot import RuntimeRobotMixin
 CASES = [
     ("nomorals.tools.kinect", "kinect_query", "_control_kinect",
      "status", "hardware_mesh.kinect"),
-    ("nomorals.tools.mesh", "mesh_sync", "_control_mesh",
+    ("nomorals.tools.mesh", "mesh_query", "_control_mesh",
      "nodes", "hardware_mesh.mesh"),
     ("nomorals.tools.hub_server", "hub_server_sync", "_control_hubserver",
      "status", "hardware_mesh.hubserver"),

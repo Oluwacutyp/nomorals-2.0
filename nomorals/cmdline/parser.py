@@ -10014,7 +10014,8 @@ def _build_cmd_mesh_221(sub: Any, _shared: dict[str, Any]) -> None:
     """Parser wiring for: mesh."""
     mesh = sub.add_parser("mesh", aliases=CLI_ALIASES["mesh"],
         help="device mesh: nodes, presence, task dispatch",
-        description=("nm mesh nodes [--all|--suspect] [--json] [--hub]\n"
+        description=("nm mesh status|home|actions|errors [--json]\n"
+                     "nm mesh nodes [--all|--suspect] [--json] [--hub]\n"
                      "nm mesh register <name> [--platform P] "
                      "[--capabilities a,b] [--labels k=v,..] [--hub]\n"
                      "nm mesh heartbeat <node-id> [--hub]\n"

@@ -152,7 +152,8 @@ TOOL_SPEC = {
 def _home(home: str | Path | None = None,
           environ: Mapping[str, str] | None = None) -> Path:
     env = os.environ if environ is None else environ
-    raw = str(home or env.get("NM_HOME") or "~/.nomorals")
+    raw = str(home or "").strip() or str(
+        env.get("NM_HOME") or "").strip() or "~/.nomorals"
     return Path(raw).expanduser()
 
 
@@ -173,7 +174,10 @@ def parse_peers(raw: Any) -> dict[str, str]:
     if raw is None or raw == "":
         return {}
     if isinstance(raw, Mapping):
-        items = [(str(k), str(v)) for k, v in raw.items()]
+        if any(not isinstance(k, str) or not isinstance(v, str)
+               for k, v in raw.items()):
+            raise ValueError("peer spec must map strings to strings")
+        items = list(raw.items())
     elif isinstance(raw, (list, tuple)):
         items = []
         for entry in raw:
@@ -255,11 +259,15 @@ def persist_peers(peers: Mapping[str, str],
                   environ: Mapping[str, str] | None = None) -> Path:
     """Atomically persist the peer registry (schema + timestamp)."""
     path = peers_path(home, environ)
+    if path.is_symlink():
+        raise ValueError("refusing to persist peers through a symlink")
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {"schema": COMPOSITION_SCHEMA,
                "updated_at": time.time(),
                "peers": parse_peers(dict(peers))}
     tmp = path.with_name(path.name + ".tmp")
+    if tmp.is_symlink():
+        raise ValueError("refusing to persist peers through a symlink")
     tmp.write_text(json.dumps(payload, indent=2, sort_keys=True),
                    encoding="utf-8")
     tmp.replace(path)  # atomic rename: readers never see a torn file

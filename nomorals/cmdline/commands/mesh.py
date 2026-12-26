@@ -82,16 +82,46 @@ def _parse_json_arg(raw: str, what: str) -> Any:
         raise ValueError(f"invalid JSON for {what}: {exc}") from exc
 
 
+def _mesh_query(context: Any, words: list[str], action: str,
+                **kwargs: Any) -> dict[str, Any]:
+    """Delegate to the composed mesh_query (wave 216): the CLI,
+    brain tool, chat verb and endpoint share one organ surface.
+    ``--hub``/``--hub-url`` select the remote hub; a configured
+    hub URL in settings does too (legacy CLI behaviour)."""
+    import os
+    from ...tools.mesh import mesh_query
+    hub_url = (_flag(words, "--hub-url") or "").strip()
+    if "--hub" in words and not hub_url:
+        settings = getattr(context, "settings", None)
+        hub_cfg = getattr(settings, "hub", None)
+        configured = (getattr(hub_cfg, "url", "") or "").strip()
+        if not configured and not (
+                os.environ.get("NM_HUB_URL") or "").strip():
+            return {"ok": False, "error_kind": "bad_input",
+                    "error": "mesh: --hub needs a hub URL — set "
+                             "NM_HUB_URL or pass --hub-url <url>"}
+    return mesh_query(action, context=context, hub_url=hub_url,
+                      limit=1000, **kwargs)
+
+
+def _mesh_fail(out: dict[str, Any], prefix: str = "mesh") -> int:
+    print(f"{prefix}: {out.get('error') or 'failed'}",
+          file=sys.stderr)
+    return 2 if out.get("error_kind") == "bad_input" else 1
+
+
 def _cmd_mesh(args: Any, context: Any) -> int:
-    """Route ``nm mesh <verb>``."""
+    """Route ``nm mesh <verb>`` through mesh_query."""
     words = list(getattr(args, "task", None) or [])
     if not words:
-        print("usage: nm mesh nodes [--all|--suspect] [--json] [--hub]\n"
+        print("usage: nm mesh status|home|actions|errors [--json]\n"
+              "       nm mesh nodes [--all|--suspect] [--json] [--hub]\n"
               "       nm mesh serve [--host H] [--port P]  (start the device hub)\n"
               "       nm mesh register <name> [--platform P] "
               "[--capabilities a,b] [--labels k=v,..] [--hub]\n"
-              "       nm mesh heartbeat <node-id> [--hub]\n"
-              "       nm mesh deregister <node-id>\n"
+              "       nm mesh heartbeat <node-id> [--hub] | "
+              "deregister <node-id> | node <node-id>\n"
+              "       nm mesh labels <node-id> --labels k=v,..\n"
               "       nm mesh dispatch <task-type> [--target NODE] "
               "[--capabilities a,b] [--labels k=v] [--priority N] "
               "[--delay S] [--dedupe KEY] [--expire S] "
@@ -100,285 +130,305 @@ def _cmd_mesh(args: Any, context: Any) -> int:
               "       nm mesh complete <job-id> [--result JSON] [--hub]\n"
               "       nm mesh fail <job-id> [--error MSG] [--no-retry] [--hub]\n"
               "       nm mesh cancel <job-id> | result <job-id> | "
-              "wait <job-id> [--timeout S]\n"
+              "wait <job-id> [--timeout S] | progress <job-id>\n"
+              "       nm mesh task-heartbeat <job-id> <node-id>\n"
               "       nm mesh stats [--json] | dead [--json] | "
-              "retry-dead <job-id>\n"
+              "retry-dead <job-id> | live|orphans [--json]\n"
               "       nm mesh pending [--node ID] [--json]\n"
-              "       nm mesh prune [--stale-after SEC] [--retarget]\n"
+              "       nm mesh prune [--stale-after SEC] [--retarget] | "
+              "retarget [--to NODE] | reclaim | reap\n"
+              "       nm mesh peers [--probe] [--json]\n"
               "       nm mesh shard [health|qa|speed|demo|learning] [--json]\n"
-              "       nm mesh shard peers [--add node=url|--remove node] [--json]\n"
-              "       nm mesh shard status|attach [--peers node=url,..] [--node ID] [--json]\n"
-              "       nm mesh shard submit <key> [--json-payload '{}'] [--owner] [--json]\n"
-              "       nm mesh shard get <key> | ownership | membership [--json]\n"
-              "       nm mesh shard rebalance [--force shard=node,..] | retry-outbox [--json]\n"
+              "       nm mesh shard peers|status|attach|submit|get|"
+              "ownership|membership|rebalance|retry-outbox "
+              "[--peers node=url,..] [--json]\n"
               "       nm mesh department [health|qa|speed|learning] [--json]\n"
-              "  --hub uses the remote hub (NM_HUB_URL) instead of the local database.",
+              "  --hub uses the remote hub (NM_HUB_URL) instead of "
+              "the local database.",
               file=sys.stderr)
         return 2
-    verb = words[0]
+    verb = words[0].lower()
     as_json = bool(getattr(args, "json", False))
     if verb in ("shard", "department"):
         return _cmd_mesh_department(words, as_json, context)
     if verb == "serve":
-        # Start the device hub: mesh + sync endpoints for remote devices.
-        # This machine's database becomes the shared rendezvous point —
-        # point phones/laptops at it with NM_HUB_URL.
         return _cmd_mesh_serve(context, words)
+
+    def emit(out: dict[str, Any]) -> None:
+        print(json.dumps(out, indent=2, default=str))
+
+    def num(flag: str, cast: Any, default: Any = None) -> Any:
+        raw = _flag(words, flag)
+        if raw is None:
+            return default
+        try:
+            return cast(raw)
+        except ValueError:
+            raise ValueError(f"{flag} must be a number") from None
+
     try:
-        t = _transport(context, words)
+        if verb in ("status", "home", "actions", "errors",
+                    "department-status"):
+            action = ("department" if verb == "department-status"
+                      else verb)
+            out = _mesh_query(
+                context, words, action,
+                query=words[1] if len(words) > 1
+                and not words[1].startswith("--") else "")
+            if not out.get("ok"):
+                return _mesh_fail(out)
+            emit(out) if as_json else print(out["reply"])
+            return 0
+        if verb == "nodes":
+            action = ("all_nodes" if "--all" in words else
+                      "suspect" if "--suspect" in words else "nodes")
+            out = _mesh_query(context, words, action)
+            if not out.get("ok"):
+                return _mesh_fail(out)
+            nodes = out["nodes"]
+            if as_json:
+                print(json.dumps(nodes, indent=2, default=str))
+            else:
+                if not nodes:
+                    print("no active nodes")
+                for n in nodes:
+                    print(f"{n['node_id'][:8]}  {n['name']}  "
+                          f"({n['platform']})  seen "
+                          f"{n.get('age_seconds', 0):.0f}s ago")
+            return 0
+        if verb == "register":
+            if len(words) < 2:
+                print("usage: nm mesh register <name> "
+                      "[--platform P]", file=sys.stderr)
+                return 2
+            out = _mesh_query(
+                context, words, "register", name=words[1],
+                platform=_flag(words, "--platform") or "",
+                capabilities=_csv_flag(words, "--capabilities")
+                or None,
+                labels=_labels_flag(words) or None)
+            if not out.get("ok"):
+                return _mesh_fail(out, "mesh register")
+            print(out["node"]["node_id"])
+            return 0
+        if verb in ("heartbeat", "deregister", "node"):
+            if len(words) < 2:
+                print(f"usage: nm mesh {verb} <node-id>",
+                      file=sys.stderr)
+                return 2
+            out = _mesh_query(context, words, verb, node=words[1])
+            if not out.get("ok"):
+                return _mesh_fail(out)
+            emit(out) if as_json and verb == "node" else print(
+                out["reply"] if verb == "node" else "ok")
+            return 0
+        if verb == "labels":
+            if len(words) < 2:
+                print("usage: nm mesh labels <node-id> "
+                      "--labels k=v,..", file=sys.stderr)
+                return 2
+            out = _mesh_query(context, words, "labels",
+                              node=words[1],
+                              labels=_labels_flag(words))
+            if not out.get("ok"):
+                return _mesh_fail(out)
+            print(out["reply"])
+            return 0
+        if verb == "dispatch":
+            if len(words) < 2:
+                print("usage: nm mesh dispatch <task-type> "
+                      "[--target NODE]", file=sys.stderr)
+                return 2
+            rest = words[2:]
+            payload: dict[str, Any] = {}
+            raw_args = _flag(rest, "--json-args")
+            if raw_args is not None:
+                payload = _parse_json_arg(raw_args, "--json-args")
+                if not isinstance(payload, dict):
+                    print("--json-args must be a JSON object",
+                          file=sys.stderr)
+                    return 2
+            import socket
+            origin = getattr(context, "device_id", None) \
+                or socket.gethostname()
+            out = _mesh_query(
+                context, words, "dispatch", task_type=words[1],
+                payload=payload, origin_node=origin,
+                target_node=_flag(rest, "--target") or "",
+                priority=num("--priority", int, 0),
+                delay=num("--delay", float, 0.0),
+                max_attempts=num("--max-attempts", int, 5),
+                dedupe_key=_flag(rest, "--dedupe") or "",
+                expire_after=num("--expire", float),
+                target_capabilities=_csv_flag(
+                    rest, "--capabilities") or None,
+                target_labels=_labels_flag(rest) or None)
+            if not out.get("ok"):
+                return _mesh_fail(out, "mesh dispatch")
+            print(out["job_id"])
+            return 0
+        if verb == "poll":
+            if len(words) < 2:
+                print("usage: nm mesh poll <node-id> [--batch N]",
+                      file=sys.stderr)
+                return 2
+            batch = num("--batch", int, 5)
+            if batch < 1:
+                print("--batch must be >= 1", file=sys.stderr)
+                return 2
+            out = _mesh_query(context, words, "poll",
+                              node=words[1], batch=batch)
+            if not out.get("ok"):
+                return _mesh_fail(out)
+            tasks = out["tasks"]
+            if as_json:
+                print(json.dumps(tasks, indent=2, default=str))
+            else:
+                if not tasks:
+                    print("no tasks")
+                for x in tasks:
+                    where = x["target_node"] or "broadcast"
+                    print(f"{x['job_id']}  {x['task_type']}  -> "
+                          f"{where}  (from {x['origin_node']}, "
+                          f"attempt {x['attempts']})")
+            return 0
+        if verb == "complete":
+            if len(words) < 2:
+                print("usage: nm mesh complete <job-id> "
+                      "[--result JSON]", file=sys.stderr)
+                return 2
+            result = None
+            raw = _flag(words, "--result")
+            if raw is not None:
+                result = _parse_json_arg(raw, "--result")
+            out = _mesh_query(context, words, "complete",
+                              job_id=words[1], result=result)
+            if not out.get("ok"):
+                return _mesh_fail(out)
+            print("ok")
+            return 0
+        if verb == "fail":
+            if len(words) < 2:
+                print("usage: nm mesh fail <job-id> "
+                      "[--error MSG] [--no-retry]", file=sys.stderr)
+                return 2
+            out = _mesh_query(
+                context, words, "fail", job_id=words[1],
+                error=_flag(words, "--error") or "",
+                retry="--no-retry" not in words)
+            if not out.get("ok"):
+                return _mesh_fail(out)
+            print("ok")
+            return 0
+        if verb == "task-heartbeat":
+            if len(words) < 3:
+                print("usage: nm mesh task-heartbeat <job-id> "
+                      "<node-id>", file=sys.stderr)
+                return 2
+            out = _mesh_query(context, words, "task_heartbeat",
+                              job_id=words[1], node=words[2])
+            if not out.get("ok"):
+                return _mesh_fail(out)
+            print("ok")
+            return 0
+        if verb in ("cancel", "retry-dead"):
+            if len(words) < 2:
+                print(f"usage: nm mesh {verb} <job-id>",
+                      file=sys.stderr)
+                return 2
+            action = "cancel" if verb == "cancel" else "retry_dead"
+            out = _mesh_query(context, words, action,
+                              job_id=words[1])
+            if not out.get("ok"):
+                word = ("cancelled" if verb == "cancel"
+                        else "replayed")
+                print(f"not {word} ({out.get('error')})")
+                return 1
+            print("cancelled" if verb == "cancel" else "replayed")
+            return 0
+        if verb in ("result", "wait", "progress"):
+            if len(words) < 2:
+                print(f"usage: nm mesh {verb} <job-id>",
+                      file=sys.stderr)
+                return 2
+            kwargs: dict[str, Any] = {"job_id": words[1]}
+            if verb == "wait":
+                kwargs["timeout"] = num("--timeout", float, 30.0)
+            out = _mesh_query(context, words, verb, **kwargs)
+            if not out.get("ok"):
+                if out.get("mesh_code") == "timeout":
+                    print("timed out waiting for task",
+                          file=sys.stderr)
+                    return 1
+                return _mesh_fail(out)
+            value = (out.get("progress") if verb == "progress"
+                     else out.get("result"))
+            print(json.dumps(value, indent=2, default=str)
+                  if as_json or not isinstance(value, str)
+                  else value)
+            return 0
+        if verb in ("stats", "dead", "live", "orphans"):
+            out = _mesh_query(context, words, verb)
+            if not out.get("ok"):
+                return _mesh_fail(out)
+            if verb == "stats":
+                print(json.dumps(out["stats"], indent=2,
+                                 default=str))
+            elif as_json:
+                print(json.dumps(out["tasks"], indent=2,
+                                 default=str))
+            elif not out["tasks"]:
+                print(f"no {verb} tasks" if verb != "dead"
+                      else "no dead-letter tasks")
+            else:
+                for x in out["tasks"]:
+                    print(f"{x['job_id']}  {x['task_type']}  "
+                          f"{x.get('status', '')}")
+            return 0
+        if verb == "pending":
+            node = _flag(words, "--node")
+            out = _mesh_query(context, words, "pending",
+                              node=node or "")
+            if not out.get("ok"):
+                return _mesh_fail(out)
+            count = out["pending_count"]
+            if as_json:
+                print(json.dumps({"node": node, "pending": count}))
+            else:
+                scope = f"node {node}" if node else "all mesh topics"
+                print(f"{count} pending task(s) for {scope}")
+            return 0
+        if verb == "prune":
+            stale = num("--stale-after", float, 1200.0)
+            out = _mesh_query(
+                context, words, "prune", stale_after=stale,
+                retarget=True if "--retarget" in words else None)
+            if not out.get("ok"):
+                return _mesh_fail(out)
+            print(f"pruned {out['pruned']} node(s)")
+            if out.get("retargeted") is not None:
+                print(f"retargeted {out['retargeted']} orphaned "
+                      "task(s) to broadcast")
+            return 0
+        if verb in ("retarget", "reclaim", "reap"):
+            kwargs = ({"to_node": _flag(words, "--to") or ""}
+                      if verb == "retarget" else {})
+            out = _mesh_query(context, words, verb, **kwargs)
+            if not out.get("ok"):
+                return _mesh_fail(out)
+            emit(out) if as_json else print(out["reply"])
+            return 0
+        if verb == "peers":
+            out = _mesh_query(
+                context, words, "peers",
+                probe=True if "--probe" in words else None)
+            if not out.get("ok"):
+                return _mesh_fail(out)
+            emit(out) if as_json else print(out["reply"])
+            return 0
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 2
-    if verb == "nodes":
-        if "--all" in words:
-            nodes = t.all_nodes()
-        elif "--suspect" in words:
-            nodes = t.suspect_nodes()
-        else:
-            nodes = t.active_nodes()
-        if as_json:
-            print(json.dumps([n.to_dict() for n in nodes], indent=2, default=str))
-        else:
-            if not nodes:
-                print("no active nodes")
-            for n in nodes:
-                print(f"{n.node_id[:8]}  {n.name}  ({n.platform})  "
-                      f"seen {n.age:.0f}s ago")
-        return 0
-    if verb == "register":
-        if len(words) < 2:
-            print("usage: nm mesh register <name> [--platform P]", file=sys.stderr)
-            return 2
-        node = t.register(
-            words[1], platform=_flag(words, "--platform") or "",
-            capabilities=_csv_flag(words, "--capabilities") or None,
-            labels=_labels_flag(words) or None)
-        print(node.node_id)
-        return 0
-    if verb == "heartbeat":
-        if len(words) < 2:
-            print("usage: nm mesh heartbeat <node-id>", file=sys.stderr)
-            return 2
-        from ...mesh import NodeUnknown
-        try:
-            t.heartbeat(words[1])
-        except NodeUnknown as exc:
-            print(str(exc), file=sys.stderr)
-            return 1
-        print("ok")
-        return 0
-    if verb == "dispatch":
-        if len(words) < 2:
-            print("usage: nm mesh dispatch <task-type> [--target NODE]",
-                  file=sys.stderr)
-            return 2
-        import socket
-        rest = words[2:]
-        target = _flag(rest, "--target")
-        payload: dict[str, Any] = {}
-        raw_args = _flag(rest, "--json-args")
-        if raw_args is not None:
-            try:
-                payload = _parse_json_arg(raw_args, "--json-args")
-            except ValueError as exc:
-                print(exc, file=sys.stderr)
-                return 2
-            if not isinstance(payload, dict):
-                print("--json-args must be a JSON object", file=sys.stderr)
-                return 2
-        origin = getattr(context, "device_id", None) or socket.gethostname()
-        try:
-            job_id = t.dispatch(
-                words[1], payload, origin_node=origin,
-                target_node=target,
-                priority=int(_flag(rest, "--priority") or 0),
-                delay=float(_flag(rest, "--delay") or 0.0),
-                max_attempts=int(_flag(rest, "--max-attempts") or 5),
-                dedupe_key=_flag(rest, "--dedupe"),
-                expire_after=(float(_flag(rest, "--expire"))
-                              if _flag(rest, "--expire") else None),
-                target_capabilities=(
-                    _csv_flag(rest, "--capabilities") or None),
-                target_labels=_labels_flag(rest) or None)
-        except Exception as exc:  # noqa: BLE001 - console sentence
-            print(f"mesh dispatch: {exc}", file=sys.stderr)
-            return 1
-        print(job_id)
-        return 0
-    if verb == "poll":
-        # Claim tasks for a node: its own topic first, then broadcast
-        # (first poller wins — work-stealing).
-        if len(words) < 2:
-            print("usage: nm mesh poll <node-id> [--batch N]", file=sys.stderr)
-            return 2
-        try:
-            batch = int(_flag(words, "--batch") or 5)
-        except ValueError:
-            print("--batch must be an integer", file=sys.stderr)
-            return 2
-        if batch < 1:
-            print("--batch must be >= 1", file=sys.stderr)
-            return 2
-        try:
-            tasks = t.poll(words[1], batch=batch)
-        except ValueError as exc:
-            print(str(exc), file=sys.stderr)
-            return 2
-        if as_json:
-            print(json.dumps([x.to_dict() for x in tasks], indent=2,
-                             default=str))
-        else:
-            if not tasks:
-                print("no tasks")
-            for x in tasks:
-                where = x.target_node or "broadcast"
-                print(f"{x.job_id}  {x.task_type}  -> {where}  "
-                      f"(from {x.origin_node}, attempt {x.attempts})")
-        return 0
-    if verb == "complete":
-        if len(words) < 2:
-            print("usage: nm mesh complete <job-id> [--result JSON]",
-                  file=sys.stderr)
-            return 2
-        result = None
-        raw = _flag(words, "--result")
-        if raw is not None:
-            try:
-                result = _parse_json_arg(raw, "--result")
-            except ValueError as exc:
-                print(exc, file=sys.stderr)
-                return 2
-        t.complete(words[1], result=result)
-        print("ok")
-        return 0
-    if verb == "fail":
-        if len(words) < 2:
-            print("usage: nm mesh fail <job-id> [--error MSG] [--no-retry]",
-                  file=sys.stderr)
-            return 2
-        t.fail(words[1], error=_flag(words, "--error") or "",
-               retry="--no-retry" not in words)
-        print("ok")
-        return 0
-    if verb == "deregister":
-        if len(words) < 2:
-            print("usage: nm mesh deregister <node-id>", file=sys.stderr)
-            return 2
-        try:
-            t.deregister(words[1])
-        except Exception as exc:  # noqa: BLE001 - console sentence
-            print(str(exc), file=sys.stderr)
-            return 1
-        print("ok")
-        return 0
-    if verb == "cancel":
-        if len(words) < 2:
-            print("usage: nm mesh cancel <job-id>", file=sys.stderr)
-            return 2
-        try:
-            cancelled = t.cancel(words[1])
-        except Exception as exc:  # noqa: BLE001
-            print(str(exc), file=sys.stderr)
-            return 1
-        print("cancelled" if cancelled else "not cancelled "
-              "(already terminal or unknown)")
-        return 0 if cancelled else 1
-    if verb == "result":
-        if len(words) < 2:
-            print("usage: nm mesh result <job-id>", file=sys.stderr)
-            return 2
-        try:
-            result = t.result(words[1])
-        except Exception as exc:  # noqa: BLE001
-            print(str(exc), file=sys.stderr)
-            return 1
-        print(json.dumps(result, indent=2, default=str)
-              if as_json or not isinstance(result, str)
-              else result)
-        return 0
-    if verb == "wait":
-        if len(words) < 2:
-            print("usage: nm mesh wait <job-id> [--timeout S]",
-                  file=sys.stderr)
-            return 2
-        try:
-            timeout = float(_flag(words, "--timeout") or 30.0)
-            result = t.wait_for_result(words[1], timeout=timeout)
-        except TimeoutError:
-            print("timed out waiting for task", file=sys.stderr)
-            return 1
-        except Exception as exc:  # noqa: BLE001
-            print(str(exc), file=sys.stderr)
-            return 1
-        print(json.dumps(result, indent=2, default=str))
-        return 0
-    if verb == "stats":
-        try:
-            stats = t.stats()
-        except Exception as exc:  # noqa: BLE001
-            print(str(exc), file=sys.stderr)
-            return 1
-        print(json.dumps(stats, indent=2, default=str))
-        return 0
-    if verb == "dead":
-        try:
-            dead = t.dead_tasks()
-        except Exception as exc:  # noqa: BLE001
-            print(str(exc), file=sys.stderr)
-            return 1
-        if as_json:
-            print(json.dumps([x.to_dict() for x in dead], indent=2,
-                             default=str))
-        elif not dead:
-            print("no dead-letter tasks")
-        else:
-            for x in dead:
-                print(x.describe())
-        return 0
-    if verb == "retry-dead":
-        if len(words) < 2:
-            print("usage: nm mesh retry-dead <job-id>", file=sys.stderr)
-            return 2
-        try:
-            replayed = t.retry_dead(words[1])
-        except Exception as exc:  # noqa: BLE001
-            print(str(exc), file=sys.stderr)
-            return 1
-        print("replayed" if replayed else "not replayed "
-              "(not in dead-letter queue)")
-        return 0 if replayed else 1
-    if verb == "pending":
-        tasks = getattr(t, "tasks", None)
-        if tasks is None:
-            print("pending: not supported by this transport", file=sys.stderr)
-            return 1
-        node = _flag(words, "--node")
-        count = tasks.pending_count(node)
-        if as_json:
-            print(json.dumps({"node": node, "pending": count}))
-        else:
-            scope = f"node {node}" if node else "all mesh topics"
-            print(f"{count} pending task(s) for {scope}")
-        return 0
-    if verb == "prune":
-        nodes = getattr(t, "nodes", None)
-        if nodes is None:
-            print("prune: not supported by this transport", file=sys.stderr)
-            return 1
-        try:
-            stale_after = float(_flag(words, "--stale-after") or 1200.0)
-        except ValueError:
-            print("--stale-after must be a number (seconds)", file=sys.stderr)
-            return 2
-        removed = nodes.prune(stale_after=stale_after)
-        print(f"pruned {removed} node(s)")
-        if "--retarget" in words:
-            tasks = getattr(t, "tasks", None)
-            if tasks is not None:
-                moved = tasks.retarget_orphans(nodes)
-                print(f"retargeted {moved} orphaned task(s) "
-                      f"to broadcast")
-        return 0
     print(f"unknown mesh verb: {verb}", file=sys.stderr)
     return 2
 

@@ -200,16 +200,22 @@ class RuntimeHardwareMeshMixin:
                       message: Any = None) -> str:
         """Device mesh — nodes, presence, task dispatch.
 
-        /mesh nodes                    presence table
+        /mesh status|home|actions|errors
+        /mesh nodes [all|suspect]      presence table
         /mesh register [name]          register this node
         /mesh heartbeat <node-id>      heartbeat a node
         /mesh dispatch <type> [target] queue a task (JSON payload after --)
         /mesh poll <node-id>           claim tasks for a node
         /mesh pending [node]           queued tasks
+        /mesh dead|live|orphans        task tables
+        /mesh cancel|result|retry-dead <job-id>
         /mesh prune                    drop stale nodes
         /mesh stats                    transport stats
+        /mesh peers                    shard peers
+        Delegates to mesh_query (wave 216) — same organ and
+        plain-words reply as the CLI, brain tool and endpoint.
         """
-        from ...tools.mesh import mesh_sync
+        from ...tools.mesh import mesh_query
 
         parts = (tail or "").split()
         if not parts:
@@ -217,97 +223,54 @@ class RuntimeHardwareMeshMixin:
         verb = parts[0].lower()
         rest = parts[1:]
         try:
+            if verb in ("status", "home", "actions", "errors",
+                        "stats", "peers", "dead", "live",
+                        "orphans", "prune"):
+                out = mesh_query(
+                    verb, query=rest[0] if rest and verb in
+                    ("actions", "errors") else "", limit=1000)
+                return out["reply"]
             if verb == "nodes":
-                result = mesh_sync(action="nodes")
-                if not result.get("ok"):
-                    return f"mesh: {result.get('error')}"
-                nodes = result.get("nodes", [])
-                if not nodes:
-                    return "mesh: no nodes registered yet"
-                lines = ["mesh nodes:"]
-                for node in nodes:
-                    # active_nodes() only returns fresh nodes: presence
-                    # here is "ready" by construction.
-                    lines.append(
-                        f"  {node.get('node_id')}: {node.get('name')} "
-                        f"({node.get('platform') or '?'}) — ready")
-                return "\n".join(lines)
+                action = ("all_nodes" if rest[:1] == ["all"] else
+                          "suspect" if rest[:1] == ["suspect"]
+                          else "nodes")
+                return mesh_query(action, limit=1000)["reply"]
             if verb == "register":
-                result = mesh_sync(action="register",
-                                   node=rest[0] if rest else "devon")
-                if not result.get("ok"):
-                    return f"mesh: {result.get('error')}"
-                node = result.get("node", {})
-                return (f"mesh: registered {node.get('name')} "
-                        f"({node.get('node_id')})")
-            if verb == "heartbeat":
+                return mesh_query(
+                    "register",
+                    name=rest[0] if rest else "devon")["reply"]
+            if verb in ("heartbeat", "deregister", "poll"):
                 if not rest:
                     return self._control_mesh_help()
-                result = mesh_sync(action="heartbeat", node=rest[0])
-                if not result.get("ok"):
-                    return f"mesh: {result.get('error')}"
-                return f"mesh: heartbeat {rest[0]} ok"
+                return mesh_query(verb, node=rest[0],
+                                  limit=1000)["reply"]
             if verb == "dispatch":
                 if not rest:
                     return self._control_mesh_help()
                 payload: dict[str, Any] = {}
-                target = None
+                target = ""
                 if len(rest) > 1 and rest[1] == "--":
                     try:
                         payload = json.loads(" ".join(rest[2:]))
                     except ValueError:
                         return self._control_mesh_help()
+                    if not isinstance(payload, dict):
+                        return self._control_mesh_help()
                 elif len(rest) > 1:
                     target = rest[1]
-                result = mesh_sync(
-                    action="dispatch",
-                    params={"task_type": rest[0], "payload": payload,
-                            "target_node": target})
-                if not result.get("ok"):
-                    return f"mesh: {result.get('error')}"
-                return (f"mesh: dispatched {rest[0]} "
-                        f"(job {result.get('job_id')})")
-            if verb == "poll":
+                return mesh_query(
+                    "dispatch", task_type=rest[0], payload=payload,
+                    target_node=target)["reply"]
+            if verb == "pending":
+                return mesh_query(
+                    "pending", node=rest[0] if rest else "",
+                    limit=1000)["reply"]
+            if verb in ("cancel", "result", "retry-dead",
+                        "progress"):
                 if not rest:
                     return self._control_mesh_help()
-                result = mesh_sync(action="poll", node=rest[0])
-                if not result.get("ok"):
-                    return f"mesh: {result.get('error')}"
-                tasks = result.get("tasks", [])
-                if not tasks:
-                    return f"mesh: no tasks for {rest[0]}"
-                lines = [f"mesh tasks for {rest[0]}:"]
-                for task in tasks:
-                    lines.append(f"  {task.get('job_id')}: "
-                                 f"{task.get('task_type')}")
-                return "\n".join(lines)
-            if verb == "pending":
-                result = mesh_sync(
-                    action="pending",
-                    params={"node": rest[0]} if rest else {})
-                if not result.get("ok"):
-                    return f"mesh: {result.get('error')}"
-                tasks = result.get("tasks", [])
-                if not tasks:
-                    return "mesh: no pending tasks"
-                lines = ["mesh pending:"]
-                for task in tasks:
-                    lines.append(f"  {task.get('job_id')}: "
-                                 f"{task.get('task_type')} "
-                                 f"→ {task.get('target_node') or 'any'}")
-                return "\n".join(lines)
-            if verb == "prune":
-                result = mesh_sync(action="prune")
-                if not result.get("ok"):
-                    return f"mesh: {result.get('error')}"
-                return f"mesh: pruned {result.get('pruned', 0)} stale node(s)"
-            if verb == "stats":
-                result = mesh_sync(action="stats")
-                if not result.get("ok"):
-                    return f"mesh: {result.get('error')}"
-                stats = result.get("stats", {})
-                return "mesh stats:\n" + json.dumps(stats, indent=2,
-                                                    default=str)
+                return mesh_query(
+                    verb.replace("-", "_"), job_id=rest[0])["reply"]
             return self._control_mesh_help()
         except Exception as exc:  # noqa: BLE001 - chat replies, never traces
             record_failure("hardware_mesh.mesh", exc)
@@ -317,9 +280,12 @@ class RuntimeHardwareMeshMixin:
     def _control_mesh_help(self) -> str:
         return (
             "mesh — device mesh (nodes + task queue):\n"
-            "/mesh nodes | register [name] | heartbeat <node-id>\n"
+            "/mesh status | nodes [all|suspect] | register [name] | "
+            "heartbeat <node-id>\n"
             "/mesh dispatch <type> [target] [-- <json-payload>]\n"
-            "/mesh poll <node-id> | pending [node] | prune | stats")
+            "/mesh poll <node-id> | pending [node] | dead | live\n"
+            "/mesh cancel|result|retry-dead <job-id> | prune | "
+            "stats | peers | actions")
 
     # ── hub server: /hubserver ─────────────────────────────────────
     def _control_hubserver(self, tail: str, chat_key: str,

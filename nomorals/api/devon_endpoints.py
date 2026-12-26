@@ -569,6 +569,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/kinect", "devon_kinect"),
     ("GET", "/v1/devon/robot", "devon_robot"),
     ("POST", "/v1/devon/robot", "devon_robot"),
+    ("GET", "/v1/devon/mesh", "devon_mesh"),
+    ("POST", "/v1/devon/mesh", "devon_mesh"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -810,6 +812,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/kinect": "Kinect probe + reads (JSON {action, query, name, index, frames, timeout_ms, limit, offset}; probe POST-only so a frame count and capture timeout never ride a query string and cameras never start from a GET, frames 0 is enumeration-only while timeout_ms 0 is refused and never widened, frames/timeout_ms belong to probe only, no device 404, no SDK for a device read 503, organ failure 502)",
     "GET /v1/devon/robot": "Robot status/home/actions/list/served/map/errors reads paged (?action=list&limit=2&offset=2 | ?action=status&name=<robot> | ?action=map&name=<robot>&width=40; reads create nothing and a missing robot is 404, never a materialised default, simulated drives labelled simulated, provenance the owner's own robot daemons)",
     "POST /v1/devon/robot": "Robot create/drive/stop/start/tick/scan/localize/plan/serve/unserve/blink/battery/attach/detach/drop/export + reads (JSON {action, query, name, m1, m2, seconds, dt, source, session, ranges, depths, fov, max_range, beams, steps, host, port, l1, l2, kind, device, baud, output, width, limit, offset}; writes POST-only so scan ranges, plan steps, a serial device path and an export directory never ride a query string and motors never move from a GET, seconds/max_range/fov/baud 0 refused and never widened while dt 0 and serve port 0 are real, loopback-only control serve, export atomic and symlink-refused with no path echoed, no robot/scan/depth 404, refused plan/serve/symlink 403, no serial hardware 503, organ failure 502)",
+    "GET /v1/devon/mesh": "Mesh status/home/actions/errors/nodes/all_nodes/suspect/node/select/pending/live/dead/orphans/progress/result/stats/ping/peers/shard_status/department reads paged (?action=nodes&limit=2&offset=2 | ?action=node&node=<id> | ?action=result&job_id=<id>; reads create nothing — a missing database is an empty mesh and a missing node/task is 404, presence ready/suspect/gone labelled, provenance the owner's own devices and tasks)",
+    "POST /v1/devon/mesh": "Mesh register/heartbeat/deregister/labels/dispatch/dispatch_many/poll/task_heartbeat/complete/fail/cancel/wait/retry_dead/prune/retarget/reclaim/reap/peer_add/peer_remove/shard_attach/shard_submit/shard_get/shard_ownership/shard_membership/shard_rebalance/shard_retry_outbox + reads (JSON {action, query, node, name, platform, capabilities, labels, info, task_type, payload, payloads, origin_node, target_node, priority, delay, max_attempts, dedupe_key, expire_after, target_capabilities, target_labels, retry_policy, max_depth, batch, wait, lease_seconds, job_id, result, error, retry, lease_token, detail, extend_seconds, stale_after, prune_after, retarget, to_node, hub_url, token, timeout, peers, peer_node, peer_url, probe, key, owner, force_owner, force, limit, offset}; writes POST-only so payloads, results, labels and hub credentials never ride a query string and tasks are never claimed from a GET, priority/delay/wait/timeout 0 are real while batch/max_attempts/expire_after/stale_after 0 are refused and never widened, a bare-string capabilities never char-splits and \"false\" is not a boolean, hub-unsupported actions answer 503 instead of silently dropping labels/dedupe, no node/task 404, auth/stale-lease/terminal 403, hub unreachable/corrupt store 503, organ failure 502)",
     "POST /v1/devon/cadcraft": "Cadcraft create/add/move/rotate/scale/constrain/solve/dimension/draft/render/import/export + reads (JSON {action, source, output, kind, x, y, width, height, radius, text, node, nodes, dx, dy, angle, factor, value, command, params, title, render_width, render_height, limit, offset}; writes POST-only, paths confined to the workspace)",
 }
 
@@ -9560,6 +9564,142 @@ class DevonEndpoints:
                                 or "robot_failed"),
                             str(out.get("error")
                                 or "robot failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_mesh(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 216: composed mesh query; GET reads only
+        # (status/home/actions/errors/nodes/all_nodes/suspect/
+        # node/select/pending/live/dead/orphans/progress/result/
+        # stats/ping/peers/shard_status/department), every
+        # mutation POST-only so payloads, results, labels and
+        # hub credentials never ride a query string and tasks
+        # are never claimed from a GET. Home = NM_HOME or
+        # ~/.nomorals. Validation runs before any database, hub
+        # or peer file is touched; reads create nothing.
+        from types import SimpleNamespace
+        from nomorals.tools.mesh import mesh_is_write, mesh_query
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = {"action", "query", "node", "name", "platform",
+                   "capabilities", "labels", "info", "task_type",
+                   "payload", "payloads", "origin_node",
+                   "target_node", "priority", "delay",
+                   "max_attempts", "dedupe_key", "expire_after",
+                   "target_capabilities", "target_labels",
+                   "retry_policy", "max_depth", "batch", "wait",
+                   "lease_seconds", "job_id", "result", "error",
+                   "retry", "lease_token", "detail",
+                   "extend_seconds", "stale_after", "prune_after",
+                   "retarget", "to_node", "hub_url", "token",
+                   "timeout", "peers", "peer_node", "peer_url",
+                   "probe", "key", "owner", "force_owner", "force",
+                   "limit", "offset"}
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(
+                400, "bad_input",
+                f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None \
+                and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input",
+                            "action must be a string")
+        action = str(raw_action or "status").strip().lower() \
+            .replace("-", "_")
+        if not is_post and mesh_is_write(action):
+            raise HttpError(
+                400, "bad_input",
+                f"mesh {action} is POST-only")
+        if not is_post:
+            content = sorted(set(src) - {
+                "action", "query", "node", "job_id", "limit",
+                "offset", "stale_after", "prune_after"})
+            if content:
+                raise HttpError(
+                    400, "bad_input",
+                    f"{', '.join(content)} is POST-only and never "
+                    "rides a query string")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0),
+                               ("priority", None),
+                               ("max_attempts", None),
+                               ("max_depth", None),
+                               ("batch", None)):
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                fields[name_] = default
+                continue
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                fields[name_] = int(raw)
+            except (TypeError, ValueError):
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name_} must be an integer") from None
+            if isinstance(raw, str) and str(
+                    fields[name_]) != raw.strip().lstrip("+"):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+        for name_ in ("delay", "expire_after", "wait",
+                      "lease_seconds", "extend_seconds",
+                      "stale_after", "prune_after", "timeout"):
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                fields[name_] = None
+                continue
+            if isinstance(raw, bool):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a number")
+            if isinstance(raw, str):
+                try:
+                    fields[name_] = float(raw)
+                except ValueError:
+                    raise HttpError(
+                        400, "bad_input",
+                        f"{name_} must be a number") from None
+            elif isinstance(raw, (int, float)):
+                fields[name_] = raw
+            else:
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a number")
+        for name_ in ("query", "node", "name", "platform",
+                      "task_type", "origin_node", "target_node",
+                      "dedupe_key", "job_id", "error",
+                      "lease_token", "to_node", "hub_url",
+                      "token", "peer_node", "peer_url", "key",
+                      "force_owner"):
+            raw = src.get(name_)
+            if raw is not None and not isinstance(raw, str):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be a string")
+            fields[name_] = raw or ""
+        for name_ in ("capabilities", "labels", "info", "payload",
+                      "payloads", "target_capabilities",
+                      "target_labels", "retry_policy", "result",
+                      "retry", "detail", "retarget", "peers",
+                      "probe", "owner", "force"):
+            if name_ in src:
+                fields[name_] = src.get(name_)
+        home = os.path.expanduser(
+            (os.environ.get("NM_HOME") or "").strip()
+            or "~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(
+            home_path=home))
+        out = mesh_query(action=action, context=context, **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "unavailable": 503,
+                      "upstream": 502}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "mesh_failed"),
+                            str(out.get("error")
+                                or "mesh failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_hashcrack(self, request: Request) -> tuple[int, str, bytes]:

@@ -29,7 +29,7 @@ from ..core.events import Event, global_bus
 from ..core.ids import new_id
 from ..core.logging_setup import get_logger
 from ..storage.db import Database
-from .errors import NodeUnknown
+from .errors import MeshError, NodeUnknown
 
 __all__ = ["MeshNode", "NodeRegistry", "format_nodes_table"]
 
@@ -47,16 +47,56 @@ def _emit(topic: str, data: dict[str, Any]) -> None:
         _log.debug("event %s failed", topic, exc_info=True)
 
 
-def _parse_json_map(raw: Any) -> dict[str, Any]:
-    if not raw:
+def _parse_json_map(raw: Any, what: str = "node field") -> dict[str, Any]:
+    """Parse a stored JSON map. Corrupt bytes are named, never
+    silently read as an empty map (the row is preserved)."""
+    if raw is None or raw == "":
         return {}
     if isinstance(raw, dict):
         return dict(raw)
     try:
         parsed = json.loads(raw)
-    except (ValueError, TypeError):
-        return {}
-    return parsed if isinstance(parsed, dict) else {}
+    except (ValueError, TypeError) as exc:
+        raise MeshError(
+            f"mesh {what} is corrupt (stored bytes preserved)") from exc
+    if not isinstance(parsed, dict):
+        raise MeshError(
+            f"mesh {what} is corrupt: not a JSON object "
+            "(stored bytes preserved)")
+    return parsed
+
+
+def _check_str_list(value: Any, what: str) -> list[str]:
+    if isinstance(value, str) or not isinstance(value, (list, tuple)):
+        raise ValueError(f"{what} must be a list of strings")
+    out = []
+    for item in value:
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(f"{what} entries must be non-blank strings")
+        out.append(item.strip())
+    return out
+
+
+def _check_labels(value: Any, what: str = "labels") -> dict[str, str]:
+    if not isinstance(value, dict):
+        raise ValueError(f"{what} must be an object of string values")
+    out = {}
+    for key, item in value.items():
+        if not isinstance(key, str) or not key.strip() \
+                or not isinstance(item, str):
+            raise ValueError(f"{what} must map strings to strings")
+        out[key.strip()] = item
+    return out
+
+
+def _check_window(value: Any, what: str) -> float:
+    import math
+    if isinstance(value, bool) or not isinstance(value, (int, float)) \
+            or not math.isfinite(value) or value <= 0:
+        raise ValueError(
+            f"{what} must be a positive finite number of seconds "
+            "(0 is refused, never widened)")
+    return float(value)
 
 
 @dataclass
@@ -85,14 +125,30 @@ class MeshNode:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "MeshNode":
         """Rebuild from :meth:`to_dict` output (hub HTTP wire format)."""
-        labels = data.get("labels") or {}
+        if not isinstance(data, dict):
+            raise ValueError("mesh node must be an object")
+        for fname in ("node_id", "name", "platform"):
+            if data.get(fname) is not None and not isinstance(
+                    data.get(fname), str):
+                raise ValueError(f"mesh node {fname} must be a string")
+        caps = data.get("capabilities")
+        info = data.get("info")
+        if info is not None and not isinstance(info, dict):
+            raise ValueError("mesh node info must be an object")
+        for fname in ("last_seen", "created_at"):
+            value = data.get(fname)
+            if value is not None and (isinstance(value, bool)
+                                      or not isinstance(
+                                          value, (int, float))):
+                raise ValueError(f"mesh node {fname} must be a number")
         return cls(
-            node_id=str(data.get("node_id") or ""),
-            name=str(data.get("name") or ""),
-            platform=str(data.get("platform") or ""),
-            capabilities=[str(c) for c in (data.get("capabilities") or [])],
-            labels={str(k): str(v) for k, v in dict(labels).items()},
-            info=dict(data.get("info") or {}),
+            node_id=data.get("node_id") or "",
+            name=data.get("name") or "",
+            platform=data.get("platform") or "",
+            capabilities=([] if caps is None
+                          else _check_str_list(caps, "capabilities")),
+            labels=_check_labels(data.get("labels") or {}),
+            info=dict(info or {}),
             last_seen=float(data.get("last_seen") or 0.0),
             created_at=float(data.get("created_at") or 0.0),
         )
@@ -193,9 +249,10 @@ def format_nodes_table(nodes: list[MeshNode]) -> str:
 class NodeRegistry:
     """Durable registry of mesh nodes."""
 
-    def __init__(self, db: Database) -> None:
+    def __init__(self, db: Database, *, ensure_schema: bool = True) -> None:
         self.db = db
-        self._ensure_schema()
+        if ensure_schema:
+            self._ensure_schema()
 
     def _ensure_schema(self) -> None:
         self.db.execute(
@@ -225,7 +282,19 @@ class NodeRegistry:
         labels: dict[str, str] | None = None,
     ) -> MeshNode:
         """Register a node (idempotent by node_id). Returns the node."""
-        nid = node_id or new_id()
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("node name must be a non-blank string")
+        name = name.strip()
+        if not isinstance(platform, str):
+            raise ValueError("platform must be a string")
+        if node_id is not None and (not isinstance(node_id, str)
+                                    or not node_id.strip()):
+            raise ValueError("node_id must be a non-blank string")
+        if capabilities is not None:
+            capabilities = _check_str_list(capabilities, "capabilities")
+        if labels is not None:
+            labels = _check_labels(labels)
+        nid = node_id.strip() if node_id else new_id()
         now = time.time()
         existing = self.get(nid)
         if existing is not None:
@@ -235,9 +304,7 @@ class NodeRegistry:
             # selector routing for a node that only meant "I'm back".
             new_caps = (existing.capabilities if capabilities is None
                         else capabilities)
-            new_labels = (existing.labels if labels is None
-                          else {str(k): str(v)
-                                for k, v in labels.items()})
+            new_labels = existing.labels if labels is None else labels
             new_platform = platform or existing.platform
             self.db.execute(
                 f"""UPDATE {TABLE}
@@ -254,8 +321,7 @@ class NodeRegistry:
             existing.last_seen = now
             _emit("mesh.node.reregistered", {"node_id": nid, "name": name})
             return existing
-        labels_json = json.dumps(
-            {str(k): str(v) for k, v in (labels or {}).items()})
+        labels_json = json.dumps(labels or {})
         self.db.insert(
             TABLE,
             {
@@ -286,6 +352,10 @@ class NodeRegistry:
         """Record a heartbeat. ``info`` is the NodeStatus-lite payload
         (load, version, queue depth...) stored verbatim. Raises
         NodeUnknown for unregistered nodes."""
+        if not isinstance(node_id, str) or not node_id.strip():
+            raise ValueError("node_id must be a non-blank string")
+        if info is not None and not isinstance(info, dict):
+            raise ValueError("heartbeat info must be an object")
         now = time.time()
         if info is None:
             cur = self.db.execute(
@@ -294,7 +364,7 @@ class NodeRegistry:
         else:
             cur = self.db.execute(
                 f"UPDATE {TABLE} SET last_seen=?, info=? WHERE node_id=?",
-                (now, json.dumps(info, default=str), node_id),
+                (now, json.dumps(info), node_id),
             )
         if cur.rowcount == 0:
             raise NodeUnknown(f"node not registered: {node_id}")
@@ -315,7 +385,7 @@ class NodeRegistry:
         node = self.get(node_id)
         if node is None:
             raise NodeUnknown(f"node not registered: {node_id}")
-        node.labels = {str(k): str(v) for k, v in labels.items()}
+        node.labels = _check_labels(labels)
         self.db.execute(
             f"UPDATE {TABLE} SET labels=? WHERE node_id=?",
             (json.dumps(node.labels), node_id),
@@ -330,7 +400,7 @@ class NodeRegistry:
 
     def list_active(self, stale_after: float = DEFAULT_STALE_AFTER) -> list[MeshNode]:
         """Nodes with a heartbeat newer than ``stale_after`` seconds."""
-        cutoff = time.time() - stale_after
+        cutoff = time.time() - _check_window(stale_after, "stale_after")
         rows = self.db.query(
             f"SELECT * FROM {TABLE} WHERE last_seen >= ? ORDER BY last_seen DESC",
             (cutoff,),
@@ -349,6 +419,8 @@ class NodeRegistry:
         """Nodes in the suspicion window: missed heartbeats long enough to
         stop being *ready*, but not long enough to be *gone*. A suspect
         node refutes the suspicion simply by heartbeating."""
+        stale_after = _check_window(stale_after, "stale_after")
+        prune_after = _check_window(prune_after, "prune_after")
         now = time.time()
         rows = self.db.query(
             f"""SELECT * FROM {TABLE}
@@ -387,7 +459,7 @@ class NodeRegistry:
         threshold: pruning must not delete suspect nodes that may still
         refute.
         """
-        cutoff = time.time() - stale_after
+        cutoff = time.time() - _check_window(stale_after, "stale_after")
         cur = self.db.execute(f"DELETE FROM {TABLE} WHERE last_seen < ?", (cutoff,))
         removed = cur.rowcount
         if removed:
@@ -396,14 +468,38 @@ class NodeRegistry:
 
     @staticmethod
     def _row_to_node(row: Any) -> MeshNode:
-        caps = row["capabilities"]
+        caps_raw = row["capabilities"]
+        if caps_raw in (None, ""):
+            caps: list[str] = []
+        else:
+            try:
+                parsed = json.loads(caps_raw)
+            except (ValueError, TypeError) as exc:
+                raise MeshError(
+                    f"mesh node {row['node_id']} capabilities are "
+                    "corrupt (stored bytes preserved)") from exc
+            try:
+                caps = _check_str_list(parsed, "capabilities")
+            except ValueError as exc:
+                raise MeshError(
+                    f"mesh node {row['node_id']} capabilities are "
+                    "corrupt (stored bytes preserved)") from exc
+        labels_raw = _parse_json_map(
+            row.get("labels"), f"node {row['node_id']} labels")
+        try:
+            labels = _check_labels(labels_raw)
+        except ValueError as exc:
+            raise MeshError(
+                f"mesh node {row['node_id']} labels are corrupt "
+                "(stored bytes preserved)") from exc
         return MeshNode(
             node_id=row["node_id"],
             name=row["name"],
             platform=row["platform"],
-            capabilities=json.loads(caps) if caps else [],
-            labels={str(k): str(v) for k, v in _parse_json_map(row.get("labels")).items()},
-            info=_parse_json_map(row.get("info")),
+            capabilities=caps,
+            labels=labels,
+            info=_parse_json_map(
+                row.get("info"), f"node {row['node_id']} info"),
             last_seen=row["last_seen"],
             created_at=row["created_at"],
         )

@@ -20,6 +20,7 @@ routing, and Flower-lite queue introspection.
 from __future__ import annotations
 
 import json
+import math
 import random
 import time
 from dataclasses import dataclass, field
@@ -169,18 +170,41 @@ class RetryPolicy:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> "RetryPolicy | None":
-        if not data:
+        """Strict: garbage refuses by name instead of silently
+        becoming no policy (a bare string never char-splits)."""
+        if data is None or data == {}:
             return None
-        try:
-            return cls(
-                initial_delay=float(data.get("initial_delay", 1.0)),
-                backoff=float(data.get("backoff", 2.0)),
-                max_delay=float(data.get("max_delay", 600.0)),
-                max_attempts=int(data.get("max_attempts", 5)),
-                non_retryable_errors=[str(e) for e in (data.get("non_retryable_errors") or [])],
-            )
-        except (TypeError, ValueError):
-            return None
+        if not isinstance(data, dict):
+            raise ValueError("retry_policy must be an object")
+        unknown = sorted(set(data) - {"initial_delay", "backoff",
+                                      "max_delay", "max_attempts",
+                                      "non_retryable_errors"})
+        if unknown:
+            raise ValueError(
+                f"unknown retry_policy field(s): {', '.join(unknown)}")
+        out: dict[str, Any] = {}
+        for fname, default in (("initial_delay", 1.0),
+                               ("backoff", 2.0), ("max_delay", 600.0)):
+            value = data.get(fname, default)
+            if isinstance(value, bool) or not isinstance(
+                    value, (int, float)) or not math.isfinite(value) \
+                    or value < 0:
+                raise ValueError(
+                    f"retry_policy.{fname} must be a finite number >= 0")
+            out[fname] = float(value)
+        attempts = data.get("max_attempts", 5)
+        if isinstance(attempts, bool) or not isinstance(attempts, int) \
+                or attempts < 1:
+            raise ValueError(
+                "retry_policy.max_attempts must be an integer >= 1")
+        markers = data.get("non_retryable_errors") or []
+        if isinstance(markers, str) or not isinstance(markers, list) \
+                or any(not isinstance(m, str) for m in markers):
+            raise ValueError(
+                "retry_policy.non_retryable_errors must be a list "
+                "of strings")
+        return cls(max_attempts=attempts,
+                   non_retryable_errors=list(markers), **out)
 
 
 @dataclass
@@ -216,16 +240,36 @@ class MeshTask:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "MeshTask":
         """Rebuild from :meth:`to_dict` output (hub HTTP wire format)."""
+        if not isinstance(data, dict):
+            raise ValueError("mesh task must be an object")
+        payload = data.get("payload")
+        if payload is not None and not isinstance(payload, dict):
+            raise ValueError("mesh task payload must be an object")
+        for fname in ("job_id", "task_type", "origin_node", "status",
+                      "target_node"):
+            if data.get(fname) is not None and not isinstance(
+                    data.get(fname), str):
+                raise ValueError(f"mesh task {fname} must be a string")
+        for fname in ("priority", "attempts"):
+            value = data.get(fname)
+            if value is not None and (isinstance(value, bool)
+                                      or not isinstance(value, int)):
+                raise ValueError(f"mesh task {fname} must be an integer")
+        created = data.get("created_at")
+        if created is not None and (isinstance(created, bool)
+                                    or not isinstance(
+                                        created, (int, float))):
+            raise ValueError("mesh task created_at must be a number")
         return cls(
-            job_id=str(data.get("job_id") or ""),
-            task_type=str(data.get("task_type") or ""),
-            payload=dict(data.get("payload") or {}),
+            job_id=data.get("job_id") or "",
+            task_type=data.get("task_type") or "",
+            payload=dict(payload or {}),
             target_node=data.get("target_node"),
-            origin_node=str(data.get("origin_node") or ""),
-            priority=int(data.get("priority") or 0),
-            attempts=int(data.get("attempts") or 0),
-            status=str(data.get("status") or ""),
-            created_at=float(data.get("created_at") or 0.0),
+            origin_node=data.get("origin_node") or "",
+            priority=data.get("priority") or 0,
+            attempts=data.get("attempts") or 0,
+            status=data.get("status") or "",
+            created_at=float(created or 0.0),
             lease_token=str(data.get("lease_token") or ""),
         )
 
@@ -279,13 +323,17 @@ class MeshTasks:
         db: Database,
         queue: WorkQueue | None = None,
         registry: Any | None = None,
+        ensure_schema: bool = True,
     ) -> None:
         self.db = db
         self.queue = queue or WorkQueue(db)
-        # WorkQueue itself doesn't create its table (migrations do); a mesh
-        # built on a fresh database must still work.
-        self.db.executescript(WORK_QUEUE_DDL)
-        self.db.executescript(PROGRESS_TABLE_DDL)
+        if ensure_schema:
+            # WorkQueue itself doesn't create its table (migrations
+            # do); a mesh built on a fresh database must still work.
+            # Read-only compositions pass ensure_schema=False so a
+            # read never creates tables.
+            self.db.executescript(WORK_QUEUE_DDL)
+            self.db.executescript(PROGRESS_TABLE_DDL)
         #: Optional NodeRegistry for capability-aware routing. Kept as Any
         #: to avoid a hard import cycle (node.py doesn't import tasks.py,
         #: but staying loose keeps the seam test-friendly).
@@ -330,15 +378,71 @@ class MeshTasks:
         freshest ready node matching the selector becomes the target.
         Needs a registry (pass one to the constructor).
         """
-        if not task_type:
+        if not isinstance(task_type, str) or not task_type.strip():
             raise ValueError("task_type is required")
-        if not origin_node:
+        if not isinstance(origin_node, str) or not origin_node.strip():
             raise ValueError("origin_node is required")
+        if payload is not None and not isinstance(payload, dict):
+            raise ValueError("payload must be an object")
+        if target_node is not None and (not isinstance(target_node, str)
+                                        or not target_node.strip()):
+            raise ValueError("target_node must be a non-blank string")
+        if isinstance(priority, bool) or not isinstance(priority, int):
+            raise ValueError("priority must be an integer")
+        for fname, value in (("delay", delay),
+                             ("expire_after", expire_after)):
+            if value is not None and (isinstance(value, bool)
+                                      or not isinstance(
+                                          value, (int, float))
+                                      or not math.isfinite(value)):
+                raise ValueError(f"{fname} must be a finite number")
+        if delay < 0:
+            raise ValueError("delay must be >= 0 (0 is immediate)")
+        if isinstance(max_attempts, bool) or not isinstance(
+                max_attempts, int) or max_attempts < 1:
+            raise ValueError(
+                "max_attempts must be an integer >= 1 "
+                "(0 is refused, never widened)")
+        if dedupe_key is not None and (not isinstance(dedupe_key, str)
+                                       or not dedupe_key.strip()):
+            raise ValueError("dedupe_key must be a non-blank string")
+        if target_capabilities is not None and (
+                isinstance(target_capabilities, str)
+                or not isinstance(target_capabilities, (list, tuple))
+                or any(not isinstance(c, str) or not c.strip()
+                       for c in target_capabilities)):
+            raise ValueError(
+                "target_capabilities must be a list of strings")
+        if target_labels is not None and (
+                not isinstance(target_labels, dict)
+                or any(not isinstance(k, str) or not isinstance(v, str)
+                       for k, v in target_labels.items())):
+            raise ValueError("target_labels must map strings to strings")
+        if max_depth is not None and (isinstance(max_depth, bool)
+                                      or not isinstance(max_depth, int)
+                                      or max_depth < 1):
+            raise ValueError("max_depth must be an integer >= 1")
         if target_node and (target_capabilities or target_labels):
             raise ValueError(
                 "target_node and target_capabilities/target_labels are "
                 "mutually exclusive"
             )
+        if dedupe_key:
+            # Dedupe is global across mesh topics: the queue's
+            # queueing_lock is scoped (topic, lock), so the same
+            # key routed to a node and then broadcast used to
+            # queue twice despite the idempotency promise.
+            try:
+                rows = self.db.query(
+                    f"SELECT id FROM {self.queue.TABLE} "
+                    "WHERE topic LIKE 'mesh:%' "
+                    "AND queueing_lock = ? "
+                    "AND status IN ('ready','leased') LIMIT 1",
+                    (f"mesh:{dedupe_key}",))
+            except Exception:  # noqa: BLE001 - pre-lock-column DB
+                rows = []
+            if rows:
+                return str(rows[0]["id"])
         payload = payload or {}
         size = len(json.dumps(payload, default=str))
         _limit = _payload_limit()
@@ -532,8 +636,19 @@ class MeshTasks:
         Checks the node's own topic first, then broadcast. Leases are
         atomic; tasks for other nodes are never touched.
         """
-        if not node_id:
+        if not isinstance(node_id, str) or not node_id.strip():
             raise ValueError("node_id is required")
+        if isinstance(batch, bool) or not isinstance(batch, int) \
+                or batch < 1:
+            raise ValueError(
+                "batch must be an integer >= 1 "
+                "(0 is refused, never widened)")
+        if lease_seconds is not None and (
+                isinstance(lease_seconds, bool)
+                or not isinstance(lease_seconds, (int, float))
+                or not math.isfinite(lease_seconds)
+                or lease_seconds <= 0):
+            raise ValueError("lease_seconds must be positive and finite")
         tasks: list[MeshTask] = []
         worker = f"mesh:{node_id}"
         # Fairness: targeted work first, but reserve one slot for
@@ -575,6 +690,15 @@ class MeshTasks:
         when the lease is already lost — the worker must stop, another
         worker may have picked the task up.
         """
+        if detail is not None and not isinstance(detail, dict):
+            raise ValueError("task heartbeat detail must be an object")
+        if isinstance(extend_seconds, bool) or not isinstance(
+                extend_seconds, (int, float)) \
+                or not math.isfinite(extend_seconds) \
+                or extend_seconds <= 0:
+            raise ValueError(
+                "extend_seconds must be positive and finite "
+                "(0 is refused, never widened)")
         if self.queue.get(job_id) is None:
             # No orphan progress rows for jobs that do not exist.
             return False
@@ -583,7 +707,7 @@ class MeshTasks:
                VALUES (?, ?, ?)
                ON CONFLICT(job_id) DO UPDATE
                SET detail=excluded.detail, updated_at=excluded.updated_at""",
-            (job_id, json.dumps(detail or {}, default=str), time.time()),
+            (job_id, json.dumps(detail or {}), time.time()),
         )
         alive = self.queue.extend_lease(
             job_id, f"mesh:{node_id}", extend_seconds)
@@ -600,9 +724,16 @@ class MeshTasks:
         if not row or not row["detail"]:
             return {}
         try:
-            return json.loads(row["detail"])
-        except (ValueError, TypeError):
-            return {}
+            parsed = json.loads(row["detail"])
+        except (ValueError, TypeError) as exc:
+            raise MeshError(
+                f"mesh task {job_id} progress is corrupt "
+                "(stored bytes preserved)") from exc
+        if not isinstance(parsed, dict):
+            raise MeshError(
+                f"mesh task {job_id} progress is corrupt: not a "
+                "JSON object (stored bytes preserved)")
+        return parsed
 
     def _clear_progress(self, job_id: str) -> None:
         try:
@@ -633,6 +764,10 @@ class MeshTasks:
         and the policy's jittered backoff — not just the queue's
         default — sets the retry delay.  Returns the queue verdict
         (``retrying`` | ``dead`` | ``stale``)."""
+        if not isinstance(retry, bool):
+            raise ValueError("retry must be a boolean")
+        if not isinstance(error, str):
+            raise ValueError("error must be a string")
         job = self.queue.get(job_id)
         if job is None:
             raise TaskNotFound(f"no task with job id {job_id}")
@@ -679,6 +814,12 @@ class MeshTasks:
         Raises TaskNotFound for unknown ids, TimeoutError on timeout, and
         MeshError when the task died or was cancelled.
         """
+        if isinstance(timeout, bool) or not isinstance(
+                timeout, (int, float)) or not math.isfinite(timeout) \
+                or timeout < 0:
+            raise ValueError(
+                "timeout must be a finite number >= 0 "
+                "(0 checks once)")
         if self.queue.get(job_id) is None:
             raise TaskNotFound(f"no task with job id {job_id}")
         try:
@@ -697,6 +838,9 @@ class MeshTasks:
 
     def dead(self, limit: int = 100) -> list[MeshTask]:
         """Inspect the dead-letter queue (mesh topics only)."""
+        if isinstance(limit, bool) or not isinstance(limit, int) \
+                or limit < 1:
+            raise ValueError("limit must be an integer >= 1")
         return [
             self._to_task(j)
             for j in self.queue.dead_jobs(limit=limit)
@@ -835,6 +979,9 @@ class MeshTasks:
 
     def list_live(self, node_id: str | None = None, limit: int = 50) -> list[MeshTask]:
         """Newest live (ready/leased) tasks, optionally scoped to a node."""
+        if isinstance(limit, bool) or not isinstance(limit, int) \
+                or limit < 1:
+            raise ValueError("limit must be an integer >= 1")
         if node_id is None:
             clause = "topic LIKE 'mesh:%'"
             params: tuple[Any, ...] = ()

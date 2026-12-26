@@ -157,10 +157,12 @@ class LocalTransport(Transport):
     """All nodes share one database. Production-grade on one machine;
     the reference implementation every remote transport must match."""
 
-    def __init__(self, db: Database) -> None:
+    def __init__(self, db: Database, *,
+                 ensure_schema: bool = True) -> None:
         self.db = db
-        self.nodes = NodeRegistry(db)
-        self.tasks = MeshTasks(db, registry=self.nodes)
+        self.nodes = NodeRegistry(db, ensure_schema=ensure_schema)
+        self.tasks = MeshTasks(db, registry=self.nodes,
+                               ensure_schema=ensure_schema)
 
     def register(
         self, name: str, platform: str = "",
@@ -215,6 +217,10 @@ class LocalTransport(Transport):
 
     def poll(self, node_id: str, *, batch: int = 5,
              wait: float = 0.0) -> list[MeshTask]:
+        if isinstance(wait, bool) or not isinstance(wait, (int, float)) \
+                or wait != wait or wait in (float("inf"), float("-inf")) \
+                or wait < 0:
+            raise ValueError("wait must be a finite number >= 0")
         if wait > 0:
             import time
             deadline = time.monotonic() + wait
@@ -259,14 +265,11 @@ class LocalTransport(Transport):
 
     def fail(self, job_id: str, error: str = "", *, retry: bool = True,
              lease_token: str = "") -> None:
-        try:
-            self.tasks.fail(job_id, error=error, retry=retry,
-                            lease_token=lease_token)
-        except TaskNotFound as exc:
-            # Historical behavior: failing an unknown job id was a silent
-            # no-op at the queue layer. Keep it lenient here so remote and
-            # local transports agree.
-            _log.debug("transport.fail failed", exc_info=True)
+        # Unknown job ids raise TaskNotFound, exactly like the
+        # task layer and the HTTP transport — a silent no-op
+        # reported as success was a lie about the queue.
+        self.tasks.fail(job_id, error=error, retry=retry,
+                        lease_token=lease_token)
 
     def cancel(self, job_id: str) -> bool:
         return self.tasks.cancel(job_id)
