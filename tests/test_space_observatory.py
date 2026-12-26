@@ -14,7 +14,8 @@ from datetime import datetime, timezone
 from enum import Enum
 
 from nomorals.tools.space_observatory import (
-    ACTIONS, _fetch_json, kepler_eccentric_anomaly, parse_ask,
+    ACTIONS, SATELLITE_ALIASES, _fetch_json,
+    kepler_eccentric_anomaly, moon_state, parse_ask,
     propagate_iss, space_observatory)
 
 NOW = datetime(2026, 12, 26, 6, 0, tzinfo=timezone.utc).timestamp()
@@ -100,9 +101,71 @@ EXOPLANETS = [
 ]
 
 
+HST_ELEMENTS = [{
+    "OBJECT_NAME": "HST", "OBJECT_ID": "1990-037B",
+    "EPOCH": "2026-12-25T15:08:28.828608",
+    "MEAN_MOTION": 15.3268929, "ECCENTRICITY": 0.0002354,
+    "INCLINATION": 28.4712, "RA_OF_ASC_NODE": 210.1832,
+    "ARG_OF_PERICENTER": 109.3769, "MEAN_ANOMALY": 250.7082,
+    "NORAD_CAT_ID": 20580, "CLASSIFICATION_TYPE": "U",
+    "ELEMENT_SET_NO": 999, "MEAN_MOTION_DOT": 3.093e-05,
+}]
+GEO_ELEMENTS = [{
+    "OBJECT_NAME": "GOES 16", "OBJECT_ID": "2016-071A",
+    "EPOCH": "2026-12-26T00:00:00",
+    "MEAN_MOTION": 1.0027, "ECCENTRICITY": 0.0002,
+    "INCLINATION": 0.05, "RA_OF_ASC_NODE": 80.0,
+    "ARG_OF_PERICENTER": 0.0, "MEAN_ANOMALY": 10.0,
+    "NORAD_CAT_ID": 41866,
+}]
+LAUNCH_UUID = "517a5db1-1234-4abc-8def-0123456789ab"
+LAUNCH_DETAIL = {
+    "id": LAUNCH_UUID,
+    "name": "Long March 4B | Unknown Payload",
+    "status": {"id": 1, "name": "Go for Launch",
+               "description": "Current T-0 confirmed"},
+    "net": "2026-12-26T11:40:00Z",
+    "net_precision": {"id": 2, "name": "Hour"},
+    "window_start": "2026-12-26T11:32:00Z",
+    "window_end": "2026-12-26T11:54:00Z",
+    "probability": 90, "weather_concerns": None,
+    "holdreason": "", "failreason": "", "inhold": False,
+    "tbdtime": False, "tbddate": False,
+    "launch_service_provider": {
+        "name": "China Aerospace Science and Technology "
+                "Corporation", "type": "Government"},
+    "rocket": {"configuration": {
+        "name": "Long March 4B", "full_name": "Long March 4B",
+        "variant": "", "family": "Long March",
+        "manufacturer": {"name": "CASC"}}},
+    "mission": {"name": "Unknown Payload", "type": "Unknown",
+                "description": "x" * 1500,
+                "orbit": {"name": "Sun-Synchronous Orbit",
+                          "abbrev": "SSO"}},
+    "pad": {"name": "Launch Area 94 (SLS-2 / 603)",
+            "latitude": "40.960554", "longitude": "100.291273",
+            "location": {"name": "Jiuquan Satellite Launch "
+                                 "Center",
+                         "country_code": "CHN"}},
+    "vidURLs": [{"url": f"https://example.invalid/v{i}",
+                 "title": f"cast {i}"} for i in range(7)],
+    "infoURLs": [{"url": "https://example.invalid/info",
+                  "title": "info"}],
+}
+
+
 def fetch(url):
     if "celestrak.org" in url:
+        if "CATNR=20580" in url:
+            return HST_ELEMENTS
+        if "CATNR=41866" in url:
+            return GEO_ELEMENTS
+        if "CATNR=999999" in url:
+            return []
         return ELEMENTS
+    if "ll.thespacedevs.com" in url and "/launch/" in url \
+            and "upcoming" not in url:
+        return LAUNCH_DETAIL
     if "wheretheiss" in url:
         return ISS_FIX
     if "ll.thespacedevs.com" in url:
@@ -421,15 +484,272 @@ class SpaceObservatoryTests(unittest.TestCase):
         self.assertEqual(
             captured["action_capabilities"]["status"],
             Capability.MEM_READ)
+        self.assertEqual(
+            captured["action_capabilities"]["moon"],
+            Capability.MEM_READ)
+        self.assertEqual(
+            captured["action_capabilities"]["meteors"],
+            Capability.MEM_READ)
+        self.assertEqual(
+            captured["action_capabilities"]["satellite"],
+            Capability.NET_OUT)
+        self.assertEqual(
+            captured["action_capabilities"]["launch_detail"],
+            Capability.NET_OUT)
         graph = captured["metadata"]["graph"]
         self.assertEqual(
             set(graph),
             {"inputs", "outputs", "cost", "latency",
              "idempotency", "surfaces"})
+        self.assertTrue(
+            {"space.satellite", "space.moon", "space.meteors",
+             "space.launch_detail"} <= set(graph["outputs"]))
         self.assertEqual(graph["idempotency"], "true")
         self.assertEqual(set(graph["surfaces"]),
                          {"brain", "http"})
         self.assertTrue(captured["annotations"]["idempotent"])
+
+
+class SpaceObservatorySuccessorTests(unittest.TestCase):
+    """satellite / moon / meteors / launch_detail slice."""
+
+    def test_satellite_by_norad_id(self):
+        out = call("satellite", norad_id=20580)
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["satellite"], "HST")
+        self.assertEqual(out["norad_id"], 20580)
+        pos = out["position"]
+        self.assertTrue(-29 < pos["latitude"] < 29)
+        self.assertTrue(400 < pos["altitude_km"] < 700)
+        self.assertEqual(pos["orbital_regime"], "LEO")
+        self.assertLess(pos["perigee_altitude_km"],
+                        pos["apogee_altitude_km"])
+        self.assertEqual(out["provenance"]["evidence"],
+                         "injected_fixture")
+        self.assertIn("CATNR=20580", out["provenance"]["rung"])
+        self.assertIn("no position-only fallback",
+                      out["model_note"])
+
+    def test_satellite_alias_and_passes(self):
+        out = call("satellite", query="Hubble", latitude=6.45,
+                   longitude=3.39, hours=72, min_elevation=10)
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["alias"], "hubble")
+        self.assertEqual(out["norad_id"],
+                         SATELLITE_ALIASES["hubble"])
+        self.assertIn("elevation_deg", out["observer"])
+        for row in out["passes"]:
+            self.assertGreaterEqual(row["max_elevation_deg"], 10)
+            self.assertEqual(row["provenance"]["evidence"],
+                             "injected_fixture")
+
+    def test_satellite_geo_regime(self):
+        out = call("satellite", query="goes-16")
+        self.assertTrue(out["ok"])
+        self.assertIn("GEO", out["position"]["orbital_regime"])
+        self.assertTrue(35000 < out["position"]["altitude_km"]
+                        < 36500)
+
+    def test_satellite_caps_and_ambiguity_refused(self):
+        self.assertFalse(call("satellite")["ok"])
+        out = call("satellite", query="death-star")
+        self.assertFalse(out["ok"])
+        self.assertIn("unknown satellite alias", out["error"])
+        self.assertIn("hubble", out["error"])
+        out = call("satellite", query="hubble", norad_id=25544)
+        self.assertFalse(out["ok"])
+        self.assertIn("conflicts", out["error"])
+        self.assertFalse(call("satellite", norad_id=True)["ok"])
+        self.assertFalse(call("satellite", norad_id=0)["ok"])
+        self.assertFalse(call("satellite",
+                              norad_id=1000000)["ok"])
+        self.assertFalse(call("satellite", norad_id="20580")["ok"])
+        self.assertFalse(call("satellite", norad_id=20580,
+                              hours=73)["ok"])
+
+    def test_satellite_unknown_object_named_not_invented(self):
+        out = call("satellite", norad_id=999999)
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["error_kind"], "rung_failed")
+        self.assertIn("no element set", out["error"])
+        self.assertIn("not invented", out["error"])
+
+    def test_satellite_mismatched_object_refused(self):
+        def fetch_wrong(url):
+            return ELEMENTS  # ISS elements for a Hubble request
+        out = space_observatory("satellite", norad_id=20580,
+                                _fetch=fetch_wrong,
+                                _now=lambda: NOW)
+        self.assertFalse(out["ok"])
+        self.assertIn("refusing mismatched", out["error"])
+
+    def test_satellite_stale_passes_refused(self):
+        stale = [dict(HST_ELEMENTS[0], EPOCH="2026-12-10T00:00:00")]
+        out = space_observatory(
+            "satellite", norad_id=20580, latitude=6.45,
+            longitude=3.39, _fetch=lambda url: stale,
+            _now=lambda: NOW)
+        self.assertTrue(out["ok"])
+        self.assertIsNone(out["passes"])
+        self.assertIn("refused", out["passes_note"])
+
+    def test_moon_known_eclipse_anchors(self):
+        new = moon_state(datetime(2024, 4, 8, 18, 21,
+                                  tzinfo=timezone.utc))
+        self.assertEqual(new["phase_name"], "New Moon")
+        self.assertLess(new["illumination_percent"], 1.0)
+        full = moon_state(datetime(2025, 3, 14, 6, 59,
+                                   tzinfo=timezone.utc))
+        self.assertEqual(full["phase_name"], "Full Moon")
+        self.assertGreater(full["illumination_percent"], 99.0)
+        for state in (new, full):
+            self.assertTrue(340000 < state["distance_km"]
+                            < 410000)
+            self.assertTrue(29 < state["angular_diameter_arcmin"]
+                            < 34)
+
+    def test_moon_action_local_evidence_and_observer(self):
+        out = call("moon", latitude=6.45, longitude=3.39)
+        self.assertTrue(out["ok"])
+        # Local computation never claims fixture or live.
+        self.assertEqual(out["provenance"]["evidence"],
+                         "local_computed")
+        self.assertEqual(out["provenance"]["network"],
+                         "none claimed")
+        self.assertIn("not ephemeris-grade", out["model_note"])
+        events = out["next_phase_events"]
+        self.assertEqual(len(events), 4)
+        self.assertEqual([e["at_utc_approx"] for e in events],
+                         sorted(e["at_utc_approx"]
+                                for e in events))
+        self.assertTrue(all(e["in_days"] > 0 for e in events))
+        obs = out["observer"]
+        self.assertTrue(0 <= obs["azimuth_deg"] < 360)
+        self.assertTrue(-90 <= obs["elevation_deg"] <= 90)
+        self.assertFalse(call("moon", latitude=999,
+                              longitude=0)["ok"])
+
+    def test_meteors_active_and_upcoming(self):
+        out = call("meteors", days=90, latitude=6.45,
+                   longitude=3.39)
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["provenance"]["evidence"],
+                         "local_computed")
+        by_name = {r["shower"]: r for r in out["showers"]}
+        self.assertEqual(by_name["Ursids"]["status"], "active")
+        self.assertIn("Ursids", out["active_now"])
+        quad = by_name["Quadrantids"]
+        self.assertEqual(quad["status"], "upcoming")
+        self.assertEqual(quad["peak_date_approx"], "2027-01-03")
+        self.assertEqual(quad["days_to_peak"], 8)
+        self.assertEqual(quad["activity_window"]["start"],
+                         "2026-12-28")  # year-boundary window
+        self.assertEqual(quad["typical_zhr"], 110)
+        self.assertIn("illumination_percent",
+                      quad["moon_at_peak"])
+        self.assertIn("elevation_deg", quad["radiant_now"])
+        self.assertEqual(quad["provenance"]["evidence"],
+                         "local_computed")
+        self.assertIn("not a forecast", out["model_note"])
+
+    def test_meteors_caps_truncation_and_zero_named(self):
+        self.assertFalse(call("meteors", days=367)["ok"])
+        self.assertFalse(call("meteors", days=0)["ok"])
+        out = call("meteors", days=366, limit=1)
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["count"], 1)
+        self.assertGreater(out["total_in_window"], 1)
+        self.assertTrue(out["more_in_window_named"])
+        june = datetime(2026, 6, 1, tzinfo=timezone.utc).timestamp()
+        out = space_observatory("meteors", days=7,
+                                _fetch=fetch, _now=lambda: june)
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["count"], 0)
+        self.assertTrue(out["zero_results_named"])
+
+    def test_launch_detail_parses_nested(self):
+        out = call("launch_detail", launch_id=LAUNCH_UUID)
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["rocket"]["configuration"],
+                         "Long March 4B")
+        self.assertEqual(out["mission"]["orbit_abbrev"], "SSO")
+        self.assertAlmostEqual(out["pad"]["latitude"], 40.960554)
+        self.assertEqual(out["probability_percent"], 90)
+        desc = out["mission"]["description"]
+        self.assertEqual(desc["full_chars"], 1500)
+        self.assertTrue(desc["truncated_named"])
+        self.assertEqual(len(desc["text"]), 1000)
+        self.assertEqual(out["webcast_urls"]["count"], 7)
+        self.assertTrue(out["webcast_urls"]["more_named"])
+        self.assertEqual(len(out["webcast_urls"]["urls"]), 5)
+        self.assertEqual(out["provenance"]["evidence"],
+                         "injected_fixture")
+        self.assertIn(LAUNCH_UUID, out["provenance"]["rung"])
+
+    def test_launch_detail_id_guard_and_mismatch(self):
+        for bad in ("", "517a5db1", LAUNCH_UUID + "/../upcoming",
+                    "x' or '1'='1", 12345):
+            out = call("launch_detail", launch_id=bad)
+            self.assertFalse(out["ok"], bad)
+            self.assertEqual(out["error_kind"], "bad_input")
+        other = "aaaaaaaa-1234-4abc-8def-0123456789ab"
+        out = call("launch_detail", launch_id=other)
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["error_kind"], "rung_failed")
+        self.assertIn("mismatched", out["error"])
+
+    def test_ask_successor_plain_words(self):
+        self.assertEqual(parse_ask("where is hubble"),
+                         {"action": "satellite",
+                          "query": "hubble"})
+        parsed = parse_ask(
+            "satellite 20580 passes at 6.45, 3.39 next 48 hours")
+        self.assertEqual(parsed["action"], "satellite")
+        self.assertEqual(parsed["norad_id"], 20580)
+        self.assertEqual(parsed["hours"], 48)
+        self.assertEqual(parse_ask("tiangong passes at 6.45, 3.39")
+                         ["query"], "tiangong")
+        self.assertEqual(parse_ask("moon phase")["action"], "moon")
+        parsed = parse_ask("meteor showers next 60 days")
+        self.assertEqual((parsed["action"], parsed["days"]),
+                         ("meteors", 60))
+        parsed = parse_ask(f"launch detail {LAUNCH_UUID}")
+        self.assertEqual(parsed["action"], "launch_detail")
+        self.assertEqual(parsed["launch_id"], LAUNCH_UUID)
+        # Original routes unshadowed.
+        self.assertEqual(parse_ask("where is the iss")["action"],
+                         "iss")
+        self.assertEqual(parse_ask("aurora tonight")["action"],
+                         "solar")
+        self.assertEqual(parse_ask("next launches")["action"],
+                         "launches")
+        out = call("ask", text="where is hubble")
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["satellite"], "HST")
+        out = call("ask", text="moon phase")
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["action"], "moon")
+
+    def test_sky_brief_includes_local_moon_and_meteors(self):
+        out = call("sky_brief", latitude=6.45, longitude=3.39)
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["moon"]["provenance"]["evidence"],
+                         "local_computed")
+        self.assertIn("showers", out["meteors"])
+        for lane in ("iss", "solar", "neo", "launches"):
+            self.assertIn(lane, out)
+
+    def test_status_and_sources_successor_surface(self):
+        out = call("status")
+        for action in ("satellite", "moon", "meteors",
+                       "launch_detail"):
+            self.assertIn(action, out["actions"])
+        self.assertEqual(out["caps"]["norad_id"], "1..999999")
+        self.assertIn("hubble", out["caps"]["satellite_aliases"])
+        out = call("sources")
+        self.assertEqual(out["satellite_aliases"]["hubble"], 20580)
+        self.assertIn("moon", out["local_actions_no_network"])
+        self.assertIn("meteors", out["local_actions_no_network"])
 
 
 if __name__ == "__main__":

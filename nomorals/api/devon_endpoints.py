@@ -601,8 +601,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/radio": "Live radio stations by place/genre/name (?place=Lagos | ?action=search&q=afrobeats | ?action=genres | ?action=places | ?action=near&lat=6.5&lon=3.4 | ?action=station&q=<name>)",
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
-    "GET /v1/devon/space-observatory": "ISS position/passes, upcoming launches, NEO close approaches, space weather, exoplanets, sky brief (?action=iss&latitude=6.45&longitude=3.39&hours=24 | ?action=launches&limit=5 | ?action=neo&days=14 | ?action=solar | ?action=exoplanet&q=TRAPPIST-1 | ?action=ask&text=where+is+the+iss; provenance per row, rung-down named, caps refused not clamped)",
-    "POST /v1/devon/space-observatory": "Space observatory (JSON {action, q, text, latitude, longitude, days, limit, hours, min_elevation, max_dist_au, sort})",
+    "GET /v1/devon/space-observatory": "ISS position/passes, upcoming launches, NEO close approaches, space weather, exoplanets, sky brief (?action=iss&latitude=6.45&longitude=3.39&hours=24 | ?action=launches&limit=5 | ?action=neo&days=14 | ?action=solar | ?action=exoplanet&q=TRAPPIST-1 | ?action=satellite&q=hubble&latitude=6.45&longitude=3.39 | ?action=moon | ?action=meteors&days=90 | ?action=launch_detail&launch_id=<uuid> | ?action=ask&text=where+is+the+iss; provenance per row, rung-down named, caps refused not clamped)",
+    "POST /v1/devon/space-observatory": "Space observatory (JSON {action, q, text, latitude, longitude, days, limit, hours, min_elevation, max_dist_au, sort, norad_id, launch_id})",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
     "GET /v1/devon/shows": "Devon shows list/show/episodes/rss/status paged (?action=list&limit=5&offset=5 | ?action=episodes&target=<show_id> | ?action=status)",
@@ -2538,7 +2538,9 @@ class DevonEndpoints:
             hours=_num("hours", int, 24),
             min_elevation=_num("min_elevation", float, 10),
             max_dist_au=_num("max_dist_au", float, 0.05),
-            sort=(params.get("sort") or "date").strip())
+            sort=(params.get("sort") or "date").strip(),
+            norad_id=_num("norad_id", int, None),
+            launch_id=(params.get("launch_id") or "").strip())
         if not out.get("ok"):
             status = 400 if out.get("error_kind") == "bad_input" else 502
             code = "bad_input" if status == 400 else "space_observatory_failed"

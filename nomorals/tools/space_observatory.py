@@ -29,10 +29,35 @@ on every row, rung-down named, never invented:
   radius, mass, distance (pc and ly).
 - ``sky_brief`` — iss + solar + neo + launches composed; failed
   rungs named in ``rungs_failed``, never silent.
+- ``satellite`` — any catalogued object by NORAD id (or a named
+  alias: hubble, tiangong, noaa-19, terra, aqua, landsat-8/9,
+  goes-16/18, suomi-npp) propagated from CelesTrak GP elements
+  with the same Kepler + secular-J2 model as ``iss``, plus
+  orbital-regime classification, perigee/apogee, observer view
+  and pass prediction. No position-only fallback exists for
+  arbitrary ids, so an elements-rung failure is named, not
+  papered over.
+- ``moon`` — local low-precision lunar computation (truncated
+  Meeus series, no network): phase name, illumination, age,
+  distance, ecliptic longitude/latitude, RA/Dec, next
+  quarter/new/full times, observer azimuth/elevation. Model
+  accuracy named; not ephemeris-grade.
+- ``meteors`` — local meteor-shower calendar (curated IMO-style
+  table, no network): active/upcoming major showers in a
+  bounded window, peak date, activity window, radiant, typical
+  ZHR, entry velocity, parent body, moon illumination at peak
+  computed locally, radiant alt-az for an observer point.
+  Peak dates are typical-year values, named approximate.
+- ``launch_detail`` — one Launch Library 2 launch by UUID:
+  rocket configuration, mission description, pad coordinates,
+  probability/weather/hold fields when the rung publishes them,
+  webcast/info URL counts. UUID shape guarded.
 - ``ask`` — plain words: "where is the iss", "iss passes at
-  6.45, 3.39 next 24 hours", "next launches", "asteroids near
-  earth next 14 days", "space weather", "exoplanets for
-  TRAPPIST-1", "sky brief at 6.45, 3.39".
+  6.45, 3.39 next 24 hours", "where is hubble", "satellite
+  20580 passes at 6.45, 3.39", "moon phase", "meteor showers
+  next 60 days", "next launches", "launch detail <uuid>",
+  "asteroids near earth next 14 days", "space weather",
+  "exoplanets for TRAPPIST-1", "sky brief at 6.45, 3.39".
 
 Every row carries provenance {source, retrieved_at, rung,
 evidence}; evidence is "live" only when the default network
@@ -56,15 +81,34 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
 __all__ = ["space_observatory", "parse_ask", "register", "ACTIONS",
-           "propagate_iss", "kepler_eccentric_anomaly"]
+           "propagate_iss", "kepler_eccentric_anomaly",
+           "moon_state", "SATELLITE_ALIASES"]
 
 ACTIONS = ("status", "sources", "iss", "launches", "neo",
-           "solar", "exoplanet", "sky_brief", "ask")
+           "solar", "exoplanet", "sky_brief", "satellite",
+           "moon", "meteors", "launch_detail", "ask")
 MAX_LIMIT = 25
 MAX_QUERY = 200
 MAX_NEO_DAYS = 60
+MAX_METEOR_DAYS = 366
 MAX_PASS_HOURS = 72
 MAX_PASSES = 10
+MAX_NORAD_ID = 999999
+# Named objects resolvable without a catalog search rung. Ids are
+# the public NORAD catalog numbers; the elements rung remains the
+# arbiter — an alias whose object has decayed fails named there.
+SATELLITE_ALIASES = {
+    "iss": 25544, "zarya": 25544,
+    "hubble": 20580, "hst": 20580,
+    "tiangong": 48274, "css": 48274, "tianhe": 48274,
+    "noaa-19": 33591, "noaa19": 33591,
+    "terra": 25994, "aqua": 27424,
+    "suomi-npp": 37849, "npp": 37849,
+    "landsat-8": 39084, "landsat8": 39084,
+    "landsat-9": 49260, "landsat9": 49260,
+    "goes-16": 41866, "goes16": 41866,
+    "goes-18": 51850, "goes18": 51850,
+}
 EARTH_RADIUS_KM = 6371.0
 MU_EARTH_KM3_S2 = 398600.4418
 AU_KM = 149597870.7
@@ -90,6 +134,16 @@ _SOURCES = {
     "exoplanet": "NASA Exoplanet Archive TAP pscomppars "
                  "(keyless, composite parameters)",
     "sky_brief": "local composition over iss/solar/neo/launches",
+    "satellite": "CelesTrak GP mean elements by NORAD id "
+                 "(keyless) + local Kepler/J2 propagation",
+    "moon": "local truncated-Meeus lunar computation "
+            "(no network; low precision, named)",
+    "meteors": "local curated major-shower calendar "
+               "(IMO-style typical-year values; no network) "
+               "+ local moon illumination at peak",
+    "launch_detail": "Launch Library 2 launch detail by UUID "
+                     "(thespacedevs, keyless; anonymous tier "
+                     "is rate-limited)",
 }
 _RUNGS = {
     "iss": "celestrak.org/NORAD/elements/gp.php?CATNR=25544",
@@ -106,6 +160,10 @@ _RUNGS = {
                  "solar-wind-mag-field.json",
     "solar_alerts": "services.swpc.noaa.gov/products/alerts.json",
     "exoplanet": "exoplanetarchive.ipac.caltech.edu/TAP/sync",
+    "satellite": "celestrak.org/NORAD/elements/gp.php?CATNR=<id>",
+    "moon": None,
+    "meteors": None,
+    "launch_detail": "ll.thespacedevs.com/2.2.0/launch/<uuid>/",
 }
 
 
@@ -814,6 +872,525 @@ def _exoplanet(query: str, limit: int, fetch: Callable, now: float,
             "provenance": _prov("exoplanet", now, evidence)}
 
 
+# ------------------------------------------------------------ satellite
+
+def _orbital_regime(period_minutes: float, eccentricity: float,
+                    mean_altitude_km: float) -> str:
+    if eccentricity >= 0.25:
+        return "HEO (highly elliptical)"
+    if 1400.0 <= period_minutes <= 1470.0:
+        return "GEO belt (near-geosynchronous period)"
+    if mean_altitude_km < 2000.0:
+        return "LEO"
+    if mean_altitude_km < 35786.0:
+        return "MEO"
+    return "above GEO"
+
+
+def _satellite(norad_id: int, alias: str | None,
+               lat: float | None, lon: float | None, hours: int,
+               min_elevation: float, fetch: Callable, now: float,
+               evidence: str) -> dict:
+    when = datetime.fromtimestamp(now, timezone.utc)
+    data = fetch("https://celestrak.org/NORAD/elements/gp.php"
+                 f"?CATNR={norad_id}&FORMAT=json")
+    rows = data if isinstance(data, list) else []
+    if not rows:
+        raise ValueError(
+            f"elements rung returned no element set for NORAD "
+            f"{norad_id} (unknown or decayed object); position "
+            "is not invented")
+    elements = _validate_elements(rows[0])
+    returned_id = elements.get("NORAD_CAT_ID")
+    if returned_id is not None and int(returned_id) != norad_id:
+        raise ValueError(
+            f"elements rung returned NORAD {returned_id} for "
+            f"requested {norad_id}; refusing mismatched object")
+    state = _elements_state(elements, when)
+    epoch_age_hours = (when - state["epoch"]).total_seconds() / 3600.0
+    ecc = float(elements["ECCENTRICITY"])
+    semi_major = state["semi_major_km"]
+    out: dict[str, Any] = {
+        "ok": True, "action": "satellite",
+        "satellite": elements.get("OBJECT_NAME"),
+        "object_id": elements.get("OBJECT_ID"),
+        "norad_id": norad_id, "alias": alias,
+        "mode": "elements_propagated",
+        "position": {
+            "latitude": round(state["latitude"], 4),
+            "longitude": round(state["longitude"], 4),
+            "altitude_km": round(state["altitude_km"], 2),
+            "velocity_km_s": round(state["velocity_km_s"], 3),
+            "period_minutes": round(state["period_minutes"], 2),
+            "inclination_deg": _to_float(elements["INCLINATION"]),
+            "eccentricity": ecc,
+            "perigee_altitude_km": round(
+                semi_major * (1 - ecc) - EARTH_RADIUS_KM, 2),
+            "apogee_altitude_km": round(
+                semi_major * (1 + ecc) - EARTH_RADIUS_KM, 2),
+            "orbital_regime": _orbital_regime(
+                state["period_minutes"], ecc,
+                semi_major - EARTH_RADIUS_KM),
+        },
+        "elements_epoch_utc": state["epoch"].strftime(
+            "%Y-%m-%dT%H:%M:%SZ"),
+        "elements_age_hours": round(epoch_age_hours, 2),
+        "classification_type": elements.get("CLASSIFICATION_TYPE"),
+        "element_set_no": elements.get("ELEMENT_SET_NO"),
+        "model_note": "Kepler propagation of GP mean elements "
+                      "with secular J2 rates + mean-motion-dot "
+                      "(spherical Earth, GMST rotation); not "
+                      "SGP4 — no short-periodic/drag terms, "
+                      "position and pass times approximate and "
+                      "degrading with epoch age; not "
+                      "navigation-grade; no position-only "
+                      "fallback exists for arbitrary NORAD ids",
+        "provenance": _prov(
+            "satellite", now, evidence,
+            rung=f"celestrak.org/NORAD/elements/gp.php"
+                 f"?CATNR={norad_id}"),
+    }
+    if abs(epoch_age_hours) > 72:
+        out["stale_elements_warning"] = (
+            f"elements epoch is {epoch_age_hours:.1f}h from now; "
+            "propagated position/pass times degrade accordingly")
+    if lat is not None:
+        out["observer"] = {"latitude": lat, "longitude": lon,
+                           **_observer_view(state, lat, lon)}
+        if abs(epoch_age_hours) > 24 * 7:
+            out["passes"] = None
+            out["passes_note"] = (
+                "pass prediction refused: elements epoch older "
+                "than 7 days, two-body error unbounded for "
+                "pass timing")
+        else:
+            passes = _passes(elements, lat, lon, when, hours,
+                             min_elevation)
+            for row in passes:
+                row["provenance"] = out["provenance"]
+            out["passes"] = passes
+            out["pass_window"] = {
+                "hours": hours, "min_elevation_deg": min_elevation,
+                "scan_step_seconds": 30,
+                "count": len(passes),
+                "zero_passes_named": len(passes) == 0,
+                "note": "geometric elevation only; daylight/"
+                        "twilight visibility not assessed",
+            }
+    else:
+        out["passes"] = None
+        out["passes_note"] = ("give latitude+longitude for "
+                              "observer view and pass prediction")
+    return out
+
+
+# ----------------------------------------------------------------- moon
+
+_SYNODIC_DAYS = 29.530588853
+# Known new moon 2000-01-06 18:14 UTC; phase-age arithmetic from
+# this epoch is approximate (true lunation length varies by
+# hours), which the output names.
+_NEW_MOON_EPOCH = datetime(2000, 1, 6, 18, 14,
+                           tzinfo=timezone.utc)
+_PHASE_NAMES = ("New Moon", "Waxing Crescent", "First Quarter",
+                "Waxing Gibbous", "Full Moon", "Waning Gibbous",
+                "Last Quarter", "Waning Crescent")
+_QUARTER_NAMES = ("New Moon", "First Quarter", "Full Moon",
+                  "Last Quarter")
+
+
+def moon_state(when: datetime) -> dict[str, Any]:
+    """Low-precision lunar state (truncated Meeus series).
+
+    Longitude/latitude/distance from the largest periodic terms
+    only: position good to roughly a degree, distance to a few
+    thousand km, illumination to about a percent. Named as such
+    in every output row; never ephemeris-grade.
+    """
+    jd = when.timestamp() / 86400.0 + 2440587.5
+    t = (jd - 2451545.0) / 36525.0
+    mean_lon = (218.3164477 + 481267.88123421 * t) % 360.0
+    elongation = math.radians(
+        (297.8501921 + 445267.1114034 * t) % 360.0)
+    sun_anom = math.radians(
+        (357.5291092 + 35900.0502909 * t) % 360.0)
+    moon_anom = math.radians(
+        (134.9633964 + 477198.8675055 * t) % 360.0)
+    arg_lat = math.radians(
+        (93.2720950 + 483202.0175233 * t) % 360.0)
+    lon = mean_lon \
+        + 6.289 * math.sin(moon_anom) \
+        + 1.274 * math.sin(2 * elongation - moon_anom) \
+        + 0.658 * math.sin(2 * elongation) \
+        + 0.214 * math.sin(2 * moon_anom) \
+        - 0.186 * math.sin(sun_anom) \
+        - 0.114 * math.sin(2 * arg_lat)
+    lat = 5.128 * math.sin(arg_lat) \
+        + 0.281 * math.sin(moon_anom + arg_lat) \
+        + 0.278 * math.sin(moon_anom - arg_lat) \
+        + 0.173 * math.sin(2 * elongation - arg_lat)
+    distance_km = 385000.56 \
+        - 20905.0 * math.cos(moon_anom) \
+        - 3699.0 * math.cos(2 * elongation - moon_anom) \
+        - 2956.0 * math.cos(2 * elongation) \
+        - 570.0 * math.cos(2 * moon_anom)
+    phase_angle = 180.0 - math.degrees(elongation) \
+        - 6.289 * math.sin(moon_anom) \
+        + 2.100 * math.sin(sun_anom) \
+        - 1.274 * math.sin(2 * elongation - moon_anom) \
+        - 0.658 * math.sin(2 * elongation) \
+        - 0.214 * math.sin(2 * moon_anom) \
+        - 0.110 * math.sin(arg_lat)
+    illumination = (1.0 + math.cos(math.radians(phase_angle))) / 2.0
+    age_days = ((when - _NEW_MOON_EPOCH).total_seconds()
+                / 86400.0) % _SYNODIC_DAYS
+    # Phase fraction from mean elongation (tracks the actual
+    # lunation); age_days is mean-synodic arithmetic and can
+    # drift hours from the true age, as the model note names.
+    fraction = (math.degrees(elongation) % 360.0) / 360.0
+    phase_index = int((fraction * 8) + 0.5) % 8
+    # Ecliptic -> equatorial (mean obliquity, truncated).
+    obliquity = math.radians(23.4392911 - 0.0000004
+                             * (jd - 2451545.0))
+    lon_r, lat_r = math.radians(lon % 360.0), math.radians(lat)
+    ra = math.atan2(
+        math.sin(lon_r) * math.cos(obliquity)
+        - math.tan(lat_r) * math.sin(obliquity),
+        math.cos(lon_r)) % (2 * math.pi)
+    dec = math.asin(
+        math.sin(lat_r) * math.cos(obliquity)
+        + math.cos(lat_r) * math.sin(obliquity) * math.sin(lon_r))
+    return {
+        "phase_name": _PHASE_NAMES[phase_index],
+        "illumination_fraction": round(illumination, 4),
+        "illumination_percent": round(illumination * 100.0, 1),
+        "age_days": round(age_days, 2),
+        "synodic_fraction": round(fraction, 4),
+        "waxing": fraction < 0.5,
+        "distance_km": round(distance_km),
+        "distance_lunar": round(distance_km / LUNAR_KM, 3),
+        "angular_diameter_arcmin": round(
+            math.degrees(2 * math.atan(1737.4 / distance_km))
+            * 60.0, 1),
+        "ecliptic_longitude_deg": round(lon % 360.0, 2),
+        "ecliptic_latitude_deg": round(lat, 2),
+        "right_ascension_hours": round(
+            math.degrees(ra) / 15.0, 3),
+        "declination_deg": round(math.degrees(dec), 2),
+        "_ra_rad": ra, "_dec_rad": dec,
+    }
+
+
+def _next_phase_events(when: datetime,
+                       count: int = 4) -> list[dict]:
+    age_days = ((when - _NEW_MOON_EPOCH).total_seconds()
+                / 86400.0)
+    events = []
+    quarter = _SYNODIC_DAYS / 4.0
+    index = math.floor(age_days / quarter) + 1
+    for step in range(count):
+        k = index + step
+        event_time = _NEW_MOON_EPOCH + timedelta(
+            days=k * quarter)
+        events.append({
+            "phase": _QUARTER_NAMES[k % 4],
+            "at_utc_approx": event_time.strftime(
+                "%Y-%m-%dT%H:%M:%SZ"),
+            "in_days": round(
+                (event_time - when).total_seconds() / 86400.0, 2),
+        })
+    return events
+
+
+def _alt_az(ra_rad: float, dec_rad: float, when: datetime,
+            lat: float, lon: float) -> dict[str, Any]:
+    hour_angle = _gmst_rad(when) + math.radians(lon) - ra_rad
+    lat_r = math.radians(lat)
+    altitude = math.asin(
+        math.sin(dec_rad) * math.sin(lat_r)
+        + math.cos(dec_rad) * math.cos(lat_r)
+        * math.cos(hour_angle))
+    azimuth = math.atan2(
+        -math.cos(dec_rad) * math.sin(hour_angle),
+        math.sin(dec_rad) * math.cos(lat_r)
+        - math.cos(dec_rad) * math.sin(lat_r)
+        * math.cos(hour_angle)) % (2 * math.pi)
+    azimuth_deg = math.degrees(azimuth)
+    return {"azimuth_deg": round(azimuth_deg, 2),
+            "direction": _compass(azimuth_deg),
+            "elevation_deg": round(math.degrees(altitude), 2),
+            "above_horizon": altitude > 0}
+
+
+def _moon(lat: float | None, lon: float | None, now: float) -> dict:
+    when = datetime.fromtimestamp(now, timezone.utc)
+    state = moon_state(when)
+    ra_rad, dec_rad = state.pop("_ra_rad"), state.pop("_dec_rad")
+    out: dict[str, Any] = {
+        "ok": True, "action": "moon",
+        "at_utc": when.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        **state,
+        "next_phase_events": _next_phase_events(when),
+        "model_note": "truncated Meeus low-precision series + "
+                      "mean-synodic phase age from the "
+                      "2000-01-06 new moon; position ~degree, "
+                      "distance ~thousands of km, quarter "
+                      "times approximate to hours; not "
+                      "ephemeris-grade, no network rung",
+        "provenance": _prov("moon", now, "local_computed",
+                            rung=None, network="none claimed"),
+    }
+    if lat is not None:
+        out["observer"] = {
+            "latitude": lat, "longitude": lon,
+            **_alt_az(ra_rad, dec_rad, when, lat, lon)}
+    return out
+
+
+# -------------------------------------------------------------- meteors
+
+# (name, peak (m, d), activity start, activity end, typical ZHR
+# or None when outburst-variable, entry velocity km/s, radiant
+# RA hours, radiant Dec deg, parent body). Typical-year values in
+# the IMO major-shower style; peak dates shift by about a day
+# year to year and ZHR is a zenithal ideal, both named in output.
+_SHOWERS = (
+    ("Quadrantids", (1, 3), (12, 28), (1, 12), 110, 41,
+     15.33, 49.0, "2003 EH1 (asteroid)"),
+    ("Lyrids", (4, 22), (4, 14), (4, 30), 18, 49,
+     18.07, 34.0, "C/1861 G1 (Thatcher)"),
+    ("Eta Aquariids", (5, 6), (4, 19), (5, 28), 50, 66,
+     22.53, -1.0, "1P/Halley"),
+    ("Southern Delta Aquariids", (7, 30), (7, 12), (8, 23), 25,
+     41, 22.67, -16.0, "96P/Machholz (probable)"),
+    ("Perseids", (8, 13), (7, 17), (8, 24), 100, 59,
+     3.07, 58.0, "109P/Swift-Tuttle"),
+    ("Draconids", (10, 8), (10, 6), (10, 10), None, 20,
+     17.47, 54.0, "21P/Giacobini-Zinner"),
+    ("Orionids", (10, 21), (10, 2), (11, 7), 20, 66,
+     6.33, 16.0, "1P/Halley"),
+    ("Southern Taurids", (11, 5), (9, 10), (11, 20), 5, 27,
+     3.87, 13.0, "2P/Encke"),
+    ("Northern Taurids", (11, 12), (10, 20), (12, 10), 5, 29,
+     3.87, 22.0, "2P/Encke"),
+    ("Leonids", (11, 17), (11, 6), (11, 30), 15, 71,
+     10.13, 22.0, "55P/Tempel-Tuttle"),
+    ("Geminids", (12, 14), (12, 4), (12, 20), 150, 35,
+     7.47, 33.0, "3200 Phaethon (asteroid)"),
+    ("Ursids", (12, 22), (12, 17), (12, 26), 10, 33,
+     14.47, 76.0, "8P/Tuttle"),
+)
+
+
+def _meteors(days: int, limit: int, lat: float | None,
+             lon: float | None, now: float) -> dict:
+    when = datetime.fromtimestamp(now, timezone.utc)
+    rows = []
+    for (name, peak, start, end, zhr, velocity, ra_h, dec_deg,
+         parent) in _SHOWERS:
+        for year in (when.year - 1, when.year, when.year + 1):
+            peak_dt = datetime(year, peak[0], peak[1], 12,
+                               tzinfo=timezone.utc)
+            start_year = year - 1 if start[0] > peak[0] else year
+            end_year = year + 1 if end[0] < peak[0] else year
+            start_dt = datetime(start_year, start[0], start[1],
+                                tzinfo=timezone.utc)
+            end_dt = datetime(end_year, end[0], end[1], 23, 59,
+                              tzinfo=timezone.utc)
+            active = start_dt <= when <= end_dt
+            days_to_peak = (peak_dt.date() - when.date()).days
+            if not active and not 0 <= days_to_peak <= days:
+                continue
+            peak_moon = moon_state(peak_dt)
+            illum = peak_moon["illumination_percent"]
+            row: dict[str, Any] = {
+                "shower": name,
+                "status": "active" if active else "upcoming",
+                "peak_date_approx": str(peak_dt.date()),
+                "days_to_peak": days_to_peak,
+                "activity_window": {
+                    "start": str(start_dt.date()),
+                    "end": str(end_dt.date())},
+                "typical_zhr": zhr,
+                "zhr_note": ("outburst-variable; no single "
+                             "typical ZHR claimed"
+                             if zhr is None else
+                             "zenithal hourly rate under ideal "
+                             "dark skies, radiant at zenith; "
+                             "observed rates are lower"),
+                "entry_velocity_km_s": velocity,
+                "radiant": {"right_ascension_hours": ra_h,
+                            "declination_deg": dec_deg},
+                "parent_body": parent,
+                "moon_at_peak": {
+                    "phase_name": peak_moon["phase_name"],
+                    "illumination_percent": illum,
+                    "interference": (
+                        "bright moon near peak will wash out "
+                        "faint meteors" if illum >= 70 else
+                        "moderate moonlight at peak"
+                        if illum >= 40 else
+                        "dark skies near peak (moonlight low)"),
+                },
+                "provenance": _prov(
+                    "meteors", now, "local_computed", rung=None,
+                    network="none claimed"),
+            }
+            if lat is not None:
+                row["radiant_now"] = {
+                    "latitude": lat, "longitude": lon,
+                    **_alt_az(math.radians(ra_h * 15.0),
+                              math.radians(dec_deg), when,
+                              lat, lon)}
+            rows.append(row)
+    rows.sort(key=lambda r: r["peak_date_approx"])
+    total = len(rows)
+    rows = rows[:limit]
+    return {
+        "ok": True, "action": "meteors",
+        "window_days": days, "count": len(rows),
+        "total_in_window": total,
+        "more_in_window_named": total > len(rows),
+        "zero_results_named": total == 0,
+        "active_now": [r["shower"] for r in rows
+                       if r["status"] == "active"],
+        "showers": rows,
+        "model_note": "curated typical-year major-shower "
+                      "calendar computed locally; peak dates "
+                      "shift ~1 day year to year, activity "
+                      "windows and ZHR are typical values, "
+                      "not a forecast for a specific night",
+        "provenance": _prov("meteors", now, "local_computed",
+                            rung=None, network="none claimed"),
+    }
+
+
+# --------------------------------------------------------- launch_detail
+
+_LAUNCH_ID_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
+    r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+MAX_DESCRIPTION_CHARS = 1000
+MAX_URLS = 5
+
+
+def _nested(obj: Any, *keys: str) -> Any:
+    cur = obj
+    for key in keys:
+        if not isinstance(cur, dict):
+            return None
+        cur = cur.get(key)
+    return cur
+
+
+def _url_rows(value: Any) -> dict[str, Any]:
+    urls = []
+    if isinstance(value, list):
+        for item in value:
+            if isinstance(item, dict) and item.get("url"):
+                urls.append({"url": item["url"],
+                             "title": item.get("title")})
+            elif isinstance(item, str):
+                urls.append({"url": item, "title": None})
+    return {"count": len(urls), "urls": urls[:MAX_URLS],
+            "more_named": len(urls) > MAX_URLS}
+
+
+def _launch_detail(launch_id: str, fetch: Callable, now: float,
+                   evidence: str) -> dict:
+    data = fetch("https://ll.thespacedevs.com/2.2.0/launch/"
+                 f"{launch_id}/?mode=detailed")
+    if not isinstance(data, dict) or not data.get("name"):
+        raise ValueError("launch detail rung returned no launch")
+    returned_id = data.get("id")
+    if returned_id is not None \
+            and str(returned_id).lower() != launch_id.lower():
+        raise ValueError(
+            f"launch detail rung returned id {returned_id} for "
+            f"requested {launch_id}; refusing mismatched launch")
+    net = data.get("net")
+    countdown = None
+    if isinstance(net, str):
+        try:
+            countdown = int(datetime.fromisoformat(
+                net.replace("Z", "+00:00")).timestamp() - now)
+        except ValueError:
+            countdown = None
+    description = _nested(data, "mission", "description")
+    description_out = None
+    if isinstance(description, str):
+        description_out = {
+            "text": description[:MAX_DESCRIPTION_CHARS],
+            "full_chars": len(description),
+            "truncated_named":
+                len(description) > MAX_DESCRIPTION_CHARS,
+        }
+    return {
+        "ok": True, "action": "launch_detail",
+        "id": returned_id or launch_id,
+        "name": data.get("name"),
+        "net_utc": net, "countdown_seconds": countdown,
+        "net_precision": _nested(data, "net_precision", "name"),
+        "status": _nested(data, "status", "name"),
+        "status_description": _nested(data, "status",
+                                      "description"),
+        "window_start_utc": data.get("window_start"),
+        "window_end_utc": data.get("window_end"),
+        "probability_percent": _to_float(data.get("probability")),
+        "weather_concerns": data.get("weather_concerns"),
+        "hold_reason": data.get("holdreason"),
+        "fail_reason": data.get("failreason"),
+        "in_hold": data.get("inhold"),
+        "tbd_time": data.get("tbdtime"),
+        "tbd_date": data.get("tbddate"),
+        "provider": {
+            "name": _nested(data, "launch_service_provider",
+                            "name"),
+            "type": _nested(data, "launch_service_provider",
+                            "type"),
+        },
+        "rocket": {
+            "configuration": _nested(data, "rocket",
+                                     "configuration", "name"),
+            "full_name": _nested(data, "rocket", "configuration",
+                                 "full_name"),
+            "variant": _nested(data, "rocket", "configuration",
+                               "variant"),
+            "family": _nested(data, "rocket", "configuration",
+                              "family"),
+            "manufacturer": _nested(
+                data, "rocket", "configuration", "manufacturer",
+                "name"),
+        },
+        "mission": {
+            "name": _nested(data, "mission", "name"),
+            "type": _nested(data, "mission", "type"),
+            "orbit": _nested(data, "mission", "orbit", "name"),
+            "orbit_abbrev": _nested(data, "mission", "orbit",
+                                    "abbrev"),
+            "description": description_out,
+        },
+        "pad": {
+            "name": _nested(data, "pad", "name"),
+            "latitude": _to_float(_nested(data, "pad",
+                                          "latitude")),
+            "longitude": _to_float(_nested(data, "pad",
+                                           "longitude")),
+            "location": _nested(data, "pad", "location", "name"),
+            "country_code": _nested(data, "pad", "location",
+                                    "country_code"),
+        },
+        "webcast_urls": _url_rows(data.get("vidURLs")),
+        "info_urls": _url_rows(data.get("infoURLs")),
+        "note": "null fields are unpublished by the rung, "
+                "never filled in",
+        "provenance": _prov(
+            "launch_detail", now, evidence,
+            rung=f"ll.thespacedevs.com/2.2.0/launch/"
+                 f"{launch_id}/"),
+    }
+
+
 # ------------------------------------------------------------------ ask
 
 def parse_ask(text: str) -> dict[str, Any]:
@@ -832,6 +1409,36 @@ def parse_ask(text: str) -> dict[str, Any]:
                  "longitude": float(coord.group(2))}
     if re.search(r"\b(sky brief|space brief)\b", low):
         return {"action": "sky_brief", **point}
+    m = re.search(r"launch detail\s+([0-9a-fA-F-]{36})\b", low)
+    if m:
+        return {"action": "launch_detail",
+                "launch_id": m.group(1)}
+    m = re.search(r"\bsatellite\s+(\d+)\b", low)
+    if m:
+        out = {"action": "satellite",
+               "norad_id": int(m.group(1)), **point}
+        h = re.search(r"(?:next|for)\s+(\d+)\s+hours?", low)
+        if h:
+            out["hours"] = int(h.group(1))
+        return out
+    for alias in sorted(SATELLITE_ALIASES, key=len, reverse=True):
+        if alias == "iss":
+            continue
+        if re.search(r"\b" + re.escape(alias) + r"\b", low):
+            out = {"action": "satellite", "query": alias, **point}
+            h = re.search(r"(?:next|for)\s+(\d+)\s+hours?", low)
+            if h:
+                out["hours"] = int(h.group(1))
+            return out
+    if re.search(r"\b(moon|moon phase|lunar)\b", low):
+        return {"action": "moon", **point}
+    if re.search(r"\b(meteor|meteors|meteor shower|"
+                 r"shooting stars?)\b", low):
+        out = {"action": "meteors", "days": 90, **point}
+        m = re.search(r"(?:next|for)\s+(\d+)\s+days?", low)
+        if m:
+            out["days"] = int(m.group(1))
+        return out
     if re.search(r"\b(iss|space station)\b", low):
         out: dict[str, Any] = {"action": "iss", **point}
         m = re.search(r"(?:next|for)\s+(\d+)\s+hours?", low)
@@ -863,10 +1470,13 @@ def parse_ask(text: str) -> dict[str, Any]:
     if re.search(r"\b(exoplanets?|recent planets?)\b", low):
         return {"action": "exoplanet"}
     return _bad("could not parse ask; try 'where is the iss', "
-                "'iss passes at 6.45, 3.39 next 24 hours', 'next "
-                "launches', 'asteroids near earth next 14 days', "
-                "'space weather', 'exoplanets for TRAPPIST-1', "
-                "'sky brief at 6.45, 3.39'")
+                "'iss passes at 6.45, 3.39 next 24 hours', 'where "
+                "is hubble', 'satellite 20580 passes at 6.45, "
+                "3.39', 'moon phase', 'meteor showers next 60 "
+                "days', 'next launches', 'launch detail <uuid>', "
+                "'asteroids near earth next 14 days', 'space "
+                "weather', 'exoplanets for TRAPPIST-1', 'sky "
+                "brief at 6.45, 3.39'")
 
 
 # ----------------------------------------------------------------- main
@@ -876,7 +1486,8 @@ def space_observatory(
     latitude: Any = None, longitude: Any = None,
     days: Any = 14, limit: Any = 10, hours: Any = 24,
     min_elevation: Any = 10, max_dist_au: Any = 0.05,
-    sort: str = "date",
+    sort: str = "date", norad_id: Any = None,
+    launch_id: str = "",
     *, _fetch: Callable[[str], Any] | None = None,
     _now: Callable[[], float] = time.time,
 ) -> dict[str, Any]:
@@ -897,6 +1508,8 @@ def space_observatory(
         hours = parsed.get("hours", hours)
         sort = parsed.get("sort", sort)
         query = parsed.get("query", query)
+        norad_id = parsed.get("norad_id", norad_id)
+        launch_id = parsed.get("launch_id", launch_id)
     now = _now()
     fetch = _fetch or _fetch_json
     # Injected data is fixture evidence, always; only the default
@@ -908,9 +1521,13 @@ def space_observatory(
                 "caps": {"limit": MAX_LIMIT,
                          "query_chars": MAX_QUERY,
                          "neo_days": f"1..{MAX_NEO_DAYS}",
+                         "meteor_days": f"1..{MAX_METEOR_DAYS}",
                          "pass_hours": f"1..{MAX_PASS_HOURS}",
                          "min_elevation_deg": "0..80",
                          "max_dist_au": "0.001..0.5",
+                         "norad_id": f"1..{MAX_NORAD_ID}",
+                         "satellite_aliases":
+                             sorted(SATELLITE_ALIASES),
                          "passes_returned": MAX_PASSES},
                 "provenance": _prov("sky_brief", now,
                                     "local_computed",
@@ -920,6 +1537,10 @@ def space_observatory(
         return {"ok": True, "action": "sources",
                 "sources": _SOURCES, "rungs": _RUNGS,
                 "allowed_hosts": sorted(ALLOWED_HOSTS),
+                "satellite_aliases": dict(
+                    sorted(SATELLITE_ALIASES.items())),
+                "local_actions_no_network": ["status", "sources",
+                                             "moon", "meteors"],
                 "keys_required": "none; every rung keyless"}
     limit_v = _int("limit", limit, 1, MAX_LIMIT)
     if isinstance(limit_v, dict):
@@ -937,6 +1558,75 @@ def space_observatory(
                 return elev_v
             return _iss(point[0], point[1], hours_v, elev_v,
                         fetch, now, evidence)
+        if action == "satellite":
+            point = _point(latitude, longitude, required=False)
+            if isinstance(point, dict):
+                return point
+            hours_v = _int("hours", hours, 1, MAX_PASS_HOURS)
+            if isinstance(hours_v, dict):
+                return hours_v
+            elev_v = _num("min_elevation", min_elevation, 0.0, 80.0)
+            if isinstance(elev_v, dict):
+                return elev_v
+            alias = None
+            alias_id = None
+            if query:
+                if not isinstance(query, str) \
+                        or len(query.strip()) > MAX_QUERY:
+                    return _bad(f"query must be a string "
+                                f"<= {MAX_QUERY} chars")
+                alias = query.strip().lower()
+                if alias not in SATELLITE_ALIASES:
+                    return _bad(
+                        f"unknown satellite alias {alias!r}; "
+                        f"known aliases: "
+                        f"{sorted(SATELLITE_ALIASES)} — or pass "
+                        "norad_id directly")
+                alias_id = SATELLITE_ALIASES[alias]
+            if norad_id is None and alias_id is None:
+                return _bad("satellite needs norad_id or a "
+                            "known alias in query ("
+                            + ", ".join(sorted(SATELLITE_ALIASES))
+                            + ")")
+            if norad_id is not None:
+                norad_v = _int("norad_id", norad_id, 1,
+                               MAX_NORAD_ID)
+                if isinstance(norad_v, dict):
+                    return norad_v
+                if alias_id is not None and alias_id != norad_v:
+                    return _bad(
+                        f"alias {alias!r} is NORAD {alias_id}, "
+                        f"conflicts with norad_id {norad_v}; "
+                        "refusing ambiguous object")
+            else:
+                norad_v = alias_id
+            return _satellite(norad_v, alias, point[0], point[1],
+                              hours_v, elev_v, fetch, now,
+                              evidence)
+        if action == "moon":
+            point = _point(latitude, longitude, required=False)
+            if isinstance(point, dict):
+                return point
+            return _moon(point[0], point[1], now)
+        if action == "meteors":
+            point = _point(latitude, longitude, required=False)
+            if isinstance(point, dict):
+                return point
+            days_v = _int("days", days, 1, MAX_METEOR_DAYS)
+            if isinstance(days_v, dict):
+                return days_v
+            return _meteors(days_v, limit_v, point[0], point[1],
+                            now)
+        if action == "launch_detail":
+            candidate = (launch_id or query or "")
+            if not isinstance(candidate, str) \
+                    or not _LAUNCH_ID_RE.match(candidate.strip()):
+                return _bad("launch_id must be a Launch Library "
+                            "UUID (xxxxxxxx-xxxx-xxxx-xxxx-"
+                            "xxxxxxxxxxxx); refusing "
+                            f"{candidate!r}")
+            return _launch_detail(candidate.strip().lower(),
+                                  fetch, now, evidence)
         if action == "launches":
             return _launches(limit_v, fetch, now, evidence)
         if action == "neo":
@@ -992,6 +1682,11 @@ def space_observatory(
                              + "; ".join(
                                  f"{k}: {v}" for k, v
                                  in brief["rungs_failed"].items()))
+            # Local lanes: computed, never a rung; labelled
+            # local_computed inside their own provenance.
+            brief["moon"] = _moon(point[0], point[1], now)
+            brief["meteors"] = _meteors(30, 5, point[0],
+                                        point[1], now)
             brief["provenance"] = _prov("sky_brief", now, evidence)
             return brief
     except Exception as exc:  # noqa: BLE001 - rung named, not faked
@@ -1012,14 +1707,21 @@ def register(registry: Any) -> None:
             "Library 2), near-Earth object close approaches "
             "(NASA/JPL SBDB), space weather Kp/solar wind/IMF/"
             "alerts (NOAA SWPC), exoplanet search + recent "
-            "discoveries (NASA Exoplanet Archive), composed sky "
-            "briefs, provenance on every row, rung-down named, "
-            "keyless rungs only. Plain words: 'where is the "
-            "iss', 'iss passes at 6.45, 3.39 next 24 hours', "
-            "'next launches', 'asteroids near earth', 'space "
-            "weather', 'exoplanets for TRAPPIST-1'. Actions: "
-            "status|sources|iss|launches|neo|solar|exoplanet|"
-            "sky_brief|ask."),
+            "discoveries (NASA Exoplanet Archive), any satellite "
+            "by NORAD id or alias (hubble/tiangong/landsat-9/…) "
+            "with passes, local moon phase/position and meteor-"
+            "shower calendar (no network, model limits named), "
+            "launch detail by UUID, composed sky briefs, "
+            "provenance on every row, rung-down named, keyless "
+            "rungs only. Plain words: 'where is the iss', 'iss "
+            "passes at 6.45, 3.39 next 24 hours', 'where is "
+            "hubble', 'satellite 20580 passes at 6.45, 3.39', "
+            "'moon phase', 'meteor showers next 60 days', 'next "
+            "launches', 'launch detail <uuid>', 'asteroids near "
+            "earth', 'space weather', 'exoplanets for "
+            "TRAPPIST-1'. Actions: status|sources|iss|launches|"
+            "neo|solar|exoplanet|sky_brief|satellite|moon|"
+            "meteors|launch_detail|ask."),
         capability=Capability.NET_OUT,
         action_capabilities={
             "status": Capability.MEM_READ,
@@ -1030,6 +1732,10 @@ def register(registry: Any) -> None:
             "solar": Capability.NET_OUT,
             "exoplanet": Capability.NET_OUT,
             "sky_brief": Capability.NET_OUT,
+            "satellite": Capability.NET_OUT,
+            "moon": Capability.MEM_READ,
+            "meteors": Capability.MEM_READ,
+            "launch_detail": Capability.NET_OUT,
             "ask": Capability.NET_OUT,
         },
         needs_brain=False,
@@ -1038,7 +1744,9 @@ def register(registry: Any) -> None:
             "inputs": ["geo.point", "text.query", "time.range"],
             "outputs": ["space.iss", "space.launches",
                         "space.neo", "space.solar",
-                        "space.exoplanet", "space.sky_brief"],
+                        "space.exoplanet", "space.sky_brief",
+                        "space.satellite", "space.moon",
+                        "space.meteors", "space.launch_detail"],
             "cost": ["network", "local"],
             "latency": ["network", "local"],
             "idempotency": "true",
@@ -1046,21 +1754,28 @@ def register(registry: Any) -> None:
         }},
         parameters={
             "action": "str — status|sources|iss|launches|neo|"
-                      "solar|exoplanet|sky_brief|ask",
-            "query": "str — exoplanet host/planet search "
-                     "(<=200 chars)",
+                      "solar|exoplanet|sky_brief|satellite|"
+                      "moon|meteors|launch_detail|ask",
+            "query": "str — exoplanet host/planet search or "
+                     "satellite alias (<=200 chars)",
             "text": "str — plain words for ask",
             "latitude": "float — observer -90..90",
             "longitude": "float — observer -180..180",
-            "days": "int — NEO window 1..60",
+            "days": "int — NEO window 1..60, meteors 1..366",
             "limit": "int — page size 1..25",
-            "hours": "int — ISS pass window 1..72",
+            "hours": "int — pass window 1..72",
             "min_elevation": "float — pass elevation floor 0..80",
             "max_dist_au": "float — NEO distance cap 0.001..0.5",
             "sort": "str — neo sort date|dist",
+            "norad_id": "int — satellite NORAD id 1..999999",
+            "launch_id": "str — Launch Library launch UUID",
         },
         examples=["where is the iss",
                   "iss passes at 6.45, 3.39 next 24 hours",
+                  "where is hubble",
+                  "satellite 20580 passes at 6.45, 3.39",
+                  "moon phase",
+                  "meteor showers next 60 days",
                   "next launches",
                   "asteroids near earth next 14 days",
                   "space weather",
@@ -1073,10 +1788,12 @@ def register(registry: Any) -> None:
             longitude: Any = None, days: Any = 14,
             limit: Any = 10, hours: Any = 24,
             min_elevation: Any = 10, max_dist_au: Any = 0.05,
-            sort: str = "date") -> dict[str, Any]:
+            sort: str = "date", norad_id: Any = None,
+            launch_id: str = "") -> dict[str, Any]:
         return space_observatory(
             action=action, query=query, text=text,
             latitude=latitude, longitude=longitude, days=days,
             limit=limit, hours=hours,
             min_elevation=min_elevation,
-            max_dist_au=max_dist_au, sort=sort)
+            max_dist_au=max_dist_au, sort=sort,
+            norad_id=norad_id, launch_id=launch_id)
