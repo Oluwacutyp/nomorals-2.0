@@ -408,6 +408,8 @@ ARENA_SAGA_KINDS: frozenset[str] = frozenset(
 #: probed — WA cells stay degraded, numbered works).
 ARENA_SEASONAL_KINDS: frozenset[str] = frozenset(
     getattr(_control, "ARENA_SEASONAL_COMMANDS", ()))
+ARENA_FLOOR_KINDS: frozenset[str] = frozenset(
+    getattr(_control, "ARENA_FLOOR_COMMANDS", ()))
 DESIGN_KINDS: frozenset[str] = frozenset(
     getattr(_control, "DESIGN_COMMANDS", ()))
 DESIGN_MENU_KINDS: frozenset[str] = frozenset(
@@ -424,7 +426,7 @@ ARENA_ALL_KINDS: frozenset[str] = \
     | ARENA_CARD_KINDS | ARENA_DICE_KINDS \
     | ARENA_CARNIVAL_KINDS | ARENA_GUILD_KINDS \
     | ARENA_MOTION_KINDS | ARENA_SAGA_KINDS \
-    | ARENA_SEASONAL_KINDS
+    | ARENA_SEASONAL_KINDS | ARENA_FLOOR_KINDS
 ARENA_MENU_KINDS: frozenset[str] = frozenset(
     getattr(_control, "ARENA_MENU_COMMANDS", ()) or {
         "arena_home", "arena_night", "arena_heist",

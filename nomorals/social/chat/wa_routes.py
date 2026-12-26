@@ -1576,13 +1576,29 @@ ARENA_WA_SEASONAL_COMMANDS: tuple[str, ...] = (
     'arena_seasonal_personal', 'arena_seasonal_economy',
     'arena_seasonal_countdown', 'arena_seasonal_chain',
     'arena_seasonal_traditions')
+ARENA_WA_FLOOR_COMMANDS: tuple[str, ...] = (
+    'arena_floor_crypto', 'arena_floor_forex',
+    'arena_floor_stocks', 'arena_floor_buycrypto',
+    'arena_floor_sellcrypto', 'arena_floor_trade',
+    'arena_floor_portfolio', 'arena_floor_shop',
+    'arena_floor_buy', 'arena_floor_buyland',
+    'arena_floor_land', 'arena_floor_rent', 'arena_floor_nuke',
+    'arena_floor_bunker', 'arena_floor_heal',
+    'arena_floor_treatment', 'arena_floor_discharge',
+    'arena_floor_support', 'arena_floor_tickets',
+    'arena_floor_wallet', 'arena_floor_deposit',
+    'arena_floor_withdraw', 'arena_floor_safe',
+    'arena_floor_rob', 'arena_floor_shoot', 'arena_floor_fish',
+    'arena_floor_mine', 'arena_floor_grant',
+)
 ARENA_WA_ALL_COMMANDS: tuple[str, ...] = \
     ARENA_WA_COMMANDS + ARENA_WA_DEPARTMENT_COMMANDS \
     + ARENA_WA_LIFE_COMMANDS + ARENA_WA_EMPIRE_COMMANDS \
     + ARENA_WA_TOURNAMENT_COMMANDS + ARENA_WA_CARD_COMMANDS \
     + ARENA_WA_DICE_COMMANDS + ARENA_WA_CARNIVAL_COMMANDS \
     + ARENA_WA_GUILD_COMMANDS + ARENA_WA_MOTION_COMMANDS \
-    + ARENA_WA_SAGA_COMMANDS + ARENA_WA_SEASONAL_COMMANDS
+    + ARENA_WA_SAGA_COMMANDS + ARENA_WA_SEASONAL_COMMANDS \
+    + ARENA_WA_FLOOR_COMMANDS
 #: Wave-33 Design/UX primaries on WhatsApp (pinned against
 #: design_wiring.DESIGN_KINDS + control DESIGN_COMMANDS).
 DESIGN_WA_COMMANDS: tuple[str, ...] = (
@@ -1613,7 +1629,7 @@ ARENA_WA_MENU_COMMANDS: frozenset[str] = frozenset({
     # board replies open board_menu incl. refusals
     *ARENA_WA_CARNIVAL_COMMANDS, *ARENA_WA_GUILD_COMMANDS,
     *ARENA_WA_MOTION_COMMANDS, *ARENA_WA_SAGA_COMMANDS,
-    *ARENA_WA_SEASONAL_COMMANDS,
+    *ARENA_WA_SEASONAL_COMMANDS, *ARENA_WA_FLOOR_COMMANDS,
     "arena_board", "arena_board_join", "arena_board_roll",
     "arena_board_buy", "arena_rich_list", "arena_news",
     "arena_kingmakers"})

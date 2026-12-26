@@ -1,0 +1,1015 @@
+"""Septorch floor organ: Devon beats Season 3, composed.
+
+Owner law (2026-12-26): beating Septorch in every way is a
+floor, not a ceiling.  Audit against the live Septorch Season 3
+surface found Devon already strong in simulated markets,
+combat contracts, bunker/safe vaults, land, rent and support
+tickets — but missing the composed Septorch shape:
+
+* live real-world exchange (crypto/forex/stocks) synced to
+  global markets, NGN conversion, spot + leveraged long/short
+  to 5x (Devon markets were seeded simulation, no live feed,
+  no NGN, no leverage/shorts);
+* nuke -> 50% wallet loss -> ICU lock, 80% insurance
+  reimbursement, bunker shelter, launcher bounty + burn
+  accounting (bunker existed, the blast economy did not);
+* shop with live inflation surge + native quick-buy menus
+  (WhatsApp list / Telegram inline / numbered text from one
+  model);
+* state-aware support: the reply carries the player's real
+  wallet/bank/safe/land/insurance/ICU state, wipe/reset
+  requests answered from that state, never canned;
+* land by country (``buyland monaco all``), rent estates,
+  rob/shoot with vest/drone/bodyguard defence, mine/fish
+  tools, wallet/bank/safe — one ledger, one state file.
+
+Money is integer coins in this organ's ledger, persisted per
+tenant beside arena state (``floor.json``).  Prices come from
+an injectable live feed; the default feed reads CoinGecko
+(crypto) + Frankfurter (FX/NGN) over HTTPS with a short cache.
+A dead feed is a named refusal — prices are never invented.
+Every mutation is op_id idempotent.  NL and dot-commands both
+reach the same dispatch (``parse_floor_text``).
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import threading
+import time
+import urllib.request
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+__all__ = ["Floor", "parse_floor_text", "FLOOR_COMMANDS",
+           "SHOP", "COUNTRIES", "ASSETS"]
+
+ASSETS: dict[str, dict[str, Any]] = {
+    "BTC": {"name": "Bitcoin", "market": "crypto", "icon": "₿"},
+    "ETH": {"name": "Ethereum", "market": "crypto", "icon": "💠"},
+    "SOL": {"name": "Solana", "market": "crypto", "icon": "☀️"},
+    "BNB": {"name": "BNB", "market": "crypto", "icon": "🟡"},
+    "DOGE": {"name": "Dogecoin", "market": "crypto", "icon": "🐕"},
+    "EURUSD": {"name": "Euro / Dollar", "market": "forex",
+               "icon": "💶"},
+    "GBPUSD": {"name": "Pound / Dollar", "market": "forex",
+               "icon": "💷"},
+    "USDJPY": {"name": "Dollar / Yen", "market": "forex",
+               "icon": "💴"},
+    "AAPL": {"name": "Apple", "market": "stocks", "icon": "🍎"},
+    "TSLA": {"name": "Tesla", "market": "stocks", "icon": "🚗"},
+    "NVDA": {"name": "Nvidia", "market": "stocks", "icon": "🟩"},
+    "SPX": {"name": "S&P 500", "market": "stocks", "icon": "📊"},
+}
+_ALIASES = {"bitcoin": "BTC", "ethereum": "ETH", "ether": "ETH",
+            "solana": "SOL", "dogecoin": "DOGE", "apple": "AAPL",
+            "tesla": "TSLA", "nvidia": "NVDA"}
+
+# base prices in coins; inflation surge multiplies live
+SHOP: dict[str, dict[str, Any]] = {
+    "gun": {"name": "Heist Pistol", "icon": "🔫", "price": 15000,
+            "blurb": "3 ammo. Required to rob/shoot."},
+    "vest": {"name": "Bulletproof Vest", "icon": "🛡️",
+             "price": 12000,
+             "blurb": "Blocks 10 hits / 3 days."},
+    "drone": {"name": "Guard Drone / Taser", "icon": "🚨",
+              "price": 20000,
+              "blurb": "Counter-shocks robber, jails them."},
+    "bodyguard": {"name": "Mercenary Bodyguard", "icon": "🕴️",
+                  "price": 85000,
+                  "blurb": "Absorbs 5 hits / 5 days."},
+    "nuke": {"name": "Tactical Nuclear Warhead", "icon": "☢️",
+             "price": 1_000_000_000,
+             "blurb": "Group blast: unsheltered lose 50% + ICU."},
+    "bunker": {"name": "Subterranean Fallout Bunker",
+               "icon": "🛡️", "price": 250_000_000,
+               "blurb": "3 blasts. Enter to survive."},
+    "insurance": {"name": "Vault Fallout Insurance", "icon": "📑",
+                  "price": 35000,
+                  "blurb": "80% nuke reimbursement, 3 claims."},
+    "safe": {"name": "Personal Security Safe", "icon": "🔐",
+             "price": 75000,
+             "blurb": "Safe from rob + inflation."},
+    "penthouse": {"name": "Syndicate Penthouse", "icon": "🏙️",
+                  "price": 450000, "rent_day": 18000,
+                  "blurb": "+₦18,000/day rent."},
+    "mansion": {"name": "Beverly Hills Mansion", "icon": "🏰",
+                "price": 1_200_000, "rent_day": 48000,
+                "blurb": "+₦48,000/day rent."},
+    "rod": {"name": "Fishing Rod", "icon": "🎣", "price": 1500,
+            "blurb": "Unlock .fish."},
+    "pickaxe": {"name": "Mining Pickaxe", "icon": "⛏️",
+                "price": 2000, "blurb": "Unlock .mine."},
+}
+
+COUNTRIES: dict[str, dict[str, Any]] = {
+    "nigeria": {"name": "Nigeria", "plot": 50000},
+    "ghana": {"name": "Ghana", "plot": 60000},
+    "southafrica": {"name": "South Africa", "plot": 90000},
+    "kenya": {"name": "Kenya", "plot": 70000},
+    "egypt": {"name": "Egypt", "plot": 80000},
+    "morocco": {"name": "Morocco", "plot": 85000},
+    "uae": {"name": "UAE", "plot": 400000},
+    "monaco": {"name": "Monaco", "plot": 500000},
+    "usa": {"name": "USA", "plot": 350000},
+    "uk": {"name": "United Kingdom", "plot": 320000},
+    "canada": {"name": "Canada", "plot": 300000},
+    "japan": {"name": "Japan", "plot": 380000},
+}
+
+FLOOR_COMMANDS = (
+    "crypto", "forex", "stocks", "buycrypto", "sellcrypto",
+    "trade", "portfolio", "shop", "buy", "buyland", "land",
+    "rent", "nuke", "bunker", "heal", "treatment", "discharge",
+    "support", "tickets", "wallet", "deposit", "withdraw",
+    "safe", "rob", "shoot", "fish", "mine", "grant",
+)
+
+_ICU_SECONDS = 20 * 60
+_ICU_BILL = 4  # diamonds in Septorch; coins here, named
+_MAX_LEVERAGE = 5
+
+
+def _live_prices() -> dict[str, float]:
+    ids = {"BTC": "bitcoin", "ETH": "ethereum", "SOL": "solana",
+           "BNB": "binancecoin", "DOGE": "dogecoin"}
+    url = ("https://api.coingecko.com/api/v3/simple/price?ids="
+           + ",".join(ids.values()) + "&vs_currencies=usd")
+    req = urllib.request.Request(
+        url, headers={"User-Agent": "devon-arena/1.0"})
+    with urllib.request.urlopen(req, timeout=8) as resp:
+        data = json.loads(resp.read().decode())
+    out = {sym: float(data[cid]["usd"])
+           for sym, cid in ids.items() if cid in data}
+    fx_url = ("https://api.frankfurter.app/latest?from=USD"
+              "&to=EUR,GBP,JPY,NGN")
+    req = urllib.request.Request(
+        fx_url, headers={"User-Agent": "devon-arena/1.0"})
+    with urllib.request.urlopen(req, timeout=8) as resp:
+        fx = json.loads(resp.read().decode())["rates"]
+    out["EURUSD"] = 1.0 / float(fx["EUR"])
+    out["GBPUSD"] = 1.0 / float(fx["GBP"])
+    out["USDJPY"] = float(fx["JPY"])
+    out["_NGN"] = float(fx["NGN"])
+    return out
+
+
+def parse_floor_text(text: Any) -> tuple[str, list[str]] | None:
+    """Dot-command or NL -> (command, args), or None."""
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    if raw.startswith("."):
+        parts = raw[1:].split()
+        if parts and parts[0].lower() in FLOOR_COMMANDS:
+            return parts[0].lower(), parts[1:]
+        return None
+    low = raw.lower()
+    m = re.search(
+        r"\b(buy|long)\s+(\w+)(?:\s+with)?\s+([\d,]+[km]?)"
+        r"(?:\s+at)?\s*(\d+(?:\.\d+)?x)?", low)
+    if m and (m.group(2) in _ALIASES
+              or m.group(2).upper() in ASSETS):
+        sym = _ALIASES.get(m.group(2), m.group(2).upper())
+        args = [sym, m.group(3).replace(",", "")]
+        if m.group(4):
+            args.append(m.group(4))
+        return "buycrypto", args
+    m = re.search(r"\bshort\s+(\w+)\s+([\d,]+[km]?)"
+                  r"\s*(\d+(?:\.\d+)?x)?", low)
+    if m and (m.group(1) in _ALIASES
+              or m.group(1).upper() in ASSETS):
+        sym = _ALIASES.get(m.group(1), m.group(1).upper())
+        args = ["short", sym, m.group(2).replace(",", "")]
+        if m.group(3):
+            args.append(m.group(3))
+        return "trade", args
+    if re.search(r"\bnuke\b.*\b(group|chat|everyone|them)\b", low) \
+            or low in ("nuke", "launch the nuke", "detonate"):
+        return "nuke", []
+    if low.startswith("support "):
+        return "support", raw.split()[1:]
+    if re.search(r"\b(show|open|check)\b.*\b(shop|market|"
+                 r"crypto|portfolio|wallet)\b", low):
+        for word in ("shop", "crypto", "portfolio", "wallet"):
+            if word in low:
+                return word, []
+    return None
+
+
+def _amount(raw: Any, all_value: int | None = None) -> int | None:
+    text = str(raw or "").strip().lower().replace(",", "") \
+        .replace("₦", "")
+    if text == "all" and all_value is not None:
+        return int(all_value)
+    mult = 1
+    if text.endswith("k"):
+        mult, text = 1_000, text[:-1]
+    elif text.endswith("m"):
+        mult, text = 1_000_000, text[:-1]
+    try:
+        return int(float(text) * mult)
+    except ValueError:
+        return None
+
+
+def _menu(title: str, rows: list[dict[str, str]]) -> dict[str, Any]:
+    """One model -> WhatsApp list + Telegram inline + numbered."""
+    return {
+        "whatsapp": {"type": "list", "title": title,
+                     "button": "Quick Buy",
+                     "sections": [{"title": title, "rows": [
+                         {"id": r["id"], "title": r["label"],
+                          "description": r.get("blurb", "")}
+                         for r in rows]}]},
+        "telegram": {"inline_keyboard": [[
+            {"text": r["label"], "callback_data": r["id"]}]
+            for r in rows]},
+        "numbered": [f"{i + 1}. {r['label']}"
+                     for i, r in enumerate(rows)],
+    }
+
+
+class Floor:
+    """Per-tenant Septorch-floor state + dispatch."""
+
+    def __init__(self, data_dir: Path | str, *,
+                 price_fn: Callable[[], dict[str, float]] | None
+                 = None,
+                 ngn_fn: Callable[[], float] | None = None,
+                 cache_ttl: float = 60.0) -> None:
+        self.data_dir = Path(data_dir)
+        self._price_fn = price_fn or _live_prices
+        self._cacheable = price_fn is None
+        self._ngn_fn = ngn_fn
+        self._cache_ttl = cache_ttl
+        self._cache: tuple[float, dict[str, float]] | None = None
+        self._lock = threading.RLock()
+
+    # ── state ────────────────────────────────────────────────
+    def _path(self, tenant: str) -> Path:
+        stem = hashlib.sha256(
+            str(tenant).encode()).hexdigest()[:24]
+        return self.data_dir / stem / "floor.json"
+
+    def _load(self, tenant: str) -> dict[str, Any]:
+        path = self._path(tenant)
+        if path.exists():
+            try:
+                data = json.loads(path.read_text("utf-8"))
+                if isinstance(data, dict):
+                    data.setdefault("players", {})
+                    data.setdefault("tickets", [])
+                    data.setdefault("receipts", {})
+                    data.setdefault("demand", {})
+                    return data
+            except (OSError, ValueError):
+                pass
+        return {"players": {}, "tickets": [], "receipts": {},
+                "demand": {}}
+
+    def _save(self, tenant: str, state: dict[str, Any]) -> None:
+        path = self._path(tenant)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(state, ensure_ascii=False),
+                       encoding="utf-8")
+        os.replace(tmp, path)
+
+    @staticmethod
+    def _player(state: dict[str, Any], member: str) -> dict:
+        return state["players"].setdefault(str(member), {
+            "wallet": 0, "bank": 0, "safe": 0, "items": {},
+            "positions": [], "land": {}, "estates": [],
+            "insurance_claims": 0, "bunker_hp": 0,
+            "in_bunker": False, "icu_until": 0.0,
+            "rent_last": 0.0, "vest_hits": 0,
+            "bodyguard_hits": 0, "ammo": 0, "jailed_until": 0.0,
+        })
+
+    def _prices(self, now: float) -> tuple[dict[str, float],
+                                            float]:
+        if self._cacheable and self._cache and now - self._cache[0] < self._cache_ttl:
+            prices = self._cache[1]
+        else:
+            prices = self._price_fn()
+            self._cache = (now, prices)
+        ngn = self._ngn_fn() if self._ngn_fn else \
+            float(prices.get("_NGN") or 0)
+        if ngn <= 0:
+            raise RuntimeError("NGN rate unavailable")
+        return prices, ngn
+
+    @staticmethod
+    def _ok(command: str, reply: str, result: dict | None = None,
+            menu: dict | None = None) -> dict[str, Any]:
+        out: dict[str, Any] = {"ok": True, "command": command,
+                               "reply": reply,
+                               "result": result or {}}
+        if menu:
+            out["menu"] = menu
+        return out
+
+    @staticmethod
+    def _no(command: str, reply: str) -> dict[str, Any]:
+        return {"ok": False, "command": command, "reply": reply,
+                "result": {}}
+
+    # ── dispatch ─────────────────────────────────────────────
+    def dispatch(self, tenant: str, member: str, command: str,
+                 args: list[str] | None = None, *,
+                 role: str = "member", now: float | None = None,
+                 op_id: str | None = None) -> dict[str, Any]:
+        now = time.time() if now is None else float(now)
+        args = list(args or [])
+        command = str(command or "").strip().lower().lstrip(".")
+        with self._lock:
+            state = self._load(tenant)
+            if op_id and op_id in state["receipts"]:
+                out = dict(state["receipts"][op_id])
+                out["duplicate"] = True
+                return out
+            player = self._player(state, member)
+            handler = getattr(self, f"_cmd_{command}", None)
+            if handler is None:
+                return self._no(command,
+                                f"unknown floor command {command}")
+            if player["icu_until"] > now and command not in (
+                    "heal", "treatment", "discharge", "wallet",
+                    "support", "tickets", "shop", "crypto",
+                    "forex", "stocks", "portfolio"):
+                return self._no(
+                    command,
+                    "🏥 You are in the ICU — games, trading, "
+                    "heists, mining and work are locked while "
+                    f"recovering ({int(player['icu_until'] - now)}s "
+                    "left). Type .treatment to discharge.")
+            out = handler(state, player, member, args, role=role,
+                          now=now)
+            if op_id and out.get("ok"):
+                state["receipts"][op_id] = {
+                    k: out[k] for k in ("ok", "command", "reply",
+                                        "result") if k in out}
+                if len(state["receipts"]) > 2000:
+                    state["receipts"] = dict(
+                        list(state["receipts"].items())[-1000:])
+            self._save(tenant, state)
+            return out
+
+    # ── admin / wallet ───────────────────────────────────────
+    def _cmd_grant(self, state, player, member, args, *, role,
+                   now):
+        if role not in ("group_owner", "admin", "owner"):
+            return self._no("grant", "admin only")
+        amount = _amount(args[0]) if args else None
+        if not amount or amount <= 0:
+            return self._no("grant", "usage: grant <amount>")
+        player["wallet"] += amount
+        return self._ok("grant", f"🪙 +₦{amount:,} wallet "
+                        f"₦{player['wallet']:,}",
+                        {"wallet": player["wallet"]})
+
+    def _cmd_wallet(self, state, player, member, args, *, role,
+                    now):
+        result = {"wallet": player["wallet"],
+                  "bank": player["bank"], "safe": player["safe"],
+                  "land_plots": sum(player["land"].values()),
+                  "insurance_claims":
+                      player["insurance_claims"],
+                  "icu_until": player["icu_until"]}
+        return self._ok(
+            "wallet",
+            f"💼 Wallet ₦{player['wallet']:,} · 🏦 Bank "
+            f"₦{player['bank']:,} · 🔐 Safe ₦{player['safe']:,} · "
+            f"🌍 Land {result['land_plots']} plots",
+            result, menu=_menu("Wallet", [
+                {"id": "floor:deposit", "label": "🏦 Deposit"},
+                {"id": "floor:withdraw", "label": "💸 Withdraw"},
+                {"id": "floor:shop", "label": "🛒 Shop"},
+                {"id": "floor:crypto", "label": "🪙 Crypto"}]))
+
+    def _cmd_deposit(self, state, player, member, args, *, role,
+                     now):
+        amount = _amount(args[0], player["wallet"]) if args \
+            else None
+        if not amount or amount <= 0 \
+                or amount > player["wallet"]:
+            return self._no("deposit",
+                            "deposit <amount|all> within wallet")
+        player["wallet"] -= amount
+        player["bank"] += amount
+        return self._ok("deposit", f"🏦 Deposited ₦{amount:,}",
+                        {"bank": player["bank"],
+                         "wallet": player["wallet"]})
+
+    def _cmd_withdraw(self, state, player, member, args, *,
+                      role, now):
+        amount = _amount(args[0], player["bank"]) if args else None
+        if amount is None or amount < 0 \
+                or amount > player["bank"]:
+            return self._no("withdraw",
+                            "withdraw <amount|all> within bank")
+        player["bank"] -= amount
+        player["wallet"] += amount
+        return self._ok("withdraw", f"💸 Withdrew ₦{amount:,}",
+                        {"bank": player["bank"],
+                         "wallet": player["wallet"]})
+
+    def _cmd_safe(self, state, player, member, args, *, role,
+                  now):
+        if not player["items"].get("safe"):
+            return self._no("safe", "buy a safe first (.buy safe)")
+        verb = args[0].lower() if args else "statement"
+        if verb == "deposit":
+            amount = _amount(args[1], player["wallet"]) \
+                if len(args) > 1 else None
+            if not amount or amount > player["wallet"]:
+                return self._no("safe", "safe deposit <amount>")
+            player["wallet"] -= amount
+            player["safe"] += amount
+        elif verb == "withdraw":
+            amount = _amount(args[1], player["safe"]) \
+                if len(args) > 1 else None
+            if amount is None or amount > player["safe"]:
+                return self._no("safe", "safe withdraw <amount>")
+            player["safe"] -= amount
+            player["wallet"] += amount
+        return self._ok("safe", f"🔐 Safe ₦{player['safe']:,}",
+                        {"safe": player["safe"],
+                         "wallet": player["wallet"]})
+
+    # ── exchange ─────────────────────────────────────────────
+    def _board(self, market: str, now: float):
+        try:
+            prices, ngn = self._prices(now)
+        except Exception as exc:  # noqa: BLE001 - named refusal
+            return self._no(
+                market, "📡 Live prices unavailable right now "
+                f"({type(exc).__name__}) — not faking a board. "
+                "Try again shortly.")
+        lines = [f"🪙 LIVE {market.upper()} EXCHANGE",
+                 f"💱 1 USD = ₦{ngn:,.1f} · spot or leveraged "
+                 f"long/short up to {_MAX_LEVERAGE}x"]
+        rows = []
+        for sym, meta in ASSETS.items():
+            if meta["market"] != market or sym not in prices:
+                continue
+            usd = prices[sym]
+            lines.append(
+                f"{meta['icon']} {meta['name']} ({sym}) — "
+                f"${usd:,.2f} ≈ ₦{usd * ngn:,.0f}")
+            rows.append({"id": f"floor:buy:{sym}",
+                         "label": f"{meta['icon']} Buy {sym}",
+                         "blurb": f"${usd:,.2f}"})
+        lines.append("💡 .buycrypto BTC 5000 2x · "
+                     ".trade short BTC 5000 2x · .portfolio")
+        return self._ok(market, "\n".join(lines),
+                        {"prices": {k: prices[k] for k in prices
+                                    if not k.startswith("_")},
+                         "ngn_rate": ngn, "market": market},
+                        menu=_menu(f"Quick Trade {market}", rows))
+
+    def _cmd_crypto(self, state, player, member, args, *, role,
+                    now):
+        return self._board("crypto", now)
+
+    def _cmd_forex(self, state, player, member, args, *, role,
+                   now):
+        return self._board("forex", now)
+
+    def _cmd_stocks(self, state, player, member, args, *, role,
+                    now):
+        return self._board("stocks", now)
+
+    def _open_position(self, player, side, sym, stake, lev, now):
+        sym = _ALIASES.get(str(sym).lower(), str(sym).upper())
+        if sym not in ASSETS:
+            return self._no("trade", f"unknown asset {sym}")
+        if lev > _MAX_LEVERAGE or lev < 1:
+            return self._no(
+                "trade", f"leverage 1x–{_MAX_LEVERAGE}x only")
+        if not stake or stake <= 0 or stake > player["wallet"]:
+            return self._no("trade",
+                            "stake must fit your wallet")
+        try:
+            prices, _ngn = self._prices(now)
+        except Exception:  # noqa: BLE001
+            return self._no("trade",
+                            "live prices unavailable — refused")
+        if sym not in prices:
+            return self._no("trade",
+                            f"no live price for {sym} — refused")
+        player["wallet"] -= stake
+        pos = {"id": hashlib.sha256(
+                   f"{now}:{sym}:{stake}:{len(player['positions'])}"
+                   .encode()).hexdigest()[:10],
+               "side": side, "symbol": sym, "stake": stake,
+               "leverage": lev, "entry": prices[sym],
+               "opened": now}
+        player["positions"].append(pos)
+        return self._ok(
+            "trade",
+            f"{'📈 LONG' if side == 'long' else '📉 SHORT'} "
+            f"{sym} ₦{stake:,} at {lev:g}x · entry "
+            f"${prices[sym]:,.2f} · liquidation "
+            f"${prices[sym] * (1 - (1 / lev) * (1 if side == 'long' else -1)):,.4g}",
+            {"position": pos, "wallet": player["wallet"]})
+
+    @staticmethod
+    def _lev(args: list[str], idx: int) -> float:
+        if idx < len(args):
+            text = args[idx].lower().rstrip("x")
+            try:
+                return float(text)
+            except ValueError:
+                return 1.0
+        return 1.0
+
+    def _cmd_buycrypto(self, state, player, member, args, *,
+                       role, now):
+        if len(args) < 2:
+            return self._no("buycrypto",
+                            ".buycrypto BTC 5000 2x")
+        return self._open_position(
+            player, "long", args[0],
+            _amount(args[1], player["wallet"]),
+            self._lev(args, 2), now)
+
+    def _cmd_trade(self, state, player, member, args, *, role,
+                   now):
+        if len(args) < 3 or args[0].lower() not in (
+                "long", "short"):
+            return self._no("trade",
+                            ".trade short BTC 5000 2x")
+        return self._open_position(
+            player, args[0].lower(), args[1],
+            _amount(args[2], player["wallet"]),
+            self._lev(args, 3), now)
+
+    def _pnl(self, pos: dict, prices: dict) -> int:
+        cur = prices.get(pos["symbol"])
+        if not cur or not pos["entry"]:
+            return 0
+        move = (cur - pos["entry"]) / pos["entry"]
+        if pos["side"] == "short":
+            move = -move
+        pnl = int(pos["stake"] * pos["leverage"] * move)
+        return max(pnl, -pos["stake"])  # liquidation floor
+
+    def _cmd_portfolio(self, state, player, member, args, *,
+                       role, now):
+        try:
+            prices, _ = self._prices(now)
+        except Exception:  # noqa: BLE001
+            prices = {}
+        rows = [{**p, "pnl": self._pnl(p, prices)}
+                for p in player["positions"]]
+        unrealised = sum(r["pnl"] for r in rows)
+        lines = [f"📊 Portfolio · wallet ₦{player['wallet']:,} · "
+                 f"unrealised {'+' if unrealised >= 0 else ''}"
+                 f"₦{unrealised:,}"]
+        for r in rows:
+            lines.append(
+                f"{'📈' if r['side'] == 'long' else '📉'} "
+                f"{r['symbol']} {r['leverage']:g}x "
+                f"₦{r['stake']:,} → PnL ₦{r['pnl']:,}")
+        return self._ok("portfolio", "\n".join(lines),
+                        {"positions": rows,
+                         "unrealised_pnl": unrealised,
+                         "wallet": player["wallet"]},
+                        menu=_menu("Portfolio", [
+                            {"id": "floor:sell:all",
+                             "label": "💸 Sell all"},
+                            {"id": "floor:crypto",
+                             "label": "🪙 Crypto desk"}]))
+
+    def _cmd_sellcrypto(self, state, player, member, args, *,
+                        role, now):
+        if not player["positions"]:
+            return self._no("sellcrypto", "no open positions")
+        try:
+            prices, _ = self._prices(now)
+        except Exception:  # noqa: BLE001
+            return self._no("sellcrypto",
+                            "live prices unavailable — refused")
+        want = (args[0].upper() if args else "ALL")
+        closing = [p for p in player["positions"]
+                   if want == "ALL" or p["symbol"] == want]
+        if not closing:
+            return self._no("sellcrypto", f"no {want} position")
+        pnl = sum(self._pnl(p, prices) for p in closing)
+        payout = sum(p["stake"] for p in closing) + pnl
+        player["wallet"] += max(0, payout)
+        player["positions"] = [p for p in player["positions"]
+                               if p not in closing]
+        return self._ok(
+            "sellcrypto",
+            f"💸 Closed {len(closing)} position(s) · PnL "
+            f"₦{pnl:,} · wallet ₦{player['wallet']:,}",
+            {"pnl": pnl, "payout": payout,
+             "wallet": player["wallet"]})
+
+    # ── shop / inflation ─────────────────────────────────────
+    def _inflation(self, state, now: float) -> float:
+        """Surge from real demand: recent buys bend prices."""
+        recent = sum(1 for ts in state["demand"].values()
+                     if now - float(ts) < 3600)
+        return min(0.50, 0.15 + 0.01 * recent)
+
+    def _price(self, state, item: str, now: float) -> int:
+        return int(SHOP[item]["price"]
+                   * (1 + self._inflation(state, now)))
+
+    def _cmd_shop(self, state, player, member, args, *, role,
+                  now):
+        surge = self._inflation(state, now)
+        lines = ["🛒 DEVON ARENA SHOP",
+                 f"💼 Wallet ₦{player['wallet']:,}",
+                 f"🔥 INFLATION SURGE +{surge * 100:.0f}% prices"]
+        rows = []
+        for item, meta in SHOP.items():
+            price = self._price(state, item, now)
+            lines.append(f"{meta['icon']} {meta['name']} — "
+                         f"₦{price:,} (.buy {item}) "
+                         f"{meta['blurb']}")
+            rows.append({"id": f"floor:buy:{item}",
+                         "label": f"{meta['icon']} Buy "
+                                  f"{meta['name']}",
+                         "blurb": f"₦{price:,} · {meta['blurb']}"})
+        return self._ok("shop", "\n".join(lines),
+                        {"inflation": surge,
+                         "wallet": player["wallet"]},
+                        menu=_menu("Quick Buy Gear", rows))
+
+    def _cmd_buy(self, state, player, member, args, *, role,
+                 now):
+        item = (args[0].lower() if args else "")
+        if item not in SHOP:
+            return self._no("buy", ".buy gun|vest|drone|"
+                            "bodyguard|nuke|bunker|insurance|"
+                            "safe|penthouse|mansion|rod|pickaxe")
+        price = self._price(state, item, now)
+        if price > player["wallet"]:
+            return self._no(
+                "buy", f"₦{price:,} needed, wallet "
+                f"₦{player['wallet']:,}")
+        player["wallet"] -= price
+        state["demand"][f"{member}:{item}:{now}"] = now
+        player["items"][item] = \
+            int(player["items"].get(item) or 0) + 1
+        if item == "gun":
+            player["ammo"] += 3
+        elif item == "vest":
+            player["vest_hits"] += 10
+        elif item == "bodyguard":
+            player["bodyguard_hits"] += 5
+        elif item == "insurance":
+            player["insurance_claims"] += 3
+        elif item == "bunker":
+            player["bunker_hp"] += 3
+        elif item in ("penthouse", "mansion"):
+            player["estates"].append(
+                {"kind": item, "bought": now})
+            if not player["rent_last"]:
+                player["rent_last"] = now
+        return self._ok(
+            "buy", f"{SHOP[item]['icon']} Bought "
+            f"{SHOP[item]['name']} ₦{price:,} · wallet "
+            f"₦{player['wallet']:,}",
+            {"item": item, "price": price,
+             "wallet": player["wallet"]})
+
+    # ── land / rent ──────────────────────────────────────────
+    def _cmd_buyland(self, state, player, member, args, *, role,
+                     now):
+        if not args:
+            return self._no("buyland",
+                            ".buyland monaco all|<plots>")
+        country = args[0].lower().replace("-", "") \
+            .replace("_", "")
+        if country not in COUNTRIES:
+            return self._no(
+                "buyland", "countries: "
+                + ", ".join(COUNTRIES))
+        plot = COUNTRIES[country]["plot"]
+        if len(args) > 1 and args[1].lower() == "all":
+            plots = player["wallet"] // plot
+        else:
+            plots = _amount(args[1]) if len(args) > 1 else 1
+        if not plots or plots <= 0:
+            return self._no("buyland",
+                            "not enough wallet for one plot")
+        cost = plots * plot
+        if cost > player["wallet"]:
+            return self._no("buyland",
+                            f"{plots} plots = ₦{cost:,}, wallet "
+                            f"₦{player['wallet']:,}")
+        player["wallet"] -= cost
+        player["land"][country] = \
+            int(player["land"].get(country) or 0) + plots
+        return self._ok(
+            "buyland",
+            f"🌍 Bought {plots} plot(s) in "
+            f"{COUNTRIES[country]['name']} ₦{cost:,} · total "
+            f"{sum(player['land'].values())} plots",
+            {"country": country, "plots": plots, "cost": cost,
+             "land": dict(player["land"])})
+
+    def _cmd_land(self, state, player, member, args, *, role,
+                  now):
+        rows = [{"id": f"floor:land:{c}",
+                 "label": f"🌍 {m['name']} ₦{m['plot']:,}/plot"}
+                for c, m in COUNTRIES.items()]
+        owned = ", ".join(
+            f"{COUNTRIES[c]['name']} {n}"
+            for c, n in player["land"].items()) or "none yet"
+        return self._ok("land", f"🌍 Land: {owned}",
+                        {"land": dict(player["land"])},
+                        menu=_menu("Buy Land", rows))
+
+    def _cmd_rent(self, state, player, member, args, *, role,
+                  now):
+        if not player["estates"]:
+            return self._no("rent", "no estates — .buy penthouse")
+        days = max(0.0, (now - (player["rent_last"] or now))
+                   / 86400)
+        daily = sum(SHOP[e["kind"]]["rent_day"]
+                    for e in player["estates"])
+        collected = int(daily * days)
+        player["wallet"] += collected
+        player["rent_last"] = now
+        return self._ok(
+            "rent", f"🏙️ Rent collected ₦{collected:,} "
+            f"({daily:,}/day) · wallet ₦{player['wallet']:,}",
+            {"collected": collected, "daily": daily,
+             "wallet": player["wallet"]})
+
+    # ── nuke / bunker / ICU ──────────────────────────────────
+    def _cmd_bunker(self, state, player, member, args, *, role,
+                    now):
+        verb = args[0].lower() if args else "status"
+        if verb == "enter":
+            if player["bunker_hp"] <= 0:
+                return self._no("bunker",
+                                "no bunker — .buy bunker")
+            player["in_bunker"] = True
+            return self._ok("bunker",
+                            "🛡️ Bunker sealed. You are sheltered.",
+                            {"in_bunker": True,
+                             "bunker_hp": player["bunker_hp"]})
+        if verb == "exit":
+            player["in_bunker"] = False
+            return self._ok(
+                "bunker", "🚪 Bunker airlocks unsealed — work, "
+                "heists and trading unlocked.",
+                {"in_bunker": False})
+        return self._ok(
+            "bunker",
+            f"🛡️ Bunker HP {player['bunker_hp']} · "
+            f"{'inside' if player['in_bunker'] else 'outside'}",
+            {"in_bunker": player["in_bunker"],
+             "bunker_hp": player["bunker_hp"]})
+
+    def _cmd_nuke(self, state, player, member, args, *, role,
+                  now):
+        if int(player["items"].get("nuke") or 0) <= 0:
+            return self._no("nuke",
+                            "no warhead — .buy nuke first")
+        player["items"]["nuke"] -= 1
+        casualties, total_lost, total_net = [], 0, 0
+        for name, other in state["players"].items():
+            if name == member:
+                continue
+            if other["in_bunker"] and other["bunker_hp"] > 0:
+                other["bunker_hp"] -= 1
+                continue
+            lost = other["wallet"] // 2
+            reimbursed = 0
+            if lost and other["insurance_claims"] > 0:
+                reimbursed = int(lost * 0.8)
+                other["insurance_claims"] -= 1
+            other["wallet"] -= lost - reimbursed
+            other["icu_until"] = now + _ICU_SECONDS
+            total_lost += lost
+            total_net += lost - reimbursed
+            casualties.append({
+                "member": name, "lost": lost,
+                "reimbursed": reimbursed,
+                "net_lost": lost - reimbursed})
+        bounty = total_net // 2
+        burned = total_net - bounty
+        player["wallet"] += bounty
+        lines = ["☢️ GROUND ZERO: NUCLEAR DETONATION!"]
+        for row in casualties:
+            lines.append(
+                f"💀 @{row['member']} -₦{row['net_lost']:,} "
+                f"(lost ₦{row['lost']:,}, reimbursed "
+                f"₦{row['reimbursed']:,}) → ICU")
+        lines.append(f"💰 Launcher bounty +₦{bounty:,} · "
+                     f"vaporized ₦{burned:,}")
+        return self._ok(
+            "nuke", "\n".join(lines),
+            {"casualties": casualties, "total_lost": total_net,
+             "bounty": bounty, "burned": burned})
+
+    def _discharge(self, state, player, member, args, now,
+                   command):
+        target_name = (args[0].lstrip("@") if args else member)
+        target = self._player(state, target_name)
+        if target["icu_until"] <= now:
+            return self._ok(command, "🏥 Not in ICU.",
+                            {"discharged": target_name})
+        bill = _ICU_BILL * 1000
+        if target["insurance_claims"] > 0:
+            bill = 0
+        if bill > player["wallet"]:
+            return self._no(command,
+                            f"medical bill ₦{bill:,} — wallet "
+                            f"₦{player['wallet']:,}")
+        player["wallet"] -= bill
+        target["icu_until"] = 0.0
+        return self._ok(
+            command,
+            f"💊 @{target_name} discharged from ICU · bill "
+            f"₦{bill:,}",
+            {"discharged": target_name, "bill": bill})
+
+    def _cmd_heal(self, state, player, member, args, *, role,
+                  now):
+        return self._discharge(state, player, member, args, now,
+                               "heal")
+
+    def _cmd_treatment(self, state, player, member, args, *,
+                       role, now):
+        return self._discharge(state, player, member, args, now,
+                               "treatment")
+
+    def _cmd_discharge(self, state, player, member, args, *,
+                       role, now):
+        return self._discharge(state, player, member, args, now,
+                               "discharge")
+
+    # ── combat / tools ───────────────────────────────────────
+    def _target(self, state, args):
+        if not args:
+            return None, None
+        name = args[0].lstrip("@")
+        return name, self._player(state, name)
+
+    def _cmd_shoot(self, state, player, member, args, *, role,
+                   now):
+        name, target = self._target(state, args)
+        if target is None:
+            return self._no("shoot", ".shoot @member")
+        if player["ammo"] <= 0:
+            return self._no("shoot", "no ammo — .buy gun")
+        player["ammo"] -= 1
+        blocked = ""
+        if target["vest_hits"] > 0:
+            target["vest_hits"] -= 1
+            blocked = "vest"
+        elif target["bodyguard_hits"] > 0:
+            target["bodyguard_hits"] -= 1
+            blocked = "bodyguard"
+        if blocked:
+            return self._ok(
+                "shoot", f"🛡️ @{name}'s {blocked} blocked the "
+                "shot.", {"blocked_by": blocked})
+        fine = min(target["wallet"], 50_000)
+        target["wallet"] -= fine
+        target["icu_until"] = now + _ICU_SECONDS
+        player["wallet"] += fine // 2
+        return self._ok(
+            "shoot", f"🔫 @{name} hit → ICU, lost ₦{fine:,}",
+            {"blocked_by": "", "fine": fine})
+
+    def _cmd_rob(self, state, player, member, args, *, role,
+                 now):
+        name, target = self._target(state, args)
+        if target is None:
+            return self._no("rob", ".rob @member")
+        if player["ammo"] <= 0:
+            return self._no("rob", "need a gun — .buy gun")
+        if int(target["items"].get("drone") or 0) > 0:
+            target["items"]["drone"] -= 1
+            fine = min(player["wallet"], 50_000)
+            player["wallet"] -= fine
+            target["wallet"] += fine
+            player["jailed_until"] = now + 600
+            return self._ok(
+                "rob", "🚨 Guard drone counter-shocked you — "
+                f"fine ₦{fine:,} and jail.",
+                {"blocked_by": "drone", "fine": fine})
+        if target["vest_hits"] > 0:
+            target["vest_hits"] -= 1
+            return self._ok("rob", f"🛡️ @{name}'s vest stopped "
+                            "the robbery.",
+                            {"blocked_by": "vest"})
+        loot = target["wallet"] // 10
+        target["wallet"] -= loot
+        player["wallet"] += loot
+        return self._ok("rob", f"💸 Robbed @{name} ₦{loot:,} "
+                        "(bank/safe untouched)",
+                        {"loot": loot})
+
+    def _gather(self, player, item, base, now, command):
+        if not player["items"].get(item):
+            return self._no(command, f"need .buy {item} first")
+        seed = int(hashlib.sha256(
+            f"{command}:{now}:{player['wallet']}".encode()
+        ).hexdigest()[:8], 16)
+        earned = base + seed % base
+        player["wallet"] += earned
+        return self._ok(command, f"🎣 +₦{earned:,} · wallet "
+                        f"₦{player['wallet']:,}",
+                        {"earned": earned,
+                         "wallet": player["wallet"]})
+
+    def _cmd_fish(self, state, player, member, args, *, role,
+                  now):
+        return self._gather(player, "rod", 2000, now, "fish")
+
+    def _cmd_mine(self, state, player, member, args, *, role,
+                  now):
+        return self._gather(player, "pickaxe", 3000, now, "mine")
+
+    # ── state-aware support ──────────────────────────────────
+    def _state_snapshot(self, player) -> dict[str, Any]:
+        return {"wallet": player["wallet"], "bank": player["bank"],
+                "safe": player["safe"],
+                "land_plots": sum(player["land"].values()),
+                "land": dict(player["land"]),
+                "insurance_claims": player["insurance_claims"],
+                "icu": player["icu_until"] > 0,
+                "positions": len(player["positions"])}
+
+    def _cmd_support(self, state, player, member, args, *, role,
+                     now):
+        issue = " ".join(args).strip()
+        if not issue:
+            return self._no("support", ".support <issue>")
+        snap = self._state_snapshot(player)
+        ticket_id = "SUP-" + hashlib.sha256(
+            f"{member}:{now}:{issue}".encode()
+        ).hexdigest()[:4].upper()
+        low = issue.lower()
+        decision, reason = "open", (
+            "Logged in the live queue — we will tag you here "
+            "when reviewed.")
+        if re.search(r"delete|wipe|remove", low) and re.search(
+                r"1m|million|billion|rich|balance", low):
+            decision = "declined"
+            reason = ("We cannot delete or wipe players or their "
+                      "balances for being wealthy. Progress is "
+                      "protected — yours included: wallet "
+                      f"₦{snap['wallet']:,}, bank "
+                      f"₦{snap['bank']:,}, {snap['land_plots']} "
+                      "land plots, all safe.")
+        elif re.search(r"restart|reset|season", low):
+            decision = "declined"
+            reason = ("No game or season reset happened — only a "
+                      "routine restart. Your progress is safe "
+                      f"and intact: wallet ₦{snap['wallet']:,}, "
+                      f"bank ₦{snap['bank']:,}, "
+                      f"{snap['land_plots']} land plots.")
+        elif re.search(r"balance|money|wallet|disappeared|gone",
+                       low):
+            reason = ("Checked your live state: wallet "
+                      f"₦{snap['wallet']:,}, bank "
+                      f"₦{snap['bank']:,}, safe "
+                      f"₦{snap['safe']:,}, {snap['land_plots']} "
+                      "land plots. If a leg still looks wrong, "
+                      "reply with the command and time.")
+        ticket = {"id": ticket_id, "member": member,
+                  "issue": issue, "decision": decision,
+                  "reason": reason, "state": snap, "at": now,
+                  "status": "closed" if decision == "declined"
+                  else "open"}
+        state["tickets"].append(ticket)
+        reply = (f"🎫 SUPPORT TICKET {ticket_id}\n"
+                 f"👤 @{member} · {decision.upper()}\n"
+                 f"📝 \"{issue}\"\n💬 {reason}\n"
+                 f"📊 State: wallet ₦{snap['wallet']:,} · bank "
+                 f"₦{snap['bank']:,} · safe ₦{snap['safe']:,} · "
+                 f"land {snap['land_plots']} plots · insurance "
+                 f"{snap['insurance_claims']} claims")
+        return self._ok("support", reply,
+                        {"ticket": ticket_id, "decision": decision,
+                         "state": snap},
+                        menu=_menu("Support", [
+                            {"id": "floor:tickets",
+                             "label": "📋 My Tickets"},
+                            {"id": "floor:shop",
+                             "label": "🛒 Games Hub"}]))
+
+    def _cmd_tickets(self, state, player, member, args, *, role,
+                     now):
+        mine = [t for t in state["tickets"]
+                if t["member"] == member]
+        lines = [f"🎫 {t['id']} {t['status']}: {t['issue']}"
+                 for t in mine] or ["🎫 No tickets yet."]
+        return self._ok("tickets", "\n".join(lines),
+                        {"tickets": mine})

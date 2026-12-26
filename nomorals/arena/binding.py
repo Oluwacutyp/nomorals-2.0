@@ -291,6 +291,25 @@ SEASONAL_MENU_KINDS: frozenset[str] = frozenset(SEASONAL_KINDS)
 #: social.chat.design_wiring.DESIGN_KINDS by tests.  Design
 #: dispatch delegates to design_wiring (fake sender); it rides
 #: this binding so menu taps/numbers share one recency law.
+#: Septorch-floor primaries: live exchange, nuke/insurance/
+#: bunker/ICU, inflation shop, state-aware support, land by
+#: country — /arena floor_* namespace, bare verbs unclaimed.
+FLOOR_KINDS: tuple[str, ...] = (
+    'arena_floor_crypto', 'arena_floor_forex',
+    'arena_floor_stocks', 'arena_floor_buycrypto',
+    'arena_floor_sellcrypto', 'arena_floor_trade',
+    'arena_floor_portfolio', 'arena_floor_shop',
+    'arena_floor_buy', 'arena_floor_buyland',
+    'arena_floor_land', 'arena_floor_rent', 'arena_floor_nuke',
+    'arena_floor_bunker', 'arena_floor_heal',
+    'arena_floor_treatment', 'arena_floor_discharge',
+    'arena_floor_support', 'arena_floor_tickets',
+    'arena_floor_wallet', 'arena_floor_deposit',
+    'arena_floor_withdraw', 'arena_floor_safe',
+    'arena_floor_rob', 'arena_floor_shoot', 'arena_floor_fish',
+    'arena_floor_mine', 'arena_floor_grant',
+)
+FLOOR_MENU_KINDS: frozenset[str] = frozenset(FLOOR_KINDS)
 DESIGN_KINDS: tuple[str, ...] = (
     'design', 'design_identity', 'design_card', 'design_audit',
     'design_benchmark', 'design_preview',
@@ -301,7 +320,7 @@ ALL_ARENA_KINDS: tuple[str, ...] = \
     ARENA_KINDS + DEPARTMENT_KINDS + LIFE_KINDS \
     + EMPIRE_KINDS + TOURNAMENT_KINDS + CARD_KINDS + DICE_KINDS \
     + CARNIVAL_KINDS + GUILD_KINDS + MOTION_KINDS + SAGA_KINDS \
-    + SEASONAL_KINDS
+    + SEASONAL_KINDS + FLOOR_KINDS
 ARENA_MENU_KINDS: frozenset[str] = frozenset({
     "arena_home", "arena_night", "arena_heist", "arena_gov",
     # wave 55: board replies (incl. refusals) open board_menu
@@ -311,7 +330,8 @@ ARENA_MENU_KINDS: frozenset[str] = frozenset({
     | EMPIRE_MENU_KINDS | TOURNAMENT_MENU_KINDS \
     | CARD_MENU_KINDS | DICE_MENU_KINDS \
     | CARNIVAL_MENU_KINDS | GUILD_MENU_KINDS | MOTION_MENU_KINDS \
-    | SAGA_MENU_KINDS | SEASONAL_MENU_KINDS
+    | SAGA_MENU_KINDS | SEASONAL_MENU_KINDS \
+    | FLOOR_MENU_KINDS
 #: /arena <verb|alias> -> department primary.
 _DEPARTMENT_VERBS: dict[str, str] = {
     'quest': 'arena_quest',
@@ -687,6 +707,11 @@ def is_arena_kind(kind: str) -> bool:
     return token in ALL_ARENA_KINDS or token in LEGACY_ARENA_KINDS
 
 
+_FLOOR_VERBS: dict[str, str] = {
+    'floor_' + kind[len('arena_floor_'):]: kind
+    for kind in FLOOR_KINDS}
+
+
 def classify_arena_verb(verb: str) -> str | None:
     """``/arena <verb>`` -> living-world primary kind, or None
     when the verb belongs to the preserved PvP/content handler
@@ -711,7 +736,8 @@ def classify_arena_verb(verb: str) -> str | None:
             or _MOTION_VERBS.get(token)
             or _SAGA_VERBS.get(token)
             or _SEASONAL_VERBS.get(token)
-            or _LEGACY_VERBS.get(token))
+            or _LEGACY_VERBS.get(token)
+            or _FLOOR_VERBS.get(token))
 
 
 # ── command context / result ────────────────────────────────────
@@ -1305,6 +1331,25 @@ def handle_arena_command(
             platform=ctx.platform,
             op_id=_op_id(ctx, command), now=now,
             context=context)
+        return _finish(out, ctx, context=context,
+                       ledger=ledger, gateway=gateway,
+                       transport=transport, now=now)
+    if command in FLOOR_KINDS:
+        from .septorch_floor import Floor
+        floor = Floor(engine.data_dir)
+        out = floor.dispatch(
+            ctx.tenant, ctx.member,
+            command[len('arena_floor_'):], args, role=ctx.role,
+            now=now, op_id=_op_id(ctx, command) or None)
+        out = dict(out)
+        out['command'] = command
+        menu = out.pop('menu', None)
+        if menu:
+            result = dict(out.get('result') or {})
+            result['whatsapp'] = menu.get('whatsapp')
+            result['telegram'] = menu.get('telegram')
+            result['numbered'] = menu.get('numbered')
+            out['result'] = result
         return _finish(out, ctx, context=context,
                        ledger=ledger, gateway=gateway,
                        transport=transport, now=now)

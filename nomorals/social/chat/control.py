@@ -367,6 +367,24 @@ ARENA_SEASONAL_COMMANDS: tuple[str, ...] = (
     'arena_seasonal_personal', 'arena_seasonal_economy',
     'arena_seasonal_countdown', 'arena_seasonal_chain',
     'arena_seasonal_traditions')
+#: Septorch-floor primaries (28): live exchange NGN leverage,
+#: nuke/insurance/bunker/ICU, inflation shop quick-buy,
+#: state-aware support, land by country. Public-first.
+ARENA_FLOOR_COMMANDS: tuple[str, ...] = (
+    'arena_floor_crypto', 'arena_floor_forex',
+    'arena_floor_stocks', 'arena_floor_buycrypto',
+    'arena_floor_sellcrypto', 'arena_floor_trade',
+    'arena_floor_portfolio', 'arena_floor_shop',
+    'arena_floor_buy', 'arena_floor_buyland',
+    'arena_floor_land', 'arena_floor_rent', 'arena_floor_nuke',
+    'arena_floor_bunker', 'arena_floor_heal',
+    'arena_floor_treatment', 'arena_floor_discharge',
+    'arena_floor_support', 'arena_floor_tickets',
+    'arena_floor_wallet', 'arena_floor_deposit',
+    'arena_floor_withdraw', 'arena_floor_safe',
+    'arena_floor_rob', 'arena_floor_shoot', 'arena_floor_fish',
+    'arena_floor_mine', 'arena_floor_grant',
+)
 DESIGN_COMMANDS: tuple[str, ...] = (
     'design', 'design_identity', 'design_card', 'design_audit',
     'design_benchmark', 'design_preview',
@@ -409,7 +427,8 @@ ARENA_ALL_COMMANDS: tuple[str, ...] = \
     + ARENA_TOURNAMENT_COMMANDS + ARENA_CARD_COMMANDS \
     + ARENA_DICE_COMMANDS + ARENA_CARNIVAL_COMMANDS \
     + ARENA_GUILD_COMMANDS + ARENA_MOTION_COMMANDS \
-    + ARENA_SAGA_COMMANDS + ARENA_SEASONAL_COMMANDS
+    + ARENA_SAGA_COMMANDS + ARENA_SEASONAL_COMMANDS \
+    + ARENA_FLOOR_COMMANDS
 #: Arena primaries whose reply opens a button/list menu
 #: (numbered text always rides as the body).
 ARENA_MENU_COMMANDS: frozenset[str] = frozenset({
@@ -429,6 +448,7 @@ ARENA_MENU_COMMANDS: frozenset[str] = frozenset({
     *ARENA_DICE_COMMANDS, *ARENA_CARNIVAL_COMMANDS,
     *ARENA_GUILD_COMMANDS, *ARENA_MOTION_COMMANDS,
     *ARENA_SAGA_COMMANDS, *ARENA_SEASONAL_COMMANDS,
+    *ARENA_FLOOR_COMMANDS,
     # wave 55: board replies open board_menu (incl. refusals)
     "arena_board", "arena_board_join", "arena_board_roll",
     "arena_board_buy",
@@ -539,6 +559,7 @@ PUBLIC_COMMANDS: frozenset[str] = frozenset([
     *ARENA_DICE_COMMANDS, *ARENA_CARNIVAL_COMMANDS,
     *ARENA_GUILD_COMMANDS, *ARENA_MOTION_COMMANDS,
     *ARENA_SAGA_COMMANDS, *ARENA_SEASONAL_COMMANDS,
+    *ARENA_FLOOR_COMMANDS,
     *DESIGN_COMMANDS,
     "awoo", "baka", "bite", "blush", "bonk", "bored",
     "bully", "cringe", "cry", "cuddle", "dance", "facepalm",
@@ -1431,6 +1452,34 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     'arena_seasonal_countdown': (0, None),  # /arena_seasonal_countdown [days] · /arena seasonal_countdown
     'arena_seasonal_chain': (0, None),  # /arena_seasonal_chain [claim] · /arena seasonal_chain
     'arena_seasonal_traditions': (0, None),  # /arena_seasonal_traditions [on|off <tradition>] (room admins toggle) · /arena seasonal_traditions
+    'arena_floor_crypto': (0, None),  # /arena_floor_crypto · /arena floor_crypto
+    'arena_floor_forex': (0, None),  # /arena_floor_forex · /arena floor_forex
+    'arena_floor_stocks': (0, None),  # /arena_floor_stocks · /arena floor_stocks
+    'arena_floor_buycrypto': (0, None),  # /arena_floor_buycrypto · /arena floor_buycrypto
+    'arena_floor_sellcrypto': (0, None),  # /arena_floor_sellcrypto · /arena floor_sellcrypto
+    'arena_floor_trade': (0, None),  # /arena_floor_trade · /arena floor_trade
+    'arena_floor_portfolio': (0, None),  # /arena_floor_portfolio · /arena floor_portfolio
+    'arena_floor_shop': (0, None),  # /arena_floor_shop · /arena floor_shop
+    'arena_floor_buy': (0, None),  # /arena_floor_buy · /arena floor_buy
+    'arena_floor_buyland': (0, None),  # /arena_floor_buyland · /arena floor_buyland
+    'arena_floor_land': (0, None),  # /arena_floor_land · /arena floor_land
+    'arena_floor_rent': (0, None),  # /arena_floor_rent · /arena floor_rent
+    'arena_floor_nuke': (0, None),  # /arena_floor_nuke · /arena floor_nuke
+    'arena_floor_bunker': (0, None),  # /arena_floor_bunker · /arena floor_bunker
+    'arena_floor_heal': (0, None),  # /arena_floor_heal · /arena floor_heal
+    'arena_floor_treatment': (0, None),  # /arena_floor_treatment · /arena floor_treatment
+    'arena_floor_discharge': (0, None),  # /arena_floor_discharge · /arena floor_discharge
+    'arena_floor_support': (0, None),  # /arena_floor_support · /arena floor_support
+    'arena_floor_tickets': (0, None),  # /arena_floor_tickets · /arena floor_tickets
+    'arena_floor_wallet': (0, None),  # /arena_floor_wallet · /arena floor_wallet
+    'arena_floor_deposit': (0, None),  # /arena_floor_deposit · /arena floor_deposit
+    'arena_floor_withdraw': (0, None),  # /arena_floor_withdraw · /arena floor_withdraw
+    'arena_floor_safe': (0, None),  # /arena_floor_safe · /arena floor_safe
+    'arena_floor_rob': (0, None),  # /arena_floor_rob · /arena floor_rob
+    'arena_floor_shoot': (0, None),  # /arena_floor_shoot · /arena floor_shoot
+    'arena_floor_fish': (0, None),  # /arena_floor_fish · /arena floor_fish
+    'arena_floor_mine': (0, None),  # /arena_floor_mine · /arena floor_mine
+    'arena_floor_grant': (0, None),  # /arena_floor_grant · /arena floor_grant
     'design': (0, None),  # /design [identity|card|audit|benchmark|preview] [season]
     'design_identity': (0, None),  # /design_identity [season]
     'design_card': (0, None),  # /design_card [kind|season] [title...]
@@ -3047,6 +3096,7 @@ NON_STACKABLE_COMMANDS: frozenset[str] = frozenset({
     *ARENA_DICE_COMMANDS, *ARENA_CARNIVAL_COMMANDS,
     *ARENA_GUILD_COMMANDS, *ARENA_MOTION_COMMANDS,
     *ARENA_SAGA_COMMANDS, *ARENA_SEASONAL_COMMANDS,
+    *ARENA_FLOOR_COMMANDS,
     *DESIGN_COMMANDS,
     # browser fleet: stateful parallel runs + instant stop stay
     # one-message-per-command; a stack must never queue behind or
