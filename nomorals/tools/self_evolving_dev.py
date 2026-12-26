@@ -33,8 +33,15 @@ Hard bounds, stated in every relevant output:
   False, and a caller boolean such as ``exact_head_measured`` is
   never accepted as evidence. External proof (exact-head CI,
   reviewer seam clear, live tap-through) stays owed outside.
-* Deterministic and local. No model, network or file state. The
-  learned-chain memory is caller-owned JSON, chain-validated
+* Deterministic and local, except ``live_run``: that action
+  fetches one allowlisted public HTTPS JSON source (a PyPI package
+  or a GitHub repository, built from a fixed template -- never a
+  caller-supplied URL, header or credential), derives its cases
+  from the fetched payload, and earns ``proof_level=live`` only
+  on a successful real fetch (an injected fetcher earns at most
+  ``fixture``). Any fetch failure is a named rung-down
+  inconclusive, never a faked live claim. No model or file state.
+  The learned-chain memory is caller-owned JSON, chain-validated
   before append and on recall, capped at 500 lessons (appending
   to a full memory refuses). Secret-shaped keys and secret-shaped
   values are refused by pattern scan over the full input; that
@@ -54,13 +61,19 @@ import hashlib
 import json
 import math
 import re
+import socket
+import urllib.error
+import urllib.parse
+import urllib.request
 from collections import Counter
-from typing import Any
+from datetime import datetime, timezone
+from typing import Any, Callable
 
 __all__ = [
     "design_experiment", "discover_gaps", "evaluate_candidate",
     "propose_candidate", "recall_lessons", "remember_lesson",
-    "run_experiment", "self_evolving_dev", "verify_receipt",
+    "run_experiment", "run_live_experiment", "self_evolving_dev",
+    "verify_receipt",
     "register",
 ]
 
@@ -73,6 +86,31 @@ _MAX_RULES = 64
 _MAX_ROUNDS = 10
 _MAX_VARIANT_TRIALS = 2000
 _RUN_OPS = ("eq", "ne", "in", "contains", "gte", "lte", "exists")
+_LIVE_MAX_BYTES = 1048576
+_LIVE_MIN_BYTES = 1024
+_LIVE_MAX_TIMEOUT = 10.0
+_LIVE_MIN_TIMEOUT = 0.1
+# Fixed allowlist templates: the caller names a package or a repo,
+# never a URL. Hosts are exactly these two public JSON services.
+_LIVE_TEMPLATES = {
+    "pypi_package": "https://pypi.org/pypi/{package}/json",
+    "github_repo": "https://api.github.com/repos/{owner}/{repo}",
+}
+_LIVE_AUTO_CHECKS = {
+    "pypi_package": ("info.name", "info.version", "info.summary",
+                     "info.requires_python", "info.project_urls",
+                     "urls", "releases", "last_serial"),
+    "github_repo": ("full_name", "default_branch", "private",
+                    "archived", "stargazers_count", "forks_count",
+                    "open_issues_count", "language", "created_at",
+                    "updated_at"),
+}
+_PACKAGE_NAME = re.compile(
+    r"^(?:[A-Za-z0-9]|[A-Za-z0-9][A-Za-z0-9._-]*[A-Za-z0-9])$")
+_GITHUB_OWNER = re.compile(
+    r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
+_GITHUB_REPO = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
+_FIELD_PATH = re.compile(r"^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$")
 _MAX_TEXT = 4000
 _MAX_JSON_CHARS = 262144
 _MAX_DEPTH = 32
@@ -974,16 +1012,25 @@ def _run_id(spec: dict[str, Any], field: str,
     return value.strip() if isinstance(value, str) else default
 
 
-def run_experiment(runner: Any) -> dict[str, Any]:
+def run_experiment(runner: Any, *, _proof_level: str = "local",
+                   _source: dict[str, Any] | None = None,
+                   _receipt_kind: str = "experiment-run",
+                   ) -> dict[str, Any]:
     """Execute a bounded deterministic baseline-vs-candidate trial.
 
     Variants are declarative rule sets, never caller code. Cases are
     interleaved in seed-derived order, every trial is hash-chained,
     and inputs/outcomes are represented by hashes in the receipt
     trail. The runner emits evidence in exactly the shape
-    ``evaluate_candidate`` consumes; its own proof level is local,
-    so a live-proof requirement remains honestly unmet by this run.
+    ``evaluate_candidate`` consumes. Caller-supplied cases earn
+    ``local`` proof only, so a live-proof requirement remains
+    honestly unmet by this run; the underscore proof/source
+    arguments are internal, set solely by ``run_live_experiment``
+    after a successful allowlisted fetch, and are not reachable
+    from the registry, endpoint or plain-word surfaces.
     """
+    if _proof_level not in _PROOF_RANK:
+        return _err("bad_input", "internal proof level is invalid")
     spec, problem = _coerce(runner, "runner", {})
     if problem:
         return _err("bad_input", problem)
@@ -1176,7 +1223,7 @@ def run_experiment(runner: Any) -> dict[str, Any]:
         "variants": {name: variant["name"]
                      for name, variant in variants.items()},
         "summary": summary, "trial_head_hash": previous,
-        "proof_level": "local", "proof_required": proof_required,
+        "proof_level": _proof_level, "proof_required": proof_required,
         "candidate_head_sha": head_sha or None,
         "candidate_exact_head_measured": exact_measured,
         "exact_head_measured_boolean_accepted": False,
@@ -1194,11 +1241,14 @@ def run_experiment(runner: Any) -> dict[str, Any]:
             **{key: summary["candidate"][key] for key in
                ("successes", "trials", "regression_failures",
                 "breaker_failures")},
-            "proof_level": "local",
+            "proof_level": _proof_level,
             "head_sha": head_sha,
             "exact_head_measured": exact_measured,
         },
     }
+    if _source is not None:
+        run_core["source"] = _source
+        evidence["source"] = _source
     evaluated = evaluate_candidate(evidence)
     if not evaluated.get("ok"):
         return evaluated
@@ -1206,10 +1256,410 @@ def run_experiment(runner: Any) -> dict[str, Any]:
     return {"ok": True, "action": "run", "run": run_core,
             "trials": trials, "evidence": evidence,
             "evaluation": evaluation,
-            "receipt": _receipt("experiment-run", run_core),
+            "receipt": _receipt(_receipt_kind, run_core),
             "provenance": dict(_PROVENANCE),
             "merge_authorized": False,
             "gain_claimed": evaluation["gain_claimed"]}
+
+
+
+class _RungDown(Exception):
+    """A named live-source failure: inconclusive, never faked."""
+
+    def __init__(self, kind: str, detail: str) -> None:
+        super().__init__(detail)
+        self.kind = kind
+        self.detail = detail
+
+
+def _live_source(source: Any) -> tuple[dict[str, Any] | None,
+                                       str | None]:
+    """Resolve a source spec to one allowlisted template URL.
+
+    The caller names a PyPI package or a GitHub owner/repo; any
+    URL, host, header or credential key is refused outright, so
+    there is no caller-controlled destination to SSRF through.
+    """
+    if not isinstance(source, dict):
+        return None, "source must be an object naming an allowlisted kind"
+    forbidden = {"url", "uri", "endpoint", "host", "hostname",
+                 "headers", "header", "auth", "method", "params",
+                 "query"}
+    present = sorted(forbidden & {str(k).lower() for k in source})
+    if present:
+        return None, (f"source.{present[0]} is refused: live sources "
+                      "come from fixed allowlist templates, never a "
+                      "caller-supplied URL/header")
+    kind = str(source.get("kind") or "").strip().lower()
+    kind = {"pypi": "pypi_package",
+            "github": "github_repo"}.get(kind, kind)
+    if kind == "pypi_package":
+        package = str(source.get("package") or "").strip()
+        if len(package) > 100 or not _PACKAGE_NAME.match(package) \
+                or ".." in package:
+            return None, "source.package is not a valid PyPI name"
+        identity = {"package": package}
+        url = _LIVE_TEMPLATES[kind].format(
+            package=urllib.parse.quote(package, safe=""))
+    elif kind == "github_repo":
+        owner = str(source.get("owner") or "").strip()
+        repo = str(source.get("repo") or "").strip()
+        if not _GITHUB_OWNER.match(owner):
+            return None, "source.owner is not a valid GitHub owner"
+        if not _GITHUB_REPO.match(repo) or repo in (".", ".."):
+            return None, "source.repo is not a valid GitHub repo"
+        identity = {"owner": owner, "repo": repo}
+        url = _LIVE_TEMPLATES[kind].format(
+            owner=urllib.parse.quote(owner, safe=""),
+            repo=urllib.parse.quote(repo, safe=""))
+    else:
+        return None, ("source.kind must be one of "
+                      f"{sorted(_LIVE_TEMPLATES)} (allowlist only)")
+    host = urllib.parse.urlsplit(url).hostname or ""
+    return {"kind": kind, "identity": identity, "url": url,
+            "host": host}, None
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _default_fetcher(url: str, timeout: float,
+                     max_bytes: int) -> tuple[int, dict[str, str],
+                                              bytes]:
+    """Unauthenticated GET of one allowlisted URL, bounded.
+
+    No credentials, no caller headers, redirects refused (a 3xx is
+    a rung-down, not a hop to an unallowlisted host), and the body
+    read is capped at ``max_bytes + 1`` so oversize is detected
+    without buffering an unbounded payload.
+    """
+    request = urllib.request.Request(url, headers={
+        "Accept": "application/json",
+        "User-Agent": "nomorals-self-evolving-dev/1",
+    }, method="GET")
+    opener = urllib.request.build_opener(_NoRedirect)
+    try:
+        with opener.open(request, timeout=timeout) as response:
+            body = response.read(max_bytes + 1)
+            headers = {k.lower(): v for k, v in
+                       response.headers.items()}
+            return int(response.status), headers, body
+    except urllib.error.HTTPError as exc:
+        headers = {k.lower(): v for k, v in
+                   (exc.headers.items() if exc.headers else [])}
+        return int(exc.code), headers, b""
+    except (TimeoutError, socket.timeout) as exc:
+        raise _RungDown("timeout",
+                        f"fetch exceeded {timeout}s") from exc
+    except urllib.error.URLError as exc:
+        if isinstance(exc.reason, (TimeoutError, socket.timeout)):
+            raise _RungDown("timeout",
+                            f"fetch exceeded {timeout}s") from exc
+        raise _RungDown(
+            "network_error",
+            f"fetch failed: {type(exc.reason).__name__}") from exc
+
+
+def _live_checks(raw: Any, kind: str) -> tuple[list[dict[str, Any]]
+                                               | None, str | None]:
+    """Validate caller checks, or fall back to schema checks."""
+    if raw is None:
+        return [{"id": field, "field": field, "expected": True,
+                 "regression": False, "breaker": False}
+                for field in _LIVE_AUTO_CHECKS[kind]], None
+    if not isinstance(raw, list) or not 1 <= len(raw) <= _MAX_CASES:
+        return None, f"checks must be a list of 1..{_MAX_CASES}"
+    checks: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for index, item in enumerate(raw):
+        if not isinstance(item, dict) or "expected" not in item:
+            return None, (f"checks[{index}] needs field and "
+                          "expected outcome")
+        field = str(item.get("field") or "").strip()
+        if len(field) > 240 or not _FIELD_PATH.match(field):
+            return None, f"checks[{index}].field is not a field path"
+        if any(_SECRET_KEY.search(part) for part in field.split(".")):
+            return None, (f"checks[{index}].field is secret-shaped; "
+                          "refused")
+        for flag in ("regression", "breaker"):
+            if flag in item and not isinstance(item[flag], bool):
+                return None, f"checks[{index}].{flag} must be boolean"
+        check_id = str(item.get("id") or field)[:160]
+        if check_id in seen:
+            return None, f"duplicate check id {check_id!r}"
+        seen.add(check_id)
+        checks.append({"id": check_id, "field": field,
+                       "expected": item["expected"],
+                       "regression": item.get("regression") is True,
+                       "breaker": item.get("breaker") is True})
+    return checks, None
+
+
+def _derive_live_cases(payload: dict[str, Any],
+                       checks: list[dict[str, Any]],
+                       source: dict[str, Any],
+                       ) -> list[dict[str, Any]]:
+    """Cases whose inputs are read from the fetched payload.
+
+    Only scalar values ride into a case input (strings truncated);
+    containers are represented by type and length, so a payload
+    cannot smuggle bulk or secret-shaped content into receipts.
+    """
+    cases = []
+    for check in checks:
+        present, value = _path_value(payload, check["field"])
+        scalar = value if isinstance(
+            value, (str, int, float, bool)) or value is None else None
+        if isinstance(scalar, str):
+            scalar = scalar[:240]
+        length = (len(value) if isinstance(value, (str, list, dict))
+                  else None)
+        cases.append({
+            "id": check["id"],
+            "input": {"field": check["field"], "present": present,
+                      "value": scalar if present else None,
+                      "value_type": (type(value).__name__
+                                     if present else "missing"),
+                      "value_length": length,
+                      "source_kind": source["kind"],
+                      "host": source["host"]},
+            "expected": check["expected"],
+            "regression": check["regression"],
+            "breaker": check["breaker"],
+        })
+    return cases
+
+
+def _identity_problem(kind: str, identity: dict[str, Any],
+                      payload: dict[str, Any]) -> str | None:
+    """The payload must actually be the named package/repo."""
+    if kind == "pypi_package":
+        info = payload.get("info")
+        if not isinstance(info, dict) or not info.get("name"):
+            return "payload has no info.name; unexpected PyPI shape"
+        wanted = re.sub(r"[-_.]+", "-",
+                        identity["package"]).lower()
+        got = re.sub(r"[-_.]+", "-", str(info["name"])).lower()
+        if got != wanted:
+            return f"payload is for {info['name']!r}, not the package named"
+    else:
+        full = payload.get("full_name")
+        if not isinstance(full, str) or "/" not in full:
+            return "payload has no full_name; unexpected GitHub shape"
+        if full.lower() != f"{identity['owner']}/{identity['repo']}".lower():
+            return f"payload is for {full!r}, not the repo named"
+    return None
+
+
+def _rung_down(source: dict[str, Any], kind: str, detail: str,
+               proof_required: str, retrieved_at: str,
+               fetcher_name: str) -> dict[str, Any]:
+    core = {
+        "source": {**source, "retrieved_at": retrieved_at,
+                   "payload_sha256": None, "payload_bytes": None,
+                   "fetcher": fetcher_name},
+        "rung_down": {"kind": kind, "detail": detail},
+        "proof_level": "unknown", "proof_required": proof_required,
+        "verdict": "inconclusive",
+    }
+    evaluation = {
+        "verdict": "inconclusive",
+        "findings": ["live_source_rung_down", kind],
+        "proof_level": "unknown", "proof_required": proof_required,
+        "gain_claimed": False, "merge_authorized": False,
+        "next_step": "retry when the live source is reachable; "
+                     "no live proof was earned by this attempt",
+    }
+    return {"ok": True, "action": "live_run", **core,
+            "evaluation": evaluation,
+            "receipt": _receipt("experiment-live-rung-down", core),
+            "provenance": dict(_PROVENANCE),
+            "merge_authorized": False, "gain_claimed": False}
+
+
+def run_live_experiment(
+        runner: Any,
+        fetcher: Callable[[str, float, int],
+                          Any] | None = None) -> dict[str, Any]:
+    """Run baseline-vs-candidate trials on live-derived cases.
+
+    ``runner.source`` names one allowlisted public JSON source
+    (``pypi_package`` or ``github_repo``); the URL is built from a
+    fixed template, so caller URLs, headers and credentials are
+    refused before any fetch. Cases are derived from the fetched
+    payload (caller ``checks`` name fields and expected outcomes,
+    or schema checks are used); caller-supplied ``cases`` and
+    ``proof_level`` are refused, because live proof is earned by
+    the fetch, not claimed. ``proof_level`` is ``live`` only when
+    the real network fetch succeeds and the payload identity
+    matches, with source URL/host, ``retrieved_at`` and the raw
+    payload SHA-256 recorded. An injected ``fetcher`` (tests) can
+    earn at most ``fixture`` proof. Every fetch failure -- HTTP
+    status, timeout, oversize, non-JSON, identity mismatch -- is
+    a named rung-down ``inconclusive``; nothing is faked.
+    """
+    spec, problem = _coerce(runner, "runner", {})
+    if problem:
+        return _err("bad_input", problem)
+    if not isinstance(spec, dict):
+        return _err("bad_input", "runner must be an object")
+    for forbidden in ("cases", "proof_level", "url", "uri",
+                      "endpoint", "host", "headers"):
+        if forbidden in spec:
+            return _err("bad_input",
+                        f"runner.{forbidden} is refused for live_run: "
+                        "cases are derived from the fetched payload "
+                        "and proof is earned, not claimed")
+    source, problem = _live_source(spec.get("source"))
+    if problem:
+        return _err("bad_input", problem)
+    assert source is not None
+    timeout = spec.get("timeout_seconds", 5.0)
+    if isinstance(timeout, bool) \
+            or not isinstance(timeout, (int, float)) \
+            or not _LIVE_MIN_TIMEOUT <= float(timeout) \
+            <= _LIVE_MAX_TIMEOUT:
+        return _err("bad_input",
+                    "timeout_seconds must be in "
+                    f"{_LIVE_MIN_TIMEOUT}..{_LIVE_MAX_TIMEOUT}")
+    timeout = float(timeout)
+    max_bytes = spec.get("max_bytes", _LIVE_MAX_BYTES)
+    if isinstance(max_bytes, bool) \
+            or not isinstance(max_bytes, int) \
+            or not _LIVE_MIN_BYTES <= max_bytes <= _LIVE_MAX_BYTES:
+        return _err("bad_input",
+                    f"max_bytes must be in {_LIVE_MIN_BYTES}.."
+                    f"{_LIVE_MAX_BYTES}; refused, not clamped")
+    checks, problem = _live_checks(spec.get("checks"),
+                                   source["kind"])
+    if problem:
+        return _err("bad_input", problem)
+    assert checks is not None
+    baseline_raw = spec.get("baseline") or {
+        "name": "presence-blind", "rules": [], "default": False}
+    candidate_raw = spec.get("candidate") or {
+        "name": "presence-aware",
+        "rules": [{"field": "present", "op": "eq", "value": True,
+                   "outcome": True}],
+        "default": False}
+    for name, raw in (("baseline", baseline_raw),
+                      ("candidate", candidate_raw)):
+        _, problem = _variant(name, raw)
+        if problem:
+            return _err("bad_input", problem)
+    proof_required, problem = _proof(
+        spec.get("proof_required", "live"),
+        "runner proof_required")
+    if problem:
+        return _err("bad_input", problem)
+    assert proof_required is not None
+    fetcher_name = "network" if fetcher is None else "injected"
+    fetch = _default_fetcher if fetcher is None else fetcher
+    try:
+        fetched = fetch(source["url"], timeout, max_bytes)
+    except _RungDown as exc:
+        return _rung_down(source, exc.kind, exc.detail,
+                          proof_required, _now_iso(), fetcher_name)
+    except (TimeoutError, socket.timeout):
+        return _rung_down(source, "timeout",
+                          f"fetch exceeded {timeout}s",
+                          proof_required, _now_iso(), fetcher_name)
+    except Exception as exc:  # fetcher failure is rung-down data
+        return _rung_down(source, "fetch_failed",
+                          f"fetch failed: {type(exc).__name__}",
+                          proof_required, _now_iso(), fetcher_name)
+    retrieved_at = _now_iso()
+    if isinstance(fetched, dict):
+        status = fetched.get("status")
+        headers = fetched.get("headers") or {}
+        body = fetched.get("body") or b""
+    elif isinstance(fetched, (tuple, list)) and len(fetched) == 3:
+        status, headers, body = fetched
+    else:
+        return _rung_down(source, "malformed_fetch_result",
+                          "fetcher did not return status/headers/body",
+                          proof_required, retrieved_at, fetcher_name)
+    if isinstance(body, str):
+        body = body.encode()
+    if not isinstance(body, (bytes, bytearray)):
+        return _rung_down(source, "malformed_fetch_result",
+                          "fetcher body is not bytes",
+                          proof_required, retrieved_at, fetcher_name)
+    body = bytes(body)
+    if status != 200:
+        return _rung_down(source, "http_status",
+                          f"source returned HTTP {status}",
+                          proof_required, retrieved_at, fetcher_name)
+    if len(body) > max_bytes:
+        return _rung_down(source, "oversize",
+                          f"payload exceeds max_bytes={max_bytes}; "
+                          "refused, not truncated",
+                          proof_required, retrieved_at, fetcher_name)
+    if not body:
+        return _rung_down(source, "empty_payload",
+                          "source returned an empty body",
+                          proof_required, retrieved_at, fetcher_name)
+    content_type = ""
+    if isinstance(headers, dict):
+        content_type = str(headers.get("content-type")
+                           or headers.get("Content-Type") or "")
+    if content_type and "json" not in content_type.lower():
+        return _rung_down(source, "unexpected_content_type",
+                          f"content-type {content_type[:80]!r} "
+                          "is not JSON",
+                          proof_required, retrieved_at, fetcher_name)
+    try:
+        payload = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return _rung_down(source, "invalid_json",
+                          "payload is not valid UTF-8 JSON",
+                          proof_required, retrieved_at, fetcher_name)
+    if not isinstance(payload, dict):
+        return _rung_down(source, "payload_not_object",
+                          "payload JSON is not an object",
+                          proof_required, retrieved_at, fetcher_name)
+    problem = _identity_problem(source["kind"], source["identity"],
+                                payload)
+    if problem:
+        return _rung_down(source, "identity_mismatch", problem,
+                          proof_required, retrieved_at, fetcher_name)
+    proof_level = "live" if fetcher is None else "fixture"
+    source_evidence = {
+        **source, "retrieved_at": retrieved_at,
+        "payload_sha256": hashlib.sha256(body).hexdigest(),
+        "payload_bytes": len(body), "fetcher": fetcher_name,
+        "proof_level": proof_level,
+    }
+    run_spec = {k: v for k, v in spec.items()
+                if k not in ("source", "checks", "timeout_seconds",
+                             "max_bytes")}
+    run_spec.update({
+        "baseline": baseline_raw, "candidate": candidate_raw,
+        "cases": _derive_live_cases(payload, checks, source),
+        "proof_required": proof_required,
+    })
+    # Hard floor wins: default minimum is the floor for the
+    # required proof (live 30); fewer derived trials than the
+    # floor is an honest sample_size finding, never a lowered bar.
+    run_spec.setdefault("minimum_trials",
+                        _TRIAL_FLOOR[proof_required])
+    out = run_experiment(
+        run_spec, _proof_level=proof_level, _source=source_evidence,
+        _receipt_kind=("experiment-live-run" if proof_level == "live"
+                       else "experiment-injected-run"))
+    if not out.get("ok"):
+        return out
+    out["action"] = "live_run"
+    out["source"] = source_evidence
+    out["proof_level"] = proof_level
+    out["verdict"] = out["evaluation"]["verdict"]
+    return out
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _memory_list(memory: Any) -> tuple[list[dict[str, Any]] | None,
@@ -1425,6 +1875,9 @@ _ASK_ROUTES = (
         r"what did we learn)\b")),
     ("evaluate", re.compile(
         r"\b(evaluate|verdict|promote|did it work)\b")),
+    ("live_run", re.compile(
+        r"\blive\b[^.]*\bexperiment\b|"
+        r"\bexperiment\b[^.]*\blive\b")),
     ("run", re.compile(
         r"\brun\b[^.]*\bexperiment\b|"
         r"\bexperiment\b[^.]*\btrials\b")),
@@ -1465,6 +1918,9 @@ def _ask(text: str, snapshot: Any, gap: Any, evidence: Any,
         return remember_lesson(memory, lesson)
     if route == "recall":
         return recall_lessons(memory, words, limit)
+    if route == "live_run":
+        return run_live_experiment(
+            runner if runner is not None else evidence)
     if route == "run":
         return run_experiment(runner if runner is not None
                               else evidence)
@@ -1486,8 +1942,9 @@ def self_evolving_dev(action: str = "status", text: str = "",
                       surface: str = "full") -> dict[str, Any]:
     """Plain-word self-evolving Dev surface.
 
-    Actions: status|gaps|experiment|run|propose|evaluate|verify|
-    remember|recall|ask. Structured inputs accept objects or JSON
+    Actions: status|gaps|experiment|run|live_run|propose|evaluate|
+    verify|remember|recall|ask. Structured inputs accept objects
+    or JSON
     strings so brain, HTTP and plain-word callers share one organ.
     ``surface="get"`` (the HTTP GET route) carries only
     status/ask/recall, and its ask routes only to gap discovery
@@ -1500,7 +1957,7 @@ def self_evolving_dev(action: str = "status", text: str = "",
                     f"text must be a string of <= {_MAX_TEXT} chars")
     if surface not in ("full", "get"):
         return _err("bad_input", "surface must be full|get")
-    action = action.strip().lower() or "status"
+    action = action.strip().lower().replace("-", "_") or "status"
     limit_i, problem = _limit(limit)
     if problem:
         return _err("bad_input", problem)
@@ -1514,9 +1971,10 @@ def self_evolving_dev(action: str = "status", text: str = "",
     if action == "status":
         return {"ok": True, "action": "status",
                 "organ": "self_evolving_dev",
-                "actions": ["gaps", "experiment", "run", "propose",
-                            "evaluate", "verify", "remember",
-                            "recall", "ask"],
+                "actions": ["gaps", "experiment", "run", "live_run",
+                            "propose", "evaluate", "verify",
+                            "remember", "recall", "ask"],
+                "live_sources": sorted(_LIVE_TEMPLATES),
                 "get_actions": list(_GET_ACTIONS),
                 "inputs": ["registry/graph/proof snapshot",
                            "gap", "baseline+candidate evidence",
@@ -1529,7 +1987,10 @@ def self_evolving_dev(action: str = "status", text: str = "",
                            "minimum_trials_floor": dict(_TRIAL_FLOOR),
                            "max_cases": _MAX_CASES,
                            "max_variant_trials":
-                               _MAX_VARIANT_TRIALS},
+                               _MAX_VARIANT_TRIALS,
+                           "live_max_bytes": _LIVE_MAX_BYTES,
+                           "live_max_timeout_seconds":
+                               _LIVE_MAX_TIMEOUT},
                 "provenance": dict(_PROVENANCE),
                 "merge_policy": "manual_review_only",
                 "silent_merge": False, "gain_claimed": False}
@@ -1540,6 +2001,9 @@ def self_evolving_dev(action: str = "status", text: str = "",
     if action == "run":
         return run_experiment(runner if runner is not None
                               else evidence)
+    if action == "live_run":
+        return run_live_experiment(runner if runner is not None
+                                   else evidence)
     if action == "propose":
         return propose_candidate(gap)
     if action == "evaluate":
@@ -1562,7 +2026,7 @@ def self_evolving_dev(action: str = "status", text: str = "",
         return _ask(text, snapshot, gap, evidence, memory, lesson,
                     receipt, limit_i, surface, runner)
     return _err("bad_input",
-                "action must be status|gaps|experiment|run|"
+                "action must be status|gaps|experiment|run|live_run|"
                 "propose|evaluate|verify|remember|recall|ask")
 
 
@@ -1575,7 +2039,11 @@ def register(registry: Any) -> None:
             "Self-evolving Dev: discover capability gaps from a "
             "registry/graph/proof snapshot, design falsifiable "
             "experiments, run bounded deterministic baseline-vs-"
-            "candidate trials, propose candidate changes, evaluate "
+            "candidate trials, run live experiments whose cases "
+            "are derived from an allowlisted public JSON source "
+            "(PyPI package or GitHub repo; proof_level=live only "
+            "on a successful real fetch, rung-down inconclusive "
+            "otherwise), propose candidate changes, evaluate "
             "baseline-vs-candidate integer trial evidence (hard "
             "minimum-trials floor, proposal-receipt and exact-head "
             "SHA binding) with regression/breaker/proof gates, "
@@ -1583,36 +2051,40 @@ def register(registry: Any) -> None:
             "hash-chained learned lessons. Plain words: 'what "
             "capability gaps should we fix next', 'design an "
             "experiment for this gap', 'run the experiment trials', "
-            "'propose a candidate fix', 'evaluate this evidence', "
-            "'what did we learn last time'. Proposes, runs bounded "
-            "local trials and evaluates only -- never silently "
-            "merges and never claims unproven gains; strongest "
-            "verdict is promote_to_review."),
+            "'run a live experiment on this package', 'propose a "
+            "candidate fix', 'evaluate this evidence', 'what did "
+            "we learn last time'. Proposes, runs bounded trials "
+            "and evaluates only -- never silently merges and never "
+            "claims unproven gains; strongest verdict is "
+            "promote_to_review."),
         capability=Capability.AGENT_PLAN,
         action_capabilities={
             name: Capability.AGENT_PLAN for name in (
-                "status", "gaps", "experiment", "run", "propose",
-                "evaluate", "verify", "remember", "recall", "ask")
+                "status", "gaps", "experiment", "run", "live_run",
+                "propose", "evaluate", "verify", "remember",
+                "recall", "ask")
         },
         needs_brain=False,
-        annotations={"idempotent": True, "open_world": False},
+        annotations={"idempotent": True, "open_world": True},
         metadata={"graph": {
             "inputs": ["registry.snapshot", "graph.declarations",
-                       "experiment.spec", "proof.evidence",
-                       "memory.lessons"],
+                       "experiment.spec", "live.public-json",
+                       "proof.evidence", "memory.lessons"],
             "outputs": ["capability.gap-report",
                         "experiment.design",
                         "experiment.run-receipt",
+                        "experiment.live-run-receipt",
                         "candidate.proposal",
                         "evaluation.receipt",
                         "memory.lessons"],
-            "cost": ["local"], "latency": ["local"],
+            "cost": ["local", "net.out"],
+            "latency": ["local", "network"],
             "idempotency": "true",
             "surfaces": ["brain", "http"],
         }},
         parameters={
-            "action": "str — status|gaps|experiment|run|propose|"
-                      "evaluate|verify|remember|recall|ask",
+            "action": "str — status|gaps|experiment|run|live_run|"
+                      "propose|evaluate|verify|remember|recall|ask",
             "text": "str — plain-word request or recall query",
             "snapshot": "object|JSON — {tools, goals, "
                         "failed_requests} registry/graph/proof "
@@ -1629,18 +2101,24 @@ def register(registry: Any) -> None:
                       "evaluation_receipt, gap_kind, subject, "
                       "capabilities}",
             "receipt": "object|JSON — receipt to verify",
-            "runner": "object|JSON — {proposal_id, proposal, "
+            "runner": "object|JSON — run: {proposal_id, proposal, "
                       "proposal_receipt, head_sha, baseline, "
                       "candidate, cases, rounds, seed, "
                       "proof_required, minimum_trials>=floor, "
-                      "candidate_head_sha} declarative rule "
-                      "variants; never caller code",
+                      "candidate_head_sha}; live_run: {source: "
+                      "{kind: pypi_package, package} | {kind: "
+                      "github_repo, owner, repo}, checks, baseline, "
+                      "candidate, timeout_seconds, max_bytes, "
+                      "proposal binding as run} allowlisted "
+                      "templates only, never a caller URL or "
+                      "caller code",
             "limit": "int — gaps/lessons returned, 1..50",
         },
         examples=[
             "what capability gaps should we fix next",
             "design an experiment for this gap",
             "run the experiment trials",
+            "run a live experiment on this package",
             "propose a candidate fix",
             "evaluate this evidence",
             "what did we learn last time",

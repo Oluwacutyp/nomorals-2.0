@@ -4,9 +4,11 @@ import json
 import unittest
 from types import SimpleNamespace
 
+from nomorals.tools import self_evolving_dev as evolve_module
 from nomorals.tools.self_evolving_dev import (
     discover_gaps,
     recall_lessons,
+    run_live_experiment,
     self_evolving_dev,
 )
 
@@ -150,6 +152,9 @@ class SelfEvolvingDevTests(unittest.TestCase):
             out["bounds"]["minimum_trials_floor"]["live"], 30)
         self.assertFalse(out["provenance"]["signed"])
         self.assertIn("run", out["actions"])
+        self.assertIn("live_run", out["actions"])
+        self.assertEqual(out["live_sources"],
+                         ["github_repo", "pypi_package"])
         self.assertEqual(out["bounds"]["max_cases"], 200)
 
     def test_gap_discovery_ranks_missing_and_failed_first(self):
@@ -714,6 +719,44 @@ class SelfEvolvingDevTests(unittest.TestCase):
         self.assertTrue(out["ok"], out)
 
 
+    def test_live_floor_and_proof_refusals_never_fetch(self):
+        for extra in ({"minimum_trials": 29},
+                      {"proof_required": "vibes"},
+                      {"head_sha": "abc"}):
+            fetch = _fetcher()
+            runner = {**copy.deepcopy(LIVE_RUNNER), **extra}
+            out = run_live_experiment(runner, fetcher=fetch)
+            self.assertFalse(out["ok"], (extra, out))
+        low = copy.deepcopy(LIVE_RUNNER)
+        low["proof_required"] = "fixture"
+        low["minimum_trials"] = 9
+        self.assertFalse(
+            run_live_experiment(low, fetcher=_fetcher())["ok"])
+
+    def test_live_unbound_proposal_not_promoted(self):
+        runner = copy.deepcopy(LIVE_RUNNER)
+        runner["proof_required"] = "fixture"
+        del runner["proposal"], runner["proposal_receipt"]
+        del runner["head_sha"]
+        out = run_live_experiment(runner, fetcher=_fetcher())
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["evaluation"]["verdict"],
+                         "inconclusive")
+        self.assertIn("proposal_bound",
+                      out["evaluation"]["findings"])
+        self.assertFalse(out["gain_claimed"])
+        self.assertFalse(out["provenance"]["signed"])
+
+    def test_live_run_refused_on_get_surface(self):
+        out = self_evolving_dev(
+            "live_run", runner=LIVE_RUNNER, surface="get")
+        self.assertFalse(out["ok"])
+        asked = self_evolving_dev(
+            "ask", text="run a live experiment on this package",
+            evidence=LIVE_RUNNER, surface="get")
+        self.assertFalse(asked["ok"])
+
+
 class SelfEvolvingDevEndpointTests(unittest.TestCase):
     def _service(self):
         from nomorals.api.devon_endpoints import DevonEndpoints
@@ -737,7 +780,8 @@ class SelfEvolvingDevEndpointTests(unittest.TestCase):
         status, _ctype, raw = self._call(
             "GET", {"action": "recall", "text": "robotics"})
         self.assertEqual(status, 200)
-        for action in ("gaps", "experiment", "run", "propose",
+        for action in ("gaps", "experiment", "run", "live_run",
+                       "propose",
                        "evaluate", "verify", "remember"):
             with self.assertRaises(HttpError) as caught:
                 self._call("GET", {"action": action})
@@ -786,6 +830,275 @@ class SelfEvolvingDevEndpointTests(unittest.TestCase):
         self.assertEqual(data["evaluation"]["verdict"],
                          "promote_to_review")
         self.assertFalse(data["merge_authorized"])
+PYPI_PAYLOAD = {
+    "info": {"name": "requests", "version": "2.32.0",
+             "summary": "Python HTTP for Humans.",
+             "requires_python": ">=3.8",
+             "project_urls": {"Homepage": "https://example.invalid"}},
+    "urls": [{"filename": "requests-2.32.0.tar.gz"}],
+    "releases": {"2.32.0": []},
+    "last_serial": 12345,
+}
+LIVE_RUNNER = {
+    "proposal_id": _PROPOSED["proposal"]["proposal_id"],
+    "proposal": _PROPOSED["proposal"],
+    "proposal_receipt": _PROPOSED["receipt"],
+    "head_sha": HEAD,
+    "experiment_id": "exp-live",
+    "source": {"kind": "pypi_package", "package": "requests"},
+    "proof_required": "live", "minimum_trials": 30,
+    "rounds": 4,
+    "candidate_exact_head_measured": True,
+    "candidate_head_sha": HEAD,
+}
+
+
+def _fetcher(payload=PYPI_PAYLOAD, status=200,
+             content_type="application/json"):
+    body = payload if isinstance(payload, bytes) else \
+        json.dumps(payload).encode()
+    calls = []
+
+    def fetch(url, timeout, max_bytes):
+        calls.append((url, timeout, max_bytes))
+        return status, {"content-type": content_type}, body
+
+    fetch.calls = calls
+    fetch.body = body
+    return fetch
+
+
+class LiveExperimentTests(unittest.TestCase):
+    def test_injected_fetch_derives_cases_but_earns_no_live(self):
+        fetch = _fetcher()
+        out = run_live_experiment(copy.deepcopy(LIVE_RUNNER),
+                                  fetcher=fetch)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["action"], "live_run")
+        self.assertEqual(fetch.calls[0][0],
+                         "https://pypi.org/pypi/requests/json")
+        # Injected payloads are fixtures: proof honesty means the
+        # live requirement stays unmet however good the trials are.
+        self.assertEqual(out["proof_level"], "fixture")
+        self.assertEqual(out["run"]["proof_level"], "fixture")
+        self.assertEqual(out["evaluation"]["verdict"],
+                         "inconclusive")
+        self.assertIn("proof_level", out["evaluation"]["findings"])
+        self.assertFalse(out["gain_claimed"])
+        self.assertFalse(out["merge_authorized"])
+        self.assertEqual(out["run"]["cases"], 8)
+        self.assertEqual(
+            out["run"]["summary"]["candidate"]["successes"], 32)
+        self.assertEqual(
+            out["run"]["summary"]["baseline"]["successes"], 0)
+        source = out["source"]
+        self.assertEqual(source["host"], "pypi.org")
+        self.assertEqual(source["fetcher"], "injected")
+        self.assertEqual(source["payload_sha256"],
+                         hashlib.sha256(fetch.body).hexdigest())
+        self.assertEqual(source["payload_bytes"], len(fetch.body))
+        self.assertTrue(source["retrieved_at"].endswith("Z"))
+        verified = self_evolving_dev(
+            "verify", receipt=out["receipt"], evidence=out["run"])
+        self.assertTrue(verified["valid"], verified)
+
+    def test_injected_fetch_can_satisfy_fixture_requirement(self):
+        runner = copy.deepcopy(LIVE_RUNNER)
+        runner["proof_required"] = "fixture"
+        out = run_live_experiment(runner, fetcher=_fetcher())
+        self.assertEqual(out["evaluation"]["verdict"],
+                         "promote_to_review")
+        self.assertEqual(out["proof_level"], "fixture")
+        self.assertFalse(out["merge_authorized"])
+
+    def test_caller_checks_derive_from_payload_values(self):
+        runner = copy.deepcopy(LIVE_RUNNER)
+        runner["proof_required"] = "fixture"
+        runner["minimum_trials"] = 10
+        runner["rounds"] = 5
+        runner["checks"] = [
+            {"id": "version", "field": "info.version",
+             "expected": "current", "regression": True},
+            {"id": "missing", "field": "info.nope",
+             "expected": "absent"},
+        ]
+        runner["baseline"] = {"rules": [], "default": "absent"}
+        runner["candidate"] = {
+            "rules": [{"field": "value", "op": "eq",
+                       "value": "2.32.0", "outcome": "current"}],
+            "default": "absent"}
+        out = run_live_experiment(runner, fetcher=_fetcher())
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(
+            out["run"]["summary"]["candidate"]["successes"], 10)
+        self.assertEqual(
+            out["run"]["summary"]["baseline"]["successes"], 5)
+
+    def test_github_template_and_identity(self):
+        payload = {"full_name": "Oluwacutyp/nomorals-2.0",
+                   "default_branch": "main", "private": False,
+                   "archived": False, "stargazers_count": 3,
+                   "forks_count": 1, "open_issues_count": 2,
+                   "language": "Python",
+                   "created_at": "2026-01-01T00:00:00Z",
+                   "updated_at": "2026-01-02T00:00:00Z"}
+        runner = {"source": {"kind": "github_repo",
+                             "owner": "Oluwacutyp",
+                             "repo": "nomorals-2.0"},
+                  "proof_required": "fixture"}
+        fetch = _fetcher(payload)
+        out = run_live_experiment(runner, fetcher=fetch)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(
+            fetch.calls[0][0],
+            "https://api.github.com/repos/Oluwacutyp/nomorals-2.0")
+        self.assertEqual(out["source"]["host"], "api.github.com")
+        self.assertEqual(out["run"]["cases"], 10)
+
+    def test_rung_down_on_fetch_failure_is_inconclusive(self):
+        def boom(url, timeout, max_bytes):
+            raise ConnectionError("down")
+
+        out = run_live_experiment(copy.deepcopy(LIVE_RUNNER),
+                                  fetcher=boom)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["verdict"], "inconclusive")
+        self.assertEqual(out["proof_level"], "unknown")
+        self.assertEqual(out["rung_down"]["kind"], "fetch_failed")
+        self.assertIsNone(out["source"]["payload_sha256"])
+        self.assertFalse(out["gain_claimed"])
+        self.assertFalse(out["merge_authorized"])
+        self.assertIn("live_source_rung_down",
+                      out["evaluation"]["findings"])
+
+    def test_rung_down_timeout_http_oversize_and_bad_json(self):
+        def slow(url, timeout, max_bytes):
+            raise TimeoutError("slow")
+
+        out = run_live_experiment(copy.deepcopy(LIVE_RUNNER),
+                                  fetcher=slow)
+        self.assertEqual(out["rung_down"]["kind"], "timeout")
+        out = run_live_experiment(copy.deepcopy(LIVE_RUNNER),
+                                  fetcher=_fetcher(status=503))
+        self.assertEqual(out["rung_down"]["kind"], "http_status")
+        self.assertIn("503", out["rung_down"]["detail"])
+        runner = copy.deepcopy(LIVE_RUNNER)
+        runner["max_bytes"] = 1024
+        out = run_live_experiment(
+            runner, fetcher=_fetcher(b"x" * 2048))
+        self.assertEqual(out["rung_down"]["kind"], "oversize")
+        out = run_live_experiment(copy.deepcopy(LIVE_RUNNER),
+                                  fetcher=_fetcher(b"not json"))
+        self.assertEqual(out["rung_down"]["kind"], "invalid_json")
+        out = run_live_experiment(
+            copy.deepcopy(LIVE_RUNNER),
+            fetcher=_fetcher(content_type="text/html"))
+        self.assertEqual(out["rung_down"]["kind"],
+                         "unexpected_content_type")
+        for result in (out,):
+            self.assertEqual(result["proof_level"], "unknown")
+            self.assertFalse(result["gain_claimed"])
+
+    def test_identity_mismatch_is_rung_down_not_live(self):
+        payload = copy.deepcopy(PYPI_PAYLOAD)
+        payload["info"]["name"] = "something-else"
+        out = run_live_experiment(copy.deepcopy(LIVE_RUNNER),
+                                  fetcher=_fetcher(payload))
+        self.assertEqual(out["rung_down"]["kind"],
+                         "identity_mismatch")
+        self.assertEqual(out["proof_level"], "unknown")
+        self.assertEqual(out["verdict"], "inconclusive")
+
+    def test_allowlist_refusals_never_fetch(self):
+        bad_sources = [
+            {"kind": "url", "url": "https://evil.example/x"},
+            {"kind": "pypi_package", "package": "requests",
+             "url": "https://169.254.169.254/latest/meta-data"},
+            {"kind": "pypi_package", "package": "../etc/passwd"},
+            {"kind": "pypi_package", "package": "a/b"},
+            {"kind": "github_repo", "owner": "-bad", "repo": "x"},
+            {"kind": "github_repo", "owner": "ok", "repo": ".."},
+            {"kind": "github_repo", "owner": "ok", "repo": "x",
+             "headers": {"Accept": "text/html"}},
+            {"kind": "pypi_package", "package": "requests",
+             "api_key": "nope"},
+        ]
+        for source in bad_sources:
+            fetch = _fetcher()
+            out = run_live_experiment({"source": source},
+                                      fetcher=fetch)
+            self.assertFalse(out["ok"], (source, out))
+            self.assertEqual(fetch.calls, [], source)
+
+    def test_caller_cases_and_proof_claim_refused(self):
+        for extra in ({"cases": []}, {"proof_level": "live"},
+                      {"url": "https://pypi.org/pypi/x/json"},
+                      {"timeout_seconds": 999},
+                      {"max_bytes": 10 ** 9}):
+            fetch = _fetcher()
+            runner = {**copy.deepcopy(LIVE_RUNNER), **extra}
+            out = run_live_experiment(runner, fetcher=fetch)
+            self.assertFalse(out["ok"], (extra, out))
+            self.assertEqual(fetch.calls, [], extra)
+
+    def test_plain_word_live_experiment_routes(self):
+        # Refused at the allowlist, so routing is proven with no
+        # network access.
+        out = self_evolving_dev(
+            "ask", text="run a live experiment on this package",
+            evidence={"source": {"kind": "url",
+                                 "url": "https://evil.example"}})
+        self.assertFalse(out["ok"])
+        self.assertIn("allowlist", out["error"])
+
+    def test_registry_wrapper_passes_runner_through(self):
+        import enum
+        import sys
+        import types
+
+        policy = types.ModuleType("nomorals.core.policy")
+        policy.Capability = enum.Enum(
+            "Capability", ["AGENT_PLAN"])
+        core = types.ModuleType("nomorals.core")
+        core.policy = policy
+        saved = {name: sys.modules.get(name) for name in
+                 ("nomorals.core", "nomorals.core.policy")}
+        sys.modules["nomorals.core"] = core
+        sys.modules["nomorals.core.policy"] = policy
+        captured = {}
+
+        class FakeRegistry:
+            def register(self, name, **kwargs):
+                captured.update(kwargs, name=name)
+
+                def decorate(func):
+                    captured["func"] = func
+                    return func
+
+                return decorate
+
+        try:
+            evolve_module.register(FakeRegistry())
+        finally:
+            for name, module in saved.items():
+                if module is None:
+                    sys.modules.pop(name, None)
+                else:
+                    sys.modules[name] = module
+        self.assertIn("live_run", captured["action_capabilities"])
+        self.assertTrue(captured["annotations"]["open_world"])
+        # The wrapper used to drop runner, so run/live_run through
+        # the registry silently lost their spec.
+        out = captured["func"](action="run",
+                               runner=copy.deepcopy(RUNNER))
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["run"]["trials_executed"], 60)
+        out = captured["func"](
+            action="live_run",
+            runner={"source": {"kind": "url",
+                               "url": "https://evil.example"}})
+        self.assertFalse(out["ok"])
+        self.assertIn("allowlist", out["error"])
 
 
 if __name__ == "__main__":
