@@ -83,7 +83,8 @@ __all__ = ["register", "code_review", "select_files", "group_files",
            "measure_precision_recall", "deterministic_checks",
            "reflect_comments", "validate_corpus", "measure_corpus",
            "root_cause_groups", "posting_summary_plan",
-           "llm_delegation", "audit_receipts", "watch_receipts"]
+           "llm_delegation", "audit_receipts", "watch_receipts",
+           "audit_delivery", "watch_delivery"]
 
 MAX_FILES = 200
 MAX_DIFF_CHARS = 200_000
@@ -1350,6 +1351,154 @@ def verify_delivery(receipt: Any) -> dict[str, Any]:
             "live": False, "gating_authorized": False}
 
 
+def audit_delivery(receipts: list[dict[str, Any]]) -> dict[str, Any]:
+    """Read-only audit over delivery outputs/receipts.
+
+    Recounts sent vs plan-only, events and critical totals from
+    the receipts themselves (present-or-null, never zero-filled),
+    re-derives envelope delivery keys where an envelope rides
+    along, counts duplicate delivery keys, and treats any
+    gating/live/external-send/fixed claim as critical. Delivery
+    audited is not delivery proven external, and never fixed.
+    """
+    if len(receipts) > MAX_RECEIPTS:
+        return _err("refused",
+                    f"receipts over cap {MAX_RECEIPTS}: "
+                    f"{len(receipts)}")
+    if _SECRET_CONTENT.search(json.dumps(receipts, default=str)):
+        return _err("refused",
+                    "secret-bearing receipt refused, not echoed")
+    findings: list[dict[str, Any]] = []
+    rows: list[dict[str, Any]] = []
+    seen_keys: dict[str, int] = {}
+    for index, item in enumerate(receipts):
+        receipt = _receipt_of(item)
+        outer = item if isinstance(item, dict) else {}
+        envelope = outer.get("envelope") \
+            if isinstance(outer.get("envelope"), dict) else {}
+        def flag(kind: str, severity: str) -> None:
+            findings.append({"index": index, "kind": kind,
+                             "severity": severity})
+        def count(key: str) -> int | None:
+            value = receipt.get(key)
+            return value if type(value) is int else None
+        sent = receipt.get("sent_via_injected_sender")
+        row = {"index": index,
+               "sent": sent if isinstance(sent, bool) else None,
+               "events": count("events"),
+               "critical": count("critical"),
+               "receipts": count("receipts"),
+               "delivery_key": receipt.get("delivery_key")
+               if isinstance(receipt.get("delivery_key"), str)
+               else None}
+        rows.append(row)
+        if not receipt:
+            flag("empty_receipt", "high")
+            continue
+        verified = verify_delivery(receipt)
+        for kind in verified["findings"]:
+            flag(kind, "critical")
+        if outer.get("gating_authorized") is True:
+            flag("gating_claimed", "critical")
+        if receipt.get("inline_planned") not in (0, None):
+            flag("inline_planned_present", "critical")
+        if sent is True and not isinstance(
+                receipt.get("sender_receipt_sha256"), str):
+            flag("sent_without_sender_receipt_hash", "critical")
+        if sent is False and receipt.get(
+                "sender_receipt_sha256") is not None:
+            flag("plan_only_with_sender_receipt_hash", "high")
+        key = row["delivery_key"]
+        if key is not None:
+            if key in seen_keys:
+                flag("duplicate_delivery_key", "high")
+            seen_keys[key] = seen_keys.get(key, 0) + 1
+        if envelope:
+            body = {k: v for k, v in envelope.items()
+                    if k != "delivery_key"}
+            if envelope.get("delivery_key") != _sha(body):
+                flag("envelope_delivery_key_mismatch", "critical")
+            if key is not None and \
+                    envelope.get("delivery_key") != key:
+                flag("envelope_receipt_key_mismatch", "critical")
+            events = envelope.get("events")
+            if isinstance(events, list) and \
+                    row["events"] is not None and \
+                    len(events) != row["events"]:
+                flag("events_recount_mismatch", "critical")
+            if envelope.get("gating_authorized") is True:
+                flag("gating_claimed", "critical")
+            if envelope.get("inline_comments"):
+                flag("inline_comments_present", "critical")
+    def _total(key: str) -> int | None:
+        values = [r[key] for r in rows if r[key] is not None]
+        return sum(values) if values else None
+    receipt = {"deliveries": len(receipts),
+               "sent_recounted": sum(1 for r in rows
+                                     if r["sent"] is True),
+               "plan_only_recounted": sum(1 for r in rows
+                                          if r["sent"] is False),
+               "sent_unknown": sum(1 for r in rows
+                                   if r["sent"] is None),
+               "events_total": _total("events"),
+               "critical_total": _total("critical"),
+               "receipts_total": _total("receipts"),
+               "duplicate_delivery_keys": sum(
+                   1 for v in seen_keys.values() if v > 1),
+               "findings": len(findings),
+               "critical": sum(1 for f in findings
+                               if f["severity"] == "critical"),
+               "fixture": True, "live": False,
+               "external_send_claimed": False,
+               "gating_authorized": False, "fixed_claimed": False}
+    receipt["delivery_audit_sha256"] = _sha(
+        {"rows": rows, "findings": findings, "receipt": receipt})
+    return {"ok": True, "rows": rows, "findings": findings,
+            "receipt": receipt, "gating_authorized": False,
+            "external_send_claimed": False, "fixed_claimed": False}
+
+
+#: Sealed delivery-watch thresholds: zero tolerance.
+DELIVERY_WATCH_THRESHOLDS = {"critical": 0,
+                             "duplicate_delivery_keys": 0,
+                             "sent_unknown": 0}
+
+
+def watch_delivery(receipts: list[dict[str, Any]]) -> dict[str, Any]:
+    """Sealed-threshold watch over the delivery audit.
+
+    Closed events from the recount; watching a delivery never
+    proves an external send, never fixes findings, and never
+    authorizes gating.
+    """
+    audited = audit_delivery(receipts)
+    if not audited.get("ok"):
+        return audited
+    totals = audited["receipt"]
+    events = []
+    for key, limit in DELIVERY_WATCH_THRESHOLDS.items():
+        value = totals.get(key)
+        if value is not None and value > limit:
+            events.append({"kind": f"{key}_over_threshold",
+                           "value": value, "threshold": limit})
+    if not events and totals["deliveries"]:
+        events.append({"kind": "within_thresholds",
+                       "value": None, "threshold": None})
+    receipt = {"deliveries": totals["deliveries"],
+               "thresholds": dict(DELIVERY_WATCH_THRESHOLDS),
+               "events": len(events),
+               "delivery_audit_sha256":
+                   totals["delivery_audit_sha256"],
+               "fixture": True, "live": False,
+               "external_send_claimed": False,
+               "gating_authorized": False, "fixed_claimed": False}
+    receipt["delivery_watch_sha256"] = _sha(
+        {"events": events, "receipt": receipt})
+    return {"ok": True, "events": events, "audit": audited,
+            "receipt": receipt, "gating_authorized": False,
+            "external_send_claimed": False, "fixed_claimed": False}
+
+
 def run_canary() -> dict[str, Any]:
     selection = select_files(_CANARY_FILES)
     comments = deterministic_checks(
@@ -1394,7 +1543,11 @@ def code_review(action: str = "status", query: str = "",
     action = (action or "status").strip().lower()
     if query and action == "status":
         q = query.lower()
-        for word, mapped in (("deliver", "deliver"),
+        for word, mapped in (("delivery audit", "delivery_audit"),
+                             ("audit delivery", "delivery_audit"),
+                             ("delivery watch", "delivery_watch"),
+                             ("watch delivery", "delivery_watch"),
+                             ("deliver", "deliver"),
                              ("watch", "watch"),
                              ("audit", "audit"),
                              ("delegate", "delegate"),
@@ -1420,8 +1573,8 @@ def code_review(action: str = "status", query: str = "",
                             "plan", "anchor", "review", "canary",
                             "measure", "reflect", "corpus", "root_cause",
                             "post_plan", "delegate", "audit",
-                            "watch", "deliver",
-                            "deliver_verify"],
+                            "watch", "deliver", "deliver_verify",
+                            "delivery_audit", "delivery_watch"],
                 "llm_picks_files": False, "llm_grouping": False,
                 "gating_authorized": False, "live": False,
                 "caps": {"files": MAX_FILES,
@@ -1449,7 +1602,8 @@ def code_review(action: str = "status", query: str = "",
         if isinstance(parsed, list):
             parsed = parsed[0] if parsed else None
         return verify_delivery(parsed)
-    if action in ("audit", "watch", "deliver"):
+    if action in ("audit", "watch", "deliver",
+                  "delivery_audit", "delivery_watch"):
         receipt_list = _parse_json_list(receipts, "receipts")
         if isinstance(receipt_list, dict):
             return receipt_list
@@ -1463,7 +1617,9 @@ def code_review(action: str = "status", query: str = "",
                                        authorize=authorize,
                                        target=target),
                     "fixture": True, "live": False}
-        fn = audit_receipts if action == "audit" else watch_receipts
+        fn = {"audit": audit_receipts, "watch": watch_receipts,
+              "delivery_audit": audit_delivery,
+              "delivery_watch": watch_delivery}[action]
         return {**fn(receipt_list), "fixture": True, "live": False}
     file_list = _parse_json_list(files, "files")
     if isinstance(file_list, dict):
@@ -1626,7 +1782,9 @@ def register(registry: Any) -> None:
             "gating/live/external-post claims critical, sealed "
             "zero thresholds), and a summary-only delivery "
             "receipt (injected sender only, strict-bool "
-            "authorize, external send never claimed). "
+            "authorize, external send never claimed), and delivery "
+            "audit/watch (sent vs plan-only recounted, duplicate "
+            "delivery keys counted, forged authority critical). "
             "The LLM never picks files; gating_authorized "
             "is False until measured on a real corpus at team-agreed "
             "thresholds. Plain words: 'review this diff', 'run the "
@@ -1642,8 +1800,8 @@ def register(registry: Any) -> None:
                          "anchor", "review", "canary", "measure",
                          "reflect", "corpus", "root_cause",
                          "post_plan", "delegate", "audit",
-                         "watch", "deliver",
-                         "deliver_verify")},
+                         "watch", "deliver", "deliver_verify",
+                         "delivery_audit", "delivery_watch")},
         needs_brain=False,
         annotations={"idempotent": True, "open_world": False},
         metadata={"graph": {
@@ -1660,7 +1818,8 @@ def register(registry: Any) -> None:
             "action": "str — status|select|group|rules|plan|anchor|"
                       "review|canary|measure|reflect|corpus|"
                       "root_cause|post_plan|delegate|audit|watch|"
-                      "deliver|deliver_verify",
+                      "deliver|deliver_verify|delivery_audit|"
+                      "delivery_watch",
             "query": "str — plain words, e.g. 'run the review canary'",
             "files": "JSON list — [{path, diff, status?, binary?}]",
             "rules": "JSON list — caller [{id, glob, rule}], first "
@@ -1680,7 +1839,8 @@ def register(registry: Any) -> None:
             "token_budget_per_group": "int — per-group token cap",
             "total_token_budget": "int — total token cap",
             "receipts": "JSON list — review/delegate/post_plan "
-                        "outputs or receipts for audit/watch/deliver",
+                        "outputs or receipts for audit/watch/deliver/"
+                        "delivery_audit/delivery_watch",
         },
         examples=["review this diff", "run the review canary",
                   "measure review precision and recall",
@@ -1690,7 +1850,9 @@ def register(registry: Any) -> None:
                   "delegate this review to the llm",
                   "audit these review receipts",
                   "watch these review receipts",
-                  "deliver these review receipts"],
+                  "deliver these review receipts",
+                  "audit delivery of these review receipts",
+                  "watch delivery of these review receipts"],
     )
     def code_review_tool(action: str = "status", query: str = "",
                          files: str = "", rules: str = "",
