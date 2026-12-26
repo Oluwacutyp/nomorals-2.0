@@ -94,8 +94,12 @@ EXPECTED_ALIAS_LIKE_METADATA = {}
 # from the measured 1186-name list (run 51821261828 on
 # f214d89, artifact 17862791323; base list re-hashes to
 # fa26ce54...) plus that one name, 1187 names.
+# Code-review port adds exactly code_review: hash recomputed
+# from the measured 1187-name list (run 51880553962 on
+# b283fd63, artifact 17896598741; base list re-hashes to
+# d5a0fe20...) plus that one name, 1188 names.
 EXPECTED_TOOL_NAMES_SHA256 = (
-    "d5a0fe2013d172904d83777d23ad1a78734e4025d7d71c1a055178ab5e412173")
+    "221cf8d10472437f7d6a0cfe77bca7503fb25849830e16f0b1712aa3e37c379f")
 EXPECTED_NEEDS_BRAIN_NAMES_SHA256 = (
     "0137970ade59cb2c64d1e56c3f39aa03b8318802522a8df1d7a95f3af4a92498")
 

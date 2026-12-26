@@ -367,6 +367,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("GET", "/v1/devon/radio", "devon_radio"),
     ("GET", "/v1/devon/card-arena", "devon_card_arena"),
     ("POST", "/v1/devon/card-arena", "devon_card_arena"),
+    ("GET", "/v1/devon/code-review", "devon_code_review"),
+    ("POST", "/v1/devon/code-review", "devon_code_review"),
     ("POST", "/v1/devon/translate", "devon_translate"),
     ("GET", "/v1/devon/anime", "devon_anime"),
     ("GET", "/v1/devon/shows", "devon_shows"),
@@ -665,6 +667,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/radio": "Live radio stations by place/genre/name (?place=Lagos | ?action=search&q=afrobeats | ?action=genres | ?action=places | ?action=near&lat=6.5&lon=3.4 | ?action=station&q=<name>)",
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
+    "GET /v1/devon/code-review": "Code review status/canary deterministic selection-grouping-rules-anchoring receipts (?action=canary | ?action=status; gating_authorized=false until measured)",
+    "POST /v1/devon/code-review": "Code review select/group/rules/plan/anchor/review/measure (JSON {action, files:[{path,diff}], rules, comments, expected, head_sha, expected_head_sha})",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
     "GET /v1/devon/shows": "Devon shows list/show/episodes/rss/status paged (?action=list&limit=5&offset=5 | ?action=episodes&target=<show_id> | ?action=status)",
@@ -2634,6 +2638,36 @@ class DevonEndpoints:
             code = "bad_input" if status == 400 else "card_arena_failed"
             raise HttpError(status, code,
                             str(out.get("error") or "card arena failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_code_review(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import code_review as review_tool
+
+        params = dict(request.query)
+        body: dict = {}
+        if request.handler.command == "POST":
+            body = request.json()
+            params.update({k: str(v) for k, v in body.items()
+                           if not isinstance(v, (list, dict))})
+        out = review_tool.code_review(
+            action=(params.get("action") or "status").strip(),
+            query=(params.get("q") or params.get("query") or "").strip(),
+            files=body.get("files") or params.get("files") or "",
+            rules=body.get("rules") or params.get("rules") or "",
+            comments=body.get("comments") or params.get("comments") or "",
+            expected=body.get("expected") or params.get("expected") or "",
+            head_sha=(params.get("head_sha") or "").strip(),
+            expected_head_sha=(params.get("expected_head_sha")
+                               or "").strip(),
+            include=body.get("include"), exclude=body.get("exclude"))
+        if not out.get("ok"):
+            status = {"bad_input": 400, "refused": 403}.get(
+                str(out.get("error_kind")), 502)
+            code = ("bad_input" if status == 400
+                    else "code_review_failed")
+            raise HttpError(status, code,
+                            str(out.get("error")
+                                or "code review failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_anime(self, request: Request) -> tuple[int, str, bytes]:
