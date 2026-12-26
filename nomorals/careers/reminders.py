@@ -30,7 +30,7 @@ import time
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
-from .store import Application, CareerStore
+from .store import Application, CareerError, CareerStore
 
 __all__ = [
     "demo", "doctor", "interview_prep", "main", "offer_decisions",
@@ -44,7 +44,13 @@ def _as_app(row: Any) -> Application:
     """Coerce a row dict / Application to Application."""
     if isinstance(row, Application):
         return row
-    return Application.from_dict(dict(row))
+    if not isinstance(row,dict): raise CareerError("application row must be an object")
+    return Application.from_dict(row)
+def _now(now):
+    import math
+    if now is None: return time.time()
+    if isinstance(now,bool) or not isinstance(now,(int,float)) or not math.isfinite(now): raise CareerError("now must be a finite timestamp")
+    return float(now)
 
 
 def reminder_plan(rows: Iterable[Any], *,
@@ -57,7 +63,7 @@ def reminder_plan(rows: Iterable[Any], *,
     Priority: overdue (most overdue first) > offer decision >
     due-soon > stale.  Closed applications never remind.
     """
-    now_f = time.time() if now is None else float(now)
+    now_f = _now(now)
     plan: list[dict[str, Any]] = []
     for row in rows or []:
         app = _as_app(row)
@@ -99,7 +105,8 @@ def reminder_plan(rows: Iterable[Any], *,
     for row in plan:
         row.pop("_rank")
         row.pop("_sort")
-    if limit is not None and limit > 0:
+    if limit is not None:
+        if isinstance(limit,bool) or not isinstance(limit,int) or limit < 1: raise CareerError("limit must be a positive integer")
         plan = plan[:limit]
     return plan
 
@@ -108,7 +115,7 @@ def interview_prep(row: Any, *,
                    now: float | None = None) -> dict[str, Any]:
     """Preparation checklist derived from the application's record."""
     app = _as_app(row)
-    now_f = time.time() if now is None else float(now)
+    now_f = _now(now)
     checklist: list[dict[str, Any]] = []
 
     def item(name: str, done: bool, detail: str) -> None:
@@ -141,7 +148,7 @@ def interview_prep(row: Any, *,
 def offer_decisions(rows: Iterable[Any], *,
                     now: float | None = None) -> list[dict[str, Any]]:
     """Offer-stage applications with decision-clock ages, oldest first."""
-    now_f = time.time() if now is None else float(now)
+    now_f = _now(now)
     out = []
     for row in rows or []:
         app = _as_app(row)

@@ -34,6 +34,7 @@ retrying a closed application is a NEW application.
 from __future__ import annotations
 
 import json
+import math
 import os
 import threading
 import time
@@ -133,7 +134,8 @@ def careers_path(settings: Any = None) -> Path:
         home = getattr(settings, "home_path", None) or getattr(
             settings, "home", None)
         if home is not None:
-            return Path(home) / "careers" / "applications.json"
+            if not isinstance(home,(str,Path)) or not str(home).strip(): raise CareerError("careers home must be a non-empty path")
+            return Path(home).expanduser() / "careers" / "applications.json"
     # NM_HOME is the system-wide data-home override (config layer,
     # department learning, failure store all honour it); the careers
     # store ignoring it wrote to the real home under isolated runs.
@@ -143,14 +145,19 @@ def careers_path(settings: Any = None) -> Path:
 
 
 def _as_float_or_none(value: Any) -> float | None:
-    """Numeric field or None; 0 is a real timestamp, not absence,
-    and a corrupt string must not crash the whole store read."""
-    if value is None or value == "":
+    if value is None:
         return None
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise CareerError("careers timestamp must be a finite number")
+    return float(value)
+def _req_str(value: Any, name: str) -> str:
+    if not isinstance(value, str):
+        raise CareerError(f"{name} must be a string")
+    return value
+def _ts(value: Any, name: str = "timestamp") -> float:
+    v=_as_float_or_none(value)
+    if v is None: raise CareerError(f"{name} must be a finite number")
+    return v
 
 
 @dataclass
@@ -178,6 +185,18 @@ class Application:
     created_at: float = 0.0
     updated_at: float = 0.0
 
+    def __post_init__(self) -> None:
+        for n in ("id","company","role","stage","source","link","next_action","cv_artifact_id"):
+            _req_str(getattr(self,n),n)
+        if not self.id.strip() or not self.company.strip() or not self.role.strip():
+            raise CareerError("application needs id, company and role")
+        if self.stage not in STAGES: raise CareerError("application stage is not a known careers stage")
+        if not isinstance(self.history,list) or any(not isinstance(h,dict) or h.get("stage") not in STAGES or not isinstance(h.get("note",""),str) for h in self.history): raise CareerError("application history is corrupt")
+        for h in self.history: _ts(h.get("at"),"history timestamp")
+        if not isinstance(self.notes,list) or any(not isinstance(n,dict) or not isinstance(n.get("text"),str) for n in self.notes): raise CareerError("application notes are corrupt")
+        for n in self.notes: _ts(n.get("at"),"note timestamp")
+        self.next_action_due=_as_float_or_none(self.next_action_due)
+        self.created_at=_ts(self.created_at,"created_at"); self.updated_at=_ts(self.updated_at,"updated_at")
     def to_dict(self) -> dict[str, Any]:
         return {
             "id": self.id,
@@ -197,33 +216,13 @@ class Application:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Application:
-        history = [dict(h) for h in data.get("history") or []
-                   if isinstance(h, dict)]
-        stage = str(data.get("stage", "saved") or "saved")
-        if stage not in STAGES:
-            stage = "saved"
-        # History is the audit truth: if the mirrored stage field
-        # diverged from the last history entry, history wins.
-        if history and history[-1].get("stage") in STAGES:
-            stage = str(history[-1]["stage"])
-        return cls(
-            id=str(data.get("id", "")),
-            company=str(data.get("company", "")),
-            role=str(data.get("role", "")),
-            stage=stage,
-            source=str(data.get("source", "") or ""),
-            link=str(data.get("link", "") or ""),
-            history=history,
-            notes=[dict(n) for n in data.get("notes") or []
-                   if isinstance(n, dict)],
-            next_action=str(data.get("next_action", "") or ""),
-            next_action_due=_as_float_or_none(
-                data.get("next_action_due")),
-            cv_artifact_id=str(data.get("cv_artifact_id", "") or ""),
-            created_at=_as_float_or_none(data.get("created_at")) or 0.0,
-            updated_at=_as_float_or_none(data.get("updated_at")) or 0.0,
-        )
-
+        if not isinstance(data,dict): raise CareerError("application row is corrupt")
+        stage=data.get("stage","saved")
+        if stage not in STAGES: raise CareerError("application stage is corrupt")
+        history=data.get("history") or []
+        if history and isinstance(history,list) and isinstance(history[-1],dict) and history[-1].get("stage") in STAGES:
+            stage=history[-1]["stage"]
+        return cls(id=_req_str(data.get("id",""),"id"),company=_req_str(data.get("company",""),"company"),role=_req_str(data.get("role",""),"role"),stage=stage,source=_req_str(data.get("source","") or "","source") if data.get("source") is not None else "",link=_req_str(data.get("link","") or "","link") if data.get("link") is not None else "",history=history,notes=data.get("notes") or [],next_action=_req_str(data.get("next_action","") or "","next_action") if data.get("next_action") is not None else "",next_action_due=_as_float_or_none(data.get("next_action_due")),cv_artifact_id=_req_str(data.get("cv_artifact_id","") or "","cv_artifact_id") if data.get("cv_artifact_id") is not None else "",created_at=_as_float_or_none(data.get("created_at")) or 0.0,updated_at=_as_float_or_none(data.get("updated_at")) or 0.0)
     # ── derived facts ────────────────────────────────────────────
     def reached_rank(self) -> int:
         """Highest funnel rank this application has EVER reached.
@@ -297,7 +296,9 @@ class CareerStore:
     def __init__(self, path: str | Path | None = None) -> None:
         if path is None:
             path = careers_path()
-        self.path = Path(path)
+        if not isinstance(path,(str,Path)) or not str(path).strip(): raise CareerError("careers store path must be a non-empty path")
+        self.path = Path(path).expanduser()
+        if self.path.is_symlink() or self.path.parent.is_symlink(): raise CareerError("careers store path must not be a symlink")
         #: Set when the last _load found the file unreadable; while
         #: set, _save refuses rather than overwriting the quarantined
         #: bytes with an empty-image rewrite (data-loss family guard,
@@ -369,9 +370,7 @@ class CareerStore:
         unreadable = getattr(self, "_unreadable", None)
         if unreadable is not None:
             raise StoreUnreadableError(
-                f"career store {self.path} is unreadable "
-                f"({unreadable}); original bytes quarantined to "
-                f"{self.path.name}.corrupt — refusing to overwrite them")
+                "careers store is unreadable; refusing to overwrite quarantined bytes")
         payload = {"version": 1, "applications": apps}
         _atomic_write_json(self.path, payload)
         self._cache_key = None
@@ -392,7 +391,7 @@ class CareerStore:
     def _require(self, app_id: str) -> Application:
         app = self.get(app_id)
         if app is None:
-            raise CareerError(f"unknown application {app_id!r}")
+            raise CareerError("unknown application")
         return app
 
     # ── CRUD ─────────────────────────────────────────────────────
@@ -410,8 +409,8 @@ class CareerStore:
         now: float | None = None,
     ) -> Application:
         """File a new application; its history opens at ``stage``."""
-        company = (company or "").strip()
-        role = (role or "").strip()
+        company=_req_str(company,"company").strip()
+        role=_req_str(role,"role").strip()
         if not company:
             raise CareerError("an application needs a company")
         if not role:
@@ -425,10 +424,10 @@ class CareerStore:
             company=company,
             role=role,
             stage=stage,
-            source=(source or "").strip(),
-            link=(link or "").strip(),
+            source=_req_str(source,"source").strip(),
+            link=_req_str(link,"link").strip(),
             history=[{"stage": stage, "at": ts, "note": "filed"}],
-            next_action=(next_action or "").strip(),
+            next_action=_req_str(next_action,"next_action").strip(),
             next_action_due=next_action_due,
             created_at=ts,
             updated_at=ts,
@@ -437,23 +436,21 @@ class CareerStore:
 
     @_locked
     def get(self, app_id: str) -> Application | None:
-        raw = self._load().get(app_id or "")
-        if not raw:
+        _req_str(app_id,"app_id")
+        raw = self._load().get(app_id)
+        if raw is None:
             return None
-        try:
-            return Application.from_dict(raw)
-        except Exception:  # noqa: BLE001
-            return None
+        return Application.from_dict(raw)
 
     @_locked
     def list(self, *, include_closed: bool = True) -> list[Application]:
         """Every application, board order (filed order)."""
+        if not isinstance(include_closed,bool): raise CareerError("include_closed must be a boolean")
+        self._load()
+        if self._unreadable is not None: raise CareerError("careers store is unreadable")
         out = []
         for raw in self._load().values():
-            try:
-                app = Application.from_dict(raw)
-            except Exception:  # noqa: BLE001
-                continue
+            app = Application.from_dict(raw)
             if app.closed and not include_closed:
                 continue
             out.append(app)
@@ -498,7 +495,7 @@ class CareerStore:
                 f"{app.company} — {app.role} is already at {stage}")
         ts = time.time() if now is None else now
         app.history.append(
-            {"stage": stage, "at": ts, "note": (note or "").strip()})
+            {"stage": stage, "at": ts, "note": _req_str(note,"note").strip()})
         app.stage = stage
         app.updated_at = ts
         if app.closed:
@@ -522,7 +519,7 @@ class CareerStore:
             raise CareerError(
                 f"{app.company} — {app.role} is closed ({app.stage}); "
                 "closed applications have no next action")
-        app.next_action = (text or "").strip()
+        app.next_action=_req_str(text,"text").strip()
         app.next_action_due = due if app.next_action else None
         app.updated_at = time.time() if now is None else now
         return self._mutate(app)
@@ -532,7 +529,7 @@ class CareerStore:
         self, app_id: str, text: str, *, now: float | None = None,
     ) -> Application:
         """Append a timestamped note (notes are append-only too)."""
-        text = (text or "").strip()
+        text=_req_str(text,"text").strip()
         if not text:
             raise CareerError("a note needs text")
         app = self._require(app_id)
@@ -550,7 +547,7 @@ class CareerStore:
         pipeline keeps the reference, so versions stay the artifact
         store's job and this store never copies documents."""
         app = self._require(app_id)
-        app.cv_artifact_id = (artifact_id or "").strip()
+        app.cv_artifact_id=_req_str(artifact_id,"artifact_id").strip()
         app.updated_at = time.time() if now is None else now
         return self._mutate(app)
 
@@ -633,22 +630,23 @@ class CareerStore:
         added: list[dict[str, Any]] = []
         errors: list[dict[str, Any]] = []
         ts = time.time() if now is None else now
-        for i, row in enumerate(rows or []):
+        if not isinstance(rows,list): raise CareerError("rows must be a list")
+        for i, row in enumerate(rows):
             try:
                 if not isinstance(row, dict):
                     raise CareerError("row must be a mapping")
-                company = str(row.get("company") or "").strip()
-                role = str(row.get("role") or "").strip()
-                stage = str(row.get("stage") or "saved")
+                company=_req_str(row.get("company") or "","company").strip()
+                role=_req_str(row.get("role") or "","role").strip()
+                stage=_req_str(row.get("stage") or "saved","stage")
                 if not company or not role:
                     raise CareerError("row needs company and role")
                 if stage not in STAGES:
-                    raise CareerError(f"unknown stage {stage!r}")
+                    raise CareerError("unknown stage")
                 # Round-trip fidelity: an exported row keeps its
                 # id/history/notes/cv/timestamps on re-import (the
                 # old bulk add silently reset all of them); a fresh
                 # row mints an id and opens its history now.
-                wanted_id = str(row.get("id") or "").strip()
+                wanted_id=_req_str(row.get("id") or "","id").strip()
                 app_id = wanted_id if wanted_id and \
                     wanted_id not in apps else \
                     "app_" + uuid.uuid4().hex[:12]
@@ -665,16 +663,15 @@ class CareerStore:
                 created = _as_float_or_none(row.get("created_at")) or ts
                 app = Application(
                     id=app_id, company=company, role=role, stage=stage,
-                    source=str(row.get("source") or "").strip(),
-                    link=str(row.get("link") or "").strip(),
+                    source=_req_str(row.get("source") or "","source").strip(),
+                    link=_req_str(row.get("link") or "","link").strip(),
                     history=history,
                     notes=[dict(n) for n in row.get("notes") or []
                            if isinstance(n, dict)],
-                    next_action=str(row.get("next_action") or "").strip(),
+                    next_action=_req_str(row.get("next_action") or "","next_action").strip(),
                     next_action_due=_as_float_or_none(
                         row.get("next_action_due")),
-                    cv_artifact_id=str(
-                        row.get("cv_artifact_id") or "").strip(),
+                    cv_artifact_id=_req_str(row.get("cv_artifact_id") or "","cv_artifact_id").strip(),
                     created_at=created,
                     updated_at=_as_float_or_none(
                         row.get("updated_at")) or ts)
@@ -686,7 +683,7 @@ class CareerStore:
         if added:
             self._save(apps)
         return {"ok": not errors, "added": added, "errors": errors,
-                "total": len(rows or [])}
+                "total": len(rows)}
 
     @_locked
     def move_many(self, moves: list[dict[str, Any]], *,
@@ -698,17 +695,18 @@ class CareerStore:
         moved: list[dict[str, Any]] = []
         errors: list[dict[str, Any]] = []
         ts = time.time() if now is None else now
-        for i, row in enumerate(moves or []):
+        if not isinstance(moves,list): raise CareerError("moves must be a list")
+        for i, row in enumerate(moves):
             try:
                 if not isinstance(row, dict):
                     raise CareerError("move must be a mapping")
-                app_id = str(row.get("id") or row.get("app_id") or "")
-                stage = str(row.get("stage") or "")
+                app_id=_req_str(row.get("id") or row.get("app_id") or "","app_id")
+                stage=_req_str(row.get("stage") or "","stage")
                 if stage not in STAGES:
-                    raise CareerError(f"unknown stage {stage!r}")
+                    raise CareerError("unknown stage")
                 raw = apps.get(app_id)
                 if not raw:
-                    raise CareerError(f"unknown application {app_id!r}")
+                    raise CareerError("unknown application")
                 app = Application.from_dict(raw)
                 if app.closed:
                     raise CareerError(
@@ -718,7 +716,7 @@ class CareerStore:
                     raise CareerError(f"already at {stage}")
                 app.history.append({
                     "stage": stage, "at": ts,
-                    "note": str(row.get("note") or "").strip()})
+                    "note": _req_str(row.get("note") or "","note").strip()})
                 app.stage = stage
                 app.updated_at = ts
                 if app.closed:
@@ -732,7 +730,7 @@ class CareerStore:
         if moved:
             self._save(apps)
         return {"ok": not errors, "moved": moved, "errors": errors,
-                "total": len(moves or [])}
+                "total": len(moves)}
 
     @_locked
     def search(self, query: str = "", *, stage: str = "",
@@ -740,7 +738,9 @@ class CareerStore:
                include_closed: bool = True) -> list[Application]:
         """Filter by free text (company/role/notes/next action),
         stage and/or source.  Empty query = everything matching."""
-        needle = (query or "").casefold()
+        _req_str(query,"query"); _req_str(stage,"stage"); _req_str(source,"source")
+        if stage and stage not in STAGES: raise CareerError("unknown stage")
+        needle = query.casefold()
         out = []
         for app in self.list(include_closed=include_closed):
             if stage and app.stage != stage:
@@ -774,16 +774,15 @@ class CareerStore:
     @_locked
     def doctor(self) -> dict[str, Any]:
         """Store health: counts, backup, recovery, duplicates."""
-        apps = self.list()
+        try: apps = self.list()
+        except CareerError: apps = []
         return {
             "ok": self._unreadable is None,
-            "path": str(self.path),
             "applications": len(apps),
             "funnel": self.funnel_counts(),
             "backup_exists": self._backup_path().exists(),
             "recovered_from_backup": self.recovered_from_backup,
-            "unreadable": (str(self._unreadable)
-                           if self._unreadable else None),
+            "unreadable": bool(self._unreadable),
             "duplicates": self.find_duplicates(),
         }
 
@@ -886,7 +885,7 @@ class CareerStore:
             company=old.company, role=old.role, stage=stage,
             source=old.source, link=old.link,
             history=[{"stage": stage, "at": ts,
-                      "note": (note or f"reopened from {old.id} "
+                      "note": (_req_str(note,"note") or f"reopened from {old.id} "
                                        f"(was {old.stage})").strip()}],
             notes=[{"at": ts,
                     "text": f"retry of {old.id} (closed {old.stage})"}],

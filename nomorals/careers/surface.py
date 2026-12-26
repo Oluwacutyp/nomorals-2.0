@@ -58,7 +58,8 @@ def resolve_application(
     reference is ambiguous or matches nothing (mirrors the goal
     surface's resolve contract).
     """
-    ref = (ref or "").strip()
+    if not isinstance(ref,str): raise ValueError("ref must be a string")
+    ref = ref.strip()
     apps = store.list()
     if not ref:
         return None, apps
@@ -91,7 +92,7 @@ def unknown_application_text(
     ref: str, candidates: list[Application], *, limit: int = 0,
 ) -> str:
     """The honest unknown-ref reply: name the miss, show what exists."""
-    lines = [f"no single application matches {ref!r}."]
+    lines = ["no single application matches that reference."]
     if candidates:
         lines.append("applications on file:")
         shown = candidates if limit <= 0 else candidates[:limit]
@@ -153,6 +154,7 @@ def render_pipeline_board(
     ``#n`` the other verbs accept.  An empty pipeline renders a
     designed empty state, never a bare blank.
     """
+    if now is not None and (isinstance(now,bool) or not isinstance(now,(int,float))): raise ValueError("now must be a timestamp")
     now = time.time() if now is None else now
     apps = store.list()
     if not apps:

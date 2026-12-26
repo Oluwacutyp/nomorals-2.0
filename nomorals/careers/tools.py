@@ -61,9 +61,18 @@ TOOL_SPECS = (
 )
 
 
+def _s(kw,name,default=""):
+    v=kw.get(name,default)
+    if v is None: return default
+    if not isinstance(v,str): raise ValueError(f"{name} must be a string")
+    return v
+def _b(kw,name,default=True):
+    v=kw.get(name,default)
+    if not isinstance(v,bool): raise ValueError(f"{name} must be a boolean")
+    return v
 def _store(path: str = "") -> Any:
     from .store import CareerStore
-
+    if not isinstance(path,str): raise ValueError("path must be a string")
     return CareerStore(path or None)
 
 
@@ -81,68 +90,68 @@ def _dispatch(action: str, kw: dict[str, Any]) -> dict[str, Any]:
 
     if action in _CORP:
         return dept.run_careers_department(action)
-    store = _store(str(kw.get("path") or ""))
+    store = _store(_s(kw,"path"))
     if action == "board":
         from .surface import render_pipeline_board
 
         return {"ok": True, "board": render_pipeline_board(store)}
     if action == "list":
         apps = store.list(
-            include_closed=bool(kw.get("include_closed", True)))
+            include_closed=_b(kw,"include_closed"))
         return {"ok": True, "count": len(apps),
                 "applications": [a.to_dict() for a in apps]}
     if action == "add":
         app = store.add(
-            str(kw.get("company") or ""), str(kw.get("role") or ""),
-            source=str(kw.get("source") or ""),
-            link=str(kw.get("link") or ""),
-            stage=str(kw.get("stage") or "saved"),
-            next_action=str(kw.get("next_action") or ""),
+            (_s(kw,"company","") or ""), (_s(kw,"role","") or ""),
+            source=(_s(kw,"source","") or ""),
+            link=(_s(kw,"link","") or ""),
+            stage=(_s(kw,"stage","saved") or "saved"),
+            next_action=(_s(kw,"next_action","") or ""),
             next_action_due=kw.get("next_action_due"))
         return {"ok": True, "application": app.to_dict()}
     if action == "add_many":
         return store.add_many(kw.get("rows") or kw.get("applications")
                               or [])
     if action == "move":
-        app = _resolve(store, str(kw.get("ref") or kw.get("id") or ""))
-        moved = store.move(app.id, str(kw.get("stage") or ""),
-                           note=str(kw.get("note") or ""))
+        app = _resolve(store, (_s(kw,"ref") or _s(kw,"id")))
+        moved = store.move(app.id, (_s(kw,"stage","") or ""),
+                           note=(_s(kw,"note","") or ""))
         return {"ok": True, "application": moved.to_dict()}
     if action == "move_many":
         return store.move_many(kw.get("moves") or [])
     if action == "note":
-        app = _resolve(store, str(kw.get("ref") or kw.get("id") or ""))
-        noted = store.add_note(app.id, str(kw.get("text") or ""))
+        app = _resolve(store, (_s(kw,"ref") or _s(kw,"id")))
+        noted = store.add_note(app.id, (_s(kw,"text","") or ""))
         return {"ok": True, "application": noted.to_dict()}
     if action == "next_action":
-        app = _resolve(store, str(kw.get("ref") or kw.get("id") or ""))
+        app = _resolve(store, (_s(kw,"ref") or _s(kw,"id")))
         updated = store.set_next_action(
-            app.id, str(kw.get("text") or kw.get("next_action") or ""),
+            app.id, (_s(kw,"text") or _s(kw,"next_action")),
             kw.get("due") if kw.get("due") is not None
             else kw.get("next_action_due"))
         return {"ok": True, "application": updated.to_dict()}
     if action == "attach_cv":
-        app = _resolve(store, str(kw.get("ref") or kw.get("id") or ""))
+        app = _resolve(store, (_s(kw,"ref") or _s(kw,"id")))
         updated = store.attach_cv(
-            app.id, str(kw.get("artifact_id") or kw.get("cv") or ""))
+            app.id, (_s(kw,"artifact_id") or _s(kw,"cv")))
         return {"ok": True, "application": updated.to_dict()}
     if action == "remove":
-        app = _resolve(store, str(kw.get("ref") or kw.get("id") or ""))
+        app = _resolve(store, (_s(kw,"ref") or _s(kw,"id")))
         return {"ok": True, "removed": store.remove(app.id),
                 "id": app.id}
     if action == "resolve":
         from .surface import resolve_application
 
         app, candidates = resolve_application(
-            store, str(kw.get("ref") or ""))
+            store, (_s(kw,"ref","") or ""))
         return {"ok": app is not None,
                 "application": app.to_dict() if app else None,
                 "candidates": [c.to_dict() for c in candidates]}
     if action == "search":
         apps = store.search(
-            str(kw.get("query") or ""), stage=str(kw.get("stage") or ""),
-            source=str(kw.get("source") or ""),
-            include_closed=bool(kw.get("include_closed", True)))
+            (_s(kw,"query","") or ""), stage=(_s(kw,"stage","") or ""),
+            source=(_s(kw,"source","") or ""),
+            include_closed=_b(kw,"include_closed"))
         return {"ok": True, "count": len(apps),
                 "applications": [a.to_dict() for a in apps]}
     if action == "funnel":
@@ -162,7 +171,7 @@ def _dispatch(action: str, kw: dict[str, Any]) -> dict[str, Any]:
     if action == "export":
         from .analytics import export_csv, export_rows
 
-        if str(kw.get("format") or "json").lower() == "csv":
+        if (_s(kw,"format","json") or "json").lower() == "csv":
             return {"ok": True, "format": "csv",
                     "csv": export_csv(store)}
         return {"ok": True, "format": "json",
@@ -172,7 +181,7 @@ def _dispatch(action: str, kw: dict[str, Any]) -> dict[str, Any]:
 
         return import_rows(store, kw.get("rows")
                            or kw.get("applications") or [],
-                           dedupe=bool(kw.get("dedupe", True)))
+                           dedupe=_b(kw,"dedupe"))
     if action == "stages":
         from .store import STAGE_PROGRESS, STAGES, TERMINAL_STAGES
         from .surface import render_stages
@@ -183,17 +192,17 @@ def _dispatch(action: str, kw: dict[str, Any]) -> dict[str, Any]:
     if action == "import_csv":
         from .analytics import import_csv
 
-        return import_csv(store, str(kw.get("csv") or kw.get("text") or ""),
-                          dedupe=bool(kw.get("dedupe", True)))
+        return import_csv(store, (_s(kw,"csv") or _s(kw,"text")),
+                          dedupe=_b(kw,"dedupe"))
     if action == "merge":
-        keep = _resolve(store, str(kw.get("keep") or kw.get("keep_id") or ""))
-        other = _resolve(store, str(kw.get("merge") or kw.get("merge_id") or ""))
+        keep = _resolve(store, (_s(kw,"keep") or _s(kw,"keep_id")))
+        other = _resolve(store, (_s(kw,"merge") or _s(kw,"merge_id")))
         return store.merge_duplicates(keep.id, other.id)
     if action == "reopen":
-        app = _resolve(store, str(kw.get("ref") or kw.get("id") or ""))
+        app = _resolve(store, (_s(kw,"ref") or _s(kw,"id")))
         reopened = store.reopen(
-            app.id, stage=str(kw.get("stage") or "applied"),
-            note=str(kw.get("note") or ""))
+            app.id, stage=(_s(kw,"stage","applied") or "applied"),
+            note=(_s(kw,"note","") or ""))
         return {"ok": True, "application": reopened.to_dict(),
                 "reopened_from": app.id}
     if action == "cohorts":
@@ -208,7 +217,7 @@ def _dispatch(action: str, kw: dict[str, Any]) -> dict[str, Any]:
     if action == "prep":
         from .reminders import interview_prep
 
-        app = _resolve(store, str(kw.get("ref") or kw.get("id") or ""))
+        app = _resolve(store, (_s(kw,"ref") or _s(kw,"id")))
         return {"ok": True, **interview_prep(app)}
     if action == "offers":
         from .reminders import offer_decisions
@@ -217,14 +226,16 @@ def _dispatch(action: str, kw: dict[str, Any]) -> dict[str, Any]:
     if action == "doctor":
         return store.doctor()
     return {"ok": False, "department": "careers",
-            "error": f"unknown action {action!r}",
+            "error": "unknown careers action",
             "actions": list(ACTIONS)}
 
 
 def run_careers_tool(action: str = "board",
                      **kwargs: Any) -> dict[str, Any]:
     """Dispatch one careers verb; true-label learning, never raises."""
-    verb = (action or "board").strip().lower()
+    if not isinstance(action,str) or not action.strip():
+        return {"ok": False, "department": "careers", "error": "action must be a non-empty string"}
+    verb = action.strip().lower()
     started = time.perf_counter()
     try:
         result = _dispatch(verb, kwargs)
@@ -288,9 +299,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         try:
             payload = json.loads(args.json)
         except ValueError as exc:
-            print(json.dumps({"ok": False,
-                              "error": f"bad --json: {exc}"}))
+            print(json.dumps({"ok": False, "error": "bad --json"}))
             return 2
+    if not isinstance(payload, dict):
+        print(json.dumps({"ok": False, "error": "--json must be an object"}))
+        return 2
     for field in ("company", "role", "ref", "stage", "query", "text",
                   "path"):
         if getattr(args, field):

@@ -23,7 +23,7 @@ import time
 from typing import Any, Iterable, Sequence
 
 from .store import (ACTIVE_STAGES, FUNNEL_STAGES, STAGES,
-                    TERMINAL_STAGES, Application, CareerStore)
+                    TERMINAL_STAGES, Application, CareerError, CareerStore)
 
 __all__ = [
     "pipeline_analytics",
@@ -42,7 +42,13 @@ _DAY = 86400.0
 def _as_app(row: Any) -> Application:
     if isinstance(row, Application):
         return row
-    return Application.from_dict(dict(row))
+    if not isinstance(row, dict): raise CareerError("application row must be an object")
+    return Application.from_dict(row)
+def _now(now):
+    import math
+    if now is None: return time.time()
+    if isinstance(now,bool) or not isinstance(now,(int,float)) or not math.isfinite(now): raise CareerError("now must be a finite timestamp")
+    return float(now)
 
 
 def _rate(numer: int, denom: int) -> float | None:
@@ -64,7 +70,7 @@ def _stage_durations(app: Application, now: float) -> dict[str, float]:
 def pipeline_analytics(rows: Iterable[Any], *,
                        now: float | None = None) -> dict[str, Any]:
     """Full pipeline measurement over application rows."""
-    now_f = time.time() if now is None else float(now)
+    now_f = _now(now)
     apps = [_as_app(r) for r in rows]
     total = len(apps)
     funnel_now = {stage: 0 for stage in STAGES}
@@ -216,7 +222,7 @@ def analytics_parallel(rows: Sequence[Any], *,
     # Exact time-in-stage: duration samples merge, so median/mean/
     # max are identical to the serial computation (the old merge
     # dropped median_days and approximated the mean).
-    now_f = time.time() if now is None else float(now)
+    now_f = _now(now)
     durations: dict[str, list[float]] = {s: [] for s in STAGES}
     for row in seq:
         app = _as_app(row)
@@ -237,7 +243,7 @@ def attention_queue(store: CareerStore, *,
                     now: float | None = None) -> dict[str, Any]:
     """Overdue / due-soon / stale, most urgent first — the board's
     call-outs as data for tools and briefings."""
-    now_f = time.time() if now is None else float(now)
+    now_f = _now(now)
     overdue = sorted(store.overdue_actions(now=now_f),
                      key=lambda a: a.next_action_due or 0.0)
     due_soon = sorted(store.due_soon_actions(now=now_f),
@@ -281,12 +287,16 @@ def import_rows(store: CareerStore, rows: Sequence[dict[str, Any]], *,
     """Import application rows; with ``dedupe`` an existing
     company+role (case-insensitive) is skipped and named, never
     silently duplicated or merged."""
+    if not isinstance(dedupe,bool): raise CareerError("dedupe must be a boolean")
+    if not isinstance(rows,(list,tuple)): raise CareerError("rows must be a list")
     existing = {(a.company.casefold(), a.role.casefold())
                 for a in store.list()} if dedupe else set()
     to_add, skipped = [], []
     for row in rows or []:
-        key = (str(row.get("company") or "").casefold(),
-               str(row.get("role") or "").casefold())
+        if not isinstance(row,dict): raise CareerError("row must be an object")
+        _c=row.get("company") or ""; _r=row.get("role") or ""
+        if not isinstance(_c,str) or not isinstance(_r,str): raise CareerError("company and role must be strings")
+        key = (_c.casefold(), _r.casefold())
         if dedupe and key in existing:
             skipped.append({"company": row.get("company"),
                             "role": row.get("role"),
@@ -345,7 +355,9 @@ def import_csv(store: CareerStore, text: str, *,
     Numeric fields coerce; blank rows skip; dedupe and per-row
     isolation ride ``import_rows``.
     """
-    reader = csv.DictReader(io.StringIO(text or ""))
+    if not isinstance(text,str): raise CareerError("csv must be a string")
+    if not isinstance(dedupe,bool): raise CareerError("dedupe must be a boolean")
+    reader = csv.DictReader(io.StringIO(text))
     rows: list[dict[str, Any]] = []
     for raw in reader:
         if not raw or not any((v or "").strip() for v in raw.values()
@@ -359,9 +371,9 @@ def import_csv(store: CareerStore, text: str, *,
             if field in ("next_action_due", "created_at", "updated_at"):
                 try:
                     row[field] = float(value)
-                    continue
                 except ValueError:
-                    continue
+                    raise CareerError(f"csv {field} must be a number") from None
+                continue
             row[field] = value
         rows.append(row)
     return import_rows(store, rows, dedupe=dedupe)

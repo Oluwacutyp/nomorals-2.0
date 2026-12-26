@@ -3041,6 +3041,8 @@ class RuntimeSystemMixin:
         from ...careers.store import STAGES, CareerError
 
         store = self._careers_store()
+        from ...careers.query import careers_query as _cq
+        _path = str(store.path)
         parts = (tail or "").split(None, 1)
         verb = parts[0].lower() if parts else "list"
         rest = parts[1].strip() if len(parts) > 1 else ""
@@ -3054,17 +3056,22 @@ class RuntimeSystemMixin:
             return app, None
 
         if verb in ("list", "board", ""):
-            text = careers_surface.render_pipeline_board(store)
+            _out = _cq("board", path=_path)
+            if not _out.get("ok"):
+                return str(_out.get("error") or "careers failed")
+            text = str(_out.get("board") or "")
             from ...social.chat.tgbot_buttons import actionable, grid_layout
             buttons: list[tuple[str, str]] = [
                 ("📋 Stages", "careers stages")]
-            for i, app in enumerate(store.list()[:15], 1):
+            _apps = _cq("list", path=_path, limit=15).get("applications") or []
+            for i, app in enumerate(_apps, 1):
                 buttons.append(
-                    (f"🚀 #{i} {app.company[:18]}",
-                     f"careers move {app.id}"))
+                    (f"🚀 #{i} {str(app.get('company') or '')[:18]}",
+                     f"careers move {app.get('id')}"))
             return actionable(text, grid_layout([buttons]))
         if verb == "stages":
-            return careers_surface.render_stages()
+            _out = _cq("stages", path=_path)
+            return str(_out.get("text") or _out.get("error") or "careers failed")
         if verb == "add":
             fields = [f.strip() for f in rest.split("|")]
             if len(fields) < 2 or not fields[0] or not fields[1]:
@@ -3076,14 +3083,13 @@ class RuntimeSystemMixin:
                     link = extra
                 elif extra:
                     source = extra
-            try:
-                app = store.add(fields[0], fields[1],
-                                source=source, link=link)
-            except CareerError as exc:
-                return str(exc)
-            return (f"filed **{app.company} — {app.role}** at saved "
-                    f"· `{app.id}`\n  move it: /careers move "
-                    f"{app.id} applied")
+            _out = _cq("add", path=_path, company=fields[0], role=fields[1], source=source, link=link)
+            if not _out.get("ok"):
+                return str(_out.get("error") or "careers failed")
+            app = _out["application"]
+            return (f"filed **{app['company']} — {app['role']}** at saved "
+                    f"· `{app['id']}`\n  move it: /careers move "
+                    f"{app['id']} applied")
         if verb == "move":
             tokens = rest.split()
             stage_at = next(
@@ -3115,12 +3121,12 @@ class RuntimeSystemMixin:
             app, error = _resolve(ref)
             if app is None:
                 return error
-            try:
-                moved = store.move(app.id, stage, note=note)
-            except CareerError as exc:
-                return str(exc)
-            return (f"moved **{moved.company} — {moved.role}** to "
-                    f"{moved.stage}")
+            _out = _cq("move", path=_path, ref=app.id, stage=stage, note=note)
+            if not _out.get("ok"):
+                return str(_out.get("error") or "careers failed")
+            moved = _out["application"]
+            return (f"moved **{moved['company']} — {moved['role']}** to "
+                    f"{moved['stage']}")
         if verb in ("next", "note"):
             if "|" in rest:
                 ref, payload = (p.strip() for p in rest.split("|", 1))
@@ -3132,10 +3138,9 @@ class RuntimeSystemMixin:
             if app is None:
                 return error
             if verb == "note":
-                try:
-                    store.add_note(app.id, payload)
-                except CareerError as exc:
-                    return str(exc)
+                _out = _cq("note", path=_path, ref=app.id, text=payload)
+                if not _out.get("ok"):
+                    return str(_out.get("error") or "careers failed")
                 return f"noted on **{app.company} — {app.role}**."
             due = None
             m = re.search(r"\s+by\s+(\d{4})-(\d{2})-(\d{2})\s*$", payload)
@@ -3154,10 +3159,12 @@ class RuntimeSystemMixin:
                     import time as _time
                     due = _time.time() + int(m.group(1)) * 86400
                     payload = payload[:m.start()].strip()
-            try:
-                updated = store.set_next_action(app.id, payload, due)
-            except CareerError as exc:
-                return str(exc)
+            _out = _cq("next_action", path=_path, ref=app.id, text=payload, due=due)
+            if not _out.get("ok"):
+                return str(_out.get("error") or "careers failed")
+            updated_d = _out["application"]
+            class _U: pass
+            updated = _U(); updated.next_action = updated_d.get("next_action") or ""; updated.next_action_due = updated_d.get("next_action_due")
             if not updated.next_action:
                 return (f"next action cleared for "
                         f"**{app.company} — {app.role}**.")
@@ -3184,7 +3191,9 @@ class RuntimeSystemMixin:
             art = self._resolve_artifact(artifacts, head[1].strip())
             if art is None:
                 return self._artifact_unknown(artifacts, head[1].strip())
-            store.attach_cv(app.id, art.id)
+            _out = _cq("attach_cv", path=_path, ref=app.id, artifact_id=art.id)
+            if not _out.get("ok"):
+                return str(_out.get("error") or "careers failed")
             return (f"attached 📎 {art.id} ({art.type}) to "
                     f"**{app.company} — {app.role}** — the CV of "
                     "record for this application.")
@@ -3192,7 +3201,9 @@ class RuntimeSystemMixin:
             app, error = _resolve(rest)
             if app is None:
                 return error
-            store.remove(app.id)
+            _out = _cq("remove", path=_path, ref=app.id, confirm=True)
+            if not _out.get("ok"):
+                return str(_out.get("error") or "careers failed")
             return f"removed **{app.company} — {app.role}** ({app.id})."
         return ("usage: /careers [list] | add <company> | <role> | "
                 "move <app> <stage> | next <app> | <action> [by <date>] | "
