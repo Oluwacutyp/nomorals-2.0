@@ -6,11 +6,9 @@ contain a raw secret.
 
 import os
 import re
-import sqlite3
 import tempfile
 
 from nomorals.property.passport import (
-    INCOME_BANDS,
     CostBreakdown,
     PassportStore,
     affordability,

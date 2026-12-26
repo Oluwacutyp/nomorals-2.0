@@ -10,7 +10,6 @@ import time
 import pytest
 
 from nomorals.media.picklist import (
-    PICK_LIMIT,
     PickCache,
     format_duration,
     format_picklist,
@@ -259,6 +258,7 @@ class TestSearchCandidates:
 
     def test_dedupe(self):
         from unittest.mock import MagicMock
+
         from nomorals.media.resolver import SourceResolver
         sc = MagicMock()
         sc.search_tracks.return_value = [
@@ -281,6 +281,7 @@ class TestSearchCandidates:
 
     def test_limit_respected(self):
         from unittest.mock import MagicMock
+
         from nomorals.media.resolver import SourceResolver
         sc = MagicMock()
         sc.search_tracks.return_value = [

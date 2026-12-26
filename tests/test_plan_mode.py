@@ -3,7 +3,9 @@
 import unittest
 
 from nomorals.agents.plan_mode import (
-    CodePlan, PlanStore, is_complex, render_plan,
+    PlanStore,
+    is_complex,
+    render_plan,
 )
 
 
@@ -67,9 +69,10 @@ class RenderTests(unittest.TestCase):
 
 class CodingAgentPlanModeTests(unittest.TestCase):
     def _agent(self):
-        from unittest.mock import MagicMock
-        from nomorals.agents.coding import CodingAgent
         import tempfile
+        from unittest.mock import MagicMock
+
+        from nomorals.agents.coding import CodingAgent
         ctx = MagicMock()
         # explicit root: _resolve() then stays inside a temp dir, so the
         # real run() preamble (snapshot etc.) never touches the repo
@@ -117,7 +120,7 @@ class CodingAgentPlanModeTests(unittest.TestCase):
         import nomorals.agents.coding as C
         orig = C.CodingAgent._plan_files
         # force the gate check without running the full loop
-        from nomorals.agents.plan_mode import PlanStore, is_complex
+        from nomorals.agents.plan_mode import is_complex
         plan = agent._plan_files("x", "main.py", None)
         self.assertTrue(is_complex(plan))  # sanity: it IS complex
         C.CodingAgent._plan_files = orig
@@ -148,6 +151,7 @@ class SpecFirstTests(unittest.TestCase):
         import os
         import tempfile
         from unittest.mock import MagicMock
+
         from nomorals.agents.coding import CodingAgent
         ctx = MagicMock()
         agent = CodingAgent(ctx, root=tempfile.mkdtemp())
@@ -162,6 +166,7 @@ class SpecFirstTests(unittest.TestCase):
 
     def _restore(self):
         import os
+
         from nomorals.agents.plan_spec import SpecStore
         SpecStore._specs = {}
         SpecStore._loaded = False

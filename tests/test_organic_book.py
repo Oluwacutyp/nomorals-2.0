@@ -202,7 +202,7 @@ class TestOrganicSafety(unittest.TestCase):
 
 class TestModelContinuation(unittest.TestCase):
     def test_model_drives_next_chapters(self):
-        from nomorals.books.model import Book, Chapter, STATUS_WRITTEN
+        from nomorals.books.model import STATUS_WRITTEN, Book, Chapter
         from nomorals.books.outline import assess_continuation
 
         class _Resp:
@@ -237,7 +237,7 @@ class TestModelContinuation(unittest.TestCase):
         self.assertFalse(book.concluded)
 
     def test_model_conclusion(self):
-        from nomorals.books.model import Book, Chapter, STATUS_WRITTEN
+        from nomorals.books.model import STATUS_WRITTEN, Book, Chapter
         from nomorals.books.outline import assess_continuation
 
         class _Resp:
@@ -262,7 +262,7 @@ class TestModelContinuation(unittest.TestCase):
         self.assertEqual(len(book.chapters), 1)  # nothing appended
 
     def test_garbled_model_falls_back_to_heuristic(self):
-        from nomorals.books.model import Book, Chapter, STATUS_WRITTEN
+        from nomorals.books.model import STATUS_WRITTEN, Book, Chapter
         from nomorals.books.outline import assess_continuation
 
         class _Resp:

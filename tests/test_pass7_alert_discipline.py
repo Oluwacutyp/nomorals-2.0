@@ -25,7 +25,6 @@ from __future__ import annotations
 import os
 import shutil
 import tempfile
-import time
 from types import SimpleNamespace
 
 import pytest
@@ -40,7 +39,6 @@ from nomorals.agents.alert_policy import (
 from nomorals.agents.notifier import Notifier
 from nomorals.immune.wiring import (
     IMMUNE_SAMPLER_TOOL,
-    ImmuneMonitor,
     default_store_path,
     reset_shared_monitors,
     shared_monitor,

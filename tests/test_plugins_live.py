@@ -105,8 +105,7 @@ def env(tmp_path, monkeypatch):
                           bridge=bridge, workspace=workspace)
     # Plugin-contributed kinds register into the global catalog;
     # a test must not leak them into later census/help tests.
-    from nomorals.social.chat.control import (
-        dynamic_commands, unregister_dynamic_command)
+    from nomorals.social.chat.control import dynamic_commands, unregister_dynamic_command
     for kind in list(dynamic_commands()):
         unregister_dynamic_command(kind)
 

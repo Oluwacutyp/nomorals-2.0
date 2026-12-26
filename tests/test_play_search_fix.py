@@ -27,14 +27,14 @@ from unittest import mock
 import pytest
 
 from nomorals.media import resolver
+from nomorals.media.cookies import BOT_COOKIE_HELP, YTDLP_INSTALL_HELP
 from nomorals.media.resolver import (
+    YT_DLP_HINT,
     ResolutionError,
     ResolvedAudio,
     SourceResolver,
-    YT_DLP_HINT,
     ytdlp_available,
 )
-from nomorals.media.cookies import BOT_COOKIE_HELP, YTDLP_INSTALL_HELP
 
 
 def _track(title, policy=""):

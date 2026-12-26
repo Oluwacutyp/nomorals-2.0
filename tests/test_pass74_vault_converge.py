@@ -267,10 +267,9 @@ class NoCredentialHonestyTests(_EnvGuard):
         self.assertIn("owner seal", str(cm.exception))
 
     def test_finance_balances_tool_error_names_the_rule(self):
+        from nomorals.core.policy import CapabilitySet
         from nomorals.finance import tools as fin_tools
         from nomorals.tools.registry import ToolRegistry
-
-        from nomorals.core.policy import CapabilitySet
         registry = ToolRegistry()
         fin_tools.register(registry)
         denied = registry.call("finance_balances",

@@ -10,8 +10,6 @@ import sys
 import types
 from pathlib import Path
 
-import pytest
-
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
@@ -282,7 +280,6 @@ def _wisdom_organ(db, entries, passages):
 
 
 def test_wisdom_digest_extractive():
-    from nomorals.wisdom import autonomy as wa
     db = _fake_db()
     passages = [
         _FakePassage("[bible-kjv] King James Bible", "Gen 1",
@@ -304,7 +301,6 @@ def test_wisdom_digest_extractive():
 
 
 def test_wisdom_cross_link():
-    from nomorals.wisdom import autonomy as wa
     db = _fake_db()
     db2 = db
     organ = _wisdom_organ(db2, {}, [])
@@ -341,7 +337,6 @@ def test_wisdom_cross_link():
 
 
 def test_wisdom_queue_ingest_dedupe():
-    from nomorals.wisdom import autonomy as wa
     db = _fake_db()
     organ = _wisdom_organ(db, {}, [])
     q1 = organ.queue_ingest("http://x/y", "Some Text", "sufism")
@@ -350,7 +345,6 @@ def test_wisdom_queue_ingest_dedupe():
 
 
 def test_wisdom_drain_event_queues_ingest():
-    from nomorals.wisdom import autonomy as wa
     from nomorals import organs
     db = _fake_db()
     organ = _wisdom_organ(db, {}, [])

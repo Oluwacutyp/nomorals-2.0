@@ -24,8 +24,12 @@ from types import SimpleNamespace
 from unittest import mock
 
 from nomorals.agents.coding import (
-    CodingAgent, DiffReview, _DIFF_REVIEW_FOCUS, _diff_metrics,
-    _review_tier, _unified_diff)
+    _DIFF_REVIEW_FOCUS,
+    CodingAgent,
+    _diff_metrics,
+    _review_tier,
+    _unified_diff,
+)
 from nomorals.cmdline.commands.code import _critic_verdict
 
 

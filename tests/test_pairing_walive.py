@@ -32,8 +32,6 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
-
 from nomorals.agents.partner.runtime_provision import RuntimeProvisionMixin
 from nomorals.social.chat.base import ChatKind, ChatMessage, ChatRef
 from nomorals.social.chat.gateway import ChatGateway

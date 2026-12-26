@@ -36,12 +36,12 @@ import pytest
 from nomorals.immune.baseline import (
     SAMPLE_KEYS,
     AdaptiveBaseline,
+    _count_processes_psutil,
+    _count_processes_win32,
+    _process_count,
     collect_process_sample,
     sampling_availability,
 )
-from nomorals.immune.baseline import _count_processes_psutil
-from nomorals.immune.baseline import _count_processes_win32
-from nomorals.immune.baseline import _process_count
 from nomorals.immune.wiring import (
     ImmuneMonitor,
     reset_shared_monitors,
@@ -361,7 +361,7 @@ def test_status_on_sampling_platform_never_claims_unavailable(tmp_path):
 
 
 def test_gate_surface_names_unavailable_sampling(tmp_path):
-    from nomorals.immune.chat import _ImmuneState, _gate
+    from nomorals.immune.chat import _gate, _ImmuneState
 
     mon = _unavailable_monitor(tmp_path)
     out = _gate(_ImmuneState(), mon, "")

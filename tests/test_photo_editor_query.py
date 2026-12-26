@@ -10,13 +10,16 @@ from types import SimpleNamespace
 import pytest
 
 from nomorals.api.devon_endpoints import DevonEndpoints, HttpError
-from nomorals.media.photo_editor.document import (
-    PhotoDocument, PhotoEditorError)
+from nomorals.media.photo_editor.document import PhotoDocument, PhotoEditorError
 from nomorals.media.photo_editor.store import PhotoStore
 from nomorals.tools.photo_editor import (
-    PHOTO_EDITOR_QUERY_ACTIONS, format_photo_editor_query,
-    parse_photo_request, photo_editor_is_write,
-    photo_editor_query, register)
+    PHOTO_EDITOR_QUERY_ACTIONS,
+    format_photo_editor_query,
+    parse_photo_request,
+    photo_editor_is_write,
+    photo_editor_query,
+    register,
+)
 from tests.photo_testkit import FIXTURES
 
 PSD = FIXTURES / "rgb8-baseline-layer-copy.psd"
@@ -347,7 +350,7 @@ def test_endpoint_and_brain_tool_parity(tmp_path, monkeypatch):
                                          command=command))
         assert exc.value.status == code, (query, body)
 
-    from nomorals.api.devon_endpoints import ROUTES, ROUTE_DOCS
+    from nomorals.api.devon_endpoints import ROUTE_DOCS, ROUTES
     assert ("GET", "/v1/devon/photo-editor",
             "devon_photo_editor") in ROUTES
     assert ("POST", "/v1/devon/photo-editor",

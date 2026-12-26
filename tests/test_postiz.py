@@ -19,7 +19,7 @@ from nomorals.agents.context import build_context
 from nomorals.core.config import Settings
 from nomorals.social import SocialManager
 from nomorals.social.adapters import postiz
-from nomorals.social.base import Account, PostResult
+from nomorals.social.base import Account
 from nomorals.social.tone import (
     ChannelSpec,
     Publisher,

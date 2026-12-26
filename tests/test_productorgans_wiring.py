@@ -168,8 +168,7 @@ def test_iddocs_rejects_raw_document_numbers(tmp_path):
 
 
 def test_iddocs_registered_in_the_catalog():
-    from nomorals.social.chat.control import (
-        COMMAND_DETAILS, LIST_GROUPS, LIST_ONELINERS)
+    from nomorals.social.chat.control import COMMAND_DETAILS, LIST_GROUPS, LIST_ONELINERS
 
     assert "iddocs" in COMMAND_DETAILS
     assert "iddocs" in LIST_ONELINERS

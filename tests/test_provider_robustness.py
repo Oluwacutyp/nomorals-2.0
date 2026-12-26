@@ -17,7 +17,6 @@ import unittest
 from unittest import mock
 
 from nomorals.core.errors import (
-    ProviderError,
     RateLimited,
     http_status_of,
     is_auth_error,

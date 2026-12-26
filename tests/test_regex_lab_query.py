@@ -7,8 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from nomorals.api.devon_endpoints import DevonEndpoints, HttpError
-from nomorals.tools.regex_lab import (
-    format_regex_lab_query, regex_lab_query)
+from nomorals.tools.regex_lab import format_regex_lab_query, regex_lab_query
 
 
 def test_catalogues_paged_no_store(tmp_path):

@@ -28,17 +28,17 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
-from nomorals.core import failure_store as fs
-from nomorals.agents.pumpdesk import failures as pd
 from nomorals.agents.pumpdesk import attention as attention_mod
 from nomorals.agents.pumpdesk import calls as calls_mod
 from nomorals.agents.pumpdesk import chain as chain_mod
 from nomorals.agents.pumpdesk import desk as desk_mod
 from nomorals.agents.pumpdesk import dossier as dossier_mod
+from nomorals.agents.pumpdesk import failures as pd
 from nomorals.agents.pumpdesk import shelf as shelf_mod
 from nomorals.agents.pumpdesk import sources as sources_mod
 from nomorals.agents.pumpdesk import store as store_mod
 from nomorals.agents.pumpdesk import wsclient as ws_mod
+from nomorals.core import failure_store as fs
 
 
 @pytest.fixture(autouse=True)

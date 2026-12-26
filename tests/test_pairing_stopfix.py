@@ -33,11 +33,8 @@ from __future__ import annotations
 
 import json
 import threading
-import time
 from pathlib import Path
 from types import SimpleNamespace
-
-import pytest
 
 from nomorals.agents.partner.runtime import PartnerRuntime
 from nomorals.social.chat.gateway import ChatGateway

@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 import unittest
 
-from nomorals.partner.background import BackgroundSelector, GATE_MODES
+from nomorals.partner.background import BackgroundSelector
 from nomorals.partner.context import PartnerContextBuilder
 from nomorals.partner.mood import DIMENSIONS, MOOD_LABELS, MoodEngine
 from nomorals.partner.persona import default_persona

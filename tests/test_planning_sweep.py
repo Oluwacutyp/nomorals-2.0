@@ -9,14 +9,12 @@ No network, no LLM.
 """
 from __future__ import annotations
 
-import math
 import os
 import random
 import statistics
 import tempfile
 import time
 import unittest
-
 
 # ── graph analytics ────────────────────────────────────────────────────
 
@@ -162,7 +160,7 @@ def _planner():
 
 class TestTwoOpt(unittest.TestCase):
     def test_two_opt_never_worsens(self):
-        from nomorals.planning.route import RouteSolver, CostModel, Stop
+        from nomorals.planning.route import CostModel, RouteSolver, Stop
         rng = random.Random(11)
         cm = CostModel(db_path=":memory:")
         sv = RouteSolver("greedy")
@@ -184,7 +182,7 @@ class TestTwoOpt(unittest.TestCase):
 
     def test_two_opt_improves_crossed_tour(self):
         # Deliberately crossed order on a line: 2-opt must uncross it.
-        from nomorals.planning.route import RouteSolver, CostModel, Stop
+        from nomorals.planning.route import CostModel, RouteSolver, Stop
         cm = CostModel(db_path=":memory:")
         sv = RouteSolver("greedy")
         order = [Stop(f"s{i}", f"p{i}", 6.40 + i * 0.01, 3.39)
@@ -210,8 +208,8 @@ class TestWindowsAndRoundtrip(unittest.TestCase):
         self.assertIn("bank", r.window_violations[0])
 
     def test_window_respected_when_feasible(self):
+
         from nomorals.planning.route import Stop
-        import datetime as dt
         p = _planner()
         now = time.time()
         # bank open for the next 6 hours — easily reachable
@@ -234,7 +232,7 @@ class TestWindowsAndRoundtrip(unittest.TestCase):
         self.assertEqual(len(r2.legs), 2)
 
     def test_window_chat_command(self):
-        from nomorals.planning.route import control_route, RoutePlanner
+        from nomorals.planning.route import RoutePlanner, control_route
         p = RoutePlanner(db_path=":memory:", backend="greedy")
         p.add_stop("home", lat=6.45, lng=3.39)
         p.add_stop("bank", lat=6.46, lng=3.40)

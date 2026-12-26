@@ -18,7 +18,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from nomorals.core.errors import ToolError, ValidationError
-from nomorals.tools import code_executor, edit_loop, git as git_tool
+from nomorals.tools import code_executor, edit_loop
+from nomorals.tools import git as git_tool
 from nomorals.tools.registry import ToolRegistry
 
 

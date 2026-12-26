@@ -13,10 +13,10 @@ import os
 import tempfile
 import time
 import unittest
-from tests.frozen_clock import MIDDAY_TS
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from tests.frozen_clock import MIDDAY_TS
 
 # ── fixtures ─────────────────────────────────────────────────────────────
 
@@ -64,7 +64,7 @@ class PertTests(unittest.TestCase):
         self.assertEqual(est.deadline, est.high)
 
     def test_aggregate_sums_expectations_quadrature_variance(self):
-        from nomorals.planning import aggregate, Estimate
+        from nomorals.planning import Estimate, aggregate
         a = Estimate("a", 10.0, 8.0, 12.0, 0.5, [], 12.0, "heuristic", 0,
                      std_minutes=2.0)
         b = Estimate("b", 20.0, 17.0, 23.0, 0.5, [], 23.0, "heuristic", 0,
@@ -180,7 +180,7 @@ class GraphSchedulingTests(unittest.TestCase):
 
 class RouteWindowTests(unittest.TestCase):
     def test_missed_window_is_reported(self):
-        from nomorals.planning.route import RouteSolver, CostModel, Stop
+        from nomorals.planning.route import CostModel, RouteSolver, Stop
         cost = CostModel(db_path=":memory:")
         now = MIDDAY_TS
         home = Stop("h", "home", lat=6.52, lng=3.37)
@@ -191,7 +191,7 @@ class RouteWindowTests(unittest.TestCase):
         self.assertTrue(any("bank" in v for v in res.window_violations))
 
     def test_open_window_has_no_violation(self):
-        from nomorals.planning.route import RouteSolver, CostModel, Stop
+        from nomorals.planning.route import CostModel, RouteSolver, Stop
         cost = CostModel(db_path=":memory:")
         now = MIDDAY_TS
         home = Stop("h", "home", lat=6.52, lng=3.37)
@@ -202,8 +202,7 @@ class RouteWindowTests(unittest.TestCase):
         self.assertEqual(res.window_violations, [])
 
     def test_format_route_surfaces_violations(self):
-        from nomorals.planning.route import (
-            RouteSolver, CostModel, Stop, format_route)
+        from nomorals.planning.route import CostModel, RouteSolver, Stop, format_route
         cost = CostModel(db_path=":memory:")
         now = MIDDAY_TS
         home = Stop("h", "home", lat=6.52, lng=3.37)
@@ -221,8 +220,7 @@ class RouteWindowTests(unittest.TestCase):
 
 class CongestionTests(unittest.TestCase):
     def test_hold_releases_on_exit(self):
-        from nomorals.planning.congestion import (
-            ContentionMonitor, hold)
+        from nomorals.planning.congestion import ContentionMonitor, hold
         mon = ContentionMonitor(in_memory=True)
         mon.register("api", kind="api_key", capacity=2)
         with hold(mon, "api", "agent-1") as h:
@@ -231,8 +229,7 @@ class CongestionTests(unittest.TestCase):
         self.assertEqual(mon.queue_depth("api"), 0)
 
     def test_hold_releases_on_exception(self):
-        from nomorals.planning.congestion import (
-            ContentionMonitor, hold)
+        from nomorals.planning.congestion import ContentionMonitor, hold
         mon = ContentionMonitor(in_memory=True)
         mon.register("api", kind="api_key", capacity=2)
         with self.assertRaises(RuntimeError):
@@ -246,8 +243,7 @@ class CongestionTests(unittest.TestCase):
             self.assertIsNone(h)
 
     def test_route_around_switches_to_alternate(self):
-        from nomorals.planning.congestion import (
-            ContentionMonitor, route_around)
+        from nomorals.planning.congestion import ContentionMonitor, route_around
         mon = ContentionMonitor(in_memory=True)
         mon.register("primary", kind="api_key", capacity=1)
         mon.register("backup", kind="api_key", capacity=4)
@@ -258,8 +254,7 @@ class CongestionTests(unittest.TestCase):
         self.assertEqual(routed["primary"]["action"], "switch")
 
     def test_route_around_clear_resource_stays(self):
-        from nomorals.planning.congestion import (
-            ContentionMonitor, route_around)
+        from nomorals.planning.congestion import ContentionMonitor, route_around
         mon = ContentionMonitor(in_memory=True)
         mon.register("calm", kind="endpoint", capacity=8)
         routed = route_around(mon, ["calm"])
@@ -349,8 +344,8 @@ class GoalDeadlineTests(unittest.TestCase):
 
     def test_ensure_schema_idempotent(self):
         # initializing GoalSystem twice on the same db must not blow up
-        from nomorals.storage.db import Database
         from nomorals.agents.goals import GoalSystem
+        from nomorals.storage.db import Database
         db = Database(":memory:")
         db.migrate()
         ctx = SimpleNamespace(
@@ -654,8 +649,7 @@ class PulseCatchupTests(unittest.TestCase):
         self.assertEqual(res["reason"], "pulse disabled")
 
     def test_marker_roundtrip(self):
-        from nomorals.agents.morning_pulse import (
-            _write_marker, last_pulse_run)
+        from nomorals.agents.morning_pulse import _write_marker, last_pulse_run
         ctx = self._ctx()
         _write_marker(ctx, {"stages": ["news", "compose"],
                             "delivered_text": True,
@@ -749,8 +743,8 @@ class PulseCatchupTests(unittest.TestCase):
 
 class BriefingProvidersTests(unittest.TestCase):
     def test_goals_provider_surfaces_due_goal(self):
-        from nomorals.agents.morning_briefing import GoalsProvider
         from nomorals.agents.goals import GoalSystem
+        from nomorals.agents.morning_briefing import GoalsProvider
         ctx = _goal_ctx()
         gs = GoalSystem(ctx)
         g = gs.create("Finish report", plan=["draft", "send"])

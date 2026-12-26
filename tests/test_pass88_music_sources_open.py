@@ -51,9 +51,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-import pytest
-
-
 # ── helpers ───────────────────────────────────────────────────────────
 
 
@@ -148,8 +145,7 @@ def _attempt_names(result):
 
 
 def test_every_music_chain_source_is_a_registered_seed():
-    from nomorals.media.sources import (
-        MUSIC_SEARCH_SOURCES, MUSIC_SOURCE_DOMAINS)
+    from nomorals.media.sources import MUSIC_SEARCH_SOURCES, MUSIC_SOURCE_DOMAINS
 
     reg = _seeded()
     st = reg.status()
@@ -164,8 +160,7 @@ def test_every_music_chain_source_is_a_registered_seed():
 
 
 def test_music_source_domains_cover_the_whole_chain():
-    from nomorals.media.sources import (
-        MUSIC_SEARCH_SOURCES, MUSIC_SOURCE_DOMAINS, SOURCE_CHAIN)
+    from nomorals.media.sources import MUSIC_SEARCH_SOURCES, MUSIC_SOURCE_DOMAINS, SOURCE_CHAIN
 
     assert set(MUSIC_SOURCE_DOMAINS) >= set(MUSIC_SEARCH_SOURCES)
     for chain_name, _inst in SOURCE_CHAIN:

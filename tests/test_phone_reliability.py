@@ -314,8 +314,9 @@ class GroupCachePoisoningTests(unittest.TestCase):
     """
 
     def _adapter(self):
-        from nomorals.social.chat.telegram import TelegramAdapter
         import tempfile
+
+        from nomorals.social.chat.telegram import TelegramAdapter
         d = tempfile.mkdtemp()
         return TelegramAdapter(api_id=123, api_hash="x", session_path=":memory:",
                                media_dir=d)
@@ -381,6 +382,7 @@ class GroupCachePoisoningTests(unittest.TestCase):
         a group so _kind_for() classifies it correctly.
         """
         from types import SimpleNamespace
+
         from nomorals.social.chat.telegram import _kind_for
 
         # Simulate a group message event where entity resolution failed
@@ -428,6 +430,7 @@ class GroupCachePoisoningTests(unittest.TestCase):
         # directly — the fix is a one-line reorder that's hard to test
         # behaviorally without a full Telethon mock.
         import inspect
+
         from nomorals.social.chat import telegram as tg_module
         src = inspect.getsource(tg_module.TelegramAdapter._handle_inbound)
         # Find the "Last resort" block and verify input_chat comes first
@@ -456,6 +459,7 @@ class GroupCachePoisoningTests(unittest.TestCase):
         does NOT look like a group (negative number).
         """
         import inspect
+
         from nomorals.social.chat import telegram as tg_module
         src = inspect.getsource(tg_module.TelegramAdapter._handle_inbound)
         # The guard must exist: sender fallback skipped for group chat_ids
@@ -489,6 +493,7 @@ class BasicGroupClassificationTests(unittest.TestCase):
 
     def test_kind_override_forces_group_when_event_says_group(self):
         from types import SimpleNamespace
+
         from nomorals.social.chat.telegram import _event_kind_override, _kind_for
 
         # Entity as resolved by client.get_entity(5223197263): no flags
@@ -501,6 +506,7 @@ class BasicGroupClassificationTests(unittest.TestCase):
 
     def test_kind_override_forces_channel_when_event_says_channel(self):
         from types import SimpleNamespace
+
         from nomorals.social.chat.telegram import _event_kind_override
 
         event = SimpleNamespace(is_group=False, is_channel=True)
@@ -508,6 +514,7 @@ class BasicGroupClassificationTests(unittest.TestCase):
 
     def test_kind_override_leaves_real_kinds_alone(self):
         from types import SimpleNamespace
+
         from nomorals.social.chat.telegram import _event_kind_override
 
         event = SimpleNamespace(is_group=True, is_channel=False)
@@ -685,6 +692,7 @@ class SenderEntityMismatchTests(unittest.TestCase):
 class EntityCacheTTLTests(unittest.TestCase):
     def test_multi_key_indexing(self):
         from types import SimpleNamespace
+
         from nomorals.social.chat.telegram import EntityCache
         c = EntityCache()
         ent = SimpleNamespace(id=7541672134, username="chfjdhx", phone="+234 803 555 9147")
@@ -715,6 +723,7 @@ class EntityCacheTTLTests(unittest.TestCase):
 
     def test_ttl_expiry(self):
         import time as _t
+
         from nomorals.social.chat.telegram import EntityCache
         c = EntityCache(ttl=0.05)
         c.set("1", object())
@@ -740,6 +749,7 @@ class EntityCacheTTLTests(unittest.TestCase):
 
     def test_alias_extraction(self):
         from types import SimpleNamespace
+
         from nomorals.social.chat.telegram import _entity_aliases
         ent = SimpleNamespace(id=42, username="Bob", phone="+1 (555) 123-4567")
         aliases = _entity_aliases(ent)
@@ -756,6 +766,7 @@ class EntityCacheTTLTests(unittest.TestCase):
 class ResolveUsernameTests(unittest.TestCase):
     def _adapter(self):
         import tempfile
+
         from nomorals.social.chat.telegram import TelegramAdapter
         d = tempfile.mkdtemp()
         return TelegramAdapter(api_id=123, api_hash="x", session_path=":memory:", media_dir=d)
@@ -763,7 +774,7 @@ class ResolveUsernameTests(unittest.TestCase):
     def test_cached_username_no_network(self):
         import asyncio
         from types import SimpleNamespace
-        from nomorals.social.chat.telegram import TelegramAdapter
+
         a = self._adapter()
         ent = SimpleNamespace(id=7541672134, username="chfjdhx")
         a._cache_input_entity("7541672134", ent)
@@ -830,6 +841,7 @@ class AtMostOnceInboundTests(unittest.TestCase):
 
     def _userbot(self):
         import tempfile
+
         from nomorals.social.chat.telegram import TelegramAdapter
         d = tempfile.mkdtemp()
         return TelegramAdapter(api_id=123, api_hash="x",
@@ -837,6 +849,7 @@ class AtMostOnceInboundTests(unittest.TestCase):
 
     def _bot(self):
         import tempfile
+
         from nomorals.social.chat.telegram import TelegramBotAdapter
         d = tempfile.mkdtemp()
         return TelegramBotAdapter(token="123:abc", media_dir=d)

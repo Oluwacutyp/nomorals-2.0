@@ -35,8 +35,6 @@ from __future__ import annotations
 
 import logging
 
-import pytest
-
 from nomorals.os.adapters import (
     AccountSessionAdapter,
     GenericSessionAdapter,

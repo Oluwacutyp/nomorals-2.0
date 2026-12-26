@@ -6,7 +6,7 @@ import unittest
 
 from nomorals.games.combat import new_fighter, strike, tick_fighter
 from nomorals.games.engine import GameEngine
-from nomorals.games.games.pvp import DuelGame, RaidGame
+from nomorals.games.games.pvp import DuelGame
 from nomorals.games.players import Player
 from nomorals.storage.db import Database
 
@@ -433,7 +433,6 @@ class RelayDuelTests(unittest.TestCase):
         self.assertIsNone(relay.status_text("telegram:999"))
 
     def test_touch_refreshes_activity(self):
-        import time
         relay = self.engine.relay
         inv = relay.create_invite("telegram:111", ADA, "pvp")
         room_info = relay.accept_invite(inv.code, "telegram:222", BOB)

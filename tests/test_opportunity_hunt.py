@@ -31,8 +31,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from nomorals.agents import opportunities as O
-from nomorals.agents.opportunity_hunt import (
-    WeeklyOpportunityHunt, platform_of, verify_candidate)
+from nomorals.agents.opportunity_hunt import WeeklyOpportunityHunt, platform_of, verify_candidate
 from nomorals.agents.opportunity_jobs import ensure_opportunity_jobs
 
 GOOD_PAGE = (

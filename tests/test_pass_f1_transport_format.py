@@ -32,7 +32,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import re
 import shutil
 import tempfile
 import unittest
@@ -44,7 +43,6 @@ from nomorals.social.chat.gateway import ChatGateway
 from nomorals.social.chat.platforms import to_telegram
 from nomorals.social.chat.telegram import TelegramAdapter, TelegramBotAdapter
 from nomorals.social.chat.typography import STAMP_HTML
-
 
 # ── converter ────────────────────────────────────────────────────────
 

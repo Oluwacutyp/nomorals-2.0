@@ -61,12 +61,8 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest import mock
 
-import pytest
-
 from nomorals.media import film_sources
-from nomorals.media.film_sources import (
-    DiscoveredFilmSource, FilmCandidate, FilmSource)
-
+from nomorals.media.film_sources import DiscoveredFilmSource, FilmCandidate, FilmSource
 
 # ── helpers ───────────────────────────────────────────────────────────
 

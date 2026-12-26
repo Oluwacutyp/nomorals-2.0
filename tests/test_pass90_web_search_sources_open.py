@@ -70,7 +70,6 @@ from unittest import mock
 
 import pytest
 
-
 # ── helpers ───────────────────────────────────────────────────────────
 
 
@@ -105,8 +104,8 @@ def _dead_fetcher(url):
     return 404, b"gone"
 
 
-from nomorals.tools import web as web_tools  # noqa: E402
 from nomorals.search import web as search_web  # noqa: E402
+from nomorals.tools import web as web_tools  # noqa: E402
 
 
 class _Resp:

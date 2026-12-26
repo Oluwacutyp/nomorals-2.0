@@ -100,10 +100,7 @@ import json
 from types import SimpleNamespace
 from unittest import mock
 
-import pytest
-
 from nomorals.tools import imagedb
-
 
 # ── helpers ───────────────────────────────────────────────────────────
 

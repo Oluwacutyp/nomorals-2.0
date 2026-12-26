@@ -56,7 +56,6 @@ from nomorals.missions.mission import known_step_roles
 from nomorals.missions.runner import MissionRunner, _serialize_plan
 from nomorals.storage.db import Database
 
-
 # ── fakes ────────────────────────────────────────────────────────────
 
 

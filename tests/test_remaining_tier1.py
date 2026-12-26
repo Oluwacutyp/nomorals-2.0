@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import random
-import time
 from pathlib import Path
 
 import pytest
@@ -32,7 +31,6 @@ from nomorals.scheduler.unified_scheduler import (
 )
 from nomorals.stream.phone_client import (
     SSEClient,
-    TimedGrant,
     TokenExpired,
     TokenInvalid,
     cost_meter,

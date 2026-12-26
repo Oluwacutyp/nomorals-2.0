@@ -31,7 +31,6 @@ from __future__ import annotations
 
 import json
 import os
-import time
 from types import SimpleNamespace
 from unittest import mock
 
@@ -39,8 +38,11 @@ import pytest
 
 from nomorals.accounts import provisioning
 from nomorals.accounts.provisioning import (
-    ProvisionDriver, ProvisionOutcome, bridge_vault_credentials,
-    get_provision_service)
+    ProvisionDriver,
+    ProvisionOutcome,
+    bridge_vault_credentials,
+    get_provision_service,
+)
 from nomorals.accounts.vault import CredentialVault
 from nomorals.storage.db import Database
 
@@ -319,18 +321,28 @@ def test_bridge_covers_desk_services_after_ensure(tmp_path):
 
 # ── registry health: betting joins the ONE loop ───────────────────────
 
-from nomorals.agents.betdesk import BettingDesk, render_collect, \
-    render_status
+from nomorals.agents.betdesk import BettingDesk, render_collect, render_status
 from nomorals.agents.betdesk.collectors import (
-    ProviderSpec, collect_provider, collect_sports,
-    fetch_football_data_results, import_rounds_file)
+    ProviderSpec,
+    collect_provider,
+    collect_sports,
+    fetch_football_data_results,
+    import_rounds_file,
+)
 from nomorals.agents.betdesk.crash import CrashStore
 from nomorals.agents.betdesk.sources import (
-    ESPN_PROBE_URL, betting_registry_for_context, ensure_betting_sources)
+    ESPN_PROBE_URL,
+    betting_registry_for_context,
+    ensure_betting_sources,
+)
 from nomorals.agents.sports_bet import BetStore, Fixture
 from nomorals.media.source_registry import (
-    Licence, SourceDescriptor, SourceRegistry, TrustTier,
-    render_status_text)
+    Licence,
+    SourceDescriptor,
+    SourceRegistry,
+    TrustTier,
+    render_status_text,
+)
 from nomorals.storage.kv import KVStore
 
 

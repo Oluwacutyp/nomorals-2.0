@@ -12,16 +12,9 @@ import time
 import pytest
 
 from nomorals.property import failures as pf
-from nomorals.property.scam import (
-    ScamFlag,
-    ScamStore,
-    check_listing,
-)
 from nomorals.property.passport import (
     NIGERIA_KYC_DOCS,
-    CostBreakdown,
     PassportStore,
-    affordability,
     can_afford,
     can_guarantee,
     combined_affordability,
@@ -32,6 +25,10 @@ from nomorals.property.passport import (
     required_income_band,
     required_monthly_income,
     true_cost,
+)
+from nomorals.property.scam import (
+    ScamFlag,
+    check_listing,
 )
 from nomorals.property.value import (
     Comp,

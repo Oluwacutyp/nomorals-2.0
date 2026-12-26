@@ -31,7 +31,6 @@ These tests pin the new contract:
 from __future__ import annotations
 
 import json
-import re
 import shutil
 import sqlite3
 import subprocess
@@ -45,7 +44,6 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from nomorals.tools.context_pack import build_context_pack
-
 
 # ── fixture repo ──────────────────────────────────────────────────────
 

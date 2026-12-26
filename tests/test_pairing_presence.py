@@ -33,7 +33,6 @@ from nomorals.social.pairing import (
 from nomorals.social.personal import PersonalSurfaces, PersonalVault
 from tests.frozen_clock import MIDDAY_TS
 
-
 # ── organ fakes ─────────────────────────────────────────────────────
 
 class FakePresenceSetter:

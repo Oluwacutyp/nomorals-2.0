@@ -46,17 +46,12 @@ from __future__ import annotations
 
 import socket
 import threading
-import time
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
-
-from nomorals.designux.typography import plain
-
-from nomorals.agents.partner.failures import clear_failures, \
-    recent_failures
+from nomorals.agents.partner.failures import clear_failures, recent_failures
 from nomorals.agents.partner.runtime import PartnerRuntime
+from nomorals.designux.typography import plain
 from nomorals.social.chat.gateway import ChatGateway
 from nomorals.social.chat.local import LocalAdapter
 from nomorals.social.pairing import (

@@ -130,6 +130,7 @@ class SimpleScriptTests(unittest.TestCase):
     def test_no_tests_dir_means_no_runner(self):
         import tempfile
         from pathlib import Path
+
         from nomorals.agents.coding import _workdir_has_tests
         with tempfile.TemporaryDirectory() as d:
             Path(d, "main.py").write_text("print('hi')")
@@ -138,7 +139,7 @@ class SimpleScriptTests(unittest.TestCase):
     def test_tests_dir_means_runner(self):
         import os
         import tempfile
-        from pathlib import Path
+
         from nomorals.agents.coding import _workdir_has_tests
         with tempfile.TemporaryDirectory() as d:
             os.makedirs(os.path.join(d, "tests"))
@@ -147,6 +148,7 @@ class SimpleScriptTests(unittest.TestCase):
     def test_test_file_means_runner(self):
         import tempfile
         from pathlib import Path
+
         from nomorals.agents.coding import _workdir_has_tests
         with tempfile.TemporaryDirectory() as d:
             Path(d, "test_main.py").write_text("x = 1")

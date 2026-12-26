@@ -3,7 +3,7 @@
 import unittest
 from types import SimpleNamespace
 
-from nomorals.agents.power import PowerMode, power_mode_for
+from nomorals.agents.power import power_mode_for
 
 
 class FakeDB:

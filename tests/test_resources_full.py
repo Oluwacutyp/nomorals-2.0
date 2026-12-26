@@ -3,7 +3,6 @@
 import os
 import time
 import unittest
-from types import SimpleNamespace
 from unittest.mock import patch
 
 from nomorals.core.platform import Platform, PlatformCapabilities

@@ -28,7 +28,6 @@ injected one. This suite pins the fix:
 from __future__ import annotations
 
 import http.cookiejar
-import json
 import os
 import time
 
