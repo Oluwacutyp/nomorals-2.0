@@ -376,7 +376,7 @@ def health() -> dict[str, Any]:
         "surface": ["python -m nomorals.hub [demo|doctor|health|"
                     "config|routes|metrics|learning|qa]",
                     "tool: hub_department (hub.department.register)",
-                    "api: hub.department.API_ROUTES / dispatch; "
+                    "api: GET/POST /v1/devon/hub (hub_query, wave 233); "
                     "device routes: hub.server.ROUTE_INDEX"],
         "config": config,
         "metrics": metrics(),

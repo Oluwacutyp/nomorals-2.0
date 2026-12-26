@@ -7321,12 +7321,19 @@ def _build_cmd_hubserver_137(sub: Any, _shared: dict[str, Any]) -> None:
                      "nm hubserver config\n"
                      "nm hubserver serve [--host H] [--port P]\n"
                      "nm hubserver stop\n"
+                     "nm hubserver actions|routes|discover|receipts|verify-chain|doctor|health\n"
                      "The device hub: mesh + sync over one listener. "
                      "serve runs it in the foreground (Ctrl-C stops it)."),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     hubserver_p.add_argument("hubserver_action", nargs="?", default="status",
-                             choices=["status", "config", "serve", "stop"],
+                             choices=["status", "config", "serve", "stop", "actions",
+                                      "routes", "discover", "receipts",
+                                      "verify-chain", "gateway-servers",
+                                      "openapi-servers", "doctor", "health",
+                                      "metrics", "learning", "lanes",
+                                      "department", "qa", "capabilities",
+                                      "home"],
                              help="Action to perform")
     hubserver_p.add_argument("--host", default="",
                              help="bind host (serve)")

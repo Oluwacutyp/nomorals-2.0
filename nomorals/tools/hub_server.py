@@ -35,19 +35,33 @@ _HUB: HubServer | None = None
 
 
 def _params(params: dict | None) -> dict:
-    return dict(params or {})
+    if params is None:
+        return {}
+    if isinstance(params, str) or not isinstance(params, dict):
+        raise ValueError("params must be an object")
+    return dict(params)
 
 
-def _db() -> Database:
-    home = Path(os.environ.get("NM_HOME") or Path.home() / ".nomorals")
-    home.mkdir(parents=True, exist_ok=True)
-    return Database(str(home / "nomorals.db"))
+def _db(home: str | None = None) -> Database:
+    # Blank env never means cwd; explicit home (hub_query seam)
+    # wins.  Only serve reaches here, so creating is a write.
+    raw = (home or "").strip() or (os.environ.get("NM_HOME")
+           or "").strip() or (os.environ.get("NOMORALS_HOME")
+           or "").strip()
+    home_path = Path(raw).expanduser() if raw else \
+        Path.home() / ".nomorals"
+    if home_path.is_symlink() or (home_path / "nomorals.db").is_symlink():
+        raise ValueError("hub home/database is a symlink — refused")
+    home_path.mkdir(parents=True, exist_ok=True)
+    return Database(str(home_path / "nomorals.db"))
 
 
 def hub_server(action: str = "status", **kwargs: Any) -> dict[str, Any]:
     """The hub-server family, as a plain function (sync)."""
     global _HUB
-    action = (action or "status").lower()
+    if action is not None and not isinstance(action, str):
+        raise ValueError("action must be a string")
+    action = str(action or "status").strip().lower()
     if action not in _ACTIONS:
         raise ValueError(f"unknown hub_server action {action!r}; "
                          f"use one of {', '.join(_ACTIONS)}")
@@ -74,10 +88,31 @@ def hub_server(action: str = "status", **kwargs: Any) -> dict[str, Any]:
         if _HUB is not None and _HUB.status_dict()["running"]:
             return {"ok": True, "already_running": True,
                     **_HUB.status_dict()}
-        host = str(args.get("host") or kwargs.get("host") or "127.0.0.1")
-        port = int(args.get("port") or kwargs.get("port") or 8861)
-        token = str(args.get("token") or kwargs.get("token") or "")
-        _HUB = _serve(_db(), host=host, port=port, token=token,
+        raw_host = args.get("host", kwargs.get("host"))
+        if raw_host is not None and not isinstance(raw_host, str):
+            raise ValueError("host must be a string")
+        host = (raw_host or "").strip() or "127.0.0.1"
+        raw_port = args.get("port", kwargs.get("port"))
+        if raw_port is None:
+            port = 8861
+        elif isinstance(raw_port, bool) or not isinstance(raw_port, int):
+            raise ValueError("port must be an integer (0 = ephemeral)")
+        elif not 0 <= raw_port <= 65535:
+            raise ValueError("port must be 0-65535 (0 = ephemeral)")
+        else:
+            port = raw_port  # 0 is real, never laundered to 8861
+        for _f in ("max_body_bytes", "pull_max_limit"):
+            _v = args.get(_f)
+            if _v is not None and (isinstance(_v, bool)
+                                   or not isinstance(_v, int)
+                                   or _v < 0):
+                raise ValueError(f"{_f} must be an integer >= 0 "
+                                 "(0 = unlimited)")
+        raw_token = args.get("token", kwargs.get("token"))
+        if raw_token is not None and not isinstance(raw_token, str):
+            raise ValueError("token must be a string")
+        token = raw_token or ""
+        _HUB = _serve(_db(kwargs.get("home")), host=host, port=port, token=token,
                       max_body_bytes=(None if args.get("max_body_bytes")
                                       is None
                                       else int(args["max_body_bytes"])),

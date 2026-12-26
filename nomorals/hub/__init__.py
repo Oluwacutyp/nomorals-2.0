@@ -65,6 +65,8 @@ server — no mandatory dependencies.
 from __future__ import annotations
 
 from . import department
+from .query import (HUB_QUERY_ACTIONS, format_hub_query, hub_is_write,
+                    hub_query)
 from .server import (
     DEFAULT_RATE_LIMIT,
     MAX_BODY_BYTES,
@@ -76,7 +78,8 @@ from .server import (
 )
 
 __all__ = [
-    "department",
+    "department", "HUB_QUERY_ACTIONS", "hub_query",
+    "hub_is_write", "format_hub_query",
     "HubServer",
     "serve",
     "hub_config",

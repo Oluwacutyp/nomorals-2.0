@@ -1876,7 +1876,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "kinect": (0, None),    # /kinect … — Azure Kinect probe: SDK, devices, frames (owner-only)
     "hardware": (0, None),  # /hardware status|probe|kinect|robot — the whole box, present vs missing (owner-only)
     "mesh": (0, None),      # /mesh … — device mesh: nodes, dispatch, poll (owner-only)
-    "hubserver": (0, None), # /hubserver … — device hub server (NOT the MediaHub) (owner-only)
+    "hubserver": (0, None), # /hubserver status|config|serve [host] [port]|stop|actions|routes|discover|receipts|verify-chain|doctor|health — device hub (NOT MediaHub), wave-233 hub_query parity TG/WA (owner-only)
     "native": (0, None),    # /native … — C++ kernels: status, build, benchmark (owner-only)
     "offline": (0, None),   # /offline … — offline queue, matrix, sync (owner-only)
     "devonos": (0, None),   # /devonos … — Devon's OS kernel: status, services, health, snapshots (owner-only)

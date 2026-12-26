@@ -297,13 +297,13 @@ class RuntimeHardwareMeshMixin:
         /hubserver serve [host] [port] start the hub here
         /hubserver stop                stop this process's hub
         """
-        from ...tools.hub_server import hub_server_sync
+        from ...hub.query import hub_query
 
         parts = (tail or "").split()
         verb = parts[0].lower() if parts else "status"
         try:
             if verb == "status":
-                result = hub_server_sync(action="status")
+                result = hub_query("status", context=getattr(self, "context", None))
                 if not result.get("ok"):
                     return f"hubserver: {result.get('error')}"
                 if not result.get("running"):
@@ -317,7 +317,7 @@ class RuntimeHardwareMeshMixin:
                     f"  pull limit: {'unlimited' if result.get('pull_max_limit_unlimited') else result.get('pull_max_limit')}\n"
                     f"  max wait: {result.get('max_wait_seconds')}s")
             if verb == "config":
-                result = hub_server_sync(action="config")
+                result = hub_query("config", context=getattr(self, "context", None))
                 cfg = result.get("config", {})
                 return (
                     "hubserver limits (0 = unlimited):\n"
@@ -334,20 +334,29 @@ class RuntimeHardwareMeshMixin:
                         port = int(parts[2])
                     except ValueError:
                         return self._control_hubserver_help()
-                result = hub_server_sync(
-                    action="serve", params={"host": host, "port": port})
+                result = hub_query(
+                    "serve", host=host, port=port,
+                    context=getattr(self, "context", None))
                 if not result.get("ok"):
                     return f"hubserver: {result.get('error')}"
                 return (f"hubserver: serving on {result.get('url')}"
                         + (" (already running)"
                            if result.get("already_running") else ""))
             if verb == "stop":
-                result = hub_server_sync(action="stop")
+                result = hub_query("stop", confirm=True, context=getattr(self, "context", None))
                 if not result.get("ok"):
                     return f"hubserver: {result.get('error')}"
                 if result.get("stopped"):
                     return f"hubserver: stopped (was {result.get('was')})"
                 return "hubserver: not running in this process"
+            if verb in ("actions", "routes", "discover",
+                        "receipts", "verify-chain", "doctor",
+                        "health", "metrics", "learning", "lanes",
+                        "department", "qa", "capabilities"):
+                result = hub_query(
+                    verb.replace("-", "_"),
+                    context=getattr(self, "context", None))
+                return result.get("reply") or "hubserver: ok"
             return self._control_hubserver_help()
         except Exception as exc:  # noqa: BLE001 - chat replies, never traces
             record_failure("hardware_mesh.hubserver", exc)
@@ -358,7 +367,9 @@ class RuntimeHardwareMeshMixin:
         return (
             "hubserver — device hub (mesh + sync; NOT the MediaHub):\n"
             "/hubserver status | config\n"
-            "/hubserver serve [host] [port] | stop")
+            "/hubserver serve [host] [port] | stop\n"
+            "/hubserver actions | routes | discover | receipts | "
+            "verify-chain | doctor | health")
 
     # ── native: /native ────────────────────────────────────────────
     def _control_native(self, tail: str, chat_key: str,

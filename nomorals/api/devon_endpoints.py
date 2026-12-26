@@ -603,6 +603,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/identity", "devon_identity"),
     ("GET", "/v1/devon/people", "devon_people"),
     ("POST", "/v1/devon/people", "devon_people"),
+    ("GET", "/v1/devon/hub", "devon_hub"),
+    ("POST", "/v1/devon/hub", "devon_hub"),
 ]
 
 #: Short upstream inventory, served at GET / so a caller can discover
@@ -822,6 +824,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/identity": "Identity add/add_many/update/delete/remind + reads (JSON {action, query, ref, doc_type, expiry, issued, number_ref, country, notes, owner_id, days, state, rows, confirm, mark_sent, limit, offset}; writes POST-only so a vault reference, note or owner binding never rides a query string, delete needs confirm=true, limit 0 refused and never widened while days 0 is real, garbage types, bare-string rows and fields that do not belong to the action named, symlinked store/reminder state 403, corrupt store 503 quarantined by name, organ failure 502)",
     "GET /v1/devon/people": "People status/home/actions/list/search/show/closeness/distribution/reconnect/graph/neighbours/path/duplicates/config/capabilities/doctor/health/metrics/learning/lanes/department/qa reads paged (?action=list&limit=2&offset=2 | ?action=search&query=<words> | ?action=show&ref=<id-or-exact-name-or-unique-part> | ?action=neighbours&ref=<id>&depth=2; owner-context, reads create nothing, missing store reads empty not-ready, unknown person 404, ambiguous ref 403, closeness derived from interaction counters, note content never rides a GET, provenance the people organ, no filesystem path echoed)",
     "POST /v1/devon/people": "People add/note/link/gift/obligation/obligation_status/merge/import/export + reads (JSON {action, query, ref, name, person_id, text, other_ref, kind, description, direction, value_minor, currency, date, what, deadline, commitment_id, obligation_id, status, keep_id, merge_id, confirm, rows, depth, days, min_closeness, limit, offset}; writes and export POST-only so a name, note or obligation never rides a query string, merge needs confirm=true, limit 0 refused and never widened while depth/value 0 is real, garbage types, bare-string rows/notes and fields that do not belong to the action named, symlinked store 403, corrupt store 503 quarantined by name, organ failure 502)",
+    "GET /v1/devon/hub": "Hub status/home/actions/routes/config/discover/describe/receipts/verify_chain/gateway_servers/openapi_servers/capabilities/doctor/health/metrics/learning/lanes/department/qa reads paged (?action=routes&limit=2&offset=2 | ?action=describe&kind=tool&name=<tool>; device hub + control plane, NOT MediaHub; owner-context, reads create nothing, missing db not-ready, unknown entry 404, provenance the hub organ, no path/token echoed)",
+    "POST /v1/devon/hub": "Hub route/gateway_call/openapi_import/openapi_unregister/call_openapi/serve_skill/serve/stop + reads (JSON {action, query, kind, name, goal, server, tool, args, doc, execute, host, port, token, confirm, max_body_bytes, pull_max_limit, limit, offset}; writes POST-only so a goal, args, doc or token never rides a query string, stop needs confirm=true, port 0 ephemeral real while limit 0 refused, garbage types, bare-string args/doc and fields that do not belong named, symlinked home/db 403, corrupt shared db 503 never quarantined, organ failure 502)",
     "GET /v1/devon/paper-reader": "Paper-reader status/home/actions/styles/list/show/findings/questions/cite reads paged (?action=list&limit=2&offset=2 | ?action=findings&reading_id=<id> | ?action=cite&reading_id=<id>&style=bibtex; stored readings only, reads create nothing and check no scholarly source, every finding quoted verbatim from the paper, unknown reading 404, provenance named)",
     "POST /v1/devon/paper-reader": "Paper-reader read/explain/ask/paraphrase/explain_span + reads (JSON {action, query, reading_id, question, text, style, limit, offset}; content actions POST-only so pasted text, a question or a span never rides a query string, read/explain ingest from the open-access or arXiv PDF, the abstract, pasted text or a local file and store the reading, ask logs the question, style apa|mla|chicago|bibtex, no paper/reading/span 404, question the paper does not cover 403, unwritable store 503, dead paper source 502)",
     "GET /v1/devon/paper-record": "Paper-record status/home/actions/intents/list/show/influential/feeds reads paged (?action=list&limit=2&offset=2 | ?action=influential&record_id=<id> | ?action=intents; stored records and watched topics only, reads create nothing and check no scholarly source, TLDR is Semantic Scholar's own or generated locally and stored, unknown record 404, provenance named)",
@@ -11424,6 +11428,100 @@ class DevonEndpoints:
         return 200, "application/json", _json_bytes(
             _people_public(out, include_content=is_post))
 
+    def h_devon_hub(self, request: Request) -> tuple[int, str, bytes]:
+        # Wave 233: composed hub query; GET reads only, route/gateway_call/openapi_import/openapi_unregister/call_openapi/serve_skill/serve/stop POST-only so a goal, args, doc or token never rides a query string. Owner-context; home NM_HOME blank-never-cwd; reads create nothing; paths/secrets never leave.
+        from types import SimpleNamespace
+        from nomorals.hub.query import (
+            hub_is_write, hub_query)
+        is_post = request.handler.command == "POST"
+        src = request.json() if is_post else request.query
+        if not isinstance(src, dict):
+            raise HttpError(400, "bad_input", "body must be an object")
+        allowed = {"action", "query", "kind", "name", "goal", "server", "tool", "args", "doc", "execute", "host", "port", "token", "confirm", "max_body_bytes", "pull_max_limit", "limit", "offset"}
+        unknown = sorted(set(src) - allowed)
+        if unknown:
+            raise HttpError(
+                400, "bad_input",
+                f"unknown field(s): {', '.join(unknown)}")
+        raw_action = src.get("action")
+        if raw_action is not None \
+                and not isinstance(raw_action, str):
+            raise HttpError(400, "bad_input",
+                            "action must be a string")
+        action = str(raw_action or "status").strip().lower() \
+            .replace("-", "_")
+        if not is_post:
+            for name_ in ("goal", "server", "tool", "args", "doc", "execute", "host", "port", "token", "confirm", "max_body_bytes", "pull_max_limit",):
+                if name_ in src:
+                    raise HttpError(
+                        400, "bad_input",
+                        f"{name_} is POST-only and never rides "
+                        "a query string")
+            if hub_is_write(action):
+                raise HttpError(
+                    400, "bad_input",
+                    f"hub {action} is POST-only")
+        fields: dict[str, Any] = {}
+        for name_, default in (("limit", 20), ("offset", 0)):
+            raw = src.get(name_)
+            if raw is None or raw == "":
+                fields[name_] = default
+                continue
+            if isinstance(raw, bool) or isinstance(raw, float):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+            try:
+                fields[name_] = int(raw)
+            except (TypeError, ValueError):
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name_} must be an integer") from None
+            if isinstance(raw, str) and str(
+                    fields[name_]) != raw.strip().lstrip("+"):
+                raise HttpError(400, "bad_input",
+                                f"{name_} must be an integer")
+        for name_ in ("port", "max_body_bytes", "pull_max_limit",):
+            if name_ in src and src.get(name_) not in (None, ""):
+                raw = src[name_]
+                if isinstance(raw, bool) or isinstance(raw, float):
+                    raise HttpError(
+                        400, "bad_input",
+                        f"{name_} must be an integer")
+                try:
+                    fields[name_] = int(raw)
+                except (TypeError, ValueError):
+                    raise HttpError(
+                        400, "bad_input",
+                        f"{name_} must be an integer") from None
+                if isinstance(raw, str) and str(
+                        fields[name_]) != raw.strip().lstrip("+"):
+                    raise HttpError(
+                        400, "bad_input",
+                        f"{name_} must be an integer")
+        for name_ in ("query", "kind", "name", "goal", "server", "tool", "args", "doc", "execute", "host", "token", "confirm",):
+            if name_ in src:
+                fields[name_] = src.get(name_)
+        home = os.path.expanduser(
+            (os.environ.get("NM_HOME") or "").strip()
+            or (os.environ.get("NOMORALS_HOME") or "").strip()
+            or "~/.nomorals")
+        context = SimpleNamespace(settings=SimpleNamespace(
+            home_path=home))
+        out = hub_query(action=action, context=context,
+                           **fields)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "unavailable": 503,
+                      "upstream": 502}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status,
+                            str(out.get("error_kind")
+                                or "hub_failed"),
+                            str(out.get("error")
+                                or "hub failed")[:400])
+        return 200, "application/json", _json_bytes(
+            _hub_public(out, include_content=is_post))
+
     def h_devon_hashcrack(self, request: Request) -> tuple[int, str, bytes]:
         # Wave 193: composed hashcrack query; GET reads only
         # (status/home/actions/algorithms/modes/corpus — the
@@ -12103,6 +12201,30 @@ def _people_public(value: Any, *, include_content: bool) -> Any:
         return out
     if isinstance(value, list):
         return [_people_public(item,
+                                include_content=include_content)
+                for item in value]
+    return value
+
+
+def _hub_public(value: Any, *, include_content: bool) -> Any:
+    """Endpoint view: paths/secrets never leave; on GET content
+    fields and the rendered reply stay off the query surface."""
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            if key in ("home", "path", "token", "password",
+                       "secret", "api_key", "authorization"):
+                continue
+            if not include_content and key in (
+                    "reply", "body", "text", "detail", "result",
+                    "package", "export", "terms", "extra_terms",
+                    "removed_terms"):
+                continue
+            out[key] = _hub_public(
+                item, include_content=include_content)
+        return out
+    if isinstance(value, list):
+        return [_hub_public(item,
                                 include_content=include_content)
                 for item in value]
     return value

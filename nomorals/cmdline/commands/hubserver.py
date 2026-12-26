@@ -25,21 +25,31 @@ from typing import Any
 
 def _cmd_hubserver(args: argparse.Namespace, context: Any) -> int:
     """``nm hubserver status|config|serve|stop [--json]``."""
-    from ...tools.hub_server import hub_server_sync
+    from ...hub.query import hub_query
 
-    action = (getattr(args, "hubserver_action", None) or "status").lower()
+    action = (getattr(args, "hubserver_action", None)
+              or "status").lower().replace("-", "_")
     as_json = bool(getattr(args, "json", False))
     if action == "serve":
         return _cmd_hubserver_serve(args, context)
-    if action in ("status", "config"):
-        result = hub_server_sync(action=action)
+    if action in ("status", "config", "actions", "routes",
+                  "discover", "receipts", "verify_chain",
+                  "gateway_servers", "openapi_servers", "doctor",
+                  "health", "metrics", "learning", "lanes",
+                  "department", "qa", "capabilities", "home"):
+        result = hub_query(action, context=context)
     elif action == "stop":
-        result = hub_server_sync(action="stop")
+        result = hub_query("stop", confirm=True, context=context)
     else:
-        print("usage: nm hubserver status | config | serve [--host H] "
-              "[--port P] | stop",
+        print("usage: nm hubserver status | config | actions | "
+              "routes | discover | receipts | verify-chain | "
+              "doctor | health | serve [--host H] [--port P] | stop",
               file=sys.stderr)
         return 2
+    if not result.get("ok"):
+        print(result.get("reply") or result.get("error"),
+              file=sys.stderr)
+        return 1
     if as_json:
         print(json.dumps(result, indent=2, default=str))
         return 0
