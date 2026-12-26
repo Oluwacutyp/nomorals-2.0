@@ -1997,6 +1997,118 @@ def watch_summary_delivery(
             "external_send_claimed": False, "fixed_claimed": False}
 
 
+def deliver_summary_delivery_audit(receipts: list[dict[str, Any]],
+                                   sender: Any = None,
+                                   authorize: Any = False,
+                                   target: str = "") -> dict[str, Any]:
+    """Summary-only delivery of the summary-delivery audit watch.
+
+    Envelope carries recounts, present-or-null totals, closed
+    watch events and audit/watch hashes only -- never receipt
+    bodies -- to an injected sender under strict-bool
+    authorize. No sender / non-True authorize / non-callable
+    sender is plan-only named. External send, gating and
+    fixed are never claimed; a dirty audit still delivers
+    its advisory summary, never a gate. Fixture, not live.
+    """
+    watched = watch_summary_delivery(receipts)
+    if not watched.get("ok"):
+        return watched
+    audit = watched["audit"]["receipt"]
+    envelope = {
+        "kind": "code-review-summary-delivery-audit-delivery/v1",
+        "summary_only": True, "inline_comments": [],
+        "target": str(target or "") or None,
+        "deliveries": audit["deliveries"],
+        "sent_recounted": audit["sent_recounted"],
+        "plan_only_recounted": audit["plan_only_recounted"],
+        "sent_unknown": audit["sent_unknown"],
+        "summaries_total": audit["summaries_total"],
+        "events_total": audit["events_total"],
+        "critical_total": audit["critical_total"],
+        "duplicate_delivery_keys":
+            audit["duplicate_delivery_keys"],
+        "critical": audit["critical"],
+        "events": [e["kind"] for e in watched["events"]],
+        "summary_delivery_audit_sha256":
+            audit["summary_delivery_audit_sha256"],
+        "summary_delivery_watch_sha256":
+            watched["receipt"]["summary_delivery_watch_sha256"],
+        "advisory_only": True, "gating_authorized": False,
+    }
+    envelope["delivery_key"] = _sha(envelope)
+    sent = False
+    sender_receipt_sha256 = None
+    if sender is None:
+        send_reason = "no_sender_injected_plan_only"
+    elif authorize is not True:
+        send_reason = "not_authorized_strict_bool_true_required"
+    elif not callable(sender):
+        send_reason = "sender_not_callable_plan_only"
+    else:
+        result = sender(dict(envelope))
+        sent = True
+        send_reason = "injected_sender_called_once"
+        sender_receipt_sha256 = _sha({"result": repr(result)})
+    receipt = {
+        "delivery_key": envelope["delivery_key"],
+        "envelope_sha256": _sha(envelope),
+        "deliveries": audit["deliveries"],
+        "events": len(watched["events"]),
+        "critical": audit["critical"],
+        "summary_only": True, "inline_planned": 0,
+        "sent_via_injected_sender": sent,
+        "external_send_claimed": False,
+        "send_reason": send_reason,
+        "sender_receipt_sha256": sender_receipt_sha256,
+        "summary_delivery_audit_sha256":
+            audit["summary_delivery_audit_sha256"],
+        "summary_delivery_watch_sha256":
+            watched["receipt"]["summary_delivery_watch_sha256"],
+        "fixture": True, "live": False,
+        "gating_authorized": False, "fixed_claimed": False,
+    }
+    receipt["receipt_sha256"] = _sha(receipt)
+    return {"ok": True, "envelope": envelope, "watch": watched,
+            "receipt": receipt, "gating_authorized": False,
+            "external_send_claimed": False, "fixed_claimed": False}
+
+
+def verify_summary_delivery_audit_delivery(
+        receipt: Any) -> dict[str, Any]:
+    """Re-derive an audit-delivery receipt; forgery refused."""
+    body = _receipt_of(receipt)
+    if not body:
+        return _err("bad_input",
+                    "deliver_summary_delivery_audit_verify "
+                    "needs a receipt")
+    findings = []
+    claimed = body.get("receipt_sha256")
+    if not isinstance(claimed, str):
+        findings.append("receipt_hash_missing")
+    elif _sha({k: v for k, v in body.items()
+               if k != "receipt_sha256"}) != claimed:
+        findings.append("receipt_hash_mismatch")
+    for key, kind in (("gating_authorized", "gating_claimed"),
+                      ("external_send_claimed",
+                       "external_send_claimed"),
+                      ("live", "live_claimed"),
+                      ("fixed_claimed", "fixed_claimed")):
+        if body.get(key) is True:
+            findings.append(kind)
+    if body.get("summary_only") is not True:
+        findings.append("not_summary_only")
+    if body.get("inline_planned") not in (0, None):
+        findings.append("inline_planned_present")
+    if body.get("sent_via_injected_sender") is True and \
+            not isinstance(body.get("sender_receipt_sha256"), str):
+        findings.append("sent_without_sender_receipt_hash")
+    return {"ok": not findings, "findings": findings,
+            "verified": not findings, "fixture": True,
+            "live": False, "gating_authorized": False,
+            "external_send_claimed": False, "fixed_claimed": False}
+
+
 def run_canary() -> dict[str, Any]:
     selection = select_files(_CANARY_FILES)
     comments = deterministic_checks(
@@ -2041,7 +2153,9 @@ def code_review(action: str = "status", query: str = "",
     action = (action or "status").strip().lower()
     if query and action == "status":
         q = query.lower()
-        for word, mapped in (("audit the summary delivery",
+        for word, mapped in (("deliver the summary delivery audit",
+                              "deliver_summary_delivery_audit"),
+                             ("audit the summary delivery",
                               "summary_delivery_audit"),
                              ("watch the summary delivery",
                               "summary_delivery_watch"),
@@ -2092,7 +2206,9 @@ def code_review(action: str = "status", query: str = "",
                             "deliver_delivery_summary",
                             "deliver_delivery_summary_verify",
                             "summary_delivery_audit",
-                            "summary_delivery_watch"],
+                            "summary_delivery_watch",
+                            "deliver_summary_delivery_audit",
+                            "deliver_summary_delivery_audit_verify"],
                 "llm_picks_files": False, "llm_grouping": False,
                 "gating_authorized": False, "live": False,
                 "caps": {"files": MAX_FILES,
@@ -2110,7 +2226,8 @@ def code_review(action: str = "status", query: str = "",
     if action == "canary":
         return run_canary()
     if action in ("deliver_verify", "deliver_audit_verify",
-                  "deliver_delivery_summary_verify"):
+                  "deliver_delivery_summary_verify",
+                  "deliver_summary_delivery_audit_verify"):
         parsed = receipts
         if isinstance(parsed, str):
             try:
@@ -2122,6 +2239,8 @@ def code_review(action: str = "status", query: str = "",
             parsed = parsed[0] if parsed else None
         if action == "deliver_delivery_summary_verify":
             return verify_delivery_summary_delivery(parsed)
+        if action == "deliver_summary_delivery_audit_verify":
+            return verify_summary_delivery_audit_delivery(parsed)
         return (verify_audit_delivery(parsed)
                 if action == "deliver_audit_verify"
                 else verify_delivery(parsed))
@@ -2131,7 +2250,8 @@ def code_review(action: str = "status", query: str = "",
                   "delivery_summary_watch",
                   "deliver_delivery_summary",
                   "summary_delivery_audit",
-                  "summary_delivery_watch"):
+                  "summary_delivery_watch",
+                  "deliver_summary_delivery_audit"):
         receipt_list = _parse_json_list(receipts, "receipts")
         if isinstance(receipt_list, dict):
             return receipt_list
@@ -2147,6 +2267,11 @@ def code_review(action: str = "status", query: str = "",
                     "fixture": True, "live": False}
         if action == "deliver_delivery_summary":
             return {**deliver_delivery_summary(
+                        receipt_list, sender=sender,
+                        authorize=authorize, target=target),
+                    "fixture": True, "live": False}
+        if action == "deliver_summary_delivery_audit":
+            return {**deliver_summary_delivery_audit(
                         receipt_list, sender=sender,
                         authorize=authorize, target=target),
                     "fixture": True, "live": False}
@@ -2328,7 +2453,7 @@ def register(registry: Any) -> None:
             "receipt (injected sender only, strict-bool "
             "authorize, external send never claimed), and delivery "
             "audit/watch (sent vs plan-only recounted, duplicate "
-            "delivery keys counted, forged authority critical), and delivery-summary audit/watch (audit-of-delivery recount, duplicate keys, forged authority critical), and delivery of the delivery summary (summary-only, injected sender only, external send never claimed), and summary-delivery audit/watch (audit-of-summary-delivery recount, duplicate keys, forged authority critical). "
+            "delivery keys counted, forged authority critical), and delivery-summary audit/watch (audit-of-delivery recount, duplicate keys, forged authority critical), and delivery of the delivery summary (summary-only, injected sender only, external send never claimed), and summary-delivery audit/watch (audit-of-summary-delivery recount, duplicate keys, forged authority critical), and delivery of that audit (summary-only, injected sender only, external send never claimed). "
             "The LLM never picks files; gating_authorized "
             "is False until measured on a real corpus at team-agreed "
             "thresholds. Plain words: 'review this diff', 'run the "
@@ -2353,7 +2478,9 @@ def register(registry: Any) -> None:
                          "deliver_delivery_summary",
                          "deliver_delivery_summary_verify",
                          "summary_delivery_audit",
-                         "summary_delivery_watch")},
+                         "summary_delivery_watch",
+                         "deliver_summary_delivery_audit",
+                         "deliver_summary_delivery_audit_verify")},
         needs_brain=False,
         annotations={"idempotent": True, "open_world": False},
         metadata={"graph": {
@@ -2378,7 +2505,9 @@ def register(registry: Any) -> None:
                       "deliver_delivery_summary|"
                       "deliver_delivery_summary_verify|"
                       "summary_delivery_audit|"
-                      "summary_delivery_watch",
+                      "summary_delivery_watch|"
+                      "deliver_summary_delivery_audit|"
+                      "deliver_summary_delivery_audit_verify",
             "query": "str — plain words, e.g. 'run the review canary'",
             "files": "JSON list — [{path, diff, status?, binary?}]",
             "rules": "JSON list — caller [{id, glob, rule}], first "
@@ -2404,7 +2533,8 @@ def register(registry: Any) -> None:
                         "delivery_summary_watch/"
                         "deliver_delivery_summary/"
                         "summary_delivery_audit/"
-                        "summary_delivery_watch",
+                        "summary_delivery_watch/"
+                        "deliver_summary_delivery_audit",
         },
         examples=["review this diff", "run the review canary",
                   "measure review precision and recall",
@@ -2422,7 +2552,8 @@ def register(registry: Any) -> None:
                   "watch the delivery summary",
                   "deliver the delivery summary",
                   "audit the summary delivery",
-                  "watch the summary delivery"],
+                  "watch the summary delivery",
+                  "deliver the summary delivery audit"],
     )
     def code_review_tool(action: str = "status", query: str = "",
                          files: str = "", rules: str = "",
