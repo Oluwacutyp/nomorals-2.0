@@ -12,7 +12,7 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from nomorals.tools import team_os as team_module  # noqa: E402
-from nomorals.tools.team_os import team_os  # noqa: E402
+from nomorals.tools.team_os import _hash, team_os  # noqa: E402
 
 
 class TeamOSTests(unittest.TestCase):
@@ -589,6 +589,435 @@ class TeamOSTests(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertEqual(json.loads(payload)["format"],
                              "ascii")
+        finally:
+            del os.environ["NOMORALS_TEAM_OS_PATH"]
+
+    # ------------------------------------------------------ live sync
+
+    def _rehash(self, snapshot):
+        snapshot = json.loads(json.dumps(snapshot))
+        core = {k: v for k, v in snapshot.items()
+                if k != "snapshot_hash"}
+        snapshot["snapshot_hash"] = _hash(core)
+        return snapshot
+
+    def _remote_store(self, base):
+        path = os.path.join(self.tmp.name, "remote.json")
+        out = team_os(action="import_board", board=base,
+                      member="anu-muse", path=path, now=self.now)
+        assert out["ok"], out
+        return path
+
+    def _sync_scenario(self):
+        self.call("register", member="temp", departments=["misc"])
+        lane_a = self.claim(title="Sync lane A",
+                            files=["a.py"])["lane"]["id"]
+        lane_b = self.claim(member="merlin", title="Sync lane B",
+                            department="runtime",
+                            files=["b.py"])["lane"]["id"]
+        decision = self.call(
+            "propose", member="merlin", title="Sync order",
+            proposal="three-way first")["decision"]["id"]
+        decision2 = self.call(
+            "propose", member="merlin", title="Doomed decision",
+            proposal="removed remotely")["decision"]["id"]
+        trained = self.call("train_add", ref="PR1",
+                            title="base train", lane=lane_a,
+                            member="anu-muse")
+        assert trained["ok"], trained
+        base = self.call("export_board")["snapshot"]
+        remote_path = self._remote_store(base)
+
+        def remote(action, **kw):
+            out = team_os(action=action, path=remote_path,
+                          now=self.now, **kw)
+            assert out["ok"], out
+            return out
+
+        remote("register", member="nova", departments=["sync"])
+        new_lane = remote("claim", member="nova",
+                          title="Remote new lane",
+                          department="sync",
+                          files=["c.py"])["lane"]["id"]
+        remote("block", lane=lane_a, member="anu-muse",
+               blocker_kind="ci", detail="remote CI wait")
+        remote("position", decision=decision, member="striker",
+               stance="support", argument="sync it")
+        new_decision = remote(
+            "propose", member="nova", title="Remote decision",
+            proposal="added remotely")["decision"]["id"]
+        remote("train_add", ref="PR2", title="remote train",
+               depends_on=["PR1"], member="nova")
+        snapshot = remote("export_board")["snapshot"]
+        snapshot["members"] = [m for m in snapshot["members"]
+                               if m["name"] != "temp"]
+        snapshot["lanes"] = [lane for lane in snapshot["lanes"]
+                             if lane["id"] != lane_b]
+        snapshot["decisions"] = [
+            d for d in snapshot["decisions"]
+            if d["id"] != decision2]
+        snapshot = self._rehash(snapshot)
+        # Local divergence that sync must preserve, not overwrite.
+        local_lane = self.claim(member="vrede",
+                                title="Local only lane",
+                                department="core",
+                                files=["d.py"])["lane"]["id"]
+        updated = self.call(
+            "register", member="merlin",
+            departments=["runtime", "graph", "sync"], override=True)
+        assert updated["ok"], updated
+        return {"base": base, "remote": snapshot, "lane_a": lane_a,
+                "lane_b": lane_b, "new_lane": new_lane,
+                "local_lane": local_lane, "decision": decision,
+                "decision2": decision2,
+                "new_decision": new_decision}
+
+    def test_sync_three_way_added_changed_removed_and_receipt(self):
+        ctx = self._sync_scenario()
+        with open(self.path, "rb") as fh:
+            before = fh.read()
+        dry = self.call("sync_board", board=ctx["remote"],
+                        base_board=ctx["base"], dry_run=True,
+                        source="merlin-board")
+        self.assertTrue(dry["ok"], dry)
+        self.assertTrue(dry["dry_run"])
+        self.assertEqual(dry["diff"]["members"]["added"], ["nova"])
+        self.assertEqual(dry["diff"]["members"]["removed"],
+                         ["temp"])
+        self.assertEqual(dry["diff"]["members"]["local_changed"],
+                         ["merlin"])
+        self.assertIn(ctx["new_lane"],
+                      dry["diff"]["lanes"]["added"])
+        self.assertEqual(dry["diff"]["lanes"]["removed"],
+                         [ctx["lane_b"]])
+        self.assertIn(ctx["local_lane"],
+                      dry["diff"]["lanes"]["local_only"])
+        changed = {c["id"]: c
+                   for c in dry["diff"]["lanes"]["changed"]}
+        self.assertEqual(changed[ctx["lane_a"]]["origin"],
+                         "remote")
+        self.assertIn("state", changed[ctx["lane_a"]]["fields"])
+        self.assertEqual(dry["diff"]["decisions"]["added"],
+                         [ctx["new_decision"]])
+        self.assertEqual(dry["diff"]["decisions"]["removed"],
+                         [ctx["decision2"]])
+        self.assertEqual(dry["diff"]["train"]["added"], ["PR2"])
+        self.assertEqual(dry["conflicts"], [])
+        with open(self.path, "rb") as fh:
+            self.assertEqual(fh.read(), before)  # dry mutates nil
+        receipts_before = dry["receipts"]
+        out = self.call("sync_board", board=ctx["remote"],
+                        base_board=ctx["base"],
+                        source="merlin-board", member="anu-muse")
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["applied"]["members"]["added"],
+                         ["nova"])
+        self.assertEqual(out["applied"]["members"]["removed"],
+                         ["temp"])
+        self.assertIn(ctx["lane_b"],
+                      out["applied"]["lanes"]["removed"])
+        self.assertNotEqual(out["state_hash_before"],
+                            out["state_hash_after"])
+        self.assertEqual(out["receipts"], receipts_before + 1)
+        self.assertEqual(out["receipt_hash"],
+                         out["receipt_head_after"])
+        board = self.call("board")
+        names = {m["name"] for m in board["members"]}
+        self.assertIn("nova", names)
+        self.assertNotIn("temp", names)
+        merlin = next(m for m in board["members"]
+                      if m["name"] == "merlin")
+        self.assertIn("sync", merlin["departments"])
+        lanes = {lane["id"]: lane for lane in board["lanes"]}
+        self.assertEqual(lanes[ctx["lane_a"]]["state"], "blocked")
+        self.assertNotIn(ctx["lane_b"], lanes)
+        self.assertIn(ctx["local_lane"], lanes)
+        self.assertIn(ctx["new_lane"], lanes)
+        decisions = {d["id"]: d
+                     for d in self.call("decisions")["decisions"]}
+        self.assertNotIn(ctx["decision2"], decisions)
+        self.assertEqual(
+            len(decisions[ctx["decision"]]["positions"]), 1)
+        verify = self.call("verify")
+        self.assertTrue(verify["ok"], verify)
+        self.assertEqual(verify["head_hash"], out["receipt_hash"])
+        again = self.call("sync_board", board=ctx["remote"],
+                          base_board=ctx["base"],
+                          member="anu-muse")
+        self.assertTrue(again["ok"], again)
+        self.assertTrue(again["unchanged"], again)
+        self.assertIsNone(again["receipt_hash"])
+        self.assertEqual(again["receipts"], out["receipts"])
+
+    def test_sync_conflict_named_never_silent_overwrite(self):
+        lane = self.claim(title="Contested lane",
+                          files=["x.py"])["lane"]["id"]
+        base = self.call("export_board")["snapshot"]
+        remote_path = self._remote_store(base)
+        team_os(action="register", member="nova",
+                departments=["sync"], path=remote_path,
+                now=self.now)
+        blocked = team_os(action="block", lane=lane,
+                          member="anu-muse", blocker_kind="review",
+                          detail="remote review wait",
+                          path=remote_path, now=self.now)
+        assert blocked["ok"], blocked
+        remote = team_os(action="export_board", path=remote_path,
+                         now=self.now)["snapshot"]
+        blocked = self.call("block", lane=lane, member="anu-muse",
+                            blocker_kind="ci",
+                            detail="local CI wait")
+        assert blocked["ok"], blocked
+        with open(self.path, "rb") as fh:
+            before = fh.read()
+        refused = self.call("sync_board", board=remote,
+                            base_board=base, member="anu-muse")
+        self.assertFalse(refused["ok"])
+        self.assertEqual(refused["error_kind"], "conflict")
+        self.assertIn("changed_both", refused["error"])
+        self.assertIn(lane, refused["error"])
+        with open(self.path, "rb") as fh:
+            self.assertEqual(fh.read(), before)
+        dry = self.call("sync_board", board=remote,
+                        base_board=base, dry_run=True)
+        self.assertTrue(dry["ok"], dry)
+        self.assertEqual(dry["conflicts"][0]["reason"],
+                         "changed_both")
+        self.assertEqual(dry["conflicts"][0]["resolution"],
+                         "would_refuse")
+        self.assertEqual(dry["would_apply"]["members"]["added"],
+                         ["nova"])
+        skipped = self.call("sync_board", board=remote,
+                            base_board=base, member="anu-muse",
+                            conflict_policy="skip")
+        self.assertTrue(skipped["ok"], skipped)
+        self.assertEqual(skipped["applied"]["members"]["added"],
+                         ["nova"])
+        self.assertEqual(skipped["conflicts"][0]["resolution"],
+                         "skipped")
+        lanes = {item["id"]: item
+                 for item in self.call("lanes")["lanes"]}
+        self.assertEqual(lanes[lane]["blocker"]["detail"],
+                         "local CI wait")
+        kept = self.call("sync_board", board=remote,
+                         base_board=base, member="anu-muse",
+                         conflict_policy="local")
+        self.assertTrue(kept["ok"], kept)
+        self.assertEqual(kept["conflicts"][0]["resolution"],
+                         "local")
+        self.assertTrue(kept["unchanged"])
+        won = self.call("sync_board", board=remote,
+                        base_board=base, member="anu-muse",
+                        conflict_policy="remote")
+        self.assertTrue(won["ok"], won)
+        self.assertEqual(won["resolved"][0]["id"], lane)
+        self.assertEqual(won["resolved"][0]["resolution"],
+                         "remote")
+        lanes = {item["id"]: item
+                 for item in self.call("lanes")["lanes"]}
+        self.assertEqual(lanes[lane]["blocker"]["detail"],
+                         "remote review wait")
+        self.assertTrue(self.call("verify")["ok"])
+
+    def test_sync_without_base_never_deletes_local_only(self):
+        lane = self.claim(title="Local title",
+                          files=["x.py"])["lane"]["id"]
+        snapshot = self.call("export_board")["snapshot"]
+        snapshot["members"].append(
+            {"name": "nova", "departments": ["sync"],
+             "joined_at": self.now})
+        for item in snapshot["lanes"]:
+            if item["id"] == lane:
+                item["title"] = "Remote title"
+        remote = self._rehash(snapshot)
+        local_lane = self.claim(member="vrede",
+                                title="Local only",
+                                department="core",
+                                files=["y.py"])["lane"]["id"]
+        dry = self.call("sync_board", board=remote, dry_run=True)
+        self.assertTrue(dry["ok"], dry)
+        self.assertFalse(dry["has_base"])
+        self.assertEqual(dry["diff"]["lanes"]["removed"], [])
+        self.assertIn(local_lane,
+                      dry["diff"]["lanes"]["local_only"])
+        self.assertEqual(dry["conflicts"][0]["reason"],
+                         "changed_without_base")
+        out = self.call("sync_board", board=remote,
+                        member="anu-muse", conflict_policy="skip")
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["applied"]["members"]["added"],
+                         ["nova"])
+        lanes = {item["id"]: item
+                 for item in self.call("lanes")["lanes"]}
+        self.assertEqual(lanes[lane]["title"], "Local title")
+        self.assertIn(local_lane, lanes)
+
+    def test_sync_tamper_duplicate_and_bad_policy_refused(self):
+        ctx = self._sync_scenario()
+        tampered = json.loads(json.dumps(ctx["remote"]))
+        tampered["members"][0]["name"] = "forged"
+        out = self.call("sync_board", board=tampered,
+                        base_board=ctx["base"], dry_run=True)
+        self.assertFalse(out["ok"])
+        self.assertIn("snapshot_hash", out["error"])
+        bad_base = json.loads(json.dumps(ctx["base"]))
+        bad_base["lanes"][0]["title"] = "forged"
+        out = self.call("sync_board", board=ctx["remote"],
+                        base_board=bad_base, dry_run=True)
+        self.assertFalse(out["ok"])
+        self.assertIn("base_board", out["error"])
+        duplicate = json.loads(json.dumps(ctx["remote"]))
+        duplicate["lanes"].append(
+            json.loads(json.dumps(duplicate["lanes"][0])))
+        out = self.call("sync_board",
+                        board=self._rehash(duplicate),
+                        base_board=ctx["base"], dry_run=True)
+        self.assertFalse(out["ok"])
+        self.assertIn("duplicate", out["error"])
+        out = self.call("sync_board", board=ctx["remote"],
+                        base_board=ctx["base"], dry_run=True,
+                        conflict_policy="overwrite")
+        self.assertFalse(out["ok"])
+        self.assertIn("conflict_policy", out["error"])
+
+    def test_sync_delete_vs_edit_conflict(self):
+        lane = self.claim(title="Edited locally",
+                          files=["x.py"])["lane"]["id"]
+        base = self.call("export_board")["snapshot"]
+        self.now += 60
+        self.call("heartbeat", lane=lane, member="anu-muse")
+        remote = json.loads(json.dumps(base))
+        remote["lanes"] = [item for item in remote["lanes"]
+                           if item["id"] != lane]
+        remote = self._rehash(remote)
+        dry = self.call("sync_board", board=remote,
+                        base_board=base, dry_run=True)
+        self.assertEqual(dry["conflicts"][0]["reason"],
+                         "edit_vs_delete")
+        refused = self.call("sync_board", board=remote,
+                            base_board=base, member="anu-muse")
+        self.assertFalse(refused["ok"])
+        won = self.call("sync_board", board=remote,
+                        base_board=base, member="anu-muse",
+                        conflict_policy="remote")
+        self.assertTrue(won["ok"], won)
+        self.assertEqual(won["applied"]["lanes"]["removed"],
+                         [lane])
+        self.assertEqual(won["resolved"][0]["action"], "removed")
+
+    def test_sync_structural_conflicts_named_and_skipped(self):
+        lane = self.claim(title="Owner lane",
+                          files=["x.py"])["lane"]["id"]
+        base = self.call("export_board")["snapshot"]
+        remote = json.loads(json.dumps(base))
+        intruder = json.loads(json.dumps(remote["lanes"][0]))
+        intruder["id"] = "lane-99-intruder"
+        intruder["owner"] = "merlin"
+        remote["lanes"].append(intruder)
+        remote["members"] = [m for m in remote["members"]
+                             if m["name"] != "anu-muse"]
+        remote = self._rehash(remote)
+        out = self.call("sync_board", board=remote,
+                        base_board=base, member="anu-muse",
+                        conflict_policy="remote")
+        self.assertTrue(out["ok"], out)
+        reasons = {c["reason"] for c in out["conflicts"]}
+        self.assertEqual(reasons,
+                         {"file_overlap", "member_in_use"})
+        self.assertTrue(out["unchanged"], out)
+        names = {m["name"] for m in self.call("board")["members"]}
+        self.assertIn("anu-muse", names)
+        lane_ids = {item["id"]
+                    for item in self.call("lanes")["lanes"]}
+        self.assertIn(lane, lane_ids)
+        self.assertNotIn("lane-99-intruder", lane_ids)
+        refused = self.call("sync_board", board=remote,
+                            base_board=base, member="anu-muse")
+        self.assertFalse(refused["ok"])
+        self.assertIn("file_overlap", refused["error"])
+        self.assertIn("member_in_use", refused["error"])
+
+    def test_sync_plain_words_and_wrapper_forwards_base(self):
+        ctx = self._sync_scenario()
+        for query in ("diff board", "board diff",
+                      "sync board dry run"):
+            out = team_os(action="plain", query=query,
+                          board=ctx["remote"],
+                          base_board=ctx["base"], path=self.path,
+                          now=self.now)
+            self.assertTrue(out["ok"], (query, out))
+            self.assertEqual(out["action"], "sync_board")
+            self.assertTrue(out["dry_run"])
+        out = team_os(action="plain",
+                      query="sync board remote wins",
+                      board=ctx["remote"],
+                      base_board=ctx["base"], dry_run=True,
+                      path=self.path, now=self.now)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["conflict_policy"], "remote")
+        from nomorals.tools.team_os import register
+        captured = {}
+
+        class FakeRegistry:
+            def register(self, name, **kw):
+                def deco(fn):
+                    captured["fn"] = fn
+                    return fn
+                return deco
+
+        register(FakeRegistry())
+        os.environ["NOMORALS_TEAM_OS_PATH"] = self.path
+        try:
+            dry = captured["fn"](
+                action="sync_board", board=ctx["remote"],
+                base_board=ctx["base"], dry_run=True,
+                conflict_policy="skip", source="wrapper")
+            self.assertTrue(dry["ok"], dry)
+            self.assertTrue(dry["has_base"])
+            self.assertEqual(dry["source"], "wrapper")
+        finally:
+            del os.environ["NOMORALS_TEAM_OS_PATH"]
+
+    def test_endpoint_sync_post_only_dry_and_applies(self):
+        from types import SimpleNamespace
+
+        from nomorals.api.devon_endpoints import DevonEndpoints
+        ctx = self._sync_scenario()
+        endpoint = DevonEndpoints.__new__(DevonEndpoints)
+        os.environ["NOMORALS_TEAM_OS_PATH"] = self.path
+        try:
+            def request(command, query=None, body=None):
+                return SimpleNamespace(
+                    handler=SimpleNamespace(command=command),
+                    query=query or {}, json=lambda: body or {})
+
+            # Sync/diff snapshots ride the POST body, never a
+            # query string: GET is refused even for dry_run.
+            with self.assertRaises(Exception) as caught:
+                endpoint.h_devon_team_os(request(
+                    "GET", {"action": "sync_board"}))
+            self.assertIn("POST-only", str(caught.exception))
+            status, _, payload = endpoint.h_devon_team_os(request(
+                "POST", body={"action": "sync_board",
+                              "dry_run": True,
+                              "board": ctx["remote"],
+                              "base_board": ctx["base"]}))
+            self.assertEqual(status, 200)
+            out = json.loads(payload)
+            self.assertTrue(out["dry_run"])
+            self.assertEqual(out["diff"]["members"]["added"],
+                             ["nova"])
+            status, _, payload = endpoint.h_devon_team_os(request(
+                "POST", body={"action": "sync_board",
+                              "member": "anu-muse",
+                              "board": ctx["remote"],
+                              "base_board": ctx["base"],
+                              "source": "endpoint-test"}))
+            self.assertEqual(status, 200)
+            out = json.loads(payload)
+            self.assertEqual(out["applied"]["members"]["added"],
+                             ["nova"])
+            self.assertIsNotNone(out["receipt_hash"])
         finally:
             del os.environ["NOMORALS_TEAM_OS_PATH"]
 

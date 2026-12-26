@@ -32,6 +32,15 @@ default ``~/.nomorals/team_os.json``):
   supplied hash-verified export snapshot) as escaped markdown,
   script-free html, or ascii, deterministically ordered with
   per-section caps whose truncation is named in the output.
+- live sync: ``sync_board`` diffs/merges a hash-verified remote
+  snapshot into the local board, three-way when a hash-verified
+  ``base_board`` ancestor is supplied (added/changed/removed
+  members, lanes, decisions and train entries). A removal is
+  only ever applied with base proof; changed-on-both-sides is a
+  named conflict, never a silent overwrite. ``dry_run`` plans
+  without mutating; an applied sync appends a hash-chained
+  receipt naming the remote/base snapshot hashes, the applied
+  ids and every conflict resolution.
 
 Reads vs writes, truthfully declared: ``snapshot`` / ``train`` /
 ``verify`` / ``members`` / ``lanes`` / ``decisions`` never mutate and
@@ -47,7 +56,7 @@ release / handover) requires a registered acting ``member``; only the
 lane owner may act unless ``override=true`` (strict JSON boolean,
 never a truthy string) is passed, and the override is recorded in the
 receipt under the true actor. Train and debate mutations likewise
-require a registered member. Board import and claim migration
+require a registered member. Board import, live sync and claim migration
 (non-dry-run) require a named ``member`` known to the existing
 board or to the incoming snapshot/claims, receipted as actor;
 anonymous import/migration is refused.
@@ -1704,26 +1713,28 @@ def _board_actor(state, params, incoming_names=()):
     return member
 
 
-def _validated_snapshot(value):
-    snapshot = _object_param(value, "board")
+def _validated_snapshot(value, field="board"):
+    snapshot = _object_param(value, field)
     if not isinstance(snapshot, dict) \
             or snapshot.get("schema") != BOARD_SCHEMA:
-        raise TeamOSError(f"board schema must be {BOARD_SCHEMA}")
+        raise TeamOSError(f"{field} schema must be {BOARD_SCHEMA}")
     core = {key: item for key, item in snapshot.items()
             if key != "snapshot_hash"}
     if snapshot.get("snapshot_hash") != _hash(core):
-        raise TeamOSError("board snapshot_hash mismatch; refusing "
-                          "tampered or stale snapshot", "conflict")
-    for field, cap in (("members", MAX_MEMBERS),
-                       ("lanes", MAX_LANES + MAX_ARCHIVED_LANES),
-                       ("decisions",
-                        MAX_DECISIONS + MAX_ARCHIVED_DECISIONS),
-                       ("train", MAX_TRAIN + MAX_ARCHIVED_TRAIN)):
-        items = snapshot.get(field)
+        raise TeamOSError(f"{field} snapshot_hash mismatch; "
+                          "refusing tampered or stale snapshot",
+                          "conflict")
+    for kind, cap in (("members", MAX_MEMBERS),
+                      ("lanes", MAX_LANES + MAX_ARCHIVED_LANES),
+                      ("decisions",
+                       MAX_DECISIONS + MAX_ARCHIVED_DECISIONS),
+                      ("train", MAX_TRAIN + MAX_ARCHIVED_TRAIN)):
+        items = snapshot.get(kind)
         if not isinstance(items, list) or len(items) > cap \
                 or any(not isinstance(item, dict) for item in items):
             raise TeamOSError(
-                f"board.{field} must be a list of <= {cap} objects")
+                f"{field}.{kind} must be a list of <= {cap} "
+                "objects")
     return snapshot
 
 
@@ -1900,6 +1911,512 @@ def _import_board(state, params, now):
              "imported": imported, "skipped": skipped,
              "conflicts": conflicts}, now)
         result["receipt_hash"] = receipt["hash"]
+    return result
+
+
+# ------------------------------------------------------------- live sync
+
+_SYNC_KINDS = (("members", "name", MAX_MEMBERS),
+               ("lanes", "id", MAX_LANES),
+               ("decisions", "id", MAX_DECISIONS),
+               ("train", "ref", MAX_TRAIN))
+SYNC_POLICIES = ("refuse", "skip", "remote", "local")
+
+
+def _sync_policy(params):
+    policy = _text(params.get("conflict_policy") or "refuse",
+                   "conflict_policy", limit=20).lower()
+    if policy not in SYNC_POLICIES:
+        raise TeamOSError(
+            "conflict_policy must be refuse|skip|remote|local "
+            "for sync_board")
+    return policy
+
+
+def _sync_normalize(kind, raw, label):
+    """Validate one snapshot item and fill the same defaults
+    import_board fills, so equality against local records is not
+    defeated by a missing optional field. Refuses named."""
+    item = copy.deepcopy(raw)
+    if kind == "members":
+        _text(item.get("name"), "member", limit=80)
+        departments = item.get("departments") or []
+        if not isinstance(departments, list) \
+                or len(departments) > 16:
+            raise TeamOSError(
+                f"{label} member {item.get('name')!r} "
+                "departments invalid")
+        item["departments"] = [
+            _text(d, "department", limit=80) for d in departments]
+    elif kind == "lanes":
+        lane_id = _text(item.get("id"), "lane", limit=240)
+        item.setdefault("files", [])
+        item.setdefault("history", [])
+        item.setdefault("successors", [])
+        item.setdefault("roles", {})
+        item.setdefault("blocker", None)
+        item.setdefault("source_id", None)
+        if item.get("state") not in LANE_STATES \
+                or not isinstance(item["files"], list) \
+                or len(item["files"]) > MAX_FILES_PER_LANE \
+                or any(not isinstance(f, str)
+                       for f in item["files"]):
+            raise TeamOSError(
+                f"{label} lane {lane_id} invalid")
+        item["files"] = _normalize_files(
+            [_text(f, "file", limit=300) for f in item["files"]])
+    elif kind == "decisions":
+        decision_id = _text(item.get("id"), "decision", limit=240)
+        if not isinstance(item.get("positions", []), list):
+            raise TeamOSError(
+                f"{label} decision {decision_id} positions "
+                "invalid")
+        item.setdefault("positions", [])
+    elif kind == "train":
+        _text(item.get("ref"), "ref", limit=200)
+        if not isinstance(item.get("depends_on", []), list):
+            raise TeamOSError(
+                f"{label} train {item.get('ref')!r} "
+                "depends_on invalid")
+        item.setdefault("depends_on", [])
+    return item
+
+
+def _snapshot_index(snapshot, label):
+    """Index a hash-verified snapshot by kind/id. Duplicate ids
+    inside one snapshot are refused named, never last-wins."""
+    index = {}
+    for kind, key, _cap in _SYNC_KINDS:
+        items = {}
+        for raw in snapshot[kind]:
+            item = _sync_normalize(kind, raw, label)
+            item_id = item[key]
+            if item_id in items:
+                raise TeamOSError(
+                    f"{label} has duplicate {kind} id "
+                    f"{item_id!r}; refusing ambiguous sync",
+                    "conflict")
+            items[item_id] = item
+        index[kind] = items
+    return index
+
+
+def _local_index(state):
+    index = {"members": state["members"],
+             "lanes": state["lanes"],
+             "decisions": state["decisions"], "train": {}}
+    duplicates = set()
+    for entry in state["train"]:
+        ref = entry.get("ref")
+        if ref in index["train"]:
+            duplicates.add(ref)
+        index["train"][ref] = entry
+    return index, duplicates
+
+
+def _changed_fields(before, after):
+    if not isinstance(before, dict) \
+            or not isinstance(after, dict):
+        return ["<whole record>"]
+    return sorted(key for key in set(before) | set(after)
+                  if before.get(key) != after.get(key))
+
+
+def _board_state_hash(state):
+    """Hash of board content only (no exported_at, no receipts),
+    so before/after/dry-run-preview hashes are comparable."""
+    return _hash({
+        "members": [state["members"][k]
+                    for k in sorted(state["members"])],
+        "lanes": [state["lanes"][k]
+                  for k in sorted(state["lanes"])],
+        "decisions": [state["decisions"][k]
+                      for k in sorted(state["decisions"])],
+        "train": state["train"]})
+
+
+def _sync_board(state, params, now):
+    """Live-sync a hash-verified remote snapshot into this board.
+
+    Three-way when ``base_board`` (the common ancestor snapshot)
+    is supplied: remote-only ids are added, remote-changed ids
+    update only where local still equals base, and ids present
+    in base+local but absent remotely are removed only where
+    local still equals base. Local-only and locally-changed
+    records are preserved and named in the diff. Without a base,
+    a differing record on both sides cannot be proven newer, so
+    it is a conflict, and a local-only record is never deleted
+    (absence remotely is not proof of removal).
+
+    Conflicts (changed-both, added-both-different,
+    delete-vs-edit, edit-vs-delete, changed-without-base, file
+    overlap, cap, still-referenced removal) are always named.
+    ``conflict_policy``: refuse (default; whole sync aborted, no
+    mutation), skip (apply the rest, conflicts listed), local
+    (keep local, resolutions listed), remote (take remote,
+    every overwrite/deletion listed in ``resolved`` and in the
+    receipt -- explicit, never silent). Structural conflicts
+    (overlap/cap/referenced) cannot be resolved by remote and
+    are skipped named under every non-refuse policy.
+    ``dry_run`` returns the full diff/plan and mutates nothing.
+    An applied sync appends one hash-chained ``sync_board``
+    receipt; a no-op sync appends none, so re-sync is idempotent.
+    The local receipt chain is verified first; a broken chain
+    refuses sync rather than extending tampered history.
+    """
+    dry_run = _bool_param(params, "dry_run", False)
+    policy = _sync_policy(params)
+    source = _text(params.get("source") or "", "source",
+                   required=False, limit=200)
+    chain = _verify(state)
+    if not chain["ok"]:
+        raise TeamOSError(
+            f"receipt chain broken at seq "
+            f"{chain['broken_at_seq']}; refusing to sync onto "
+            "tampered history", "conflict")
+    remote = _validated_snapshot(params.get("board"))
+    base = None
+    if params.get("base_board") is not None:
+        base = _validated_snapshot(params.get("base_board"),
+                                   "base_board")
+    actor = None if dry_run else _board_actor(
+        state, params,
+        [item.get("name") for item in remote["members"]])
+    remote_index = _snapshot_index(remote, "board")
+    base_index = (_snapshot_index(base, "base_board")
+                  if base is not None else None)
+    local_index, local_train_dupes = _local_index(state)
+    planned = copy.deepcopy(state)
+    diff = {}
+    decisions = []  # (kind, id, action, remote_item|None)
+    conflicts = []
+
+    def conflict(kind, item_id, reason, detail, local, remote_item,
+                 base_item, remote_action):
+        entry = {"kind": kind, "id": item_id, "reason": reason,
+                 "detail": detail,
+                 "fields": _changed_fields(
+                     local if local is not None else base_item,
+                     remote_item if remote_item is not None
+                     else base_item),
+                 "local_hash": _hash(local)
+                 if local is not None else None,
+                 "remote_hash": _hash(remote_item)
+                 if remote_item is not None else None,
+                 "base_hash": _hash(base_item)
+                 if base_item is not None else None,
+                 "resolution": None}
+        conflicts.append(entry)
+        if policy == "remote" and remote_action is not None:
+            entry["resolution"] = "remote"
+            decisions.append((kind, item_id, remote_action,
+                              remote_item, entry))
+        elif policy == "local":
+            entry["resolution"] = "local"
+        elif policy == "skip":
+            entry["resolution"] = "skipped"
+        else:
+            entry["resolution"] = ("would_refuse" if dry_run
+                                   else "refused")
+        return entry
+
+    for kind, _key, _cap in _SYNC_KINDS:
+        local_items = local_index[kind]
+        remote_items = remote_index[kind]
+        base_items = (base_index[kind]
+                      if base_index is not None else {})
+        section = {"added": [], "changed": [], "removed": [],
+                   "local_only": [], "local_changed": [],
+                   "local_removed": [], "unchanged": 0}
+        diff[kind] = section
+        ids = sorted(set(local_items) | set(remote_items)
+                     | set(base_items), key=str)
+        for item_id in ids:
+            local = local_items.get(item_id)
+            remote_item = remote_items.get(item_id)
+            base_item = base_items.get(item_id)
+            if kind == "train" and item_id in local_train_dupes:
+                conflict(kind, item_id, "duplicate_local_train_ref",
+                         "local train holds this ref more than "
+                         "once; sync cannot pick a winner",
+                         local, remote_item, base_item, None)
+                continue
+            if local == remote_item:
+                # Identical on both sides, or removed on both.
+                section["unchanged"] += 1
+                continue
+            changed_entry = {
+                "id": item_id,
+                "fields": _changed_fields(
+                    local if local is not None else base_item,
+                    remote_item if remote_item is not None
+                    else base_item),
+                "local_hash": _hash(local)
+                if local is not None else None,
+                "remote_hash": _hash(remote_item)
+                if remote_item is not None else None,
+                "base_hash": _hash(base_item)
+                if base_item is not None else None}
+            if base_item is not None:
+                if local == base_item and remote_item is not None:
+                    section["changed"].append(
+                        {**changed_entry, "origin": "remote"})
+                    decisions.append((kind, item_id, "changed",
+                                      remote_item, None))
+                elif local == base_item and remote_item is None:
+                    section["removed"].append(item_id)
+                    decisions.append((kind, item_id, "removed",
+                                      None, None))
+                elif remote_item == base_item and local is not None:
+                    section["local_changed"].append(item_id)
+                elif remote_item == base_item and local is None:
+                    section["local_removed"].append(item_id)
+                else:
+                    section["changed"].append(
+                        {**changed_entry, "origin": "both"})
+                    if local is None:
+                        reason, detail = (
+                            "delete_vs_edit",
+                            "deleted locally, changed remotely")
+                        action = "added"
+                    elif remote_item is None:
+                        reason, detail = (
+                            "edit_vs_delete",
+                            "changed locally, removed remotely")
+                        action = "removed"
+                    else:
+                        reason, detail = (
+                            "changed_both",
+                            "changed on both sides since base")
+                        action = "changed"
+                    conflict(kind, item_id, reason, detail, local,
+                             remote_item, base_item, action)
+            elif local is None and remote_item is not None:
+                section["added"].append(item_id)
+                decisions.append((kind, item_id, "added",
+                                  remote_item, None))
+            elif remote_item is None and local is not None:
+                # No base proof of removal: preserve, name it.
+                section["local_only"].append(item_id)
+            else:
+                section["changed"].append(
+                    {**changed_entry,
+                     "origin": "both" if base is not None
+                     else "no_base"})
+                if base is not None:
+                    reason, detail = (
+                        "added_both_different",
+                        "same id created on both sides with "
+                        "different content since base")
+                else:
+                    reason, detail = (
+                        "changed_without_base",
+                        "differs on both sides and no base_board "
+                        "proves which side is newer")
+                conflict(kind, item_id, reason, detail, local,
+                         remote_item, base_item, "changed")
+
+    # Apply in a reference-safe order: members/lanes/decisions/
+    # train inserts+updates first, removals last (members last of
+    # all, so a lane removal can free its owner first).
+    order = {"members": 0, "lanes": 1, "decisions": 2, "train": 3}
+    decisions.sort(key=lambda d: (d[2] == "removed",
+                                  -order[d[0]] if d[2] == "removed"
+                                  else order[d[0]], str(d[1])))
+    def class_held_cap(kind, item, planned):
+        """Live/archive class counts under the fix-head caps."""
+        if kind == "members":
+            return len(planned["members"]), MAX_MEMBERS
+        if kind == "lanes":
+            live = item.get("state") not in TERMINAL_LANE_STATES
+            held = sum(1 for x in planned["lanes"].values()
+                       if (x["state"] not in TERMINAL_LANE_STATES)
+                       == live)
+            return held, MAX_LANES if live else MAX_ARCHIVED_LANES
+        if kind == "decisions":
+            opened = item.get("state") == "open"
+            held = sum(1 for x in planned["decisions"].values()
+                       if (x.get("state") == "open") == opened)
+            return held, (MAX_DECISIONS if opened
+                          else MAX_ARCHIVED_DECISIONS)
+        queued = item.get("state") == "queued"
+        held = sum(1 for x in planned["train"]
+                   if (x.get("state") == "queued") == queued)
+        return held, MAX_TRAIN if queued else MAX_ARCHIVED_TRAIN
+    applied = {kind: {"added": [], "changed": [], "removed": []}
+               for kind, _k, _c in _SYNC_KINDS}
+    resolved = []
+
+    def structural(kind, item_id, reason, detail):
+        entry = {"kind": kind, "id": item_id, "reason": reason,
+                 "detail": detail, "fields": [],
+                 "local_hash": None, "remote_hash": None,
+                 "base_hash": None,
+                 "resolution": ("would_refuse" if dry_run
+                                else "refused")
+                 if policy == "refuse" else "skipped"}
+        conflicts.append(entry)
+        return entry
+
+    for kind, item_id, action, remote_item, via in decisions:
+        if action in ("added", "changed"):
+            if kind == "train":
+                existing = next(
+                    (e for e in planned["train"]
+                     if e.get("ref") == item_id), None)
+                held, cap = class_held_cap(kind, remote_item,
+                                           planned)
+                if existing is None and held >= cap:
+                    structural(kind, item_id, "cap_reached",
+                               "merge train cap reached")
+                    continue
+                if existing is None:
+                    planned["train"].append(
+                        copy.deepcopy(remote_item))
+                else:
+                    planned["train"][
+                        planned["train"].index(existing)] = \
+                        copy.deepcopy(remote_item)
+            else:
+                bucket = planned[kind]
+                held, cap = class_held_cap(kind, remote_item,
+                                           planned)
+                if item_id not in bucket and held >= cap:
+                    structural(kind, item_id, "cap_reached",
+                               f"{kind} cap {cap} reached")
+                    continue
+                if kind == "lanes" and remote_item.get(
+                        "state") in ("active", "blocked"):
+                    overlaps = []
+                    for other in _active_lanes(planned):
+                        if other["id"] == item_id:
+                            continue
+                        hits = _files_overlap(
+                            remote_item["files"], other["files"])
+                        if hits:
+                            overlaps.append(
+                                {"lane": other["id"],
+                                 "overlap": hits})
+                    if overlaps:
+                        structural(
+                            kind, item_id, "file_overlap",
+                            f"file claim overlaps {overlaps}")
+                        continue
+                bucket[item_id] = copy.deepcopy(remote_item)
+                if kind in ("lanes", "decisions"):
+                    _counter_floor(
+                        planned,
+                        "lane" if kind == "lanes" else "decision",
+                        item_id)
+        else:  # removed
+            if kind == "members":
+                owned = sorted(
+                    lane["id"] for lane in planned["lanes"].values()
+                    if lane.get("owner") == item_id)
+                if owned:
+                    structural(
+                        kind, item_id, "member_in_use",
+                        f"still owns lanes {owned}; removal "
+                        "would orphan live claims")
+                    continue
+                planned["members"].pop(item_id, None)
+            elif kind == "lanes":
+                refs = sorted(
+                    [e["ref"] for e in planned["train"]
+                     if e.get("lane") == item_id]
+                    + [lane["id"]
+                       for lane in planned["lanes"].values()
+                       if lane.get("parent") == item_id])
+                if refs:
+                    structural(
+                        kind, item_id, "lane_referenced",
+                        f"still referenced by {refs}")
+                    continue
+                planned["lanes"].pop(item_id, None)
+            elif kind == "decisions":
+                planned["decisions"].pop(item_id, None)
+            else:
+                planned["train"] = [
+                    e for e in planned["train"]
+                    if e.get("ref") != item_id]
+        applied[kind][action].append(item_id)
+        if via is not None:
+            resolved.append({"kind": kind, "id": item_id,
+                             "reason": via["reason"],
+                             "resolution": "remote",
+                             "action": action})
+
+    if conflicts and policy == "refuse" and not dry_run:
+        named = "; ".join(
+            f"{c['kind']} {c['id']}: {c['reason']}"
+            for c in conflicts)
+        raise TeamOSError(
+            f"board sync refused, {len(conflicts)} named "
+            f"conflict(s), nothing overwritten: {named}",
+            "conflict")
+    try:
+        _validate_state(copy.deepcopy(planned))
+    except TeamOSError as exc:
+        raise TeamOSError(
+            f"board sync would corrupt the store: {exc}",
+            "bad_input") from None
+    applied_counts = {
+        kind: {action: len(ids) for action, ids in actions.items()}
+        for kind, actions in applied.items()}
+    total_applied = sum(sum(c.values())
+                        for c in applied_counts.values())
+    result = {
+        "dry_run": dry_run, "conflict_policy": policy,
+        "source": source or None, "has_base": base is not None,
+        "remote_snapshot_hash": remote["snapshot_hash"],
+        "base_snapshot_hash": (base["snapshot_hash"]
+                               if base is not None else None),
+        "diff": diff,
+        "diff_counts": {
+            kind: {"added": len(s["added"]),
+                   "changed": len(s["changed"]),
+                   "removed": len(s["removed"]),
+                   "local_only": len(s["local_only"]),
+                   "local_changed": len(s["local_changed"]),
+                   "local_removed": len(s["local_removed"]),
+                   "unchanged": s["unchanged"]}
+            for kind, s in diff.items()},
+        "applied": applied, "applied_counts": applied_counts,
+        "conflicts": conflicts, "resolved": resolved,
+        "board_counts": {
+            "members": len(planned["members"]),
+            "lanes": len(planned["lanes"]),
+            "decisions": len(planned["decisions"]),
+            "train": len(planned["train"])},
+        "state_hash_before": _board_state_hash(state),
+        "state_hash_after": _board_state_hash(planned),
+        "receipt_chain_verified": True,
+        "receipt_head_before": chain["head_hash"],
+        "receipt_head_after": chain["head_hash"],
+        "receipts": len(state["receipts"]),
+        "receipt_hash": None,
+        "unchanged": total_applied == 0,
+    }
+    if dry_run:
+        result["would_apply"] = applied
+        return result
+    if total_applied == 0:
+        return result
+    state.clear()
+    state.update(planned)
+    receipt = _receipt(
+        state, "sync_board", actor,
+        {"source": source or None,
+         "remote_snapshot_hash": remote["snapshot_hash"],
+         "base_snapshot_hash": result["base_snapshot_hash"],
+         "conflict_policy": policy,
+         "applied": applied, "conflicts": conflicts,
+         "resolved": resolved,
+         "state_hash_before": result["state_hash_before"],
+         "state_hash_after": result["state_hash_after"]}, now)
+    result["receipt_hash"] = receipt["hash"]
+    result["receipt_head_after"] = receipt["hash"]
+    result["receipts"] = len(state["receipts"])
     return result
 
 
@@ -2137,6 +2654,17 @@ _PLAIN = (
                 r"(?: as (?P<format>markdown|md|html|ascii|"
                 r"text|txt))?$", re.IGNORECASE),
      "render_board"),
+    (re.compile(r"^(?:diff board|board diff|sync board dry run)$",
+                re.IGNORECASE),
+     "sync_board", {"dry_run": True}),
+    (re.compile(r"^sync board remote wins$", re.IGNORECASE),
+     "sync_board", {"conflict_policy": "remote"}),
+    (re.compile(r"^sync board keep local$", re.IGNORECASE),
+     "sync_board", {"conflict_policy": "local"}),
+    (re.compile(r"^sync board skip conflicts$", re.IGNORECASE),
+     "sync_board", {"conflict_policy": "skip"}),
+    (re.compile(r"^(?:sync board|board sync)$", re.IGNORECASE),
+     "sync_board", {}),
     (re.compile(r"^block (?P<lane>\S+) on (?P<blocker_kind>\w+)"
                 r"(?: by (?P<member>\S+))?"
                 r"(?:\s*:\s*(?P<detail>.+))?$", re.IGNORECASE),
@@ -2161,18 +2689,22 @@ _PLAIN = (
 
 def _plain(query: str) -> tuple[str, dict[str, Any]]:
     text = " ".join(query.strip().split())
-    for pattern, action in _PLAIN:
+    for entry in _PLAIN:
+        pattern, action = entry[0], entry[1]
         match = pattern.match(text)
         if match:
             params = {k: v for k, v in match.groupdict().items()
                       if v is not None}
+            if len(entry) > 2:
+                params.update(entry[2])
             if "blocker_kind" in params:
                 params["blocker_kind"] = params["blocker_kind"].lower()
             return action, params
     raise TeamOSError(
         "plain words not understood; try 'status board', 'who is "
         "idle', 'export board', 'render board as "
-        "markdown/html/ascii', 'claim <title> for <member>', "
+        "markdown/html/ascii', 'diff board', 'sync board', "
+        "'sync board dry run', 'claim <title> for <member>', "
         "'heartbeat <lane> by <member>', "
         "'block <lane> on ci by <member>: <detail>', "
         "'land <lane> by <member>: <evidence>', 'handover <lane> "
@@ -2187,6 +2719,7 @@ _ACTIONS = {
     "propose": _propose, "position": _position, "decide": _decide,
     "train_add": _train_add, "train_land": _train_land,
     "import_board": _import_board,
+    "sync_board": _sync_board,
     "migrate_claims": _migrate_claims,
 }
 
@@ -2198,8 +2731,8 @@ READ_ACTIONS = ("snapshot", "train", "verify", "members", "lanes",
 #: writing board), so they sit with the mutations and are
 #: POST-only at the HTTP surface; rendering a supplied
 #: snapshot mutates nothing and is never saved.
-#: import_board/migrate_claims are in _ACTIONS; their dry_run
-#: plans mutate nothing and are never saved.
+#: import_board/sync_board/migrate_claims are in _ACTIONS;
+#: their dry_run plans mutate nothing and are never saved.
 WRITE_ACTIONS = tuple(_ACTIONS) + ("status", "board",
                                    "export_board", "render_board",
                                    "plain")
@@ -2219,7 +2752,8 @@ def team_os(action: str = "snapshot", query: str = "",
             to: str = "", decision: str = "", proposal: str = "",
             stance: str = "", argument: str = "", outcome: str = "",
             ref: str = "", depends_on: Any = None,
-            board: Any = None, claims: Any = None,
+            board: Any = None, base_board: Any = None,
+            claims: Any = None,
             dry_run: bool = False, conflict_policy: str = "refuse",
             source: str = "", create_members: bool = True,
             emit_successors: bool = True,
@@ -2235,8 +2769,10 @@ def team_os(action: str = "snapshot", query: str = "",
     they sweep expiries and generate successor/expansion lanes;
     ``export_board``/``render_board`` likewise (they snapshot
     the writing board; a supplied-snapshot render saves nothing).
-    ``import_board``/``migrate_claims`` require a named member
-    known to the existing or incoming board unless ``dry_run``."""
+    ``import_board``/``migrate_claims``/``sync_board`` require a
+    named member known to the existing or incoming board
+    unless ``dry_run`` (sync diffs are POST-only too: the
+    remote snapshot rides the body, never a query string)."""
     try:
         if not isinstance(action, str) or not action.strip():
             raise TeamOSError("action must be text")
@@ -2245,9 +2781,13 @@ def team_os(action: str = "snapshot", query: str = "",
         if not _is_int(ttl_seconds):
             raise TeamOSError("ttl_seconds must be an integer")
         action = action.strip().lower().replace("-", "_")
+        diff_only = action == "diff_board"
         action = {"board_snapshot": "export_board",
                   "board_render": "render_board",
                   "render": "render_board",
+                  "sync": "sync_board",
+                  "board_sync": "sync_board",
+                  "diff_board": "sync_board",
                   "claim_migration": "migrate_claims"}.get(
                       action, action)
         moment = _now(now)
@@ -2259,7 +2799,8 @@ def team_os(action: str = "snapshot", query: str = "",
                   "proposal": proposal, "stance": stance,
                   "argument": argument, "outcome": outcome,
                   "ref": ref, "depends_on": depends_on,
-                  "board": board, "claims": claims,
+                  "board": board, "base_board": base_board,
+                  "claims": claims,
                   "dry_run": dry_run,
                   "conflict_policy": conflict_policy,
                   "source": source,
@@ -2267,10 +2808,12 @@ def team_os(action: str = "snapshot", query: str = "",
                   "emit_successors": emit_successors,
                   "format": format, "max_items": max_items,
                   "ttl_seconds": ttl_seconds, "override": override}
+        if action == "sync_board" and diff_only:
+            params["dry_run"] = True
         if action == "plain":
             action, plain_params = _plain(query)
             params.update({k: v for k, v in plain_params.items()
-                           if v})
+                           if v or k == "dry_run"})
         store = _store_path(path)
         with _LOCK:
             if action in READ_ACTIONS:
@@ -2305,6 +2848,7 @@ def team_os(action: str = "snapshot", query: str = "",
                         result = _ACTIONS[action](state, params,
                                                   moment)
                     if not ((action in ("import_board",
+                                        "sync_board",
                                         "migrate_claims")
                              and params.get("dry_run") is True)
                             or (action == "render_board"
@@ -2338,9 +2882,11 @@ def register(registry: Any) -> None:
             "receipts, merge-train state with computed readiness, a "
             "pure-read snapshot, a writing status board that "
             "sweeps expiries and assigns every idle member a lane, "
-            "hash-verified board export/import, markdown/html/ascii "
+            "hash-verified board export/import, hash-verified live "
+            "board sync (three-way diff/merge, named conflicts, "
+            "never silent overwrite), markdown/html/ascii "
             "board rendering, and legacy claim "
-            "migration (import/migration require a named member "
+            "migration (import/sync/migration require a named member "
             "known to the board unless dry_run). "
             "Blocked and landed lanes emit parallel successor lanes "
             "in the same mutation, so idle waiting is structurally "
@@ -2374,7 +2920,8 @@ def register(registry: Any) -> None:
                         "team.decision-receipt", "team.merge-train",
                         "team.board-snapshot",
                         "team.claim-migration",
-                        "team.board-render"],
+                        "team.board-render",
+                        "team.board-sync"],
             "cost": ["local"],
             "latency": ["local"],
             "idempotency": "false",
@@ -2385,9 +2932,9 @@ def register(registry: Any) -> None:
                       "land|release|handover|propose|position|decide|"
                       "train_add|train_land|status|board|"
                       "export_board|render_board|import_board|"
-                      "migrate_claims (writes) | snapshot|train|"
-                      "verify|members|lanes|decisions (pure "
-                      "reads) | plain",
+                      "sync_board|migrate_claims (writes) | "
+                      "snapshot|train|verify|members|lanes|"
+                      "decisions (pure reads) | plain",
             "query": "str — plain words for action=plain",
             "member": "str — acting member name (required for "
                       "mutations; lane owner unless override)",
@@ -2415,12 +2962,21 @@ def register(registry: Any) -> None:
                         "train_land), recorded in the receipt",
             "board": "object|JSON — hash-verified board snapshot "
                      "(import_board)",
+            "board": "object|JSON — hash-verified remote board "
+                     "snapshot (import_board|sync_board|"
+                     "render_board)",
+            "base_board": "object|JSON — hash-verified common-"
+                          "ancestor snapshot for three-way "
+                          "sync_board diff/merge",
             "claims": "list|JSON — legacy claim records "
                       "(migrate_claims)",
-            "dry_run": "bool — plan import/migration without "
-                       "mutating the store",
-            "conflict_policy": "str — refuse|skip",
-            "source": "str — legacy board/source name",
+            "dry_run": "bool — plan import/sync/migration "
+                       "without mutating the store",
+            "conflict_policy": "str — refuse|skip (import/"
+                               "migration); refuse|skip|remote|"
+                               "local (sync_board, every "
+                               "resolution named)",
+            "source": "str — legacy board / sync source name",
             "create_members": "bool — create owners named by "
                               "migrated claims",
             "emit_successors": "bool — emit successors for "
@@ -2430,6 +2986,7 @@ def register(registry: Any) -> None:
                          "truncation named (render_board)",
         },
         examples=["status board", "who is idle", "export board",
+                  "diff board", "sync board dry run",
                   "render board as markdown",
                   "render board as html",
                   "claim ci queue audit for Striker",
@@ -2446,7 +3003,8 @@ def register(registry: Any) -> None:
                      proposal: str = "", stance: str = "",
                      argument: str = "", outcome: str = "",
                      ref: str = "", depends_on: Any = None,
-                     board: Any = None, claims: Any = None,
+                     board: Any = None, base_board: Any = None,
+                     claims: Any = None,
                      dry_run: bool = False,
                      conflict_policy: str = "refuse",
                      source: str = "", create_members: bool = True,
@@ -2463,7 +3021,8 @@ def register(registry: Any) -> None:
             evidence=evidence, reason=reason, to=to,
             decision=decision, proposal=proposal, stance=stance,
             argument=argument, outcome=outcome, ref=ref,
-            depends_on=depends_on, board=board, claims=claims,
+            depends_on=depends_on, board=board,
+            base_board=base_board, claims=claims,
             dry_run=dry_run, conflict_policy=conflict_policy,
             source=source, create_members=create_members,
             emit_successors=emit_successors, format=format,
