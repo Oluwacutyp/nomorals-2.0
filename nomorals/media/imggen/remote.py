@@ -7,16 +7,18 @@ The server side runs the exact production path — ``Studio.generate``
 with remote routing disabled — so there is one implementation of the
 render, not two.
 
-Trust model (same standing rule as ``GET /gpu/attest``): the endpoint
-is the owner's own Devon on a GPU host, and there is no shared secret
-between the two Devons yet, so ``POST /gpu/imggen`` is public like
-``/gpu/attest``. The guards are (a) the endpoint is only ever routed
-to after it *attests* its VRAM (``remote_available`` — an unattested
-endpoint clears no floor), (b) one render at a time on the server
-(the GPU is a bounded resource; a second render gets 429), and (c)
-the server binds loopback by default — do not expose it to the open
-internet without bearer <redacted> in front of it. A token-authenticated
-variant is the follow-up if the endpoint is ever internet-facing.
+Trust model: the endpoint is the owner's own Devon on a GPU host.
+Set the same ``NM_MEDIA_REMOTE_TOKEN`` (16+ characters) on both boxes
+and ``POST /gpu/imggen`` requires ``Authorization: Bearer <token>`` —
+the client sends it, the server verifies it constant-time before any
+validation or render, and a missing/wrong token answers 401. A
+configured-but-too-short token fails closed (503) rather than
+guessing. With no token configured the endpoint keeps its legacy
+loopback trust (public like ``/gpu/attest``): the guards are then
+(a) routing only after VRAM *attestation* (``remote_available``),
+(b) one render at a time (second render gets 429), and (c) loopback
+bind by default. Do not expose it beyond loopback/LAN without the
+token set. The token is never logged or echoed.
 
 Wire contract (``POST {url}/gpu/imggen``)::
 
@@ -36,6 +38,9 @@ reason; a render already in flight answers 429.
 from __future__ import annotations
 
 import base64
+import hmac
+import inspect
+import os
 from collections.abc import Mapping
 from typing import Any
 
@@ -52,8 +57,11 @@ __all__ = [
     "REMOTE_FAMILY",
     "REMOTE_TIMEOUT_S",
     "MAX_IMAGE_BYTES",
+    "REMOTE_TOKEN_ENV",
     "remote_available",
+    "remote_auth_headers",
     "remote_generate",
+    "verify_remote_authorization",
     "serve_render",
     "validate_render_params",
 ]
@@ -62,6 +70,54 @@ __all__ = [
 #: the shared bar — an endpoint that cannot clear it is not routed to,
 #: even though SD1.5 alone would run on less.
 REMOTE_FAMILY = "generating"
+
+#: Shared-secret env var for the remote-render endpoint. Set the same
+#: value (16+ characters) on the client box and the GPU host; unset
+#: keeps the legacy loopback-only trust model.
+REMOTE_TOKEN_ENV = "NM_MEDIA_REMOTE_TOKEN"
+REMOTE_TOKEN_MIN_LEN = 16
+
+
+def _remote_token() -> str:
+    return (os.environ.get(REMOTE_TOKEN_ENV) or "").strip()
+
+
+def remote_auth_headers() -> dict[str, str]:
+    """Client side: the Authorization header to send, or {} when no
+    token is configured. A too-short configured token raises — sending
+    a weak secret would silently downgrade the endpoint's guard."""
+    token = _remote_token()
+    if not token:
+        return {}
+    if len(token) < REMOTE_TOKEN_MIN_LEN:
+        raise ImgGenError(
+            f"{REMOTE_TOKEN_ENV} is set but shorter than "
+            f"{REMOTE_TOKEN_MIN_LEN} characters — refusing to send "
+            "a weak remote-render token")
+    return {"Authorization": f"Bearer {token}"}
+
+
+def verify_remote_authorization(authorization: str | None) -> str:
+    """Server side: classify an Authorization header value.
+
+    Returns ``"ok"`` (no token configured — legacy loopback trust —
+    or the presented bearer token matches, constant-time),
+    ``"unauthorized"`` (token configured, presented missing/wrong),
+    or ``"misconfigured"`` (token configured but too short — fail
+    closed, never fall back to public). The token value is never
+    returned or logged."""
+    token = _remote_token()
+    if not token:
+        return "ok"
+    if len(token) < REMOTE_TOKEN_MIN_LEN:
+        return "misconfigured"
+    presented = ""
+    value = authorization or ""
+    if value[:7].lower() == "bearer ":
+        presented = value[7:].strip()
+    if presented and hmac.compare_digest(presented, token):
+        return "ok"
+    return "unauthorized"
 
 #: A render plus a cold model load on the GPU host takes tens of
 #: seconds; 600 s is the generous bound. Past it the client times out
@@ -116,13 +172,14 @@ def remote_available() -> tuple[bool, str]:
     return True, ""
 
 
-def _default_post(url: str, payload: dict[str, Any]):  # type: ignore[no-untyped-def]
+def _default_post(url: str, payload: dict[str, Any],
+                  headers: dict[str, str] | None = None):  # type: ignore[no-untyped-def]
     """POST JSON to the endpoint. ``allow_private_ips`` because the GPU
     host is the owner's own box — a LAN address by definition, which
     the SSRF guard would otherwise refuse (same rule as attestation).
     """
     client = HttpClient(allow_private_ips=True, timeout=REMOTE_TIMEOUT_S)
-    return client.post_json(url, payload)
+    return client.post_json(url, payload, headers=headers or None)
 
 
 def remote_generate(
@@ -168,8 +225,27 @@ def remote_generate(
         if value is not None:
             payload[key] = value
     post = http_post or _default_post
+    headers = remote_auth_headers()
     try:
-        resp = post(f"{url}/gpu/imggen", payload)
+        # Injected test seams keep the historic (url, payload) shape;
+        # only a seam that declares headers (or **kwargs) receives the
+        # Authorization header. The real client always does.
+        try:
+            params = inspect.signature(post).parameters
+            accepts_headers = (
+                "headers" in params
+                or any(p.kind is inspect.Parameter.VAR_KEYWORD
+                       for p in params.values()))
+        except (TypeError, ValueError):
+            accepts_headers = False
+        if headers and accepts_headers:
+            resp = post(f"{url}/gpu/imggen", payload, headers=headers)
+        elif headers and http_post is not None:
+            raise ImgGenError(
+                "remote render token is configured but the injected "
+                "http_post seam cannot carry an Authorization header")
+        else:
+            resp = post(f"{url}/gpu/imggen", payload)
     except Exception as exc:  # noqa: BLE001 - every failure is ImgGenError
         raise ImgGenError(f"remote render request failed: {exc}") from exc
     if not resp.ok:

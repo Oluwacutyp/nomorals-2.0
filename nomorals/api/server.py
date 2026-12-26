@@ -905,24 +905,46 @@ class APIServer:
         @self.route("POST", "/gpu/imggen", public=True,
                    description="Text-to-image on this host's GPU for "
                                "another Devon whose own box cannot "
-                               "render (remote render routing — the "
-                               "client is the owner's own Devon; same "
-                               "trust model as /gpu/attest)")
+                               "render (remote render routing — bearer "
+                               "NM_MEDIA_REMOTE_TOKEN required when "
+                               "configured; legacy loopback trust "
+                               "otherwise)")
         def gpu_imggen(body: dict[str, Any],
-                       query: dict[str, str]) -> dict[str, Any]:
-            # Public like /gpu/attest — the rendering client is the
-            # owner's own Devon on another box, and there is no shared
-            # secret between the two yet. The guards are the one-render
-            # lock below and the attestation the client must pass
-            # before it ever routes here (an unattested endpoint is
-            # never routed to). The API server binds loopback by
-            # default; do not expose it to the open internet without
-            # bearer auth in front of it. The render runs the same
-            # Studio.generate the local /image command runs, with
-            # remote routing disabled — a forwarded request is never
-            # forwarded on.
+                       query: dict[str, str],
+                       headers: dict[str, str] | None = None) -> Any:
+            # public=True only skips the API principal check: this
+            # endpoint has its own shared-secret guard. When
+            # NM_MEDIA_REMOTE_TOKEN is set (same value on the client
+            # box), a matching Authorization: Bearer token is required
+            # — verified constant-time before body validation, the
+            # one-render lock, or any GPU work. Missing/wrong → 401;
+            # a configured-but-too-short token → 503 (fail closed,
+            # never silently public). Unset keeps the legacy loopback
+            # trust (attestation + one-render lock + loopback bind);
+            # do not expose beyond loopback/LAN without the token.
+            # The render runs Studio.generate with remote routing
+            # disabled — a forwarded request is never forwarded on.
             from ..media.imggen import ImgGenError
-            from ..media.imggen.remote import serve_render, validate_render_params
+            from ..media.imggen.remote import (
+                REMOTE_TOKEN_ENV,
+                serve_render,
+                validate_render_params,
+                verify_remote_authorization,
+            )
+
+            verdict = verify_remote_authorization(
+                (headers or {}).get("authorization", ""))
+            if verdict == "unauthorized":
+                return 401, {
+                    "error": "missing or invalid remote-render token",
+                    "kind": "Unauthorized",
+                }
+            if verdict == "misconfigured":
+                return 503, {
+                    "error": f"{REMOTE_TOKEN_ENV} is set but too "
+                             "short — remote render refused",
+                    "kind": "ServiceUnavailable",
+                }
 
             params = validate_render_params(body)
             prompt = params.pop("prompt")
