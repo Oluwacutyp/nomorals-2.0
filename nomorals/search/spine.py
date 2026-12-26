@@ -103,12 +103,15 @@ class SearchSpine:
         adapters: dict[str, SourceAdapter] | None = None,
         sources: list[str] | None = None,
         limit: int = 10,
+        audience: str | None = None,
         **kwargs: Any,
     ) -> SearchResponse:
         """Federated search with ``fusion="rrf"`` unless overridden.
 
         Delegates to :func:`nomorals.search.federated.federated_search`
         — the spine adds the default, it does not reimplement the path.
+        ``audience`` forwards verbatim; unspecified fails closed
+        there (restricted, private sources named skipped).
         """
         return _federated_search(
             query,
@@ -116,6 +119,7 @@ class SearchSpine:
             limit=limit,
             adapters=adapters,
             fusion=fusion or self.default_fusion,
+            audience=audience,
             **kwargs,
         )
 

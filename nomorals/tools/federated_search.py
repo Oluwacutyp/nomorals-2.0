@@ -23,6 +23,21 @@ from ..core.policy import Capability
 __all__ = ["register"]
 
 
+def _tool_audience(context: Any) -> str:
+    """Audience for a brain-tool federated search, from the turn's
+    ``context_scope`` (claim #16 layer 3 shape): private only when
+    the scope allows cross-chat reads (owner DM). Absent scope is
+    restricted — fail closed, model-supplied ``sources`` can never
+    widen it."""
+    loop_ctx = getattr(context, "loop_ctx", None) or {}
+    if not isinstance(loop_ctx, dict):
+        return "restricted"
+    scope = loop_ctx.get("context_scope")
+    if isinstance(scope, dict) and scope.get("allow_cross_chat"):
+        return "private"
+    return "restricted"
+
+
 def register(registry: Any) -> None:
     context = registry.context
 
@@ -35,8 +50,14 @@ def register(registry: Any) -> None:
             "list to narrow (e.g. 'memory,books' or 'web_tavily'); "
             "empty = all. fusion: legacy|rrf (empty = configured "
             "default). Returns hits with provenance plus which "
-            "sources were searched/skipped and why — never silent."),
-        capability=Capability.NET_OUT,
+            "sources were searched/skipped and why — never silent. "
+            "Restricted audiences (any room but the owner DM) get "
+            "public sources only; private sources are named "
+            "skipped audience_restricted."),
+        # Max of what it can reach: memory/docs/code/timeline are
+        # private stores, so NET_OUT alone was a capability lie
+        # (data_collection/execution hold NET_OUT, no MEM_READ).
+        capability=Capability.MEM_READ,
     )
     def federated_search_tool(query: str, *, sources: str = "",
                               limit: int = 10, fusion: str = "",
@@ -44,11 +65,18 @@ def register(registry: Any) -> None:
         from ..search.federated import federated_search
 
         names = [s.strip() for s in sources.split(",") if s.strip()] or None
+        audience = _tool_audience(context)
         resp = federated_search(
             query, context=context, sources=names,
             limit=limit if limit > 0 else 1_000_000,
-            fusion=fusion or None, parallel=parallel)
-        return resp.to_dict()
+            fusion=fusion or None, parallel=parallel,
+            audience=audience)
+        out = resp.to_dict()
+        if audience == "restricted":
+            out["restricted"] = True
+            out["audience"] = "public_sources_only"
+            out["code"] = "audience_restricted_public_sources_only"
+        return out
 
     @registry.register(
         "search_status",

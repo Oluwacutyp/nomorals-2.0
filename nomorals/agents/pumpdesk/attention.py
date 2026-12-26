@@ -97,7 +97,8 @@ def default_search_fn(context: Any) -> Callable:
             resp = federated_search(query, context=context,
                                     sources=["web_searxng", "web_ddgs", "web_tavily",
                                      "web_serper", "web_exa", "web_brave"],
-                                    limit=limit)
+                                    limit=limit,
+                                    audience="restricted")
             out = []
             for r in getattr(resp, "hits", []) or []:
                 prov = getattr(r, "provenance", {}) or {}

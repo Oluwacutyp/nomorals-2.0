@@ -216,7 +216,7 @@ class StackRunTests(unittest.TestCase):
         self.calls = []
         self.rt._control_status = lambda tail="": self.calls.append("status") or "STATUS-OK"
         self.rt._control_mood = lambda tail: self.calls.append(f"mood:{tail}") or f"MOOD:{tail}"
-        self.rt._control_search = lambda tail, mode=None, chat_key=None: (
+        self.rt._control_search = lambda tail, mode=None, chat_key=None, message=None: (
             self.calls.append(f"search:{tail}") or f"SEARCH:{tail}")
         self.rt._control_providers = lambda: self.calls.append("providers") or "PROVIDERS-OK"
 

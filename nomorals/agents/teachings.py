@@ -360,7 +360,8 @@ def _web_hunt(context: Any, query: str, limit: int = 5, *,
     from ..search.federated import federated_search
 
     resp = federated_search(query, context=context, limit=limit,
-                            deadline_s=deadline_s)
+                            deadline_s=deadline_s,
+                            audience="restricted")
     # NOTE: SearchResponse carries ``hits``, not ``results`` — reading
     # ``results`` here used to yield [] on every hunt, so the net feed
     # silently stocked nothing even when the search answered. Found by
