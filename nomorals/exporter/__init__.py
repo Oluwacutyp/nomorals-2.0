@@ -612,3 +612,18 @@ try:
                 "exporter_self_proof", "validate_examples"]
 except Exception:  # noqa: BLE001 — verbs stand alone without the organ
     pass
+
+# Parity query surface (Wave 252): one validated composition for
+# chat, brain, CLI and the HTTP endpoint. Imported last; failure to
+# load it must never break the export verbs themselves.
+try:
+    from .query import (  # noqa: E402,F401
+        EXPORTER_QUERY_ACTIONS,
+        exporter_is_write,
+        exporter_query,
+        format_exporter_query,
+    )
+    __all__ += ["EXPORTER_QUERY_ACTIONS", "exporter_is_write",
+                "exporter_query", "format_exporter_query"]
+except Exception:  # noqa: BLE001 — verbs stand alone without it
+    pass
