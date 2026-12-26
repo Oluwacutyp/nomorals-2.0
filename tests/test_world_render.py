@@ -4636,6 +4636,644 @@ class TestGalleryDeliveryAuditWatch(unittest.TestCase):
         self.assertFalse(out["published"])
 
 
+class TestGalleryDeliveryAuditWatchDelivery(
+        unittest.TestCase):
+    """Audit-watch delivery successor: deliver the
+    hash-verified delivery-audit-watch receipt through an
+    injected sender only."""
+
+    def _gallery(self, **kw):
+        kwargs = dict(action="gallery", scene=BALL_SCENE,
+                      frame_count=6, stride=20, fps=6,
+                      pixel_width=96, pixel_height=72,
+                      thumbnail_width=48, thumbnail_height=36,
+                      gallery_formats=["gif", "avi"],
+                      publish_title="drop gallery")
+        kwargs.update(kw)
+        out = world_render(**kwargs)
+        self.assertTrue(out["ok"], out)
+        return out
+
+    def _watch_receipt(self, fixture_live=False):
+        gallery = self._gallery()
+        watched = world_render(
+            action="gallery_audit_watch",
+            publish_packet=gallery["publish_packet"],
+            gallery_manifest=gallery["gallery_manifest"])
+        self.assertTrue(watched["ok"], watched)
+        spec = {"channel": "chat", "target_ref": "ops-room",
+                "label": "gallery watch"}
+        if fixture_live:
+            spec["fixture"] = True
+        acked = world_render(
+            action="gallery_audit_watch_deliver",
+            watch_receipt=watched["watch_receipt"],
+            delivery_spec=spec, delivery_authorize=True,
+            delivery_sender=lambda env: {"status": "ack"},
+            delivery_now=1000)
+        self.assertEqual(acked["status"], "acked")
+        receipt = acked["delivery_receipt"]
+        if fixture_live:
+            receipt = json.loads(json.dumps(receipt))
+            receipt["live"] = True
+        audit = world_render(
+            action="gallery_audit_watch_delivery_audit",
+            delivery_receipts=[receipt])
+        self.assertTrue(audit["ok"], audit)
+        out = world_render(
+            action="gallery_audit_watch_delivery_audit_"
+                   "watch",
+            delivery_audit_receipt=
+            audit["delivery_audit_receipt"],
+            delivery_audit_watch_label="nightly")
+        self.assertTrue(out["ok"], out)
+        return out["delivery_audit_watch_receipt"]
+
+    def _deliver(self, watch, **kw):
+        kwargs = dict(
+            action="gallery_audit_watch_delivery_audit_"
+                   "watch_deliver",
+            delivery_audit_watch_receipt=watch,
+            delivery_spec={"channel": "pager",
+                           "target_ref": "oncall-primary",
+                           "label": "audit watch",
+                           "min_severity": "info"})
+        kwargs.update(kw)
+        return world_render(**kwargs)
+
+    def _verify(self, receipt, **kw):
+        return world_render(
+            action="gallery_audit_watch_delivery_audit_"
+                   "watch_delivery_verify",
+            delivery_audit_watch_delivery_receipt=receipt,
+            **kw)
+
+    def test_planned_acked_verify_cross_bound(self):
+        watch = self._watch_receipt()
+        planned = self._deliver(watch, delivery_now=2000)
+        self.assertTrue(planned["ok"], planned)
+        self.assertEqual(planned["status"], "planned")
+        self.assertEqual(planned["reason"], "not_authorized")
+        self.assertEqual(
+            planned["classification"]["events"], ["baseline"])
+        self.assertEqual(
+            planned["classification"]["severity"], "low")
+        self.assertNotIn(
+            "oncall-primary", json.dumps(planned))
+        receipt = planned[
+            "delivery_audit_watch_delivery_receipt"]
+        self.assertEqual(
+            receipt["kind"],
+            "world-gallery-audit-watch-delivery-audit-"
+            "watch-delivery/1")
+        self.assertFalse(receipt["live"])
+        self.assertFalse(receipt["deployed"])
+        self.assertFalse(receipt["published"])
+        verified = self._verify(receipt)
+        self.assertTrue(verified["valid"], verified)
+        verified = self._verify(
+            receipt, delivery_audit_watch_receipt=watch)
+        self.assertTrue(verified["valid"], verified)
+        # Authorized + injected sender: acked, envelope
+        # carries the raw target only to the sender.
+        seen = []
+
+        def sender(env):
+            seen.append(env)
+            return {"status": "ack", "ack_ref": "msg-1"}
+
+        acked = self._deliver(
+            watch, delivery_authorize=True,
+            delivery_sender=sender, delivery_now=2000)
+        self.assertEqual(acked["status"], "acked")
+        self.assertEqual(seen[0]["target_ref"],
+                         "oncall-primary")
+        self.assertEqual(seen[0]["primary_event"],
+                         "baseline")
+        self.assertTrue(seen[0]["ack_is_not_fixed"])
+        self.assertFalse(seen[0]["deployed"])
+        self.assertNotIn("oncall-primary", json.dumps(acked))
+        self.assertNotIn("msg-1", json.dumps(acked))
+        verified = self._verify(
+            acked["delivery_audit_watch_delivery_receipt"],
+            delivery_audit_watch_receipt=watch)
+        self.assertTrue(verified["valid"], verified)
+        # Wrapped + JSON-text forms ride the same seam.
+        wrapped = self._deliver(
+            {"delivery_audit_watch_receipt": watch},
+            delivery_now=2000)
+        self.assertEqual(wrapped["status"], "planned")
+        as_text = self._deliver(json.dumps(watch),
+                                delivery_now=2000)
+        self.assertEqual(as_text["status"], "planned")
+
+    def test_tampered_watch_rung_down_prior_carried(self):
+        watch = self._watch_receipt()
+        acked = self._deliver(
+            watch, delivery_authorize=True,
+            delivery_sender=lambda env: {"status": "ack"},
+            delivery_now=2000)
+        prior = acked["delivery_audit_watch_delivery_receipt"]
+        tampered = json.loads(json.dumps(watch))
+        tampered["primary_event"] = "no_change"
+        calls = []
+        out = self._deliver(
+            tampered, delivery_authorize=True,
+            delivery_sender=lambda env: calls.append(env),
+            prior_delivery=prior, delivery_now=3000)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["status"], "rung_down")
+        self.assertEqual(out["reason"],
+                         "watch_receipt_unverifiable")
+        self.assertEqual(calls, [])
+        receipt = out["delivery_audit_watch_delivery_receipt"]
+        self.assertEqual(
+            receipt["carried_prior_delivery_hash"],
+            prior["delivery_audit_watch_delivery_hash"])
+        self.assertIsNone(receipt["classification"])
+        self.assertTrue(self._verify(receipt)["valid"])
+        # Missing watch receipt is rung_down, never clean.
+        missing = self._deliver(None)
+        self.assertEqual(missing["status"], "rung_down")
+        # Missing delivery receipt verify is rung_down.
+        verified = self._verify(None)
+        self.assertEqual(verified["status"], "rung_down")
+        self.assertFalse(verified["valid"])
+        self.assertFalse(verified["published"])
+        # Tampered prior refuses named, never dedupes.
+        bad_prior = json.loads(json.dumps(prior))
+        bad_prior["status"] = "planned"
+        refused = self._deliver(watch,
+                                prior_delivery=bad_prior)
+        self.assertFalse(refused["ok"])
+        self.assertIn("prior_delivery", refused["error"])
+
+    def test_strict_authorize_spec_and_secret_refusal(self):
+        watch = self._watch_receipt()
+        for authorize in ("yes", 1, []):
+            out = self._deliver(
+                watch, delivery_authorize=authorize)
+            self.assertFalse(out["ok"])
+            self.assertIn("strict boolean", out["error"])
+        out = self._deliver(
+            watch, delivery_spec={
+                "channel": "sms", "target_ref": "x"})
+        self.assertFalse(out["ok"])
+        self.assertIn("allowlist", out["error"])
+        for spec in (
+                {"channel": "log", "target_ref": "x",
+                 "max_attempts": 6},
+                {"channel": "log", "target_ref": "x",
+                 "max_attempts": True},
+                {"channel": "log", "target_ref": "x",
+                 "cooldown_seconds": 86_401},
+                {"channel": "log", "target_ref": "x",
+                 "min_severity": "urgent"},
+                {"channel": "log", "target_ref": "x",
+                 "fixture": "yes"},
+                {"channel": "log", "target_ref": "x",
+                 "surprise": 1},
+                {"targets": [
+                    {"channel": "log",
+                     "target_ref": "x"}] * 9}):
+            out = self._deliver(watch, delivery_spec=spec)
+            self.assertFalse(out["ok"], spec)
+        # Secret/path input refuses with no echo.
+        for spec, needle in (
+                ({"channel": "webhook",
+                  "target_ref": "token=hunter2secret"},
+                 "hunter2secret"),
+                ({"channel": "log", "target_ref": "x",
+                  "label": "/etc/passwd"}, "/etc/passwd")):
+            out = self._deliver(watch, delivery_spec=spec)
+            self.assertFalse(out["ok"])
+            self.assertNotIn(needle, json.dumps(out))
+        poisoned = json.loads(json.dumps(watch))
+        poisoned["api_key"] = "hunter2secret"
+        out = self._deliver(poisoned)
+        self.assertFalse(out["ok"])
+        self.assertNotIn("hunter2secret", json.dumps(out))
+        # Non-callable sender refuses named.
+        out = self._deliver(watch, delivery_sender="send!")
+        self.assertFalse(out["ok"])
+        self.assertIn("no built-in send", out["error"])
+
+    def test_severity_gate_dedupe_cooldown_forged_exempt(self):
+        watch = self._watch_receipt()
+        gated = self._deliver(
+            watch, delivery_spec={
+                "channel": "log", "target_ref": "audit-log",
+                "min_severity": "high"},
+            delivery_authorize=True,
+            delivery_sender=lambda env: {"status": "ack"})
+        self.assertEqual(gated["status"], "suppressed")
+        self.assertEqual(gated["reason"],
+                         "below_min_severity")
+        self.assertTrue(self._verify(
+            gated["delivery_audit_watch_delivery_receipt"]
+        )["valid"])
+        acked = self._deliver(
+            watch, delivery_authorize=True,
+            delivery_sender=lambda env: {"status": "ack"},
+            delivery_now=2000)
+        prior = acked["delivery_audit_watch_delivery_receipt"]
+        calls = []
+        suppressed = self._deliver(
+            watch, delivery_authorize=True,
+            delivery_sender=lambda env: calls.append(env),
+            prior_delivery=prior, delivery_now=2100)
+        self.assertEqual(suppressed["status"], "suppressed")
+        self.assertEqual(suppressed["reason"],
+                         "dedupe_cooldown")
+        self.assertEqual(calls, [])
+        # Cooldown expiry (default 3600s) delivers again;
+        # spec change is named.
+        again = self._deliver(
+            watch, delivery_authorize=True,
+            delivery_sender=lambda env: {"status": "ack"},
+            prior_delivery=prior, delivery_now=6000)
+        self.assertEqual(again["status"], "acked")
+        self.assertFalse(again["spec_changed"])
+        changed = self._deliver(
+            watch, delivery_spec={
+                "channel": "email",
+                "target_ref": "ops@example.invalid",
+                "min_severity": "info"},
+            delivery_authorize=True,
+            delivery_sender=lambda env: {"status": "ack"},
+            prior_delivery=prior, delivery_now=6000)
+        self.assertEqual(changed["status"], "acked")
+        self.assertTrue(changed["spec_changed"])
+        # Standing fixture_as_live forged claim alarms
+        # every poll: dedupe-exempt even inside cooldown.
+        forged_watch = self._watch_receipt(
+            fixture_live=True)
+        self.assertIn("fixture_as_live",
+                      forged_watch["event_names"])
+        first = self._deliver(
+            forged_watch, delivery_authorize=True,
+            delivery_sender=lambda env: {"status": "ack"},
+            delivery_now=2000)
+        self.assertEqual(first["status"], "acked")
+        self.assertTrue(
+            first["classification"]["forged_claim"])
+        second = self._deliver(
+            forged_watch, delivery_authorize=True,
+            delivery_sender=lambda env: {"status": "ack"},
+            prior_delivery=first[
+                "delivery_audit_watch_delivery_receipt"],
+            delivery_now=2010)
+        self.assertEqual(second["status"], "acked")
+        receipt = second[
+            "delivery_audit_watch_delivery_receipt"]
+        self.assertTrue(receipt["forged_dedupe_exempt"])
+        self.assertTrue(self._verify(
+            receipt,
+            delivery_audit_watch_receipt=forged_watch
+        )["valid"])
+
+    def test_retry_partial_dead_letter_fixture_no_sender(self):
+        watch = self._watch_receipt()
+        # Authorized but no sender: rung_down named (the
+        # tool/endpoint surface plans only).
+        out = self._deliver(watch, delivery_authorize=True)
+        self.assertEqual(out["status"], "rung_down")
+        self.assertEqual(out["reason"], "no_sender_injected")
+        # Nack (retryable) then ack inside bounded retry.
+        replies = iter([
+            {"status": "nack", "retryable": True},
+            {"status": "ack"}])
+        out = self._deliver(
+            watch, delivery_authorize=True,
+            delivery_sender=lambda env: next(replies))
+        self.assertEqual(out["status"], "acked")
+        self.assertEqual(len(out["attempts"]), 2)
+        self.assertEqual(
+            out["attempts"][1]["prev_attempt_hash"],
+            out["attempts"][0]["attempt_hash"])
+        # Multi-target partial: one ack, one dead-letter.
+        def sender(env):
+            if env["channel"] == "chat":
+                return {"status": "ack"}
+            return {"status": "nack", "retryable": False}
+
+        out = self._deliver(
+            watch, delivery_spec={
+                "targets": [
+                    {"channel": "chat",
+                     "target_ref": "ops-room"},
+                    {"channel": "pager",
+                     "target_ref": "oncall-primary"}],
+                "min_severity": "info"},
+            delivery_authorize=True, delivery_sender=sender)
+        self.assertEqual(out["status"], "partial")
+        receipt = out["delivery_audit_watch_delivery_receipt"]
+        self.assertEqual(
+            [row["status"]
+             for row in receipt["target_statuses"]],
+            ["acked", "dead_letter"])
+        self.assertTrue(self._verify(receipt)["valid"])
+        # Retry exhaustion and sender exception both
+        # dead-letter named, never rounded up.
+        out = self._deliver(
+            watch, delivery_spec={
+                "channel": "log", "target_ref": "audit-log",
+                "min_severity": "info", "max_attempts": 2},
+            delivery_authorize=True,
+            delivery_sender=lambda env: {
+                "status": "fail", "retryable": True})
+        self.assertEqual(out["status"], "dead_letter")
+        self.assertEqual(len(out["attempts"]), 2)
+
+        def boom(env):
+            raise RuntimeError("sender down")
+
+        out = self._deliver(
+            watch, delivery_spec={
+                "channel": "log", "target_ref": "audit-log",
+                "min_severity": "info", "max_attempts": 1},
+            delivery_authorize=True, delivery_sender=boom)
+        self.assertEqual(out["status"], "dead_letter")
+        # Fixture sender ack is never live.
+        out = self._deliver(
+            watch, delivery_spec={
+                "channel": "log", "target_ref": "audit-log",
+                "min_severity": "info", "fixture": True},
+            delivery_authorize=True,
+            delivery_sender=lambda env: {"status": "ack"})
+        self.assertEqual(out["status"], "acked")
+        self.assertEqual(out["reason"],
+                         "fixture_sender_ack_not_live")
+        self.assertTrue(out["fixture"])
+        self.assertFalse(out["live"])
+        self.assertTrue(self._verify(
+            out["delivery_audit_watch_delivery_receipt"]
+        )["valid"])
+
+    def test_verify_rederives_and_refuses_forgery(self):
+        watch = self._watch_receipt()
+        acked = self._deliver(
+            watch, delivery_authorize=True,
+            delivery_sender=lambda env: {"status": "ack"},
+            delivery_now=2000)
+        receipt = acked[
+            "delivery_audit_watch_delivery_receipt"]
+
+        def rehash(row):
+            core = {k: v for k, v in row.items()
+                    if k != "delivery_audit_watch_"
+                            "delivery_hash"}
+            row["delivery_audit_watch_delivery_hash"] = \
+                _hash(core)
+            return row
+
+        tampered = json.loads(json.dumps(receipt))
+        tampered["status"] = "planned"
+        verified = self._verify(tampered)
+        self.assertFalse(verified["valid"])
+        self.assertIn(
+            "delivery_audit_watch_delivery_hash_mismatch",
+            verified["findings"])
+        # Rehashed forgeries still fail re-derivation.
+        for mutate, finding in (
+                (lambda r: r.update(deployed=True),
+                 "deployed_claim_forged"),
+                (lambda r: r.update(live=True),
+                 "live_claim_forged"),
+                (lambda r: r.update(fixed=True),
+                 "unknown_field_present"),
+                (lambda r: r["classification"].update(
+                    severity="critical"),
+                 "severity_mismatch"),
+                (lambda r: r.update(status="dead_letter"),
+                 "status_inconsistent_with_attempts"),
+                (lambda r: r["spec"].update(
+                    min_severity="critical"),
+                 "spec_seal_mismatch")):
+            forged = json.loads(json.dumps(receipt))
+            mutate(forged)
+            forged = rehash(forged)
+            verified = self._verify(forged)
+            self.assertFalse(verified["valid"], finding)
+            self.assertIn(finding, verified["findings"])
+        # Cross-binding a different watch receipt fails.
+        other = self._watch_receipt(fixture_live=True)
+        verified = self._verify(
+            receipt, delivery_audit_watch_receipt=other)
+        self.assertFalse(verified["valid"])
+        self.assertIn("watch_hash_mismatch",
+                      verified["findings"])
+
+    def test_plain_describe_register_endpoint(self):
+        self.assertEqual(
+            parse_ask("deliver gallery delivery audit "
+                      "watch")["action"],
+            "gallery_audit_watch_delivery_audit_watch_"
+            "deliver")
+        self.assertEqual(
+            parse_ask("verify gallery delivery audit "
+                      "watch delivery")["action"],
+            "gallery_audit_watch_delivery_audit_watch_"
+            "delivery_verify")
+        # Existing phrases keep their actions.
+        self.assertEqual(
+            parse_ask("deliver gallery audit watch")[
+                "action"], "gallery_audit_watch_deliver")
+        self.assertEqual(
+            parse_ask("watch gallery delivery audit")[
+                "action"],
+            "gallery_audit_watch_delivery_audit_watch")
+        described = world_render(action="describe")
+        for action in (
+                "gallery_audit_watch_delivery_audit_watch_"
+                "deliver",
+                "gallery_audit_watch_delivery_audit_watch_"
+                "delivery_verify"):
+            self.assertIn(action, described["actions"])
+        self.assertIn(
+            "gallery_audit_watch_delivery_audit_watch_"
+            "delivery", described["contracts"])
+        self.assertEqual(
+            described["caps"][
+                "delivery_audit_watch_delivery_channels"],
+            ["webhook", "email", "chat", "log", "pager"])
+        # Inapplicable params refuse named.
+        watch = self._watch_receipt()
+        out = world_render(
+            action="gallery_audit_watch_delivery_audit_"
+                   "watch",
+            delivery_audit_watch_delivery_receipt={})
+        self.assertFalse(out["ok"])
+        out = world_render(
+            action="gallery_audit_watch_delivery_audit_"
+                   "watch_verify",
+            delivery_spec={"channel": "log",
+                           "target_ref": "audit-log"})
+        self.assertFalse(out["ok"])
+        # Plain words plan only (no sender injected).
+        out = world_render(
+            action="ask",
+            text="deliver gallery delivery audit watch",
+            delivery_audit_watch_receipt=watch,
+            delivery_spec={"channel": "log",
+                           "target_ref": "audit-log",
+                           "min_severity": "info"})
+        self.assertEqual(out["status"], "planned")
+        self.assertFalse(out["published"])
+        import pathlib
+        endpoint = pathlib.Path(
+            "nomorals/api/devon_endpoints.py").read_text()
+        self.assertIn(
+            "delivery_audit_watch_delivery_receipt=",
+            endpoint)
+        from nomorals.api.devon_endpoints import (
+            DevonEndpoints, HttpError)
+        handler = DevonEndpoints.__new__(DevonEndpoints)
+
+        class FakeRequest:
+            def __init__(self, command, query, body=None):
+                self.query = query
+                self.handler = type(
+                    "H", (), {"command": command})
+                self._body = body or {}
+
+            def json(self):
+                return self._body
+
+        # POST deliver plans only; POST verify re-derives.
+        status, _ctype, payload = \
+            handler.h_devon_world_render(FakeRequest(
+                "POST", {}, {
+                    "action":
+                        "gallery_audit_watch_delivery_"
+                        "audit_watch_deliver",
+                    "delivery_audit_watch_receipt": watch,
+                    "delivery_spec": {
+                        "channel": "log",
+                        "target_ref": "audit-log",
+                        "min_severity": "info"},
+                    "delivery_authorize": True}))
+        self.assertEqual(status, 200)
+        out = json.loads(payload)
+        self.assertEqual(out["status"], "rung_down")
+        self.assertEqual(out["reason"],
+                         "no_sender_injected")
+        self.assertFalse(out["published"])
+        status, _ctype, payload = \
+            handler.h_devon_world_render(FakeRequest(
+                "POST", {}, {
+                    "action":
+                        "gallery_audit_watch_delivery_"
+                        "audit_watch_delivery_verify",
+                    "delivery_audit_watch_delivery_"
+                    "receipt": out[
+                        "delivery_audit_watch_delivery_"
+                        "receipt"],
+                    "delivery_audit_watch_receipt": watch}))
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(payload)["valid"])
+        # GET verify pure-read rung_down; GET deliver and
+        # payloads on GET refused POST-only.
+        status, _ctype, payload = \
+            handler.h_devon_world_render(FakeRequest(
+                "GET", {"action":
+                        "gallery_audit_watch_delivery_"
+                        "audit_watch_delivery_verify"}))
+        self.assertEqual(status, 200)
+        pure = json.loads(payload)
+        self.assertEqual(pure["status"], "rung_down")
+        self.assertFalse(pure["valid"])
+        for query in (
+                {"action":
+                 "gallery_audit_watch_delivery_audit_"
+                 "watch_deliver"},
+                {"action":
+                 "gallery_audit_watch_delivery_audit_"
+                 "watch_delivery_verify",
+                 "delivery_audit_watch_delivery_"
+                 "receipt": "{}"},
+                {"action":
+                 "gallery_audit_watch_delivery_audit_"
+                 "watch_deliver",
+                 "delivery_audit_watch_receipt": "{}"}):
+            with self.assertRaises(HttpError) as caught:
+                handler.h_devon_world_render(
+                    FakeRequest("GET", query))
+            self.assertEqual(caught.exception.status, 400)
+            self.assertIn("POST-only",
+                          caught.exception.message)
+        # Truthy authorize over POST refuses strict.
+        with self.assertRaises(HttpError) as caught:
+            handler.h_devon_world_render(FakeRequest(
+                "POST", {}, {
+                    "action":
+                        "gallery_audit_watch_delivery_"
+                        "audit_watch_deliver",
+                    "delivery_audit_watch_receipt": watch,
+                    "delivery_authorize": "yes"}))
+        self.assertEqual(caught.exception.status, 400)
+        # Register parity: MEM_READ, params, graph output,
+        # tool function plans from JSON strings.
+        captured = {}
+
+        class Registry:
+            def register(self, name, **kw):
+                captured.update(kw)
+                captured["name"] = name
+
+                def deco(fn):
+                    captured["func"] = fn
+                    return fn
+                return deco
+
+        import enum
+        import sys
+        import types
+        policy = types.ModuleType("nomorals.core.policy")
+        policy.Capability = enum.Enum(
+            "Capability", ["MEDIA", "MEM_READ"])
+        core = types.ModuleType("nomorals.core")
+        core.policy = policy
+        saved = {name: sys.modules.get(name) for name in
+                 ("nomorals.core", "nomorals.core.policy")}
+        sys.modules["nomorals.core"] = core
+        sys.modules["nomorals.core.policy"] = policy
+        try:
+            kernel.register(Registry())
+        finally:
+            for name, module in saved.items():
+                if module is None:
+                    sys.modules.pop(name, None)
+                else:
+                    sys.modules[name] = module
+        for action in (
+                "gallery_audit_watch_delivery_audit_watch_"
+                "deliver",
+                "gallery_audit_watch_delivery_audit_watch_"
+                "delivery_verify"):
+            self.assertEqual(
+                captured["action_capabilities"][action].name,
+                "MEM_READ")
+        self.assertIn(
+            "delivery_audit_watch_delivery_receipt",
+            captured["parameters"])
+        self.assertIn(
+            "render.gallery_audit_watch_delivery_audit_"
+            "watch_delivery_receipt",
+            captured["metadata"]["graph"]["outputs"])
+        out = captured["func"](
+            action="gallery_audit_watch_delivery_audit_"
+                   "watch_deliver",
+            delivery_audit_watch_receipt=json.dumps(watch),
+            delivery_spec=json.dumps({
+                "channel": "log",
+                "target_ref": "audit-log",
+                "min_severity": "info"}),
+            delivery_authorize=True)
+        self.assertEqual(out["status"], "rung_down")
+        self.assertFalse(out["published"])
+
+
 
 if __name__ == "__main__":
     unittest.main()
