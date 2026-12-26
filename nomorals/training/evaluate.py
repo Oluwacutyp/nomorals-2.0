@@ -92,6 +92,12 @@ def _unit(value: Any) -> float | None:
 def wilson_interval(passed: int, total: int, *, z: float = 1.96) -> dict[str, Any]:
     """Wilson score interval for a pass rate — the uncertainty a bare
     3/4 = 0.75 hides. Empty evidence is ``None`` bounds, never 0 or 1."""
+    if isinstance(passed, bool) or isinstance(total, bool) \
+            or not isinstance(passed, int) \
+            or not isinstance(total, int) or passed < 0 \
+            or total < 0 or passed > total:
+        raise ValueError("passed/total must be whole numbers "
+                         "with 0 <= passed <= total")
     if total <= 0:
         return {"passed": 0, "total": 0, "rate": None,
                 "low": None, "high": None, "verified": False}

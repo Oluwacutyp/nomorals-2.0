@@ -64,9 +64,9 @@ DEPARTMENT = "training"
 SCHEMA = "training-department/1"
 ENV_WORKERS = "NM_TRAINING_WORKERS"
 
-MODULES = ('__init__', 'backends/__init__', 'backends/axolotl', 'backends/base', 'backends/llama_factory', 'backends/mlx', 'backends/native', 'backends/unsloth', 'brain_tools', 'caps', 'checkpoints', 'collect', 'conditioning/__init__', 'conditioning/attribution', 'conditioning/buckets', 'conditioning/cli', 'conditioning/configs', 'conditioning/constants', 'conditioning/encoders', 'conditioning/errors', 'conditioning/formats', 'conditioning/frames', 'conditioning/parity', 'conditioning/precompute', 'conditioning/precomputed', 'continual', 'continual_driver', 'dataset', 'distill_driver', 'distillation', 'evaluate', 'export', 'finetune', 'free_datasets', 'liger', 'policy', 'preference', 'preprocess', 'quick', 'registry', 'run_plan', 'style', 'tokenize', 'trainer', 'department')
+MODULES = ('__init__', 'backends/__init__', 'backends/axolotl', 'backends/base', 'backends/llama_factory', 'backends/mlx', 'backends/native', 'backends/unsloth', 'brain_tools', 'caps', 'checkpoints', 'collect', 'conditioning/__init__', 'conditioning/attribution', 'conditioning/buckets', 'conditioning/cli', 'conditioning/configs', 'conditioning/constants', 'conditioning/encoders', 'conditioning/errors', 'conditioning/formats', 'conditioning/frames', 'conditioning/parity', 'conditioning/precompute', 'conditioning/precomputed', 'continual', 'continual_driver', 'dataset', 'distill_driver', 'distillation', 'evaluate', 'export', 'finetune', 'free_datasets', 'liger', 'policy', 'preference', 'preprocess', 'quick', 'registry', 'run_plan', 'style', 'tokenize', 'trainer', 'department', 'query', '__main__')
 
-CAPABILITIES = ('collection', 'dataset_registry', 'preprocess_dedupe', 'leakage_guard', 'tokenize', 'native_training', 'external_backends', 'conditioning', 'evaluation', 'promotion_gate', 'preference_learning', 'distillation', 'continual_learning', 'retraining_policy', 'checkpoints_export', 'quick_training', 'run_planning', 'brain_tools', 'parallel_pipeline', 'learning', 'metrics', 'doctor')
+CAPABILITIES = ('collection', 'dataset_registry', 'preprocess_dedupe', 'leakage_guard', 'tokenize', 'native_training', 'external_backends', 'conditioning', 'evaluation', 'promotion_gate', 'preference_learning', 'distillation', 'continual_learning', 'retraining_policy', 'checkpoints_export', 'quick_training', 'run_planning', 'brain_tools', 'parallel_pipeline', 'learning', 'metrics', 'doctor', 'parity_query')
 
 PROFILE_KINDS = ("embedded", "termux", "mobile", "vps", "pc", "workstation")
 _PROFILE_WORKERS = {"embedded": 2, "termux": 4, "mobile": 4,
@@ -146,6 +146,8 @@ SPECIALISTS: tuple[Specialist, ...] = (
           'Brain-facing training tool surface.'),
     _spec('style', 'style', ('metrics',), 'nomorals.training.style.render_gate_report',
           'Run/eval/gate/policy report rendering.'),
+    _spec('parity-query', 'query', ('parity_query',), 'nomorals.training.query.training_query',
+          'One validated parity surface: catalog counts create nothing, caller content tenant+owner scoped, corrupt/symlinked store refused never emptied.'),
     _spec('department', 'department', ('parallel_pipeline', 'learning', 'metrics', 'doctor'), 'nomorals.training.department.run_training_department',
           'This corporation: lanes, learning, health/QA, standalone proof.'),
 )
@@ -177,12 +179,14 @@ def specialist_registry() -> dict[str, Any]:
         "modules": list(MODULES),
         "uncovered_modules": [m for m in MODULES if not any(
             m == u or m.startswith(u + "/") for u in units)
-            and not m.endswith("__init__")],
+            and not m.endswith("__init__") and m != "__main__"],
     }
 
 
 def training_sizing(profile_kind: str = "") -> dict[str, Any]:
     """Lane widths adapt; capabilities never do. Owner pins unlimited."""
+    if profile_kind is not None and not isinstance(profile_kind, str):
+        raise ValueError("profile_kind must be a string")
     kind = (profile_kind or "").strip().lower()
     workers = _PROFILE_WORKERS.get(kind, 8)
     source = f"profile:{kind}" if kind in _PROFILE_WORKERS else "default"
@@ -282,6 +286,21 @@ def record_training_outcome(action: str, success: bool, *,
                           latency_ms: float | None = None,
                           status: str | None = None) -> dict[str, Any]:
     """Record one outcome, success AND failure, under its true label."""
+    if not isinstance(action, str) or not action.strip():
+        raise ValueError("action must be a non-empty string")
+    if not isinstance(success, bool):
+        raise ValueError("success must be a boolean")
+    if detail is not None and not isinstance(detail, str):
+        raise ValueError("detail must be a string")
+    if latency_ms is not None and (
+            isinstance(latency_ms, bool)
+            or not isinstance(latency_ms, (int, float))
+            or latency_ms != latency_ms
+            or latency_ms in (float("inf"), float("-inf"))
+            or latency_ms < 0):
+        raise ValueError("latency_ms must be a number >= 0")
+    if status is not None and not isinstance(status, str):
+        raise ValueError("status must be a string")
     label = status or ("success" if success else "failure")
     _METRICS.record(action, success, latency_ms=latency_ms, label=label)
     if not _learning_enabled():
@@ -352,6 +371,10 @@ def run_parallel(items: Sequence[Any],
 
     One item's failure is its own row (true label recorded); it never
     cancels or queues behind the rest."""
+    if isinstance(items, (str, bytes, dict)) or items is None:
+        raise ValueError(
+            "items must be a list (a bare string is never "
+            "char-split)")
     items = list(items)
     pipe = TrainingPipeline(workers=workers)
     started = time.monotonic()
@@ -495,6 +518,14 @@ def self_test() -> dict[str, Any]:
 def speed_proof(items: int = 24, *, workers: int = 8,
                 delay_s: float = 0.05) -> dict[str, Any]:
     """Parallel vs serial on identical machinery-only work."""
+    if isinstance(items, bool) or not isinstance(items, int) \
+            or items < 1:
+        raise ValueError(
+            "items must be a whole number >= 1 (0 is named, "
+            "never defaulted)")
+    if isinstance(delay_s, bool) or not isinstance(
+            delay_s, (int, float)) or delay_s < 0:
+        raise ValueError("delay_s must be a number >= 0")
     def work(i: int) -> int:
         time.sleep(delay_s)
         return i
@@ -542,6 +573,25 @@ def demo() -> dict[str, Any]:
 def run_training_department(action: str, args: str = "",
                           **kwargs: Any) -> dict[str, Any]:
     """One surface for CLI/cmdline/registry wiring (reported spec)."""
+    if action is not None and not isinstance(action, str):
+        return {"department": DEPARTMENT, "ok": False,
+                "error_kind": "bad_input",
+                "error": "action must be a string"}
+    if args is not None and not isinstance(args, str):
+        return {"department": DEPARTMENT, "ok": False,
+                "error_kind": "bad_input",
+                "error": "args must be a string"}
+    _act = (action or "status").strip().lower().replace("-", "_")
+    if _act not in ("status", "health", "doctor", "metrics",
+                    "learning", "qa", "demo", "specialists",
+                    "capabilities"):
+        from .query import TRAINING_QUERY_ACTIONS, training_query
+        if _act in TRAINING_QUERY_ACTIONS:
+            kwargs.setdefault("tenant_id", "local-tool")
+            kwargs.setdefault("owner_id", "owner")
+            if args and "text" not in kwargs:
+                kwargs["text"] = args
+            return training_query(_act, **kwargs)
     action = (action or "status").strip().lower().replace("_", "-")
     table: dict[str, Callable[[], dict[str, Any]]] = {
         "status": department_status, "health": health,
