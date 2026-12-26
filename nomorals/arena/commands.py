@@ -304,8 +304,12 @@ def dispatch_menu_reply(arena: Any, tenant: str, member: str,
         return {"ok": False, "command": None, "result": opened,
                 "reply": _reply(None, opened), "notify": []}
     if opened.get("opened_menu"):
+        # Submenu open, or a pagination nav walk re-rendering
+        # the same menu's next/previous page (menu_page set):
+        # either way the render is the reply, no leaf runs.
         return {"ok": True, "command": None,
                 "opened_menu": opened["opened_menu"],
+                "menu_page": opened.get("menu_page"),
                 "result": opened,
                 "reply": opened.get("numbered") or "",
                 "notify": []}
