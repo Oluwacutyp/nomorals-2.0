@@ -66,6 +66,7 @@ on:
       - tests/test_scp_audit_watch_of_delivery_pr865.py
       - tests/test_scp_delivery_of_audit_watch_pr875.py
       - tests/test_scp_audit_watch_of_delivery_pr889.py
+      - tests/test_scp_delivery_of_audit_watch_pr897.py
       - tests/test_temp_comms.py
       - tests/test_temp_comms.py
       - tests/test_sports.py
@@ -140,6 +141,7 @@ on:
       - tests/test_scp_audit_watch_of_delivery_pr865.py
       - tests/test_scp_delivery_of_audit_watch_pr875.py
       - tests/test_scp_audit_watch_of_delivery_pr889.py
+      - tests/test_scp_delivery_of_audit_watch_pr897.py
       - tests/test_temp_comms.py
       - tests/test_sports.py
       - tests/test_devon_endpoint_honesty.py
