@@ -2463,16 +2463,26 @@ def _link_redeem(player, actor, target, query, scope, op_id,
             return _err("refused", "link code refused — "
                         "attempts capped, code not echoed")
         del state["link_challenges"][f"{lk}|{hk}"]
-        links[hk] = {"canonical": lk, "proof": "code_both_sides",
+        links[hk] = {"canonical": lk, "proof": "operator_attested_code",
                      "linked_at": _iso(_now())}
         if hk in state["players"]:
             state["players"][hk]["linked_alias_of"] = lk
+        for _bid in [k for k, v in
+                     (state.get("ux_buttons", {}) or {}).items()
+                     if isinstance(v, dict) and _canon(str(
+                         (v.get("payload") or {}).get("actor")
+                         or "")) in (lk, hk)]:
+            del state["ux_buttons"][_bid]
         rec = _receipt(state, lk, "link_redeem",
                        {"alias_platform": hk.split(":", 1)[0],
-                        "proof": "code_both_sides"}, op_id)
+                        "proof": "operator_attested_code"}, op_id)
+        links[hk]["linked_ledger_len"] = len(state["ledger"])
         _save(path, state)
     return {"ok": True, "action": "link_redeem",
             "canonical": legacy, "alias": host, **rec,
+            "trust_root": "operator-attested (legacy free-name "
+                    "has no secret; code proves claim, "
+                    "not cryptographic ownership)",
             "note": "host actor now resolves to the legacy "
                     "record (clan/ledger/balances untouched, "
                     "nothing merged or minted)",
@@ -2524,7 +2534,19 @@ def _link_unlink(player, actor, target, scope, op_id, store_path):
         if not alias or (other and other not in
                          (alias, links[alias]["canonical"])):
             return _err("not_found", "no such link")
+        _link = links[alias]
+        if len(state["ledger"]) > int(
+                _link.get("linked_ledger_len") or 0):
+            return _err("conflict", "post-link activity exists "
+                        "— unlink refused, manual dispute "
+                        "protocol required (no duplication)")
         canonical = links.pop(alias)["canonical"]
+        for _bid in [k for k, v in
+                     (state.get("ux_buttons", {}) or {}).items()
+                     if isinstance(v, dict) and _canon(str(
+                         (v.get("payload") or {}).get("actor")
+                         or "")) in (alias, canonical)]:
+            del state["ux_buttons"][_bid]
         if alias in state["players"]:
             state["players"][alias].pop("linked_alias_of", None)
         rec = _receipt(state, canonical, "link_unlink",
@@ -2606,6 +2628,14 @@ def _ux_plan(player, actor, query, surface, scope, store_path):
         text += "\n" + "\n".join(
             f"{i + 1}. {b.get('label', '')}"
             for i, b in enumerate(overflow))
+    _wa_titles = [str(b.get("label") or "Open")[:20]
+                  for b in shown]
+    if surface == "whatsapp" and shown and len(
+            set(_wa_titles)) != len(_wa_titles):
+        warnings.append("WhatsApp truncated labels collide — "
+                        "plain numbered fallback, no ambiguous "
+                        "buttons")
+        surface = "plain"
     if surface == "whatsapp" and shown:
         wa = []
         for b in shown:
@@ -9351,6 +9381,7 @@ def register(registry: Any) -> None:
                       fill_slots: int = 0,
                       surface: str = "whatsapp",
                       scope: str = "dm",
+                      quote: Any = None,
                       ) -> dict[str, Any]:
         # Host sender binding: when a gateway-verified turn is
         # live, player/actor come from the host, never from the
@@ -9381,7 +9412,9 @@ def register(registry: Any) -> None:
             if _host["platform"] in ("whatsapp", "telegram"):
                 surface = _host["platform"]
             if not op_id and _host["message_id"] and \
-                    septorch_is_write(action):
+                    septorch_is_write(action) and \
+                    str(action).strip().lower() not in \
+                    ("tap", "ux_tap_host"):
                 # Redelivery replay: op_id binds host message +
                 # exact payload, so an identical retry dedupes
                 # and a different call in the same turn does not
@@ -9402,4 +9435,4 @@ def register(registry: Any) -> None:
                         kind=kind, symbols=symbols, clan=clan, hours=hours,
                         sort=sort, setting=setting, value=value,
                         fill_slots=fill_slots, surface=surface,
-                        scope=scope)
+                        scope=scope, quote=quote)

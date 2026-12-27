@@ -110,5 +110,42 @@ class T(unittest.TestCase):
                            query=b2["code"], scope="dm",
                            store_path=self.store)
         self.assertFalse(noactor["ok"])
+    def test_unlink_refused_after_post_link_activity(self):
+        b = septorch("link_begin", player="ada", actor="ada",
+                     target="whatsapp:9", scope="dm",
+                     store_path=self.store)
+        ok = septorch("link_redeem", player="whatsapp:9",
+                      actor="whatsapp:9", target="ada",
+                      query=b["code"], scope="dm",
+                      store_path=self.store)
+        self.assertEqual(ok["trust_root"][:17],
+                         "operator-attested")
+        septorch("deposit", player="whatsapp:9",
+                 actor="whatsapp:9", amount=10,
+                 store_path=self.store)
+        un = septorch("link_unlink", player="whatsapp:9",
+                      actor="whatsapp:9", target="ada",
+                      scope="dm", store_path=self.store)
+        self.assertEqual(un["error_kind"], "conflict")
+    def test_wa_truncated_label_collision_falls_back(self):
+        env = {"lines": ["pick"], "feedback": {},
+               "buttons": [
+                   {"id": "uxb_a", "label": "Confirm trainall x100 total one",
+                    "payload": {"id": "uxb_a", "action": "balance",
+                                "params": {}, "actor": "ada",
+                                "scope": "dm", "issued_at": 1,
+                                "expires_at": None}},
+                   {"id": "uxb_b", "label": "Confirm trainall x100 total two",
+                    "payload": {"id": "uxb_b", "action": "balance",
+                                "params": {}, "actor": "ada",
+                                "scope": "dm", "issued_at": 1,
+                                "expires_at": None}}]}
+        plan = septorch("ux_plan", player="ada", actor="ada",
+                        query=json.dumps(env), surface="whatsapp",
+                        scope="dm", store_path=self.store)
+        self.assertTrue(any("collide" in w
+                            for w in plan["warnings"]))
+        self.assertEqual(plan["sends"][-1]["payload"]["type"],
+                         "text")
 if __name__ == "__main__":
     unittest.main()
