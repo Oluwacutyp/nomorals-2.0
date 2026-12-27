@@ -161,14 +161,15 @@ class GuardedAudioTests(unittest.TestCase):
         self.assertEqual(out["residual_reason"], "ffmpeg_missing")
         self.assertEqual(_FakeKit.calls, [])
 
-    def test_merged_audio_internal_residual_named(self):
+    def test_merged_audio_bad_plan_terminal_named(self):
+        # Slice 8: merged audio rides the guarded dual-fetch route;
+        # a malformed merged plan refuses named, never internal.
         with mock.patch.object(
-                media, "_download_python_api",
-                return_value={"path": "/x", "bytes": 1}):
-            out = self._download(plan=_plan(kind="merged",
-                                            streams=[]))
-        self.assertEqual(out["residual_reason"],
-                         "audio_postprocess_merged")
+                media, "_download_python_api") as api, \
+                self.assertRaises(MediaError) as ctx:
+            self._download(plan=_plan(kind="merged", streams=[]))
+        self.assertIn("shape_merged_streams", str(ctx.exception))
+        api.assert_not_called()
         self.assertEqual(_FakeKit.calls, [])
 
     def test_conversion_failure_terminal_source_kept(self):

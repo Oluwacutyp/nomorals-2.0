@@ -1769,18 +1769,16 @@ def _download_guarded_audio(
     fetches through the same guarded routes as video (SSRF-guarded
     resolved URLs, cap, extractor headers/proxy threaded, values
     never logged or returned) and ffmpeg converts the local part
-    to mp3.  ``ffmpeg_missing`` and a merged-stream plan raise
-    before any byte is fetched, so the caller may keep the
-    internal route residual-named; guarded refusals, cap breaches
-    (fetched or converted bytes) and conversion failure are
-    terminal.  The source part is deleted only after a converted
-    file lands within cap.
+    to mp3.  A merged plan (separate video+audio) dual-fetches
+    both streams guarded, merges locally, then extracts mp3 the
+    same way — provenance ``guarded_extract_audio`` with
+    ``source_route=guarded_extract_merged``.  ``ffmpeg_missing``
+    raises before any byte is fetched, so the caller may keep
+    the internal route residual-named; guarded refusals, cap
+    breaches (fetched or converted bytes) and conversion failure
+    are terminal, never an unguarded fallback.  The source part
+    is deleted only after a converted file lands within cap.
     """
-    if plan.get("kind") == "merged":
-        raise _AudioUnsupported(
-            "audio_postprocess_merged: separate video and audio "
-            "streams under an audio request keep the internal "
-            "route — refused before guarded fetch")
     ffmpeg = which("ffmpeg")
     if not ffmpeg:
         raise MediaError(
@@ -1788,7 +1786,13 @@ def _download_guarded_audio(
             "convert locally — refused before guarded fetch")
     source_label = f"{label} audio-source" if label \
         else "audio-source"
-    if plan.get("kind") == "segmented":
+    if plan.get("kind") == "merged":
+        result = _download_guarded_merged(
+            url, target_dir, plan, cap=cap, proxy=proxy,
+            started=started, timeout=timeout,
+            progress_event=progress_event,
+            reresolve=reresolve, label=source_label)
+    elif plan.get("kind") == "segmented":
         result = _download_guarded_segmented(
             url, target_dir, plan, cap=cap, proxy=proxy,
             started=started, progress_event=progress_event,
@@ -1809,7 +1813,12 @@ def _download_guarded_audio(
         ffmpeg, source, dest, timeout=timeout,
         title=_metadata_value(result.get("title")
                               or plan.get("title")),
-        artist=_metadata_value(plan.get("uploader")))
+        artist=_metadata_value(
+            plan.get("uploader")
+            or next((stream.get("uploader")
+                     for stream in plan.get("streams") or []
+                     if isinstance(stream, dict)
+                     and stream.get("uploader")), "")))
     size = dest.stat().st_size
     if cap and size > cap:
         dest.unlink(missing_ok=True)
