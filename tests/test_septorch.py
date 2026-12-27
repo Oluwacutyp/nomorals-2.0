@@ -1727,3 +1727,482 @@ class Wave15AssassinDepotTests(unittest.TestCase):
         text = format_septorch_query(out)
         self.assertIn("Browse living", text)
         self.assertIn("nothing silently dropped", text)
+
+    def test_shop_kind_honoured_meta_real_money_cross_index(self):
+        war = self.run_("shop", kind="war", limit=50)
+        self.assertTrue(war["ok"], war)
+        self.assertEqual(war["total"], 10)
+        self.assertFalse(war["real_money"])
+        self.assertEqual(len(war["categories"]), 12)
+        bad = self.run_("shop", kind="nope")
+        self.assertFalse(bad["ok"])
+        self.run_("join", player="Anu")
+        mine = self.run_("shop", player="Anu", kind="food",
+                         limit=5)
+        self.assertEqual(mine["total"], 10)
+        self.assertTrue(mine["has_more"])
+        land = self.run_("land", player="Anu", limit=5)
+        self.assertEqual(land["total"], 75)
+        self.assertFalse(land["real_money"])
+        shops = self.run_("shops", limit=50)
+        others = {x["shop"]: x
+                  for x in shops["other_devon_shops"]}
+        self.assertIn("commerce-real", others)
+        self.assertTrue(others["commerce-real"]["real_money"])
+        self.assertEqual(shops["coverage"]["covered"], 657)
+
+
+class MusterYardTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.store = str(Path(self.dir) / "s.json")
+
+    def run_(self, action, **kw):
+        kw.setdefault("store_path", self.store)
+        kw.setdefault("fetcher", fake_fetch)
+        return septorch(action, **kw)
+
+    def join(self, name="Anu"):
+        out = self.run_("join", player=name)
+        self.assertTrue(out["ok"], out)
+        return out
+
+    def test_trainall_max_quote_confirm_button_tap_once(self):
+        self.join()
+        units = self.run_("units", player="Anu")
+        self.assertTrue(units["ok"], units)
+        recruit = next(r for r in units["rows"]
+                       if r["unit"] == "recruit")
+        # max = min(slots 500, wallet 1M/10k=100, order, 500)
+        self.assertEqual(recruit["max_qty"], 100)
+        self.assertEqual(recruit["limited_by"], "wallet")
+        self.assertEqual(recruit["total_ngn"], 1_000_000)
+        card = ux_card(units, actor="Anu")
+        btn = card["buttons"][0]
+        self.assertEqual(btn["label"],
+                         "Train all recruit x100 \u20a61,000,000")
+        self.assertEqual(btn["action"], "trainall")
+        self.assertEqual(btn["params"]["qty"], 100)
+        self.assertEqual(btn["params"]["amount"], 1_000_000)
+        # No confirm amount = quote_required, nothing charged.
+        bare = self.run_("trainall", player="Anu",
+                         item="recruit", op_id="t0")
+        self.assertEqual(bare["error_kind"], "quote_required")
+        self.assertEqual(bare["executed_qty"], 0)
+        self.assertEqual(
+            self.run_("balance", player="Anu")["wallet_ngn"],
+            1_000_000)
+        # Tap executes exactly qty+total; double-tap dedupes.
+        payload = json.dumps(btn["payload"])
+        tap = self.run_("tap", player="Anu", actor="Anu",
+                        query=payload)
+        self.assertTrue(tap["ok"], tap)
+        self.assertEqual(tap["result"]["qty"], 100)
+        self.assertEqual(tap["result"]["held_after"], 100)
+        self.assertEqual(tap["result"]["army_power"], 200)
+        self.assertFalse(tap["result"]["partial_fill"])
+        again = self.run_("tap", player="Anu", actor="Anu",
+                          query=payload)
+        self.assertEqual(again["state"], "already_done")
+        bal = self.run_("balance", player="Anu")
+        self.assertEqual(bal["wallet_ngn"], 0)
+        self.assertEqual(bal["army"], {"recruit": 100})
+        text = format_septorch_query(tap["result"])
+        self.assertIn("Trained recruit x100", text)
+        self.assertIn("max x100", text)
+
+    def test_hireall_fill_cap_stale_insufficient_at_max(self):
+        self.join()
+        q = self.run_("unit_quote", player="Anu",
+                      item="bodyguard", kind="hire")
+        self.assertTrue(q["ok"], q)
+        self.assertEqual(q["unit_price_ngn"], 60_000)
+        self.assertEqual(q["max_qty"], 16)  # wallet-bound
+        self.assertEqual(q["total_ngn"], 960_000)
+        # Qty above slots: refused whole, fill-cap quote+button,
+        # empty slots named not-max, no retyping, no charge.
+        over = self.run_("hire", player="Anu", item="bodyguard",
+                         qty=101, op_id="h0")
+        self.assertFalse(over["ok"])
+        self.assertEqual(over["executed_qty"], 0)
+        self.assertIn("not max reached", over["error"])
+        self.assertEqual(over["fill_qty"], 16)
+        card = ux_card(over, actor="Anu")
+        self.assertEqual(card["buttons"][0]["label"],
+                         "Confirm hire x16 \u20a6960,000")
+        # Insufficient explicit qty: no silent partial.
+        poor = self.run_("hire", player="Anu", item="bodyguard",
+                         qty=17, amount=17 * 60_000, op_id="h1")
+        self.assertEqual(poor["error_kind"], "insufficient")
+        self.assertEqual(poor["executed_qty"], 0)
+        self.assertEqual(poor["fill_qty"], 16)
+        # Stale total refuses, charges nothing.
+        stale = self.run_("hireall", player="Anu",
+                          item="bodyguard", qty=16,
+                          amount=1, op_id="h2")
+        self.assertEqual(stale["error_kind"], "stale_quote")
+        self.assertEqual(
+            self.run_("balance", player="Anu")["wallet_ngn"],
+            1_000_000)
+        # Confirm exact: inventory wired (assassin counterplay).
+        hired = self.run_("hireall", player="Anu",
+                          item="bodyguard", qty=16,
+                          amount=960_000, op_id="h3")
+        self.assertTrue(hired["ok"], hired)
+        self.assertEqual(hired["inventory"]["bodyguard"], 16)
+        self.assertEqual(hired["wallet_ngn"], 40_000)
+        # Replay different qty same op_id = conflict.
+        conflict = self.run_("hireall", player="Anu",
+                             item="bodyguard", qty=1,
+                             amount=60_000, op_id="h3")
+        self.assertEqual(conflict["error_kind"], "conflict")
+        # Fill to cap then already_at_max named no-op.
+        state = json.loads(Path(self.store).read_text())
+        state["players"]["anu"]["inventory"]["bodyguard"] = 100
+        Path(self.store).write_text(json.dumps(state))
+        at_max = self.run_("hireall", player="Anu",
+                           item="bodyguard", op_id="h4")
+        self.assertEqual(at_max["error_kind"], "already_at_max")
+        self.assertEqual(at_max["executed_qty"], 0)
+        self.assertEqual(
+            self.run_("balance", player="Anu")["wallet_ngn"],
+            40_000)
+
+    def test_unit_qty_strict_unknown_and_group_redaction(self):
+        self.join()
+        for i, bad in enumerate((True, False, 2.5, -1, 0, "10",
+                                 float("nan"))):
+            out = self.run_("train", player="Anu",
+                            item="soldier", qty=bad,
+                            op_id=f"bad-{i}")
+            self.assertFalse(out["ok"], (bad, out))
+        unknown = self.run_("trainall", player="Anu",
+                            item="dragon", op_id="u1")
+        self.assertEqual(unknown["error_kind"], "bad_input")
+        wrong_kind = self.run_("hireall", player="Anu",
+                               item="soldier", op_id="u2")
+        self.assertEqual(wrong_kind["error_kind"], "bad_input")
+        self.assertTrue(septorch_is_write("trainall"))
+        self.assertTrue(septorch_is_write("hireall"))
+        self.assertFalse(septorch_is_write("units"))
+        self.assertFalse(septorch_is_write("unit_quote"))
+        # Group card: verb+unit xN+total only, no wallet/slots.
+        q = self.run_("unit_quote", player="Anu",
+                      item="soldier", kind="train", qty=5)
+        card = ux_card(q, actor="Anu", scope="group")
+        joined = " ".join(card["lines"])
+        self.assertIn("soldier x5", joined)
+        self.assertNotIn("wallet", joined.lower())
+        self.assertNotIn("slots", joined.lower())
+        # Single train qty=1 needs no quote amount.
+        one = self.run_("train", player="Anu", item="soldier",
+                        qty=1, op_id="one")
+        self.assertTrue(one["ok"], one)
+        self.assertEqual(one["held_after"], 1)
+
+
+class Wave15ArmouryTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.store = str(Path(self.dir) / "s.json")
+
+    def run_(self, action, **kw):
+        kw.setdefault("store_path", self.store)
+        kw.setdefault("fetcher", fake_fetch)
+        return septorch(action, **kw)
+
+    def join(self, name="Anu"):
+        out = self.run_("join", player=name)
+        self.assertTrue(out["ok"], out)
+        return out
+
+    def fund(self, name, amount=1_000_000):
+        self.join("Funder" + name)
+        out = self.run_("transfer", player="Funder" + name,
+                        target=name, amount=amount,
+                        op_id="fund-" + name)
+        self.assertTrue(out["ok"], out)
+
+    def test_armoury_discovery_mech_buttons_group(self):
+        self.join()
+        arm = self.run_("armoury", player="Anu")
+        self.assertTrue(arm["ok"], arm)
+        self.assertEqual(len(arm["mech_rows"]), 3)
+        self.assertEqual(arm["vehicle_count"], 10)
+        self.assertEqual(len(arm["vehicle_rows"]), 10)
+        card = ux_card(arm, actor="Anu")
+        labels = [b["label"] for b in card["buttons"]]
+        self.assertTrue(labels[0].startswith(
+            "Train all mech-trooper x3"), labels)
+        self.assertIn("₦900,000", labels[0])
+        # Tap executes mech trainall exactly once.
+        payload = json.dumps(card["buttons"][0]["payload"])
+        tap = self.run_("tap", player="Anu", actor="Anu",
+                        query=payload)
+        self.assertTrue(tap["ok"], tap)
+        self.assertEqual(tap["result"]["unit"], "mech-trooper")
+        self.assertEqual(tap["result"]["held_after"], 3)
+        self.assertEqual(tap["result"]["army_power"], 180)
+        again = self.run_("tap", player="Anu", actor="Anu",
+                          query=payload)
+        self.assertEqual(again["state"], "already_done")
+        # Cross-actor tap refused; group card private.
+        other = self.run_("tap", player="Bee", actor="Bee",
+                          query=payload)
+        self.assertFalse(other["ok"])
+        grp = ux_card(arm, actor="Anu", scope="group")
+        joined = " ".join(grp["lines"])
+        self.assertIn("Private", joined)
+        self.assertNotIn("mech-trooper", joined)
+        self.assertEqual(grp["buttons"], [])
+        text = format_septorch_query(
+            self.run_("armoury", player="Anu"))
+        self.assertIn("Devon Armoury", text)
+        self.assertIn("mech mech-trooper", text)
+
+    def test_vehicles_10_quote_confirm_cap_stale(self):
+        self.join()
+        veh = self.run_("vehicles", player="Anu")
+        self.assertEqual(len(veh["rows"]), 10)
+        self.assertEqual(
+            [r["unit"] for r in veh["rows"]],
+            ["scout-bike", "armoured-tricycle", "patrol-pickup",
+             "apc", "artillery-truck", "gun-boat",
+             "battle-tank", "attack-helicopter",
+             "mech-carrier", "stealth-jet"])
+        # No amount = quote_required, nothing charged.
+        bare = self.run_("vehicle_buy", player="Anu",
+                         item="scout-bike", qty=1, op_id="v0")
+        self.assertEqual(bare["error_kind"], "quote_required")
+        self.assertEqual(bare["executed_qty"], 0)
+        stale = self.run_("vehicle_buy", player="Anu",
+                          item="scout-bike", qty=1, amount=1,
+                          op_id="v1")
+        self.assertEqual(stale["error_kind"], "stale_quote")
+        self.assertEqual(
+            self.run_("balance", player="Anu")["wallet_ngn"],
+            1_000_000)
+        card = ux_card(veh, actor="Anu")
+        self.assertEqual(card["buttons"][0]["label"],
+                         "Buy scout-bike x1 ₦80,000")
+        tap = self.run_("tap", player="Anu", actor="Anu",
+                        query=json.dumps(
+                            card["buttons"][0]["payload"]))
+        self.assertTrue(tap["ok"], tap)
+        self.assertEqual(tap["result"]["held_after"], 1)
+        self.assertEqual(tap["result"]["best_speed"], 3)
+        # Cap refused whole with fill quote, never clamped.
+        state = json.loads(Path(self.store).read_text())
+        state["players"]["anu"]["vehicles"]["scout-bike"] = 19
+        Path(self.store).write_text(json.dumps(state))
+        over = self.run_("vehicle_buy", player="Anu",
+                         item="scout-bike", qty=2,
+                         amount=160_000, op_id="v2")
+        self.assertFalse(over["ok"])
+        self.assertEqual(over["executed_qty"], 0)
+        self.assertIn("not max reached", over["error"])
+        self.assertEqual(over["fill_qty"], 1)
+        unknown = self.run_("vehicle_buy", player="Anu",
+                            item="dragon", qty=1, amount=1,
+                            op_id="v3")
+        self.assertEqual(unknown["error_kind"], "bad_input")
+        self.assertTrue(septorch_is_write("vehicle_buy"))
+        self.assertFalse(septorch_is_write("vehicles"))
+        self.assertFalse(septorch_is_write("armoury"))
+
+    def test_awakening_sequential_gate_buffs(self):
+        self.join()
+        awk = self.run_("awakening", player="Anu")
+        self.assertEqual(awk["tier"], "none")
+        self.assertEqual(awk["next"]["tier"], "spark")
+        # Army gate refused not charged.
+        early = self.run_("awaken", player="Anu", item="spark",
+                          amount=200_000, op_id="a0")
+        self.assertFalse(early["ok"])
+        self.assertIn("army power", early["error"])
+        self.assertEqual(
+            self.run_("balance", player="Anu")["wallet_ngn"],
+            1_000_000)
+        # Skip-tier refused.
+        skip = self.run_("awaken", player="Anu", item="nova",
+                         amount=2_000_000, op_id="a1")
+        self.assertIn("sequential", skip["error"])
+        self.run_("train", player="Anu", item="mech-trooper",
+                  qty=2, amount=600_000, op_id="a2")
+        card = ux_card(self.run_("awakening", player="Anu"),
+                       actor="Anu")
+        self.assertEqual(card["buttons"][0]["label"],
+                         "Awaken spark ₦200,000")
+        tap = self.run_("tap", player="Anu", actor="Anu",
+                        query=json.dumps(
+                            card["buttons"][0]["payload"]))
+        self.assertTrue(tap["ok"], tap)
+        self.assertEqual(tap["result"]["awakening_level"], 1)
+        # Defense: mech 120//10=12 + spark 5.
+        self.assertEqual(tap["result"]["defense"]["total"], 17)
+        # Movement discount stacks vehicle 0 + spark 10.
+        mv = self.run_("movement", player="Anu")
+        ghana = next(d for d in mv["destinations"]
+                     if d["country"] == "ghana")
+        self.assertEqual(ghana["discount_pct"], 10)
+        self.assertEqual(ghana["fare_ngn"], 27_000)
+        # Next tier army-gated (120 < 500), not charged.
+        bal = self.run_("balance", player="Anu")["wallet_ngn"]
+        surge = self.run_("awaken", player="Anu", item="surge",
+                          amount=750_000, op_id="a3")
+        self.assertFalse(surge["ok"])
+        self.assertEqual(
+            self.run_("balance", player="Anu")["wallet_ngn"],
+            bal)
+
+    def test_movement_fare_cooldown_rent_presence(self):
+        self.join()
+        mv = self.run_("movement", player="Anu")
+        self.assertEqual(mv["location"], "nigeria")
+        ghana = next(d for d in mv["destinations"]
+                     if d["country"] == "ghana")
+        self.assertEqual(ghana["fare_ngn"], 30_000)
+        bare = self.run_("move", player="Anu", country="ghana",
+                         op_id="m0")
+        self.assertEqual(bare["error_kind"], "quote_required")
+        card = ux_card(mv, actor="Anu")
+        self.assertTrue(card["buttons"][0]["label"].startswith(
+            "Move ghana ₦30,000"), card["buttons"])
+        tap = self.run_("tap", player="Anu", actor="Anu",
+                        query=json.dumps(
+                            card["buttons"][0]["payload"]))
+        self.assertTrue(tap["ok"], tap)
+        self.assertEqual(tap["result"]["location"], "ghana")
+        # Cooldown + same-country refused not charged.
+        bal = self.run_("balance", player="Anu")["wallet_ngn"]
+        again = self.run_("move", player="Anu", country="kenya",
+                          amount=30_000, op_id="m1")
+        self.assertIn("cooldown", again["error"])
+        same = self.run_("move", player="Anu", country="ghana",
+                         amount=30_000, op_id="m2")
+        self.assertIn("already in", same["error"])
+        self.assertEqual(
+            self.run_("balance", player="Anu")["wallet_ngn"],
+            bal)
+        # Rent presence +10% after 24h: buy ghana plot, backdate 2 days.
+        self.fund("Anu")
+        bought = self.run_("land_buy", player="Anu",
+                           country="ghana", op_id="m3")
+        self.assertTrue(bought["ok"], bought)
+        state = json.loads(Path(self.store).read_text())
+        plot = state["players"]["anu"]["land"][0]
+        plot["last_rent_at"] -= 2 * 86400
+        state["players"]["anu"]["location_since"] = 0
+        Path(self.store).write_text(json.dumps(state))
+        rent = self.run_("rent", player="Anu", op_id="m4")
+        self.assertEqual(rent["rent_ngn"], 4200 * 2 * 110 // 100)
+
+    def test_kidnap_gates_ransom_clan_immunity(self):
+        self.join(); self.join("Bee")
+        # New-player grace refused not charged.
+        grace = self.run_("kidnap", player="Anu", target="Bee",
+                          op_id="k0")
+        self.assertIn("grace", grace["error"])
+        self.fund("Bee", 400_000)
+        self.fund("Anu", 1_000_000)
+        cap = self.run_("kidnap", player="Anu", target="Bee",
+                        op_id="k1")
+        self.assertTrue(cap["ok"], cap)
+        oc = cap["outcome"]
+        self.assertTrue(oc["captive"])
+        self.assertEqual(oc["ransom_ngn"], 70_000)
+        self.assertTrue(oc["received_below_cost"])
+        self.assertTrue(oc["silent_dm"])
+        self.assertFalse(oc["group_public"])
+        # Captive restrictions + captor one-captive cap.
+        self.join("Cee"); self.fund("Cee", 400_000)
+        second = self.run_("kidnap", player="Anu", target="Cee",
+                           op_id="k2")
+        self.assertIn("one captive", second["error"])
+        mv = self.run_("move", player="Bee", country="ghana",
+                       amount=30_000, op_id="k3")
+        self.assertIn("captive cannot move", mv["error"])
+        # Partial ransom refused; stranger cannot pay.
+        partial = self.run_("ransom_pay", player="Bee",
+                            amount=1, op_id="k4")
+        self.assertEqual(partial["error_kind"], "stale_quote")
+        stranger = self.run_("ransom_pay", player="Cee",
+                             target="Bee", amount=70_000,
+                             op_id="k5")
+        self.assertIn("gang mate", stranger["error"])
+        # Captives card buttons carry ransom total.
+        caps = self.run_("captives", player="Bee")
+        card = ux_card(caps, actor="Bee")
+        self.assertEqual(card["buttons"][0]["label"],
+                         "Pay ransom ₦70,000")
+        grp = ux_card(caps, actor="Bee", scope="group")
+        self.assertNotIn("70,000", " ".join(grp["lines"]))
+        tap = self.run_("tap", player="Bee", actor="Bee",
+                        query=json.dumps(
+                            card["buttons"][0]["payload"]))
+        self.assertTrue(tap["ok"], tap)
+        oc2 = tap["result"]["outcome"]
+        self.assertEqual(oc2["captor_received_ngn"], 49_000)
+        self.assertEqual(oc2["sink_ngn"], 21_000)
+        self.assertFalse(
+            self.run_("captives", player="Bee")["captive"])
+        # Immunity + captor cooldown refuse re-kidnap.
+        again = self.run_("kidnap", player="Anu", target="Bee",
+                          op_id="k6")
+        self.assertFalse(again["ok"])
+
+    def test_escape_release_expiry_defense_parity(self):
+        self.join(); self.join("Bee")
+        self.fund("Bee", 400_000); self.fund("Anu", 1_000_000)
+        # Same-country gate: Bee moves away first.
+        moved = self.run_("move", player="Bee", country="ghana",
+                          amount=30_000, op_id="e0")
+        self.assertTrue(moved["ok"], moved)
+        far = self.run_("kidnap", player="Anu", target="Bee",
+                        op_id="e1")
+        self.assertIn("same-country", far["error"])
+        state = json.loads(Path(self.store).read_text())
+        state["players"]["bee"]["location"] = "nigeria"
+        state["players"]["bee"]["move_ready_at"] = 0
+        Path(self.store).write_text(json.dumps(state))
+        cap = self.run_("kidnap", player="Anu", target="Bee",
+                        op_id="e2")
+        self.assertTrue(cap["ok"], cap)
+        esc = self.run_("escape", player="Bee", op_id="e3")
+        self.assertTrue(esc["ok"], esc)
+        self.assertEqual(esc["outcome"]["cost_ngn"], 100_000)
+        self.assertEqual(esc["outcome"]["hp"], 80)
+        # Expiry lazy-release: seed captive record past expiry.
+        state = json.loads(Path(self.store).read_text())
+        state.setdefault("captives", {})["bee"] = {
+            "captor": "anu", "since": 0, "expires_at": 1,
+            "ransom_ngn": 50_000, "location": "nigeria"}
+        state["players"]["bee"]["kidnap_immune_until"] = 0
+        Path(self.store).write_text(json.dumps(state))
+        caps = self.run_("captives", player="Bee")
+        self.assertFalse(caps["captive"])
+        # Release path.
+        state = json.loads(Path(self.store).read_text())
+        state["players"]["anu"]["last_kidnap_at"] = 0
+        state["players"]["bee"]["kidnap_immune_until"] = 0
+        Path(self.store).write_text(json.dumps(state))
+        cap2 = self.run_("kidnap", player="Anu", target="Bee",
+                         op_id="e4")
+        self.assertTrue(cap2["ok"], cap2)
+        rel = self.run_("release", player="Anu", target="Bee",
+                        op_id="e5")
+        self.assertTrue(rel["ok"], rel)
+        self.assertFalse(
+            self.run_("captives", player="Bee")["captive"])
+        # Parity 44 distinct, benchmark includes wave15 checks.
+        pm = self.run_("parity")
+        self.assertEqual(pm["reference_total"], 44)
+        self.assertEqual(pm["distinct_canonical_ids"], 44)
+        self.assertEqual(pm["problems"], [])
+        bench = self.run_("benchmark")
+        self.assertTrue(bench["ok"], bench["scenarios"])
+        names = {s["scenario"] for s in bench["scenarios"]}
+        self.assertIn("armoury_mech_10_vehicles_discovery_buy",
+                      names)
+        self.assertIn(
+            "kidnap_ransom_below_cost_captive_restricted", names)

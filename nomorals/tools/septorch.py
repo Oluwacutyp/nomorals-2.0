@@ -71,6 +71,127 @@ MAX_BULK_QUOTES = 50
 MAX_BULK_QTY = 50          # per bulk-buy order, refused not clamped
 MAX_INVENTORY_PER_ITEM = 500  # holding cap, refused not clamped
 BULK_QTY_BUTTONS = (1, 5, 10, 25)
+#: Muster Yard bulk units: train = permanent army, hire =
+#: specialists landing in existing inventory (bodyguard
+#: blocks assassins, mercenary is war power, guard-dog is
+#: presence defense). trainall/hireall resolve max =
+#: min(slots to cap, affordable, order-cap qty, per-order
+#: cap) server-side inside the lock; client max is never
+#: trusted. Quote binds qty+unit+total; confirm executes
+#: exactly that, atomic, or charges nothing. Qty above
+#: slots refuses whole with a fill-cap quote (empty slots
+#: is not max reached); already-at-max is a named no-op,
+#: never legacy qty 0 -> 1.
+MAX_UNIT_QTY = 500        # per unit order, refused not clamped
+TRAIN_UNITS = {
+    "recruit": {"name": "Recruit", "base_ngn": 10_000,
+                "power": 2, "cap": 500},
+    "soldier": {"name": "Soldier", "base_ngn": 40_000,
+                "power": 8, "cap": 300},
+    "commando": {"name": "Commando", "base_ngn": 150_000,
+                 "power": 30, "cap": 100},
+    "pilot": {"name": "Pilot", "base_ngn": 400_000,
+              "power": 80, "cap": 50},
+    # Mech troopers: same measured 5k NGN/power as the rest of
+    # the yard, low caps; mech power also feeds presence
+    # defense (assassin/kidnap) and war army bonus.
+    "mech-trooper": {"name": "Mech Trooper",
+                     "base_ngn": 300_000, "power": 60,
+                     "cap": 40, "mech": True},
+    "mech-lancer": {"name": "Mech Lancer",
+                    "base_ngn": 750_000, "power": 150,
+                    "cap": 20, "mech": True},
+    "mech-titan": {"name": "Mech Titan",
+                   "base_ngn": 2_000_000, "power": 400,
+                   "cap": 8, "mech": True},
+}
+#: 10 functional vehicles (armoury roster, not shop slugs, so
+#: the 657 catalog denominator does not move): speed cuts
+#: movement fare/time, armor is presence defense (capped),
+#: caps refused not clamped, quote-confirm atomic buy.
+VEHICLES = {
+    "scout-bike": {"name": "Scout Bike", "base_ngn": 80_000,
+                   "power": 0, "speed": 3, "cap": 20,
+                   "terrain": "land"},
+    "armoured-tricycle": {"name": "Armoured Tricycle",
+                          "base_ngn": 150_000, "power": 3,
+                          "speed": 2, "cap": 15,
+                          "terrain": "land"},
+    "patrol-pickup": {"name": "Patrol Pickup",
+                      "base_ngn": 400_000, "power": 5,
+                      "speed": 4, "cap": 12,
+                      "terrain": "land"},
+    "apc": {"name": "APC", "base_ngn": 900_000, "power": 12,
+            "speed": 3, "cap": 8, "terrain": "land"},
+    "artillery-truck": {"name": "Artillery Truck",
+                        "base_ngn": 1_200_000, "power": 8,
+                        "speed": 2, "cap": 6,
+                        "terrain": "land"},
+    "gun-boat": {"name": "Gun Boat", "base_ngn": 1_500_000,
+                 "power": 10, "speed": 5, "cap": 5,
+                 "terrain": "water"},
+    "battle-tank": {"name": "Battle Tank",
+                    "base_ngn": 2_000_000, "power": 25,
+                    "speed": 2, "cap": 5, "terrain": "land"},
+    "attack-helicopter": {"name": "Attack Helicopter",
+                          "base_ngn": 3_000_000, "power": 5,
+                          "speed": 7, "cap": 4,
+                          "terrain": "air"},
+    "mech-carrier": {"name": "Mech Carrier",
+                     "base_ngn": 5_000_000, "power": 20,
+                     "speed": 4, "cap": 2, "terrain": "land",
+                     "note": "+10% movement fare discount"},
+    "stealth-jet": {"name": "Stealth Jet",
+                    "base_ngn": 6_000_000, "power": 0,
+                    "speed": 9, "cap": 3, "terrain": "air"},
+}
+#: Special awakening: sequential, army-power gated, one-time
+#: each (already-awakened refused not charged — no buff farm).
+#: Buffs are connected: defense, movement discount/time, war
+#: army-bonus multiplier (bonus itself capped).
+AWAKENING_TIERS = (
+    {"tier": "spark", "cost_ngn": 200_000, "army_power_req": 100,
+     "defense": 5, "move_discount_pct": 10, "war_mult": 1.0},
+    {"tier": "surge", "cost_ngn": 750_000, "army_power_req": 500,
+     "defense": 12, "move_discount_pct": 20, "war_mult": 1.5},
+    {"tier": "nova", "cost_ngn": 2_000_000,
+     "army_power_req": 1500, "defense": 25,
+     "move_discount_pct": 30, "war_mult": 2.0},
+)
+#: Kidnapping/ransom, assassin-grade anti-farm: contract cost
+#: sink exceeds max ransom received (70% of cap), so capture
+#: is pressure/restriction, never a money farm. Same-country
+#: only (movement is the approach), one captive per captor,
+#: 24h captor cooldown, 72h target immunity after release,
+#: 24h captivity expiry auto-releases (lazy).
+KIDNAP_COST_NGN = 400_000
+KIDNAP_RANSOM_CAP_NGN = 500_000
+KIDNAP_RANSOM_RECEIVED_PCT = 70
+KIDNAP_COOLDOWN_S = 24 * 3600
+KIDNAP_IMMUNITY_S = 72 * 3600
+KIDNAP_EXPIRY_S = 24 * 3600
+ESCAPE_COST_NGN = 100_000
+MOVE_HUBS = ("nigeria", "ghana", "kenya", "south-africa",
+             "egypt", "morocco", "uae", "uk", "usa", "germany",
+             "japan", "india", "brazil", "australia")
+HIRE_UNITS = {
+    "bodyguard": {"name": "Bodyguard", "power": 0, "cap": 100,
+                  "note": "blocks assassin, consumed"},
+    "guard-dog": {"name": "Guard Dog", "power": 15,
+                  "cap": 100, "note": "presence defense"},
+    "mercenary": {"name": "Mercenary", "power": 30,
+                  "cap": 100, "note": "war strike power"},
+}
+_UNIT_ALIASES = {"mech": "mech-trooper",
+                 "mechs": "mech-trooper",
+                 "mech-troopers": "mech-trooper",
+                 "lancer": "mech-lancer",
+                 "titan": "mech-titan",
+                 "recruits": "recruit", "soldiers": "soldier",
+                 "commandos": "commando", "pilots": "pilot",
+                 "bodyguards": "bodyguard",
+                 "guard-dogs": "guard-dog", "dog": "guard-dog",
+                 "mercenaries": "mercenary", "merc": "mercenary"}
 #: State-effect items are not quantity-repeatable: buying x5
 #: bunker/icu/insurance has no honest meaning. Everything else
 #: lands in inventory/tickets/shield-days, bulk-buys atomically.
@@ -139,12 +260,14 @@ DEPOT_WITHDRAW_FEE_PCT = 2
 DEPOT_ITEM_CAP = 200
 _SEASON_POINTS = {"buy": 10, "sell": 10, "long": 15, "short": 15,
     "close": 15, "quick_buy": 5, "ticket_buy": 5, "land_buy": 25,
+    "train": 5, "hire": 5, "trainall": 10, "hireall": 10,
     "land_sell": 10, "rent": 5, "nuke": 50, "bunker": 10,
     "insurance": 5, "icu": 5, "transfer": 2,
     "clan_deposit": 5, "war_accept": 10, "war_strike": 10,
     "alliance_deposit": 5, "tourney_join": 10,
     "tourney_strike": 10, "ranked_strike": 10, "assassinate": 25,
-    "depot_deposit": 2, "depot_store": 2}
+    "depot_deposit": 2, "depot_store": 2,
+    "vehicle_buy": 5, "awaken": 25, "move": 5}
 
 #: V4 catalog hundreds: admission is quote-rung truth at trade
 #: time (delisted/down named rung_down, never invented price).
@@ -224,7 +347,9 @@ SHOP.update({
  "shield":{"name":"Air shield (24h)","base_ngn":80_000,"kind":"defense"},
  "generator":{"name":"Generator","base_ngn":150_000,"kind":"energy"},
  "solar":{"name":"Solar array","base_ngn":220_000,"kind":"energy"},
- "factory":{"name":"Factory","base_ngn":900_000,"kind":"business"}})
+ "factory":{"name":"Factory","base_ngn":900_000,"kind":"business"},
+ "bodyguard":{"name":"Bodyguard","base_ngn":60_000,"kind":"services"},
+ "guard-dog":{"name":"Guard Dog","base_ngn":30_000,"kind":"defense"}})
 _LAND = ("nigeria ghana kenya south-africa egypt morocco ethiopia "
  "tanzania uganda angola cameroon cote-divoire senegal zambia zimbabwe "
  "botswana rwanda mozambique uk france spain italy netherlands "
@@ -296,6 +421,46 @@ for _kind, _name in _EXCHANGE_SHOPS:
                     "category": _kind}
 SHOPS["land"] = {"name": "Devon World Plots",
                  "department": "land", "category": "land"}
+#: Cross-shop index: every other Devon shop, named with its own
+#: currency/honesty class. Listed, never merged into the septorch
+#: 657 denominator or totals; bought only through its own organ.
+#: Real-money commerce/deals stay verbally separate from play.
+OTHER_DEVON_SHOPS = (
+    {"shop": "arena-floor", "organ": "arena/septorch_floor.py",
+     "items": 12, "currency": "coins", "real_money": False,
+     "note": "separate economy, same names different prices"},
+    {"shop": "games-coin", "organ": "games/economy.py",
+     "items": 20, "currency": "coins", "real_money": False,
+     "note": "category = game field"},
+    {"shop": "games-gear", "organ": "games/gear.py",
+     "items": 76, "currency": "coins", "real_money": False,
+     "note": "weapon/armor/trinket/sets; raid-only never sold"},
+    {"shop": "games-gem", "organ": "games/economy.py",
+     "items": 5, "currency": "gems", "real_money": False,
+     "note": "gems never sold for real money"},
+    {"shop": "group-status", "organ": "community/group_economy.py",
+     "items": 7, "currency": "sparks", "real_money": False,
+     "note": "sparks not redeemable for cash"},
+    {"shop": "arena-markets", "organ": "arena/markets.py",
+     "items": 14, "currency": "simulation", "real_money": False,
+     "note": "seeded simulation, named"},
+    {"shop": "arena-land", "organ": "arena/land.py",
+     "items": 8, "currency": "tenant", "real_money": False,
+     "note": "scarcity/sold-out named"},
+    {"shop": "commerce-real", "organ": "tools/commerce.py",
+     "items": None, "currency": "real_money_minor_units",
+     "real_money": True,
+     "note": "REAL money, credentials-gated, never faked, "
+             "never blended with play shops"},
+    {"shop": "deals-sites", "organ": "tools/deals.py",
+     "items": 10, "currency": "real_marketplace_prices",
+     "real_money": True,
+     "note": "prices as returned by sites"},
+    {"shop": "plugin-marketplace", "organ": "plugins/marketplace.py",
+     "items": None, "currency": "install_gated",
+     "real_money": False,
+     "note": "install gated by plugin self-tests"},
+)
 #: Browse aliases resolve to a shop/department, never count as
 #: extra shops or extra coverage.
 _BROWSE_ALIASES = {
@@ -544,6 +709,13 @@ def _shops(state: dict[str, Any], *, query: str = "",
                      "complete": len({r["id"] for r in rows})
                      == CATALOG_COUNTS["total"],
                      "shops": len(SHOPS)},
+        "other_devon_shops": [dict(x)
+                              for x in OTHER_DEVON_SHOPS],
+        "other_shops_note": ("listed for cover-everything "
+                             "discovery; separate currencies/"
+                             "organs, never merged into "
+                             "septorch totals; real-money "
+                             "shops stay separate"),
         "real_money": False}
 
 
@@ -574,6 +746,10 @@ SEPTORCH_ACTIONS = (
     "tap", "shop_quote", "assassins", "assassinate", "depot",
     "depot_deposit", "depot_withdraw", "depot_store",
     "depot_take", "settings", "settings_set", "shops", "browse",
+    "units", "unit_quote", "train", "hire", "trainall",
+    "hireall", "armoury", "vehicles", "vehicle_buy",
+    "awakening", "awaken", "movement", "move", "captives",
+    "kidnap", "ransom_pay", "escape", "release",
 )
 _WRITE_ACTIONS = frozenset({
     "join", "deposit", "withdraw", "safe_deposit", "safe_withdraw",
@@ -593,7 +769,9 @@ _WRITE_ACTIONS = frozenset({
     "ranked_strike", "ranked_surrender", "ranked_settle",
     "ranked_queue", "ranked_queue_leave", "tap", "assassinate",
     "depot_deposit", "depot_withdraw", "depot_store",
-    "depot_take", "settings_set",
+    "depot_take", "settings_set", "train", "hire",
+    "trainall", "hireall", "vehicle_buy", "awaken", "move",
+    "kidnap", "ransom_pay", "escape", "release",
 })
 #: Unified settings — same keys/defaults as devon_agent, have-all
 #: ON by default for every player (commands/economy/gang/
@@ -689,6 +867,22 @@ PARITY_ROWS = (
   ("settings", "settings_set"), "surpass"),
  ("many shops categories browse", "Devon Market Aisles",
   "shop_browse", ("shops", "browse"), "surpass"),
+ ("train/hire all bulk", "Devon Muster Yard", "units",
+  ("units", "unit_quote", "train", "hire", "trainall",
+   "hireall"), "parity"),
+ ("mech troopers", "Devon Mech Yard", "mech_troopers",
+  ("armoury", "train", "trainall"), "parity"),
+ ("vehicles", "Devon Armoury Fleet", "vehicles",
+  ("vehicles", "vehicle_buy"), "parity"),
+ ("armoury", "Devon Armoury", "armoury",
+  ("armoury",), "parity"),
+ ("special awakening", "Devon Awakening", "awakening",
+  ("awakening", "awaken"), "parity"),
+ ("kidnapping ransom", "Devon Captive Ledger", "kidnapping",
+  ("captives", "kidnap", "ransom_pay", "escape", "release"),
+  "parity"),
+ ("movement", "Devon World Movement", "movement",
+  ("movement", "move"), "parity"),
 )
 #: Reference catalog floor (Septorch V4 rendered entries).
 REFERENCE_CATALOG_FLOOR = 289
@@ -922,6 +1116,128 @@ def living_benchmark() -> dict[str, Any]:
               dep.get("ok") and wd.get("ok")
               and wd.get("fee_ngn") == 2_000
               and not over.get("ok"), (dep, wd, over))
+        # Muster Yard bulk: max quote -> confirm -> atomic fill.
+        run("join", player="BenchG")
+        uq = run("unit_quote", player="BenchG", item="recruit",
+                 kind="train")
+        no_confirm = run("trainall", player="BenchG",
+                         item="recruit", op_id="bench-train-0")
+        trained = run("trainall", player="BenchG", item="recruit",
+                      qty=uq.get("max_qty"),
+                      amount=uq.get("total_ngn"),
+                      op_id="bench-train-1")
+        replay_t = run("trainall", player="BenchG", item="recruit",
+                       qty=uq.get("max_qty"),
+                       amount=uq.get("total_ngn"),
+                       op_id="bench-train-1")
+        check("trainall_max_quote_confirm_atomic_exactly_once",
+              uq.get("ok") and uq.get("max_qty", 0) > 1
+              and uq.get("total_ngn")
+              == uq.get("unit_price_ngn") * uq.get("max_qty")
+              and not no_confirm.get("ok")
+              and no_confirm.get("error_kind") == "quote_required"
+              and no_confirm.get("executed_qty") == 0
+              and trained.get("ok")
+              and trained.get("qty") == uq.get("max_qty")
+              and trained.get("held_after") == uq.get("max_qty")
+              and trained.get("partial_fill") is False
+              and replay_t.get("deduped")
+              and replay_t.get("receipt_hash")
+              == trained.get("receipt_hash"),
+              (uq, no_confirm, trained))
+        run("join", player="BenchH")
+        over_cap = run("train", player="BenchH", item="soldier",
+                       qty=MAX_UNIT_QTY + 1, op_id="bench-train-2")
+        check("unit_qty_above_cap_fill_quote_no_partial",
+              not over_cap.get("ok")
+              and over_cap.get("executed_qty") == 0
+              and (over_cap.get("fresh_quote") or {}).get(
+                  "max_qty", 0) > 0
+              and "not max reached" in str(
+                  over_cap.get("error")), over_cap)
+        hq = run("unit_quote", player="BenchH", item="bodyguard",
+                 kind="hire")
+        hired = run("hireall", player="BenchH", item="bodyguard",
+                    qty=hq.get("max_qty"),
+                    amount=hq.get("total_ngn"),
+                    op_id="bench-hire-1") if hq.get(
+                        "max_qty", 0) > 0 else {"ok": False}
+        check("hireall_max_quote_confirm_inventory_wired",
+              hq.get("ok") and hired.get("ok")
+              and hired.get("qty") == hq.get("max_qty")
+              and hired.get("held_after") >= hq.get("max_qty")
+              and hired.get("inventory", {}).get("bodyguard", 0)
+              >= hq.get("max_qty"), (hq, hired))
+        # Wave15 armoury: mech + 10 vehicles + discovery.
+        run("join", player="BenchI"); run("join", player="BenchJ")
+        arm = run("armoury", player="BenchI")
+        veh = run("vehicles", player="BenchI")
+        scout = next((r for r in veh.get("rows", [])
+                      if r["unit"] == "scout-bike"), {})
+        bought_v = run("vehicle_buy", player="BenchI",
+                       item="scout-bike", qty=1,
+                       amount=scout.get("unit_price_ngn"),
+                       op_id="bench-vehicle-1")
+        check("armoury_mech_10_vehicles_discovery_buy",
+              arm.get("ok") and len(arm.get("mech_rows", [])) == 3
+              and arm.get("vehicle_count") == 10
+              and len(veh.get("rows", [])) == 10
+              and bought_v.get("ok")
+              and bought_v.get("held_after") == 1
+              and bought_v.get("best_speed") == 3,
+              (arm.get("vehicle_count"), bought_v))
+        # Kidnap/ransom: received below cost, release+immunity.
+        run("transfer", player="BenchI", target="BenchJ",
+            amount=400_000, op_id="bench-fund-j")
+        cap = run("kidnap", player="BenchI", target="BenchJ",
+                  op_id="bench-kidnap-1")
+        oc_k = cap.get("outcome") or {}
+        captive_move = run("move", player="BenchJ",
+                           country="ghana", amount=1,
+                           op_id="bench-captive-move")
+        paid_r = run("ransom_pay", player="BenchJ",
+                     amount=oc_k.get("ransom_ngn"),
+                     op_id="bench-ransom-1")
+        oc_r = paid_r.get("outcome") or {}
+        check("kidnap_ransom_below_cost_captive_restricted",
+              cap.get("ok") and oc_k.get("captive")
+              and oc_k.get("received_below_cost")
+              and not captive_move.get("ok")
+              and paid_r.get("ok")
+              and oc_r.get("captor_received_ngn", 10**9)
+              < KIDNAP_COST_NGN
+              and oc_r.get("sink_ngn", 0) > 0,
+              (oc_k, captive_move, oc_r))
+        # Movement fare: vehicle speed discount binds amount.
+        mv = run("movement", player="BenchI")
+        ghana = next((d for d in mv.get("destinations", [])
+                      if d["country"] == "ghana"), {})
+        moved = run("move", player="BenchI", country="ghana",
+                    amount=ghana.get("fare_ngn"),
+                    op_id="bench-move-1")
+        check("movement_fare_vehicle_discount_quote_bind",
+              mv.get("ok") and ghana.get("discount_pct") == 15
+              and ghana.get("fare_ngn")
+              < ghana.get("base_fare_ngn", 0)
+              and moved.get("ok")
+              and moved.get("location") == "ghana",
+              (ghana, moved))
+        # Awakening sequential + army-gated, no buff farm.
+        run("join", player="BenchK")
+        kq = run("unit_quote", player="BenchK", item="commando",
+                 kind="train", qty=4)
+        run("train", player="BenchK", item="commando", qty=4,
+            amount=kq.get("total_ngn"), op_id="bench-train-k")
+        awk1 = run("awaken", player="BenchK", item="spark",
+                   amount=200_000, op_id="bench-awaken-1")
+        awk2 = run("awaken", player="BenchK", item="surge",
+                   amount=750_000, op_id="bench-awaken-2")
+        check("awakening_sequential_army_gated",
+              awk1.get("ok")
+              and awk1.get("awakening_level") == 1
+              and not awk2.get("ok")
+              and "army power" in str(awk2.get("error")),
+              (awk1, awk2))
     browse_all = run("browse", limit=50, page=1)
     cov = browse_all.get("coverage") or {}
     check("browse_covers_everything_distinct_ids",
@@ -991,7 +1307,9 @@ _UX_PARAM_KEYS = frozenset({
 _UX_PRIVATE_ACTIONS = frozenset({
     "balance", "state", "history", "portfolio", "positions",
     "tickets", "ranked", "depot", "assassinate", "settings",
-    "settings_set"})
+    "settings_set", "units", "armoury", "vehicles",
+    "vehicle_buy", "awakening", "awaken", "movement", "move",
+    "captives", "kidnap", "ransom_pay", "escape", "release"})
 _UX_NEXT = {
     "balance": [("Shop", "shop", {}), ("Market", "market", {}),
                 ("History", "history", {})],
@@ -1023,6 +1341,43 @@ _UX_NEXT = {
               ("Balance", "balance", {})],
     "browse": [("Shops", "shops", {}),
                ("Balance", "balance", {})],
+    "units": [("Balance", "balance", {}),
+              ("Shop", "shop", {})],
+    "unit_quote": [("Units", "units", {}),
+                   ("Balance", "balance", {})],
+    "train": [("Units", "units", {}),
+              ("Balance", "balance", {})],
+    "hire": [("Units", "units", {}),
+             ("Balance", "balance", {})],
+    "trainall": [("Units", "units", {}),
+                 ("Balance", "balance", {})],
+    "hireall": [("Units", "units", {}),
+                ("Balance", "balance", {})],
+    "armoury": [("Vehicles", "vehicles", {}),
+                ("Movement", "movement", {}),
+                ("Units", "units", {})],
+    "vehicles": [("Armoury", "armoury", {}),
+                 ("Movement", "movement", {})],
+    "vehicle_buy": [("Armoury", "armoury", {}),
+                    ("Movement", "movement", {})],
+    "awakening": [("Armoury", "armoury", {}),
+                  ("Units", "units", {})],
+    "awaken": [("Armoury", "armoury", {}),
+               ("Movement", "movement", {})],
+    "movement": [("Armoury", "armoury", {}),
+                 ("Land", "land", {})],
+    "move": [("Armoury", "armoury", {}),
+             ("Land", "land", {})],
+    "captives": [("Armoury", "armoury", {}),
+                 ("Balance", "balance", {})],
+    "kidnap": [("Captives", "captives", {}),
+               ("Armoury", "armoury", {})],
+    "ransom_pay": [("Armoury", "armoury", {}),
+                   ("Balance", "balance", {})],
+    "escape": [("Armoury", "armoury", {}),
+               ("Movement", "movement", {})],
+    "release": [("Captives", "captives", {}),
+                ("Armoury", "armoury", {})],
 }
 _UX_RECOVERY = {
     "not_joined": [("Join", "join", {}), ("Help", "help", {})],
@@ -1116,19 +1471,22 @@ def ux_card(out: dict[str, Any], *, surface: str = "whatsapp",
         state = "failed"
         specs = []
     elif scope == "group" and action in (
-            "quick_buy", "shop_quote") and ok:
-        # Group sees item xN + total + state only; wallet,
-        # held counts and affordability stay in DM.
-        lines = [f"{out.get('item', 'item')} "
+            "quick_buy", "shop_quote", "train", "hire",
+            "trainall", "hireall", "unit_quote") and ok:
+        # Group sees item/unit xN + total + state only; wallet,
+        # held counts, slots/max and affordability stay in DM.
+        verb = {"train": "trained", "trainall": "trained",
+                "hire": "hired", "hireall": "hired"}.get(action)
+        lines = [f"{out.get('unit') or out.get('item', 'item')} "
                  f"x{out.get('qty', 1)} — "
                  f"₦{int(out.get('total_ngn') or 0):,} "
-                 f"({'confirmed' if action == 'quick_buy' else 'quoted'})"]
+                 f"({verb or ('confirmed' if action == 'quick_buy' else 'quoted')})"]
         state = "confirmed"
         specs = []
-    elif scope == "group" and action in _UX_PRIVATE_ACTIONS and ok:
+    elif scope == "group" and action in _UX_PRIVATE_ACTIONS:
         lines = ["\U0001f512 Private \u2014 sent to your DM, "
                  "not shown in the group."]
-        state = "confirmed"
+        state = "confirmed" if ok else "failed"
         specs = []
     else:
         text = format_septorch_query(out)
@@ -1235,6 +1593,160 @@ def ux_card(out: dict[str, Any], *, surface: str = "whatsapp",
                         {"item": cheap["slug"], "qty": 1}))
                 specs += [("Shops", "shops", {}),
                           ("Balance", "balance", {})]
+            if action == "units" and out.get("rows"):
+                live = [r for r in out["rows"]
+                        if r.get("max_qty")]
+                # Confirm-relevant first (WhatsApp cap 3):
+                # cheapest trainall, cheapest hireall, then rest.
+                live.sort(key=lambda r: (
+                    0 if r["kind"] == "train" else 1,
+                    r["unit_price_ngn"]))
+                first = []
+                for kind_want in ("train", "hire"):
+                    hit = next((r for r in live
+                                if r["kind"] == kind_want), None)
+                    if hit:
+                        first.append(hit)
+                ordered = first + [r for r in live
+                                   if r not in first]
+                specs = [(
+                    f"{'Train' if r['kind'] == 'train' else 'Hire'}"
+                    f" all {r['unit']} x{r['max_qty']} "
+                    f"₦{r['total_ngn']:,}",
+                    r["kind"] + "all",
+                    {"item": r["unit"], "qty": r["max_qty"],
+                     "amount": r["total_ngn"]})
+                    for r in ordered] + specs
+            if action == "unit_quote" and out.get("unit"):
+                verb = out.get("kind") or "train"
+                specs = []
+                if out.get("qty"):
+                    specs.append((
+                        f"Confirm {verb} x{out['qty']} "
+                        f"₦{int(out.get('total_ngn') or 0):,}",
+                        verb + "all" if out.get("qty")
+                        == out.get("max_qty") else verb,
+                        {"item": out["unit"],
+                         "qty": int(out["qty"]),
+                         "amount": int(out.get("total_ngn")
+                                       or 0)}))
+                if out.get("max_qty") and out.get("qty") \
+                        != out.get("max_qty"):
+                    specs.append((
+                        f"{verb.title()} all x{out['max_qty']} "
+                        f"₦{int(out.get('max_total_ngn') or 0):,}",
+                        verb + "all",
+                        {"item": out["unit"],
+                         "qty": int(out["max_qty"]),
+                         "amount": int(out.get(
+                             "max_total_ngn") or 0)}))
+                specs = specs + list(_UX_NEXT.get(
+                    "unit_quote", []))
+            if action == "armoury":
+                specs = []
+                if out.get("captive"):
+                    specs.append(("Captives / ransom",
+                                  "captives", {}))
+                mech_live = [r for r in out.get("mech_rows", [])
+                             if r.get("max_qty")]
+                if mech_live:
+                    r0 = min(mech_live,
+                             key=lambda r: r["unit_price_ngn"])
+                    specs.append((
+                        f"Train all {r0['unit']} "
+                        f"x{r0['max_qty']} "
+                        f"₦{r0['total_ngn']:,}",
+                        "trainall",
+                        {"item": r0["unit"],
+                         "qty": r0["max_qty"],
+                         "amount": r0["total_ngn"]}))
+                veh_live = [r for r in
+                            out.get("vehicle_rows", [])
+                            if r.get("max_qty")]
+                if veh_live:
+                    v0 = min(veh_live,
+                             key=lambda r: r["unit_price_ngn"])
+                    specs.append((
+                        f"Buy {v0['unit']} x1 "
+                        f"₦{v0['unit_price_ngn']:,}",
+                        "vehicle_buy",
+                        {"item": v0["unit"], "qty": 1,
+                         "amount": v0["unit_price_ngn"]}))
+                nxt_a = (out.get("awakening") or {}).get("next")
+                if nxt_a and (out.get("awakening") or {}).get(
+                        "army_power", 0) >= \
+                        nxt_a["army_power_req"]:
+                    specs.append((
+                        f"Awaken {nxt_a['tier']} "
+                        f"₦{nxt_a['cost_ngn']:,}", "awaken",
+                        {"item": nxt_a["tier"],
+                         "amount": nxt_a["cost_ngn"]}))
+                specs += [("Vehicles", "vehicles", {}),
+                          ("Movement", "movement", {}),
+                          ("Awakening", "awakening", {}),
+                          ("Units", "units", {})]
+            if action == "vehicles" and out.get("rows"):
+                live_v = [r for r in out["rows"]
+                          if r.get("max_qty")]
+                specs = []
+                if live_v:
+                    v0 = min(live_v,
+                             key=lambda r: r["unit_price_ngn"])
+                    specs.append((
+                        f"Buy {v0['unit']} x1 "
+                        f"₦{v0['unit_price_ngn']:,}",
+                        "vehicle_buy",
+                        {"item": v0["unit"], "qty": 1,
+                         "amount": v0["unit_price_ngn"]}))
+                    specs.append((
+                        f"Buy all {v0['unit']} x{v0['max_qty']} "
+                        f"₦{v0['total_ngn']:,}",
+                        "vehicle_buy",
+                        {"item": v0["unit"],
+                         "qty": v0["max_qty"],
+                         "amount": v0["total_ngn"]}))
+                specs += [("Armoury", "armoury", {}),
+                          ("Movement", "movement", {})]
+            if action == "movement" and out.get(
+                    "destinations"):
+                d0 = out["destinations"][0]
+                specs = [(
+                    f"Move {d0['country']} "
+                    f"₦{d0['fare_ngn']:,} "
+                    f"({d0['travel_minutes']}m)", "move",
+                    {"country": d0["country"],
+                     "amount": d0["fare_ngn"]}),
+                    ("Armoury", "armoury", {}),
+                    ("Land", "land", {})]
+            if action == "awakening":
+                specs = []
+                nxt_a = out.get("next")
+                if nxt_a and out.get("army_power", 0) >= \
+                        nxt_a["army_power_req"]:
+                    specs.append((
+                        f"Awaken {nxt_a['tier']} "
+                        f"₦{nxt_a['cost_ngn']:,}", "awaken",
+                        {"item": nxt_a["tier"],
+                         "amount": nxt_a["cost_ngn"]}))
+                specs += [("Armoury", "armoury", {}),
+                          ("Units", "units", {})]
+            if action == "captives":
+                specs = []
+                if out.get("captivity"):
+                    specs.append((
+                        f"Pay ransom "
+                        f"₦{out['captivity']['ransom_ngn']:,}",
+                        "ransom_pay",
+                        {"amount":
+                             out["captivity"]["ransom_ngn"]}))
+                    specs.append((
+                        f"Escape ₦{ESCAPE_COST_NGN:,}",
+                        "escape", {}))
+                if out.get("holding"):
+                    specs.append(("Release captive",
+                                  "release", {}))
+                specs += [("Armoury", "armoury", {}),
+                          ("Balance", "balance", {})]
             if action in ("catalog", "market", "history") \
                     and out.get("has_more"):
                 specs = [("Next page", action,
@@ -1248,6 +1760,54 @@ def ux_card(out: dict[str, Any], *, surface: str = "whatsapp",
                 str(out.get("error_kind") or ""),
                 [("Help", "help", {}),
                  ("Balance", "balance", {})]))
+            fq = out.get("fresh_quote") or {}
+            if fq.get("qty"):
+                # Fill-cap / stale / quote-required: one tap
+                # confirms the TRUE max at the TRUE total —
+                # no retyping quantity, never a silent partial.
+                if fq.get("unit"):
+                    verb = fq.get("kind") or "train"
+                    specs = [(
+                        f"Confirm {verb} x{fq['qty']} "
+                        f"₦{int(fq.get('total_ngn') or 0):,}",
+                        verb + "all" if fq.get("qty")
+                        == fq.get("max_qty") else verb,
+                        {"item": fq["unit"],
+                         "qty": int(fq["qty"]),
+                         "amount": int(fq.get("total_ngn")
+                                       or 0)})] + specs
+                elif fq.get("item"):
+                    specs = [(
+                        f"Confirm x{fq['qty']} "
+                        f"₦{int(fq.get('total_ngn') or 0):,}",
+                        "quick_buy",
+                        {"item": fq["item"],
+                         "qty": int(fq["qty"]),
+                         "amount": int(fq.get("total_ngn")
+                                       or 0)})] + specs
+            fq2 = out.get("fresh_quote") or {}
+            if not ok and fq2.get("total_ngn") and \
+                    action in ("vehicle_buy", "awaken", "move",
+                               "ransom_pay"):
+                label2 = {
+                    "vehicle_buy": "Confirm vehicle",
+                    "awaken": "Confirm awaken",
+                    "move": "Confirm move",
+                    "ransom_pay": "Pay ransom"}[action]
+                params2 = {"amount": int(fq2["total_ngn"])}
+                if action == "vehicle_buy":
+                    params2["item"] = out.get("item") or \
+                        fq2.get("unit", "")
+                    params2["qty"] = int(fq2.get("qty") or 1)
+                if action == "move":
+                    params2["country"] = fq2.get("to", "")
+                if action == "awaken":
+                    params2["item"] = fq2.get("tier", "")
+                if action == "ransom_pay" and fq2.get("captive"):
+                    params2["target"] = fq2["captive"]
+                specs = [(f"{label2} "
+                          f"₦{int(fq2['total_ngn']):,}",
+                          action, params2)] + specs
             fq = out.get("fill_quote") or {}
             if out.get("error_kind") == "qty_above_cap" and \
                     int(out.get("fill_qty") or 0) > 0 and fq:
@@ -1353,6 +1913,16 @@ def _ux_tap(player, actor, query, kind, op_id, store_path,
     if action in _WRITE_ACTIONS and isinstance(expires, (int, float)) \
             and _now() > float(expires):
         fresh = septorch("shop" if action == "quick_buy"
+                         else "units" if action in (
+                             "train", "hire", "trainall",
+                             "hireall")
+                         else "vehicles"
+                         if action == "vehicle_buy"
+                         else "awakening" if action == "awaken"
+                         else "movement" if action == "move"
+                         else "captives" if action in (
+                             "kidnap", "ransom_pay", "escape",
+                             "release")
                          else "balance",
                          player=player or bound,
                          store_path=store_path, fetcher=fetcher)
@@ -1478,7 +2048,7 @@ def _empty() -> dict[str, Any]:
             "tourney_counter": 0, "duels": {}, "duel_counter": 0,
             "ranked_queue": {}, "ranked_last_pair": {},
             "season_id": None, "season_archive": [],
-            "last_hash": "genesis"}
+            "captives": {}, "last_hash": "genesis"}
 
 
 def _load(path: Path) -> dict[str, Any]:
@@ -1508,7 +2078,7 @@ def _new_player(name: str) -> dict[str, Any]:
             "bunker_level": 0, "shield_until": 0.0,
             "insurance_until": 0.0, "icu": False, "hp": 100,
             "positions": [], "holdings": {}, "land": [],
-            "inventory": {}, "last_nuke_at": 0.0,
+            "inventory": {}, "army": {}, "last_nuke_at": 0.0,
             "depot_kobo": 0, "depot_items": {},
             "last_assassin_at": 0.0,
             "assassin_immune_until": 0.0,
@@ -1516,6 +2086,9 @@ def _new_player(name: str) -> dict[str, Any]:
             "ranked_wins": 0, "ranked_losses": 0,
             "ranked_draws": 0,
             "season_claimed": -1, "settings": {},
+            "vehicles": {}, "awakening_level": 0,
+            "location": "nigeria", "move_ready_at": 0.0,
+            "last_kidnap_at": 0.0, "kidnap_immune_until": 0.0,
             "joined_at": _iso(_now())}
 
 
@@ -1607,6 +2180,15 @@ def _public(p: dict[str, Any],
         "icu": p["icu"], "hp": p["hp"],
         "holdings": p["holdings"], "land": p["land"],
         "inventory": p["inventory"],
+        "army": p.get("army", {}),
+        "army_power": _army_power(p),
+        "vehicles": p.get("vehicles", {}),
+        "awakening_level": int(p.get("awakening_level", 0) or 0),
+        "awakening_tier": (
+            AWAKENING_TIERS[int(p.get("awakening_level", 0) or 0) - 1]
+            ["tier"] if int(p.get("awakening_level", 0) or 0)
+            else "none"),
+        "location": p.get("location", "nigeria"),
         "open_positions": len(p["positions"]),
         "clan": p.get("clan", ""),
         "season_points": p.get("season_points", 0),
@@ -2107,9 +2689,25 @@ def _lazy_duels(state):
     return changed
 
 
+def _lazy_captives(state):
+    """24h captivity expiry auto-releases + 72h immunity.
+    Returns True if state changed."""
+    caps = state.setdefault("captives", {})
+    now = _now(); changed = False
+    for tkey in list(caps):
+        rec = caps[tkey]
+        if float(rec.get("expires_at", 0)) <= now:
+            del caps[tkey]; changed = True
+            t = state.get("players", {}).get(tkey)
+            if t is not None:
+                t["kidnap_immune_until"] = now + KIDNAP_IMMUNITY_S
+    return changed
+
+
 def _lazy_all(state):
     return (_lazy_wars(state) | _lazy_alliances(state)
-            | _lazy_tourneys(state) | _lazy_duels(state))
+            | _lazy_tourneys(state) | _lazy_duels(state)
+            | _lazy_captives(state))
 
 
 # ---------------------------------------------------------------- rungs
@@ -2389,6 +2987,248 @@ def _bulk_qty(qty: Any) -> int | dict[str, Any]:
     return qty
 
 
+def _unit_slug(raw: Any) -> str:
+    slug = str(raw or "").strip().lower().replace(" ", "-")
+    return _UNIT_ALIASES.get(slug, slug)
+
+
+def _army_power(p: dict[str, Any]) -> int:
+    army = p.get("army", {}) if isinstance(p, dict) else {}
+    if not isinstance(army, dict):
+        return 0
+    return sum(TRAIN_UNITS[u]["power"] * int(n)
+               for u, n in army.items()
+               if u in TRAIN_UNITS
+               and isinstance(n, (int, float))
+               and not isinstance(n, bool))
+
+
+def _unit_held(p: dict[str, Any], kind: str, slug: str) -> int:
+    if kind == "train":
+        return int((p.get("army", {}) or {}).get(slug, 0))
+    if kind == "vehicle":
+        return int((p.get("vehicles", {}) or {}).get(slug, 0))
+    # Hire specialists live in inventory; depot-stored ones
+    # still count toward cap so it cannot be cycled around.
+    return int(p["inventory"].get(slug, 0)
+               + (p.get("depot_items", {}) or {}).get(slug, 0))
+
+
+def _unit_price(state: dict[str, Any], kind: str,
+                slug: str) -> int:
+    if kind == "hire":
+        return _shop_price(state, slug)
+    roster = VEHICLES if kind == "vehicle" else TRAIN_UNITS
+    return int(round(roster[slug]["base_ngn"]
+                     * state["inflation_index"]))
+
+
+def _unit_quote(state: dict[str, Any], p: dict[str, Any],
+                kind: str, slug: str,
+                qty_req: int | None) -> dict[str, Any]:
+    """Max/total quote, recomputed from live state in-lock.
+
+    qty_req None = all: qty resolves to executable max.
+    max = min(slots, affordable, order-cap qty, per-order cap),
+    binding constraint named. Flat unit price whole order."""
+    spec = (TRAIN_UNITS if kind == "train"
+            else VEHICLES if kind == "vehicle"
+            else HIRE_UNITS)[slug]
+    unit = _unit_price(state, kind, slug)
+    held = _unit_held(p, kind, slug)
+    slots = max(0, spec["cap"] - held)
+    wallet_kobo = int(p["wallet_kobo"])
+    affordable = wallet_kobo // (unit * 100) if unit > 0 else slots
+    order_qty = MAX_ORDER_NGN // unit if unit > 0 else slots
+    bounds = [("slots_to_cap", slots), ("wallet", affordable),
+              ("order_cap", order_qty),
+              ("per_order_cap", MAX_UNIT_QTY)]
+    max_qty = min(v for _k, v in bounds)
+    limited_by = next(k for k, v in bounds if v == max_qty)
+    qty = max_qty if qty_req is None else qty_req
+    return {
+        "kind": kind, "unit": slug, "name": spec["name"],
+        "power_each": spec["power"], "qty": qty,
+        "requested_qty": qty_req, "max_qty": max_qty,
+        "max_total_ngn": unit * max_qty,
+        "limited_by": limited_by,
+        "unit_price_ngn": unit, "total_ngn": unit * qty,
+        "held_now": held, "held_after": held + qty,
+        "slots_to_cap": slots, "cap": spec["cap"],
+        "wallet_ngn": _ngn(wallet_kobo),
+        "affordable": wallet_kobo >= unit * qty * 100,
+        "shortfall_ngn": max(0, unit * qty
+                             - wallet_kobo // 100),
+        "caps": {"max_qty_per_order": MAX_UNIT_QTY,
+                 "max_held_per_unit": spec["cap"],
+                 "max_order_ngn": MAX_ORDER_NGN},
+        "inflation_index": state["inflation_index"],
+        "inflation_after": round(min(
+            3.0, state["inflation_index"] * 1.001 ** qty), 6),
+        "atomic": True, "partial_fill": False,
+        "speed": spec.get("speed"),
+        "terrain": spec.get("terrain"),
+        "mech": bool(spec.get("mech")),
+        "real_money": False}
+
+
+def _mech_power(p: dict[str, Any]) -> int:
+    army = p.get("army", {}) if isinstance(p, dict) else {}
+    if not isinstance(army, dict):
+        return 0
+    return sum(TRAIN_UNITS[u]["power"] * int(n)
+               for u, n in army.items()
+               if u in TRAIN_UNITS and TRAIN_UNITS[u].get("mech")
+               and isinstance(n, (int, float))
+               and not isinstance(n, bool))
+
+
+def _awakening_of(p: dict[str, Any]) -> dict[str, Any]:
+    lvl = int(p.get("awakening_level", 0) or 0)
+    lvl = max(0, min(lvl, len(AWAKENING_TIERS)))
+    cur = AWAKENING_TIERS[lvl - 1] if lvl else None
+    nxt = (AWAKENING_TIERS[lvl]
+           if lvl < len(AWAKENING_TIERS) else None)
+    return {"level": lvl,
+            "tier": cur["tier"] if cur else "none",
+            "defense": cur["defense"] if cur else 0,
+            "move_discount_pct":
+                cur["move_discount_pct"] if cur else 0,
+            "war_mult": cur["war_mult"] if cur else 1.0,
+            "next": nxt, "army_power": _army_power(p),
+            "tiers": [dict(t) for t in AWAKENING_TIERS]}
+
+
+def _defense_score(p: dict[str, Any]) -> dict[str, Any]:
+    """Presence defense, one aggregation for assassin+kidnap:
+    bunker1 + guard items + mech (cap 30) + vehicle armor
+    (cap 30) + awakening. Shield/bunker2/bodyguard block
+    outright before this score is consulted."""
+    presence = (_ASSASSIN_DEFENSE["bunker1"]
+                if p.get("bunker_level") == 1 else 0) + sum(
+        v for slug2, v in _ASSASSIN_DEFENSE.items()
+        if slug2 != "bunker1"
+        and p.get("inventory", {}).get(slug2, 0) > 0)
+    mech = min(30, _mech_power(p) // 10)
+    armor = min(30, sum(
+        VEHICLES[u]["power"] * int(n)
+        for u, n in (p.get("vehicles", {}) or {}).items()
+        if u in VEHICLES and isinstance(n, (int, float))
+        and not isinstance(n, bool)))
+    awk = _awakening_of(p)["defense"]
+    return {"total": min(90, presence + mech + armor + awk),
+            "presence": presence, "mech": mech,
+            "vehicle_armor": armor, "awakening": awk}
+
+
+def _best_speed(p: dict[str, Any]) -> int:
+    return max([VEHICLES[u]["speed"]
+                for u, n in (p.get("vehicles", {}) or {}).items()
+                if u in VEHICLES and int(n or 0) > 0] or [0])
+
+
+def _region(country: str) -> int:
+    try:
+        i = _LAND.index(country)
+    except ValueError:
+        return 0
+    for limit, region in ((18, 0), (32, 1), (48, 2), (62, 3),
+                          (73, 4)):
+        if i < limit:
+            return region
+    return 5
+
+
+def _fare(p: dict[str, Any], dest: str) -> dict[str, Any]:
+    """Movement quote: region distance base, vehicle speed +
+    mech-carrier + awakening discounts (total cap 60%), fare
+    floor named, travel minutes from speed/awakening."""
+    here = str(p.get("location", "nigeria") or "nigeria")
+    steps = abs(_region(dest) - _region(here))
+    base = 20_000 + 30_000 * steps + (10_000 if steps == 0
+                                      and dest != here else 0)
+    speed = _best_speed(p)
+    awk = _awakening_of(p)
+    carrier = 10 if int((p.get("vehicles", {}) or {}).get(
+        "mech-carrier", 0) or 0) > 0 else 0
+    disc = min(60, min(45, speed * 5) + carrier
+               + awk["move_discount_pct"])
+    fare = max(5_000, base * (100 - disc) // 100)
+    minutes = max(5, 60 - speed * 6 - awk["level"] * 5)
+    return {"from": here, "to": dest, "base_fare_ngn": base,
+            "discount_pct": disc, "fare_ngn": fare,
+            "best_speed": speed, "travel_minutes": minutes,
+            "region_steps": steps}
+
+
+def _net_kobo(p: dict[str, Any]) -> int:
+    cash = (p["wallet_kobo"] + p["bank_kobo"] + p["safe_kobo"]
+            + p.get("depot_kobo", 0))
+    book = sum(TRAIN_UNITS[u]["base_ngn"] * int(n)
+               for u, n in (p.get("army", {}) or {}).items()
+               if u in TRAIN_UNITS
+               and isinstance(n, (int, float))
+               and not isinstance(n, bool))
+    book += sum(VEHICLES[u]["base_ngn"] * int(n)
+                for u, n in (p.get("vehicles", {}) or {}).items()
+                if u in VEHICLES
+                and isinstance(n, (int, float))
+                and not isinstance(n, bool))
+    lvl = int(p.get("awakening_level", 0) or 0)
+    book += sum(t["cost_ngn"]
+                for t in AWAKENING_TIERS[:lvl])
+    return cash + book * 50  # 50% of NGN book, in kobo
+
+
+def _captive_public(state, key):
+    caps = state.get("captives", {}) or {}
+    mine = caps.get(key)
+    holding = next(({"captive": tk, **rec}
+                    for tk, rec in caps.items()
+                    if rec.get("captor") == key), None)
+    return {"captive": bool(mine),
+            "captivity": ({"captor": mine["captor"],
+                           "ransom_ngn": mine["ransom_ngn"],
+                           "since": _iso(mine["since"]),
+                           "expires_at": _iso(mine["expires_at"]),
+                           "location": mine.get("location", "")}
+                          if mine else None),
+            "holding": ({"captive": holding["captive"],
+                         "ransom_ngn": holding["ransom_ngn"],
+                         "expires_at":
+                             _iso(holding["expires_at"])}
+                        if holding else None),
+            "rules": {"cost_ngn": KIDNAP_COST_NGN,
+                      "ransom_cap_ngn": KIDNAP_RANSOM_CAP_NGN,
+                      "received_pct":
+                          KIDNAP_RANSOM_RECEIVED_PCT,
+                      "received_below_cost":
+                          KIDNAP_RANSOM_CAP_NGN
+                          * KIDNAP_RANSOM_RECEIVED_PCT // 100
+                          < KIDNAP_COST_NGN,
+                      "cooldown_s": KIDNAP_COOLDOWN_S,
+                      "immunity_s": KIDNAP_IMMUNITY_S,
+                      "expiry_s": KIDNAP_EXPIRY_S,
+                      "escape_cost_ngn": ESCAPE_COST_NGN,
+                      "same_country_only": True,
+                      "one_captive_per_captor": True}}
+
+
+def _unit_qty(qty: Any) -> int | dict[str, Any]:
+    """Strict explicit quantity for train/hire. Zero is NOT
+    legacy-single here: all-actions bypass this entirely."""
+    if isinstance(qty, bool) or not isinstance(qty, (int, float)) \
+            or (isinstance(qty, float)
+                and (not math.isfinite(qty)
+                     or qty != int(qty))):
+        return _err("bad_input",
+                    "quantity must be a whole number")
+    qty = int(qty)
+    if qty < 1:
+        return _err("bad_input", "quantity must be at least 1")
+    return qty
+
+
 def _shop_quote(state: dict[str, Any], slug: str, qty: int,
                 player_key: str = "") -> dict[str, Any]:
     """Total quote for qty units at the current inflation index.
@@ -2407,6 +3247,9 @@ def _shop_quote(state: dict[str, Any], slug: str, qty: int,
                 else pl["inventory"].get(slug, 0)
                 + pl.get("depot_items", {}).get(slug, 0))
         wallet = _ngn(pl["wallet_kobo"])
+    cap_here = (HIRE_UNITS[slug]["cap"]
+                if slug in HIRE_UNITS
+                else MAX_INVENTORY_PER_ITEM)
     return {
         "item": slug, "name": SHOP[slug]["name"],
         "repeatable": slug not in _NON_REPEATABLE,
@@ -2416,20 +3259,19 @@ def _shop_quote(state: dict[str, Any], slug: str, qty: int,
         "inflation_after": round(min(
             3.0, state["inflation_index"] * 1.001 ** qty), 6),
         "caps": {"max_qty_per_order": MAX_BULK_QTY,
-                 "max_inventory_per_item":
-                 MAX_INVENTORY_PER_ITEM,
+                 "max_inventory_per_item": cap_here,
                  "max_order_ngn": MAX_ORDER_NGN},
         "held_now": held, "held_after": held + qty,
         "wallet_ngn": wallet,
         "affordable": (None if wallet is None
                        else wallet >= total),
         "within_caps": qty <= MAX_BULK_QTY
-        and held + qty <= MAX_INVENTORY_PER_ITEM
+        and held + qty <= cap_here
         and total <= MAX_ORDER_NGN,
-        "empty_slots": max(0, MAX_INVENTORY_PER_ITEM - held),
-        "max_reached": held >= MAX_INVENTORY_PER_ITEM,
+        "empty_slots": max(0, cap_here - held),
+        "max_reached": held >= cap_here,
         "fill_qty": min(MAX_BULK_QTY,
-                        max(0, MAX_INVENTORY_PER_ITEM - held)),
+                        max(0, cap_here - held)),
         "atomic": True, "partial_fill": False,
         "real_money": False}
 
@@ -2462,16 +3304,16 @@ def _qty_cap_err(state, slug, requested, player_key, action):
     if slots["max_reached"]:
         msg = (f"{slug} max reached: hold "
                f"{slots['held_now']}/"
-               f"{MAX_INVENTORY_PER_ITEM}, 0 empty slots — "
+               f"{slots['caps']['max_inventory_per_item']}, 0 empty slots — "
                f"x{requested} refused whole, nothing charged")
     elif slots["fill_qty"] > 0:
         fq = slots["fill_quote"]
         msg = (f"x{requested} is above the cap (bulk cap "
                f"{MAX_BULK_QTY} per order, inventory cap "
-               f"{MAX_INVENTORY_PER_ITEM} per item), but max "
+               f"{slots['caps']['max_inventory_per_item']} per item), but max "
                f"is not reached: {slots['empty_slots']} "
                f"empty slots (hold {slots['held_now']}/"
-               f"{MAX_INVENTORY_PER_ITEM}) — tap Fill "
+               f"{slots['caps']['max_inventory_per_item']}) — tap Fill "
                f"x{slots['fill_qty']} \u20a6{fq['total_ngn']:,} "
                "to fill the slots, no retyping; refused "
                "whole for now, nothing charged")
@@ -2524,7 +3366,9 @@ def septorch(action: str = "status", *, player: str = "",
                                 "buy land in ghana", "nuke <player>", "septorch benchmark", "septorch parity", "shops",
                                 "browse war", "browse shops", "tap a card button",
                                 "settings", "turn off gang",
-                                "reset settings"]}
+                                "reset settings", "armoury",
+                                "vehicles", "movement",
+                                "awakening", "captives"]}
     if action == "help":
         reads = [a for a in SEPTORCH_ACTIONS
                  if a not in _WRITE_ACTIONS]
@@ -2540,6 +3384,10 @@ def septorch(action: str = "status", *, player: str = "",
                     "browse query=drone sort=price_asc",
                     "shop_quote item=medkit qty=10",
                     "quick_buy item=medkit qty=10",
+                    "armoury", "vehicles",
+                    "vehicle_buy item=scout-bike qty=1",
+                    "movement", "move country=ghana",
+                    "awakening", "captives",
                     "long btc 50000 5x", "buy land in ghana"],
                 "next": "catalog search, then quote, then trade",
                 "real_money": False}
@@ -2854,24 +3702,37 @@ def septorch(action: str = "status", *, player: str = "",
                 return {"ok": True, "action": action, "rows": rows,
                         **meta, "real_money": False}
             if action == "shop":
+                want = _fold(kind).replace(" ", "-")
+                cats = sorted({v["kind"] for v in SHOP.values()})
+                if want and want not in cats:
+                    return _err("not_found",
+                                f"unknown shop category "
+                                f"{kind!r} — categories: "
+                                + ", ".join(cats))
                 rows = [{"slug": s, "name": v["name"],
                          "kind": v["kind"],
                          "repeatable":
                          s not in _NON_REPEATABLE,
                          "max_qty": MAX_BULK_QTY,
                          "price_ngn": _shop_price(state, s)}
-                        for s, v in sorted(SHOP.items())]
+                        for s, v in sorted(SHOP.items())
+                        if not want or v["kind"] == want]
                 rows, meta = _page(rows, query, page, limit)
                 return {"ok": True, "action": action, "items": rows,
-                        **meta, "inflation_index":
-                        state["inflation_index"]}
+                        **meta, "category": want or "all",
+                        "categories": [{"category": c, "items": sum(
+                            1 for v in SHOP.values()
+                            if v["kind"] == c)} for c in cats],
+                        "inflation_index":
+                        state["inflation_index"],
+                        "real_money": False}
             rows = [{"country": c, "plots": n, "price_ngn":
                      int(round(pr*state["inflation_index"])),
                      "rent_ngn_day": rent}
                     for c, (n, pr, rent) in sorted(COUNTRIES.items())]
             rows, meta = _page(rows, query, page, limit)
             return {"ok": True, "action": action, "countries": rows,
-                    **meta}
+                    **meta, "real_money": False}
     if action == "shop_quote":
         slug = str(item or symbol or "").strip().lower()
         if slug not in SHOP:
@@ -2909,6 +3770,77 @@ def septorch(action: str = "status", *, player: str = "",
                 + f" qty={qty_n} amount={q['total_ngn']} "
                 "(amount binds the quoted total; a moved "
                 "price refuses stale, charges nothing)"}
+    if action in ("units", "unit_quote"):
+        with _LOCK, _store_lock(_store_path(store_path)):
+            state = _load(_store_path(store_path))
+            if state.get("_corrupt"):
+                return _err("store_corrupt",
+                            "septorch store corrupt — "
+                            "named, not reset")
+            pkey = _canon(player) if player else ""
+            if pkey and pkey not in state["players"]:
+                return _err("not_joined",
+                            f"{player} has not joined — "
+                            "action=join first")
+            if not pkey:
+                return _err("bad_input",
+                            "player is required — max is "
+                            "per player (wallet + slots)")
+            p0 = state["players"][pkey]
+            if action == "units":
+                rows = []
+                for kind0, roster in (("train", TRAIN_UNITS),
+                                      ("hire", HIRE_UNITS)):
+                    for slug0 in roster:
+                        q0 = _unit_quote(state, p0, kind0,
+                                         slug0, None)
+                        rows.append({
+                            k: q0[k] for k in (
+                                "kind", "unit", "name",
+                                "power_each", "unit_price_ngn",
+                                "held_now", "cap",
+                                "slots_to_cap", "max_qty",
+                                "limited_by")})
+                        rows[-1]["total_ngn"] = \
+                            q0["max_total_ngn"]
+                return {"ok": True, "action": action,
+                        "player": p0["name"], "rows": rows,
+                        "army": p0.get("army", {}),
+                        "army_power": _army_power(p0),
+                        "wallet_ngn": _ngn(p0["wallet_kobo"]),
+                        "note": "max = min(slots, affordable, "
+                                "order cap, per-order cap); "
+                                "button carries qty+total, "
+                                "confirm binds both",
+                        "real_money": False}
+            kind0 = str(kind or "").strip().lower()
+            slug0 = _unit_slug(item or symbol)
+            if not kind0:
+                kind0 = ("train" if slug0 in TRAIN_UNITS
+                         else "hire" if slug0 in HIRE_UNITS
+                         else "")
+            roster = (TRAIN_UNITS if kind0 == "train"
+                      else HIRE_UNITS if kind0 == "hire"
+                      else None)
+            if roster is None or slug0 not in roster:
+                return _err(
+                    "bad_input",
+                    f"unknown {kind0 or 'unit'} {slug0!r} — "
+                    "train: " + ", ".join(TRAIN_UNITS)
+                    + "; hire: " + ", ".join(HIRE_UNITS))
+            if qty in (0, None, "", "all", "max"):
+                qty_req = None
+            else:
+                qty_req = _unit_qty(qty)
+                if isinstance(qty_req, dict):
+                    return qty_req
+            q0 = _unit_quote(state, p0, kind0, slug0, qty_req)
+        return {"ok": True, "action": action, **q0,
+                "confirm": f"{kind0}all item={slug0} "
+                f"qty={q0['qty']} amount={q0['total_ngn']} "
+                "(amount binds qty+unit+total; a moved "
+                "price/slots/wallet refuses stale, "
+                "charges nothing)"}
     if action == "tap":
         return _ux_tap(player, actor, query, kind, op_id,
                        store_path, fetcher)
@@ -2932,7 +3864,8 @@ def septorch(action: str = "status", *, player: str = "",
             return _err("store_corrupt",
                         "septorch store corrupt — named, not reset")
         _roll_season(state)
-        _lazy_all(state)
+        if _lazy_all(state):
+            _save(path, state)
         scoped = f"{key}|{action}|{op_id}"
         fp = _op_fingerprint(action, key, target, symbol, amount,
                              qty, leverage, item, country, clan,
@@ -3022,6 +3955,8 @@ def septorch(action: str = "status", *, player: str = "",
                     "holdings": p["holdings"],
                     "positions": p["positions"],
                     "land": p["land"], "inventory": p["inventory"],
+                    "army": p.get("army", {}),
+                    "army_power": _army_power(p),
                     "depot_ngn": _ngn(p.get("depot_kobo", 0)),
                     "depot_items": p.get("depot_items", {}),
                     "cash_ngn": _ngn(p["wallet_kobo"]
@@ -3052,31 +3987,149 @@ def septorch(action: str = "status", *, player: str = "",
                             "depot_take; safe is safer, depot "
                             "is capped + raidable + fee",
                     "real_money": False}
+        if action in ("armoury", "vehicles", "awakening",
+                      "movement", "captives"):
+            awk = _awakening_of(p)
+            cap_pub = _captive_public(state, key)
+            if action == "captives":
+                return {"ok": True, "action": action,
+                        "player": p["name"], **cap_pub,
+                        "silent_dm": True,
+                        "group_public": False,
+                        "real_money": False}
+            if action == "awakening":
+                return {"ok": True, "action": action,
+                        "player": p["name"], **awk,
+                        "note": "sequential + army-power gated; "
+                                "already-awakened refused, "
+                                "not charged",
+                        "real_money": False}
+            if action == "movement":
+                dests = []
+                owned = {x["country"] for x in p.get("land", [])}
+                for dest in sorted(set(MOVE_HUBS) | owned):
+                    if dest == p.get("location", "nigeria"):
+                        continue
+                    f = _fare(p, dest)
+                    dests.append({**f, "country": dest,
+                                  "owned_land": dest in owned})
+                dests.sort(key=lambda r: (
+                    not r["owned_land"], r["fare_ngn"],
+                    MOVE_HUBS.index(r["country"])
+                    if r["country"] in MOVE_HUBS else 99))
+                return {"ok": True, "action": action,
+                        "player": p["name"],
+                        "location": p.get("location", "nigeria"),
+                        "move_ready_at": _iso(float(
+                            p.get("move_ready_at", 0) or 0)),
+                        "captive": cap_pub["captive"],
+                        "destinations": dests,
+                        "note": "fare binds amount on move; "
+                                "vehicle speed + awakening cut "
+                                "fare/time; captive cannot move",
+                        "real_money": False}
+            veh_rows = []
+            for slug0 in VEHICLES:
+                q0 = _unit_quote(state, p, "vehicle", slug0, None)
+                veh_rows.append({
+                    k: q0[k] for k in (
+                        "kind", "unit", "name", "power_each",
+                        "speed", "terrain", "unit_price_ngn",
+                        "held_now", "cap", "slots_to_cap",
+                        "max_qty", "limited_by")})
+                veh_rows[-1]["total_ngn"] = q0["max_total_ngn"]
+                veh_rows[-1]["armor"] = q0["power_each"]
+            if action == "vehicles":
+                return {"ok": True, "action": action,
+                        "player": p["name"], "rows": veh_rows,
+                        "vehicle_count": len(VEHICLES),
+                        "vehicles": p.get("vehicles", {}),
+                        "best_speed": _best_speed(p),
+                        "defense": _defense_score(p),
+                        "note": "10 vehicles; speed cuts "
+                                "movement fare/time, armor is "
+                                "presence defense capped 30; "
+                                "buy quote-confirm atomic",
+                        "real_money": False}
+            mech_rows = []
+            for slug0, spec0 in TRAIN_UNITS.items():
+                if not spec0.get("mech"):
+                    continue
+                q0 = _unit_quote(state, p, "train", slug0, None)
+                mech_rows.append({
+                    k: q0[k] for k in (
+                        "kind", "unit", "name", "power_each",
+                        "unit_price_ngn", "held_now", "cap",
+                        "slots_to_cap", "max_qty",
+                        "limited_by")})
+                mech_rows[-1]["total_ngn"] = q0["max_total_ngn"]
+            war_held = {k2: v for k2, v in
+                        p.get("inventory", {}).items()
+                        if k2 in _WAR_ITEM_POWER and v}
+            return {"ok": True, "action": action,
+                    "player": p["name"],
+                    "mech_rows": mech_rows,
+                    "mech_power": _mech_power(p),
+                    "army": p.get("army", {}),
+                    "army_power": _army_power(p),
+                    "vehicle_rows": veh_rows,
+                    "vehicles": p.get("vehicles", {}),
+                    "vehicle_count": len(VEHICLES),
+                    "best_speed": _best_speed(p),
+                    "defense": _defense_score(p),
+                    "awakening": awk,
+                    "location": p.get("location", "nigeria"),
+                    "captive": cap_pub["captive"],
+                    "holding": cap_pub["holding"],
+                    "war_items_held": war_held,
+                    "note": "one discovery door: mech yard, "
+                            "10-vehicle fleet, awakening, "
+                            "movement, captives — buttons "
+                            "carry qty+total, confirm binds",
+                    "real_money": False}
         if action in ("state", "balance", "tickets", "positions"):
             out = {"ok": True, "action": action, **_public(p, state)}
             if action == "positions":
                 out["positions"] = p["positions"]
             return out
         if action == "shop":
+            want = _fold(kind).replace(" ", "-")
+            cats = sorted({v["kind"] for v in SHOP.values()})
+            if want and want not in cats:
+                return _err("not_found",
+                            f"unknown shop category {kind!r} "
+                            "— categories: " + ", ".join(cats))
+            rows, meta = _page(
+                [{"slug": s, "name": v["name"], "kind": v["kind"],
+                  "repeatable": s not in _NON_REPEATABLE,
+                  "max_qty": MAX_BULK_QTY,
+                  "price_ngn": _shop_price(state, s)}
+                 for s, v in sorted(SHOP.items())
+                 if not want or v["kind"] == want],
+                query, page, limit)
             return {"ok": True, "action": action,
                     "inflation_index": state["inflation_index"],
-                    "items": _page([{"slug": s, "name": v["name"],
-                               "kind": v["kind"],
-                               "repeatable":
-                               s not in _NON_REPEATABLE,
-                               "max_qty": MAX_BULK_QTY,
-                               "price_ngn": _shop_price(state, s)}
-                              for s, v in sorted(SHOP.items())],
-                              query, page, limit)[0]}
+                    "items": rows, **meta,
+                    "category": want or "all",
+                    "categories": [{"category": c, "items": sum(
+                        1 for v in SHOP.values()
+                        if v["kind"] == c)} for c in cats],
+                    "real_money": False}
         if action == "land":
-            return {"ok": True, "action": action, "countries": [
-                {"country": c, "plots": n,
-                 "owned": sum(1 for v in state["land_owners"].values()
-                              if v["country"] == c),
-                 "price_ngn": int(round(price *
-                                        state["inflation_index"])),
-                 "rent_ngn_day": rent}
-                for c, (n, price, rent) in sorted(COUNTRIES.items())]}
+            rows, meta = _page(
+                [{"country": c, "plots": n,
+                  "owned": sum(1 for v in
+                               state["land_owners"].values()
+                               if v["country"] == c),
+                  "price_ngn": int(round(
+                      price * state["inflation_index"])),
+                  "rent_ngn_day": rent}
+                 for c, (n, price, rent)
+                 in sorted(COUNTRIES.items())],
+                query, page, limit)
+            return {"ok": True, "action": action,
+                    "countries": rows, **meta,
+                    "real_money": False}
 
         # ---- writes below; validate amount once
         kobo = _kobo(amount)
@@ -3110,6 +4163,17 @@ def septorch(action: str = "status", *, player: str = "",
             return {"ok": True, "action": action, **rec,
                     **(extra or {}), **_public(p, state)}
 
+        if key in (state.get("captives", {}) or {}) and \
+                action in ("transfer", "deposit", "withdraw",
+                           "safe_deposit", "safe_withdraw",
+                           "depot_deposit", "depot_withdraw",
+                           "depot_store", "depot_take", "buy",
+                           "sell", "long", "short", "close",
+                           "land_sell"):
+            return _err("refused",
+                        "captive cannot move money/trade — "
+                        "ransom, escape, or expiry first; "
+                        "refused, not charged")
         if action == "settings_set":
             raw_key = _setting_key(setting or query or item)
             want = str(value if value is not None else "").strip().lower()
@@ -3260,6 +4324,147 @@ def septorch(action: str = "status", *, player: str = "",
                            "liquidated": liquidated},
                           {"pnl_ngn": round(pnl, 2),
                            "liquidated": liquidated})
+        if action in ("train", "hire", "trainall", "hireall"):
+            kind_u = "train" if action.startswith("train") \
+                else "hire"
+            all_u = action.endswith("all")
+            slug_u = _unit_slug(item or symbol)
+            roster_u = (TRAIN_UNITS if kind_u == "train"
+                        else HIRE_UNITS)
+            if slug_u not in roster_u:
+                return _err(
+                    "bad_input",
+                    f"unknown {kind_u} unit {slug_u!r} — "
+                    + ", ".join(roster_u))
+            # Quantity: all-actions with no qty resolve max
+            # server-side; explicit qty is strict, never the
+            # legacy 0->1. Button payload carries qty+amount.
+            if qty in (0, None, ""):
+                if not all_u:
+                    return _err(
+                        "bad_input",
+                        f"{action} needs qty, or use "
+                        f"{kind_u}all for max")
+                qty_req = None
+            else:
+                qty_req = _unit_qty(qty)
+                if isinstance(qty_req, dict):
+                    return qty_req
+            q_u = _unit_quote(state, p, kind_u, slug_u, qty_req)
+            fresh_max = _unit_quote(state, p, kind_u, slug_u,
+                                    None)
+            if q_u["slots_to_cap"] == 0:
+                return {**_err(
+                    "already_at_max",
+                    f"{slug_u} already at cap "
+                    f"{q_u['cap']} (hold {q_u['held_now']}) "
+                    "— max reached, nothing charged"),
+                    "executed_qty": 0, "requested_qty": qty_req,
+                    "fresh_quote": fresh_max}
+            if qty_req is not None and qty_req > MAX_UNIT_QTY:
+                return {**_err(
+                    "refused",
+                    f"per-order cap {MAX_UNIT_QTY}: x{qty_req} "
+                    f"refused whole, not clamped — "
+                    f"{q_u['slots_to_cap']} empty slots, "
+                    "not max reached; fill quote attached"),
+                    "executed_qty": 0,
+                    "requested_qty": qty_req,
+                    "fill_qty": fresh_max["max_qty"],
+                    "fresh_quote": fresh_max}
+            if qty_req is not None \
+                    and qty_req > q_u["slots_to_cap"]:
+                return {**_err(
+                    "refused",
+                    f"only {q_u['slots_to_cap']} empty "
+                    f"{slug_u} slots to cap {q_u['cap']} "
+                    f"(hold {q_u['held_now']}) — x{qty_req} "
+                    "refused whole, not max reached; "
+                    "fill-cap quote attached, no retyping"),
+                    "executed_qty": 0,
+                    "requested_qty": qty_req,
+                    "fill_qty": fresh_max["max_qty"],
+                    "fresh_quote": fresh_max}
+            if qty_req is not None \
+                    and q_u["total_ngn"] > MAX_ORDER_NGN:
+                return {**_err(
+                    "refused",
+                    f"order cap {MAX_ORDER_NGN:,} NGN — "
+                    "refused whole, not clamped; "
+                    "max quote attached"),
+                    "executed_qty": 0,
+                    "requested_qty": qty_req,
+                    "fresh_quote": fresh_max}
+            if q_u["qty"] == 0:
+                return {**_err(
+                    "insufficient",
+                    f"cannot afford one {slug_u} at "
+                    f"₦{q_u['unit_price_ngn']:,} — max 0, "
+                    "nothing charged, no partial fill"),
+                    "executed_qty": 0,
+                    "requested_qty": qty_req,
+                    "fresh_quote": fresh_max}
+            if not q_u["affordable"]:
+                return {**_err(
+                    "insufficient",
+                    f"x{qty_req} {slug_u} totals "
+                    f"₦{q_u['total_ngn']:,} over wallet — "
+                    "refused whole, no silent partial; "
+                    f"max x{fresh_max['max_qty']} quote "
+                    "attached"),
+                    "executed_qty": 0,
+                    "requested_qty": qty_req,
+                    "fill_qty": fresh_max["max_qty"],
+                    "fresh_quote": fresh_max}
+            if (all_u or q_u["qty"] > 1) and not amount:
+                return {**_err(
+                    "quote_required",
+                    f"{action} needs a total quote first — "
+                    f"confirm x{q_u['qty']} "
+                    f"₦{q_u['total_ngn']:,} "
+                    f"(₦{q_u['unit_price_ngn']:,} each, "
+                    f"max x{q_u['max_qty']} by "
+                    f"{q_u['limited_by']}); nothing charged"),
+                    "executed_qty": 0,
+                    "requested_qty": qty_req,
+                    "fresh_quote": q_u}
+            if amount:
+                if isinstance(amount, bool) or not isinstance(
+                        amount, (int, float)) \
+                        or not math.isfinite(float(amount)) \
+                        or float(amount) != q_u["total_ngn"]:
+                    return {**_err(
+                        "stale_quote",
+                        "quoted qty/unit/total moved — "
+                        "nothing charged; fresh quote "
+                        "attached"),
+                        "executed_qty": 0,
+                        "requested_qty": qty_req,
+                        "fresh_quote": q_u}
+            bad = spend("wallet_kobo", q_u["total_ngn"] * 100)
+            if bad:
+                return bad
+            if kind_u == "train":
+                army_u = p.setdefault("army", {})
+                army_u[slug_u] = army_u.get(slug_u, 0) \
+                    + q_u["qty"]
+            else:
+                p["inventory"][slug_u] = \
+                    p["inventory"].get(slug_u, 0) + q_u["qty"]
+            state["shop_sales"] += q_u["qty"]
+            state["inflation_index"] = q_u["inflation_after"]
+            detail_u = {
+                "kind": kind_u, "unit": slug_u,
+                "qty": q_u["qty"],
+                "max_qty": q_u["max_qty"],
+                "limited_by": q_u["limited_by"],
+                "unit_price_ngn": q_u["unit_price_ngn"],
+                "total_ngn": q_u["total_ngn"],
+                "held_after": q_u["held_after"],
+                "army_power": _army_power(p),
+                "atomic": True, "partial_fill": False,
+                "inflation_index": state["inflation_index"]}
+            return finish(detail_u, dict(detail_u))
         if action in ("quick_buy", "ticket_buy", "bunker",
                       "insurance", "icu"):
             slug = {"ticket_buy": "ticket", "bunker": "bunker",
@@ -3331,7 +4536,8 @@ def septorch(action: str = "status", *, player: str = "",
                     "action": "quick_buy", "item": slug,
                     "requested_qty": qty_n, "executed_qty": 0,
                     "fresh_quote": quote_q}
-            if quote_q["held_after"] > MAX_INVENTORY_PER_ITEM:
+            if quote_q["held_after"] > \
+                    quote_q["caps"]["max_inventory_per_item"]:
                 return _qty_cap_err(state, slug, qty_n, key,
                                     "quick_buy")
             if qty_n > 1 and not amount:
@@ -3400,7 +4606,13 @@ def septorch(action: str = "status", *, player: str = "",
                                  or plot.get("bought_at") or now)
                     days = min(30, int((now-last)//86400))
                     if days > 0:
-                        total += COUNTRIES[plot["country"]][2]*days
+                        due = COUNTRIES[plot["country"]][2]*days
+                        if p.get("location", "nigeria") == \
+                                plot["country"] and now - float(
+                                    p.get("location_since", 0)
+                                    or 0) >= 86400:
+                            due = due * 110 // 100
+                        total += due
                         plot["last_rent_at"] = last + days*86400
                 p["wallet_kobo"] += total * 100
                 return finish({"rent_ngn": total,
@@ -4441,6 +5653,10 @@ def septorch(action: str = "status", *, player: str = "",
                                "winner": war["winner"]},
                     {"war": _war_public(state, war)})
             if action == "war_strike":
+                if key in (state.get("captives", {}) or {}):
+                    return _err("refused",
+                                "captive cannot war strike — "
+                                "ransom/escape first")
                 if war["status"] != "active":
                     return _err("refused", f"war is "
                                 f"{war['status']}, not active")
@@ -4494,7 +5710,12 @@ def septorch(action: str = "status", *, player: str = "",
                                 WAR_BASIC_STRIKE_NGN * 100)
                     if bad:
                         return bad
-                    power = 10
+                    # Army (incl. mech) + awakening feed the
+                    # basic strike, bonus capped +15.
+                    army_bonus = min(15, int(
+                        _army_power(p) // 50
+                        * _awakening_of(p)["war_mult"]))
+                    power = 10 + army_bonus
                     cost_ngn = WAR_BASIC_STRIKE_NGN
                 p["last_war_strike_at"] = now
                 t["last_struck_at"] = now
@@ -4610,6 +5831,456 @@ def septorch(action: str = "status", *, player: str = "",
                            "depot_items": p["depot_items"]},
                           {"item": slug, "qty": qty_n,
                            "depot_items": p["depot_items"]})
+        if action in ("vehicle_buy", "awaken", "move",
+                      "kidnap", "ransom_pay", "escape",
+                      "release"):
+            caps = state.setdefault("captives", {})
+            if action == "vehicle_buy":
+                slug_v = _unit_slug(item or symbol)
+                if slug_v not in VEHICLES:
+                    return _err(
+                        "bad_input",
+                        f"unknown vehicle {slug_v!r} — "
+                        + ", ".join(VEHICLES))
+                if qty in (0, None, ""):
+                    qty_v = 1
+                else:
+                    qty_v = _unit_qty(qty)
+                    if isinstance(qty_v, dict):
+                        return qty_v
+                q_v = _unit_quote(state, p, "vehicle", slug_v,
+                                  qty_v)
+                fresh_v = _unit_quote(state, p, "vehicle",
+                                      slug_v, None)
+                if q_v["slots_to_cap"] == 0:
+                    return {**_err(
+                        "already_at_max",
+                        f"{slug_v} already at cap {q_v['cap']} "
+                        f"(hold {q_v['held_now']}) — max "
+                        "reached, nothing charged"),
+                        "executed_qty": 0,
+                        "fresh_quote": fresh_v}
+                if qty_v > q_v["slots_to_cap"] or \
+                        q_v["total_ngn"] > MAX_ORDER_NGN:
+                    return {**_err(
+                        "refused",
+                        f"x{qty_v} {slug_v} refused whole — "
+                        f"{q_v['slots_to_cap']} empty slots, "
+                        "not max reached; fill quote attached, "
+                        "no retyping, nothing charged"),
+                        "executed_qty": 0,
+                        "fill_qty": fresh_v["max_qty"],
+                        "fresh_quote": fresh_v}
+                if not q_v["affordable"]:
+                    return {**_err(
+                        "insufficient",
+                        f"x{qty_v} {slug_v} totals "
+                        f"₦{q_v['total_ngn']:,} over wallet — "
+                        "refused whole, no silent partial; "
+                        f"max x{fresh_v['max_qty']} quote "
+                        "attached"),
+                        "executed_qty": 0,
+                        "fill_qty": fresh_v["max_qty"],
+                        "fresh_quote": fresh_v}
+                if not amount:
+                    return {**_err(
+                        "quote_required",
+                        f"vehicle_buy needs a total quote "
+                        f"first — confirm x{qty_v} "
+                        f"₦{q_v['total_ngn']:,} "
+                        f"(₦{q_v['unit_price_ngn']:,} each); "
+                        "nothing charged"),
+                        "executed_qty": 0, "fresh_quote": q_v}
+                if isinstance(amount, bool) or not isinstance(
+                        amount, (int, float)) \
+                        or not math.isfinite(float(amount)) \
+                        or float(amount) != q_v["total_ngn"]:
+                    return {**_err(
+                        "stale_quote",
+                        "quoted qty/unit/total moved — "
+                        "nothing charged; fresh quote attached"),
+                        "executed_qty": 0, "fresh_quote": q_v}
+                bad = spend("wallet_kobo",
+                            q_v["total_ngn"] * 100)
+                if bad:
+                    return bad
+                veh = p.setdefault("vehicles", {})
+                veh[slug_v] = veh.get(slug_v, 0) + qty_v
+                state["shop_sales"] += qty_v
+                state["inflation_index"] = q_v["inflation_after"]
+                detail_v = {"kind": "vehicle", "unit": slug_v,
+                            "qty": qty_v,
+                            "max_qty": q_v["max_qty"],
+                            "limited_by": q_v["limited_by"],
+                            "unit_price_ngn":
+                                q_v["unit_price_ngn"],
+                            "total_ngn": q_v["total_ngn"],
+                            "held_after": q_v["held_after"],
+                            "speed": q_v["speed"],
+                            "terrain": q_v["terrain"],
+                            "best_speed": _best_speed(p),
+                            "defense": _defense_score(p),
+                            "atomic": True,
+                            "partial_fill": False}
+                return finish(detail_v, dict(detail_v))
+            if action == "awaken":
+                awk = _awakening_of(p)
+                nxt = awk["next"]
+                if nxt is None:
+                    return _err("refused",
+                                "already fully awakened (nova) "
+                                "— refused, not charged again")
+                want_tier = str(item or "").strip().lower()
+                if want_tier and want_tier != nxt["tier"]:
+                    return _err(
+                        "refused",
+                        f"awakening is sequential — next is "
+                        f"{nxt['tier']}, not {want_tier}; "
+                        "refused, not charged")
+                if awk["army_power"] < nxt["army_power_req"]:
+                    return _err(
+                        "refused",
+                        f"{nxt['tier']} awakening needs army "
+                        f"power {nxt['army_power_req']}, have "
+                        f"{awk['army_power']} — train mech/"
+                        "units first; refused, not charged")
+                if not amount:
+                    return {**_err(
+                        "quote_required",
+                        f"awaken {nxt['tier']} needs quote "
+                        f"confirm amount={nxt['cost_ngn']}; "
+                        "nothing charged"),
+                        "executed_qty": 0,
+                        "fresh_quote": {"tier": nxt["tier"],
+                                        "total_ngn":
+                                            nxt["cost_ngn"]}}
+                if isinstance(amount, bool) or not isinstance(
+                        amount, (int, float)) \
+                        or float(amount) != nxt["cost_ngn"]:
+                    return {**_err(
+                        "stale_quote",
+                        "awakening cost moved — nothing "
+                        "charged; fresh quote attached"),
+                        "executed_qty": 0,
+                        "fresh_quote": {"tier": nxt["tier"],
+                                        "total_ngn":
+                                            nxt["cost_ngn"]}}
+                bad = spend("wallet_kobo", nxt["cost_ngn"] * 100)
+                if bad:
+                    return bad
+                p["awakening_level"] = awk["level"] + 1
+                detail_a = {"tier": nxt["tier"],
+                            "awakening_level": p["awakening_level"],
+                            "cost_ngn": nxt["cost_ngn"],
+                            "defense": _defense_score(p),
+                            "move_discount_pct":
+                                nxt["move_discount_pct"],
+                            "war_mult": nxt["war_mult"]}
+                return finish(detail_a, dict(detail_a))
+            if action == "move":
+                dest = str(country or item or "").strip().lower() \
+                    .replace(" ", "-")
+                if dest not in COUNTRIES:
+                    return _err("bad_input",
+                                f"unknown country {dest!r} — "
+                                "movement lists destinations")
+                if key in caps:
+                    return _err("refused",
+                                "captive cannot move — pay "
+                                "ransom, escape, or wait for "
+                                "expiry; refused, not charged")
+                here = str(p.get("location", "nigeria"))
+                if dest == here:
+                    return _err("refused",
+                                f"already in {dest} — refused, "
+                                "not charged")
+                now_m = _now()
+                if float(p.get("move_ready_at", 0) or 0) > now_m:
+                    return _err(
+                        "refused",
+                        "movement cooldown — travel in "
+                        "progress, ready at " + _iso(float(
+                            p["move_ready_at"]))
+                        + "; refused, not charged")
+                fare = _fare(p, dest)
+                if not amount:
+                    return {**_err(
+                        "quote_required",
+                        f"move {here} -> {dest} fare "
+                        f"₦{fare['fare_ngn']:,} "
+                        f"({fare['travel_minutes']} min, "
+                        f"discount {fare['discount_pct']}%) "
+                        "— confirm amount=fare; nothing "
+                        "charged"),
+                        "executed_qty": 0,
+                        "fresh_quote": {**fare,
+                                        "total_ngn":
+                                            fare["fare_ngn"]}}
+                if isinstance(amount, bool) or not isinstance(
+                        amount, (int, float)) \
+                        or float(amount) != fare["fare_ngn"]:
+                    return {**_err(
+                        "stale_quote",
+                        "fare moved — nothing charged; "
+                        "fresh quote attached"),
+                        "executed_qty": 0,
+                        "fresh_quote": {**fare,
+                                        "total_ngn":
+                                            fare["fare_ngn"]}}
+                bad = spend("wallet_kobo",
+                            fare["fare_ngn"] * 100)
+                if bad:
+                    return bad
+                p["location"] = dest
+                p["location_since"] = now_m
+                p["move_ready_at"] = (
+                    now_m + fare["travel_minutes"] * 60)
+                detail_m = {**fare, "location": dest,
+                            "move_ready_at":
+                                _iso(p["move_ready_at"])}
+                return finish(detail_m, dict(detail_m))
+            if action == "release":
+                holding = next(
+                    (tk for tk, rec in caps.items()
+                     if rec.get("captor") == key), None)
+                if holding is None:
+                    return _err("refused",
+                                "you hold no captive — nothing "
+                                "to release")
+                if target and _canon(str(target)) != holding:
+                    return _err("refused",
+                                "that player is not your "
+                                "captive — refused")
+                del caps[holding]
+                t_rel = players.get(holding)
+                if t_rel is not None:
+                    t_rel["kidnap_immune_until"] = (
+                        _now() + KIDNAP_IMMUNITY_S)
+                detail_r = {"released": holding,
+                            "refund_ngn": 0,
+                            "immunity_s": KIDNAP_IMMUNITY_S,
+                            "silent_dm": True,
+                            "group_public": False}
+                return finish(detail_r, {"outcome": detail_r})
+            if action == "escape":
+                if key not in caps:
+                    return _err("refused",
+                                "you are not captive — nothing "
+                                "to escape")
+                bad = spend("wallet_kobo",
+                            ESCAPE_COST_NGN * 100)
+                if bad:
+                    return bad
+                captor_k = caps[key]["captor"]
+                del caps[key]
+                p["hp"] = max(10, int(p.get("hp", 100)) - 20)
+                p["kidnap_immune_until"] = (
+                    _now() + KIDNAP_IMMUNITY_S)
+                detail_e = {"escaped_from": captor_k,
+                            "cost_ngn": ESCAPE_COST_NGN,
+                            "hp": p["hp"],
+                            "immunity_s": KIDNAP_IMMUNITY_S,
+                            "silent_dm": True,
+                            "group_public": False}
+                return finish(detail_e, {"outcome": detail_e})
+            if action == "ransom_pay":
+                tname_r = _player(target) if target else name
+                if isinstance(tname_r, dict):
+                    return tname_r
+                tkey_r = _canon(tname_r)
+                rec_r = caps.get(tkey_r)
+                if rec_r is None:
+                    return _err("refused",
+                                "that player is not captive — "
+                                "no ransom due, nothing charged")
+                t_r = players[tkey_r]
+                if tkey_r != key and not (
+                        p.get("clan")
+                        and p.get("clan") == t_r.get("clan")):
+                    return _err("refused",
+                                "only the captive or a gang "
+                                "mate can pay ransom — refused, "
+                                "not charged")
+                ransom = int(rec_r["ransom_ngn"])
+                if not amount:
+                    return {**_err(
+                        "quote_required",
+                        f"ransom for {tkey_r} is "
+                        f"₦{ransom:,} — confirm "
+                        "amount=ransom; partial refused, "
+                        "nothing charged"),
+                        "executed_qty": 0,
+                        "fresh_quote": {"captive": tkey_r,
+                                        "total_ngn": ransom}}
+                if isinstance(amount, bool) or not isinstance(
+                        amount, (int, float)) \
+                        or float(amount) != ransom:
+                    return {**_err(
+                        "stale_quote",
+                        "ransom amount must equal the "
+                        f"demand ₦{ransom:,} exactly — "
+                        "partial/over refused, nothing "
+                        "charged"),
+                        "executed_qty": 0,
+                        "fresh_quote": {"captive": tkey_r,
+                                        "total_ngn": ransom}}
+                bad = spend("wallet_kobo", ransom * 100)
+                if bad:
+                    return bad
+                received = ransom * KIDNAP_RANSOM_RECEIVED_PCT \
+                    // 100
+                captor_p = players.get(rec_r["captor"])
+                if captor_p is not None:
+                    captor_p["wallet_kobo"] += received * 100
+                del caps[tkey_r]
+                t_r["kidnap_immune_until"] = (
+                    _now() + KIDNAP_IMMUNITY_S)
+                detail_p = {"captive": tkey_r,
+                            "ransom_ngn": ransom,
+                            "captor_received_ngn": received,
+                            "sink_ngn": ransom - received,
+                            "received_below_cost":
+                                received < KIDNAP_COST_NGN,
+                            "immunity_s": KIDNAP_IMMUNITY_S,
+                            "silent_dm": True,
+                            "group_public": False}
+                return finish(detail_p, {"outcome": detail_p})
+            # kidnap
+            tname_k = _player(target)
+            if isinstance(tname_k, dict):
+                return tname_k
+            tkey_k = _canon(tname_k)
+            if tkey_k == key:
+                return _err("bad_input",
+                            "cannot kidnap yourself")
+            if tkey_k not in players:
+                return _err("not_joined",
+                            f"{tname_k} has not joined")
+            t_k = players[tkey_k]
+            now_k = _now()
+            if key in caps:
+                return _err("refused",
+                            "captive cannot kidnap — refused, "
+                            "not charged")
+            if tkey_k in caps:
+                return _err("refused",
+                            "target already captive — refused, "
+                            "not charged")
+            if any(rec.get("captor") == key
+                   for rec in caps.values()):
+                return _err("refused",
+                            "one captive per captor — release "
+                            "or settle first; refused, "
+                            "not charged")
+            if p.get("clan") and p.get("clan") == t_k.get("clan"):
+                return _err("refused",
+                            "same gang — kidnap refused, "
+                            "not charged")
+            _clans_k = state.get("clans", {}) or {}
+            _mine_k = (_clans_k.get(p.get("clan", ""), {})
+                       .get("alliance", ""))
+            _tgt_k = (_clans_k.get(t_k.get("clan", ""), {})
+                      .get("alliance", ""))
+            if _mine_k and _mine_k == _tgt_k:
+                return _err("refused",
+                            "same federation — kidnap refused, "
+                            "not charged")
+            if str(p.get("location", "nigeria")) != str(
+                    t_k.get("location", "nigeria")):
+                return _err(
+                    "refused",
+                    "kidnap is same-country only — target is "
+                    "not in your country; movement first, "
+                    "refused not charged")
+            if t_k.get("icu"):
+                return _err("refused",
+                            "target in ICU — refused, "
+                            "not charged")
+            if now_k - float(p.get("last_kidnap_at", 0) or 0) \
+                    < KIDNAP_COOLDOWN_S:
+                return _err("refused",
+                            "kidnap cooldown 24h — refused, "
+                            "not charged")
+            if float(t_k.get("kidnap_immune_until", 0) or 0) \
+                    > now_k:
+                return _err("refused",
+                            "target under kidnap immunity 72h "
+                            "— refused, not charged")
+            t_net_k = _net_kobo(t_k)
+            p_net_k = _net_kobo(p)
+            try:
+                joined_k = time.mktime(time.strptime(
+                    str(t_k.get("joined_at", ""))[:19],
+                    "%Y-%m-%dT%H:%M:%S")) - time.timezone
+            except (ValueError, OverflowError):
+                joined_k = 0.0
+            if now_k - joined_k < ASSASSIN_NEW_PLAYER_GRACE_S \
+                    and t_net_k <= int(STARTING_NGN * 1.1) * 100:
+                return _err("refused",
+                            "new-player grace 24h — refused, "
+                            "not charged")
+            if t_net_k < 500_000 * 100 and p_net_k > 3 * t_net_k:
+                return _err("refused",
+                            "power bracket: rich attacker vs "
+                            "poor target — refused, "
+                            "not charged")
+            bad = spend("wallet_kobo", KIDNAP_COST_NGN * 100)
+            if bad:
+                return bad
+            p["last_kidnap_at"] = now_k
+            power_k = 50 + min(50, _army_power(p) // 30)
+            base_k = {"cost_ngn": KIDNAP_COST_NGN,
+                      "power": power_k, "silent_dm": True,
+                      "group_public": False,
+                      "location": p.get("location", "nigeria")}
+
+            def done_k(outcome):
+                return finish({"target": tkey_k, **outcome},
+                              {"outcome": outcome})
+            if t_k["shield_until"] > now_k or \
+                    t_k["bunker_level"] >= 2:
+                t_k["kidnap_immune_until"] = (
+                    now_k + KIDNAP_IMMUNITY_S)
+                return done_k({**base_k, "blocked": True,
+                    "by": "shield"
+                    if t_k["shield_until"] > now_k else "bunker2",
+                    "captive": False,
+                    "attacker_revealed": False})
+            if t_k["inventory"].get("bodyguard", 0) > 0:
+                t_k["inventory"]["bodyguard"] -= 1
+                t_k["kidnap_immune_until"] = (
+                    now_k + KIDNAP_IMMUNITY_S)
+                return done_k({**base_k, "blocked": True,
+                    "by": "bodyguard", "bodyguard_consumed": 1,
+                    "captive": False,
+                    "attacker_revealed": True})
+            defense_k = _defense_score(t_k)
+            if power_k - defense_k["total"] < 15:
+                t_k["kidnap_immune_until"] = (
+                    now_k + KIDNAP_IMMUNITY_S)
+                return done_k({**base_k, "blocked": True,
+                    "by": "defense",
+                    "captive": False,
+                    "attacker_revealed": True})
+            ransom_k = min(KIDNAP_RANSOM_CAP_NGN,
+                           max(50_000,
+                               int(t_net_k // 100 * 0.05)))
+            caps[tkey_k] = {"captor": key, "since": now_k,
+                            "expires_at":
+                                now_k + KIDNAP_EXPIRY_S,
+                            "ransom_ngn": ransom_k,
+                            "location":
+                                p.get("location", "nigeria")}
+            return done_k({**base_k, "blocked": False,
+                "captive": True,
+                "ransom_ngn": ransom_k,
+                "max_received_ngn": ransom_k
+                * KIDNAP_RANSOM_RECEIVED_PCT // 100,
+                "received_below_cost": ransom_k
+                * KIDNAP_RANSOM_RECEIVED_PCT // 100
+                < KIDNAP_COST_NGN,
+                "expires_at": _iso(now_k + KIDNAP_EXPIRY_S),
+                "attacker_revealed": False})
         if action == "assassinate":
             tier_name = str(item or "shadow").strip().lower()
             if tier_name not in ASSASSIN_TIERS:
@@ -4648,6 +6319,15 @@ def septorch(action: str = "status", *, player: str = "",
                 return _err("refused",
                             "target in ICU — refused, "
                             "not charged")
+            _caps_a = state.get("captives", {}) or {}
+            if key in _caps_a:
+                return _err("refused",
+                            "captive cannot hire assassins — "
+                            "refused, not charged")
+            if tkey in _caps_a:
+                return _err("refused",
+                            "target is captive — refused, "
+                            "not charged")
             if now - p.get("last_assassin_at", 0.0) < \
                     ASSASSIN_COOLDOWN_S:
                 return _err("refused",
@@ -4657,12 +6337,8 @@ def septorch(action: str = "status", *, player: str = "",
                 return _err("refused",
                             "target under assassin immunity "
                             "12h — refused, not charged")
-            t_net = (t["wallet_kobo"] + t["bank_kobo"]
-                     + t["safe_kobo"]
-                     + t.get("depot_kobo", 0))
-            p_net = (p["wallet_kobo"] + p["bank_kobo"]
-                     + p["safe_kobo"]
-                     + p.get("depot_kobo", 0))
+            t_net = _net_kobo(t)
+            p_net = _net_kobo(p)
             try:
                 joined = time.mktime(time.strptime(
                     str(t.get("joined_at", ""))[:19],
@@ -4706,11 +6382,12 @@ def septorch(action: str = "status", *, player: str = "",
                     "by": "bodyguard", "bodyguard_consumed": 1,
                     "loot_ngn": 0,
                     "attacker_revealed": True})
-            defense = (_ASSASSIN_DEFENSE["bunker1"]
-                       if t["bunker_level"] == 1 else 0) + sum(
-                v for slug2, v in _ASSASSIN_DEFENSE.items()
-                if slug2 != "bunker1"
-                and t["inventory"].get(slug2, 0) > 0)
+            # Unified defense: presence + mech + vehicle
+            # armor + awakening; cross-country target +10
+            # (movement is protection, contract must travel).
+            defense = _defense_score(t)["total"] + (
+                10 if str(p.get("location", "nigeria")) != str(
+                    t.get("location", "nigeria")) else 0)
             margin = tier["power"] - defense
             if margin <= 0:
                 return done({**base_out, "blocked": True,
@@ -4965,10 +6642,54 @@ def format_septorch_query(out: dict[str, Any]) -> str:
                          f"{out['not_shown']} not shown, "
                          "nothing silently dropped")
         return "\n".join(lines)
+    if action == "units":
+        lines = [f"🎖 Muster Yard — army power "
+                 f"{out['army_power']} (play ₦)"]
+        for r in out["rows"]:
+            lines.append(
+                f"• {r['kind']} {r['unit']}: "
+                f"₦{r['unit_price_ngn']:,} each · hold "
+                f"{r['held_now']}/{r['cap']} · max "
+                f"x{r['max_qty']} ₦{r['total_ngn']:,} "
+                f"({r['limited_by']})")
+        lines.append("Tap Train/Hire all — qty+total on the "
+                     "button, confirm binds both")
+        return "\n".join(lines)
+    if action == "unit_quote":
+        return (f"🧾 {out['kind']} {out['unit']} x{out['qty']} "
+                f"— ₦{out['unit_price_ngn']:,} each, total "
+                f"₦{out['total_ngn']:,}\n"
+                f"Hold {out['held_now']} → {out['held_after']} "
+                f"(cap {out['cap']}, max x{out['max_qty']} "
+                f"by {out['limited_by']})"
+                + ("\n⚠ wallet short of the total"
+                   if out.get("affordable") is False else "")
+                + "\nTap Confirm — whole order or nothing, "
+                "never a silent partial (play ₦)")
+    if action in ("train", "hire", "trainall", "hireall") \
+            and out.get("qty"):
+        verb = "Trained" if out.get("kind") == "train" \
+            else "Hired"
+        return (f"✅ {verb} {out.get('unit')} x{out['qty']} "
+                f"— ₦{out['total_ngn']:,} total "
+                f"(₦{out['unit_price_ngn']:,} each, max "
+                f"x{out['max_qty']}), now hold "
+                f"{out['held_after']} · army power "
+                f"{out.get('army_power', 0)}\n"
+                f"Wallet ₦{out['wallet_ngn']:,.2f} · "
+                f"receipt {out['receipt_hash'][:12]}")
     if action == "shop":
-        lines = [f"🛒 Shop (inflation x{out['inflation_index']})"]
-        lines += [f"• {i['slug']}: ₦{i['price_ngn']:,} — {i['name']}"
+        lines = [f"🛒 Shop {out.get('category', 'all')} — "
+                 f"{out.get('total', len(out['items']))} items "
+                 f"(page {out.get('page', 1)}, inflation "
+                 f"x{out['inflation_index']}, play ₦)"]
+        lines += [f"• {i['slug']}: ₦{i['price_ngn']:,} — "
+                  f"{i['name']} [{i['kind']}]"
                   for i in out["items"]]
+        if out.get("has_more"):
+            lines.append("↪ More: 'shop page "
+                         f"{int(out.get('page', 1)) + 1}' or "
+                         "'shops' for every category")
         return "\n".join(lines)
     if action == "market":
         lines = ["📈 Market"]
@@ -4998,6 +6719,132 @@ def format_septorch_query(out: dict[str, Any]) -> str:
                 f"\u20a6{o.get('cost_ngn', 0):,} · HP "
                 f"-{o.get('hp_damage', 0)} · silent DM, "
                 "nothing in group")
+    if action == "armoury":
+        lines = [f"🛡 Devon Armoury — army power "
+                 f"{out['army_power']} (mech {out['mech_power']})"
+                 f" · defense {out['defense']['total']} · "
+                 f"{out['location']} (play ₦)"]
+        for r in out["mech_rows"]:
+            lines.append(
+                f"• mech {r['unit']}: ₦{r['unit_price_ngn']:,} "
+                f"power {r['power_each']} hold "
+                f"{r['held_now']}/{r['cap']} max "
+                f"x{r['max_qty']} ₦{r['total_ngn']:,}")
+        lines.append(
+            f"• fleet {out['vehicle_count']} vehicles, best "
+            f"speed {out['best_speed']} — 'vehicles'")
+        awk_f = out["awakening"]
+        lines.append(
+            f"• awakening {awk_f['tier']} (level "
+            f"{awk_f['level']})"
+            + (f", next {awk_f['next']['tier']} "
+               f"₦{awk_f['next']['cost_ngn']:,} needs army "
+               f"{awk_f['next']['army_power_req']}"
+               if awk_f["next"] else ", fully awakened"))
+        if out.get("captive"):
+            lines.append("• ⛓ You are captive — 'captives' "
+                         "for ransom/escape (DM only)")
+        lines.append("Tap a button — qty+total on it, confirm "
+                     "binds both")
+        return "\n".join(lines)
+    if action == "vehicles":
+        lines = [f"🚙 Armoury Fleet {out['vehicle_count']} "
+                 f"vehicles · best speed {out['best_speed']} "
+                 f"· armor defense "
+                 f"{out['defense']['vehicle_armor']} (play ₦)"]
+        for r in out["rows"]:
+            lines.append(
+                f"• {r['unit']}: ₦{r['unit_price_ngn']:,} "
+                f"speed {r['speed']} armor {r['armor']} "
+                f"{r['terrain']} hold {r['held_now']}/"
+                f"{r['cap']} max x{r['max_qty']} "
+                f"₦{r['total_ngn']:,}")
+        lines.append("Speed cuts movement fare/time; armor is "
+                     "presence defense (cap 30)")
+        return "\n".join(lines)
+    if action == "vehicle_buy" and out.get("qty"):
+        return (f"✅ {out.get('unit')} x{out['qty']} — "
+                f"₦{out['total_ngn']:,} total "
+                f"(₦{out['unit_price_ngn']:,} each), now hold "
+                f"{out['held_after']} · best speed "
+                f"{out.get('best_speed', 0)}\n"
+                f"Wallet ₦{out['wallet_ngn']:,.2f} · "
+                f"receipt {out['receipt_hash'][:12]}")
+    if action == "awakening":
+        nxt_f = out.get("next")
+        return (f"✨ Awakening {out['tier']} (level "
+                f"{out['level']}) · army power "
+                f"{out['army_power']} · defense "
+                f"+{out['defense']} · movement "
+                f"-{out['move_discount_pct']}% · war x"
+                f"{out['war_mult']}"
+                + (f"\nNext {nxt_f['tier']}: "
+                   f"₦{nxt_f['cost_ngn']:,}, needs army "
+                   f"{nxt_f['army_power_req']} — tap Awaken"
+                   if nxt_f else "\nFully awakened (nova)"))
+    if action == "awaken" and out.get("tier"):
+        return (f"✨ Awakened {out['tier']} (level "
+                f"{out['awakening_level']}) — "
+                f"₦{out['cost_ngn']:,} · defense "
+                f"{out['defense']['total']} · movement "
+                f"-{out['move_discount_pct']}%\n"
+                f"receipt {out['receipt_hash'][:12]}")
+    if action == "movement":
+        lines = [f"🧭 Movement — you are in {out['location']}"
+                 + (" ⛓ captive, cannot move"
+                    if out.get("captive") else "")
+                 + " (play ₦)"]
+        for r in out["destinations"][:10]:
+            lines.append(
+                f"• {r['country']}: ₦{r['fare_ngn']:,} "
+                f"{r['travel_minutes']}m"
+                + (" 🏠 land" if r["owned_land"] else ""))
+        lines.append("Fare binds amount on move; vehicles + "
+                     "awakening cut fare/time")
+        return "\n".join(lines)
+    if action == "move" and out.get("location"):
+        return (f"🧭 Moved {out.get('from')} → "
+                f"{out['location']} — ₦{out['fare_ngn']:,} "
+                f"({out['travel_minutes']}m, discount "
+                f"{out['discount_pct']}%)\n"
+                f"receipt {out['receipt_hash'][:12]}")
+    if action == "captives":
+        if out.get("captivity"):
+            c_f = out["captivity"]
+            return (f"⛓ Captive of {c_f['captor']} in "
+                    f"{c_f['location']} — ransom "
+                    f"₦{c_f['ransom_ngn']:,}, expires "
+                    f"{c_f['expires_at'][:16]} (DM only)\n"
+                    "Tap Pay ransom or Escape; gang mate can "
+                    "pay too")
+        if out.get("holding"):
+            h_f = out["holding"]
+            return (f"⛓ Holding {h_f['captive']} — ransom "
+                    f"₦{h_f['ransom_ngn']:,}, expires "
+                    f"{h_f['expires_at'][:16]} (DM only)")
+        return ("⛓ No captivity — kidnap is same-country, "
+                "cost above max ransom received, silent DM")
+    if action in ("kidnap", "ransom_pay", "escape", "release"):
+        o = out.get("outcome", {})
+        if action == "kidnap" and o.get("blocked"):
+            return (f"🛡 Kidnap blocked by {o.get('by')} — "
+                    "cost sunk, target immune 72h (silent DM)")
+        if action == "kidnap":
+            return (f"⛓ Captured — ransom "
+                    f"₦{o.get('ransom_ngn', 0):,}, max "
+                    f"received ₦{o.get('max_received_ngn', 0):,} "
+                    f"below cost ₦{o.get('cost_ngn', 0):,} "
+                    "(silent DM, nothing in group)")
+        if action == "ransom_pay":
+            return (f"✅ Ransom paid ₦{o.get('ransom_ngn', 0):,} "
+                    f"— captive free, captor received "
+                    f"₦{o.get('captor_received_ngn', 0):,}, "
+                    f"sink ₦{o.get('sink_ngn', 0):,} (DM only)")
+        if action == "escape":
+            return (f"🏃 Escaped — ₦{o.get('cost_ngn', 0):,}, "
+                    f"HP {o.get('hp')}, immune 72h (DM only)")
+        return ("✅ Captive released — no refund, immune 72h "
+                "(DM only)")
     if action == "depot":
         return (f"\U0001f3ed Depot \u20a6{out['depot_ngn']:,.2f} "
                 f"· {out['item_units']} item units · cap "
@@ -5032,6 +6879,10 @@ def format_septorch_query(out: dict[str, Any]) -> str:
         return ("🆘 Devon Living Economy — just say it plain:\n"
                 "• 'my balance' · 'shop' · 'market' · 'catalog btc'\n"
                 "• 'quick buy bunker' · 'long btc 50000 5x'\n"
+                "• 'units' · 'trainall soldier' · "
+                "'hireall bodyguard'\n"
+                "• 'armoury' · 'vehicles' · 'movement' · "
+                "'awakening' · 'captives'\n"
                 "• 'buy land in ghana' · 'my portfolio' · "
                 "'history'\n"
                 f"Catalog: {out['catalog_counts']['total']} entries "
@@ -5256,6 +7107,17 @@ def register(registry: Any) -> None:
             "pagination/search/sort refused-not-clamped, "
             "market price live-rung quote-first never "
             "invented, public rows no balance/held leak); "
+            "Muster Yard train/hire bulk units "
+            "(trainall/hireall max qty+unit+total quote "
+            "confirm, fill-cap button, atomic no partial); "
+            "Wave15 armoury (mech troopers in Muster Yard, "
+            "10 functional vehicles speed/armor, special "
+            "awakening sequential army-gated, movement "
+            "between land countries fare/time by vehicle+"
+            "awakening, kidnapping/ransom same-country "
+            "received-below-cost silent DM, connected "
+            "discovery buttons armoury/vehicles/movement/"
+            "awakening/captives); "
             "op_id payload fingerprint, conflict "
             "refused, interprocess flock. Actions: " + ", ".join(SEPTORCH_ACTIONS)),
         capability=Capability.SOCIAL_PLAY,
@@ -5294,6 +7156,13 @@ def register(registry: Any) -> None:
             "shops": Capability.DB_READ,
             "browse": Capability.DB_READ,
             "depot": Capability.DB_READ,
+            "units": Capability.DB_READ,
+            "unit_quote": Capability.DB_READ,
+            "armoury": Capability.DB_READ,
+            "vehicles": Capability.DB_READ,
+            "awakening": Capability.DB_READ,
+            "movement": Capability.DB_READ,
+            "captives": Capability.DB_READ,
         },
         needs_brain=False,
         annotations={"idempotent": False, "open_world": True},
@@ -5331,6 +7200,8 @@ def register(registry: Any) -> None:
         examples=["my septorch balance", "shops", "browse war",
                   "quick buy bunker",
                   "long btc 50000 5x", "buy land in ghana",
+                  "trainall soldier", "hireall bodyguard",
+                  "armoury", "vehicles", "movement",
                   "septorch benchmark", "septorch parity"],
     )
     def septorch_tool(action: str = "status", player: str = "",
