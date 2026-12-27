@@ -381,6 +381,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/septorch", "devon_septorch"),
     ("GET", "/v1/devon/devon-canary", "devon_canary"),
     ("POST", "/v1/devon/devon-canary", "devon_canary"),
+    ("GET", "/v1/devon/agent", "devon_agent"),
+    ("POST", "/v1/devon/agent", "devon_agent"),
     ("GET", "/v1/devon/verify-fabric", "devon_verify_fabric"),
     ("POST", "/v1/devon/verify-fabric", "devon_verify_fabric"),
     ("GET", "/v1/devon/surface-utilities", "devon_surface_utilities"),
@@ -815,6 +817,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/team-os": "Team OS pure reads only: snapshot/train/verify/members/lanes/decisions (?action=snapshot|train|verify; reads sweep nothing, generate nothing and save nothing — the writing status board is POST-only)",
     "POST /v1/devon/team-os": "Team OS mutations + writing status board (JSON {action, member, actor, lane, title, department, departments, files, blocker_kind, detail, evidence, reason, to, decision, proposal, stance, argument, outcome, ref, depends_on, ttl_seconds, override, query}; member required, register update actor required, lane owner unless override=true recorded, blocked/landed lanes emit successor lanes)",
     "GET /v1/devon/devon-canary": "Devon canary status/verify/receipts/verify_chain/latency reads (?action=verify&name=judge-artifact; tamper catch by hash, chained receipts)",
+    "GET /v1/devon/agent": "Devon herself reads: status/help/tools/sprite/recall/daily/tasks/profile/verify/github_issues (?action=daily&owner=death; owner memory scope-aware, GitHub public/connector labelled)",
+    "POST /v1/devon/agent": "Devon herself chat/remember/forget/task/remind/github writes POST-only (JSON {action, owner, text, query, scope, repo, title, body, number, confirm, due_in_hours, op_id}; github writes owner+confirm+connector or refused named, secrets refused no echo)",
     "POST /v1/devon/devon-canary": "Devon canary seal/sabotage/repair/judge writes (JSON {action, name, content, content_b64, mode, op_id, budget_ms}; judge sabotages external artifact, Devon catches, vault self-repairs, reexecutes identical, chained receipt + measured latency)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
     "GET /v1/devon/planetary-observatory": "Earth-systems observatory status/sources/species/sky reads (?action=species&q=red+panda | ?action=status; precise coordinates via POST so they never ride the URL/logs; provenance per row, rung-down named, caps refused not clamped)",
@@ -3431,6 +3435,45 @@ class DevonEndpoints:
                       "refused": 403}.get(str(out.get("error_kind")), 502)
             raise HttpError(status, str(out.get("error_kind")),
                             str(out.get("error") or "canary failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_agent(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools.devon_agent import (
+            devon_agent_is_write, devon_agent_query)
+
+        # Devon herself: chat/memory/daily/github writes POST-only
+        # so owner text never rides a query string.
+        params = dict(request.query)
+        is_post = request.handler.command == "POST"
+        if is_post:
+            params.update(request.json())
+        action = str(params.get("action") or "status").strip()
+        if not is_post and devon_agent_is_write(action):
+            raise HttpError(405, "method_not_allowed",
+                            f"devon_agent {action} is POST-only")
+        try:
+            number = int(params.get("number") or 0)
+            due = float(params.get("due_in_hours") or 0)
+        except (TypeError, ValueError):
+            raise HttpError(400, "bad_input",
+                            "number/due_in_hours must be numeric") from None
+        out = devon_agent_query(
+            action=action, owner=str(params.get("owner") or ""),
+            text=str(params.get("text") or ""),
+            query=str(params.get("query") or ""),
+            scope=str(params.get("scope") or "dm"),
+            repo=str(params.get("repo") or ""),
+            title=str(params.get("title") or ""),
+            body=str(params.get("body") or ""), number=number,
+            confirm=params.get("confirm") is True,
+            due_in_hours=due, op_id=str(params.get("op_id") or ""))
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403,
+                      "not_connected": 503}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status, str(out.get("error_kind")),
+                            str(out.get("error") or "devon_agent failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_living_world(self, request: Request) -> tuple[int, str, bytes]:

@@ -144,7 +144,9 @@ from __future__ import annotations
 #: anticipatory_presence, ocean_food; all declared needs_brain=False,
 #: graph author-declared; needs-brain 84 unchanged; measured live
 #: register_builtins 1203, 0 failed modules).
-TOOL_CENSUS = 1203
+#: 1204 after devon_agent (Devon herself personal agent,
+#: declared needs_brain=False, graph author-declared; direct-main).
+TOOL_CENSUS = 1204
 
 #: Tools whose derived needs-brain flag is set, same registry.
 #: Slice 42 fixed the voice_status derivation (it used to raise
@@ -199,7 +201,7 @@ NEEDS_BRAIN_DECLARED_TRUE = 9
 #: undeclared 1166 under ceiling 1167.
 #: Drain batch4 union: +5 declared-False (23 -> 28),
 #: undeclared 1166 under ceiling 1167 (1203 - 9 - 28 = 1166).
-NEEDS_BRAIN_DECLARED_FALSE = 28
+NEEDS_BRAIN_DECLARED_FALSE = 29
 NEEDS_BRAIN_DERIVED_TRUE_CEILING = 75
 NEEDS_BRAIN_UNDECLARED_CEILING = 1167
 
@@ -273,12 +275,12 @@ NEEDS_BRAIN_UNDECLARED_CEILING = 1167
 #: Drain batch4 union: 5 more author-declared tools, each declared
 #: count +5 (idempotency 25 -> 30), unknown ceilings unchanged.
 GRAPH_DECLARED = {
-    "inputs": 17,
-    "outputs": 17,
-    "cost": 17,
-    "latency": 17,
-    "idempotency": 30,
-    "surfaces": 17,
+    "inputs": 18,
+    "outputs": 18,
+    "cost": 18,
+    "latency": 18,
+    "idempotency": 31,
+    "surfaces": 18,
 }
 GRAPH_UNKNOWN_CEILING = {
     "inputs": 129,

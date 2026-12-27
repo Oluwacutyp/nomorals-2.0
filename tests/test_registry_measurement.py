@@ -116,12 +116,15 @@ EXPECTED_ALIAS_LIKE_METADATA = {}
 # Wave-1 partial parity rebase onto main a5062276 (1196 names,
 # pin 7aa4b796a875...) + surface_utilities + format_studio = 1198 names;
 # needs-brain hash unchanged (declared False).
+# devon_agent adds exactly devon_agent: 1187 measured list +
+# 16 named additions re-hash to the 1203 pin a206801e... +
+# devon_agent = 1204 names, 59d9312c... Needs-brain unchanged.
 # Drain batch4 union + living_world, creativity_chain,
 # commerce_builder, anticipatory_presence, ocean_food = 1203 names,
 # measured live register_builtins (0 failed modules);
 # needs-brain hash unchanged (all declared False).
 EXPECTED_TOOL_NAMES_SHA256 = (
-    "a206801ee1e831925dac8d76d522d852cee30d756a022da99c2cce210cf34260")
+    "59d9312c16931623d91ad12a896d7b689281431c1f1917dc720fa72c3ccd8a85")
 EXPECTED_NEEDS_BRAIN_NAMES_SHA256 = (
     "f64871584d23c82c13a7d0274900b4a9a855d2a748e09869f28dc48c55e6c9bd")
 

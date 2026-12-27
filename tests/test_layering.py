@@ -668,6 +668,7 @@ MODULE_PINS: dict[str, int] = {
     "nomorals.tools.planetary_observatory": 5,  # Earth-systems surface over USGS/Open-Meteo/GBIF rungs
     "nomorals.tools.septorch": 5,      # Septorch game surface over market rungs + local store
     "nomorals.tools.devon_canary": 5,  # judge-sabotage canary surface over local sealed-artifact store
+    "nomorals.tools.devon_agent": 5,  # personal-agent surface over owner store + GitHub connector
     "nomorals.tools.route_place_chem": 5,    # routing/places/chemistry surface over OSM/OSRM/PubChem rungs + local tables
     "nomorals.tools.partial_parity": 5,  # surface/formats parity surface over public package rungs
     "nomorals.tools.living_world": 5,  # Wave-4 living-world surface over local persistent store
