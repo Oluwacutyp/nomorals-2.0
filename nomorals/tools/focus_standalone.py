@@ -167,7 +167,10 @@ def register(registry: Any) -> None:
             "home": "str — home dir (state location override)",
         },
     )
-    def focus(action: str = "status",
-              params: dict | None = None,
-              **kw: Any) -> dict[str, Any]:
-        return focus_tool(action, params, context, **kw)
+    def focus(action: Any = 'status', label: Any = None, note: Any = None,
+            mix_id: Any = None, mix_title: Any = None, session_id: Any = None,
+            query: Any = None, limit: Any = None, offset: Any = None,
+            home: Any = None) -> dict[str, Any]:
+        _params = {k: v for k, v in {"label": label, "note": note, "mix_id": mix_id, "mix_title": mix_title, "session_id": session_id, "query": query, "limit": limit, "offset": offset, "home": home}.items()
+                   if v is not None}
+        return focus_tool(action, _params, context)

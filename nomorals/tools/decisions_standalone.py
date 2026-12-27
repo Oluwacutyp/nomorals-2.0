@@ -247,7 +247,12 @@ def register(registry: Any) -> None:
             "offset": "int — page offset",
         },
     )
-    def decisions(action: str = "status",
-                  params: dict | None = None,
-                  **kw: Any) -> dict[str, Any]:
-        return decisions_tool(action, params, context, **kw)
+    def decisions(action: Any = 'status', decision: Any = None, chosen: Any = None,
+            prediction: Any = None, confidence: Any = None, options: Any = None,
+            stakes: Any = None, context: Any = None, tags: Any = None, id: Any = None,
+            outcome: Any = None, success: Any = None, note: Any = None,
+            period: Any = None, tag: Any = None, query: Any = None, text: Any = None,
+            home: Any = None, limit: Any = None, offset: Any = None) -> dict[str, Any]:
+        _params = {k: v for k, v in {"decision": decision, "chosen": chosen, "prediction": prediction, "confidence": confidence, "options": options, "stakes": stakes, "context": context, "tags": tags, "id": id, "outcome": outcome, "success": success, "note": note, "period": period, "tag": tag, "query": query, "text": text, "home": home, "limit": limit, "offset": offset}.items()
+                   if v is not None}
+        return decisions_tool(action, _params, registry.context)

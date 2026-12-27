@@ -226,7 +226,13 @@ def register(registry: Any) -> None:
             "home": "str — home dir (state location override)",
         },
     )
-    def planning(action: str = "status",
-                 params: dict | None = None,
-                 **kw: Any) -> dict[str, Any]:
-        return planning_tool(action, params, context, **kw)
+    def planning(action: Any = 'status', tail: Any = None, decision: Any = None,
+            options: Any = None, name: Any = None, origin: Any = None,
+            destination: Any = None, weight_kg: Any = None, distance_km: Any = None,
+            carrier: Any = None, task: Any = None, steps: Any = None,
+            iterations: Any = None, seed: Any = None, optimistic: Any = None,
+            most_likely: Any = None, pessimistic: Any = None, limit: Any = None,
+            home: Any = None) -> dict[str, Any]:
+        _params = {k: v for k, v in {"tail": tail, "decision": decision, "options": options, "name": name, "origin": origin, "destination": destination, "weight_kg": weight_kg, "distance_km": distance_km, "carrier": carrier, "task": task, "steps": steps, "iterations": iterations, "seed": seed, "optimistic": optimistic, "most_likely": most_likely, "pessimistic": pessimistic, "limit": limit, "home": home}.items()
+                   if v is not None}
+        return planning_tool(action, _params, context)

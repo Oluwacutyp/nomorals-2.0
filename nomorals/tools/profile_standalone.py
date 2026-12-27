@@ -180,5 +180,12 @@ def register(registry: Any) -> None:
             "offset": "int — page offset",
         },
     )
-    def _profile_tool(**kwargs: Any) -> dict[str, Any]:
-        return handle_profile(context, **kwargs)
+    def _profile_tool(action: Any = None, ref: Any = None, chat_key: Any = None,
+            name: Any = None, kind: Any = None, person_id: Any = None,
+            locale: Any = None, timezone: Any = None, provider: Any = None,
+            verbosity: Any = None, fallback_chain: Any = None, field: Any = None,
+            value: Any = None, query: Any = None, limit: Any = None,
+            offset: Any = None) -> dict[str, Any]:
+        _kw = {k: v for k, v in {"action": action, "ref": ref, "chat_key": chat_key, "name": name, "kind": kind, "person_id": person_id, "locale": locale, "timezone": timezone, "provider": provider, "verbosity": verbosity, "fallback_chain": fallback_chain, "field": field, "value": value, "query": query, "limit": limit, "offset": offset}.items()
+               if v is not None}
+        return handle_profile(context, **_kw)

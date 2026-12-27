@@ -282,8 +282,10 @@ def register(registry: Any) -> None:
             "home": "str — home dir (state location override)",
         },
     )
-    def commitments(action: str = "status",
-                    params: dict | None = None,
-                    **kw: Any) -> dict[str, Any]:
-        return commitments_tool(action, params, context,
-                                registry=registry, **kw)
+    def commitments(action: Any = 'status', what: Any = None, deadline: Any = None,
+            promisee: Any = None, id: Any = None, evidence: Any = None,
+            text: Any = None, limit: Any = None, hours: Any = None, arm: Any = None,
+            home: Any = None) -> dict[str, Any]:
+        _params = {k: v for k, v in {"what": what, "deadline": deadline, "promisee": promisee, "id": id, "evidence": evidence, "text": text, "limit": limit, "hours": hours, "arm": arm, "home": home}.items()
+                   if v is not None}
+        return commitments_tool(action, _params, context, registry=registry)

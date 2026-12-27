@@ -532,8 +532,11 @@ def register(registry: Any) -> None:
             "y": "str — plot y column",
         },
     )
-    def datasci_tool(*, action: str = "", **kw: Any) -> dict[str, Any]:
-        return dispatch(context, action=action, **kw)
+    def datasci_tool(action: Any = "", name: Any = None, path: Any = None,
+            expr: Any = None, statement: Any = None, kind: Any = None, x: Any = None,
+            y: Any = None) -> dict[str, Any]:
+        _kw = {k: v for k, v in {"name": name, "path": path, "expr": expr, "statement": statement, "kind": kind, "x": x, "y": y}.items() if v is not None}
+        return dispatch(context, action=action, **_kw)
 
 
 # ── Wave 174: composed parity query ───────────────────────────────

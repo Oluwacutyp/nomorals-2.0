@@ -350,7 +350,7 @@ SCHEMA_HANDLER_CEILING = {
     "undeclared_accepted": 40,
     "undeclared_consumed": 12,
     "swallowed_unconsumed": 0,
-    "required_mismatch": 288,
+    "required_mismatch": 3,  # measured 2026-12-27 main dfb86475, 1221 tools (was 288)
     "unreachable_required": 0,
     "unknown": 25,
 }

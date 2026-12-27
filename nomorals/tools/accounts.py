@@ -464,10 +464,14 @@ def register(registry: Any) -> None:
             "sub_action": "str — department sub-action: health|qa|metrics|learning|doctor|speed-proof|fairness|demo|specialists|capabilities|status|self-test",
         },
     )
-    def accounts(action: str = "status",
-                 params: dict | None = None,
-                 **kw: Any) -> dict[str, Any]:
-        return accounts_tool(action, params, registry.context, **kw)
+    def accounts(action: Any = 'status', service: Any = None, username: Any = None,
+            tag: Any = None, email: Any = None, name: Any = None, phone: Any = None,
+            id: Any = None, note: Any = None, length: Any = None, clear: Any = None,
+            probe: Any = None, confirm: Any = None, active_only: Any = None,
+            sub_action: Any = None) -> dict[str, Any]:
+        _params = {k: v for k, v in {"service": service, "username": username, "tag": tag, "email": email, "name": name, "phone": phone, "id": id, "note": note, "length": length, "clear": clear, "probe": probe, "confirm": confirm, "active_only": active_only, "sub_action": sub_action}.items()
+                   if v is not None}
+        return accounts_tool(action, _params, registry.context)
 
 
 # Wave 155: composed parity query over the accounts organ.

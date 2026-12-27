@@ -277,5 +277,12 @@ def register(registry: Any) -> None:
             "offset": "int — page offset",
         },
     )
-    def _people_tool(**kwargs: Any) -> dict[str, Any]:
-        return handle_people(context, **kwargs)
+    def _people_tool(action: Any = None, name: Any = None, person_id: Any = None,
+            text: Any = None, query: Any = None, other_ref: Any = None,
+            kind: Any = None, description: Any = None, direction: Any = None,
+            what: Any = None, keep_id: Any = None, merge_id: Any = None,
+            confirm: Any = None, rows: Any = None, limit: Any = None,
+            offset: Any = None) -> dict[str, Any]:
+        _kw = {k: v for k, v in {"action": action, "name": name, "person_id": person_id, "text": text, "query": query, "other_ref": other_ref, "kind": kind, "description": description, "direction": direction, "what": what, "keep_id": keep_id, "merge_id": merge_id, "confirm": confirm, "rows": rows, "limit": limit, "offset": offset}.items()
+               if v is not None}
+        return handle_people(context, **_kw)

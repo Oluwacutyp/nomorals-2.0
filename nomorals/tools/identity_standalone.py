@@ -256,8 +256,14 @@ def register(registry: Any) -> None:
             "offset": "int — page offset",
         },
     )
-    def _iddocs_tool(**kwargs: Any) -> dict[str, Any]:
-        return handle_iddocs(context, **kwargs)
+    def _iddocs_tool(action: Any = None, query: Any = None, doc_type: Any = None,
+            expiry: Any = None, issued: Any = None, number_ref: Any = None,
+            country: Any = None, notes: Any = None, days: Any = None, id: Any = None,
+            rows: Any = None, confirm: Any = None, mark_sent: Any = None,
+            limit: Any = None, offset: Any = None) -> dict[str, Any]:
+        _kw = {k: v for k, v in {"action": action, "query": query, "doc_type": doc_type, "expiry": expiry, "issued": issued, "number_ref": number_ref, "country": country, "notes": notes, "days": days, "id": id, "rows": rows, "confirm": confirm, "mark_sent": mark_sent, "limit": limit, "offset": offset}.items()
+               if v is not None}
+        return handle_iddocs(context, **_kw)
 
     @registry.register(
         "__identity_expiry_tick__",

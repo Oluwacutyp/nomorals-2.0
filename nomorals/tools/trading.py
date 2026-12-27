@@ -1604,9 +1604,21 @@ def register(registry: Any) -> None:
             "comment": "str — order comment (exness_open)",
             "confirmed": "bool — owner approved the exact payload",
             "limit": "int — journal entries (exness_journal)",
+            "ttl_s": "float — force_include ttl seconds",
         },
     )
-    def trading(action: str = "doctor", **kwargs: Any) -> dict[str, Any]:
+    def trading(action: Any = 'doctor', symbol: Any = None, symbols: Any = None,
+            market: Any = None, timeframe: Any = None, bars: Any = None,
+            profile: Any = None, capital: Any = None, session_id: Any = None,
+            side: Any = None, size: Any = None, exchange: Any = None,
+            confirm: Any = None, reason: Any = None, state: Any = None,
+            mode: Any = None, instrument: Any = None, volume: Any = None,
+            entry: Any = None, stop_loss: Any = None, take_profit: Any = None,
+            risk_pct: Any = None, position_id: Any = None, price: Any = None,
+            exit_price: Any = None, comment: Any = None, confirmed: Any = None,
+            limit: Any = None, ttl_s: Any = None) -> dict[str, Any]:
+        kwargs = {k: v for k, v in {"symbol": symbol, "symbols": symbols, "market": market, "timeframe": timeframe, "bars": bars, "profile": profile, "capital": capital, "session_id": session_id, "side": side, "size": size, "exchange": exchange, "confirm": confirm, "reason": reason, "state": state, "mode": mode, "instrument": instrument, "volume": volume, "entry": entry, "stop_loss": stop_loss, "take_profit": take_profit, "risk_pct": risk_pct, "position_id": position_id, "price": price, "exit_price": exit_price, "comment": comment, "confirmed": confirmed, "limit": limit, "ttl_s": ttl_s}.items()
+                  if v is not None}
         action = (action or "doctor").strip().lower()
         # NM_TRADING_ENABLED master switch (spec §8.1): disabled refuses
         # every trading action honestly. `doctor` (reports state) and

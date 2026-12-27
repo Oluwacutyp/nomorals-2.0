@@ -190,5 +190,10 @@ def register(registry: Any) -> None:
             "offset": "int — page offset",
         },
     )
-    def _life_tool(**kwargs: Any) -> dict[str, Any]:
-        return handle_life(context, **kwargs)
+    def _life_tool(action: Any = None, text: Any = None, kind: Any = None,
+            source: Any = None, provenance: Any = None, date: Any = None,
+            query: Any = None, id: Any = None, private: Any = None, limit: Any = None,
+            offset: Any = None) -> dict[str, Any]:
+        _kw = {k: v for k, v in {"action": action, "text": text, "kind": kind, "source": source, "provenance": provenance, "date": date, "query": query, "id": id, "private": private, "limit": limit, "offset": offset}.items()
+               if v is not None}
+        return handle_life(context, **_kw)

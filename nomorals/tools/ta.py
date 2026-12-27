@@ -1082,9 +1082,13 @@ def register(registry: Any) -> None:
             "correlation": "float — 0..1 (allow)",
         },
     )
-    def ta_risk_tool(action: str = "size", **kwargs: Any
-                     ) -> dict[str, Any]:
-        return ta_risk(context, action, **kwargs)
+    def ta_risk_tool(action: Any = 'size', equity: Any = None, entry: Any = None,
+            atr: Any = None, profile: Any = None, side: Any = None, symbol: Any = None,
+            positions: Any = None, win_rate: Any = None, payoff: Any = None,
+            current_dd: Any = None, current_exposure: Any = None,
+            correlation: Any = None) -> dict[str, Any]:
+        _kw = {k: v for k, v in {"equity": equity, "entry": entry, "atr": atr, "profile": profile, "side": side, "symbol": symbol, "positions": positions, "win_rate": win_rate, "payoff": payoff, "current_dd": current_dd, "current_exposure": current_exposure, "correlation": correlation}.items() if v is not None}
+        return ta_risk(context, action, **_kw)
 
     @registry.register(
         "ta_lessons",
@@ -1104,9 +1108,11 @@ def register(registry: Any) -> None:
             "conditions": "str — conditions to revisit (record)",
         },
     )
-    def ta_lessons_tool(action: str = "check", **kwargs: Any
-                        ) -> dict[str, Any]:
-        return ta_lessons(context, action, **kwargs)
+    def ta_lessons_tool(action: Any = 'check', symbol: Any = None,
+            timeframe: Any = None, verdict: Any = None, evidence: Any = None,
+            why: Any = None, conditions: Any = None) -> dict[str, Any]:
+        _kw = {k: v for k, v in {"symbol": symbol, "timeframe": timeframe, "verdict": verdict, "evidence": evidence, "why": why, "conditions": conditions}.items() if v is not None}
+        return ta_lessons(context, action, **_kw)
 
     @registry.register(
         "ta_meta",
@@ -1126,9 +1132,11 @@ def register(registry: Any) -> None:
             "threshold": "float — approval threshold (fit, default 0.55)",
         },
     )
-    def ta_meta_tool(action: str = "status", **kwargs: Any
-                     ) -> dict[str, Any]:
-        return ta_meta(context, action, **kwargs)
+    def ta_meta_tool(action: Any = 'status', symbol: Any = None, market: Any = None,
+            timeframe: Any = None, bars: Any = None,
+            threshold: Any = None) -> dict[str, Any]:
+        _kw = {k: v for k, v in {"symbol": symbol, "market": market, "timeframe": timeframe, "bars": bars, "threshold": threshold}.items() if v is not None}
+        return ta_meta(context, action, **_kw)
 
     @registry.register(
         "ta_evidence",
@@ -1151,9 +1159,12 @@ def register(registry: Any) -> None:
             "limit": "int — max records for list (0 = all)",
         },
     )
-    def ta_evidence_tool(action: str = "list", **kwargs: Any
-                         ) -> dict[str, Any]:
-        return ta_evidence(context, action, **kwargs)
+    def ta_evidence_tool(action: Any = 'list', setup: Any = None,
+            timeframe: Any = None, result: Any = None, symbol: Any = None,
+            notes: Any = None, record_id: Any = None, limit: Any = None) -> dict[str,
+            Any]:
+        _kw = {k: v for k, v in {"setup": setup, "timeframe": timeframe, "result": result, "symbol": symbol, "notes": notes, "record_id": record_id, "limit": limit}.items() if v is not None}
+        return ta_evidence(context, action, **_kw)
 
     @registry.register(
         "ta_status",
