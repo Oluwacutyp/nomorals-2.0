@@ -187,12 +187,15 @@ _JUSTICE_INTENTS = (
             "deny <sentence>]", "Request/grant/deny a pardon",
             "arena-justice", menu="justice_home"),
     _intent("arena_council", ["council"],
-            "[ledger|seats|pool|appoint <member>|"
+            "[ledger|seats|pool|spend [propose <amount> "
+            "[to <member>] <purpose>|approve <id>|"
+            "reject <id>]|appoint <member>|"
             "remove <member>|decrees]",
             "Council roster + Council of Six Flames "
-            "ledger/seats + council pool (paycheck tax)",
+            "ledger/seats + council pool (paycheck tax) "
+            "with governed spend proposals",
             "arena-justice", menu="justice_home",
-            mutating=False, menu_opening=True),
+            menu_opening=True),
     _intent("arena_decree", ["decree"],
             "<kind> <member> [value]|propose <kind> [title]|"
             "vote <id> yes/no|repeal <id>|list",
@@ -394,8 +397,10 @@ EMPIRE_INTENTS: tuple[dict[str, Any], ...] = (
     _empire_intent("arena_empire_transport", "",
                      "Ride transport / fares", phase="day"),
     _empire_intent("arena_empire_garage",
-                     "[okada|keke|bus|truck]",
-                     "Buy a garage vehicle", phase="day"),
+                     "[okada|keke|bus|truck|upgrade|renew]",
+                     "Garage: buy/upgrade vehicle, renew "
+                     "licence (transport fare share)",
+                     phase="day"),
     _empire_intent("arena_empire_promotion", "",
                      "Promotion exam"),
     _empire_intent("arena_empire_quest", "[claim]",
@@ -437,15 +442,21 @@ EMPIRE_INTENTS: tuple[dict[str, Any], ...] = (
         "[propose <tax_rate|rent_cap|amnesty|restock> "
         "[value]|vote <id>]",
         "Decrees"),
-    _empire_intent("arena_empire_hub", "",
-                     "Contracts & mine board (one wallet)",
-                     mutating=False),
+    _empire_intent("arena_empire_hub",
+                     "[gun <pistol|shotgun|rifle>|ammo <1|2|3> "
+                     "[packs]|rob <member>|shoot <member>|"
+                     "defence [stance]]",
+                     "Contracts, mine & arms board [gun|ammo|"
+                     "rob|shoot|defence]"),
     _empire_intent("arena_empire_mercenary", "[tier] [days]",
                      "Hire mercenary from Empire wallet"),
     _empire_intent("arena_empire_vest", "[tier]",
                      "Buy vest from Empire wallet"),
-    _empire_intent("arena_empire_mine", "",
-                     "Mine diamonds (cooldown)"),
+    _empire_intent("arena_empire_mine",
+                     "[sell <ember|river|star|all> "
+                     "<qty|all>|board]",
+                     "Mine ore + diamonds; sell ore [sell "
+                     "<ore|all> <qty|all>|board]"),
     _empire_intent("arena_empire_index",
                      "[long|short <margin> <leverage>"
                      "|close <id>|check]",
@@ -1021,6 +1032,8 @@ _MENUS: dict[str, tuple[str, tuple[tuple[str, str, str, str],
         ("appeal", "📜 Appeal", "arena_appeal", ""),
         ("pardon", "🕊 Pardon", "arena_pardon", ""),
         ("council", "🏛 Council", "arena_council", ""),
+        ("council_pool", "🏛 Council pool", "arena_council",
+         "pool"),
         ("decree", "📣 Decrees", "arena_decree", "list"),
         ("ticket", "🎫 Support ticket", "arena_ticket", ""),
         ("dept_home", "⬅ Arena home", "arena_home", ""),
@@ -4905,26 +4918,58 @@ class DepartmentHub:
                     if amount is None else dict(world.paytax(
                         tenant, member, amount, op_id=op,
                         now=now))
-            elif verb == "transport":
-                result = dict(world.transport_ride(
-                    tenant, member, op_id=op, now=now))
-            elif verb == "garage":
-                if not args:
-                    bal = world.balance(tenant, member)
-                    lines = ["🚌 Garage — buy with "
-                             "/arena empire_garage <vehicle>:"]
-                    lines += [
-                        f"• {key}: {spec['label']} "
-                        f"{format_big(spec['price'])} sparks"
-                        for key, spec in VEHICLES.items()]
-                    lines.append(
-                        f"👛 wallet {format_big(bal['wallet'])}")
-                    result = {"ok": True, "vehicles": {
-                        k: dict(v) for k, v in VEHICLES.items()},
-                        "reply": "\n".join(lines)}
-                else:
+            elif verb in ("transport", "garage"):
+                # Garage doors: buy <vehicle> | upgrade (fare
+                # share up) | renew (licence) | bare = card.
+                # Buttons carry the same verbs as args, plain
+                # words land here too, op_id exactly-once.
+                actions = [
+                    {"id": "empire_garage_upgrade",
+                     "label": "⬆ Upgrade garage",
+                     "command": "arena_empire_garage",
+                     "args": "upgrade", "handler": "command"},
+                    {"id": "empire_licence_renew",
+                     "label": "🪪 Renew licence",
+                     "command": "arena_empire_garage",
+                     "args": "renew", "handler": "command"},
+                    {"id": "empire_transport",
+                     "label": "🚌 Ride transport",
+                     "command": "arena_empire_transport",
+                     "args": "", "handler": "command"},
+                    {"id": "empire_collect",
+                     "label": "💰 Collect fares",
+                     "command": "arena_empire_collect",
+                     "args": "", "handler": "command"},
+                    {"id": "empire_home",
+                     "label": "🌍 Empire home",
+                     "command": "arena_empire",
+                     "args": "", "handler": "command"}]
+                title = "🚌 Transport & Garage"
+                if verb == "transport":
+                    result = dict(world.transport_ride(
+                        tenant, member, op_id=op, now=now))
+                elif sub == "upgrade":
+                    result = dict(world.garage_upgrade(
+                        tenant, member, op_id=op, now=now))
+                elif sub in ("renew", "licence", "license"):
+                    result = dict(world.licence_renew(
+                        tenant, member, op_id=op, now=now))
+                elif sub in ("", "status", "show"):
+                    result = dict(world.dispatch(
+                        tenant, member, "garage",
+                        {"args": []}, op_id="", now=now))
+                    result["vehicles"] = {
+                        k: dict(v) for k, v in VEHICLES.items()}
+                elif sub in VEHICLES:
                     result = dict(world.garage_buy(
                         tenant, member, sub, op_id=op, now=now))
+                else:
+                    result = usage(
+                        "Garage: empire_garage "
+                        "<okada|keke|bus|truck> buys, "
+                        "empire_garage upgrade raises your "
+                        "fare share, empire_garage renew "
+                        "renews the licence.")
             elif verb == "promotion":
                 result = dict(world.promotion(
                     tenant, member,
@@ -5023,8 +5068,34 @@ class DepartmentHub:
                 else:
                     result = usage()
             elif verb == "hub":
-                result = dict(world.hub_board(
-                    tenant, member, now=now))
+                # Arms verbs ride the hub primary: one
+                # gun/ammo/defence law for rob + shoot.
+                if sub == "gun" and len(args) > 1:
+                    result = dict(world.buy_gun(
+                        tenant, member, args[1].lower(),
+                        op_id=op))
+                elif sub == "ammo":
+                    result = dict(world.buy_ammo(
+                        tenant, member,
+                        args[1] if len(args) > 1 else 1,
+                        args[2] if len(args) > 2 else 1,
+                        op_id=op, now=now))
+                elif sub in ("rob", "shoot") and len(args) > 1:
+                    fn = world.rob if sub == "rob" \
+                        else world.shoot
+                    result = dict(fn(
+                        tenant, member,
+                        _member(args[1]), op_id=op, now=now))
+                elif sub in ("defence", "defense", "stance"):
+                    result = dict(world.set_defence(
+                        tenant, member,
+                        args[1] if len(args) > 1 else "",
+                        op_id=op, now=now))
+                elif sub in ("", "board", "status"):
+                    result = dict(world.hub_board(
+                        tenant, member, now=now))
+                else:
+                    result = usage()
             elif verb == "mercenary":
                 result = dict(world.hire_mercenary(
                     tenant, member, args[0] if args else 1,
@@ -5035,8 +5106,20 @@ class DepartmentHub:
                     tenant, member, args[0] if args else 1,
                     op_id=op, now=now))
             elif verb == "mine":
-                result = dict(world.mine(
-                    tenant, member, op_id=op, now=now))
+                if sub == "sell":
+                    result = dict(world.sell_ore(
+                        tenant, member,
+                        args[1] if len(args) > 1 else "all",
+                        args[2] if len(args) > 2 else "all",
+                        op_id=op, now=now))
+                elif sub in ("board", "prices", "ore"):
+                    result = dict(world.ore_board(
+                        tenant, member, now=now))
+                elif sub in ("", "dig"):
+                    result = dict(world.mine(
+                        tenant, member, op_id=op, now=now))
+                else:
+                    result = usage()
             elif verb == "index":
                 if sub in ("long", "short") and len(args) >= 3:
                     result = dict(world.index_open(
@@ -5760,6 +5843,86 @@ class DepartmentHub:
                           member=member, now=now,
                           menu_id="justice_home")
 
+    def _council_members(self, tenant, now):
+        """Live justice council seats (member keys) — the
+        governance standing the careers spend seam checks
+        beside the room role.  A roster read failure answers
+        no seats, never invented authority."""
+        try:
+            roster = self.justice.council_roster(
+                tenant, now=now)
+        except Exception:  # noqa: BLE001 - no seats, named by refusal
+            return ()
+        return tuple(
+            str(seat.get("member") or "")
+            for seat in roster.get("council") or []
+            if isinstance(seat, dict) and seat.get("member"))
+
+    def _council_wrap(self, tenant, member, result, *, now):
+        """Council reply with spend buttons parity: pool door
+        plus approve/reject taps for every open proposal, one
+        action model rendered WA list / TG keyboard / numbered
+        by _open_menu (pagination past the WA cap).  Dynamic
+        taps ride the hub menu session, so their args (the
+        proposal id) dispatch the same leaf as typed words."""
+        result = dict(result) if isinstance(result, dict) \
+            else {"ok": True, "value": result}
+        # receipt member key never rides the council surface
+        result.pop("member", None)
+        pool = self.careers.council_pool(tenant)
+        for key in ("council_pool",
+                    "council_pool_ledger_entries",
+                    "council_pool_source",
+                    "council_pool_spend_entries",
+                    "council_pool_spent_total",
+                    "council_pool_open_proposals"):
+            result.setdefault(key, pool.get(key))
+        if "council_pool" in pool:
+            result["council_pool"] = pool["council_pool"]
+            result["council_pool_open_proposals"] = \
+                pool["council_pool_open_proposals"]
+        actions = [
+            {"id": "council_pool", "label": "🏛 Council pool",
+             "command": "arena_council", "args": "pool",
+             "handler": "command"},
+            {"id": "council", "label": "🏛 Council",
+             "command": "arena_council", "args": "",
+             "handler": "command"},
+        ]
+        for prop in pool["council_pool_open_proposals"]:
+            pid = str(prop.get("id") or "")
+            if not pid:
+                continue
+            actions.append({
+                "id": f"council_spend_approve_{pid.lower()}",
+                "label": f"✅ Approve {pid} "
+                         f"({int(prop.get('amount') or 0):,})",
+                "command": "arena_council",
+                "args": f"spend approve {pid}",
+                "handler": "command"})
+            actions.append({
+                "id": f"council_spend_reject_{pid.lower()}",
+                "label": f"🚫 Reject {pid}",
+                "command": "arena_council",
+                "args": f"spend reject {pid}",
+                "handler": "command"})
+        result["council_spend_actions"] = [
+            dict(a) for a in actions[2:]]
+        actions.append(
+            {"id": "dept_home", "label": "⬅ Arena home",
+             "command": "arena_home", "args": "",
+             "handler": "command"})
+        notify = result.pop("notify", []) or []
+        body = _humanize("🏛 Council", result)
+        menu = self._open_menu(
+            tenant, member, "justice_home", body, now,
+            actions=actions, title="🏛 Council")
+        result.update(menu)
+        return {"ok": bool(result.get("ok", True)),
+                "result": result,
+                "reply": menu["numbered"],
+                "notify": list(notify)}
+
     def _cmd_council(self, tenant, member, argv, *, role, op_id,
                      now):
         sub = argv[0].lower() if argv else ""
@@ -5773,6 +5936,43 @@ class DepartmentHub:
                 now=now, op_id=op_id)
         elif sub == "decrees":
             result = self.justice.decrees(tenant, now=now)
+        elif sub == "spend":
+            # Governed spend of the paycheck-tax pool
+            # (careers seam): propose / approve / reject,
+            # two-person consent, exactly-once receipts.
+            verb = argv[1].lower() if len(argv) > 1 else ""
+            if verb == "propose" and len(argv) > 3:
+                rest = list(argv[3:])
+                recipient = ""
+                if len(rest) > 2 and rest[0].lower() == "to":
+                    recipient = _member(rest[1])
+                    rest = rest[2:]
+                try:
+                    amount = int(str(argv[2]).replace(",", ""))
+                except ValueError:
+                    return self._usage("arena_council")
+                result = self.careers.propose_council_spend(
+                    tenant, member, amount, " ".join(rest),
+                    recipient=recipient, now=now, op_id=op_id)
+            elif verb == "approve" and len(argv) > 2:
+                result = self.careers.approve_council_spend(
+                    tenant, member, argv[2], role=role,
+                    council_members=self._council_members(
+                        tenant, now),
+                    now=now, op_id=op_id)
+            elif verb == "reject" and len(argv) > 2:
+                result = self.careers.reject_council_spend(
+                    tenant, member, argv[2], role=role,
+                    council_members=self._council_members(
+                        tenant, now),
+                    now=now, op_id=op_id)
+            elif verb in ("", "ledger", "pool", "proposals"):
+                result = {"ok": True,
+                          **self.careers.council_pool(tenant)}
+            else:
+                return self._usage("arena_council")
+            return self._council_wrap(
+                tenant, member, result, now=now)
         elif sub in ("", "ledger", "seats", "roster", "pool"):
             # The real council surface carries the careers
             # council pool (paycheck tax pooled at accrual)
@@ -5791,7 +5991,15 @@ class DepartmentHub:
                     pool["council_pool_ledger_entries"],
                 "council_pool_source":
                     pool["council_pool_source"],
+                "council_pool_spend_entries":
+                    pool["council_pool_spend_entries"],
+                "council_pool_spent_total":
+                    pool["council_pool_spent_total"],
+                "council_pool_open_proposals":
+                    pool["council_pool_open_proposals"],
             }
+            return self._council_wrap(
+                tenant, member, result, now=now)
         else:
             return self._usage("arena_council")
         return self._wrap("🏛 Council", result, tenant=tenant,

@@ -3147,6 +3147,19 @@ class Arena:
                     "balance": self._wallet(tenant, key)}
         return self._run(tenant, op_id, moment, fn)
 
+    def btc_position_count(self, tenant: str, *,
+                           now: float | None = None) -> int:
+        """Open leveraged-BTC positions tenant-wide (read-only,
+        no quote fetched).  The tick hook's guard: a tenant with
+        no open position must not pay a price fetch — or mint
+        arena state — on every tick just to sweep nothing."""
+        def fn(state, cfg, moment):
+            return sum(
+                len(record.get("leveraged_btc") or [])
+                for record in (state.get("members") or {}).values()
+                if isinstance(record, dict))
+        return int(self._read(tenant, now, fn))
+
     def check_btc_liquidations(
             self, tenant: str, member: str = "", *,
             now: float | None = None,
@@ -4130,35 +4143,113 @@ class Arena:
         return self._run(tenant, op_id, now, fn)
 
     def board_build(self, tenant: str, member: str,
-                       game_id: str, tile_index: int, *,
+                       game_id: str,
+                       tile_index: int | str | None = None, *,
                        now: float | None = None,
                        op_id: str = "") -> dict[str, Any]:
+        """Build one house on a Devon Board street.
+
+        ``tile_index`` may be an index, a street name (tenant
+        names included, case-insensitive, unique prefix ok),
+        or ``None`` — the button tap: the cheapest buildable
+        street in a complete colour set the member owns.
+        Exactly-once by ``op_id`` (engine receipts); refusals
+        name the gate and the buildable streets, if any."""
         def fn(state, cfg, moment, base_op):
             key, _record = self._member(state, member)
             game = self._game(state, game_id)
+            if game["status"] != "active":
+                raise _Refuse("game_not_active",
+                              status=game["status"],
+                              detail="start the game first: "
+                                     "/arena board start")
+            if key not in game["players"]:
+                raise _Refuse("not_a_player", game=game_id)
             board = board_for(cfg)
-            if not 0 <= int(tile_index) < len(board):
-                raise _Refuse("bad_tile")
-            tile = board[int(tile_index)]
             owners = {int(i): o for i, o in game["owners"].items()}
+
+            def buildable(i: int) -> bool:
+                tile = board[i]
+                return tile["kind"] == "street" \
+                    and owners.get(i) == key \
+                    and owns_set(board, owners, key,
+                                 str(tile.get("set"))) \
+                    and int(game["houses"].get(str(i)) or 0) < 5
+
+            options = [i for i in range(len(board))
+                       if buildable(i)]
+            names = [board[i]["name"] for i in options]
+            if tile_index is None or (
+                    isinstance(tile_index, str)
+                    and not tile_index.strip()):
+                if not options:
+                    raise _Refuse(
+                        "nothing_to_build",
+                        detail="own a whole colour set first, "
+                               "then build: /arena board build "
+                               "<street>")
+                index = min(
+                    options,
+                    key=lambda i: (int(board[i]["house"]),
+                                   int(game["houses"].get(
+                                       str(i)) or 0), i))
+            elif isinstance(tile_index, bool):
+                raise _Refuse("bad_tile", buildable=names)
+            elif isinstance(tile_index, int) or (
+                    isinstance(tile_index, str)
+                    and tile_index.strip().lstrip("-").isdigit()):
+                index = int(tile_index)
+                if not 0 <= index < len(board):
+                    raise _Refuse("bad_tile", buildable=names)
+            else:
+                needle = str(tile_index).strip().lower()
+                hits = [i for i, tile in enumerate(board)
+                        if tile["name"].lower() == needle]
+                if not hits:
+                    hits = [i for i, tile in enumerate(board)
+                            if tile["name"].lower().startswith(
+                                needle)]
+                if len(hits) != 1:
+                    raise _Refuse(
+                        "bad_tile", tile=str(tile_index),
+                        buildable=names,
+                        detail="name one street: /arena board "
+                               "build <street>")
+                index = hits[0]
+            tile = board[index]
             if tile["kind"] != "street" or \
-                    owners.get(int(tile_index)) != key:
-                raise _Refuse("not_yours", tile=tile["name"])
+                    owners.get(index) != key:
+                raise _Refuse("not_yours", tile=tile["name"],
+                              buildable=names)
             if not owns_set(board, owners, key,
                             str(tile.get("set"))):
-                raise _Refuse("set_incomplete",
+                raise _Refuse("set_incomplete", tile=tile["name"],
+                              buildable=names,
                               detail="own the whole colour set")
-            houses = int(game["houses"].get(str(tile_index)) or 0)
+            houses = int(game["houses"].get(str(index)) or 0)
             if houses >= 5:
-                raise _Refuse("max_houses")
+                raise _Refuse("max_houses", tile=tile["name"],
+                              buildable=names)
             player = game["players"][key]
             if int(player["cash"]) < int(tile["house"]):
-                raise _Refuse("funds", cash=player["cash"])
+                raise _Refuse("funds", tile=tile["name"],
+                              cash=player["cash"],
+                              price=int(tile["house"]),
+                              shortfall=int(tile["house"])
+                              - int(player["cash"]))
             player["cash"] = int(player["cash"]) - int(tile["house"])
-            game["houses"][str(tile_index)] = houses + 1
+            game["houses"][str(index)] = houses + 1
             return {"ok": True, "tile": tile["name"],
+                    "tile_index": index,
                     "houses": houses + 1,
-                    "cash": player["cash"]}
+                    "cost": int(tile["house"]),
+                    "cash": player["cash"],
+                    "game_id": game_id,
+                    "reply_text": f"🏠 Built on {tile['name']} — "
+                             f"{houses + 1} house(s), "
+                             f"-{int(tile['house'])} cash "
+                             f"({player['cash']} left). Rent "
+                             "there just jumped."}
         return self._run(tenant, op_id, now, fn)
 
     def board_state(self, tenant: str, game_id: str, *,

@@ -120,7 +120,12 @@ MENUS: dict[str, dict[str, Any]] = {
     ]},
     # Wave 281 Treasury Card: quick actions first (deposit
     # all / crypto desk / stocks / board), each carrying its
-    # leaf arguments; deep doors follow within the WA cap.
+    # leaf arguments; deep doors follow.  Economy-gaps: FX
+    # desk joins the quick actions (sibling-desk parity with
+    # crypto/stocks); the wallet menu is then 11 actions and
+    # rides menu pagination (page 1 = quick actions first,
+    # shield/home on page 2) instead of dropping a door to
+    # fit the WA 10-row cap.
     "wallet": {"title": "👛 Treasury Card", "actions": [
         _a("deposit_all", "🏦 Deposit all", "arena_deposit",
            "24/7", "Clean money into the bank vault", ("all",)),
@@ -128,6 +133,8 @@ MENUS: dict[str, dict[str, Any]] = {
            "24/7", "Leveraged BTC long/short, 24/7", ("crypto",)),
         _a("stocks_desk", "📈 Stocks", "arena_markets",
            "24/7", "Stock prices, 24/7", ("stocks",)),
+        _a("fx_desk", "💱 FX desk", "arena_markets",
+           "24/7", "Forex prices, 24/7", ("forex",)),
         _a("board_door", "🎲 Board", "arena_board", "24/7",
            "Devon Board game, 24/7"),
         _a("withdraw_all", "💸 Withdraw all", "arena_withdraw",
@@ -168,6 +175,10 @@ MENUS: dict[str, dict[str, Any]] = {
         _a("prices", "Prices", "arena_markets", "24/7"),
         _a("crypto_desk", "🪙 Crypto desk · BTC", "arena_markets",
            "24/7", "Leveraged BTC long/short", ("crypto",)),
+        _a("fx_desk", "💱 FX desk", "arena_markets",
+           "24/7", "Forex prices, 24/7", ("forex",)),
+        _a("stocks_desk", "📈 Stocks", "arena_markets",
+           "24/7", "Stock prices, 24/7", ("stocks",)),
         _a("buy_asset", "Buy", "arena_buy", "24/7"),
         _a("sell_asset", "Sell", "arena_sell", "24/7"),
         _a("portfolio", "Portfolio", "arena_portfolio", "24/7"),
@@ -222,6 +233,8 @@ MENUS: dict[str, dict[str, Any]] = {
         _a("board_join", "Join game", "arena_board_join", "24/7"),
         _a("board_roll", "🎲 Roll dice", "arena_board_roll", "24/7"),
         _a("board_buy", "Buy property", "arena_board_buy", "24/7"),
+        _a("board_build", "🏠 Build house", "arena_board", "24/7",
+           "or say: board build <street>", ("build",)),
         # Benchmark parity (wave 48): the competitor's board
         # surface carries landlord + rent beside roll — both
         # route to real core commands (property portfolio /
@@ -353,8 +366,10 @@ COMMAND_INTENTS: tuple[dict[str, Any], ...] = (
      "args": "<destination>", "phase": "day", "menu": "passport_menu",
      "blurb": "Visa application (daytime)"},
     {"name": "arena_board", "aliases": ["board_game", "boardgame"],
-     "args": "", "phase": "24/7", "menu": "board_menu",
-     "blurb": "Devon Board game (24/7)"},
+     "args": "[build [street]|start|state]", "phase": "24/7",
+     "menu": "board_menu",
+     "blurb": "Devon Board game (24/7); build houses on a "
+              "complete colour set"},
     {"name": "arena_board_join", "aliases": [],
      "args": "<game>", "phase": "24/7", "menu": "board_menu",
      "blurb": "Join a board game"},

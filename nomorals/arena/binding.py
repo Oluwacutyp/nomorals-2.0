@@ -613,6 +613,10 @@ LEGACY_ARENA_KINDS: dict[str, str] = {
     "arena_monopoly_join": "arena_board_join",
     "arena_monopoly_roll": "arena_board_roll",
     "arena_monopoly_buy": "arena_board_buy",
+    # Board-build door spellings ride arena_board's build
+    # verb (handle_arena_command prepends "build").
+    "arena_board_build": "arena_board",
+    "arena_monopoly_build": "arena_board",
 }
 _LEGACY_VERBS: dict[str, str] = {
     "forbes": "arena_rich_list",
@@ -620,6 +624,12 @@ _LEGACY_VERBS: dict[str, str] = {
     "monopoly_join": "arena_board_join",
     "monopoly_roll": "arena_board_roll",
     "monopoly_buy": "arena_board_buy",
+    "board_build": "arena_board",
+    "monopoly_build": "arena_board",
+    # Plain garage words in the /arena namespace only.
+    "garage": "arena_empire_garage",
+    "licence": "arena_empire_garage",
+    "license": "arena_empire_garage",
 }
 #: ``/arena <verb>`` forms the living world owns beyond the 43
 #: verbs: wave 26 declared ``menu``/``clock`` in the catalog
@@ -1279,9 +1289,15 @@ def handle_arena_command(
         if command is None:
             return None
         args = parts[1:]
+        if parts[0].lower() in ("board_build",
+                                "monopoly_build"):
+            args = ["build"] + args
     elif token in LEGACY_ARENA_KINDS:
         command = LEGACY_ARENA_KINDS[token]
         args = str(tail or "").strip().split()
+        if token in ("arena_board_build",
+                     "arena_monopoly_build"):
+            args = ["build"] + args
     elif token in ALL_ARENA_KINDS or token in DESIGN_KINDS:
         command = token
         args = str(tail or "").strip().split()

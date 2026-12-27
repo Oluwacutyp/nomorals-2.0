@@ -77,6 +77,11 @@ class TreasuryCardError(ValueError):
 #: Wave-281 quick actions: the benchmark's four doors, in
 #: Devon's domain names, each carrying the arguments its leaf
 #: needs so a tap completes instead of asking for an amount.
+#: Economy-gaps: FX joins them — it was only a deep-door label
+#: with no wallet button/packet leg, while crypto/stocks (its
+#: sibling desks) were tappable.  Same id/args/plain word the
+#: deep door declared, so delivered ``arena:fx_desk`` payloads
+#: and the plain word ``fx`` keep resolving to the same leaf.
 QUICK_ACTIONS: tuple[dict[str, Any], ...] = (
     {"id": "deposit_all", "label": "🏦 Deposit all",
      "command": "arena_deposit", "args": ("all",),
@@ -88,6 +93,9 @@ QUICK_ACTIONS: tuple[dict[str, Any], ...] = (
     {"id": "stocks_desk", "label": "📈 Stocks",
      "command": "arena_markets", "args": ("stocks",),
      "hint": "Stock prices, 24/7", "plain": "stocks"},
+    {"id": "fx_desk", "label": "💱 FX desk",
+     "command": "arena_markets", "args": ("forex",),
+     "hint": "Forex prices, 24/7", "plain": "fx"},
     {"id": "board_door", "label": "🎲 Board",
      "command": "arena_board", "args": (),
      "hint": "Devon Board game, 24/7", "plain": "board"},
@@ -96,9 +104,6 @@ QUICK_ACTIONS: tuple[dict[str, Any], ...] = (
 #: Wave-282 deep doors: every economy department one tap from
 #: the wallet, plain words first.
 DEEP_DOORS: tuple[dict[str, Any], ...] = (
-    {"id": "fx_desk", "label": "💱 FX desk",
-     "command": "arena_markets", "args": ("forex",),
-     "hint": "Forex prices, 24/7", "plain": "fx"},
     {"id": "work_door", "label": "💼 Work",
      "command": "arena_work", "args": (),
      "hint": "Work a day shift", "plain": "work"},
@@ -687,7 +692,7 @@ def _render_png(snapshot: Mapping[str, Any],
                   fill=(244, 241, 232))
         y += 64
     draw.text((96, y + 30),
-              "Deposit all - Crypto desk - Stocks - Board",
+              "Deposit all - Crypto desk - Stocks - FX desk - Board",
               fill=(255, 209, 102))
     import io
     buf = io.BytesIO()

@@ -180,6 +180,12 @@ for _legacy, _canonical in (
 #: ("crypto", "fx", "stocks") with the desk argument implied.
 #: Hidden resolution only — never catalogued, no new primary.
 _PLAIN_WORDS = {
+    # Devon Board build door: "board_build [street]" and the
+    # pre-rename spelling ride arena_board's build verb.
+    "board_build": ("arena_board", ("build",)),
+    "monopoly_build": ("arena_board", ("build",)),
+    "arena_board_build": ("arena_board", ("build",)),
+    "arena_monopoly_build": ("arena_board", ("build",)),
     "crypto": ("arena_markets", ("crypto",)),
     "stocks": ("arena_markets", ("stocks",)),
     "stock": ("arena_markets", ("stocks",)),
@@ -319,6 +325,15 @@ def dispatch(arena: Any, tenant: str, member: str,
              op_id: str = "", rng: Any = None) -> dict[str, Any]:
     """Execute one of the 61 arena commands against the engine."""
     entry = resolve_command(command)
+    plain_args: list[str] = []
+    if entry is None:
+        # Plain-word doors with an implied argument (board
+        # build) dispatch onto their declared primary.
+        plain = _PLAIN_WORDS.get(
+            str(command or "").strip().lower().lstrip("/"))
+        if plain is not None:
+            entry = resolve_command(plain[0])
+            plain_args = list(plain[1])
     if entry is None:
         return {"ok": False, "command": str(command),
                 "reason": "unknown_command",
@@ -328,7 +343,7 @@ def dispatch(arena: Any, tenant: str, member: str,
                            "reason": "unknown_command"},
                 "notify": []}
     name = entry["name"]
-    argv = [str(a) for a in (args or ())]
+    argv = plain_args + [str(a) for a in (args or ())]
     handler = HANDLERS[name]
     try:
         result = handler(arena, tenant, member, argv,
@@ -878,6 +893,19 @@ def _board(arena, tenant, member, argv, **kw):
                     "detail": "create one: /arena board"}
         return arena.board_start(tenant, member, game_id,
                                     now=kw["now"],
+                                    op_id=kw["op_id"])
+    if verb == "build":
+        # Devon Board build door: "board build [street]" —
+        # no street = cheapest buildable in a complete set
+        # (the button tap); a name/index picks that street.
+        if not game_id:
+            return {"ok": False, "reason": "no_game",
+                    "detail": "create one: /arena board"}
+        street = " ".join(
+            t for t in argv[1:] if not t.startswith("mono-")
+        ).strip() or None
+        return arena.board_build(tenant, member, game_id,
+                                    street, now=kw["now"],
                                     op_id=kw["op_id"])
     if verb in ("state", "board") or (not verb and game_id):
         return arena.board_state(tenant, game_id,

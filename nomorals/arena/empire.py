@@ -15,7 +15,9 @@ table pretending to live), multi-tenant, exactly-once by ``op_id``:
 * **Work / tax / transport / garage / promotion / quest buttons**
   — hub menus whose taps actually execute: a generated shift pays
   a wage and accrues tax, transport routes collect fares into a
-  pending till, the garage buys/upgrades vehicles, promotion is
+  pending till, the garage buys/upgrades vehicles (each level
+  raises the owner's transport fare share) and renews the
+  vehicle licence that keeps that share flowing, promotion is
   an exam gate on XP, quests are generated objectives with
   progress.  Daytime gates apply (work/transport/garage by day).
 * **Global land: sold-out, restock, auction** — one global pool
@@ -52,6 +54,16 @@ table pretending to live), multi-tenant, exactly-once by ``op_id``:
   robbery targets wallet+diamonds, a gun raises defence (and a
   robber's gun raises attack); every spark/diamond moves, none
   is created by violence.
+* **Devon Deep Ore loop + unified arms** — mining yields ore
+  (Ember/River/Star) beside diamonds; the Devon Ore Exchange
+  buys it back at a seeded daily price (treasury first, tracked
+  mint for the rest), so mine -> hold/risk -> sell is one loop
+  in this wallet.  Guns carry ammo (combat-catalogue packs,
+  starter rounds on purchase): an armed rob/shoot spends a
+  round, and one defence law — gun + mercenaries + vest charges
+  + stance (combat stances) — answers both, instead of the
+  floor/combat/empire split.  Loose ore is rob-exposed like
+  loose diamonds; the Personal Vault/bunker stay untouched.
 * **Council / jail / decree / bail / pardon** — council seats,
   decrees proposed/voted/enacted (tax rate, rent cap, amnesty),
   jail sentences, bail escrow to treasury, pardon by council.
@@ -91,8 +103,13 @@ __all__ = [
     "SAFE_LABEL", "VAULT_LABEL", "LEGACY_SAFE_LABEL",
     "PURSE_LABEL", "SAFE_PROTECTION", "VAULT_PROTECTION",
     "resolve_safe_amount", "resolve_vault_amount",
+    "GARAGE_MAX_LEVEL", "LICENCE_TERM_DAYS",
+    "garage_upgrade_cost", "licence_renewal_fee",
+    "vehicle_fare_bps",
     "catalog_entries", "control_entries", "parity_cells",
     "WORK_DAILY_CAP", "HUB_CONTRACTS", "ROB_COOLDOWN_S",
+    "ORES", "ORE_ALIASES", "AMMO_PACKS", "DEFENCE_STANCES",
+    "SHOOT_COOLDOWN_S", "AMMO_CAP_PER_TYPE",
     "INDEX_MAX_LEVERAGE", "INDEX_STALE_S",
     "empire_integrator_bundle", "audit_empire",
 ]
@@ -132,8 +149,73 @@ HUB_CONTRACTS: dict[str, dict[int, dict[str, Any]]] = {
              3: {"price": 520, "charges": 10, "absorb_pct": 80}},
 }
 VEST_CHARGE_CAP = 30
+#: Garage law: a vehicle upgrades to level 5; every level adds
+#: 100bps (1%) to the owner's share of each transport fare.
+#: Buying a vehicle includes a 30-day licence; fare share only
+#: flows while the licence is live, renewal stacks 30 more days
+#: from the later of now/expiry (early renewal loses nothing).
+#: Legacy vehicles with no licence stamp are grandfathered
+#: until their first renewal sets an expiry.
+GARAGE_MAX_LEVEL = 5
+GARAGE_LEVEL_BPS = 100
+LICENCE_TERM_DAYS = 30
+
+
+def vehicle_fare_bps(vehicle: str, level: int) -> int:
+    spec = VEHICLES.get(str(vehicle)) or {}
+    return int(spec.get("fare_bps") or 0) \
+        + max(0, int(level)) * GARAGE_LEVEL_BPS
+
+
+def garage_upgrade_cost(vehicle: str, level: int) -> int:
+    """Cost of the next level: half the vehicle price, rising
+    with each level already fitted."""
+    spec = VEHICLES.get(str(vehicle)) or {}
+    return int(spec.get("price") or 0) * (max(0, int(level)) + 1) // 2
+
+
+def licence_renewal_fee(vehicle: str) -> int:
+    spec = VEHICLES.get(str(vehicle)) or {}
+    return max(400, int(spec.get("price") or 0) // 25)
 MINE_COOLDOWN_S = 3600.0
 MINE_DIAMONDS = 1
+#: Devon Deep Ore: mined beside diamonds, sold to the Devon
+#: Ore Exchange at a seeded daily price (tenant/day/ore drift
+#: +-20% of base, replayable on every surface).  ``yield`` is
+#: the inclusive per-mine range when the seam hits.
+ORES: dict[str, dict[str, Any]] = {
+    "ember": {"label": "Ember Ore", "base_price": 120,
+              "yield": (2, 5), "seam_pct": 100},
+    "river": {"label": "River Ore", "base_price": 320,
+              "yield": (1, 3), "seam_pct": 55},
+    "star": {"label": "Star Ore", "base_price": 950,
+             "yield": (1, 2), "seam_pct": 22},
+}
+ORE_ALIASES = {"ember_ore": "ember", "river_ore": "river",
+               "star_ore": "star", "ore": "ember"}
+#: Ammo packs: base-price parity with combat CONTRACT_CATALOG
+#: ``ammo`` (tier -> pack); combat's seeded drift stays there.
+AMMO_PACKS: dict[int, dict[str, Any]] = {
+    1: {"price": 40, "rounds": 10, "ammo_type": "standard",
+        "dmg": 1},
+    2: {"price": 110, "rounds": 10, "ammo_type": "ap",
+        "dmg": 2},
+    3: {"price": 260, "rounds": 10, "ammo_type": "incendiary",
+        "dmg": 3},
+}
+AMMO_TYPES = tuple(p["ammo_type"] for p in AMMO_PACKS.values())
+AMMO_CAP_PER_TYPE = 500  # combat carried-ammo ceiling
+GUN_STARTER_ROUNDS = 3    # floor .buy gun parity
+SHOOT_COOLDOWN_S = 600.0
+#: Defence stances: combat _STANCES law, empire spelling.
+#: def_mult scales defence power; loot_mult scales what a
+#: successful rob actually carries away from this member.
+DEFENCE_STANCES: dict[str, dict[str, float]] = {
+    "balanced": {"def_mult": 1.0, "loot_mult": 1.0},
+    "fortress": {"def_mult": 1.35, "loot_mult": 0.6},
+    "vault": {"def_mult": 1.1, "loot_mult": 0.35},
+    "ambush": {"def_mult": 0.9, "loot_mult": 1.1},
+}
 #: Global districts: finite plots is what makes sold-out real.
 DISTRICTS: dict[str, dict[str, Any]] = {
     "ikeja": {"label": "Ikeja", "plots": 12, "base_price": 50_000,
@@ -359,18 +441,34 @@ class EmpireWorld:
             "safe": 0, "safe_folded": True,
             "safe_folded_amount": 0, "pending": 0, "diamonds": 0,
             "bunker_diamonds": 0, "tax_due": 0, "xp": 0, "rank": 0,
-            "vehicle": "", "vehicle_level": 0, "gun": "",
+            "vehicle": "", "vehicle_level": 0,
+            "licence_until": 0.0, "gun": "",
             "pass": "free", "plots": [], "quest": None,
             "work_day": -1, "shifts_today": 0,
             "counters": {}, "materials": {},
             "mercenaries": [], "vest": None, "mine_at": 0.0,
-            "rob_at": 0.0, "rob_heat": 0, "index_positions": []})
+            "rob_at": 0.0, "rob_heat": 0, "index_positions": [],
+            "ore": {}, "ammo": {}, "defence_stance": "balanced",
+            "shoot_at": 0.0, "downed_until": 0.0})
         m.setdefault("mercenaries", [])
         m.setdefault("vest", None)
         m.setdefault("mine_at", 0.0)
         m.setdefault("rob_at", 0.0)
         m.setdefault("rob_heat", 0)
         m.setdefault("index_positions", [])
+        m.setdefault("vehicle", "")
+        m.setdefault("vehicle_level", 0)
+        m.setdefault("licence_until", 0.0)
+        # Legacy members predate ore/ammo/stance: start empty/
+        # balanced, never at a guessed holding.
+        if not isinstance(m.get("ore"), dict):
+            m["ore"] = {}
+        if not isinstance(m.get("ammo"), dict):
+            m["ammo"] = {}
+        if m.get("defence_stance") not in DEFENCE_STANCES:
+            m["defence_stance"] = "balanced"
+        m.setdefault("shoot_at", 0.0)
+        m.setdefault("downed_until", 0.0)
         if name:
             m["name"] = safe_name(name, m["name"])
         self._fold_safe(m)
@@ -476,6 +574,10 @@ class EmpireWorld:
             "transport": ("🚌 Transport & Garage", [
                 ("empire_transport", "Ride / routes", "arena_empire_transport"),
                 ("empire_garage", "Garage", "arena_empire_garage"),
+                ("empire_garage_upgrade", "⬆ Upgrade garage",
+                 "arena_empire_garage", ("upgrade",)),
+                ("empire_licence_renew", "🪪 Renew licence",
+                 "arena_empire_garage", ("renew",)),
                 ("empire_collect", "Collect fares", "arena_empire_collect")]),
             "quest": ("🗺 Quests", [
                 ("empire_quest", "My quest", "arena_empire_quest"),
@@ -495,13 +597,21 @@ class EmpireWorld:
                 ("empire_council", "Council", "arena_empire_council"),
                 ("empire_decree", "Decrees", "arena_empire_decree"),
                 ("empire_bail", "Bail / pardon", "arena_empire_bail")]),
-            "hub": ("🛡 Contracts & Mine", [
+            "hub": ("🛡 Contracts, Mine & Arms", [
                 ("empire_mercenary", "Hire mercenary",
                  "arena_empire_mercenary", ("1", "1")),
                 ("empire_vest", "Buy vest",
                  "arena_empire_vest", ("1",)),
-                ("empire_mine", "Mine diamonds",
+                ("empire_mine", "Mine ore + diamonds",
                  "arena_empire_mine"),
+                ("empire_sell_ore", "Sell all ore",
+                 "arena_empire_mine", ("sell", "all", "all")),
+                ("empire_ammo", "Buy ammo pack",
+                 "arena_empire_hub", ("ammo", "1")),
+                ("empire_gun", "Buy pistol",
+                 "arena_empire_hub", ("gun", "pistol")),
+                ("empire_defence", "Defence stance",
+                 "arena_empire_hub", ("defence",)),
                 ("empire_index", "Devon Index (paper)",
                  "arena_empire_index")]),
             "pass": ("🎟 Pass", [
@@ -602,8 +712,50 @@ class EmpireWorld:
                     m.get("safe_folded_amount") or 0),
                 "pending": m["pending"], "diamonds": m["diamonds"],
                 "bunker_diamonds": m["bunker_diamonds"],
+                "ore": {k: int(m["ore"].get(k) or 0)
+                        for k in ORES},
+                "ammo": {k: int(m["ammo"].get(k) or 0)
+                         for k in AMMO_TYPES},
+                "gun": m.get("gun") or "",
+                "defence_stance": m["defence_stance"],
                 "tax_due": m["tax_due"], "pass": m["pass"],
-                "rank": m["rank"], "xp": m["xp"]}
+                "rank": m["rank"], "xp": m["xp"],
+                "vehicle": str(m.get("vehicle") or ""),
+                "vehicle_level": int(
+                    m.get("vehicle_level") or 0),
+                "licence_until": float(
+                    m.get("licence_until") or 0)}
+
+    @staticmethod
+    def _licence_valid(m: dict, now: float) -> bool:
+        until = float(m.get("licence_until") or 0)
+        # No stamp = pre-licence legacy vehicle: grandfathered
+        # until a renewal sets a real expiry.
+        return until == 0 or until > now
+
+    @staticmethod
+    def _licence_line(m: dict, now: float) -> str:
+        until = float(m.get("licence_until") or 0)
+        if not m.get("vehicle"):
+            return "no vehicle yet — say empire garage"
+        if until == 0:
+            return ("licence grandfathered (legacy) — renew "
+                    "any time: empire garage renew")
+        when = datetime.fromtimestamp(
+            until, timezone.utc).strftime("%Y-%m-%d")
+        if until > now:
+            days = max(0, int((until - now) // 86400))
+            return f"licence live to {when} ({days}d left)"
+        return (f"licence EXPIRED {when} — fare share paused; "
+                "renew: empire garage renew")
+
+    def _charge(self, t: dict, m: dict, amount: int) -> None:
+        """Wallet-then-vault charge into treasury (conserved).
+        Caller checked funds first."""
+        from_wallet = min(int(amount), m["wallet"])
+        m["wallet"] -= from_wallet
+        m["bank"] -= int(amount) - from_wallet
+        t["treasury"] += int(amount)
 
     def treasury_read(self, tenant: str, member: str
                       ) -> dict[str, Any]:
@@ -626,10 +778,18 @@ class EmpireWorld:
             "garage_value": value,
             "garage_upkeep_per_day": int(value * 0.001),
             "garage_detail": (
-                f"{spec.get('label')} lvl {level} · upkeep est "
-                f"{int(value * 0.001):,}/day" if vehicle
+                f"{spec.get('label')} lvl {level} · fare share "
+                f"{vehicle_fare_bps(vehicle, level) / 100:.0f}% · "
+                f"upkeep est {int(value * 0.001):,}/day · "
+                + self._licence_line(m, time.time())
+                if vehicle
                 else "no vehicle yet — say empire garage"),
-            "vehicle": vehicle, "vehicle_level": level})
+            "vehicle": vehicle, "vehicle_level": level,
+            "fare_bps": vehicle_fare_bps(vehicle, level),
+            "licence_until": float(
+                m.get("licence_until") or 0),
+            "licence_valid": bool(vehicle) and
+            self._licence_valid(m, time.time())})
         return out
 
     # -- work / tax / transport / garage / promotion / quest ------
@@ -878,22 +1038,41 @@ class EmpireWorld:
                                 shortfall=fare - m["wallet"])
         m["wallet"] -= fare
         t["treasury"] += fare
-        # Vehicle owners earn a share of the route into pending.
+        # Vehicle owners earn a share of the route into
+        # pending — level raises the share, an expired
+        # licence pauses it (named in the reply, never a
+        # silent zero for the rider who owns the vehicle).
         remaining = fare
+        paid_owners = 0
+        licence_paused = False
         for other in t["members"].values():
-            if other["vehicle"] and remaining > 0:
-                bps = VEHICLES[other["vehicle"]]["fare_bps"] \
-                    + other["vehicle_level"] * 100
+            if other.get("vehicle") in VEHICLES \
+                    and remaining > 0:
+                if not self._licence_valid(other, now):
+                    licence_paused = licence_paused or \
+                        other is m
+                    continue
+                bps = vehicle_fare_bps(
+                    other["vehicle"],
+                    int(other.get("vehicle_level") or 0))
                 share = min(remaining, fare * bps // 10_000)
-                other["pending"] += share
-                t["treasury"] -= share
-                remaining -= share
+                if share:
+                    other["pending"] += share
+                    t["treasury"] -= share
+                    remaining -= share
+                    paid_owners += 1
         self._bump(t, m, "rides", now, tenant)
         self._quest_progress(m, "rides")
+        note = (" Your licence is expired — your fare share "
+                "is paused until you renew (empire garage "
+                "renew)." if licence_paused else "")
         return self._result(t, op_id, True,
-                            f"Ride done, fare {fare} sparks.",
+                            f"Ride done, fare {fare} sparks."
+                            + note,
                             self._hub_menu("transport"), fare=fare,
-                            wallet=m["wallet"])
+                            wallet=m["wallet"],
+                            fare_owners_paid=paid_owners,
+                            licence_paused=licence_paused)
 
     def garage_buy(self, tenant: str, member: str, vehicle: str, *,
                    op_id: str = "", now: float | None = None,
@@ -926,17 +1105,179 @@ class EmpireWorld:
                                 f"{format_big(price - m['wallet'] - m['bank'])}.",
                                 self._hub_menu("transport"),
                                 shortfall=price - m["wallet"] - m["bank"])
-        from_wallet = min(price, m["wallet"])
-        m["wallet"] -= from_wallet
-        m["bank"] -= price - from_wallet
-        t["treasury"] += price
+        self._charge(t, m, price)
         m["vehicle"] = vehicle
         m["vehicle_level"] = 0
-        return self._result(t, op_id, True,
-                            f"Garage: {VEHICLES[vehicle]['label']} "
-                            "is yours. Fares now accrue — collect!",
-                            self._hub_menu("transport"),
-                            vehicle=vehicle)
+        m["licence_until"] = now + LICENCE_TERM_DAYS * 86400
+        bps = vehicle_fare_bps(vehicle, 0)
+        return self._result(
+            t, op_id, True,
+            f"Garage: {VEHICLES[vehicle]['label']} is yours — "
+            f"{bps / 100:.0f}% of every fare accrues to your "
+            f"pending till. {LICENCE_TERM_DAYS}-day licence "
+            "included; upgrade (empire garage upgrade) raises "
+            "the share, renew (empire garage renew) keeps it "
+            "flowing. Collect fares any time!",
+            self._hub_menu("transport"), vehicle=vehicle,
+            vehicle_level=0, fare_bps=bps,
+            licence_until=m["licence_until"])
+
+    def garage_status(self, tenant: str, member: str, *,
+                      now: float | None = None) -> dict[str, Any]:
+        """Read-only garage card: vehicle, level, fare share,
+        next upgrade cost, licence state and renewal fee."""
+        now = time.time() if now is None else now
+        t = self._tenant(tenant)
+        m = self._member(t, member)
+        vehicle = str(m.get("vehicle") or "")
+        level = int(m.get("vehicle_level") or 0)
+        return {
+            "vehicle": vehicle, "vehicle_level": level,
+            "fare_bps": vehicle_fare_bps(vehicle, level),
+            "max_level": GARAGE_MAX_LEVEL,
+            "upgrade_cost": (garage_upgrade_cost(vehicle, level)
+                             if vehicle
+                             and level < GARAGE_MAX_LEVEL
+                             else None),
+            "licence_until": float(m.get("licence_until") or 0),
+            "licence_valid": bool(vehicle)
+            and self._licence_valid(m, now),
+            "licence_line": self._licence_line(m, now),
+            "renewal_fee": (licence_renewal_fee(vehicle)
+                            if vehicle else None),
+            "wallet": m["wallet"], "bank": m["bank"]}
+
+    def garage_upgrade(self, tenant: str, member: str, *,
+                       op_id: str = "",
+                       now: float | None = None,
+                       ) -> dict[str, Any]:
+        """Fit the next garage level: +100bps transport fare
+        share per level, to level 5.  Daytime like the garage;
+        no vehicle / max level / shortfall refuse by name and
+        move nothing; replaying ``op_id`` returns the stored
+        receipt — charged exactly once."""
+        now = time.time() if now is None else now
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        m = self._member(t, member)
+        vehicle = str(m.get("vehicle") or "")
+        level = int(m.get("vehicle_level") or 0)
+        if day_phase(now, t["tz_offset"]) != "day":
+            return self._result(
+                t, op_id, False, "Garage is daytime only.",
+                self._hub_menu("transport"), reason="closed",
+                phase="night")
+        if vehicle not in VEHICLES:
+            return self._result(
+                t, op_id, False,
+                "No vehicle to upgrade yet — buy one first: "
+                "empire garage <okada|keke|bus|truck>.",
+                self._hub_menu("transport"),
+                reason="no_vehicle")
+        if level >= GARAGE_MAX_LEVEL:
+            return self._result(
+                t, op_id, False,
+                f"{VEHICLES[vehicle]['label']} is already "
+                f"level {level} (max) — fare share "
+                f"{vehicle_fare_bps(vehicle, level) / 100:.0f}%.",
+                self._hub_menu("transport"),
+                reason="max_level", vehicle=vehicle,
+                vehicle_level=level)
+        cost = garage_upgrade_cost(vehicle, level)
+        funds = m["wallet"] + m["bank"]
+        if funds < cost:
+            return self._result(
+                t, op_id, False,
+                f"Level {level + 1} costs {format_big(cost)}; "
+                f"shortfall {format_big(cost - funds)}.",
+                self._hub_menu("transport"),
+                reason="shortfall", cost=cost,
+                shortfall=cost - funds, vehicle=vehicle,
+                vehicle_level=level)
+        before = vehicle_fare_bps(vehicle, level)
+        self._charge(t, m, cost)
+        m["vehicle_level"] = level + 1
+        after = vehicle_fare_bps(vehicle, level + 1)
+        warn = ("" if self._licence_valid(m, now) else
+                " Licence expired though — renew (empire "
+                "garage renew) or the share stays paused.")
+        return self._result(
+            t, op_id, True,
+            f"⬆ {VEHICLES[vehicle]['label']} upgraded to "
+            f"level {level + 1} for {format_big(cost)} — "
+            f"transport fare share {before / 100:.0f}% → "
+            f"{after / 100:.0f}%.{warn}",
+            self._hub_menu("transport"), vehicle=vehicle,
+            vehicle_level=level + 1, cost=cost,
+            fare_bps=after, fare_bps_before=before,
+            licence_valid=self._licence_valid(m, now),
+            licence_until=float(m.get("licence_until") or 0),
+            wallet=m["wallet"])
+
+    def licence_renew(self, tenant: str, member: str, *,
+                      op_id: str = "",
+                      now: float | None = None,
+                      ) -> dict[str, Any]:
+        """Renew the vehicle licence for another 30 days,
+        stacked from the later of now/expiry so early renewal
+        loses nothing.  An expired licence resumes fare share
+        at once.  Exactly-once by ``op_id``; shortfall and
+        no-vehicle refuse by name, moving nothing."""
+        now = time.time() if now is None else now
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        m = self._member(t, member)
+        vehicle = str(m.get("vehicle") or "")
+        if day_phase(now, t["tz_offset"]) != "day":
+            return self._result(
+                t, op_id, False,
+                "Licence office is daytime only.",
+                self._hub_menu("transport"), reason="closed",
+                phase="night")
+        if vehicle not in VEHICLES:
+            return self._result(
+                t, op_id, False,
+                "No vehicle, no licence to renew — buy one "
+                "first: empire garage <okada|keke|bus|truck> "
+                f"(a {LICENCE_TERM_DAYS}-day licence is "
+                "included).",
+                self._hub_menu("transport"),
+                reason="no_vehicle")
+        fee = licence_renewal_fee(vehicle)
+        funds = m["wallet"] + m["bank"]
+        if funds < fee:
+            return self._result(
+                t, op_id, False,
+                f"Licence renewal costs {format_big(fee)}; "
+                f"shortfall {format_big(fee - funds)}.",
+                self._hub_menu("transport"),
+                reason="shortfall", fee=fee,
+                shortfall=fee - funds, vehicle=vehicle)
+        until = float(m.get("licence_until") or 0)
+        was_expired = bool(until) and until <= now
+        self._charge(t, m, fee)
+        m["licence_until"] = max(now, until) \
+            + LICENCE_TERM_DAYS * 86400
+        when = datetime.fromtimestamp(
+            m["licence_until"], timezone.utc).strftime(
+                "%Y-%m-%d")
+        level = int(m.get("vehicle_level") or 0)
+        return self._result(
+            t, op_id, True,
+            f"🪪 Licence renewed for {format_big(fee)} — "
+            f"{VEHICLES[vehicle]['label']} (level {level}) is "
+            f"licensed to {when}; "
+            f"{vehicle_fare_bps(vehicle, level) / 100:.0f}% "
+            "fare share "
+            + ("resumes now." if was_expired else "keeps "
+               "flowing."),
+            self._hub_menu("transport"), vehicle=vehicle,
+            vehicle_level=level, fee=fee,
+            licence_until=m["licence_until"],
+            licence_valid=True, was_expired=was_expired,
+            term_days=LICENCE_TERM_DAYS, wallet=m["wallet"])
 
     def _exam(self, tenant, member, rank):
         seed = _seeded(tenant, canonical_member_key(member), rank,
@@ -1349,10 +1690,21 @@ class EmpireWorld:
         m["wallet"] -= price
         t["treasury"] += price
         m["gun"] = gun
+        # Starter rounds ride every gun purchase (floor law),
+        # so a fresh gun can rob/shoot on the first tap.
+        m["ammo"]["standard"] = min(
+            AMMO_CAP_PER_TYPE,
+            int(m["ammo"].get("standard") or 0)
+            + GUN_STARTER_ROUNDS)
         return self._result(t, op_id, True,
                             f"{GUNS[gun]['label']} acquired "
-                            f"(power {GUNS[gun]['power']}).",
-                            self._hub_menu("vault"), gun=gun)
+                            f"(power {GUNS[gun]['power']}, "
+                            f"+{GUN_STARTER_ROUNDS} standard "
+                            f"rounds; ammo "
+                            f"{self._ammo_total(m)}).",
+                            self._hub_menu("hub"), gun=gun,
+                            ammo=dict(m["ammo"]),
+                            starter_rounds=GUN_STARTER_ROUNDS)
 
     def _hub_status(self, m: dict, now: float) -> dict[str, Any]:
         live = [x for x in m["mercenaries"]
@@ -1363,23 +1715,69 @@ class EmpireWorld:
                 "merc_skill": sum(int(x["skill"]) for x in live),
                 "vest_charges": int(vest.get("charges") or 0),
                 "vest_absorb_pct": int(vest.get("absorb_pct") or 0),
+                "gun": m.get("gun") or "",
+                "ammo": {k: int(m["ammo"].get(k) or 0)
+                         for k in AMMO_TYPES},
+                "ammo_total": self._ammo_total(m),
+                "ore": {k: int(m["ore"].get(k) or 0)
+                        for k in ORES},
+                "defence_stance": m["defence_stance"],
+                "defence_power": self._defence_power(m, now),
+                "downed_until": float(m.get("downed_until") or 0),
                 "mine_ready_in_s": max(0.0, MINE_COOLDOWN_S
                                        - (now - float(m["mine_at"] or 0)))
                 if m["mine_at"] else 0.0}
+
+    @staticmethod
+    def _ammo_total(m: dict) -> int:
+        return sum(int(m["ammo"].get(k) or 0)
+                   for k in AMMO_TYPES)
+
+    def _defence_power(self, m: dict, now: float) -> float:
+        """One defence law for rob + shoot: gun + mercenary
+        skill + vest presence, scaled by stance (combat law).
+        Vest absorb/charge spend is applied at settlement."""
+        live = [x for x in m["mercenaries"]
+                if float(x.get("expires_at") or 0) > now]
+        vest = m.get("vest") or {}
+        base = (GUNS.get(m.get("gun") or "", {}).get("power", 0)
+                + sum(int(x["skill"]) for x in live) // 10
+                + (2 if int(vest.get("charges") or 0) else 0))
+        stance = DEFENCE_STANCES[m["defence_stance"]]
+        return round(base * stance["def_mult"], 2)
+
+    def _spend_round(self, m: dict) -> tuple[str, int] | None:
+        """Spend the weakest loaded round first (standard ->
+        ap -> incendiary); (ammo_type, dmg) or None unloaded."""
+        for pack in AMMO_PACKS.values():
+            kind = pack["ammo_type"]
+            if int(m["ammo"].get(kind) or 0) > 0:
+                m["ammo"][kind] = int(m["ammo"][kind]) - 1
+                return kind, int(pack["dmg"])
+        return None
 
     def hub_board(self, tenant: str, member: str, *,
                   now: float | None = None) -> dict[str, Any]:
         now = time.time() if now is None else now
         t = self._tenant(tenant); m = self._member(t, member)
         st = self._hub_status(m, now)
+        ore_line = " · ".join(
+            f"{ORES[k]['label']} {v}"
+            for k, v in st["ore"].items() if v) or "no ore yet"
         return self._result(t, "", True,
-            "🛡 Contracts & Mine — one Empire wallet.\n"
+            "🛡 Contracts, Mine & Arms — one Empire wallet.\n"
             f"Mercenaries {st['mercenaries']} (skill "
             f"{st['merc_skill']}) · vest {st['vest_charges']} "
             f"charges ({st['vest_absorb_pct']}% absorb) · "
             f"diamonds {m['diamonds']} · mine "
             + ("ready" if not st["mine_ready_in_s"] else
                f"ready in {int(st['mine_ready_in_s'])}s")
+            + f"\n⛏ {ore_line} — sell: empire_mine sell "
+              f"<ore|all> <qty|all>"
+            + f"\n🔫 {st['gun'] or 'no gun'} · ammo "
+              f"{st['ammo_total']} {st['ammo']} · defence "
+              f"{st['defence_power']} ({st['defence_stance']})"
+              f" — empire_hub gun|ammo|rob|shoot|defence"
             + f"\n👛 {format_big(m['wallet'])} sparks",
             self._hub_menu("hub"), **st)
 
@@ -1464,14 +1862,21 @@ class EmpireWorld:
     def mine(self, tenant: str, member: str, *,
              op_id: str = "",
              now: float | None = None) -> dict[str, Any]:
-        """Empire mine door: diamonds (empire state), cooldown,
-        exactly-once. Group-economy mining points stay separate
-        and are never converted silently."""
+        """Empire mine door: diamonds + Devon Deep Ore, cooldown,
+        exactly-once. Yield is seeded from the tenant's server
+        salt + sequence (never op_id, so grinding ids cannot
+        precompute a seam). Group-economy mining points stay
+        separate and are never converted silently."""
         now = time.time() if now is None else now
         t = self._tenant(tenant)
         if (dup := self._once(t, op_id)) is not None:
             return dup
         m = self._member(t, member)
+        if float(m.get("downed_until") or 0) > now:
+            return self._result(t, op_id, False,
+                "Downed — no mining until you are back up.",
+                self._hub_menu("hub"), reason="downed",
+                downed_until=float(m["downed_until"]))
         left = MINE_COOLDOWN_S - (now - float(m["mine_at"] or 0)) \
             if m["mine_at"] else 0.0
         if left > 0:
@@ -1479,13 +1884,295 @@ class EmpireWorld:
                 f"Mine cooling down: {int(left)}s left.",
                 self._hub_menu("hub"), reason="mine_cooldown",
                 cooldown_left_s=left)
+        salt = t.setdefault("rob_salt", secrets.token_hex(16))
+        t["seq"] = int(t.get("seq") or 0) + 1
+        seed = _seeded(tenant, salt, t["seq"], "mine",
+                       canonical_member_key(member))
+        gained: dict[str, int] = {}
+        for i, (kind, spec) in enumerate(ORES.items()):
+            roll = (seed >> (i * 8)) % 100
+            if roll < spec["seam_pct"]:
+                lo, hi = spec["yield"]
+                qty = lo + (seed >> (i * 8 + 3)) % (hi - lo + 1)
+                gained[kind] = qty
+                m["ore"][kind] = int(m["ore"].get(kind) or 0) + qty
         m["mine_at"] = now
         m["diamonds"] += MINE_DIAMONDS
+        self._bump(t, m, "ore_mined", now, tenant)
+        ore_line = ", ".join(
+            f"{qty} {ORES[k]['label']}"
+            for k, qty in gained.items()) or "no ore seam"
         return self._result(t, op_id, True,
-            f"Mined {MINE_DIAMONDS} diamond(s); on hand "
-            f"{m['diamonds']}. Bunker them or risk the night.",
+            f"Mined {MINE_DIAMONDS} diamond(s) + {ore_line}; "
+            f"diamonds on hand {m['diamonds']}. Sell ore at "
+            f"the Devon Ore Exchange (empire_mine sell all "
+            f"all) or risk the night — loose ore/diamonds are "
+            f"rob-exposed, bunker/vault are not.",
             self._hub_menu("hub"), diamonds=m["diamonds"],
-            mined=MINE_DIAMONDS)
+            mined=MINE_DIAMONDS, ore_gained=gained,
+            ore={k: int(m["ore"].get(k) or 0) for k in ORES})
+
+    # -- Devon Ore Exchange: mine -> sell loop -------------------
+    @staticmethod
+    def ore_price(tenant: str, kind: str, now: float) -> int:
+        """Seeded daily exchange price: base +-20% drift by
+        (tenant, day, ore) — same price every surface today."""
+        day = int(now // 86400)
+        drift = _seeded(tenant, day, "ore_price", kind) % 41 - 20
+        base = int(ORES[kind]["base_price"])
+        return max(1, base * (100 + drift) // 100)
+
+    def ore_board(self, tenant: str, member: str, *,
+                  now: float | None = None) -> dict[str, Any]:
+        now = time.time() if now is None else now
+        t = self._tenant(tenant); m = self._member(t, member)
+        prices = {k: self.ore_price(tenant, k, now) for k in ORES}
+        held = {k: int(m["ore"].get(k) or 0) for k in ORES}
+        value = sum(prices[k] * held[k] for k in ORES)
+        lines = ["⛏ Devon Ore Exchange — today's prices:"]
+        lines += [f"• {ORES[k]['label']}: {prices[k]:,} sparks "
+                  f"(held {held[k]})" for k in ORES]
+        lines.append(f"Held value {format_big(value)} sparks — "
+                     f"sell: empire_mine sell <ore|all> "
+                     f"<qty|all>")
+        return self._result(t, "", True, "\n".join(lines),
+                            self._hub_menu("hub"), prices=prices,
+                            ore=held, ore_value=value)
+
+    def sell_ore(self, tenant: str, member: str,
+                 ore: Any = "all", qty: Any = "all", *,
+                 op_id: str = "",
+                 now: float | None = None) -> dict[str, Any]:
+        """Sell held ore to the exchange, exactly-once. The
+        tenant treasury pays first; any remainder is a tracked
+        mint (exchange money entering the tenant, like a wage),
+        named in the receipt — conservation always audits."""
+        now = time.time() if now is None else now
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        m = self._member(t, member)
+        raw = str(ore or "all").strip().lower().replace("-", "_")
+        kind = ORE_ALIASES.get(raw, raw)
+        kinds = list(ORES) if kind == "all" else [kind]
+        if any(k not in ORES for k in kinds):
+            return self._result(t, op_id, False,
+                f"Unknown ore {ore!r}. Ores: "
+                + ", ".join(ORES) + ", all.",
+                self._hub_menu("hub"), reason="unknown_ore")
+        want_all = str(qty).strip().lower() in ("all", "")
+        try:
+            want = None if want_all else int(qty)
+        except (TypeError, ValueError):
+            want = 0
+        if want is not None and want <= 0:
+            return self._result(t, op_id, False,
+                "Sell qty must be positive or all.",
+                self._hub_menu("hub"), reason="bad_qty")
+        sold: dict[str, int] = {}
+        prices: dict[str, int] = {}
+        total = 0
+        for k in kinds:
+            held = int(m["ore"].get(k) or 0)
+            take = held if want is None else min(want, held)
+            if take:
+                sold[k] = take
+                prices[k] = self.ore_price(tenant, k, now)
+                total += take * prices[k]
+        if not sold:
+            return self._result(t, op_id, False,
+                "No ore to sell — mine first (empire_mine).",
+                self._hub_menu("hub"), reason="no_ore",
+                ore={k: int(m["ore"].get(k) or 0) for k in ORES})
+        if want is not None and kind != "all" \
+                and sold.get(kind, 0) < want:
+            return self._result(t, op_id, False,
+                f"Only {sold.get(kind, 0)} {ORES[kind]['label']} "
+                f"held; shortfall {want - sold.get(kind, 0)}.",
+                self._hub_menu("hub"), reason="ore_shortfall",
+                shortfall=want - sold.get(kind, 0))
+        for k, take in sold.items():
+            m["ore"][k] = int(m["ore"].get(k) or 0) - take
+        from_treasury = min(int(t["treasury"]), total)
+        t["treasury"] -= from_treasury
+        minted = total - from_treasury
+        if minted:
+            self._mint(minted)
+        m["wallet"] += total
+        self._bump(t, m, "ore_sold", now, tenant)
+        sold_line = ", ".join(
+            f"{n} {ORES[k]['label']} @ {prices[k]:,}"
+            for k, n in sold.items())
+        return self._result(t, op_id, True,
+            f"Sold {sold_line} = {format_big(total)} sparks "
+            f"to your Àpò Purse (treasury {from_treasury:,}, "
+            f"exchange mint {minted:,}).",
+            self._hub_menu("hub"), sold=sold, prices=prices,
+            total=total, wallet=m["wallet"],
+            from_treasury=from_treasury, minted=minted,
+            ore={k: int(m["ore"].get(k) or 0) for k in ORES})
+
+    # -- unified arms: ammo / defence / shoot --------------------
+    def buy_ammo(self, tenant: str, member: str,
+                 tier: Any = 1, packs: Any = 1, *,
+                 op_id: str = "",
+                 now: float | None = None) -> dict[str, Any]:
+        """Ammo pack by tier (1 standard/2 ap/3 incendiary) or
+        type name; combat-catalogue base prices, carried cap."""
+        now = time.time() if now is None else now
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        m = self._member(t, member)
+        tier_i = next((i for i, p in AMMO_PACKS.items()
+                       if p["ammo_type"] == str(tier).lower()),
+                      None)
+        if tier_i is None:
+            try:
+                tier_i = int(tier)
+            except (TypeError, ValueError):
+                tier_i = 0
+        try:
+            packs_i = int(packs)
+        except (TypeError, ValueError):
+            packs_i = 0
+        spec = AMMO_PACKS.get(tier_i)
+        if spec is None or not 1 <= packs_i <= 50:
+            return self._result(t, op_id, False,
+                "Ammo tier 1-3 (standard|ap|incendiary), "
+                "packs 1-50.", self._hub_menu("hub"),
+                reason="bad_ammo")
+        rounds = spec["rounds"] * packs_i
+        held = int(m["ammo"].get(spec["ammo_type"]) or 0)
+        if held + rounds > AMMO_CAP_PER_TYPE:
+            return self._result(t, op_id, False,
+                f"Ammo cap {AMMO_CAP_PER_TYPE} per type; "
+                f"have {held} {spec['ammo_type']}.",
+                self._hub_menu("hub"), reason="ammo_cap")
+        price = spec["price"] * packs_i
+        if m["wallet"] < price:
+            return self._result(t, op_id, False,
+                f"Ammo x{packs_i} costs {price}; shortfall "
+                f"{price - m['wallet']}.",
+                self._hub_menu("hub"),
+                shortfall=price - m["wallet"])
+        m["wallet"] -= price; t["treasury"] += price
+        m["ammo"][spec["ammo_type"]] = held + rounds
+        return self._result(t, op_id, True,
+            f"+{rounds} {spec['ammo_type']} rounds "
+            f"({price} sparks); ammo {self._ammo_total(m)}.",
+            self._hub_menu("hub"), price=price, rounds=rounds,
+            ammo_type=spec["ammo_type"], ammo=dict(m["ammo"]))
+
+    def set_defence(self, tenant: str, member: str,
+                    stance: Any = "", *,
+                    op_id: str = "",
+                    now: float | None = None) -> dict[str, Any]:
+        """Read or set the defence stance answering rob+shoot."""
+        now = time.time() if now is None else now
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        m = self._member(t, member)
+        want = str(stance or "").strip().lower()
+        if want and want not in DEFENCE_STANCES:
+            return self._result(t, op_id, False,
+                "Stance: " + "|".join(DEFENCE_STANCES) + ".",
+                self._hub_menu("hub"), reason="bad_stance")
+        if want:
+            m["defence_stance"] = want
+        st = self._hub_status(m, now)
+        return self._result(t, op_id, True,
+            f"Defence {st['defence_power']} "
+            f"({m['defence_stance']} stance) — gun "
+            f"{st['gun'] or 'none'}, mercenaries "
+            f"{st['mercenaries']}, vest {st['vest_charges']} "
+            f"charges. Stances: "
+            + ", ".join(DEFENCE_STANCES) + ".",
+            self._hub_menu("hub"), **st)
+
+    def shoot(self, tenant: str, member: str, target: str, *,
+              op_id: str = "",
+              now: float | None = None) -> dict[str, Any]:
+        """Shoot a member: needs gun + a round (spent either
+        way), shared heat/jail law with rob, one defence law
+        answers. A hit moves sparks victim -> shooter/treasury
+        (conserved; nothing vanishes) and downs the victim."""
+        now = time.time() if now is None else now
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        atk = self._member(t, member)
+        vic = self._member(t, target)
+        if canonical_member_key(member) == canonical_member_key(target):
+            return self._result(t, op_id, False,
+                                "You cannot shoot yourself.",
+                                self._hub_menu("hub"),
+                                reason="self_target")
+        if not atk.get("gun"):
+            return self._result(t, op_id, False,
+                "No gun — empire_hub gun pistol first.",
+                self._hub_menu("hub"), reason="no_gun")
+        if self._ammo_total(atk) <= 0:
+            return self._result(t, op_id, False,
+                "No ammo — empire_hub ammo 1 first.",
+                self._hub_menu("hub"), reason="no_ammo")
+        left = SHOOT_COOLDOWN_S - (now - float(atk["shoot_at"] or 0)) \
+            if atk["shoot_at"] else 0.0
+        if left > 0:
+            return self._result(t, op_id, False,
+                f"Shoot cooling down: {int(left)}s left "
+                f"(heat {atk['rob_heat']}).",
+                self._hub_menu("hub"), reason="shoot_cooldown",
+                cooldown_left_s=left, heat=atk["rob_heat"])
+        spent = self._spend_round(atk)
+        ammo_type, dmg = spent or ("standard", 1)
+        atk["shoot_at"] = now
+        atk["rob_heat"] = int(atk["rob_heat"]) + 1
+        jailed = atk["rob_heat"] >= ROB_HEAT_JAIL
+        if jailed:
+            t["jail"][canonical_member_key(member)] = {
+                "until": now + 3600.0, "released": False,
+                "reason": "shoot_heat"}
+            atk["rob_heat"] = 0
+        salt = t.setdefault("rob_salt", secrets.token_hex(16))
+        t["seq"] = int(t.get("seq") or 0) + 1
+        seed = _seeded(tenant, salt, t["seq"], "shoot",
+                       canonical_member_key(member),
+                       canonical_member_key(target))
+        atk_power = GUNS[atk["gun"]]["power"] + dmg
+        def_power = self._defence_power(vic, now)
+        vest = vic.get("vest") or {}
+        blocked = ""
+        if int(vest.get("charges") or 0) > 0 \
+                and (seed % 10) + atk_power <= 6 + def_power:
+            vic["vest"]["charges"] -= 1
+            if vic["vest"]["charges"] <= 0:
+                vic["vest"] = None
+            blocked = "vest"
+        elif (seed % 10) + atk_power <= 4 + def_power:
+            blocked = "defence"
+        if blocked:
+            return self._result(t, op_id, False,
+                f"🛡 {vic['name']}'s {blocked} stopped the "
+                f"shot ({ammo_type} round spent).",
+                self._hub_menu("hub"), blocked_by=blocked,
+                ammo_type=ammo_type, heat=atk["rob_heat"],
+                jailed=jailed)
+        fine = min(int(vic["wallet"]), 5_000 * atk_power)
+        share = fine // 2
+        vic["wallet"] -= fine
+        atk["wallet"] += share
+        t["treasury"] += fine - share
+        vic["downed_until"] = now + 1800.0
+        return self._result(t, op_id, True,
+            f"🔫 Hit {vic['name']} ({ammo_type}): lost "
+            f"{format_big(fine)} sparks, downed 30m. "
+            f"(Personal Vault/bunker untouched.)",
+            self._hub_menu("hub"), fine=fine, share=share,
+            ammo_type=ammo_type, heat=atk["rob_heat"],
+            jailed=jailed, downed_until=vic["downed_until"],
+            vault_untouched=True)
 
 
     # -- Devon Index: leveraged paper on a live oracle ----------
@@ -1694,13 +2381,17 @@ class EmpireWorld:
             return self._result(t, op_id, False,
                                 "Robbery is a night game.",
                                 self._hub_menu("vault"), phase="day")
-        atk_power = GUNS.get(atk["gun"], {}).get("power", 0)
+        # Armed rob spends a round for its damage bonus;
+        # unarmed rob stays legal at base power (empire law —
+        # a gun raises attack, it is not a licence gate).
+        spent = self._spend_round(atk) if atk.get("gun") else None
+        ammo_type = spent[0] if spent else ""
+        atk_power = GUNS.get(atk["gun"], {}).get("power", 0) \
+            + (spent[1] if spent else 0)
         vic_st = self._hub_status(vic, now)
-        def_power = GUNS.get(vic["gun"], {}).get("power", 0) \
-            + vic_st["merc_skill"] // 10 \
-            + (2 if vic_st["vest_charges"] else 0)
+        def_power = self._defence_power(vic, now)
         # Bunker diamonds are untouchable; wallet + loose
-        # diamonds are exposed, the Personal Vault (bank,
+        # diamonds/ore are exposed, the Personal Vault (bank,
         # legacy safe folded in by _member) is not.
         # Server-side salt (persisted, never caller-chosen):
         # grinding op_id cannot precompute a win.
@@ -1729,21 +2420,46 @@ class EmpireWorld:
             return self._result(t, op_id, False,
                                 f"Robbery failed — {vic['name']}'s "
                                 f"defence held. Fine {fine}.",
-                                self._hub_menu("vault"), fine=fine,
+                                self._hub_menu("hub"), fine=fine,
+                                ammo_type=ammo_type,
                                 heat=atk["rob_heat"], jailed=jailed)
         loot = vic["wallet"] // 4
+        # Stance + vest absorb scale what is carried away;
+        # the vest charge that absorbed is spent.
+        loot = int(loot * DEFENCE_STANCES[
+            vic["defence_stance"]]["loot_mult"])
+        absorb_pct = 0
+        if vic_st["vest_charges"]:
+            absorb_pct = vic_st["vest_absorb_pct"]
+            loot -= loot * absorb_pct // 100
+            vic["vest"]["charges"] -= 1
+            if vic["vest"]["charges"] <= 0:
+                vic["vest"] = None
         dia = vic["diamonds"] // 3
+        ore_loot = {k: int(vic["ore"].get(k) or 0) // 3
+                    for k in ORES}
+        ore_loot = {k: n for k, n in ore_loot.items() if n}
         vic["wallet"] -= loot
         atk["wallet"] += loot
         vic["diamonds"] -= dia
         atk["diamonds"] += dia
+        for k, n in ore_loot.items():
+            vic["ore"][k] = int(vic["ore"].get(k) or 0) - n
+            atk["ore"][k] = int(atk["ore"].get(k) or 0) + n
+        ore_line = (", " + ", ".join(
+            f"{n} {ORES[k]['label']}"
+            for k, n in ore_loot.items())) if ore_loot else ""
         return self._result(t, op_id, True,
                             f"Robbed {vic['name']}: "
                             f"{format_big(loot)} sparks, {dia} "
-                            "diamonds. (Bunker/Personal Vault "
+                            f"diamonds{ore_line}. "
+                            "(Bunker/Personal Vault "
                             "untouched.)",
-                            self._hub_menu("vault"), loot=loot,
-                            diamonds=dia, heat=atk["rob_heat"],
+                            self._hub_menu("hub"), loot=loot,
+                            diamonds=dia, ore_loot=ore_loot,
+                            ammo_type=ammo_type,
+                            vest_absorb_pct=absorb_pct,
+                            heat=atk["rob_heat"],
                             jailed=jailed, vault_untouched=True,
                             bank_untouched=True)
 
@@ -2373,6 +3089,55 @@ class EmpireWorld:
         return self._vault_dispatch(tenant, member, args,
                                     op_id=op_id, now=now)
 
+    def _garage_dispatch(self, tenant: str, member: str,
+                         args: dict[str, Any], *,
+                         op_id: str = "",
+                         now: float | None = None,
+                         ) -> dict[str, Any]:
+        """``arena_empire_garage`` verbs: <vehicle> buys,
+        ``upgrade`` fits the next level, ``renew`` (or
+        licence/license) renews the licence, bare/status
+        reads the garage card.  One door, plain words and
+        button args alike."""
+        tail = [str(a) for a in (args.get("args") or [])]
+        verb = str(args.get("vehicle") or args.get("verb")
+                   or (tail[0] if tail else "")
+                   ).strip().lower()
+        if verb == "upgrade":
+            return self.garage_upgrade(
+                tenant, member, op_id=op_id, now=now)
+        if verb in ("renew", "licence", "license"):
+            return self.licence_renew(
+                tenant, member, op_id=op_id, now=now)
+        if verb in ("", "status", "show"):
+            st = self.garage_status(tenant, member, now=now)
+            t = self._tenant(tenant)
+            lines = ["🚌 Garage — buy: empire garage "
+                     "<okada|keke|bus|truck> · upgrade: empire "
+                     "garage upgrade · licence: empire garage "
+                     "renew"]
+            lines += [
+                f"• {k}: {v['label']} "
+                f"{format_big(v['price'])} sparks · "
+                f"{v['fare_bps'] / 100:.0f}% fare share"
+                for k, v in VEHICLES.items()]
+            if st["vehicle"]:
+                lines.append(
+                    f"Yours: {VEHICLES[st['vehicle']]['label']} "
+                    f"level {st['vehicle_level']} · "
+                    f"{st['fare_bps'] / 100:.0f}% fare share · "
+                    + st["licence_line"]
+                    + (f" · next level "
+                       f"{format_big(st['upgrade_cost'])}"
+                       if st["upgrade_cost"] else " · max level")
+                    + f" · renewal "
+                      f"{format_big(st['renewal_fee'])}")
+            return self._result(
+                t, "", True, "\n".join(lines),
+                self._hub_menu("transport"), **st)
+        return self.garage_buy(tenant, member, verb,
+                               op_id=op_id, now=now)
+
     # -- dispatch (buttons + numbered) ----------------------------
     def dispatch(self, tenant: str, member: str, action: str,
                  args: dict[str, Any] | None = None, *,
@@ -2399,9 +3164,16 @@ class EmpireWorld:
                 op_id=op_id, now=now),
             "transport": lambda: self.transport_ride(
                 tenant, member, op_id=op_id, now=now),
-            "garage": lambda: self.garage_buy(
-                tenant, member, args.get("vehicle", "okada"),
-                op_id=op_id, now=now),
+            "garage": lambda: self._garage_dispatch(
+                tenant, member, args, op_id=op_id, now=now),
+            "garage_upgrade": lambda: self.garage_upgrade(
+                tenant, member, op_id=op_id, now=now),
+            "garage_renew": lambda: self.licence_renew(
+                tenant, member, op_id=op_id, now=now),
+            "licence_renew": lambda: self.licence_renew(
+                tenant, member, op_id=op_id, now=now),
+            "license_renew": lambda: self.licence_renew(
+                tenant, member, op_id=op_id, now=now),
             "promotion": lambda: self.promotion(
                 tenant, member, answer=args.get("answer"),
                 op_id=op_id, now=now),
@@ -2489,6 +3261,38 @@ class EmpireWorld:
                 op_id=op_id, now=now),
             "mine": lambda: self.mine(
                 tenant, member, op_id=op_id, now=now),
+            "ore_board": lambda: self.ore_board(
+                tenant, member, now=now),
+            "sell_ore": lambda: self.sell_ore(
+                tenant, member, args.get("ore", "all"),
+                args.get("qty", "all"), op_id=op_id, now=now),
+            "ammo": lambda: self.buy_ammo(
+                tenant, member, args.get("tier", 1),
+                args.get("packs", 1), op_id=op_id, now=now),
+            "buy_ammo": lambda: self.buy_ammo(
+                tenant, member, args.get("tier", 1),
+                args.get("packs", 1), op_id=op_id, now=now),
+            "gun": lambda: self.buy_gun(
+                tenant, member, args.get("gun", "pistol"),
+                op_id=op_id),
+            "buy_gun": lambda: self.buy_gun(
+                tenant, member, args.get("gun", "pistol"),
+                op_id=op_id),
+            "rob": lambda: self.rob(
+                tenant, member, str(args.get("target") or ""),
+                op_id=op_id, now=now),
+            "shoot": lambda: self.shoot(
+                tenant, member, str(args.get("target") or ""),
+                op_id=op_id, now=now),
+            "defence": lambda: self.set_defence(
+                tenant, member, args.get("stance", ""),
+                op_id=op_id, now=now),
+            "defense": lambda: self.set_defence(
+                tenant, member, args.get("stance", ""),
+                op_id=op_id, now=now),
+            "bunker": lambda: self.bunker_stash(
+                tenant, member, int(args.get("diamonds", 0)),
+                op_id=op_id),
             "index": lambda: self.index_board(
                 tenant, member, now=now),
             "index_open": lambda: self.index_open(
@@ -2525,7 +3329,9 @@ _COMMANDS = [
      "Work shifts: one, all, or <n> (daily cap, daytime)"),
     ("arena_empire_paytax", "Pay accrued tax"),
     ("arena_empire_transport", "Ride transport / fares"),
-    ("arena_empire_garage", "Buy a garage vehicle"),
+    ("arena_empire_garage",
+     "Garage: buy/upgrade vehicle, renew licence "
+     "(fare share)"),
     ("arena_empire_promotion", "Promotion exam"),
     ("arena_empire_quest", "Generated quest"),
     ("arena_empire_collect", "Collect pending + rent"),
@@ -2544,10 +3350,14 @@ _COMMANDS = [
     ("arena_empire_council", "Council of Six"),
     ("arena_empire_decree", "Decrees"),
     ("arena_empire_bail", "Bail / pardon"),
-    ("arena_empire_hub", "Contracts & mine board"),
+    ("arena_empire_hub",
+     "Contracts, mine & arms board [gun|ammo|rob|shoot|"
+     "defence]"),
     ("arena_empire_mercenary", "Hire mercenary [tier] [days]"),
     ("arena_empire_vest", "Buy vest [tier]"),
-    ("arena_empire_mine", "Mine diamonds (cooldown)"),
+    ("arena_empire_mine",
+     "Mine ore + diamonds; sell ore [sell <ore|all> "
+     "<qty|all>|board]"),
     ("arena_empire_index",
      "Devon Index paper leverage [long|short <margin> "
      "<leverage>|close <id>|check]"),
@@ -2566,12 +3376,26 @@ _USAGE = {
         "<amount|all|half|percent> [bank|vault|safe] "
         "(Àpò Purse pocket -> Personal Vault bank; "
         "safe is a plain alias)",
+    "arena_empire_garage":
+        "/arena_empire_garage "
+        "[okada|keke|bus|truck|upgrade|renew] "
+        "(buy a vehicle, upgrade its transport fare share, "
+        "or renew its licence)",
     "arena_empire_safe":
         "/arena_empire_safe [statement|deposit "
         "<amount|all|half|percent>|withdraw "
         "<amount|all|half|percent>] "
         "(Personal Vault bank vs Àpò Purse pocket; safe is "
         "a plain alias, upgrade retired with no charge)",
+    "arena_empire_mine":
+        "/arena_empire_mine [sell <ember|river|star|all> "
+        "<qty|all>|board] (mine ore+diamonds, sell ore to "
+        "the Devon Ore Exchange at today's seeded price)",
+    "arena_empire_hub":
+        "/arena_empire_hub [gun <pistol|shotgun|rifle>|ammo "
+        "<1|2|3> [packs]|rob <member>|shoot <member>|"
+        "defence [balanced|fortress|vault|ambush]] "
+        "(one gun/ammo/defence law for rob + shoot)",
 }
 
 
@@ -2631,7 +3455,10 @@ def audit_empire(world: EmpireWorld | None = None,
                          "hidden", "pass", "bunker", "rob", "gun",
                          "diamonds", "council", "jail", "decree", "index",
                          "bail", "pardon", "hub", "mercenary",
-                         "vest", "mine", "vault", "vault_withdraw",
+                         "vest", "mine", "ore", "sell_ore",
+                         "ammo", "shoot", "defence",
+                         "vault", "vault_withdraw",
+                         "garage_upgrade", "licence_renewal",
                          "safe_alias", "rentinfo",
                          "district_hold", "daytime"]}
 

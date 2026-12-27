@@ -67,7 +67,7 @@ def test_wallet_card_text_image_quick_actions(arena):
     # native menu legs ride the same result (TG keyboard, WA list)
     assert out["result"]["telegram"]["kind"] == "inline_keyboard"
     assert out["result"]["whatsapp"]["kind"] == "list"
-    assert out["result"]["actions"][:4] == [
+    assert out["result"]["actions"][:len(QUICK_ACTIONS)] == [
         a["id"] for a in QUICK_ACTIONS]
 
 
@@ -212,15 +212,27 @@ def test_living_state_generated_not_preset(arena):
 
 
 def test_wallet_menu_wa_tg_numbered_parity():
+    # Economy-gaps: FX desk joined the quick actions, so the
+    # wallet menu is 11 actions and paginates — parity is per
+    # page (WA/TG/numbered walk identical pages, no omission),
+    # not a 10-action truncation.
+    from nomorals.arena.menu_pagination import paginate_menu
     menu = build_menu("wallet", {})
-    assert len(menu.actions) <= 10
-    wa = render_whatsapp(menu)
-    tg = render_telegram(menu)
-    assert wa["omitted"] == [] and tg["omitted"] == []
-    tg_ids = [b["callback_data"] for row in tg["keyboard"]
-              for b in row]
-    assert tg_ids == [f"arena:{a.id}" for a in menu.actions]
-    assert all(len(i.encode()) <= 47 for i in tg_ids)
+    assert "fx_desk" in menu.action_ids()
+    paged = paginate_menu(menu)
+    assert paged.paginated
+    seen = []
+    for page in paged.pages:
+        wa = render_whatsapp(page.menu)
+        tg = render_telegram(page.menu)
+        assert wa["omitted"] == [] and tg["omitted"] == []
+        tg_ids = [b["callback_data"] for row in tg["keyboard"]
+                  for b in row]
+        assert tg_ids == [f"arena:{a.id}"
+                          for a in page.menu.actions]
+        assert all(len(i.encode()) <= 47 for i in tg_ids)
+        seen += list(page.action_ids)
+    assert seen == menu.action_ids()
     deposit = menu.actions[0]
     assert deposit.id == "deposit_all"
     assert deposit.args == ("all",)

@@ -24,8 +24,12 @@ This module is that binding, in one place:
   uses, so there is one monetary policy, not nine.
 
 * **Tick integration.**  :func:`run_department_ticks` advances
-  boss/clash (combat), jail (justice), bunker (vaults) and
-  departure (careers sweep over the arena-state slice) for one
+  boss/clash (combat), jail (justice), bunker (vaults),
+  departure (careers sweep over the arena-state slice) and the
+  leveraged-BTC liquidation sweep (economy-gaps: the engine's
+  ``check_btc_liquidations`` named itself the tick hook but no
+  tick ever called it, so a crossed position only liquidated
+  when its owner happened to open/close/view) for one
   tenant, each in its own receipt-idempotent transaction with an
   op id derived from the tick's base op.  The engine tick runs
   these hooks first, then its living/season/governance core, then
@@ -1148,6 +1152,49 @@ def run_department_ticks(arena: Any, tenant: str, *,
                           + extra}
         return result
     run("departure", departure)
+    # BTC liquidation (economy-gaps): sweep crossed leveraged
+    # positions on the tick, not only on owner interaction.
+    # Guarded on open positions (no quote fetch, no state churn
+    # for a tenant that never traded BTC); receipt-idempotent
+    # under <base_op>:btc-liquidations, and the engine's settle
+    # legs derive from the position id alone, so a duplicate
+    # tick / crash-retry can never pay a liquidation twice.  A
+    # stale/unavailable quote is a named skip, never a
+    # liquidation on a stale price and never a tick failure:
+    # the refusal is not receipted, so the next tick retries.
+    def btc_liquidations() -> dict[str, Any]:
+        count_fn = getattr(arena, "btc_position_count", None)
+        check = getattr(arena, "check_btc_liquidations", None)
+        if count_fn is None or check is None:
+            return {"ok": True, "skipped": "no_btc_desk",
+                    "events": [], "notify": []}
+        if not int(count_fn(tenant, now=now) or 0):
+            return {"ok": True, "skipped": "no_positions",
+                    "events": [], "notify": []}
+        result = dict(check(
+            tenant, now=now,
+            op_id=f"{base_op}:btc-liquidations") or {})
+        if not result.get("ok"):
+            return {"ok": True,
+                    "skipped": str(result.get("reason")
+                                   or "btc_quote_refused"),
+                    "events": [], "notify": []}
+        liquidated = result.get("liquidated") or []
+        return {
+            "ok": True,
+            "duplicate": bool(result.get("duplicate")),
+            "events": [{
+                "kind": "btc_liquidation",
+                "position_id": row.get("position_id")
+                or (row.get("position") or {}).get("id"),
+                "side": row.get("side"),
+                "payout": row.get("payout"),
+                "liquidated": True,
+            } for row in liquidated if isinstance(row, dict)],
+            "notify": list(result.get("notify") or []),
+            "count": len(liquidated),
+        }
+    run("btc_liquidations", btc_liquidations)
     # Championship (wave 51): advance the tenant's season on
     # schedule (close registration, play due rounds, finish,
     # rest, open next), persist the hall, publish hooks into

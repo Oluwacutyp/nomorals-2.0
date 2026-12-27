@@ -84,7 +84,8 @@ __all__ = [
     "level_for_xp", "xp_for_level",
     "register_member", "change_region", "registration_status",
     "work_shift", "work_batch", "claim_paycheck", "career_status",
-    "council_pool_status",
+    "council_pool_status", "propose_council_spend",
+    "approve_council_spend", "reject_council_spend",
     "promotion_status", "grant_cap_pass", "use_cap_pass",
     "start_promotion_exam", "submit_promotion_exam",
     "depart_member", "return_member", "departure_sweep",
@@ -546,10 +547,24 @@ def council_pool_status(state: dict[str, Any], tenant: str
     rows = [e for e in state.get("ledger") or []
             if isinstance(e, dict)
             and e.get("account") == "council_pool"]
+    tax_rows = [e for e in rows
+                if e.get("kind") != "council_spend"]
+    spend_rows = [e for e in rows
+                  if e.get("kind") == "council_spend"]
+    proposals = state.get("council_spend_proposals") or []
+    open_props = [_proposal_view(p) for p in proposals
+                  if isinstance(p, dict)
+                  and p.get("status") == "open"] \
+        if isinstance(proposals, list) else []
     return {"ok": True, "tenant": tenant_id_of(tenant),
             "council_pool": _council_pool(state),
-            "council_pool_ledger_entries": len(rows),
-            "council_pool_source": "paycheck_tax"}
+            "council_pool_ledger_entries": len(tax_rows),
+            "council_pool_source": "paycheck_tax",
+            "council_pool_spend_entries": len(spend_rows),
+            "council_pool_spent_total": sum(
+                -int(e.get("amount") or 0)
+                for e in spend_rows),
+            "council_pool_open_proposals": open_props}
 
 
 def _credit_council_tax(state, tenant, key, tax, moment, source):
@@ -574,6 +589,293 @@ def _credit_council_tax(state, tenant, key, tax, moment, source):
         "external": False})
     state["ledger"] = state["ledger"][-5000:]
     return pool
+
+
+# ── council pool spend (economy-gaps) ─────────────────────────
+# The tax pool was readable (council_pool_status / arena_council)
+# but had no spend door on this slice: paycheck tax pooled
+# forever, while the only councilspend governance lived on the
+# septorch floor's separate pool.  This is the spend seam for
+# THIS pool, on the floor's two-person rule, hardened:
+#
+# * propose — any member names amount + purpose (+ optional
+#   recipient member to credit); amount must be covered by the
+#   pool at proposal AND again at approval.
+# * approve — consent is a second person: the proposer can
+#   never self-approve, and the approver must hold governance
+#   standing in this tenant (a live council seat, supplied by
+#   the caller from the justice roster, or this room's
+#   group_owner/group_admin role).  Bare "owner" is not tenant
+#   standing (justice.normalize_role parity).
+# * reject — proposer or a governance holder closes it.
+# * exactly-once — every step is a receipt op (op_id replay
+#   returns the stored receipt); the status transition
+#   open -> approved/rejected is structural, so a second
+#   approve under a fresh op_id refuses by name; the recipient
+#   credit leg derives from the proposal id alone
+#   (``council-spend:<id>``), so a crash after the credit but
+#   before the state save replays into the ledger's dedupe,
+#   never a second payment.  A refused credit rolls the whole
+#   approval back (pool, proposal, ledger) via run_receipt_op.
+# * no recipient = a council expenditure sink (the floor's
+#   semantics): pool debits, ledger row names purpose/proposer/
+#   approver, money leaves the pool exactly once.
+
+_COUNCIL_ADMIN_ROLES = ("group_owner", "group_admin")
+
+
+def _council_proposals(state) -> list:
+    rows = state.setdefault("council_spend_proposals", [])
+    if not isinstance(rows, list):
+        raise Refuse("council_state_corrupt",
+                     detail="council spend proposals are not "
+                            "a list; kept, refused rather "
+                            "than emptied")
+    return rows
+
+
+def _proposal_view(prop: dict[str, Any]) -> dict[str, Any]:
+    """Surface view: id/amount/purpose/status only — proposer,
+    approver and recipient member ids stay out of the council
+    view (council_pool_status discipline)."""
+    return {"id": prop.get("id"),
+            "amount": int(prop.get("amount") or 0),
+            "purpose": prop.get("purpose") or "",
+            "status": prop.get("status") or "open",
+            "has_recipient": bool(prop.get("recipient")),
+            "approvals": len(prop.get("approvals") or []),
+            "approvals_needed": 1,
+            "at": prop.get("at")}
+
+
+def _council_authority(key: str, role: Any,
+                       council_members: Any) -> str:
+    seats = {canonical_member_key(m)
+             for m in (council_members or ())}
+    if key and key in seats:
+        return "council"
+    if str(role or "").strip().lower() in _COUNCIL_ADMIN_ROLES:
+        return "admin"
+    return ""
+
+
+def _find_proposal(state, proposal_id: Any) -> dict[str, Any]:
+    pid = str(proposal_id or "").strip().upper()
+    prop = next((p for p in _council_proposals(state)
+                 if isinstance(p, dict)
+                 and str(p.get("id") or "").upper() == pid),
+                None)
+    if prop is None:
+        raise Refuse("unknown_council_proposal", proposal=pid,
+                     detail=f"no council spend proposal {pid}")
+    if prop.get("status") != "open":
+        raise Refuse("council_proposal_not_open", proposal=pid,
+                     status=prop.get("status"),
+                     detail=f"proposal {pid} is already "
+                            f"{prop.get('status')}; a spend "
+                            "settles exactly once")
+    return prop
+
+
+def propose_council_spend(state: dict[str, Any], tenant: str,
+                          member: str, amount: Any,
+                          purpose: Any, *,
+                          recipient: str = "",
+                          now: float | None = None,
+                          op_id: str = "") -> dict[str, Any]:
+    """Open a council-pool spend proposal (no money moves)."""
+    def fn(moment, leg):
+        key = canonical_member_key(member)
+        if isinstance(amount, bool):
+            raise Refuse("bad_amount", amount=amount)
+        try:
+            value = int(amount)
+        except (TypeError, ValueError):
+            raise Refuse("bad_amount", amount=amount) from None
+        text = " ".join(str(purpose or "").split())[:200]
+        if value <= 0:
+            raise Refuse("bad_amount", amount=value,
+                         detail="council spend amount must "
+                                "be positive")
+        if not text:
+            raise Refuse("bad_purpose",
+                         detail="name what the pool spend "
+                                "is for")
+        pool = _council_pool(state)
+        if value > pool:
+            raise Refuse("council_pool_insufficient",
+                         council_pool=pool, amount=value,
+                         detail=f"council pool {pool:,} "
+                                f"cannot cover {value:,}")
+        seq = int(state.get("council_spend_seq") or 0) + 1
+        state["council_spend_seq"] = seq
+        digest = hashlib.sha256(
+            f"{tenant_id_of(tenant)}|{key}|{seq}|{value}|"
+            f"{text}".encode()).hexdigest()[:6].upper()
+        prop = {"id": f"CSP-{digest}", "amount": value,
+                "purpose": text, "by": key,
+                "recipient": canonical_member_key(recipient),
+                "at": moment, "status": "open",
+                "approvals": []}
+        rows = _council_proposals(state)
+        rows.append(prop)
+        # bound closed history; open proposals never prune
+        closed = [p for p in rows
+                  if p.get("status") != "open"]
+        if len(closed) > 500:
+            drop = {id(p) for p in closed[:-500]}
+            state["council_spend_proposals"] = [
+                p for p in rows if id(p) not in drop]
+        state.setdefault("audit", []).append({
+            "kind": "council_spend_propose", "actor": key,
+            "detail": f"{prop['id']} amount={value} "
+                      f"purpose={text[:80]}", "at": moment})
+        state["audit"] = state["audit"][-1000:]
+        return {"ok": True, "proposal": _proposal_view(prop),
+                "council_pool": pool,
+                "detail": f"Proposal {prop['id']}: {value:,} "
+                          f"for {text} — needs a council "
+                          "member or group admin (not the "
+                          "proposer) to approve: council "
+                          f"spend approve {prop['id']}"}
+    return run_receipt_op(
+        state, tenant, member, op_id, now, fn,
+        action="council_spend_propose")
+
+
+def approve_council_spend(state: dict[str, Any], tenant: str,
+                          member: str, proposal_id: Any, *,
+                          role: str = "",
+                          council_members: Any = (),
+                          now: float | None = None,
+                          op_id: str = "",
+                          credit: CreditFn | None = None
+                          ) -> dict[str, Any]:
+    """Consent + settle: a governance holder other than the
+    proposer approves; the pool debits and the recipient (when
+    named) credits, exactly once (see seam doc above)."""
+    def fn(moment, leg):
+        key = canonical_member_key(member)
+        prop = _find_proposal(state, proposal_id)
+        if prop.get("by") == key:
+            raise Refuse(
+                "council_self_approve", proposal=prop["id"],
+                detail="proposer cannot self-approve — "
+                       "another council member or group "
+                       "admin must consent to pool spend")
+        authority = _council_authority(
+            key, role, council_members)
+        if not authority:
+            raise Refuse(
+                "not_authorized", proposal=prop["id"],
+                detail="council pool spend approval needs a "
+                       "seated council member or this "
+                       "group's owner/admin")
+        value = int(prop["amount"])
+        pool = _council_pool(state)
+        if value > pool:
+            raise Refuse("council_pool_insufficient",
+                         council_pool=pool, amount=value,
+                         proposal=prop["id"],
+                         detail=f"council pool {pool:,} no "
+                                f"longer covers {value:,}")
+        recipient = str(prop.get("recipient") or "")
+        if recipient and credit is None:
+            raise Refuse(
+                "council_credit_unbound", proposal=prop["id"],
+                detail="proposal names a recipient but no "
+                       "ledger credit is bound; refusing "
+                       "rather than debiting the pool "
+                       "into nowhere")
+        # settle: pool debit + ledger row, then recipient
+        # credit last under the proposal-scoped leg id; a
+        # refused/raising credit rolls all of it back.
+        state["council_pool"] = pool - value
+        prop["approvals"] = list(prop.get("approvals") or []) \
+            + [key]
+        prop["status"] = "approved"
+        prop["approved_by"] = key
+        prop["approved_at"] = moment
+        prop["authority"] = authority
+        leg_op = f"council-spend:{prop['id']}"
+        state.setdefault("ledger", []).append({
+            "op_id": leg_op, "tenant": tenant_id_of(tenant),
+            "member": recipient or key,
+            "account": "council_pool", "amount": -value,
+            "kind": "council_spend",
+            "reason": f"council spend {prop['id']}: "
+                      f"{prop['purpose']}",
+            "ref": "arena:council_pool", "at": moment,
+            "external": bool(recipient and credit),
+            "proposal": prop["id"], "proposed_by": prop["by"],
+            "approved_by": key,
+            "pool_after": state["council_pool"]})
+        state["ledger"] = state["ledger"][-5000:]
+        if recipient:
+            outcome = credit(
+                tenant_id_of(tenant), recipient, value,
+                f"council pool spend {prop['id']}: "
+                f"{prop['purpose']}",
+                "arena:council_pool", moment, leg_op)
+            if outcome is False:
+                raise Refuse("ledger_refused",
+                             proposal=prop["id"],
+                             detail="recipient credit was "
+                                    "refused; pool and "
+                                    "proposal unchanged")
+        state.setdefault("audit", []).append({
+            "kind": "council_spend_approve", "actor": key,
+            "detail": f"{prop['id']} amount={value} "
+                      f"authority={authority}",
+            "at": moment})
+        state["audit"] = state["audit"][-1000:]
+        return {"ok": True, "proposal": _proposal_view(prop),
+                "spent": value,
+                "council_pool": state["council_pool"],
+                "pool_after": state["council_pool"],
+                "authority": authority,
+                "detail": f"{prop['id']} approved: "
+                          f"{value:,} for {prop['purpose']} "
+                          f"· council pool "
+                          f"{state['council_pool']:,}"}
+    return run_receipt_op(
+        state, tenant, member, op_id, now, fn,
+        action="council_spend_approve")
+
+
+def reject_council_spend(state: dict[str, Any], tenant: str,
+                         member: str, proposal_id: Any, *,
+                         role: str = "",
+                         council_members: Any = (),
+                         now: float | None = None,
+                         op_id: str = "") -> dict[str, Any]:
+    """Close an open proposal without spending: proposer or a
+    governance holder only."""
+    def fn(moment, leg):
+        key = canonical_member_key(member)
+        prop = _find_proposal(state, proposal_id)
+        if prop.get("by") != key and not _council_authority(
+                key, role, council_members):
+            raise Refuse(
+                "not_authorized", proposal=prop["id"],
+                detail="only the proposer, a seated council "
+                       "member or this group's owner/admin "
+                       "can reject a council spend proposal")
+        prop["status"] = "rejected"
+        prop["rejected_by"] = key
+        prop["rejected_at"] = moment
+        state.setdefault("audit", []).append({
+            "kind": "council_spend_reject", "actor": key,
+            "detail": prop["id"], "at": moment})
+        state["audit"] = state["audit"][-1000:]
+        return {"ok": True, "proposal": _proposal_view(prop),
+                "council_pool": _council_pool(state),
+                "detail": f"{prop['id']} rejected; council "
+                          f"pool {_council_pool(state):,} "
+                          "unchanged"}
+    return run_receipt_op(
+        state, tenant, member, op_id, now, fn,
+        action="council_spend_reject")
 
 
 def _prepare_work(state, tenant, member, role, cfg, pol,
@@ -1499,6 +1801,25 @@ class CareerBook:
         """Reader door: this tenant's council pool (see
         :func:`council_pool_status`)."""
         return council_pool_status(self.state(tenant), tenant)
+
+    def propose_council_spend(self, tenant, member, amount,
+                              purpose, **kw):
+        return propose_council_spend(
+            self.state(tenant), tenant, member, amount,
+            purpose, **kw)
+
+    def approve_council_spend(self, tenant, member,
+                              proposal_id, **kw):
+        kw.setdefault("credit", self.credit)
+        return approve_council_spend(
+            self.state(tenant), tenant, member, proposal_id,
+            **kw)
+
+    def reject_council_spend(self, tenant, member,
+                             proposal_id, **kw):
+        return reject_council_spend(
+            self.state(tenant), tenant, member, proposal_id,
+            **kw)
 
     def promotion_status(self, tenant, member, **kw):
         return promotion_status(self.state(tenant), tenant,
