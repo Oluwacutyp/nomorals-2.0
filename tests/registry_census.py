@@ -230,9 +230,18 @@ NEEDS_BRAIN_DECLARED_TRUE = 26
 #: ceiling unchanged (1209 - 26 - 34 = 1149).
 #: Expansion planner: +1 declared-False (34 -> 35), undeclared
 #: ceiling unchanged (1210 - 26 - 35 = 1149).
-NEEDS_BRAIN_DECLARED_FALSE = 44
+#: Agent-society + self-evolving-dev: +2 declared-False
+#: (35 -> 37 at 1212 tools, measured exact tree 53297c51).
+#: Duplicate/hash fix 2026-12-27: the nine tools added since
+#: (code_review, hot_patch, memory_supersession, parity_missing,
+#: parity_probes, plain_word_census, space_observatory,
+#: universal_devon, world_render) all declare needs_brain=False,
+#: so declared-False 37 -> 46 at 1221 tools (measured exact tree
+#: 4cfb25b9, 0 failed) and the undeclared ceiling tightens
+#: 1151 -> 1149 (1221 - 26 - 46). Pin was 44, stale.
+NEEDS_BRAIN_DECLARED_FALSE = 46
 NEEDS_BRAIN_DERIVED_TRUE_CEILING = 58
-NEEDS_BRAIN_UNDECLARED_CEILING = 1151
+NEEDS_BRAIN_UNDECLARED_CEILING = 1149
 
 #: Chat command catalog: len(CONTROL_COMMANDS).
 #: 770 recomputed at six-branch merge 2026-12-13.

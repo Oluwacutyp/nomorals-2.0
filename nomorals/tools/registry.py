@@ -4404,15 +4404,13 @@ class ToolRegistry:
             "people_standalone",  # people spine brain tool
             "preferences_standalone",  # learned taste brain tool
             "profile_standalone",  # switchable per-person profile (Track B)
-            "agent_society",  # agent-society team OS: roster/claim/heartbeat/handover/debate/roles/vote/decision-log/escalate receipts (distinct from team_os)
-            "self_evolving_dev",  # gap discovery/experiments/proposals/evaluator/learned memory, manual merge only
+            # agent_society/self_evolving_dev/composition/
+            # expansion_planner/scene_kernel already registered
+            # above — not double-registered (duplicate fix 2026-12-27).
             "code_review",  # deterministic reviewer port: selection/grouping/rules/anchoring receipts, measured before gating
-            "composition",  # deterministic planner over graph declarations, receipts (Wave-1 composition MVP)
             "parity_missing",  # pakidev missing slices: url plans/snapinfo/fdroid/shoob-native (live-list recovery)
             "parity_probes",  # quality/reliability/speed parity probes (Wave-1)
-            "expansion_planner",  # universal expansion planner: originate departments beyond existing, waves/primitives/coverage receipts
             "memory_recall",  # funes memory port: supersession graph, scope, recall receipts
-            "scene_kernel",  # world-rendering scene kernel: entities/lighting/camera/physics/render-plan/validate receipts
             "space_observatory",  # ISS/launches/NEO/space-weather/exoplanets (universal expansion)
             "universal_devon",  # Universal God Devon verification: tool-birth/coverage/ultra-light/critical-thinker receipts
             "plain_word_census",  # declared-vs-reachable plain-word census over registry/graph

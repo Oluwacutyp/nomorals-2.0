@@ -160,8 +160,21 @@ EXPECTED_ALIAS_LIKE_METADATA = {}
 # ac8f9f1f...) plus agent_society (1211, 90ac5db6...) plus
 # self_evolving_dev; diff is exactly that one name.
 # Needs-brain hash unchanged (declared needs_brain=False).
+# Duplicate/hash fix 2026-12-27 (main 4cfb25b9): pin was still the
+# 1212-name hash while TOOL_CENSUS had moved to 1221. Diff proof:
+# register_builtins() over exact trees at 53297c51 (1212 tools,
+# hash dee4b6a3..., the old pin) and 4cfb25b9 (1221 tools, hash
+# fb1673b9...); added exactly code_review, hot_patch,
+# memory_supersession, parity_missing, parity_probes,
+# plain_word_census, space_observatory, universal_devon,
+# world_render; removed none. All nine declare
+# needs_brain=False, so needs-brain hash unchanged. Same change
+# removes the second registration of agent_society,
+# self_evolving_dev, composition, expansion_planner and
+# scene_kernel from the registry module list (first stands;
+# tool set and hash unchanged by that removal).
 EXPECTED_TOOL_NAMES_SHA256 = (
-    "dee4b6a3db11d5c518b1b52d818f98de744a661d99e2b771bd60f7f833a2d72e")
+    "fb1673b9f8e7bfb8d32ac4f101e8b3229795aeef98a02cc3e87ba042c6ba80cc")
 EXPECTED_NEEDS_BRAIN_NAMES_SHA256 = (
     "f64871584d23c82c13a7d0274900b4a9a855d2a748e09869f28dc48c55e6c9bd")
 
