@@ -240,6 +240,16 @@ CREATE TABLE IF NOT EXISTS identity_history (
     observed_at REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_identity_history_member
     ON identity_history(group_key, canonical_id, observed_at);
+CREATE TABLE IF NOT EXISTS surface_migration_conflicts (
+    platform TEXT NOT NULL,
+    surface_user_id TEXT NOT NULL,
+    canonical_id TEXT NOT NULL,
+    conflict_canonical_id TEXT NOT NULL DEFAULT '',
+    reason TEXT NOT NULL,
+    resolved TEXT NOT NULL DEFAULT '',
+    at REAL NOT NULL,
+    PRIMARY KEY (platform, surface_user_id, canonical_id,
+                 conflict_canonical_id, reason));
 CREATE TABLE IF NOT EXISTS identity_optouts (
     group_key TEXT NOT NULL,
     canonical_id TEXT NOT NULL,
@@ -710,7 +720,7 @@ def mask_surface_id(platform: Any, user_id: Any) -> str:
     phone-shaped WhatsApp ids carry the number itself, so they
     render masked.  Other ids pass through."""
     text = str(user_id or "")
-    if text.endswith("@s.whatsapp.net"):
+    if text.endswith(("@s.whatsapp.net", "@c.us")):
         return "[phone hidden]@s.whatsapp.net"
     if _canon_platform(platform) == "whatsapp" \
             and is_phone_shaped(text):
@@ -809,6 +819,7 @@ class MemberRegistry:
                     "('phone_salt', ?)", (self._salt,))
             else:
                 self._salt = str(row["value"])
+            self._migrate_surface_spellings()
             self._db.commit()
 
     # -- plumbing ---------------------------------------------------
@@ -820,6 +831,256 @@ class MemberRegistry:
     def close(self) -> None:
         with self._lock:
             self._db.close()
+
+    def _migrate_surface_spellings(self) -> None:
+        """Fold pre-canon identity_surfaces rows onto the
+        canonical platform/surface spelling (wa/baileys,
+        @c.us, device suffix, tg spellings...).  Same live
+        canonical: fields fold, legacy row deleted.
+        Different live canonicals: NEVER merged — the
+        legacy row stays, a named conflict is recorded for
+        operator resolution.  Idempotent."""
+        # Scrub id-as-phone HMAC poison before any carry:
+        # HMAC(local id digits) on a non-phone-JID surface,
+        # or whatsapp_jid-labelled HMAC != HMAC(JID digits).
+        for _r in self._db.execute(
+                "SELECT * FROM identity_surfaces"
+                " WHERE phone_hmac<>''").fetchall():
+            _plat = _canon_platform(_r["platform"])
+            _sid = _canon_surface_id(
+                _plat, str(_r["surface_user_id"]))
+            _local = _sid.split("@", 1)[0].split(":", 1)[0]
+            _jid = _local if _plat == "whatsapp" and \
+                _sid.endswith("@s.whatsapp.net") else ""
+            _bad = (_r["phone_hmac"] == self._phone_hmac(
+                        _local, platform_jid=True,
+                        lookup=True)
+                    and not _jid) or (
+                    _r["phone_source"] == "whatsapp_jid"
+                    and (not _jid or _r["phone_hmac"] !=
+                         self._phone_hmac(
+                             _jid, platform_jid=True)))
+            if _bad:
+                self._db.execute(
+                    "UPDATE identity_surfaces SET"
+                    " phone_hmac='', phone_source=''"
+                    " WHERE platform=? AND surface_user_id=?",
+                    (_r["platform"], _r["surface_user_id"]))
+        rows = self._db.execute(
+            "SELECT * FROM identity_surfaces"
+            " ORDER BY platform, surface_user_id").fetchall()
+        # Collision components: canon key claimed by >1
+        # live canonical with no canonical-spelling row —
+        # nobody wins by scan order; all conflict.
+        _comp: dict = {}
+        for _r in rows:
+            _k = (_canon_platform(_r["platform"]),
+                  _canon_surface_id(
+                      _r["platform"],
+                      str(_r["surface_user_id"])))
+            _comp.setdefault(_k, []).append(_r)
+        _blocked = set()
+        for _k, _rs in _comp.items():
+            _lives = {self._follow_merged(
+                str(r["canonical_id"])) for r in _rs}
+            _has_canon = any(
+                (r["platform"], r["surface_user_id"]) == _k
+                for r in _rs)
+            if len(_lives) > 1 and not _has_canon:
+                for _r in _rs:
+                    _blocked.add((_r["platform"],
+                                  _r["surface_user_id"]))
+                    self._record_surface_conflict(
+                        _r, "", "surface_spelling_"
+                        "canonical_conflict", self._now())
+        for row in rows:
+            plat = _canon_platform(row["platform"])
+            sid = _canon_surface_id(
+                plat, str(row["surface_user_id"]))
+            if plat == row["platform"] and \
+                    sid == row["surface_user_id"]:
+                continue
+            if (row["platform"],
+                    row["surface_user_id"]) in _blocked:
+                continue
+            now = self._now()
+            if not sid:
+                self._record_surface_conflict(
+                    row, "", "surface_spelling_unmigratable",
+                    now)
+                continue
+            target = self._db.execute(
+                "SELECT * FROM identity_surfaces WHERE"
+                " platform=? AND surface_user_id=?",
+                (plat, sid)).fetchone()
+            if target is None:
+                self._db.execute(
+                    "UPDATE identity_surfaces SET platform=?,"
+                    " surface_user_id=? WHERE platform=?"
+                    " AND surface_user_id=?",
+                    (plat, sid, row["platform"],
+                     row["surface_user_id"]))
+                continue
+            live_row = self._follow_merged(
+                str(row["canonical_id"]))
+            live_tgt = self._follow_merged(
+                str(target["canonical_id"]))
+            if live_row != live_tgt:
+                self._record_surface_conflict(
+                    row, str(target["canonical_id"]),
+                    "surface_spelling_canonical_conflict", now)
+                continue
+            # Same person: fold, never lose a phone key
+            # silently — differing HMACs record a conflict
+            # and the canonical-spelling row wins.
+            if row["phone_hmac"] and target["phone_hmac"] \
+                    and row["phone_hmac"] != \
+                    target["phone_hmac"]:
+                self._record_surface_conflict(
+                    row, str(target["canonical_id"]),
+                    "surface_spelling_phone_conflict", now)
+            firsts = [v for v in (row["first_seen_at"],
+                                  target["first_seen_at"])
+                      if v is not None]
+            lasts = [v for v in (row["last_seen_at"],
+                                 target["last_seen_at"])
+                     if v is not None]
+            self._db.execute(
+                "UPDATE identity_surfaces SET"
+                " username=CASE WHEN username='' THEN ?"
+                " ELSE username END,"
+                " phone_hmac=CASE WHEN phone_hmac=''"
+                " THEN ? ELSE phone_hmac END,"
+                " phone_source=CASE WHEN phone_hmac=''"
+                " THEN ? ELSE phone_source END,"
+                " first_seen_at=?, last_seen_at=?"
+                " WHERE platform=? AND surface_user_id=?",
+                (row["username"], row["phone_hmac"],
+                 row["phone_source"],
+                 min(firsts) if firsts else None,
+                 max(lasts) if lasts else None, plat, sid))
+            self._db.execute(
+                "DELETE FROM identity_surfaces WHERE"
+                " platform=? AND surface_user_id=?",
+                (row["platform"], row["surface_user_id"]))
+
+    def _record_surface_conflict(self, row, conflict_id,
+                                 reason, now) -> None:
+        self._db.execute(
+            "INSERT OR IGNORE INTO"
+            " surface_migration_conflicts(platform,"
+            " surface_user_id, canonical_id,"
+            " conflict_canonical_id, reason, at)"
+            " VALUES(?,?,?,?,?,?)",
+            (row["platform"], row["surface_user_id"],
+             str(row["canonical_id"]), conflict_id, reason,
+             now))
+
+    def surface_migration_conflicts(self) -> list[dict]:
+        """Unresolved pre-canon spelling conflicts (masked
+        ids) awaiting operator resolution."""
+        with self._lock:
+            return [{
+                "platform": r["platform"],
+                "surface_user_id": mask_surface_id(
+                    r["platform"], r["surface_user_id"]),
+                "canonical_id": r["canonical_id"],
+                "conflict_canonical_id":
+                    r["conflict_canonical_id"],
+                "reason": r["reason"],
+            } for r in self._db.execute(
+                "SELECT * FROM surface_migration_conflicts"
+                " WHERE resolved='' ORDER BY at")]
+
+    def resolve_surface_conflict(
+            self, platform: str, surface_user_id: str, *,
+            keep_canonical_id: str,
+            attestor: str) -> dict:
+        """Operator picks which canonical owns the
+        canonical-spelling surface; the losing spelling
+        row is deleted, identities are never merged."""
+        if attestor not in ("operator", "owner-confirmed"):
+            return {"ok": False,
+                    "error": "attestor_not_allowlisted"}
+        with self._lock:
+            legacy = self._db.execute(
+                "SELECT * FROM identity_surfaces WHERE"
+                " platform=? AND surface_user_id=?",
+                (str(platform), str(surface_user_id))
+            ).fetchone()
+            if legacy is None:
+                return {"ok": False,
+                        "error": "unknown_legacy_surface"}
+            _conf = self._db.execute(
+                "SELECT 1 FROM surface_migration_conflicts"
+                " WHERE platform=? AND surface_user_id=?"
+                " AND resolved=''", (str(platform),
+                str(surface_user_id))).fetchone()
+            if _conf is None:
+                return {"ok": False,
+                        "error": "no_unresolved_conflict"}
+            if _canon_platform(legacy["platform"]) == \
+                    legacy["platform"] and _canon_surface_id(
+                        legacy["platform"],
+                        str(legacy["surface_user_id"])) == \
+                    legacy["surface_user_id"]:
+                return {"ok": False,
+                        "error": "not_a_legacy_spelling"}
+            _keep_row = self._db.execute(
+                "SELECT merged_into FROM identities WHERE"
+                " canonical_id=?",
+                (keep_canonical_id,)).fetchone()
+            if _keep_row is None or _keep_row["merged_into"]:
+                return {"ok": False,
+                        "error": "keep_not_live"}
+            plat = _canon_platform(legacy["platform"])
+            sid = _canon_surface_id(
+                plat, str(legacy["surface_user_id"]))
+            target = self._db.execute(
+                "SELECT * FROM identity_surfaces WHERE"
+                " platform=? AND surface_user_id=?",
+                (plat, sid)).fetchone()
+            owners = {str(legacy["canonical_id"])}
+            if target is not None:
+                owners.add(str(target["canonical_id"]))
+            if keep_canonical_id not in owners:
+                return {"ok": False,
+                        "error": "keep_not_an_owner"}
+            if target is not None and str(
+                    target["canonical_id"]) != \
+                    keep_canonical_id:
+                self._db.execute(
+                    "UPDATE identity_surfaces SET"
+                    " canonical_id=?, phone_hmac=?,"
+                    " phone_source=? WHERE platform=?"
+                    " AND surface_user_id=?",
+                    (keep_canonical_id,
+                     legacy["phone_hmac"],
+                     legacy["phone_source"], plat, sid))
+            elif target is None:
+                self._db.execute(
+                    "UPDATE identity_surfaces SET platform=?,"
+                    " surface_user_id=? WHERE platform=?"
+                    " AND surface_user_id=?",
+                    (plat, sid, legacy["platform"],
+                     legacy["surface_user_id"]))
+                legacy = None
+            if legacy is not None:
+                self._db.execute(
+                    "DELETE FROM identity_surfaces WHERE"
+                    " platform=? AND surface_user_id=?",
+                    (legacy["platform"],
+                     legacy["surface_user_id"]))
+            self._db.execute(
+                "UPDATE surface_migration_conflicts SET"
+                " resolved=? WHERE platform=?"
+                " AND surface_user_id=? AND resolved=''",
+                (f"keep:{keep_canonical_id} by {attestor}",
+                 str(platform), str(surface_user_id)))
+            self._db.commit()
+            return {"ok": True,
+                    "canonical_id": keep_canonical_id,
+                    "attestor": attestor}
 
     def _now(self, at: float | None = None) -> float:
         return float(at) if at is not None else float(self._clock())
@@ -1172,10 +1433,32 @@ class MemberRegistry:
                 "SELECT canonical_id FROM identity_surfaces"
                 " WHERE platform=? AND surface_user_id=?",
                 (_canon_platform(platform),
-                 str(user_id or "").strip())).fetchone()
+                 _canon_surface_id(
+                     platform,
+                     str(user_id or "").strip()))).fetchone()
             if row is None:
                 return ""
+            if self._surface_conflicted(
+                    _canon_platform(platform),
+                    _canon_surface_id(platform, str(user_id))):
+                return ""
             return self._follow_merged(str(row["canonical_id"]))
+
+    def _surface_conflicted(self, plat: str,
+                            sid: str) -> bool:
+        """Unresolved spelling conflict touching this
+        canonical surface (either spelling) quarantines
+        proof/join doors fail-closed."""
+        for r in self._db.execute(
+                "SELECT platform, surface_user_id FROM"
+                " surface_migration_conflicts"
+                " WHERE resolved=''"):
+            if (_canon_platform(r["platform"]),
+                    _canon_surface_id(
+                        r["platform"],
+                        str(r["surface_user_id"]))) == (plat, sid):
+                return True
+        return False
 
     def proof_for(self, platform: str, user_id: str) -> str:
         """Registry proof string for a surface identity:

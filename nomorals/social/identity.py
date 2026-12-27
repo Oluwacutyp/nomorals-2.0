@@ -34,6 +34,7 @@ Design rules:
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 import time
@@ -96,6 +97,11 @@ class Person:
     links: dict[str, dict[str, Any]] = field(default_factory=dict)
     is_owner: bool = False
     notes: str = ""
+    #: Legacy merged-poison quarantine: {} or
+    #: {reason, suspect_surfaces, detected_at, status}.
+    #: A conflated person is never auto-split; an operator
+    #: resolves via resolve_quarantine.
+    quarantine: dict[str, Any] = field(default_factory=dict)
     created_at: float = field(default_factory=time.time)
 
     def to_dict(self) -> dict[str, Any]:
@@ -106,6 +112,7 @@ class Person:
             "links": self.links,
             "is_owner": self.is_owner,
             "notes": self.notes,
+            "quarantine": self.quarantine,
             "created_at": self.created_at,
         }
 
@@ -233,7 +240,16 @@ class PersonIdentityStore:
                     notes=prow.get("notes", ""),
                     created_at=prow.get("created_at", time.time()),
                     links=dict(prow.get("links") or {}),
+                    quarantine=dict(prow.get("quarantine") or {}),
                 )
+                _poison: list[tuple[str, str]] = []
+                _pre_phones: list[tuple[str, str]] = []
+                person.links = {
+                    (f"{_canon_platform(k.split(':',1)[0])}:"
+                     f"{_canon_surface_id(k.split(':',1)[0], k.split(':',1)[1])}"
+                     if ":" in k else k): v
+                    for k, v in person.links.items()
+                    if isinstance(v, dict)}
                 for irow in prow.get("identities") or []:
                     _plat = _canon_platform(
                         irow.get("platform", ""))
@@ -248,6 +264,19 @@ class PersonIdentityStore:
                         phone_source=str(
                             irow.get("phone_source", "") or ""),
                     )
+                    # Remember poison rows BEFORE scrubbing:
+                    # phone == own id digits on a non-phone-JID
+                    # surface is the pre-fix auto-merge source.
+                    _local = ident.platform_id.split("@", 1)[0] \
+                        .split(":", 1)[0]
+                    if ident.phone and _strong_digits(ident.phone) \
+                            and ident.phone == _digits(_local) \
+                            and _local.strip("+").isdigit() \
+                            and not _phone_from_jid(
+                                ident.platform_id):
+                        _poison.append(
+                            (f"{ident.platform}:"
+                             f"{ident.platform_id}", ident.phone))
                     # Scrub legacy LID/id-as-phone poison on
                     # load so it can never merge or backfill.
                     if ident.phone and not _trusted_phone(ident):
@@ -257,13 +286,78 @@ class PersonIdentityStore:
                             and _phone_from_jid(
                                 ident.platform_id) == ident.phone:
                         ident.phone_source = "whatsapp_jid"
-                    person.identities.append(ident)
+                    _pre_phones.append(
+                        (f"{ident.platform}:{ident.platform_id}",
+                         _digits(irow.get("phone", ""))
+                         or _phone_from_jid(ident.platform_id)
+                         or (_digits(ident.platform_id)
+                             if ident.platform == "whatsapp"
+                             and ident.platform_id.isdigit()
+                             else "")))
+                    if not person.has_platform(
+                            ident.platform, ident.platform_id):
+                        person.identities.append(ident)
                     self._by_platform[(ident.platform, ident.platform_id)] = pid
+                # Already-merged poison: a poison surface
+                # co-resident with the human whose trusted
+                # phone equals the poison digits, with no
+                # bridge/merge/owner audit covering it, is a
+                # conflated person.  Quarantine for split
+                # review — never auto-split, never absorb.
+                if _poison and not person.quarantine:
+                    _suspects = []
+                    for _key, _digits_poison in _poison:
+                        _audit = person.links.get(_key) or {}
+                        _sig = str(_audit.get("signal", ""))
+                        # Structured audit only: basis + named
+                        # attestor/owner in signal.  Free-text
+                        # link() signals carry no basis and
+                        # never exempt.
+                        if (_audit.get("basis") in
+                                ("whatsapp-bridge", "merge",
+                                 "quarantine-resolution")
+                                and any(a in _sig for a in
+                                        ("attested by operator",
+                                         "attested by owner-confirmed",
+                                         "attested by baileys-lid-mapping",
+                                         "attested by adapter-pn",
+                                         "owner-confirmed",
+                                         "quarantine confirm by",
+                                         "quarantine split by"))):
+                            continue
+                        # Tier-2: any co-resident pre-scrub
+                        # phone / bare / JID digits equal to
+                        # poison digits, labelled or not.
+                        if any(_ph == _digits_poison
+                               and _k != _key
+                               for _k, _ph in _pre_phones):
+                            _suspects.append(_key)
+                    if _suspects:
+                        person.quarantine = {
+                            "reason": "legacy_merged_poison",
+                            "suspect_surfaces": _suspects,
+                            "detected_at": time.time(),
+                            "status": "pending_split_review",
+                        }
+                        _log.warning(
+                            "identity: quarantined %s "
+                            "(legacy merged poison, %d suspect)",
+                            pid, len(_suspects))
+                _q = person.quarantine
+                if _q and not (isinstance(
+                        _q.get("suspect_surfaces"), list)
+                        and _q["suspect_surfaces"]
+                        and all(isinstance(x, str)
+                                for x in _q["suspect_surfaces"])):
+                    person.quarantine = {
+                        "reason": "malformed_quarantine_state",
+                        "suspect_surfaces": [],
+                        "status": "malformed_unresolvable"}
                 self._people[pid] = person
             except Exception:  # noqa: BLE001 — one bad row, not all
                 _log.warning("identity store: skipping bad row %s", pid)
 
-    def _save(self) -> None:
+    def _save(self) -> bool:
         import os
 
         try:
@@ -276,14 +370,16 @@ class PersonIdentityStore:
                     ensure_ascii=False,
                 )
             os.replace(tmp, self.path)
+            return True
         except OSError as exc:
             _log.warning("identity store: save failed: %s", exc)
+            return False
 
     # ── lookup ───────────────────────────────────────────────────
     def people(self) -> list[Person]:
         """Snapshot of every person record (backfill /
         integrator door — callers never reach into _people)."""
-        return list(self._people.values())
+        return copy.deepcopy(list(self._people.values()))
 
     def find(self, platform: str, platform_id: str) -> Person | None:
         plat = _canon_platform(platform)
@@ -297,6 +393,8 @@ class PersonIdentityStore:
             return None
         owners = []
         for person in self._people.values():
+            if person.quarantine:
+                continue  # conflated: never absorb by phone
             for ident in person.identities:
                 if _trusted_phone(ident) == digits or (
                         _canon_platform(ident.platform)
@@ -311,7 +409,7 @@ class PersonIdentityStore:
 
     def owner(self) -> Person | None:
         for person in self._people.values():
-            if person.is_owner:
+            if person.is_owner and not person.quarantine:
                 return person
         return None
 
@@ -345,6 +443,15 @@ class PersonIdentityStore:
             jid_phone = _phone_from_jid(platform_id)
             if jid_phone:
                 digits, source = jid_phone, "whatsapp_jid"
+        if digits and any(
+                p.quarantine and any(
+                    (_trusted_phone(i) or _phone_from_jid(
+                        i.platform_id)) == digits
+                    for i in p.identities)
+                for p in self._people.values()):
+            # Quarantined owner exists: a competing claim
+            # must not become sole trusted phone owner.
+            digits, source = "", ""
         if digits and not is_owner:
             linked = self.find_by_phone(digits)
             if linked:
@@ -406,7 +513,7 @@ class PersonIdentityStore:
         """Explicitly link a platform identity to a person (owner-confirmed
         or username match). Records WHY for audit."""
         person = self._people.get(person_id)
-        if person is None:
+        if person is None or person.quarantine:
             return False
         if confidence not in (CONF_HIGH, CONF_MEDIUM):
             _log.warning(
@@ -454,7 +561,7 @@ class PersonIdentityStore:
         """LOW-confidence suggestions (display-name similarity). Never merge
         automatically — returned for the owner to confirm."""
         target = self.find(platform, platform_id)
-        if target is None:
+        if target is None or target.quarantine:
             return []
         suggestions: list[dict[str, Any]] = []
         names = {
@@ -464,7 +571,8 @@ class PersonIdentityStore:
         } | {target.display_name.lower().strip()}
         names.discard("")
         for person in self._people.values():
-            if person.person_id == target.person_id:
+            if person.person_id == target.person_id \
+                    or person.quarantine:
                 continue
             for ident in person.identities:
                 cand = (ident.display_name or "").lower().strip()
@@ -491,7 +599,8 @@ class PersonIdentityStore:
             return False
         keep = self._people.get(keep_id)
         absorb = self._people.get(absorb_id)
-        if keep is None or absorb is None:
+        if keep is None or absorb is None \
+                or keep.quarantine or absorb.quarantine:
             return False
         for ident in absorb.identities:
             if not keep.has_platform(ident.platform, ident.platform_id):
@@ -586,6 +695,9 @@ class PersonIdentityStore:
                     "error": "unknown_surface",
                     "first_found": first is not None,
                     "second_found": second is not None}
+        if first.quarantine or second.quarantine:
+            return {"ok": False,
+                    "error": "quarantined_split_review"}
         # Conflict never absorbs: different trusted phones
         # (incl. LID already bridged to JID-A, now claimed
         # for JID-B) or owner+non-owner refuse by name.
@@ -622,10 +734,105 @@ class PersonIdentityStore:
                 "basis": "bridge_attested",
                 "attestor": attestor}
 
+    def split_review(self) -> list[dict[str, Any]]:
+        """Quarantined conflated persons awaiting operator
+        split/confirm.  Kinds/platforms only — suspect
+        surface digits are never echoed."""
+        out = []
+        for person in self._people.values():
+            if not person.quarantine:
+                continue
+            out.append({
+                "person_id": person.person_id,
+                "reason": person.quarantine.get("reason", ""),
+                "status": person.quarantine.get("status", ""),
+                "identity_count": len(person.identities),
+                "suspects": [
+                    {"platform": k.split(":", 1)[0],
+                     "kind": whatsapp_id_kind(
+                         k.split(":", 1)[1])
+                     if k.startswith("whatsapp:") else "surface"}
+                    for k in person.quarantine.get(
+                        "suspect_surfaces", [])],
+            })
+        return out
+
+    def resolve_quarantine(
+            self, person_id: str, *, action: str,
+            attestor: str) -> dict[str, Any]:
+        """Operator resolution of a quarantined conflation.
+
+        ``split``: each suspect surface becomes its own
+        person (suspects are never grouped — two poison
+        surfaces may be two different strangers).
+        ``confirm``: operator asserts one human; quarantine
+        clears with audit.  Attestor is a closed enum."""
+        if attestor not in ("operator", "owner-confirmed"):
+            return {"ok": False,
+                    "error": "attestor_not_allowlisted"}
+        if action not in ("split", "confirm"):
+            return {"ok": False, "error": "action_refused"}
+        person = self._people.get(person_id)
+        if person is None or not person.quarantine:
+            return {"ok": False, "error": "not_quarantined"}
+        if not person.quarantine.get("suspect_surfaces"):
+            return {"ok": False,
+                    "error": "malformed_quarantine_state"}
+        suspects = list(person.quarantine.get(
+            "suspect_surfaces", []))
+        new_ids: list[str] = []
+        if action == "split":
+            import random as _random
+            for key in suspects:
+                ident = next(
+                    (i for i in person.identities
+                     if f"{i.platform}:{i.platform_id}" == key),
+                    None)
+                if ident is None:
+                    continue
+                person.identities.remove(ident)
+                new_pid = (f"p{int(time.time() * 1000)}"
+                           f"{_random.randint(1000, 9999)}")
+                while new_pid in self._people:
+                    new_pid += "x"
+                split_person = Person(
+                    person_id=new_pid,
+                    display_name=ident.display_name
+                    or ident.platform_id)
+                split_person.identities.append(ident)
+                split_person.links[key] = {
+                    "signal": f"quarantine split from "
+                              f"{person_id} by {attestor}",
+                    "confidence": CONF_HIGH,
+                    "ts": time.time(),
+                    "basis": "quarantine-split",
+                }
+                self._people[new_pid] = split_person
+                self._by_platform[
+                    (ident.platform, ident.platform_id)] = new_pid
+                new_ids.append(new_pid)
+            # Owner privilege never survives a split
+            # unexamined: residual/split persons re-attest.
+            person.is_owner = False
+        for key in suspects:
+            person.links[key] = {
+                "signal": f"quarantine {action} by {attestor}",
+                "confidence": CONF_HIGH,
+                "ts": time.time(),
+                "basis": "quarantine-resolution",
+            }
+        person.quarantine = {}
+        if not self._save():
+            return {"ok": False, "error": "save_failed"}
+        return {"ok": True, "action": action,
+                "person_id": person_id,
+                "split_person_ids": new_ids,
+                "attestor": attestor}
+
     def unlink(self, person_id: str, platform: str, platform_id: str) -> bool:
         """Split a wrong merge. The identity becomes its own person."""
         person = self._people.get(person_id)
-        if person is None:
+        if person is None or person.quarantine:
             return False
         platform = _canon_platform(platform)
         platform_id = _canon_surface_id(

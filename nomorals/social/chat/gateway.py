@@ -1762,6 +1762,11 @@ class ChatGateway:
                               {}).values())
         fed = joined = skipped = 0
         for person in people:
+            if getattr(person, "quarantine", None):
+                # Conflated record: never backfill/join.
+                skipped += len(getattr(
+                    person, "identities", []) or [])
+                continue
             links = getattr(person, "links", {}) or {}
             anchor: tuple[str, str] | None = None
             for ident in getattr(person, "identities", []):
