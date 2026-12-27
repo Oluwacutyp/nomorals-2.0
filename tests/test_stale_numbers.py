@@ -25,6 +25,8 @@ import re
 import unittest
 
 from tests.registry_census import (
+    CLI_ALIAS_CENSUS,
+    CLI_COMMAND_CENSUS,
     CONTROL_COMMAND_CENSUS,
     MIGRATION_CENSUS,
     NEEDS_BRAIN_CENSUS,
@@ -62,6 +64,26 @@ def _dispatch_branches() -> int:
                 and isinstance(stmt.test.left, ast.Name)
                 and stmt.test.left.id == "kind")
     raise AssertionError("_handle_control_inner not found in runtime.py")
+
+
+def _cli_census() -> tuple[dict, tuple]:
+    """CLI alias map + command index, parsed from the parser source.
+
+    AST literals only — importing the parser would drag the CLI boot
+    path into a census gate. Garbage shapes raise, never count as 0.
+    """
+    tree = ast.parse(_read("nomorals/cmdline/parser.py"))
+    found = {}
+    for node in tree.body:
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            target = (node.targets[0] if isinstance(node, ast.Assign)
+                      else node.target)
+            if isinstance(target, ast.Name) and target.id in (
+                    "CLI_ALIASES", "_COMMAND_INDEX"):
+                found[target.id] = ast.literal_eval(node.value)
+    if set(found) != {"CLI_ALIASES", "_COMMAND_INDEX"}:
+        raise AssertionError("CLI census literals missing from parser")
+    return found["CLI_ALIASES"], found["_COMMAND_INDEX"]
 
 
 def _tree_counts() -> dict[str, int]:
@@ -116,6 +138,52 @@ class TestCatalogCensus(unittest.TestCase):
         self.assertEqual(len(listed), len(set(listed)),
                          "LIST_GROUPS lists a command twice")
         self.assertLessEqual(set(listed), set(CONTROL_COMMANDS))
+
+    def test_cli_census_matches_pinned_and_docs(self):
+        aliases, index = _cli_census()
+        names = [name for name, _a, _h in index]
+        flat = [alias for _n, group, _h in index for alias in group]
+        self.assertEqual(len(names), CLI_COMMAND_CENSUS)
+        self.assertEqual(len(flat), CLI_ALIAS_CENSUS)
+        self.assertEqual(len(set(names)), len(names),
+                         "CLI command listed twice")
+        self.assertEqual(len(set(flat)), len(flat),
+                         "CLI alias listed twice")
+        self.assertEqual(set(flat) & set(names), set(),
+                         "CLI alias collides with a command name")
+        self.assertEqual(
+            {name: list(group) for name, group, _h in index}, aliases,
+            "command index and CLI_ALIASES disagree")
+        suite = _read("docs/SUITE_RUNTIME.md")
+        self.assertRegex(
+            suite,
+            rf"{CLI_COMMAND_CENSUS} `nm` CLI\s+commands / "
+            rf"{CLI_ALIAS_CENSUS} aliases")
+        arch = _read("ARCHITECTURE.md")
+        self.assertRegex(
+            arch,
+            rf"{CLI_COMMAND_CENSUS} `nm` CLI commands with\s+"
+            rf"{CLI_ALIAS_CENSUS} aliases")
+        self.assertIn(
+            f"{CONTROL_COMMAND_CENSUS} chat\n"
+            f"commands ({PUBLIC_COMMAND_CENSUS} public", arch)
+
+    def test_suite_shard_shape_matches_ci_and_docs(self):
+        ci = _read(".github/workflows/ci.yml")
+        shards = [int(x) for x in re.search(
+            r'shards: "\[([0-9, ]+)\]"', ci).group(1).split(",")]
+        count = int(re.search(r"shard-count: (\d+)", ci).group(1))
+        timeout = int(re.search(
+            r"suite-timeout-minutes: (\d+)", ci).group(1))
+        versions = re.findall(r'"(3\.\d+)"', re.search(
+            r"python-versions: '([^']+)'", ci).group(1))
+        self.assertEqual(shards, list(range(count)),
+                         "CI shard list does not cover shard-count")
+        suite = _read("docs/SUITE_RUNTIME.md")
+        self.assertIn(f"{count} shards per Python version", suite)
+        self.assertIn(f"**{timeout} minutes per shard step.**", suite)
+        for version in versions:
+            self.assertIn(f"Python {version}", suite)
 
     def test_no_pin_hardcodes_a_census_literal(self):
         offenders = []
