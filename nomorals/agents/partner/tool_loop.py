@@ -54,8 +54,30 @@ _log = logging.getLogger(__name__)
 #: reversible in job snapshots). Labels only need in-process
 #: equality; the registry is process-wide.
 _SCOPE_SECRET = _secrets_mod.token_bytes(32)
+#: Expired legacy/unscoped parked-job notices awaiting the
+#: console operator (metadata only, never result/args).
+#: Process-local and capped: if no console turn ever drains
+#: them the oldest fall off (named, honest) rather than
+#: growing without bound.
+_EXPIRED_NOTICES: list[dict[str, Any]] = []
+_EXPIRED_NOTICES_LOCK = threading.Lock()
+_EXPIRED_NOTICES_CAP = 32
+_EXPIRED_NOTICES_DROPPED = 0
+
 #: Shared/anonymous sender ids are never a person (ux_host).
 _SHARED_SENDER_IDS = frozenset({"1087968824", "136817688"})
+
+
+@dataclass
+class _ExpiredNotice:
+    """Job-shaped expiry notice (metadata only). Rendered
+    by _harvest_message's non-done branch via ``error``."""
+    id: str
+    tool: str
+    error: str
+    status: str = "expired"
+    labels: dict = field(default_factory=dict)
+    result: Any = None
 
 #: Default max characters of a tool result shown to the model in one
 #: observation (partner.tool_loop_observation_chars; 0 = no truncation).
@@ -808,12 +830,25 @@ class ToolCallingLoop:
         one chat's result to whichever chat ran next. Scope
         is chat + normalized sender (+platform), HMAC'd.
         Fail closed: partial identity (chat or sender
-        missing), shared/anonymous sender, or ctx-less
-        console runs get an unscoped label that harvest
-        never matches — result stays listed, never leaked
-        (console identity owed, named). Actor tier flips
-        for the same person, so it never scopes a real
-        chat+sender job.
+        missing) or shared/anonymous sender gets an
+        unscoped label that harvest never matches — result
+        stays listed until legacy expiry, never leaked.
+
+        Console identity: the local/console operator seat
+        often carries no sender_id (or a spelling like
+        "console"/"owner") and a chat key of ""/"console"/
+        "local:console". When the HOST asserts owner
+        identity (``owner_identity is True`` — brain-built
+        loop_ctx, never a sender claim) on a DM-kind
+        local/console seat, those spellings canonicalize
+        to one operator scope so a job parked on one
+        console turn harvests on the next. Without the
+        host assertion, or in a group/channel kind, no
+        operator scope is minted. Console scope never
+        merges with the owner's WhatsApp/Telegram scope
+        (person_id scope preference owed, named). Actor
+        tier flips for the same person, so it never scopes
+        a real chat+sender job.
         """
         try:
             from ...core.correlation import current_correlation
@@ -825,6 +860,42 @@ class ToolCallingLoop:
         chat = str(ctx.get("chat_key") or "").strip()
         sender = self._norm_sender(ctx.get("sender_id"))
         platform = str(ctx.get("platform") or "").strip().lower()
+        kind = str(ctx.get("chat_kind") or "").strip().lower()
+        if platform in {"local", "console"}:
+            # Kind ALLOWLIST (breaker): brain owner_identity
+            # is chat-level; unknown/broadcast/group kinds
+            # are outsider audiences, never operator seat.
+            # "" is allowed only as the unset-kind console
+            # form, and a present private_audience must be
+            # True. Shared/anonymous senders never scope.
+            if kind not in {"dm", "private", ""}                     or sender in _SHARED_SENDER_IDS                     or ("private_audience" in ctx
+                        and ctx.get("private_audience")
+                        is not True):
+                return {"owner": "loop", "run_id": run_id,
+                        "chat_scope": "unscoped",
+                        "sender_scope": "unscoped",
+                        "actor_scope": "unscoped"}
+            if sender.lower() in {"", "console", "owner",
+                                    "local", "operator"}:
+                if ctx.get("owner_identity") is not True:
+                    # Operator spellings without the host
+                    # assertion mint no scope at all.
+                    return {"owner": "loop",
+                            "run_id": run_id,
+                            "chat_scope": "unscoped",
+                            "sender_scope": "unscoped",
+                            "actor_scope": "unscoped"}
+                canon_chat = self._canon_console_chat(chat)
+                return {"owner": "loop", "run_id": run_id,
+                        "chat_scope": self._scope_hash(
+                            "chat", f"console:{canon_chat}"),
+                        "sender_scope": self._scope_hash(
+                            "sender", "console:operator"),
+                        "actor_scope": self._scope_hash(
+                            "actor", "")}
+            # Real sender id on the local seat: normal
+            # chat+sender scope below (consistent across
+            # turns, never the canonical operator scope).
         if not chat or not sender or sender in _SHARED_SENDER_IDS:
             return {"owner": "loop", "run_id": run_id,
                     "chat_scope": "unscoped",
@@ -838,6 +909,143 @@ class ToolCallingLoop:
                 "actor_scope": self._scope_hash(
                     "actor", "")}
 
+    @staticmethod
+    def _legacy_ttl_s() -> float:
+        try:
+            from ...core.jobs import terminal_job_ttl_s
+            ttl = float(terminal_job_ttl_s())
+        except Exception as e:
+            record_failure("tool_loop.legacy_ttl", e)
+            return 0.0  # fail closed: never expire on error
+        return ttl if ttl == ttl and abs(ttl) != float(
+            "inf") else 0.0
+
+    def _expire_legacy_parked(self) -> list[dict[str, Any]]:
+        """Expire terminal legacy/unscoped loop jobs.
+
+        Pre-scope jobs (no scope labels) and unscoped jobs
+        can never harvest — left alone they accumulate in
+        the process-wide registry forever (``sweep`` has
+        no caller). Any turn drives expiry; the metadata
+        notice (id/tool/status/age only, never result,
+        error text or args) queues for the console
+        operator, the one audience that may see that
+        *something* expired. Scoped uncollected jobs are
+        NOT expired here — their owner may still return
+        (scoped retention owed, named). Running jobs
+        never expire; presumed-dead expiry names the
+        outcome-unknown honestly in the notice.
+        """
+        expire = getattr(self._jobs, "expire_terminal", None)
+        if expire is None:
+            return []
+        ttl = self._legacy_ttl_s()
+        if ttl <= 0:
+            return []
+
+        def _legacy(snap: dict[str, Any]) -> bool:
+            labels = snap.get("labels") or {}
+            if labels.get("owner") != "loop":
+                return False
+            if snap.get("collected"):
+                return False
+            return (not labels.get("chat_scope")
+                    or labels.get("chat_scope") == "unscoped"
+                    or not labels.get("sender_scope")
+                    or labels.get("sender_scope") == "unscoped")
+
+        try:
+            dropped = expire(ttl_s=ttl, predicate=_legacy)
+        except Exception as e:
+            record_failure("tool_loop.expire_legacy", e)
+            return []
+        notices = [{
+            "id": str(d.get("id") or ""),
+            "tool": str(d.get("tool") or ""),
+            "status": str(d.get("status") or ""),
+            "age_s": d.get("age_s"),
+            "outcome_unknown": bool(
+                d.get("outcome_unknown")
+                or d.get("status") == "presumed-dead"),
+        } for d in dropped]
+        if notices:
+            global _EXPIRED_NOTICES_DROPPED
+            with _EXPIRED_NOTICES_LOCK:
+                _EXPIRED_NOTICES.extend(notices)
+                overflow = (len(_EXPIRED_NOTICES)
+                            - _EXPIRED_NOTICES_CAP)
+                if overflow > 0:
+                    _EXPIRED_NOTICES_DROPPED += overflow
+                    del _EXPIRED_NOTICES[:overflow]
+        return notices
+
+    @staticmethod
+    def _canon_console_chat(chat: str) -> str:
+        canon = chat
+        for _pfx in ("local:", "console:"):
+            if canon.lower().startswith(_pfx):
+                canon = canon[len(_pfx):]
+                break
+        if canon.lower() in {"", "console", "owner",
+                              "local"}:
+            return "console"
+        return canon
+
+    @classmethod
+    def _is_console_seat(
+            cls, loop_ctx: dict[str, Any] | None) -> bool:
+        """Canonical operator seat only (breaker): notice
+        drain is bound to this chat, not any local chat."""
+        ctx = loop_ctx or {}
+        platform = str(ctx.get("platform") or "").strip().lower()
+        kind = str(ctx.get("chat_kind") or "").strip().lower()
+        sender = cls._norm_sender(ctx.get("sender_id"))
+        return (platform in {"local", "console"}
+                and ctx.get("owner_identity") is True
+                and kind in {"dm", "private", ""}
+                and ("private_audience" not in ctx
+                     or ctx.get("private_audience") is True)
+                and sender.lower() in {"", "console",
+                                       "owner", "local",
+                                       "operator"}
+                and cls._canon_console_chat(
+                    str(ctx.get("chat_key") or "").strip())
+                == "console")
+
+    def _drain_expired_notices(self) -> list:
+        """Notice pseudo-jobs for the console operator,
+        exactly once. Metadata only by construction."""
+        global _EXPIRED_NOTICES_DROPPED
+        with _EXPIRED_NOTICES_LOCK:
+            notices = list(_EXPIRED_NOTICES)
+            _EXPIRED_NOTICES.clear()
+            dropped = _EXPIRED_NOTICES_DROPPED
+            _EXPIRED_NOTICES_DROPPED = 0
+        out = []
+        if dropped:
+            out.append(_ExpiredNotice(
+                id="expired-notices-overflow",
+                tool="parked-jobs",
+                error=(f"{dropped} older expired parked-job"
+                       " notice(s) fell off the capped"
+                       " queue before a console turn"
+                       " drained them (metadata lost,"
+                       " named).")))
+        for n in notices:
+            unknown = (" Outcome UNKNOWN (presumed-dead):"
+                       " it may still have run; check state"
+                       " before re-issuing."
+                       if n["outcome_unknown"] else "")
+            out.append(_ExpiredNotice(
+                id=n["id"], tool=n["tool"],
+                error=(
+                    f"expired unharvested after "
+                    f"{float(n['age_s'] or 0):.0f}s "
+                    f"(status {n['status']}; legacy/unscoped"
+                    f" parked job, result not surfaced)."
+                    f"{unknown}")))
+        return out
+
     def _harvest_ready(self, actor: str = "",
                        loop_ctx: dict[str, Any] | None = None,
                        ) -> list:
@@ -845,10 +1053,11 @@ class ToolCallingLoop:
 
         Unscoped current identity harvests nothing. Belt
         check re-verifies every scope label post-collect;
-        a mismatch is dropped, never surfaced. Legacy
-        pre-scope jobs match nothing and stay listed
-        (expiry/surfacing owed, named).
+        a mismatch is dropped, never surfaced. Every call
+        first drives legacy/unscoped expiry; its notices
+        surface only to the console operator scope.
         """
+        self._expire_legacy_parked()
         scope = self._job_labels(actor, loop_ctx)
         if scope["chat_scope"] == "unscoped":
             return []
@@ -864,6 +1073,10 @@ class ToolCallingLoop:
                     "actor_scope")):
                 continue
             out.append(job)
+        # Drain notices only after collect succeeds, so a
+        # collect failure cannot eat them (breaker).
+        if self._is_console_seat(loop_ctx):
+            out = self._drain_expired_notices() + out
         return out
 
     def _submit_job(self, call: ToolCall, *, actor: str,

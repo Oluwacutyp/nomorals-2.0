@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import contextvars
 import logging
+import math
 import threading
 import time
 from contextvars import ContextVar
@@ -468,6 +469,66 @@ class JobRegistry:
             if labels and any(snap["labels"].get(k) != v
                              for k, v in labels.items()):
                 continue
+            out.append(snap)
+        return out
+
+    def expire_terminal(
+            self, *, ttl_s: float,
+            predicate: Callable[[dict[str, Any]], bool] | None = None,
+            now: float | None = None) -> list[dict[str, Any]]:
+        """Drop terminal jobs older than ``ttl_s`` matching
+        ``predicate(snapshot)``; return their snapshots.
+
+        Returned snapshots are stripped to metadata (no
+        result/args/error/progress/labels), so a caller can
+        surface *that* a job expired without leaking its
+        payload to the wrong audience. Running jobs never
+        expire here, and neither do presumed-dead jobs
+        whose worker has not finished (``ended_at`` unset):
+        their late result must land somewhere pollable, so
+        they stay listed (named) until the worker settles
+        and the TTL runs from ``ended_at``. Non-finite or
+        ``ttl_s <= 0`` expires nothing. Exactly-once:
+        dropped jobs leave the registry, so a second call
+        cannot re-report them.
+        """
+        if not math.isfinite(ttl_s) or ttl_s <= 0:
+            return []
+        self.reap()
+        at = time.time() if now is None else float(now)
+        out: list[dict[str, Any]] = []
+        with self._lock:
+            items = list(self._jobs.items())
+        for job_id, job in items:
+            with job.lock:
+                terminal = job.status in TERMINAL_STATUSES
+                ended = job.ended_at
+                age = at - ended if ended else -1.0
+                snap = job.snapshot() if terminal else None
+            if (not terminal or ended is None
+                    or age <= ttl_s or snap is None):
+                continue
+            if predicate is not None and not predicate(snap):
+                continue
+            with job.lock:
+                # A late finish / collection between snapshot
+                # and delete must not be silently destroyed.
+                if (job.status != snap["status"]
+                        or job.ended_at != ended
+                        or job.late_result != snap["late_result"]
+                        or job.collected != snap["collected"]):
+                    continue
+            with self._lock:
+                # Re-check identity: a same-id replacement
+                # must never be dropped for the old job.
+                if self._jobs.get(job_id) is not job:
+                    continue
+                del self._jobs[job_id]
+                self._threads.pop(job_id, None)
+            for _k in ("error", "last_progress", "labels",
+                       "args", "result"):
+                snap.pop(_k, None)
+            snap["age_s"] = round(age, 3)
             out.append(snap)
         return out
 
