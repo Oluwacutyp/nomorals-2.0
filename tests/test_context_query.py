@@ -4,8 +4,7 @@ import os
 
 import pytest
 
-from nomorals.context.query import (
-    context_is_write, context_query, format_context_query)
+from nomorals.context.query import context_is_write, context_query, format_context_query
 
 WHO = {"tenant_id": "tenant-secret", "owner_id": "alice-secret"}
 RECORDS = [

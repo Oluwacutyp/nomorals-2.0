@@ -5,7 +5,6 @@ import os
 import struct
 import wave
 from array import array
-from pathlib import Path
 
 import pytest
 
@@ -14,8 +13,8 @@ from nomorals.media.dj_mixdrop import (
     MixFetch,
     _read_segment,
     _write_wav,
-    render_mixdrop,
     control_dj_mix,
+    render_mixdrop,
 )
 
 SR = 22050

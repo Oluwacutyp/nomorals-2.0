@@ -1,7 +1,14 @@
-import tempfile, unittest
+import tempfile
+import unittest
 from pathlib import Path
-from nomorals.agents.debt_markers import (scan_debt_markers, make_baseline,
-    check_ratchet, validate_baseline_transition)
+
+from nomorals.agents.debt_markers import (
+    check_ratchet,
+    make_baseline,
+    scan_debt_markers,
+    validate_baseline_transition,
+)
+
 T = "2026-12-26"
 class Debt(unittest.TestCase):
     def scan(self, src, **kw): return scan_debt_markers(src, today=T, **kw)

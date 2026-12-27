@@ -9,6 +9,12 @@ from unittest.mock import MagicMock
 import pytest
 
 from nomorals.social.drafts import (
+    APPROVED,
+    DISCARDED,
+    DRAFT,
+    PENDING_REVIEW,
+    POSTED,
+    SCHEDULED,
     DraftQueue,
     detect_explicit_post,
     execute_post,
@@ -16,12 +22,6 @@ from nomorals.social.drafts import (
     parse_post_time,
     propose_post,
     schedule_post,
-    DRAFT,
-    PENDING_REVIEW,
-    APPROVED,
-    SCHEDULED,
-    POSTED,
-    DISCARDED,
 )
 
 

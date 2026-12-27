@@ -25,7 +25,7 @@ class TestIds:
         assert not is_ulid(123)
 
     def test_ulid_at_and_monotonic(self):
-        from nomorals.core.ids import ULID, ulid_at, decode_time
+        from nomorals.core.ids import ULID, decode_time
         u = ULID.at(1_700_000_000_000)
         assert abs(decode_time(u.raw) - 1_700_000_000.0) < 0.001
         nxt = u.next()
@@ -44,7 +44,7 @@ class TestIds:
 
 class TestDiff:
     def test_unified_diff_roundtrip(self):
-        from nomorals.core.diff import unified_diff, apply_unified_diff
+        from nomorals.core.diff import apply_unified_diff, unified_diff
         a = "one\ntwo\nthree\n"
         b = "one\nTWO\nthree\nfour\n"
         d = unified_diff(a, b, path="f.txt")
@@ -75,7 +75,8 @@ class TestCipher:
 
     def test_seal_roundtrip_and_binding(self):
         import os
-        from nomorals.core.cipher import seal, unseal, CipherError
+
+        from nomorals.core.cipher import CipherError, seal, unseal
         key = os.urandom(32)
         blob = seal("hello", key, associated=b"ctx")
         assert unseal(blob, key, associated=b"ctx") == b"hello"
@@ -90,6 +91,7 @@ class TestCipher:
 class TestDecoder:
     def test_base85(self):
         import base64
+
         from nomorals.core.decoder import DECODERS
         d = next(x for x in DECODERS if x.name == "base85")
         enc = base64.a85encode(b"hello decoder world").decode()
@@ -221,7 +223,7 @@ class TestCorpus:
 
 class TestCookies:
     def test_request_header_parsing(self):
-        from nomorals.core.cookies import parse_cookies, cookies_to_header
+        from nomorals.core.cookies import cookies_to_header, parse_cookies
         cs = parse_cookies("Cookie: a=1; b=2")
         assert [(c.name, c.value) for c in cs] == [("a", "1"), ("b", "2")]
         assert cookies_to_header(cs) == "a=1; b=2"
@@ -243,6 +245,7 @@ class TestCookies:
 class TestTrust:
     def _st(self):
         from types import SimpleNamespace
+
         from nomorals.core.trust import SourceTrust
         return SourceTrust(SimpleNamespace(db=None))
 
@@ -269,7 +272,7 @@ class TestTrust:
 
 class TestTz:
     def test_now_in_and_format(self):
-        from nomorals.core.tz import now_in, format_ts
+        from nomorals.core.tz import format_ts, now_in
         assert now_in("America/New_York").tzinfo is not None
         assert format_ts(0, tz="UTC") == "1970-01-01 00:00 UTC"
 
@@ -330,7 +333,7 @@ class TestVerify:
 
 class TestPolicy:
     def test_decision_explain(self):
-        from nomorals.core.policy import Policy, CapabilitySet
+        from nomorals.core.policy import CapabilitySet, Policy
         p = Policy(default_grant=CapabilitySet.of("fs.read"))
         p.deny("fs.delete", note="too dangerous")
         d = p.check("fs.delete", actor="devon")
@@ -338,7 +341,7 @@ class TestPolicy:
         assert "DENIED" in text and "too dangerous" in text
 
     def test_policy_describe(self):
-        from nomorals.core.policy import Policy, CapabilitySet
+        from nomorals.core.policy import CapabilitySet, Policy
         p = Policy(default_grant=CapabilitySet.of("fs.read"))
         p.deny("fs.delete")
         desc = p.describe()
@@ -367,7 +370,8 @@ class TestIncidents:
 
     def test_mttr(self):
         import time as _time
-        from nomorals.core.incidents import IncidentJournal, RecoveryRecord
+
+        from nomorals.core.incidents import RecoveryRecord
         j = self._journal()
         now = _time.time()
         i1 = j.record_incident(ValueError("a"), subsystem="net", ts=now - 600)
@@ -398,6 +402,7 @@ class TestErrorDoctor:
 class TestErrorIntelligence:
     def _ei(self):
         from collections import deque
+
         from nomorals.core.error_intelligence import ErrorIntelligence
         ei = ErrorIntelligence()
         now = time.time()
@@ -416,6 +421,7 @@ class TestErrorIntelligence:
 
     def test_trend_direction(self):
         from collections import deque
+
         from nomorals.core.error_intelligence import ErrorIntelligence
         ei = ErrorIntelligence()
         now = time.time()
@@ -437,7 +443,8 @@ class TestHttp:
     def test_client_download_to_dir(self):
         import tempfile
         from pathlib import Path
-        from nomorals.core.http import HttpClient, url_filename
+
+        from nomorals.core.http import url_filename
         assert url_filename("https://example.com/f/report.pdf") == "report.pdf"
         with tempfile.TemporaryDirectory() as td:
             target = Path(td)
@@ -449,8 +456,7 @@ class TestHttp:
 
 class TestPlatform:
     def test_describe(self):
-        from nomorals.core.platform import (detect_platform, is_docker, is_wsl,
-                                            reset_platform_cache)
+        from nomorals.core.platform import detect_platform, is_docker, is_wsl, reset_platform_cache
         reset_platform_cache()
         p = detect_platform()
         assert isinstance(is_docker(), bool) and isinstance(is_wsl(), bool)
@@ -464,8 +470,8 @@ class TestPlatform:
         assert "profile:" in out and "TUNING VALUES" in out
 
     def test_runtune_describe(self):
-        from nomorals.core.runtune import build_tune
         from nomorals.core.config import Settings
+        from nomorals.core.runtune import build_tune
         out = build_tune(Settings()).describe(color=False)
         assert "CONCURRENCY" in out and "PROVENANCE" in out
 
@@ -520,7 +526,7 @@ class TestErrorSystem:
 class TestSelfHeal:
     def test_recovery_and_stats(self):
         from nomorals.core.incidents import IncidentJournal
-        from nomorals.core.selfheal import SelfHealingExecutor, RecoveryStatus
+        from nomorals.core.selfheal import RecoveryStatus, SelfHealingExecutor
         ex = SelfHealingExecutor("t", journal=IncidentJournal(":memory:"))
         calls = {"n": 0}
 

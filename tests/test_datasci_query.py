@@ -9,8 +9,7 @@ import pytest
 
 from nomorals.api.devon_endpoints import DevonEndpoints, HttpError
 from nomorals.core.errors import ToolError
-from nomorals.tools.datasci import (
-    datasci_query, dispatch, format_datasci_query)
+from nomorals.tools.datasci import datasci_query, dispatch, format_datasci_query
 
 
 def _ctx(tmp_path):

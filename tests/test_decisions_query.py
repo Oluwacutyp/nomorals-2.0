@@ -10,11 +10,15 @@ import pytest
 from nomorals.api.devon_endpoints import DevonEndpoints, HttpError
 from nomorals.decisions.journal import DecisionJournal
 from nomorals.decisions.rfc import RfcError, RfcStore, handle_rfc
-from nomorals.decisions.service import (
-    DecisionService, handle_decisions_command)
+from nomorals.decisions.service import DecisionService, handle_decisions_command
 from nomorals.tools.decisions_standalone import (
-    DECISIONS_QUERY_ACTIONS, decisions_is_write, decisions_query,
-    decisions_tool, format_decisions_query, register)
+    DECISIONS_QUERY_ACTIONS,
+    decisions_is_write,
+    decisions_query,
+    decisions_tool,
+    format_decisions_query,
+    register,
+)
 
 
 def _ctx(tmp_path):
@@ -439,8 +443,7 @@ def test_brain_cli_chat_legacy_delegate(tmp_path, capsys):
     assert _cmd_decisions(ns("show", ["nope-nope"]),
                           _ctx(tmp_path)) == 1
     # Chat plain words delegate; legacy framed shapes kept.
-    from nomorals.agents.partner.runtime_reach import (
-        RuntimeReachMixin)
+    from nomorals.agents.partner.runtime_reach import RuntimeReachMixin
 
     host = RuntimeReachMixin()
     host.context = SimpleNamespace(

@@ -358,7 +358,7 @@ def test_endpoint_and_brain_tool_parity(tmp_path, monkeypatch):
                                       command=command))
         assert exc.value.status == code, (query, body)
 
-    from nomorals.api.devon_endpoints import ROUTES, ROUTE_DOCS
+    from nomorals.api.devon_endpoints import ROUTE_DOCS, ROUTES
     assert ("GET", "/v1/devon/consensus",
             "devon_consensus") in ROUTES
     assert ("POST", "/v1/devon/consensus",

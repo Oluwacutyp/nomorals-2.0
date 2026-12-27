@@ -1,5 +1,7 @@
 import unittest
-from nomorals.agents.dynamic_access import scan, ratchet
+
+from nomorals.agents.dynamic_access import ratchet, scan
+
 
 def kinds(src, **kw):
     r = scan({"pkg/mod.py": src}, **kw)

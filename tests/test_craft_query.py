@@ -5,8 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from nomorals.craft.query import craft_is_write, craft_query
-from nomorals.craft.query import format_craft_query
+from nomorals.craft.query import craft_is_write, craft_query, format_craft_query
 
 WHO = {"tenant_id": "tenant-secret", "owner_id": "alice-secret"}
 
@@ -233,8 +232,7 @@ def test_command_main_legacy_tool_and_endpoint(tmp_path, monkeypatch,
     from nomorals.core.paths import nm_home
     assert nm_home().name == ".nomorals"
     monkeypatch.setenv("NM_HOME", home)
-    from nomorals.api.devon_endpoints import (
-        ROUTES, ROUTE_DOCS, DevonEndpoints, HttpError)
+    from nomorals.api.devon_endpoints import ROUTE_DOCS, ROUTES, DevonEndpoints, HttpError
     assert ("GET", "/v1/devon/craft", "devon_craft") in ROUTES
     assert "GET /v1/devon/craft" in ROUTE_DOCS
     assert "POST /v1/devon/craft" in ROUTE_DOCS

@@ -1,6 +1,5 @@
 """Wave 105: download_query composition over download chain."""
-from nomorals.tools.download import (download_query,
-                                     format_download_query)
+from nomorals.tools.download import download_query, format_download_query
 
 
 def test_inspect_platform():

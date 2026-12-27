@@ -1,5 +1,6 @@
 import unittest
-from nomorals.agents.deprecated_contract import scan, check_ratchet, KINDS
+
+from nomorals.agents.deprecated_contract import KINDS, check_ratchet, scan
 
 H = "from typing_extensions import deprecated\n"
 HW = "from warnings import deprecated\n"

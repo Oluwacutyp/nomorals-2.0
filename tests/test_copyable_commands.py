@@ -171,8 +171,7 @@ class TestMarking(unittest.TestCase):
 
 class TestGatewayFunnel(unittest.TestCase):
     def _gateway(self, platform="telegram-bot"):
-        from nomorals.social.chat.base import (
-            ChatAdapter, ChatRef, SendResult)
+        from nomorals.social.chat.base import ChatAdapter, ChatRef, SendResult
         from nomorals.social.chat.gateway import ChatGateway
 
         class Rec(ChatAdapter):
@@ -220,8 +219,7 @@ class TestGatewayFunnel(unittest.TestCase):
                       to_whatsapp(adapter.texts[-1]))
 
     def test_action_lines_copyable(self):
-        from nomorals.social.chat.tgbot_buttons import (
-            buttons_to_action_lines)
+        from nomorals.social.chat.tgbot_buttons import buttons_to_action_lines
         lines = buttons_to_action_lines(
             [[("Menu", "menu"), ("Quiz", "game quiz on 9")]])
         self.assertIn("Menu — `/menu`", lines)
@@ -308,8 +306,7 @@ class TestTablesAndPanels(unittest.TestCase):
 
 class TestTabularSurfaces(unittest.TestCase):
     def test_season_leaderboard_is_table(self):
-        from nomorals.games.tournaments_seasons import (
-            SeasonLeaderboard)
+        from nomorals.games.tournaments_seasons import SeasonLeaderboard
         board = SeasonLeaderboard(
             season_id="s1", group_id="g",
             points={"Ada": 120, "Bo": 95}, wins={"Ada": 3},

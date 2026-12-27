@@ -2,6 +2,8 @@
 import pytest
 
 from nomorals.learn.dialect import (
+    TONE_GUIDE,
+    YORUBA_MINIMAL_PAIRS,
     DialectUnsupported,
     EkitiTutor,
     PhonemeFeedback,
@@ -11,8 +13,6 @@ from nomorals.learn.dialect import (
     get_tutor,
     pending_check,
     suggest_ekiti_fix,
-    TONE_GUIDE,
-    YORUBA_MINIMAL_PAIRS,
 )
 
 

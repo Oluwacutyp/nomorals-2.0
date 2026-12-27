@@ -13,9 +13,10 @@ from __future__ import annotations
 import unittest
 
 from nomorals.games.engine import GameEngine
-from nomorals.games.games.pvp import DuelGame, RaidGame
+from nomorals.games.games.pvp import DuelGame
 from nomorals.games.players import (
-    GAME_IDENTITY_ALIASES, Player, PlayerStore,
+    GAME_IDENTITY_ALIASES,
+    Player,
 )
 from nomorals.games.relay import GameRelay
 from nomorals.storage.db import Database
@@ -123,7 +124,7 @@ def _kit_ada(engine, db):
     from nomorals.games.progression import award_xp
     prof = engine.store.get(ADA.key)
     award_xp(engine.store, prof, 300, "test")
-    from nomorals.games.gear import GearStore, GEAR_CATALOG
+    from nomorals.games.gear import GEAR_CATALOG, GearStore
     gs = GearStore(db)
     for slug, defn in GEAR_CATALOG.items():
         if defn.slot == "weapon":

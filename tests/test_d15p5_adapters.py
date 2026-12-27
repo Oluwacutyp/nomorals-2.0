@@ -27,7 +27,6 @@ current truth.)
 
 from __future__ import annotations
 
-import os
 import tempfile
 import time
 import unittest
@@ -39,8 +38,10 @@ from nomorals.agents.outcome_steward import (
     ContractsAdapter,
     OutcomeSteward,
     adapter_health,
-    register as register_steward_tool,
     run_stewardship_cycle,
+)
+from nomorals.agents.outcome_steward import (
+    register as register_steward_tool,
 )
 from nomorals.agents.scheduler import Scheduler
 from nomorals.core.jobs import JobRegistry

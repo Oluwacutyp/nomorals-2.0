@@ -29,7 +29,6 @@ from nomorals.media.contentops.publish import (
 )
 from nomorals.storage.db import Database
 
-
 # ── fakes ──────────────────────────────────────────────────────────────
 
 class FakeResponse:

@@ -1,8 +1,11 @@
 import unittest
 
 from nomorals.agents.discarded_work import (
-    check_ratchet, make_baseline, scan_discarded_work,
-    validate_baseline_transition)
+    check_ratchet,
+    make_baseline,
+    scan_discarded_work,
+    validate_baseline_transition,
+)
 
 
 def scan(src, path="nomorals/x.py", **kw):

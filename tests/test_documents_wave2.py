@@ -29,10 +29,18 @@ from xml.etree import ElementTree as ET
 
 from nomorals.core.errors import NoMoralsError, error_codes
 from nomorals.core.pdf import PdfError, read_pdf_text, render_pdf
-from nomorals.documents import (DOCUMENT_ERROR_KINDS, Document,
-                                DocumentError, Section, Table,
-                                parse_bytes, parse_path, to_pptx, to_xlsx)
-from nomorals.documents import expose
+from nomorals.documents import (
+    DOCUMENT_ERROR_KINDS,
+    Document,
+    DocumentError,
+    Section,
+    Table,
+    expose,
+    parse_bytes,
+    parse_path,
+    to_pptx,
+    to_xlsx,
+)
 
 _TMP_ROOT = os.environ.get("NM_TEST_TMPDIR")
 
@@ -287,8 +295,7 @@ class TestEmbeddedPdf(unittest.TestCase):
     def test_subset_font_is_valid_and_small(self):
         import zlib
 
-        from nomorals.core.pdf import (_TtfFont, _parse_objects,
-                                       _stream_bytes, render_pdf_embedded)
+        from nomorals.core.pdf import _parse_objects, _stream_bytes, _TtfFont, render_pdf_embedded
         blob = render_pdf_embedded("Tiny Α set.", font_data=self._font(),
                                    title="R")
         raw = None

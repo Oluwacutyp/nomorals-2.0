@@ -1,5 +1,6 @@
 import unittest
-from nomorals.agents.dataclass_transform_contract import scan, check_ratchet, KINDS
+
+from nomorals.agents.dataclass_transform_contract import KINDS, check_ratchet, scan
 
 H = "from typing import dataclass_transform\n"
 HE = "from typing_extensions import dataclass_transform\n"

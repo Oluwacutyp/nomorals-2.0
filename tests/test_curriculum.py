@@ -2,6 +2,8 @@
 import pytest
 
 from nomorals.learn.curriculum import (
+    SUBJECTS,
+    SYLLABI,
     Course,
     CourseScope,
     build_course,
@@ -11,11 +13,8 @@ from nomorals.learn.curriculum import (
     storyboard,
     subject_topics,
     syllabus_code,
-    SYLLABI,
-    SUBJECTS,
 )
 from nomorals.learn.tutor import TutorSession
-
 
 # ── syllabus data ────────────────────────────────────────────────────────────
 

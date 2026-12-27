@@ -1,5 +1,6 @@
 import unittest
-from nomorals.agents.duplicate_enum import scan, ratchet
+
+from nomorals.agents.duplicate_enum import ratchet, scan
 
 IMP = "from enum import Enum, IntEnum, StrEnum, Flag, auto, unique\n"
 

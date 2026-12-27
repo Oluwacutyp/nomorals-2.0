@@ -21,14 +21,13 @@ failure), distinct from ``missing_dependency`` (absent).
 from __future__ import annotations
 
 import ast
+import importlib
 import json
 import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
-
-import importlib
 
 # importlib, not `import nomorals.documents.summarize as ...`: the
 # package __init__ rebinds the `summarize` attribute to the exported
@@ -38,13 +37,20 @@ index_mod = importlib.import_module("nomorals.documents.index")
 summarize_mod = importlib.import_module("nomorals.documents.summarize")
 from nomorals.core.errors import StorageError
 from nomorals.documents import DOCUMENT_ERROR_KINDS, DocumentError
-from nomorals.documents.compare import (
-    compare_documents, diff_documents, similarity, word_diff)
+from nomorals.documents.compare import compare_documents, diff_documents, similarity, word_diff
 from nomorals.documents.index import DocumentIndex
 from nomorals.documents.model import Document, Section
 from nomorals.documents.summarize import (
-    bullet_digest, keyphrases, keywords, summarize, summarize_abstractive,
-    summarize_query, summarize_sections, summarize_text, tldr)
+    bullet_digest,
+    keyphrases,
+    keywords,
+    summarize,
+    summarize_abstractive,
+    summarize_query,
+    summarize_sections,
+    summarize_text,
+    tldr,
+)
 
 
 def _doc(text: str = "", *, doc_id: str = "d1", title: str = "") -> Document:
