@@ -148,6 +148,7 @@ class VaultLegacyRowTests(unittest.TestCase):
 
     def test_legacy_raw_password_row(self):
         import time as _time
+
         from nomorals.accounts.vault import _KDF_ITERATIONS
         from nomorals.core.cipher import aes_encrypt, derive_key
 

@@ -12,8 +12,6 @@ honest stand-down otherwise, and knowledge deposits on every turn.
 
 import time
 
-import pytest
-
 from nomorals.agency.expansion import (
     EXPANSION_SYSTEMS,
     EXPANSION_WEIGHTS,

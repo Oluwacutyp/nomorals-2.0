@@ -418,8 +418,7 @@ def test_subagent_models_settings_map(tmp_path):
 
 
 def test_broker_task_kinds_and_preferred_model():
-    from nomorals.llm.broker import (
-        BrokerConstraints, ModelBroker, _TASK_KIND_CAPABILITY)
+    from nomorals.llm.broker import _TASK_KIND_CAPABILITY, BrokerConstraints, ModelBroker
     from nomorals.llm.capabilities import Capability, ModelCard
 
     assert _TASK_KIND_CAPABILITY["tool_loop"] is Capability.CODE

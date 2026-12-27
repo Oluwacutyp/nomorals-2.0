@@ -210,7 +210,11 @@ class ComponentStateUnit(unittest.TestCase):
 
     def test_binary_predicate_derives_from_state(self):
         from nomorals.agents.apkforge.bisect import (
-            ABSENT, FOUND, evaluate_predicate, parse_predicate)
+            ABSENT,
+            FOUND,
+            evaluate_predicate,
+            parse_predicate,
+        )
 
         d = self._dossier([
             {"name": "com.x.On", "exported": True,
@@ -226,7 +230,11 @@ class ComponentStateUnit(unittest.TestCase):
 
     def test_damaged_dossier_skips_everything(self):
         from nomorals.agents.apkforge.bisect import (
-            SKIP, dossier_damage, evaluate_predicate, parse_predicate)
+            SKIP,
+            dossier_damage,
+            evaluate_predicate,
+            parse_predicate,
+        )
 
         dmg = {"dex": {"errors": ["classes.dex: ValueError: "
                                   "Not a DEX file, Header too "

@@ -401,8 +401,8 @@ def test_dissect_apk_full_fake(tmp_path, monkeypatch):
 
 def test_intake_land_url_unlink_failure(tmp_path, monkeypatch):
     clear_failures()
-    from nomorals.agents.apkforge import intake as intake_mod
     import nomorals.core.http as http_mod
+    from nomorals.agents.apkforge import intake as intake_mod
 
     dest_file = tmp_path / "inbox" / "dl.apk"
     monkeypatch.setattr(
@@ -557,8 +557,8 @@ def test_srcbuild_run_gradle_chmod(tmp_path, monkeypatch):
 
 def test_teach_lesson_brain_failure(monkeypatch):
     clear_failures()
-    from nomorals.agents.apkforge import teach as teach_mod
     import nomorals.llm.brain as brain_mod
+    from nomorals.agents.apkforge import teach as teach_mod
 
     class _RaisingBrain:
         def chat(self, *a, **k):
@@ -575,8 +575,8 @@ def test_teach_lesson_brain_failure(monkeypatch):
 
 def test_teach_code_lesson_brain_failure(monkeypatch):
     clear_failures()
-    from nomorals.agents.apkforge import teach as teach_mod
     import nomorals.llm.brain as brain_mod
+    from nomorals.agents.apkforge import teach as teach_mod
 
     class _RaisingBrain:
         def chat(self, *a, **k):
@@ -602,8 +602,9 @@ def test_teach_code_lesson_brain_failure(monkeypatch):
 
 def test_toolchain_versions_absent(monkeypatch):
     clear_failures()
-    from nomorals.agents.apkforge import toolchain as toolchain_mod
     import importlib.metadata as metadata_mod
+
+    from nomorals.agents.apkforge import toolchain as toolchain_mod
 
     with _sys_modules(["androguard"]):
         sys.modules["androguard"] = None

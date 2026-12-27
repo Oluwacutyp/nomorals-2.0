@@ -11,10 +11,8 @@ Stash-proven to fail on old code: with the production change stashed
 After pop, all four pass. The file itself contains no exception
 handlers, so it adds zero census sites.
 """
-import sys
 from types import SimpleNamespace
 from unittest.mock import patch
-
 
 from nomorals.agents import ops_alerts as oa
 

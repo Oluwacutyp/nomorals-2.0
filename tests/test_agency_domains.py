@@ -2,8 +2,12 @@
 import pytest
 
 from nomorals.agency.domains import (
-    LEAD_TRANSITIONS, advance_lead, score_gig, evaluate_deal,
-    classify_weather_item, cluster_news, GIG_POST_SUBMISSION,
+    GIG_POST_SUBMISSION,
+    advance_lead,
+    classify_weather_item,
+    cluster_news,
+    evaluate_deal,
+    score_gig,
 )
 from nomorals.agency.initiatives import Initiative, InitiativeStore
 from nomorals.storage.db import Database

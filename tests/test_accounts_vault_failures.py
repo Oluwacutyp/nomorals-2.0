@@ -37,10 +37,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import nomorals.accounts.vault as vault_mod
 from nomorals.accounts.vault import CredentialVault
 from nomorals.core.cipher import derive_key
 from nomorals.storage.db import Database
-import nomorals.accounts.vault as vault_mod
 
 _OLD = "tail116-old-passphrase"
 _NEW = "tail116-new-passphrase"

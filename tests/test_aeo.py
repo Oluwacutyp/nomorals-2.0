@@ -1,21 +1,18 @@
 """Tests for build-map #97 — AEO/GEO visibility tracking. All offline."""
 
-import os
 import tempfile
 
 from nomorals.marketing.aeo import (
     AEOTracker,
-    AEO_WEEKLY_ACTION,
-    ENGINE_NAMES,
     Mention,
     VisibilityReport,
+    control_aeo,
     cross_check,
     default_prompts,
     ensure_weekly,
     estimate_cost,
     find_mentions,
     parse_citations,
-    control_aeo,
 )
 
 
@@ -323,8 +320,6 @@ def test_share_bounded_when_multiple_mentions_per_pair():
 
 
 def test_ensure_weekly_registers_and_is_idempotent():
-    import asyncio
-    from types import SimpleNamespace
 
     calls = []
 

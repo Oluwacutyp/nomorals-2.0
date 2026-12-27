@@ -7,13 +7,11 @@ priority/urgency preempts, how a system with nothing useful stands
 down instead of manufacturing busywork. No conflicts, no starvation,
 no duplication, no hogging.
 """
-import pytest
 
-from nomorals.agency.rotation import (
-    RotationScheduler, SystemSlot, WorkResult)
-from nomorals.agency.knowledge import KnowledgeStore
-from nomorals.agency.systems import ActiveSystems
 from nomorals.agency.initiatives import InitiativeStore
+from nomorals.agency.knowledge import KnowledgeStore
+from nomorals.agency.rotation import RotationScheduler, SystemSlot, WorkResult
+from nomorals.agency.systems import ActiveSystems
 from nomorals.storage.db import Database
 from tests.frozen_clock import MIDDAY_TS
 

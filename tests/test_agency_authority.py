@@ -17,10 +17,14 @@ from nomorals.agency.adapters import AgencyAuthority
 from nomorals.agency.initiatives import InitiativeStore
 from nomorals.agency.systems import ActiveSystems
 from nomorals.core.policy import (
-    CapabilitySet, PermissionGradient, Policy,
+    CapabilitySet,
+    PermissionGradient,
+    Policy,
 )
 from nomorals.finance.mandate import (
-    MandateStore, check_mandate, issue_mandate,
+    MandateStore,
+    check_mandate,
+    issue_mandate,
 )
 from nomorals.storage.db import Database
 

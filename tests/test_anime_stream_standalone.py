@@ -22,21 +22,19 @@ from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
-from tests.test_anime_suite import FakeTransport
-
 from nomorals.agents.context import build_context
 from nomorals.agents.partner.runtime import PartnerRuntime
 from nomorals.anime.service import resolve_list_cap
 from nomorals.characters.store import CharacterStore  # noqa: F401  (dir env, see below)
 from nomorals.cmdline.parser import _parser
-from nomorals.os.timeline import Timeline
 from nomorals.core.config import load_settings
+from nomorals.os.timeline import Timeline
 from nomorals.shows.scheduling import (
     max_catchup_episodes,
     parse_schedule,
 )
-from nomorals.social.chat.gateway import ChatGateway
 from nomorals.social.chat.base import ChatAdapter, ChatRef, SendResult
+from nomorals.social.chat.gateway import ChatGateway
 from nomorals.storage.db import Database
 from nomorals.stream._poll import max_drain_depth, page_limit
 from nomorals.stream.server import StreamServer
@@ -47,6 +45,7 @@ from nomorals.tools.publicface import run_publicface
 from nomorals.tools.pulses import run_pulses
 from nomorals.tools.shows import run_shows
 from nomorals.tools.stream import run_stream
+from tests.test_anime_suite import FakeTransport
 
 
 def _home_ctx(tmp: str, **settings_over: Any) -> SimpleNamespace:
@@ -441,7 +440,6 @@ class CliTests(unittest.TestCase):
 
 class RegistryTests(unittest.TestCase):
     def test_new_tools_are_builtin(self) -> None:
-        import re
 
         src = (Path(__file__).resolve().parent.parent
                / "nomorals" / "tools" / "registry.py").read_text()

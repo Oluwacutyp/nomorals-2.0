@@ -33,11 +33,11 @@ from typing import Any
 
 import pytest
 
-from nomorals.api.acp import ACPServer, PROTOCOL_VERSION, register_acp
+from nomorals.api.acp import PROTOCOL_VERSION, ACPServer, register_acp
 from nomorals.api.mcp_server import MCPServer, register_mcp
 from nomorals.api.server import (
-    APIServer,
     OWNER_PRINCIPAL,
+    APIServer,
     Principal,
     _make_handler,
     serve,

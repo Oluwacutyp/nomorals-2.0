@@ -28,8 +28,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
-from nomorals.core import failure_store as fs
 from nomorals.agents import failures as af
+from nomorals.core import failure_store as fs
 
 
 @pytest.fixture(autouse=True)
@@ -302,12 +302,15 @@ def test_restart_corrupt_store_recovers(tmp_path):
 
 # ---- Site pins ------------------------------------------------------------
 
-from nomorals.agents.coremind import (
-    CoreMind, Intent, _owner_intent_model_check, _llm_intent_interpret,
-    _music_intent,
-)
 import nomorals.agents.coremind as cm
 import nomorals.agents.notifier as notmod
+from nomorals.agents.coremind import (
+    CoreMind,
+    Intent,
+    _llm_intent_interpret,
+    _music_intent,
+    _owner_intent_model_check,
+)
 
 
 class FakeSettings:

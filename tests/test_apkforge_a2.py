@@ -26,7 +26,6 @@ import io
 import json
 import os
 import shutil
-import sys
 import tempfile
 import unittest
 import zipfile
@@ -206,8 +205,7 @@ class ApkForgeA2(unittest.TestCase):
 
     # ── toolchain ────────────────────────────────────────────────
     def test_provision_pins_and_capabilities(self):
-        from nomorals.agents.apkforge.toolchain import PINS, \
-            toolchain_state
+        from nomorals.agents.apkforge.toolchain import PINS, toolchain_state
 
         state = toolchain_state(root=self.forge.root)
         self.assertTrue(state.get("provisioned_at"))

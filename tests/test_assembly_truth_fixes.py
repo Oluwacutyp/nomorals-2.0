@@ -27,7 +27,6 @@ method, the ok=True skip records, the unmarked stale profile).
 
 from __future__ import annotations
 
-import asyncio
 import json
 import stat
 import subprocess

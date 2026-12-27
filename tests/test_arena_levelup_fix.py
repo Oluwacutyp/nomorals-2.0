@@ -591,8 +591,8 @@ class ArenaLevelUpRoundTests(unittest.TestCase):
             del os.environ["NM_GAMES_ARENA_STYLE_BONUS_CAP"]
         # and the knob is registered, so it shows in the caps
         # surfaces alongside the house-power knob.
-        from nomorals.core.limits import registered_caps
         from nomorals.core.config import _ENV_MAP
+        from nomorals.core.limits import registered_caps
         keys = {s.env_key for s in registered_caps()}
         self.assertIn("NM_GAMES_ARENA_STYLE_BONUS_CAP", keys)
         self.assertEqual(

@@ -3,13 +3,11 @@ import io
 import json
 import time
 
-import pytest
-
 from nomorals.api.acp import (
-    ACPServer,
-    METHOD_NOT_FOUND,
     INVALID_PARAMS,
+    METHOD_NOT_FOUND,
     PROTOCOL_VERSION,
+    ACPServer,
 )
 from nomorals.api.server import DEFAULT_PRINCIPAL
 from nomorals.tools.registry import ToolRegistry

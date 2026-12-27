@@ -1,6 +1,5 @@
 """Wave 164: anicraft parity composition."""
-from nomorals.tools.anicraft import (
-    anicraft_query, format_anicraft_query)
+from nomorals.tools.anicraft import anicraft_query, format_anicraft_query
 
 
 def _runner(calls):

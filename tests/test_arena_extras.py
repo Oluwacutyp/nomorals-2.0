@@ -5,18 +5,23 @@ import random
 import sqlite3
 import unittest
 
-from nomorals.games.skills import (
-    ENEMY_SKILL_CATALOG, SKILL_CATALOG, is_enemy_skill, lookup_skill,
-    resolve_skill,
-)
-from nomorals.games.enemies import roll_enemy_skills
-from nomorals.games.titles import TITLE_CATALOG, TitleStore
-from nomorals.games.daily import (
-    complete_daily_hunt, daily_hunt_done, hunt_date,
-)
 from nomorals.games.achievements import ACHIEVEMENTS, unlock_achievement
 from nomorals.games.combat import new_fighter, tick_fighter
+from nomorals.games.daily import (
+    complete_daily_hunt,
+    daily_hunt_done,
+    hunt_date,
+)
+from nomorals.games.enemies import roll_enemy_skills
 from nomorals.games.power import skill_power_score
+from nomorals.games.skills import (
+    ENEMY_SKILL_CATALOG,
+    SKILL_CATALOG,
+    is_enemy_skill,
+    lookup_skill,
+    resolve_skill,
+)
+from nomorals.games.titles import TITLE_CATALOG, TitleStore
 from nomorals.social.chat.design import story as styled_story
 
 

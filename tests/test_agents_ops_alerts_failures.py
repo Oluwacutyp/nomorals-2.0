@@ -30,10 +30,8 @@ Verdict notes (full grounds in SURVEY.md):
 - 230: pending-count failure -> 0; diagnostic field, console omits the
   line when 0 rather than claiming an empty queue.
 """
-import sys
 from types import SimpleNamespace
 from unittest.mock import patch
-
 
 from nomorals.agents import failures as ag_fail
 from nomorals.agents import ops_alerts as oa

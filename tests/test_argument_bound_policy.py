@@ -30,7 +30,6 @@ from __future__ import annotations
 import shutil
 import tempfile
 import unittest
-from pathlib import Path
 
 from nomorals.core.oversight import args_digest, is_oversight_target
 from nomorals.core.policy import Capability, CapabilitySet, Policy

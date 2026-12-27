@@ -7,10 +7,7 @@ consistent — the same contract the real judge relies on.
 """
 
 import json
-import math
 import sqlite3
-
-import pytest
 
 # ── helpers ─────────────────────────────────────────────────────────────
 
@@ -69,8 +66,7 @@ def _pref_pairs(n=15, reverse=False):
 
 class TestPreference:
     def test_build_pairs_from_ledger_disapproval_weight(self):
-        from nomorals.training.preference import (
-            DISAPPROVAL_WEIGHT, build_preference_pairs)
+        from nomorals.training.preference import DISAPPROVAL_WEIGHT, build_preference_pairs
 
         class Rec:
             def __init__(self, **kw):
@@ -109,7 +105,10 @@ class TestPreference:
 
     def test_gate_passes_good_adapter(self):
         from nomorals.training.preference import (
-            evaluate_on_held_out, split_held_out, train_preference_adapter)
+            evaluate_on_held_out,
+            split_held_out,
+            train_preference_adapter,
+        )
 
         pairs = _pref_pairs(15)
         train, held = split_held_out(pairs)
@@ -121,7 +120,10 @@ class TestPreference:
     def test_gate_rejects_bad_adapter(self):
         """The loop MUST reject its own update when held-out fails."""
         from nomorals.training.preference import (
-            production_gate, split_held_out, train_preference_adapter)
+            production_gate,
+            split_held_out,
+            train_preference_adapter,
+        )
 
         pairs = _pref_pairs(15)
         train, held = split_held_out(pairs)
@@ -131,8 +133,7 @@ class TestPreference:
         assert report["reasons"]
 
     def test_gate_rejects_too_small_held_out(self):
-        from nomorals.training.preference import (
-            PreferenceAdapter, production_gate)
+        from nomorals.training.preference import PreferenceAdapter, production_gate
 
         passed, report = production_gate(
             PreferenceAdapter.empty(), _pref_pairs(2))
@@ -141,7 +142,10 @@ class TestPreference:
 
     def test_dpo_loss_improves_with_training(self):
         from nomorals.training.preference import (
-            PreferenceAdapter, pairwise_loss, train_preference_adapter)
+            PreferenceAdapter,
+            pairwise_loss,
+            train_preference_adapter,
+        )
 
         pairs = _pref_pairs(10)
         before = pairwise_loss(pairs, PreferenceAdapter.empty())
@@ -149,8 +153,7 @@ class TestPreference:
         assert after < before
 
     def test_adapter_save_load_round_trip(self, tmp_path):
-        from nomorals.training.preference import (
-            PreferenceAdapter, train_preference_adapter)
+        from nomorals.training.preference import PreferenceAdapter, train_preference_adapter
 
         adapter = train_preference_adapter(_pref_pairs(5))
         path = adapter.save(tmp_path)
@@ -177,8 +180,7 @@ class TestPreference:
 
 class TestDistillation:
     def test_capture_kept_passed_and_empty(self):
-        from nomorals.training.distillation import (
-            capture_owner_kept, capture_owner_passed)
+        from nomorals.training.distillation import capture_owner_kept, capture_owner_passed
 
         kept = capture_owner_kept("q", "ctx", "a", teacher="cloud")
         passed = capture_owner_passed("q", "ctx", "a", teacher="cloud")
@@ -187,8 +189,7 @@ class TestDistillation:
         assert capture_owner_kept("q", "ctx", "   ") is None
 
     def test_store_dedupes_and_exports(self, tmp_path):
-        from nomorals.training.distillation import (
-            DistillationStore, capture_owner_kept)
+        from nomorals.training.distillation import DistillationStore, capture_owner_kept
 
         store = DistillationStore(tmp_path / "pairs.jsonl")
         pair = capture_owner_kept("q", "", "a")
@@ -218,7 +219,10 @@ class TestDistillation:
 
     def test_periodic_distill_defers_below_threshold(self):
         from nomorals.training.distillation import (
-            DistillationStore, capture_owner_kept, periodic_distill)
+            DistillationStore,
+            capture_owner_kept,
+            periodic_distill,
+        )
 
         store = DistillationStore()
         store.add(capture_owner_kept("q", "", "a"))
@@ -226,8 +230,7 @@ class TestDistillation:
         assert result["status"] == "deferred"
 
     def test_train_local_adapter_via_real_pipeline(self, tmp_path):
-        from nomorals.training.distillation import (
-            capture_owner_kept, train_local_adapter)
+        from nomorals.training.distillation import capture_owner_kept, train_local_adapter
 
         pairs = [capture_owner_kept(f"question {i}?", "", f"answer {i} word")
                  for i in range(4)]
@@ -272,10 +275,8 @@ class TestContinual:
         assert max(abs(v) for v in new.values()) <= 1.0 + 1e-9
 
     def test_scheduled_update_accepts_improving_batch(self):
-        from nomorals.training.continual import (
-            ContinualUpdater, FixedEvalHarness, ReplayBuffer)
-        from nomorals.training.preference import (
-            PreferenceAdapter, train_preference_adapter)
+        from nomorals.training.continual import ContinualUpdater, FixedEvalHarness, ReplayBuffer
+        from nomorals.training.preference import PreferenceAdapter
 
         harness = FixedEvalHarness(_pref_pairs(4))
         updater = ContinualUpdater(harness=harness, buffer=ReplayBuffer(),
@@ -290,8 +291,7 @@ class TestContinual:
         assert adapter.token_weights == {}
 
     def test_scheduled_update_rejects_forgetting_batch(self):
-        from nomorals.training.continual import (
-            ContinualUpdater, FixedEvalHarness, ReplayBuffer)
+        from nomorals.training.continual import ContinualUpdater, FixedEvalHarness, ReplayBuffer
         from nomorals.training.preference import train_preference_adapter
 
         harness = FixedEvalHarness(_pref_pairs(4))
@@ -311,8 +311,7 @@ class TestContinual:
         assert "forgetting" in result["reason"]
 
     def test_scheduled_update_not_due(self):
-        from nomorals.training.continual import (
-            ContinualUpdater, FixedEvalHarness)
+        from nomorals.training.continual import ContinualUpdater, FixedEvalHarness
         from nomorals.training.preference import PreferenceAdapter
 
         harness = FixedEvalHarness(_pref_pairs(2))
@@ -360,8 +359,7 @@ class TestAbstention:
         assert text == "grounded answer"
 
     def test_abstention_rate_is_measurable(self):
-        from nomorals.llm.abstention import (
-            CalibratedAbstention, abstention_rate)
+        from nomorals.llm.abstention import CalibratedAbstention, abstention_rate
 
         gate = CalibratedAbstention()
         gate.wrap("a", 0.9, evidence_count=1)
@@ -397,8 +395,7 @@ class TestCounterfactual:
         return graph, a, b, c
 
     def test_simulate_counterfactual_blast_radius(self):
-        from nomorals.planning.counterfactual import (
-            DecisionOption, simulate_counterfactual)
+        from nomorals.planning.counterfactual import DecisionOption, simulate_counterfactual
 
         graph, a, _b, _c = self._graph()
         result = simulate_counterfactual(
@@ -410,7 +407,10 @@ class TestCounterfactual:
 
     def test_compare_options_ranks_least_disruptive_first(self):
         from nomorals.planning.counterfactual import (
-            DecisionOption, compare_options, recommend_option)
+            DecisionOption,
+            compare_options,
+            recommend_option,
+        )
 
         graph, a, _b, c = self._graph()
         options = [
@@ -425,8 +425,7 @@ class TestCounterfactual:
         assert rec["recommendation"]["label"] == "Ads"
 
     def test_unknown_node_is_reported_not_dropped(self):
-        from nomorals.planning.counterfactual import (
-            DecisionOption, simulate_counterfactual)
+        from nomorals.planning.counterfactual import DecisionOption, simulate_counterfactual
 
         graph, _a, _b, _c = self._graph()
         result = simulate_counterfactual(
@@ -595,7 +594,10 @@ class TestDiarizedTranscript:
 
     def test_editor_rename_edit_merge_split(self):
         from nomorals.voice.diarized_transcript import (
-            DiarizedSegment, DiarizedTranscript, TranscriptEditor)
+            DiarizedSegment,
+            DiarizedTranscript,
+            TranscriptEditor,
+        )
 
         transcript = DiarizedTranscript(segments=[
             DiarizedSegment(0.0, 2.0, "hello world", "SPEAKER_00"),
@@ -681,8 +683,7 @@ class TestTranslationQuality:
         assert result.passed is False
 
     def test_llm_judge_fn_prefers_real_translation(self):
-        from nomorals.llm.translation_quality import (
-            judge_with_llm_judge, translate_with_quality)
+        from nomorals.llm.translation_quality import judge_with_llm_judge, translate_with_quality
 
         mapping = {("hello world", "en", "xx"): "bonjour monde",
                    ("bonjour monde", "xx", "en"): "hello world"}

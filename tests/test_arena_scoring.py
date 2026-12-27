@@ -9,7 +9,6 @@ Covers nomorals/agents/arena/scoring.py:
 """
 from __future__ import annotations
 
-import re
 import unittest
 
 from nomorals.agents.arena import scoring

@@ -16,7 +16,7 @@ from nomorals.media.ace_step import (
     probe_acestep,
     tags_for_style,
 )
-from nomorals.media.music import STYLES, resolve_style
+from nomorals.media.music import STYLES
 
 
 class FakeAdapter:

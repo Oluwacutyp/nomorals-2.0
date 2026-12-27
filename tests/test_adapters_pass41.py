@@ -42,8 +42,6 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
-
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from nomorals.social.chat.base import ChatKind, ChatMessage, ChatRef, MediaRef, SendResult
@@ -376,7 +374,6 @@ class TestDiscordInboundMediaKinds:
             Thread=type("Thread", (), {}),
         )
         adapter = _discord_adapter()
-        import nomorals.social.chat.discord as dc_mod
         original = sys.modules.get("discord")
         sys.modules["discord"] = fake  # type: ignore[assignment]
         try:

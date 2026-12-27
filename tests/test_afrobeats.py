@@ -6,11 +6,13 @@ import unicodedata
 import pytest
 
 from nomorals.media.afrobeats import (
-    HIGH, MID, LOW,
-    Alignment,
+    HIGH,
+    LOW,
+    MID,
     AfrobeatsLoRA,
-    LoRAUnavailable,
+    Alignment,
     LoRATrainingJob,
+    LoRAUnavailable,
     NaijaSungVocals,
     corpus_spec,
     parse_naija_song_request,
@@ -18,7 +20,6 @@ from nomorals.media.afrobeats import (
     tone_aware_melody,
     tone_to_melody,
 )
-
 
 # ── corpus spec ─────────────────────────────────────────────────────────────
 

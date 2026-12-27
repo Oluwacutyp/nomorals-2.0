@@ -15,7 +15,6 @@ import pytest
 
 from nomorals.agents import modes as M
 
-
 # ── selection: /agent args ──────────────────────────────────────────────
 
 def test_parse_agent_command_single_mode_sets_exactly():

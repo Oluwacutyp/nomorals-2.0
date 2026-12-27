@@ -26,16 +26,16 @@ import sys
 import threading
 import types
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
-from unittest.mock import patch
 
 from nomorals.storage.db import Database
 
 ROOT = Path(__file__).resolve().parents[1]
 
-from nomorals.core import failure_store as fs
 from nomorals.agents import failures as af
+from nomorals.core import failure_store as fs
 
 
 @pytest.fixture(autouse=True)

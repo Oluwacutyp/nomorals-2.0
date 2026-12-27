@@ -4,8 +4,8 @@ import time
 import pytest
 
 from nomorals.memory.tiers import (
-    TwoTierMemory,
     SessionMemory,
+    TwoTierMemory,
     resolve_conflicts,
 )
 

@@ -13,9 +13,16 @@ import pytest
 
 from nomorals.arena.carnival import CarnivalGrounds
 from nomorals.arena.masquerade import (
-    DANCE_STYLES, HONOUR_LINES, MasqueradeError, MasqueradeHall,
-    audit_masquerade, generate_masquerade, learning_weights,
-    masquerade_integrator_bundle, resolve_masquerade_policy)
+    DANCE_STYLES,
+    HONOUR_LINES,
+    MasqueradeError,
+    MasqueradeHall,
+    audit_masquerade,
+    generate_masquerade,
+    learning_weights,
+    masquerade_integrator_bundle,
+    resolve_masquerade_policy,
+)
 
 T, T2 = "whatsapp:arena-a", "telegram:arena-b"
 NOW = datetime(2026, 12, 24, 12, tzinfo=timezone.utc).timestamp()
