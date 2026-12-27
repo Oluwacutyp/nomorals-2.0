@@ -45,6 +45,9 @@ from typing import Any
 __all__ = [
     "BRIDGE_STACKS",
     "BRIDGE_BASES",
+    "canon_platform",
+    "registry_stamp_for_surface",
+    "live_registry_canonical",
     "bridge_identity",
     "bridge_op_scope",
     "bridge_receipt",
@@ -60,6 +63,108 @@ _SCHEMA = "nomorals-cross-stack-bridge/1"
 _M_RE = re.compile(r"^m_[A-Za-z0-9_-]{4,120}$")
 _ACTION_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+#: One platform-spelling union for every stack.  The telegram
+#: bot / userbot / MTProto adapters and the WhatsApp / Baileys
+#: adapters see the SAME platform user ids, so every spelling
+#: canons to one identity namespace — a person linked as
+#: ``tg:42`` and ``telegram-bot:42`` is one surface, never two.
+#: Unknown platforms pass through lowercased (never guessed).
+_PLATFORM_ALIASES = {
+    "tg": "telegram", "telegram": "telegram",
+    "telegram_bot": "telegram", "telegram-bot": "telegram",
+    "telegram_user": "telegram",
+    "telegram-personal": "telegram",
+    "telegram-userbot": "telegram", "mtproto": "telegram",
+    "wa": "whatsapp", "whatsapp": "whatsapp",
+    "baileys": "whatsapp",
+}
+
+
+def canon_platform(platform: Any) -> str:
+    """Canonical platform spelling (the union above)."""
+    plat = str(platform or "").strip().lower()
+    return _PLATFORM_ALIASES.get(plat, plat)
+
+
+def _surface_candidates(platform: str, user_id: str) -> list:
+    """Registered-surface spellings a host sender may be stored
+    under.  WhatsApp senders arrive as bare digits, phone JIDs
+    or LIDs depending on the adapter; each candidate is still
+    verified as an actually-registered surface row, so trying
+    spellings mints nothing."""
+    user = str(user_id or "").strip()
+    out = [user] if user else []
+    if platform == "whatsapp" and user:
+        local = user.split("@", 1)[0].split(":", 1)[0]
+        digits = "".join(c for c in local if c.isdigit())
+        for cand in (digits,
+                     f"{digits}@s.whatsapp.net" if digits else "",
+                     f"{digits}@lid" if digits else "",
+                     user.split(":", 1)[0]
+                     if user.endswith("@lid") else ""):
+            if cand and cand not in out:
+                out.append(cand)
+    return out
+
+
+def registry_stamp_for_surface(registry: Any, platform: Any,
+                               user_id: Any) -> dict[str, Any]:
+    """Verified ``m_`` stamp for one host surface, or ``{}``.
+
+    The stamp is minted ONLY from a registered surface row:
+    ``proof_for`` + ``verify_canonical_proof`` on that exact
+    surface (phone derivation never satisfies it — knowing a
+    number is not owning a surface).  No registry, unknown
+    surface, or a registry that errors -> no stamp, and the
+    caller keeps its honest stack-scoped basis.  Two candidate
+    spellings resolving to different canonicals is ambiguous:
+    ``{"ambiguous": True}``, never a silent pick."""
+    if registry is None:
+        return {}
+    plat = canon_platform(platform)
+    found: dict[str, str] = {}
+    for cand in _surface_candidates(plat, str(user_id or "")):
+        try:
+            proof = registry.proof_for(plat, cand)
+            if not proof:
+                continue
+            verdict = registry.verify_canonical_proof(
+                proof, [(plat, cand)])
+        except Exception:
+            return {}
+        if verdict.get("ok") and verdict.get("canonical_id"):
+            found[str(verdict["canonical_id"])] = cand
+    if len(found) > 1:
+        return {"ambiguous": True, "platform": plat}
+    if not found:
+        return {}
+    canonical = next(iter(found))
+    return {"registry_canonical": canonical,
+            "registry_basis":
+            "registry_surface_proof+legacy_operator_attested",
+            "registry_surface_platform": plat}
+
+
+def live_registry_canonical(registry: Any,
+                            stamped: Any) -> str:
+    """Current live ``m_`` for a stamped canonical, or ``""``.
+
+    A stamp counts cross-stack only while a registry is bound
+    AND the canonical is still live there (following a merge
+    to its successor — same person).  Unbound, unknown, or a
+    malformed stamp degrades to ``""``: the caller falls back
+    to its stack-scoped basis, never string-trusts the stamp."""
+    reg = str(stamped or "").strip()
+    if registry is None or not _M_RE.match(reg):
+        return ""
+    try:
+        live = registry.canonical_live(reg)
+    except Exception:
+        return ""
+    live = str(live or "").strip()
+    return live if _M_RE.match(live) else ""
 
 
 def _sha(text: str) -> str:

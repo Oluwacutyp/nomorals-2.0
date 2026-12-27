@@ -46,7 +46,44 @@ from typing import Any
 
 from ..core.cross_stack_bridge import (
     bridge_identity as _bridge_identity,
-    bridge_receipt as _bridge_receipt)
+    bridge_receipt as _bridge_receipt,
+    canon_platform as _canon_platform,
+    live_registry_canonical as _live_registry_canonical,
+    registry_stamp_for_surface as _registry_stamp)
+
+#: Injected member registry (integrator binds the live one).
+#: While bound, link redeem stamps a verified m_ canonical
+#: from the host surface; unbound, links stay honestly
+#: operator_attested and stamps degrade, never string-trusted.
+_REGISTRY: Any = None
+
+
+def bind_registry(registry: Any) -> bool:
+    """Bind the member registry for m_ stamping at redeem.
+    Rebinding to a different registry refuses (returns
+    False, keeps the first) — guild/gang pattern."""
+    global _REGISTRY
+    if _REGISTRY is not None and registry is not None \
+            and _REGISTRY is not registry:
+        return False
+    if registry is not None:
+        _REGISTRY = registry
+    return True
+
+
+def _host_stamp(host: str) -> dict:
+    plat, _, sender = str(host or "").partition(":")
+    if not sender:
+        return {}
+    return _registry_stamp(
+        _REGISTRY, _canon_platform(plat), sender.strip())
+
+
+def _live_stamp(link: Any) -> str:
+    if not isinstance(link, dict):
+        return ""
+    return _live_registry_canonical(
+        _REGISTRY, link.get("registry_canonical"))
 
 __all__ = ["register", "septorch", "septorch_query",
            "format_septorch_query", "SEPTORCH_ACTIONS",
@@ -2368,6 +2405,10 @@ def _link_begin(player, actor, target, scope, op_id, store_path):
     if not actor or _canon(actor) != _canon(legacy):
         return _err("refused", "actor must act as legacy "
                     "player — impersonation refused")
+    if ":" in str(legacy):
+        return _err("bad_input", "legacy player must be a "
+                    "free name, not platform:sender — chained "
+                    "platform-shaped legacies refuse")
     lk, hk = _canon(legacy), _canon(host)
     if lk == hk:
         return _err("bad_input", "legacy and host are the same key")
@@ -2444,11 +2485,18 @@ def _link_redeem(player, actor, target, query, scope, op_id,
         if state.get("_corrupt"):
             return _err("store_corrupt", "septorch store corrupt")
         scoped = f"{lk}|link_redeem|{op_id}" if op_id else ""
-        if scoped and scoped in state["ops"]:
+        links = state.setdefault("identity_links", {})
+        if scoped and scoped in state["ops"] and \
+                (links.get(hk) or {}).get("canonical") == lk:
+            # Dedupe only while the replayed link+stamp state
+            # still holds; after unlink/relink it is not a
+            # replay, it falls through to the live checks.
             return {"ok": True, "action": "link_redeem",
                     "deduped": True, "canonical": legacy,
-                    "alias": host, "real_money": False}
-        links = state.setdefault("identity_links", {})
+                    "alias": host,
+                    "registry_canonical":
+                        links[hk].get("registry_canonical", ""),
+                    "real_money": False}
         if hk in links:
             return _err("conflict", "host actor already linked")
         if any(v.get("canonical") == lk for v in links.values()):
@@ -2479,9 +2527,36 @@ def _link_redeem(player, actor, target, query, scope, op_id,
             _save(path, state)
             return _err("refused", "link code refused — "
                         "attempts capped, code not echoed")
+        _stamp = _host_stamp(host)
+        if _stamp.get("ambiguous"):
+            return _err("conflict",
+                        "registry_identity_conflict — host "
+                        "surface spellings resolve to two "
+                        "registry persons; nothing linked")
+        _m = _stamp.get("registry_canonical") or ""
+        _tomb = (state.get("stamp_tombstones") or {}).get(_m)
+        if _m and _tomb and _tomb != lk:
+            return _err("conflict",
+                        "registry_identity_conflict — this "
+                        "registry person was unlinked from "
+                        "another legacy record; stamp "
+                        "transplant refused")
+        if _m and any(v.get("registry_canonical") == _m
+                      for v in links.values()
+                      if isinstance(v, dict)):
+            return _err("conflict",
+                        "registry_identity_conflict — this "
+                        "registry person is already linked to "
+                        "another legacy record; nothing linked")
         del state["link_challenges"][f"{lk}|{hk}"]
         links[hk] = {"canonical": lk, "proof": "operator_attested_code",
                      "linked_at": _iso(_now())}
+        if _m:
+            links[hk]["registry_canonical"] = _m
+            links[hk]["registry_basis"] = \
+                _stamp["registry_basis"]
+            links[hk]["registry_surface_platform"] = \
+                _stamp["registry_surface_platform"]
         if hk in state["players"]:
             state["players"][hk]["linked_alias_of"] = lk
         for _bid in [k for k, v in
@@ -2497,6 +2572,9 @@ def _link_redeem(player, actor, target, query, scope, op_id,
         _save(path, state)
     return {"ok": True, "action": "link_redeem",
             "canonical": legacy, "alias": host, **rec,
+            "registry_canonical": _m,
+            "bridge_basis": "registry_m" if _m
+            else "operator_attested",
             "trust_root": "operator-attested (legacy free-name "
                     "has no secret; code proves claim, "
                     "not cryptographic ownership)",
@@ -2522,6 +2600,7 @@ def _link_status(player, store_path):
                 "proof": links[key].get("proof"),
                 "bridge": _bridge_identity(
                     "septorch", links[key]["canonical"],
+                    registry_canonical=_live_stamp(links[key]),
                     basis="operator_attested"),
                 "real_money": False}
     for alias, v in links.items():
@@ -2531,6 +2610,7 @@ def _link_status(player, store_path):
                     "proof": v.get("proof"),
                     "bridge": _bridge_identity(
                         "septorch", key,
+                        registry_canonical=_live_stamp(v),
                         basis="operator_attested"),
                     "real_money": False}
     return {"ok": True, "action": "link_status", "linked": False,
@@ -2566,7 +2646,11 @@ def _link_unlink(player, actor, target, scope, op_id, store_path):
             return _err("conflict", "post-link activity exists "
                         "— unlink refused, manual dispute "
                         "protocol required (no duplication)")
-        canonical = links.pop(alias)["canonical"]
+        _popped = links.pop(alias)
+        canonical = _popped["canonical"]
+        if _popped.get("registry_canonical"):
+            state.setdefault("stamp_tombstones", {})[
+                _popped["registry_canonical"]] = canonical
         for _bid in [k for k, v in
                      (state.get("ux_buttons", {}) or {}).items()
                      if isinstance(v, dict) and _canon(str(
@@ -2869,13 +2953,18 @@ def _new_player(name: str) -> dict[str, Any]:
 def _receipt(state: dict[str, Any], player: str, action: str,
              detail: dict[str, Any], op_id: str,
              fp: str = "") -> dict[str, Any]:
+    _links = [v for v in (state.get("identity_links")
+                          or {}).values()
+              if isinstance(v, dict)]
     _linked = any(v.get("canonical") == _canon(player)
-                  for v in (state.get("identity_links")
-                            or {}).values()
-                  if isinstance(v, dict))
+                  for v in _links)
+    _live_m = next((_live_stamp(v) for v in _links
+                    if v.get("canonical") == _canon(player)
+                    and _live_stamp(v)), "")
     _bridge = _bridge_receipt(
         "septorch", _canon(player), action, op_id=op_id,
         detail=detail, prev_hash=state["last_hash"],
+        registry_canonical=_live_m,
         basis="operator_attested" if _linked else "local_only",
         at=_iso(_now()))
     body = {"player": player, "action": action, "detail": detail,

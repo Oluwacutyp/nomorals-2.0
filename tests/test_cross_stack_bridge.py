@@ -164,7 +164,10 @@ def test_gang_and_guild_bridge_doors(tmp_path):
     degraded = hall.bridge_identity("t1", "ada")
     assert degraded["basis"] == "tenant_link"
     assert degraded["cross_stack"] is False
-    hall.bind_registry(object())
+    class _LiveRegistry:
+        def canonical_live(self, canonical):
+            return canonical
+    hall.bind_registry(_LiveRegistry())
     joined = hall.bridge_identity("t1", "ada")
     assert joined["basis"] == "registry_m"
     assert joined["bridge_key"] == reg["bridge_key"]

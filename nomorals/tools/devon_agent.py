@@ -83,7 +83,46 @@ from typing import Any, Callable
 
 from ..core.cross_stack_bridge import (
     bridge_identity as _bridge_identity,
-    bridge_receipt as _bridge_receipt)
+    bridge_receipt as _bridge_receipt,
+    canon_platform as _canon_platform,
+    live_registry_canonical as _live_registry_canonical,
+    registry_stamp_for_surface as _registry_stamp)
+
+#: Injected member registry (integrator binds the live one).
+#: While bound, link redeem stamps a verified m_ canonical
+#: from the host surface; unbound, links stay honestly
+#: operator_attested and stamps degrade, never string-trusted.
+#: The raw host sender is never stored — only the m_ stamp
+#: and its platform — so namespace privacy is unchanged.
+_REGISTRY: Any = None
+
+
+def bind_registry(registry: Any) -> bool:
+    """Bind the member registry for m_ stamping at redeem.
+    Rebinding to a different registry refuses (returns
+    False, keeps the first) — guild/gang pattern."""
+    global _REGISTRY
+    if _REGISTRY is not None and registry is not None \
+            and _REGISTRY is not registry:
+        return False
+    if registry is not None:
+        _REGISTRY = registry
+    return True
+
+
+def _host_stamp(host: str) -> dict:
+    plat, _, sender = str(host or "").partition(":")
+    if not sender:
+        return {}
+    return _registry_stamp(
+        _REGISTRY, _canon_platform(plat), sender.strip())
+
+
+def _live_stamp(link: Any) -> str:
+    if not isinstance(link, dict):
+        return ""
+    return _live_registry_canonical(
+        _REGISTRY, link.get("registry_canonical"))
 
 __all__ = ["register", "devon_agent", "devon_agent_query",
            "format_devon_agent_query", "DEVON_AGENT_ACTIONS",
@@ -390,13 +429,18 @@ def _receipt(data: dict[str, Any], stage: str,
     ledger = data["receipts"]
     prev = ledger[-1]["receipt_hash"] if ledger else "GENESIS"
     _ns = str((detail or {}).get("namespace") or "")
+    _links = [v for v in (data.get("identity_links")
+                          or {}).values()
+              if isinstance(v, dict)]
     _linked = bool(_ns) and any(
-        v.get("canonical") == _ns
-        for v in (data.get("identity_links") or {}).values()
-        if isinstance(v, dict))
+        v.get("canonical") == _ns for v in _links)
+    _live_m = next((_live_stamp(v) for v in _links
+                    if v.get("canonical") == _ns
+                    and _live_stamp(v)), "")
     _bridge = _bridge_receipt(
         "devon_agent", _ns or "owner", stage, op_id=op_id,
         detail=detail, prev_hash=prev,
+        registry_canonical=_live_m,
         basis="operator_attested" if _linked else "local_only",
         at=round(time.time(), 3)) \
         if _ACTION_OK(stage) else {"ok": False}
@@ -844,17 +888,33 @@ def devon_agent(action: str = "status", owner: str = "",
                     return {"ok": True, "action": action,
                             "linked": True, "alias": True,
                             "canonical_namespace":
-                                links[ons]["canonical"]}
+                                links[ons]["canonical"],
+                            "bridge": _bridge_identity(
+                                "devon_agent",
+                                links[ons]["canonical"],
+                                registry_canonical=_live_stamp(
+                                    links[ons]),
+                                basis="operator_attested")}
                 for alias, v in links.items():
                     if v.get("canonical") == ons:
                         return {"ok": True, "action": action,
                                 "linked": True, "alias": False,
-                                "alias_namespace": alias}
+                                "alias_namespace": alias,
+                                "bridge": _bridge_identity(
+                                    "devon_agent", ons,
+                                    registry_canonical=
+                                    _live_stamp(v),
+                                    basis="operator_attested")}
                 return {"ok": True, "action": action,
                         "linked": False,
                         "bridge": _bridge_identity(
                             "devon_agent", ons)}
             if action == "link_begin":
+                if ":" in owner:
+                    return _err(
+                        "bad_input",
+                        "legacy owner must be a free name, "
+                        "not platform:sender")
                 host = str(target or "").strip()
                 if ":" not in host:
                     return _err("bad_input",
@@ -926,6 +986,12 @@ def devon_agent(action: str = "status", owner: str = "",
                                 "owner must be the host actor "
                                 "platform:sender")
                 legacy = str(target or "").strip()
+                if ":" in legacy:
+                    return _err(
+                        "bad_input",
+                        "legacy owner must be a free name, "
+                        "not platform:sender — chained "
+                        "platform-shaped legacies refuse")
                 if not legacy:
                     return _err("bad_input",
                                 "target must be the legacy owner")
@@ -979,10 +1045,43 @@ def devon_agent(action: str = "status", owner: str = "",
                     return _err("refused",
                                 "link code refused — attempts "
                                 "capped, code not echoed")
+                _stamp = _host_stamp(owner)
+                if _stamp.get("ambiguous"):
+                    return _err(
+                        "conflict",
+                        "registry_identity_conflict — host "
+                        "surface spellings resolve to two "
+                        "registry persons; nothing linked")
+                _m = _stamp.get("registry_canonical") or ""
+                _tomb = (store.get("stamp_tombstones")
+                         or {}).get(_m)
+                if _m and _tomb and _tomb != lns:
+                    return _err(
+                        "conflict",
+                        "registry_identity_conflict — this "
+                        "registry person was unlinked from "
+                        "another legacy owner; stamp "
+                        "transplant refused")
+                if _m and any(
+                        v.get("registry_canonical") == _m
+                        for v in links.values()
+                        if isinstance(v, dict)):
+                    return _err(
+                        "conflict",
+                        "registry_identity_conflict — this "
+                        "registry person is already linked "
+                        "to another legacy owner; nothing "
+                        "linked")
                 del chals[f"{lns}|{ons}"]
                 links[ons] = {"canonical": lns,
                               "proof": "operator_attested_code",
                               "linked_at": round(time.time(), 3)}
+                if _m:
+                    links[ons]["registry_canonical"] = _m
+                    links[ons]["registry_basis"] = \
+                        _stamp["registry_basis"]
+                    links[ons]["registry_surface_platform"] = \
+                        _stamp["registry_surface_platform"]
                 rec = _receipt(store, action,
                                {"namespace": lns}, op_id)
                 links[ons]["linked_receipt_len"] = len(
@@ -990,6 +1089,9 @@ def devon_agent(action: str = "status", owner: str = "",
                 _save(path, store)
                 return {"ok": True, "action": action,
                         "canonical_namespace": lns,
+                        "registry_canonical": _m,
+                        "bridge_basis": "registry_m" if _m
+                        else "operator_attested",
                         "receipt_hash": rec["receipt_hash"],
                         "note": "host actor now resolves to "
                                 "the legacy record; nothing "
@@ -1010,7 +1112,11 @@ def devon_agent(action: str = "status", owner: str = "",
                             "post-link activity exists — "
                             "unlink refused, manual dispute "
                             "protocol required")
-            canonical = links.pop(alias)["canonical"]
+            _popped = links.pop(alias)
+            canonical = _popped["canonical"]
+            if _popped.get("registry_canonical"):
+                store.setdefault("stamp_tombstones", {})[
+                    _popped["registry_canonical"]] = canonical
             _receipt(store, action, {"namespace": canonical},
                      op_id)
             _save(path, store)

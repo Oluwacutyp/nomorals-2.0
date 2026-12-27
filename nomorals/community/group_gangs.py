@@ -71,7 +71,10 @@ from typing import Any
 
 from ..core.cross_stack_bridge import (
     bridge_identity as _bridge_identity,
-    bridge_receipt as _bridge_receipt)
+    bridge_receipt as _bridge_receipt,
+    canon_platform as _bridge_canon_platform,
+    live_registry_canonical as _live_registry_canonical,
+    registry_stamp_for_surface as _registry_stamp)
 from ..core.ids import new_short_id
 from .group_conflict import (
     HQ_TIERS,
@@ -123,13 +126,7 @@ def canon_platform(platform: str) -> str:
     """One identity namespace per platform family: the
     telegram bot and the telegram userbot see the SAME user
     ids, so both spellings canon to ``telegram``."""
-    plat = str(platform or "").strip().lower()
-    if plat in ("telegram", "telegram-bot", "telegram-personal",
-                "telegram-userbot", "tg"):
-        return "telegram"
-    if plat in ("whatsapp", "wa"):
-        return "whatsapp"
-    return plat
+    return _bridge_canon_platform(platform)
 
 
 def group_platform(group_key: str) -> str:
@@ -156,9 +153,40 @@ class GangRegistry:
     per-group conflict organ."""
 
     def __init__(self, conflict: GroupConflict,
-                 path: str | Path) -> None:
+                 path: str | Path,
+                 registry: Any = None) -> None:
         self.conflict = conflict
         self.path = Path(path)
+        self._registry = registry
+
+    def bind_registry(self, registry: Any) -> "GangRegistry":
+        """Bind the member registry that stamps verified
+        ``m_`` canonicals at claim redeem.  Rebinding to a
+        different registry refuses loudly (guild pattern)."""
+        if self._registry is not None and registry is not None \
+                and self._registry is not registry:
+            raise GangRegistryError(
+                "gang registry already bound to another "
+                "member registry")
+        if registry is not None:
+            self._registry = registry
+        return self
+
+    def _stamp_for(self, platforms: dict) -> dict:
+        """Verified registry stamp over a roster entry's bound
+        surfaces: every surface that resolves must resolve to
+        the SAME canonical, else ambiguous (never a pick)."""
+        found = {}
+        for plat, local in (platforms or {}).items():
+            stamp = _registry_stamp(
+                self._registry, plat, local)
+            if stamp.get("ambiguous"):
+                return {"ambiguous": True}
+            if stamp.get("registry_canonical"):
+                found[stamp["registry_canonical"]] = stamp
+        if len(found) > 1:
+            return {"ambiguous": True}
+        return next(iter(found.values()), {})
 
     # ── persistence ──────────────────────────────────────
 
@@ -303,9 +331,30 @@ class GangRegistry:
             key in (r.get("roster") or {})
             and ((r["roster"][key].get("platforms") or {}))
             for r in data["gangs"].values())
+        stamps = {
+            str((r.get("roster") or {}).get(key, {}).get(
+                "registry_canonical"))
+            for r in data["gangs"].values()
+            if (r.get("roster") or {}).get(key, {}).get(
+                "registry_canonical")}
+        if len(stamps) > 1:
+            return {"ok": False,
+                    "reason": "registry_identity_conflict"}
+        stamped = next(iter(stamps), "")
+        # A redeem-time stamp counts only while the registry
+        # is bound and the canonical is still live there;
+        # unbound/dead degrades to roster_claim, never
+        # string-trusted.  A caller-passed canonical that
+        # contradicts the live stamp refuses by name.
+        live = _live_registry_canonical(
+            self._registry, stamped)
+        if registry_canonical and live and \
+                registry_canonical != live:
+            return {"ok": False,
+                    "reason": "registry_canonical_mismatch"}
         return _bridge_identity(
             "gang", key,
-            registry_canonical=registry_canonical,
+            registry_canonical=registry_canonical or live,
             basis="roster_claim" if bound else "local_only")
 
     def bridge_receipt(self, person: str, action: str, *,
@@ -322,7 +371,7 @@ class GangRegistry:
         key = self.resolve_person(person, data)
         return _bridge_receipt(
             "gang", key, action, op_id=op_id, detail=detail,
-            registry_canonical=registry_canonical,
+            registry_canonical=ident["registry_canonical"],
             basis=ident["basis"]
             if ident["basis"] != "registry_m" else "local_only")
 
@@ -1529,8 +1578,41 @@ class GangRegistry:
                     return {"ok": False,
                             "reason": "binding_conflict",
                             "bound": False, "person": person}
+        # Registry stamp at redeem: the redeemer's surface
+        # (plus every already-bound surface) must resolve to
+        # one verified m_ or none.  Two different canonicals
+        # = binding two registry persons: refuse, code spent
+        # is NOT consumed silently — it is already popped, so
+        # name it and bind nothing.  Same m_ already stamped
+        # on another roster person also refuses (one m_, one
+        # gang person).
+        _platforms = dict(roster_entry.get("platforms") or {})
+        _platforms[plat] = str(local_id)
+        _stamp = self._stamp_for(_platforms)
+        if _stamp.get("ambiguous"):
+            self._save(data)
+            return {"ok": False,
+                    "reason": "registry_identity_conflict",
+                    "bound": False, "person": person}
+        _m = _stamp.get("registry_canonical") or ""
+        if _m:
+            for _rec in data["gangs"].values():
+                for _key, _entry in (_rec.get("roster")
+                                     or {}).items():
+                    if _key != person and _entry.get(
+                            "registry_canonical") == _m:
+                        self._save(data)
+                        return {"ok": False,
+                                "reason":
+                                    "registry_identity_conflict",
+                                "bound": False,
+                                "person": person}
         roster_entry.setdefault("platforms", {})[plat] = str(
             local_id)
+        if _m:
+            roster_entry["registry_canonical"] = _m
+            roster_entry["registry_basis"] = \
+                _stamp["registry_basis"]
         if name and not roster_entry.get("name"):
             roster_entry["name"] = str(name)
         if username and not roster_entry.get("username"):

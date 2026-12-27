@@ -104,6 +104,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Protocol
 
+from ..core.cross_stack_bridge import (
+    canon_platform as _bridge_canon_platform)
+
 __all__ = [
     "ACTIVITY_KINDS",
     "BotApiLimitedRosterAdapter",
@@ -681,14 +684,9 @@ def _row_fields(row: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _canon_platform(platform: Any) -> str:
-    plat = str(platform or "unknown").strip().lower() \
-        or "unknown"
-    if plat in ("telegram", "telegram-bot", "telegram-personal",
-                "telegram-userbot", "telegram_bot", "tg"):
-        return "telegram"
-    if plat in ("whatsapp", "wa"):
-        return "whatsapp"
-    return plat
+    # The one spelling union lives in core/cross_stack_bridge
+    # so gang/guild/septorch/devon/registry can never drift.
+    return _bridge_canon_platform(platform) or "unknown"
 
 
 #: Closed phone-provenance vocabulary.  A stored phone HMAC is
@@ -1148,6 +1146,27 @@ class MemberRegistry:
         with :meth:`verify_canonical_proof`."""
         canonical = self._surface_canonical(platform, user_id)
         return f"registry:{canonical}" if canonical else ""
+
+    def canonical_live(self, canonical: str) -> str:
+        """Live canonical for a stamped ``m_`` id, or ``""``.
+
+        Follows ``merged_into`` to the successor (same person,
+        new canonical); unknown/malformed/cyclic -> ``""``.
+        Read-only; creates nothing.  This is the re-check
+        cross-stack stamps run while a registry is bound, so
+        a stamp for a person merged away follows them instead
+        of pointing at a dead id — and a forged stamp for a
+        nonexistent id never counts."""
+        text = str(canonical or "").strip()
+        if not text.startswith("m_") or len(text) < 6:
+            return ""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT canonical_id FROM identities"
+                " WHERE canonical_id=?", (text,)).fetchone()
+            if row is None:
+                return ""
+            return self._follow_merged(text)
 
     def verify_canonical_proof(self, proof: str,
                                surfaces) -> dict[str, Any]:
@@ -3456,20 +3475,12 @@ CREATE TABLE IF NOT EXISTS runtime_group_state (
     updated_at REAL NOT NULL);
 """
 
-_PLATFORM_ALIASES = {
-    "tg": "telegram", "telegram": "telegram",
-    "telegram_bot": "telegram", "telegram_user": "telegram",
-    "mtproto": "telegram",
-    "wa": "whatsapp", "whatsapp": "whatsapp",
-    "baileys": "whatsapp",
-    "discord": "discord",
-}
-_KNOWN_PLATFORMS = frozenset(_PLATFORM_ALIASES.values())
+_KNOWN_PLATFORMS = frozenset(
+    {"telegram", "whatsapp", "discord"})
 
 
 def _norm_platform(value: Any) -> str:
-    raw = str(value or "").strip().lower()
-    return _PLATFORM_ALIASES.get(raw, raw)
+    return _bridge_canon_platform(value)
 
 
 def _event_get(event: Any, *names: str) -> Any:

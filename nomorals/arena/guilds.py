@@ -102,7 +102,9 @@ from typing import Any
 from ..community.group_economy import canonical_member_key
 from ..core.cross_stack_bridge import (
     bridge_identity as _bridge_identity,
-    bridge_receipt as _bridge_receipt)
+    bridge_receipt as _bridge_receipt,
+    canon_platform as _canon_platform,
+    live_registry_canonical as _live_registry_canonical)
 from .empire import format_big, redact_phones, safe_name
 from .festival import generate_world_map
 from .menus import Menu, MenuAction, render_numbered, render_telegram, render_whatsapp
@@ -490,7 +492,7 @@ class GuildHall:
             return ("whatsapp", key[len("lid:"):] + "@lid")
         if ":" in key:
             plat, local = key.split(":", 1)
-            return (plat, local)
+            return (_canon_platform(plat), local)
         if key.isdigit():
             return ("whatsapp", key)
         return ("", key)
@@ -720,7 +722,12 @@ class GuildHall:
                 proof = str(v.get("proof") or "")
                 if self._registry is not None and \
                         proof.startswith("registry:m_"):
-                    reg = proof[len("registry:"):]
+                    # Live re-check: a canonical merged away
+                    # follows to its successor; a dead/forged
+                    # stamp degrades to tenant_link.
+                    reg = _live_registry_canonical(
+                        self._registry,
+                        proof[len("registry:"):])
         return _bridge_identity(
             "guild", f"{tenant}|{ck}",
             registry_canonical=reg,
