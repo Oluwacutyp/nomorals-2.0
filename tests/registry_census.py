@@ -425,6 +425,14 @@ CONTROL_COMMAND_CENSUS = 1330
 #: pres/referendum/impeach/debate).
 PUBLIC_COMMAND_CENSUS = 874
 
+#: ``nm`` CLI census: len(command_index()) top-level commands and
+#: total aliases in CLI_ALIASES (nomorals/cmdline/parser.py), measured
+#: 2026-12-27 exact tree 68f51274. Pinned here so the SUITE_RUNTIME
+#: claim "258 commands / 131 aliases — pinned" is true; the stale
+#: gate derives both from the parser AST.
+CLI_COMMAND_CENSUS = 258
+CLI_ALIAS_CENSUS = 131
+
 #: Storage schema: max migration version / len(MIGRATIONS).
 SCHEMA_VERSION = 97
 MIGRATION_CENSUS = 97
@@ -446,6 +454,8 @@ __all__ = [
     "SCHEMA_HANDLER_CEILING",
     "CONTROL_COMMAND_CENSUS",
     "PUBLIC_COMMAND_CENSUS",
+    "CLI_COMMAND_CENSUS",
+    "CLI_ALIAS_CENSUS",
     "SCHEMA_VERSION",
     "MIGRATION_CENSUS",
     "REAL_TABLE_CENSUS",

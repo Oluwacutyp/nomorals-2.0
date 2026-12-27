@@ -3,22 +3,22 @@
 ## Runner (Reliability Batch A)
 
 The canonical runner is **pytest** over `tests/`, sharded
-deterministically by file in CI (8 shards per Python version). `unittest discover` only
+deterministically by file in CI (8 shards per Python version; Python 3.11 and Python 3.12). `unittest discover` only
 executed `TestCase` classes and silently never ran ~15k collected
 plain-function tests; pytest executes both populations, and each CI
 shard records its executed-vs-collected counts.
 
 ## Current measured shape
 
-- **Date:** 2026-12-27, exact tree main `511996fd`
-- **Census re-measured** at main `511996fd` (full recursive tree 10,662 entries, every `.py` blob sha-verified; 18 large blobs REST-fetched after GraphQL truncation).
-- **Test files:** 3,583 (`tests/test_*.py`)
-- **Test functions:** 72,037 test functions (`def test_` in
+- **Date:** 2026-12-27, exact tree main `68f51274`
+- **Census re-measured** at main `68f51274` (full recursive tree 10,729 entries, every `.py` blob sha-verified; 18 large blobs REST-fetched after GraphQL truncation).
+- **Test files:** 3,584 (`tests/test_*.py`)
+- **Test functions:** 72,046 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo :** 3,563,090 non-blank, non-comment lines across 8,026 files (2,385,135 lines in `nomorals/` across 4,401 files)
+- **Python in repo :** 3,564,787 non-blank, non-comment lines across 8,027 files (2,386,213 lines in `nomorals/` across 4,401 files)
 - **Tool census:** 1223 tools (measured exact tree 2026-12-27
   duplicates/hash `c3deb4b6` + graph pins `58036634` + merge_gate wiring): 1223 names, 0 failed
   modules, 84 needs-brain; 258 `nm` CLI
@@ -318,5 +318,5 @@ executed 66,656, passed 66,656, failed 0, errors 0,
 skipped 1,091.** Recorded green at wave-80 tree; live proof
 with Stephanie still owed (WA buttons tap, sparks, arena).
 
-Census 72,037 test functions / 3,583 test files; commands 1330
+Census 72,046 test functions / 3,584 test files; commands 1330
 (874 public), parity missing 0.

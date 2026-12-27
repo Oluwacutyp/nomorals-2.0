@@ -47,7 +47,7 @@ Legend (ARCHITECTURE.md §12, verbatim): ✅ implemented & tested · 🟡 implem
 status, not a claim that the full suite has been run green — a full sharded
 pytest run is still owed (see [`docs/SUITE_RUNTIME.md`](docs/SUITE_RUNTIME.md)).
 
-**72,044 test functions across 3,584 test files** (measured 2026-12-27 exact-tree recount on main 511996fd); `grep -rhE '^\\s*(async )?def test_' tests | wc -l`;
+**72,046 test functions across 3,584 test files** (measured 2026-12-27 exact-tree recount on main 68f51274); `grep -rhE '^\\s*(async )?def test_' tests | wc -l`;
 `tests/test_stale_numbers.py` re-derives this and every other count
 quoted here, so a stale number fails the suite). `python3 -m pytest tests`
 — the suite runs offline by default (network calls are mocked); see `tests/taxonomy.py` for the unit/integration/live tier map and the `NM_RUN_INTEGRATION=1` gate for live tests. Suite shape is recorded in [`docs/SUITE_RUNTIME.md`](docs/SUITE_RUNTIME.md).
@@ -229,7 +229,7 @@ backups.
 ## Honest status
 
 This is a working system — past the 100,000-line target it was designed
-around. 3,563,090 non-blank, non-comment lines of Python across 8,026 files (2,385,135 lines in `nomorals/` across 4,401 files), with 72,044 test functions in 3,584 test files. Measured 2026-12-27 exact tree main 511996fd with
+around. 3,564,787 non-blank, non-comment lines of Python across 8,027 files (2,386,213 lines in `nomorals/` across 4,401 files), with 72,046 test functions in 3,584 test files. Measured 2026-12-27 exact tree main 68f51274 with
 `scripts/count_lines.py` (non-blank, non-comment lines — the method
 `scripts/count_claims.py` uses; the older 2,381,223 figure counted blank
 lines and comments too, so the two numbers are not comparable).
@@ -256,7 +256,7 @@ See [`ROADMAP.md`](ROADMAP.md).
 ## Development
 
 ```bash
-python3 -m pytest tests            # 72,044 test functions (measured 2026-12-27 exact-tree recount main 511996fd); full run still owed, see docs/SUITE_RUNTIME.md)
+python3 -m pytest tests            # 72,046 test functions (measured 2026-12-27 exact-tree recount main 68f51274); full run still owed, see docs/SUITE_RUNTIME.md)
 python3 -m nomorals doctor                   # environment report
 ```
 
