@@ -37,7 +37,10 @@ import secrets as _secrets_mod
 import json
 import logging
 import re
+import fcntl
+import os
 import threading
+from pathlib import Path
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -49,11 +52,20 @@ from .failures import record_failure
 
 _log = logging.getLogger(__name__)
 
-#: Process secret for parked-job scope labels: HMAC, not a
-#: bare hash of a low-entropy phone/chat id (dictionary
-#: reversible in job snapshots). Labels only need in-process
-#: equality; the registry is process-wide.
-_SCOPE_SECRET = _secrets_mod.token_bytes(32)
+#: Secret for parked-job scope labels: HMAC, not a bare
+#: hash of a low-entropy phone/chat id (dictionary
+#: reversible in job snapshots). Default process-random
+#: (labels need only in-process equality). When a notice
+#: store is configured (NM_CORE_JOBS_NOTICE_STORE), the
+#: secret must survive restart or persisted scoped-notice
+#: keys would never match a post-restart harvest: then
+#: NM_CORE_JOBS_SCOPE_SECRET wins, else a 0600 sidecar
+#: beside the store is created once and reused. The
+#: secret value is never logged or rendered.
+_SCOPE_SECRET_CACHE: dict = {}
+_NOTICE_STORE_LOADED: set = set()
+_NOTICE_STORE_CURRENT: list = []
+_SCOPE_SECRET_LOCK = threading.Lock()
 #: Expired legacy/unscoped parked-job notices awaiting the
 #: console operator (metadata only, never result/args).
 #: Process-local and capped: if no console turn ever drains
@@ -71,9 +83,379 @@ _EXPIRED_NOTICES_DROPPED = 0
 _SCOPED_NOTICES: dict[tuple, list[dict[str, Any]]] = {}
 _SCOPED_NOTICES_DROPPED: dict[tuple, int] = {}
 _SCOPED_NOTICES_SCOPES_CAP = 256
+#: Host-stamped person_id shape (gateway identity store).
+#: Anything else is not a person scope: fall back to the
+#: sender scope rather than minting scope from garbage.
+_PERSON_ID_RE = re.compile(
+    r"[A-Za-z0-9][A-Za-z0-9_.:-]{2,127}\Z")
 
 #: Shared/anonymous sender ids are never a person (ux_host).
 _SHARED_SENDER_IDS = frozenset({"1087968824", "136817688"})
+
+
+def _notice_store_path() -> str:
+    raw = str(os.environ.get(
+        "NM_CORE_JOBS_NOTICE_STORE") or "").strip()
+    if not raw:
+        return ""
+    try:
+        return str(Path(raw).expanduser().resolve())
+    except OSError:
+        return raw
+
+
+def _write_all(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    while view:
+        written = os.write(fd, view)
+        view = view[written:]
+
+
+def _fsync_dir(path: str) -> None:
+    try:
+        fd = os.open(str(Path(path).parent), os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
+class _StoreLock:
+    """Cross-process flock for notice store RMW sections."""
+
+    def __init__(self, store: str):
+        self.store = store
+        self.fd = None
+
+    def __enter__(self):
+        if self.store:
+            try:
+                Path(self.store).parent.mkdir(
+                    parents=True, exist_ok=True)
+                self.fd = os.open(
+                    self.store + ".lock",
+                    os.O_WRONLY | os.O_CREAT, 0o600)
+                fcntl.flock(self.fd, fcntl.LOCK_EX)
+            except OSError as e:
+                record_failure("tool_loop.notice_lock", e)
+                if self.fd is not None:
+                    os.close(self.fd)
+                    self.fd = None
+        return self
+
+    def __exit__(self, *exc):
+        if self.fd is not None:
+            try:
+                fcntl.flock(self.fd, fcntl.LOCK_UN)
+            finally:
+                os.close(self.fd)
+        return False
+
+
+def _scope_secret() -> bytes:
+    store = _notice_store_path()
+    env_secret = str(os.environ.get(
+        "NM_CORE_JOBS_SCOPE_SECRET") or "")
+    cache_key = (store, hashlib.sha256(
+        env_secret.encode()).hexdigest() if env_secret
+        else "")
+    with _SCOPE_SECRET_LOCK:
+        cached = _SCOPE_SECRET_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+        if env_secret:
+            if len(env_secret) < 16:
+                record_failure(
+                    "tool_loop.scope_secret",
+                    ValueError(
+                        "NM_CORE_JOBS_SCOPE_SECRET short; "
+                        "entropy is operator's to supply"))
+            secret = hashlib.sha256(
+                ("parked-scope-secret:" + env_secret)
+                .encode()).digest()
+        elif store:
+            secret = _load_or_create_scope_secret(store)
+        else:
+            secret = _secrets_mod.token_bytes(32)
+        _SCOPE_SECRET_CACHE[cache_key] = secret
+        return secret
+
+
+def _read_sidecar(sidecar: str) -> bytes | None:
+    try:
+        fd = os.open(sidecar, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if st.st_mode & 0o077:
+            os.fchmod(fd, 0o600)
+        raw = os.read(fd, 128)
+    finally:
+        os.close(fd)
+    return raw if len(raw) >= 32 else None
+
+
+def _load_or_create_scope_secret(store: str) -> bytes:
+    sidecar = store + ".scope-secret"
+    existing = _read_sidecar(sidecar)
+    if existing is not None:
+        return existing[:64]
+    # Empty/short/symlink sidecar: quarantine (never
+    # follow, never silently keep minting fresh secrets
+    # each restart) then create under flock.
+    with _StoreLock(store):
+        existing = _read_sidecar(sidecar)
+        if existing is not None:
+            return existing[:64]
+        try:
+            if os.path.lexists(sidecar):
+                os.rename(sidecar, sidecar + ".bad-"
+                          + uuid.uuid4().hex[:8])
+        except OSError as e:
+            record_failure("tool_loop.scope_secret", e)
+            return _secrets_mod.token_bytes(32)
+        secret = _secrets_mod.token_bytes(32)
+        try:
+            Path(store).parent.mkdir(
+                parents=True, exist_ok=True)
+            fd = os.open(sidecar,
+                         os.O_WRONLY | os.O_CREAT
+                         | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            try:
+                _write_all(fd, secret)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            _fsync_dir(sidecar)
+            return secret
+        except OSError as e:
+            record_failure("tool_loop.scope_secret", e)
+            # Another creator may have won outside the
+            # lock: wait briefly for its write to land
+            # rather than diverging with our own secret.
+            for _ in range(50):
+                existing = _read_sidecar(sidecar)
+                if existing is not None:
+                    return existing[:64]
+                time.sleep(0.02)
+            return secret
+
+
+def _clean_notice(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    age = raw.get("age_s")
+    if age is not None and (not isinstance(age, (int, float))
+                            or age != age
+                            or abs(age) == float("inf")
+                            or age < 0):
+        return None
+    return {"id": str(raw.get("id") or "")[:128],
+            "tool": str(raw.get("tool") or "")[:128],
+            "status": str(raw.get("status") or "")[:64],
+            "age_s": age,
+            "outcome_unknown": bool(
+                raw.get("outcome_unknown"))}
+
+
+def _load_notice_store(force: bool = False) -> None:
+    """Load persisted notices for the configured store.
+
+    Caller holds _EXPIRED_NOTICES_LOCK. Switching store
+    path isolates queues (previous store's notices never
+    merge into or drain under the new store). Corrupt
+    store is preserved aside and queues start empty
+    with the failure named; a failed quarantine leaves
+    the file and the next persist refuses to overwrite
+    it (see _persist_notice_store). Entries are
+    re-validated and re-capped, cap losses counted into
+    dropped markers, dropped-only markers preserved.
+    """
+    global _EXPIRED_NOTICES_DROPPED
+    store = _notice_store_path()
+    if not store:
+        return
+    if _NOTICE_STORE_CURRENT != [store]:
+        _EXPIRED_NOTICES.clear()
+        _SCOPED_NOTICES.clear()
+        _SCOPED_NOTICES_DROPPED.clear()
+        _EXPIRED_NOTICES_DROPPED = 0
+        _NOTICE_STORE_CURRENT[:] = [store]
+        _NOTICE_STORE_LOADED.discard(store)
+    if store in _NOTICE_STORE_LOADED and not force:
+        return
+    _NOTICE_STORE_LOADED.add(store)
+    try:
+        fd = os.open(store, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return
+    except OSError as e:
+        record_failure("tool_loop.notice_store_load", e)
+        _NOTICE_STORE_LOADED.discard(store)
+        return
+    try:
+        st = os.fstat(fd)
+        if st.st_size > 1_000_000:
+            raise ValueError("notice store oversize")
+        raw = b""
+        while len(raw) <= 1_000_000:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            raw += chunk
+    except Exception as e:
+        record_failure("tool_loop.notice_store_load", e)
+        _NOTICE_STORE_LOADED.discard(store)
+        return
+    finally:
+        os.close(fd)
+    try:
+        data = json.loads(raw.decode("utf-8"))
+        if not isinstance(data, dict) \
+                or data.get("schema") != 1:
+            raise ValueError("notice store schema")
+        legacy_raw = data.get("legacy") or []
+        scoped_raw = data.get("scoped") or {}
+        dropped_raw = data.get("scoped_dropped") or {}
+        if not isinstance(legacy_raw, list) \
+                or not isinstance(scoped_raw, dict) \
+                or not isinstance(dropped_raw, dict) \
+                or any(not isinstance(v, list)
+                       for v in scoped_raw.values()):
+            raise ValueError("notice store shape")
+        legacy = [n for n in (_clean_notice(x)
+                              for x in legacy_raw) if n]
+        scoped = {}
+        for key_str, queue_raw in scoped_raw.items():
+            parts = str(key_str).split(".")
+            if len(parts) != 3 or any(
+                    not re.fullmatch(r"[0-9a-f]{64}", part)
+                    for part in parts):
+                continue
+            scoped[tuple(parts)] = [
+                n for n in (_clean_notice(x)
+                            for x in queue_raw) if n]
+    except Exception as e:
+        record_failure("tool_loop.notice_store_corrupt", e)
+        try:
+            os.rename(store, store + ".corrupt-"
+                      + uuid.uuid4().hex[:8])
+            _fsync_dir(store)
+        except OSError:
+            # Corrupt file still in place: persist must
+            # not overwrite it silently.
+            _NOTICE_STORE_LOADED.discard(store)
+            _NOTICE_STORE_CURRENT[:] = [store + ":corrupt"]
+        return
+    if force:
+        # Disk is authoritative under the store lock
+        # (multi-process drain/enqueue sync).
+        _EXPIRED_NOTICES.clear()
+        _SCOPED_NOTICES.clear()
+        _SCOPED_NOTICES_DROPPED.clear()
+        _EXPIRED_NOTICES_DROPPED = 0
+    seen = {n["id"] for n in _EXPIRED_NOTICES}
+    merged = list(_EXPIRED_NOTICES) + [
+        n for n in legacy if n["id"] not in seen]
+    overflow = len(merged) - _EXPIRED_NOTICES_CAP
+    if overflow > 0:
+        _EXPIRED_NOTICES_DROPPED += overflow
+        merged = merged[overflow:]
+    _EXPIRED_NOTICES[:] = merged
+    dropped = data.get("legacy_dropped")
+    if isinstance(dropped, int) and dropped > 0 \
+            and not force:
+        _EXPIRED_NOTICES_DROPPED += dropped
+    elif isinstance(dropped, int) and dropped > 0:
+        _EXPIRED_NOTICES_DROPPED = dropped
+    for key, queue in scoped.items():
+        if key not in _SCOPED_NOTICES and len(
+                _SCOPED_NOTICES) >= _SCOPED_NOTICES_SCOPES_CAP:
+            record_failure(
+                "tool_loop.notice_store_load",
+                RuntimeError(
+                    "scoped notice scope cap on load; "
+                    f"{len(queue)} notice(s) dropped"))
+            continue
+        existing_q = _SCOPED_NOTICES.setdefault(key, [])
+        qseen = {n["id"] for n in existing_q}
+        merged_q = existing_q + [
+            n for n in queue if n["id"] not in qseen]
+        qoverflow = len(merged_q) - _EXPIRED_NOTICES_CAP
+        if qoverflow > 0:
+            _SCOPED_NOTICES_DROPPED[key] = (
+                _SCOPED_NOTICES_DROPPED.get(key, 0)
+                + qoverflow)
+            merged_q = merged_q[qoverflow:]
+        _SCOPED_NOTICES[key] = merged_q
+        d = dropped_raw.get(".".join(key))
+        if isinstance(d, int) and d > 0:
+            _SCOPED_NOTICES_DROPPED[key] = (
+                d if force else
+                _SCOPED_NOTICES_DROPPED.get(key, 0) + d)
+    # Dropped-only markers survive load.
+    for key_str, d in dropped_raw.items():
+        parts = str(key_str).split(".")
+        if len(parts) == 3 and isinstance(d, int) and d > 0 \
+                and all(re.fullmatch(r"[0-9a-f]{64}", part)
+                        for part in parts):
+            key = tuple(parts)
+            if key not in _SCOPED_NOTICES and len(
+                    _SCOPED_NOTICES) < _SCOPED_NOTICES_SCOPES_CAP:
+                _SCOPED_NOTICES[key] = []
+                _SCOPED_NOTICES_DROPPED[key] = d
+
+
+def _persist_notice_store() -> bool:
+    """Atomically persist notice queues (0600).
+
+    Caller holds _EXPIRED_NOTICES_LOCK. No store
+    configured = process-local queues (named default,
+    no surprise writes). Persist failure is named and
+    the in-memory queues stay authoritative this run.
+    """
+    store = _notice_store_path()
+    if not store:
+        return True
+    if _NOTICE_STORE_CURRENT == [store + ":corrupt"]:
+        record_failure(
+            "tool_loop.notice_store_persist",
+            RuntimeError(
+                "corrupt notice store not quarantined; "
+                "refusing to overwrite"))
+        return False
+    data = {
+        "schema": 1,
+        "legacy": list(_EXPIRED_NOTICES),
+        "legacy_dropped": _EXPIRED_NOTICES_DROPPED,
+        "scoped": {".".join(k): list(v)
+                   for k, v in _SCOPED_NOTICES.items()},
+        "scoped_dropped": {".".join(k): v for k, v in
+                           _SCOPED_NOTICES_DROPPED.items()},
+    }
+    tmp = store + ".tmp-" + uuid.uuid4().hex[:8]
+    try:
+        Path(store).parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT
+                     | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try:
+            _write_all(fd, json.dumps(data).encode("utf-8"))
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, store)
+        _fsync_dir(store)
+        return True
+    except OSError as e:
+        record_failure("tool_loop.notice_store_persist", e)
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        return False
 
 
 @dataclass
@@ -825,7 +1207,7 @@ class ToolCallingLoop:
     @staticmethod
     def _scope_hash(kind: str, value: Any) -> str:
         return _hmac.new(
-            _SCOPE_SECRET,
+            _scope_secret(),
             f"parked-scope:{kind}:{value or ''}".encode(),
             hashlib.sha256).hexdigest()
 
@@ -861,10 +1243,22 @@ class ToolCallingLoop:
         console turn harvests on the next. Without the
         host assertion, or in a group/channel kind, no
         operator scope is minted. Console scope never
-        merges with the owner's WhatsApp/Telegram scope
-        (person_id scope preference owed, named). Actor
-        tier flips for the same person, so it never scopes
-        a real chat+sender job.
+        merges with the owner's WhatsApp/Telegram scope.
+        Actor tier flips for the same person, so it never
+        scopes a real chat+sender job.
+
+        Person preference: a host-stamped ``person_id``
+        (gateway identity store; brain copies it into
+        loop_ctx, forged meta is stripped upstream)
+        replaces the sender component, so the same person
+        keeps one scope when their sender form changes
+        (LID vs phone JID) inside the same chat. Chat
+        still binds exactly: person scope never harvests
+        across chats, and console operator scope is
+        unchanged (never merged with a person scope).
+        Malformed person_id falls back to sender scope.
+        Harvest dual-collects the legacy sender scope so
+        jobs parked before person_id existed still land.
         """
         try:
             from ...core.correlation import current_correlation
@@ -917,13 +1311,77 @@ class ToolCallingLoop:
                     "chat_scope": "unscoped",
                     "sender_scope": "unscoped",
                     "actor_scope": "unscoped"}
+        person = ctx.get("person_id")
+        if isinstance(person, str) \
+                and _PERSON_ID_RE.match(person.strip()) \
+                and person.strip() not in _SHARED_SENDER_IDS:
+            sender_label = f"person:{person.strip()}"
+        else:
+            sender_label = f"{platform}:{sender}"
+        # Audience binds: a job parked in a private
+        # context must not harvest into a group audience
+        # (kind/private flip or chat_key reuse).
+        audience = ctx.get("_audience_label")
+        if audience is None:
+            private = ctx.get("private_audience")
+            audience = (
+                f"{kind or 'unknown'}:"
+                f"{'private' if private is True else 'shared' if private is False else 'unknown'}")
+        chat_label = f"{platform}:{chat}:{audience}" \
+            if audience else f"{platform}:{chat}"
         return {"owner": "loop", "run_id": run_id,
                 "chat_scope": self._scope_hash(
-                    "chat", f"{platform}:{chat}"),
+                    "chat", chat_label),
                 "sender_scope": self._scope_hash(
-                    "sender", f"{platform}:{sender}"),
+                    "sender", sender_label),
                 "actor_scope": self._scope_hash(
                     "actor", "")}
+
+    def _scope_variants(
+            self, actor: str = "",
+            loop_ctx: dict[str, Any] | None = None,
+            ) -> list[dict[str, str]]:
+        """Primary scope + legacy sender-scope variant.
+
+        When person preference changed the sender
+        component, jobs/notices parked under the plain
+        platform:sender scope must still harvest/drain
+        on this turn (same chat, same sender — the
+        variant is derived from this turn's own sender,
+        never from a claim about another person).
+        """
+        primary = self._job_labels(actor, loop_ctx)
+        variants = [primary]
+        ctx = dict(loop_ctx or {})
+        # Legacy dual-collect only in a private audience:
+        # a group turn never collects pre-person-scope
+        # jobs/notices (shared/recycled sender guard).
+        private = (
+            ctx.get("private_audience") is True
+            or str(ctx.get("chat_kind") or "").strip()
+            .lower() in {"dm", "private"})
+        if ctx.get("person_id") and private:
+            legacy_ctx = dict(ctx, person_id="")
+            legacy = self._job_labels(actor, legacy_ctx)
+            if legacy != primary \
+                    and legacy["chat_scope"] != "unscoped":
+                variants.append(legacy)
+        if private:
+            # Pre-audience-binding labels (same chat and
+            # sender/person, no audience component).
+            old_ctx = dict(ctx, _audience_label="")
+            old = self._job_labels(actor, old_ctx)
+            if old not in variants \
+                    and old["chat_scope"] != "unscoped":
+                variants.append(old)
+            if ctx.get("person_id"):
+                old_legacy = self._job_labels(
+                    actor, dict(old_ctx, person_id=""))
+                if old_legacy not in variants \
+                        and old_legacy["chat_scope"] \
+                        != "unscoped":
+                    variants.append(old_legacy)
+        return variants
 
     @staticmethod
     def _ttl_or_zero(fn_name: str) -> float:
@@ -1039,12 +1497,14 @@ class ToolCallingLoop:
                 if legacy_notices:
                     global _EXPIRED_NOTICES_DROPPED
                     with _EXPIRED_NOTICES_LOCK:
+                        _load_notice_store()
                         _EXPIRED_NOTICES.extend(legacy_notices)
                         overflow = (len(_EXPIRED_NOTICES)
                                     - _EXPIRED_NOTICES_CAP)
                         if overflow > 0:
                             _EXPIRED_NOTICES_DROPPED += overflow
                             del _EXPIRED_NOTICES[:overflow]
+                        _persist_notice_store()
             if scoped_ttl > 0:
                 dropped = expire(ttl_s=scoped_ttl,
                                  predicate=_scoped,
@@ -1060,6 +1520,7 @@ class ToolCallingLoop:
                                "actor_scope"):
                         n.pop(_h, None)
                     with _EXPIRED_NOTICES_LOCK:
+                        _load_notice_store()
                         if (key not in _SCOPED_NOTICES
                                 and len(_SCOPED_NOTICES)
                                 >= _SCOPED_NOTICES_SCOPES_CAP):
@@ -1088,6 +1549,7 @@ class ToolCallingLoop:
                                 _SCOPED_NOTICES_DROPPED.get(
                                     key, 0) + overflow)
                             del queue[:overflow]
+                        _persist_notice_store()
             # Collected legacy/unscoped: silent retention
             # at the scoped horizon (already surfaced),
             # independent of the scoped TTL switch.
@@ -1141,7 +1603,11 @@ class ToolCallingLoop:
         scoped harvest drains only its own scope queue.
         """
         global _EXPIRED_NOTICES_DROPPED
-        with _EXPIRED_NOTICES_LOCK:
+        store = _notice_store_path()
+        with _StoreLock(store), _EXPIRED_NOTICES_LOCK:
+            # Disk authoritative when a store is set:
+            # another process may have drained/enqueued.
+            _load_notice_store(force=bool(store))
             if scope is None:
                 notices = list(_EXPIRED_NOTICES)
                 _EXPIRED_NOTICES.clear()
@@ -1153,6 +1619,23 @@ class ToolCallingLoop:
                        scope.get("actor_scope"))
                 notices = _SCOPED_NOTICES.pop(key, [])
                 dropped = _SCOPED_NOTICES_DROPPED.pop(key, 0)
+            if (notices or dropped) and store \
+                    and not _persist_notice_store():
+                # Withhold delivery: returning notices
+                # whose removal did not persist would
+                # redeliver them after restart. Requeue
+                # in memory; a later drain retries.
+                if scope is None:
+                    _EXPIRED_NOTICES[:0] = notices
+                    _EXPIRED_NOTICES_DROPPED += dropped
+                else:
+                    _SCOPED_NOTICES.setdefault(
+                        key, [])[:0] = notices
+                    if dropped:
+                        _SCOPED_NOTICES_DROPPED[key] = (
+                            _SCOPED_NOTICES_DROPPED.get(
+                                key, 0) + dropped)
+                return []
         out = []
         if dropped:
             out.append(_ExpiredNotice(
@@ -1192,26 +1675,37 @@ class ToolCallingLoop:
         surface only to the console operator scope.
         """
         self._expire_legacy_parked()
-        scope = self._job_labels(actor, loop_ctx)
+        variants = self._scope_variants(actor, loop_ctx)
+        scope = variants[0]
         if scope["chat_scope"] == "unscoped":
             return []
         out = []
-        for job in self._jobs.collect_ready(labels={
-                "owner": "loop",
-                "chat_scope": scope["chat_scope"],
-                "sender_scope": scope["sender_scope"],
-                "actor_scope": scope["actor_scope"]}):
-            labels = getattr(job, "labels", {}) or {}
-            if any(labels.get(k) != scope[k] for k in (
-                    "chat_scope", "sender_scope",
-                    "actor_scope")):
-                continue
-            out.append(job)
+        seen_ids: set = set()
+        for variant in variants:
+            for job in self._jobs.collect_ready(labels={
+                    "owner": "loop",
+                    "chat_scope": variant["chat_scope"],
+                    "sender_scope": variant["sender_scope"],
+                    "actor_scope": variant["actor_scope"]}):
+                labels = getattr(job, "labels", {}) or {}
+                if any(labels.get(k) != variant[k] for k in (
+                        "chat_scope", "sender_scope",
+                        "actor_scope")):
+                    continue
+                job_id = getattr(job, "id", None)
+                if job_id in seen_ids:
+                    continue
+                seen_ids.add(job_id)
+                out.append(job)
         # Drain notices only after collect succeeds, so a
         # collect failure cannot eat them (breaker).
-        # Scoped notices go to the exact owning scope;
+        # Scoped notices go to the exact owning scope
+        # (person primary + legacy sender variant);
         # legacy notices only to the console seat.
-        drained = self._drain_expired_notices(scope)
+        drained = []
+        for scope in variants:
+            drained.extend(
+                self._drain_expired_notices(scope))
         if self._is_console_seat(loop_ctx):
             drained = self._drain_expired_notices() + drained
         return drained + out
