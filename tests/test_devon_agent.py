@@ -63,7 +63,7 @@ class DevonAgentTest(unittest.TestCase):
                           scope="group")
         texts = [m["text"] for m in group["memories"]]
         self.assertEqual(texts, ["shared thing"])
-        self.assertEqual(group["hidden_private"], 1)
+        self.assertEqual(group["hidden_private"], 0)  # no count leak
 
     def test_memory_owner_bound(self):
         self.call(action="remember", owner="anu", text="mine")
@@ -316,6 +316,48 @@ class DevonAgentTest(unittest.TestCase):
         dm = self.call(action="measure", owner="anu")
         self.assertEqual(dm["owner_store"]["memories"], 2)
         self.assertEqual(a["memory"]["id"], 1)
+
+
+    def test_forget_tombstone_no_resurrection(self):
+        a = self.call(action="remember", owner="anu", text="v1 fact")
+        b = self.call(action="remember", owner="anu", text="v2 fact",
+                      supersedes=a["memory"]["id"])
+        out = self.call(action="forget", owner="anu",
+                        query="v2 fact")
+        self.assertEqual(out["removed"], 1)
+        rec = self.call(action="recall", owner="anu", query="fact",
+                        include_superseded=True)
+        self.assertEqual(rec["count"], 1)  # v1 stays superseded
+        self.assertEqual(rec["memories"][0]["text"], "v1 fact")
+        raw = pathlib.Path(self.store).read_text()
+        self.assertNotIn("v2 fact", raw)
+        meas = self.call(action="measure", owner="anu")
+        self.assertTrue(meas["owner_store"]["integrity"]["intact"])
+        self.assertEqual(meas["owner_store"]["tombstones"], 1)
+        self.assertIn("cross_scope_stale_dm_correction_vs_group_fact",
+                      meas["residuals"])
+        self.assertEqual(meas["stale_counts"]["tp"], 2)
+
+    def test_op_id_payload_swap_conflict(self):
+        a = self.call(action="remember", owner="anu", text="once",
+                      op_id="m9")
+        swap = self.call(action="remember", owner="anu",
+                         text="different", op_id="m9")
+        self.assertFalse(swap["ok"])
+        again = self.call(action="remember", owner="anu",
+                          text="once", op_id="m9")
+        self.assertTrue(again["deduped"])
+        self.assertEqual(again["memory_id"], a["memory"]["id"])
+        self.assertEqual(
+            self.call(action="recall", owner="anu")["count"], 1)
+
+    def test_measure_corrupt_store_named(self):
+        self.call(action="remember", owner="anu", text="x")
+        pathlib.Path(self.store).write_text("{corrupt")
+        out = self.call(action="measure", owner="anu")
+        self.assertEqual(out["owner_store"]["store_health"],
+                         "corrupt_named_not_pristine")
+        self.assertFalse(out["owner_store"]["integrity"]["intact"])
 
 
 

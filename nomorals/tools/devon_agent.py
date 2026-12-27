@@ -54,6 +54,8 @@ import json
 import os
 import re
 import threading
+import fcntl
+from contextlib import contextmanager
 import time
 import urllib.error
 import urllib.request
@@ -65,6 +67,35 @@ __all__ = ["register", "devon_agent", "devon_agent_query",
            "devon_agent_is_write"]
 
 _LOCK = threading.RLock()
+_LOCK_LOCAL = threading.local()
+
+
+@contextmanager
+def _store_lock(path: Path):
+    """In-process RLock + interprocess flock (reentrant per thread),
+    so two processes cannot fork a supersession chain or lose an
+    update through the shared tmp path."""
+    held = getattr(_LOCK_LOCAL, "held", None)
+    if held is None:
+        held = _LOCK_LOCAL.held = {}
+    key = str(path)
+    if held.get(key):
+        held[key] += 1
+        try:
+            yield
+        finally:
+            held[key] -= 1
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fh = open(str(path) + ".lock", "a+")
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        held[key] = 1
+        yield
+    finally:
+        held.pop(key, None)
+        fcntl.flock(fh, fcntl.LOCK_UN)
+        fh.close()
 _UA = "nomorals-devon-agent/1.0"
 _TIMEOUT = 15
 MAX_TEXT = 4000
@@ -249,7 +280,8 @@ def _sprite_status() -> dict[str, Any]:
 
 
 def _current(memories: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [m for m in memories if not m.get("superseded_by")]
+    return [m for m in memories if not m.get("superseded_by")
+            and not m.get("tombstone")]
 
 
 def _chain_integrity(memories: list[dict[str, Any]]) -> dict[str, Any]:
@@ -276,10 +308,30 @@ def _chain_integrity(memories: list[dict[str, Any]]) -> dict[str, Any]:
                 break
             seen.add(nxt)
             node = by_id.get(nxt) or {}
+    ids = [m.get("id") for m in memories]
+    duplicate_ids = sorted({i for i in ids if ids.count(i) > 1},
+                           key=str)
+    schema_invalid = [m.get("id") for m in memories
+                      if m.get("scope") not in ("dm", "group")
+                      or (not m.get("tombstone")
+                          and not isinstance(m.get("text"), str))]
+    self_loops = [m.get("id") for m in memories
+                  if m.get("supersedes") == m.get("id")
+                  or m.get("superseded_by") == m.get("id")]
+    successors: dict[Any, list[Any]] = {}
+    for m in memories:
+        if m.get("supersedes"):
+            successors.setdefault(m["supersedes"], []).append(
+                m.get("id"))
+    forks = {str(k): v for k, v in successors.items() if len(v) > 1}
+    bad = (dangling or asymmetric or scope_mismatch or cycles
+           or duplicate_ids or schema_invalid or self_loops or forks)
     return {"dangling": dangling, "asymmetric": asymmetric,
             "scope_mismatch": scope_mismatch, "cycles": cycles,
-            "intact": not (dangling or asymmetric or scope_mismatch
-                           or cycles)}
+            "duplicate_ids": duplicate_ids,
+            "schema_invalid": schema_invalid,
+            "self_loops": self_loops, "forks": forks,
+            "intact": not bad}
 
 
 def _measure_supersession(owner_rec: dict[str, Any],
@@ -375,9 +427,16 @@ def _measure_supersession(owner_rec: dict[str, Any],
         check("cross_owner_not_found",
               not other["ok"]
               and other["error_kind"] == "not_found")
+    # Named residuals, never averaged away: cross-scope stale (DM
+    # correction cannot supersede a group fact), unlinked duplicate
+    # stale, paraphrase/substring miss. Caller-asserted supersedes
+    # measures edge-filtering, not stale detection.
+    residuals = ["cross_scope_stale_dm_correction_vs_group_fact",
+                 "unlinked_duplicate_stale_not_detected",
+                 "paraphrase_substring_miss_not_detected"]
     tp = len(stale_labelled & stale_filtered)
-    precision = tp / len(stale_filtered) if stale_filtered else 0.0
-    recall = tp / len(stale_labelled) if stale_labelled else 0.0
+    precision = tp / len(stale_filtered) if stale_filtered else None
+    recall = tp / len(stale_labelled) if stale_labelled else None
     # Scope load-bearing: group measure sees group memories only,
     # never private counts/ids. Hidden == absent.
     memories = [m for m in owner_rec["memories"]
@@ -388,11 +447,25 @@ def _measure_supersession(owner_rec: dict[str, Any],
         "passed": sum(1 for c in checks if c["passed"]),
         "total": len(checks),
         "stale_precision": precision, "stale_recall": recall,
+        "stale_counts": {"tp": tp,
+                         "fp": len(stale_filtered - stale_labelled),
+                         "fn": len(stale_labelled - stale_filtered)},
+        "residuals": residuals,
+        "corpus": "devon-memory-supersession-canary-v1",
+        "corpus_sha256": _sha(_canon(
+            [c["name"] for c in checks] + residuals)),
         "latency_ms": round((time.time() - started) * 1000, 3),
         "owner_store": {
             "memories": len(memories),
             "current": len(_current(memories)),
-            "superseded": len(memories) - len(_current(memories)),
+            "superseded": sum(1 for m in memories
+                              if m.get("superseded_by")
+                              and not m.get("tombstone")),
+            "tombstones": sum(1 for m in memories
+                              if m.get("tombstone")),
+            "cap": MAX_MEMORIES,
+            "correction_blocked_at_cap":
+                len(memories) >= MAX_MEMORIES,
             "integrity": _chain_integrity(memories)},
         "note": "fixture canary is measurement, not live proof; "
                 "real-corpus thresholds are a team call before "
@@ -548,24 +621,44 @@ def devon_agent(action: str = "status", owner: str = "",
     if not isinstance(include_superseded, bool):
         return _err("bad_input",
                     "include_superseded must be boolean")
-    with _LOCK:
+    with _LOCK, _store_lock(_store_path(store_path)):
         path = _store_path(store_path)
         store = _load(path)
         rec_owner = _owner(store, owner)
         now = time.time()
 
+        fingerprint = _sha(_canon({
+            "action": action, "text": text, "query": query,
+            "scope": scope, "supersedes": supersedes,
+            "title": title, "body": body, "number": number,
+            "due_in_hours": due_in_hours}))
         if op_id and devon_agent_is_write(action) \
                 and action != "chat":
             seen = store["ops"].get(f"{owner}:{op_id}")
             if seen:
+                seen_hash = seen.get("receipt_hash") \
+                    if isinstance(seen, dict) else seen
+                seen_fp = seen.get("fingerprint") \
+                    if isinstance(seen, dict) else None
+                if seen_fp is not None and seen_fp != fingerprint:
+                    return _err("refused",
+                                "op_id already used with a "
+                                "different payload; conflict, "
+                                "nothing written")
                 return {"ok": True, "action": action,
-                        "deduped": True, "receipt_hash": seen}
+                        "deduped": True,
+                        "memory_id": seen.get("memory_id")
+                        if isinstance(seen, dict) else None,
+                        "receipt_hash": seen_hash}
 
         def commit(stage: str, detail: dict[str, Any],
                    out: dict[str, Any]) -> dict[str, Any]:
             rec = _receipt(store, stage, detail, op_id)
             if op_id:
-                store["ops"][f"{owner}:{op_id}"] = rec["receipt_hash"]
+                store["ops"][f"{owner}:{op_id}"] = {
+                    "receipt_hash": rec["receipt_hash"],
+                    "fingerprint": fingerprint,
+                    "memory_id": detail.get("id")}
             _save(path, store)
             out["receipt_hash"] = rec["receipt_hash"]
             return out
@@ -611,7 +704,9 @@ def devon_agent(action: str = "status", owner: str = "",
         if action == "recall":
             q = str(query or text or "").strip().lower()
             visible = [m for m in rec_owner["memories"]
-                       if scope == "dm" or m["scope"] == "group"]
+                       if not m.get("tombstone")
+                       and (scope == "dm"
+                            or m.get("scope") == "group")]
             matched = [m for m in visible
                        if not q or q in m["text"].lower()]
             stale = [m for m in matched if m.get("superseded_by")]
@@ -630,11 +725,33 @@ def devon_agent(action: str = "status", owner: str = "",
                         "superseded_filtered": (
                             0 if include_superseded else len(stale))},
                     "silent_drops": 0,
-                    "hidden_private": (
-                        len(rec_owner["memories"]) - len(visible)
-                        if scope == "group" else 0)}
+                    # No count leak: group learns nothing about
+                    # private memories, not even how many exist.
+                    "hidden_private": 0}
         if action == "measure":
             out = _measure_supersession(rec_owner, scope)
+            try:
+                json.loads(path.read_text())
+                health = "ok"
+            except FileNotFoundError:
+                health = "missing"
+            except (OSError, ValueError):
+                health = "corrupt_named_not_pristine"
+            out["owner_store"]["store_health"] = health
+            if health == "corrupt_named_not_pristine":
+                out["owner_store"]["integrity"]["intact"] = False
+            receipt_edges = {
+                (r.get("detail") or {}).get("id"):
+                (r.get("detail") or {}).get("supersedes")
+                for r in store["receipts"]
+                if r.get("stage") == "remember"}
+            mismatch = [m.get("id") for m in rec_owner["memories"]
+                        if m.get("id") in receipt_edges
+                        and receipt_edges[m.get("id")]
+                        != m.get("supersedes")]
+            out["owner_store"]["receipt_edge_mismatch"] = mismatch
+            if mismatch:
+                out["owner_store"]["integrity"]["intact"] = False
             out.update({"ok": True, "action": action,
                         "owner": owner, "scope": scope})
             return out
@@ -642,19 +759,29 @@ def devon_agent(action: str = "status", owner: str = "",
             q = str(query or text or "").strip().lower()
             if not q:
                 return _err("bad_input", "forget needs a query")
-            before = len(rec_owner["memories"])
-            # Scope load-bearing: group forget cannot delete private.
-            rec_owner["memories"] = [
-                m for m in rec_owner["memories"]
-                if not (q in m["text"].lower()
+            # Tombstone, never delete: text removed everywhere, id/
+            # scope/edges retained so chains never resurrect or
+            # dangle. Scope: group forget touches group only; DM
+            # forget sees DM+group (pinned, tested).
+            removed = 0
+            for m in rec_owner["memories"]:
+                if (not m.get("tombstone")
+                        and q in str(m.get("text", "")).lower()
                         and (scope == "dm"
-                             or m.get("scope") == "group"))]
-            removed = before - len(rec_owner["memories"])
+                             or m.get("scope") == "group")):
+                    keep = {k: m.get(k) for k in
+                            ("id", "scope", "supersedes",
+                             "superseded_by")}
+                    m.clear()
+                    m.update({**keep, "tombstone": True,
+                               "forgotten_at": round(now, 3)})
+                    removed += 1
             return commit("forget", {"owner": owner,
                                      "removed": removed,
                                      "scope": scope},
                           {"ok": True, "action": action,
-                           "removed": removed})
+                           "removed": removed,
+                           "tombstoned": removed})
         if action == "profile":
             return {"ok": True, "action": action, "owner": owner,
                     "memory_count": len(
