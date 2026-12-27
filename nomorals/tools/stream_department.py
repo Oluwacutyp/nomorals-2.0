@@ -1,21 +1,29 @@
-"""stream department tool surface (wave 8). Corporation: nomorals.stream.department."""
+"""stream department tool surface (wave 8, parity wave 301).
+Corporation: nomorals.stream.department."""
 from __future__ import annotations
 
 from typing import Any
 
-__all__=["register"]
+__all__ = ["register"]
+
+
 def register(registry: Any) -> Any:
-    @registry.register("stream_department", description="stream department: health, metrics, learning, QA. Complete corporation, standalone-proven, learns success and failure.", capability="fs.read", parameters={"action":"str — health|metrics|learning|qa"})
-    def _tool(action: str="health") -> dict[str, Any]:
+    @registry.register(
+        "stream_department",
+        description="stream department: health, metrics, learning, QA, hub fanout/SSE framing parity. Complete corporation, standalone-proven, learns success and failure.",
+        capability="fs.read",
+        parameters={"action": "str — health|metrics|learning|qa + parity status|home|actions|help|specialists|capabilities|catalog|modules|caps|department|store|doctor|sizing|profile|events|frame|outcome_record|proof|command|dispatch",
+                    "params": "dict — parity fields (events/text/kind/tenant_id/owner_id/limit/offset)"})
+    def _tool(action: str = "health",
+              params: dict | None = None,
+              **kw: Any) -> dict[str, Any]:
         from ..stream import department as _d
-        if action=="health":
-            fn=getattr(_d,"health",None) or getattr(_d,"stream_health",None) or getattr(_d,"department_status")
-            return {"ok":True,"health":fn()}
-        if action=="metrics":
-            return {"ok":True,"metrics":_d.metrics()}
-        if action=="learning":
-            return {"ok":True,"learning":_d.learning_stats()}
-        if action=="qa":
-            qa=_d.qa_self_check(); return {"ok":bool(qa.get("ok",True)),"qa":qa}
-        return {"ok":False,"error":f"unknown action {action!r}","actions":["health","metrics","learning","qa"]}
+        fields = dict(params or {})
+        fields.update({k: v for k, v in kw.items()
+                       if v not in (None, "")})
+        try:
+            return _d.run_stream_department(action, **fields)
+        except ValueError:
+            return {"ok": False, "error_kind": "bad_input",
+                    "error": "unknown stream action"}
     return _tool

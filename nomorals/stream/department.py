@@ -29,6 +29,15 @@ module is the corporation around those specialists:
   doctor|capabilities|stats|self-test|demo|speed-proof|fanout|
   replay|backpressure on synthetic streams + loopback only.
 
+Parity surface (wave 301): ``python -m nomorals.stream
+actions`` counts the surface and scoped verbs compute
+statelessly over caller events/text; the same composition
+answers at ``GET/POST /v1/devon/stream`` (catalog reads on
+GET; caller events/text, filters and writes POST-only,
+tenant+owner fail-closed) and through the brain
+``stream_department`` tool parity verbs. Legacy department
+verbs are preserved.
+
 Truly free posture: nothing filters what the owner streams;
 grant auth is the owner's opt-in boundary, honestly labeled."""
 
@@ -60,7 +69,7 @@ PROFILE_KINDS = ("termux", "mobile", "embedded", "vps", "pc",
 
 MODULES = (
     "_poll", "dashboard_client", "errors", "hub", "phone_client",
-    "server", "sse", "department",
+    "server", "sse", "department", "query", "__main__",
 )
 
 CAPABILITIES = (
@@ -68,7 +77,7 @@ CAPABILITIES = (
     "replay_resume", "gap_signaling", "ordering", "reconnect",
     "sse_framing", "sse_client", "grants_auth", "dashboard_jobs",
     "phone_render", "server", "poll_drain", "parallel_pipeline",
-    "learning", "metrics", "doctor",
+    "learning", "metrics", "doctor", "parity_query",
 )
 
 
@@ -140,6 +149,14 @@ SPECIALISTS: tuple[Specialist, ...] = (
                "nomorals.stream.errors.StreamError",
                "Named errors: closed, subscriber limit, gap, "
                "auth, backpressure."),
+    Specialist("parity-query", "query",
+               ("parity_query",),
+               ("validated-composition",),
+               "nomorals.stream.query.stream_query",
+               "One validated parity surface: catalog counts "
+               "create nothing, caller events/text tenant+owner "
+               "scoped, corrupt/symlinked store refused never "
+               "emptied."),
     Specialist("department", "department",
                ("parallel_pipeline", "learning", "metrics",
                 "doctor"),
@@ -181,7 +198,8 @@ def specialist_registry() -> dict[str, Any]:
         "unowned_capabilities": [c for c in CAPABILITIES
                                  if c not in owners],
         "modules": list(MODULES),
-        "uncovered_modules": [m for m in MODULES if m not in units],
+        "uncovered_modules": [m for m in MODULES if m not in units
+                              and m != "__main__"],
     }
 
 
@@ -203,6 +221,8 @@ def stream_sizing(profile_kind: str = "") -> dict[str, Any]:
     without limit. The capability set is the invariant — identical
     on Termux and workstation; scheduling adapts, capability never.
     """
+    if profile_kind is not None and not isinstance(profile_kind, str):
+        raise ValueError("profile_kind must be a string")
     kind = (profile_kind or "").strip().lower()
     cache_key = (kind, os.environ.get("NM_STREAM_WORKERS", ""),
                  os.environ.get("NM_STREAM_OWNER_RESERVE", ""))
@@ -368,6 +388,21 @@ def record_stream_outcome(action: str, success: bool, *,
     denied=access-path slice (never incompetence, never success),
     stale=failure, permission never success. Fail-open.
     """
+    if not isinstance(action, str) or not action.strip():
+        raise ValueError("action must be a non-empty string")
+    if not isinstance(success, bool):
+        raise ValueError("success must be a boolean")
+    if detail is not None and not isinstance(detail, str):
+        raise ValueError("detail must be a string")
+    if latency_ms is not None and (
+            isinstance(latency_ms, bool)
+            or not isinstance(latency_ms, (int, float))
+            or latency_ms != latency_ms
+            or latency_ms in (float("inf"), float("-inf"))
+            or latency_ms < 0):
+        raise ValueError("latency_ms must be a number >= 0")
+    if status is not None and not isinstance(status, str):
+        raise ValueError("status must be a string")
     label = status or ("success" if success else "failure")
     _METRICS.record(action, success, latency_ms=latency_ms,
                     label=label)
@@ -1155,9 +1190,38 @@ def qa_self_check() -> dict[str, Any]:
 # -- tool dispatch + standalone CLI -------------------------------------------
 
 def run_stream_department(action: str, args: str = "",
-                            context: Any = None) -> dict[str, Any]:
-    """Dispatch one department action for the tool surface."""
+                            context: Any = None,
+                            **kwargs: Any) -> dict[str, Any]:
+    """Dispatch one department action for the tool surface.
+
+    Legacy department verbs keep their recorded behaviour;
+    parity verbs (or any verb with parity fields) delegate to
+    the validated parity query, which records nothing on
+    reads/computes."""
+    if action is not None and not isinstance(action, str):
+        return {"department": DEPARTMENT, "ok": False,
+                "error_kind": "bad_input",
+                "error": "action must be a string"}
+    if args is not None and not isinstance(args, str):
+        return {"department": DEPARTMENT, "ok": False,
+                "error_kind": "bad_input",
+                "error": "args must be a string"}
     act = (action or "").strip().lower().replace("-", "_")
+    _legacy = ("department_status", "health", "metrics",
+               "learning", "capabilities", "qa", "demo",
+               "speed_proof") + DOMAIN_ACTIONS
+    if act not in _legacy or kwargs:
+        from .query import STREAM_QUERY_ACTIONS, stream_query
+        if act in STREAM_QUERY_ACTIONS:
+            kwargs.setdefault("tenant_id", "local-tool")
+            kwargs.setdefault("owner_id", "owner")
+            if args and "text" not in kwargs:
+                kwargs["text"] = args
+            return stream_query(act, context=context, **kwargs)
+        if kwargs:
+            return {"department": DEPARTMENT, "ok": False,
+                    "error_kind": "bad_input",
+                    "error": "unknown stream action"}
     started = time.perf_counter()
     try:
         if act == "department_status":
