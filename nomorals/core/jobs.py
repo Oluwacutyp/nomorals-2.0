@@ -44,6 +44,17 @@ MAX_MISSED_HEARTBEATS = 5
 #: NM_CORE_JOBS_TERMINAL_TTL_S overrides at sweep time; 0 = never
 #: sweep (terminal jobs stay visible).
 TERMINAL_JOB_TTL_S = 1800.0
+#: Scoped uncollected parked jobs are retained far longer
+#: than legacy/unscoped: their owner may return days later.
+#: NM_CORE_JOBS_SCOPED_TTL_S overrides; 0 = retain forever
+#: (named operator choice, registry then grows unbounded).
+SCOPED_JOB_TTL_S = 7 * 86400.0
+#: Grace after a presumed-dead verdict before the registry
+#: settles a worker that never finished. Settling is not a
+#: verdict change: outcome stays UNKNOWN, cooperative
+#: cancellation is requested, and retention then runs from
+#: settled_at. NM_CORE_JOBS_PRESUMED_DEAD_SETTLE_S; 0 = never.
+PRESUMED_DEAD_SETTLE_S = 6 * 3600.0
 
 
 def max_missed_heartbeats() -> int:
@@ -53,6 +64,15 @@ def max_missed_heartbeats() -> int:
 
 def terminal_job_ttl_s() -> float:
     return env_float("NM_CORE_JOBS_TERMINAL_TTL_S", TERMINAL_JOB_TTL_S)
+
+
+def scoped_job_ttl_s() -> float:
+    return env_float("NM_CORE_JOBS_SCOPED_TTL_S", SCOPED_JOB_TTL_S)
+
+
+def presumed_dead_settle_s() -> float:
+    return env_float("NM_CORE_JOBS_PRESUMED_DEAD_SETTLE_S",
+                     PRESUMED_DEAD_SETTLE_S)
 
 TERMINAL_STATUSES = frozenset({"done", "failed", "presumed-dead"})
 
@@ -124,6 +144,14 @@ class Job:
     #: True when the worker finished AFTER the job was presumed dead.
     late_result: bool = False
     collected: bool = False
+    #: When the dead-man's switch fired (None = never / legacy
+    #: job predating the stamp; first settle evaluation stamps
+    #: it then, so grace never runs from a guessed past).
+    presumed_dead_at: float | None = None
+    #: When a never-finishing presumed-dead job was settled
+    #: for retention. ended_at stays None (worker never
+    #: ended); a late finish still records ended_at.
+    settled_at: float | None = None
     #: Cooperative cancellation: set by :meth:`JobRegistry.cancel`.
     #: Threads cannot be killed, so workers poll this flag at their
     #: progress points and stop themselves; a job that never checks
@@ -172,6 +200,8 @@ class Job:
                 "last_progress": self.last_progress,
                 "late_result": self.late_result,
                 "collected": self.collected,
+                "presumed_dead_at": self.presumed_dead_at,
+                "settled_at": self.settled_at,
                 "cancel_requested": self.cancel_requested,
                 "labels": dict(self.labels),
             }
@@ -252,12 +282,18 @@ class JobRegistry:
                 if job.status == "presumed-dead":
                     # Late finish after the dead-man's switch fired: record
                     # the result honestly, never overwrite the verdict or
-                    # present it as a fresh success.
+                    # present it as a fresh success. If the verdict was
+                    # already harvested (collected), re-arm collection so
+                    # the late result surfaces exactly once to its scope
+                    # instead of vanishing behind the verdict.
                     job.late_result = True
+                    job.collected = False
                     if kind == "ok":
                         job.result = val
                     else:
-                        job.error = (f"late {_exc_label(val)}")[:500]
+                        job.error = (
+                            f"{job.error[:280]} Late finish "
+                            f"failed: {_exc_label(val)}")[:500]
                 elif job.status == "running":
                     if kind == "ok":
                         job.status = "done"
@@ -267,9 +303,13 @@ class JobRegistry:
                         job.error = _exc_label(val)[:500]
                 job.ended_at = time.time()
             stop.set()
+            with self._lock:
+                orphaned = self._jobs.get(job.id) is not job
             _publish("tool.job", {"job_id": job.id, "tool": job.tool,
                                   "phase": job.status,
                                   "late_result": job.late_result,
+                                  "orphaned_late_result": bool(
+                                      orphaned and job.late_result),
                                   "elapsed_s": round(job.elapsed, 3)})
 
         def _heartbeat(worker: threading.Thread) -> None:
@@ -362,6 +402,7 @@ class JobRegistry:
                     return
                 job.status = "presumed-dead"
                 job.outcome_unknown = True
+                job.presumed_dead_at = now
                 job.error = (
                     f"ran past its {job.max_elapsed_s:.0f}s bound "
                     f"({now - job.started_at:.0f}s elapsed) with the "
@@ -377,6 +418,7 @@ class JobRegistry:
                 return
             job.status = "presumed-dead"
             job.outcome_unknown = True
+            job.presumed_dead_at = now
             job.error = (
                 f"no heartbeat for {silent:.0f}s "
                 f"({missed} missed intervals) — outcome "
@@ -472,10 +514,67 @@ class JobRegistry:
             out.append(snap)
         return out
 
+    def settle_presumed_dead(
+            self, *, grace_s: float | None = None,
+            now: float | None = None) -> list[dict[str, Any]]:
+        """Settle presumed-dead jobs whose worker never ended.
+
+        After ``grace_s`` past the verdict: stamp settled_at,
+        request cooperative cancellation, keep status
+        presumed-dead / outcome_unknown (never a fake
+        failure, never ended_at — the worker did not end).
+        Retention (expire_terminal/sweep) then runs from
+        settled_at; a late finish before expiry records
+        late_result + ended_at and re-arms collection.
+        Legacy jobs without a verdict stamp are stamped at
+        first evaluation, so grace is never guessed from
+        started_at. Non-finite/<=0 grace settles nothing.
+        Returns metadata snapshots of newly settled jobs.
+        """
+        grace = (presumed_dead_settle_s() if grace_s is None
+                 else float(grace_s))
+        if not math.isfinite(grace) or grace <= 0:
+            return []
+        at = time.time() if now is None else float(now)
+        out: list[dict[str, Any]] = []
+        with self._lock:
+            jobs = list(self._jobs.values())
+        for job in jobs:
+            with job.lock:
+                if (job.status != "presumed-dead"
+                        or job.ended_at is not None
+                        or job.settled_at is not None):
+                    continue
+                if job.presumed_dead_at is None:
+                    job.presumed_dead_at = at
+                    continue
+                if at - job.presumed_dead_at < grace:
+                    continue
+                job.settled_at = at
+                job.cancel_requested = True
+                job.error = (
+                    f"{job.error[:280]} Settled for "
+                    f"retention {grace:.0f}s after the "
+                    "presumed-dead verdict, worker still "
+                    "unfinished; outcome remains UNKNOWN, "
+                    "cooperative cancellation "
+                    "requested.").strip()[:500]
+                snap = job.snapshot()
+            for _k in ("error", "last_progress", "labels",
+                       "args", "result"):
+                snap.pop(_k, None)
+            out.append(snap)
+            _publish("tool.job", {"job_id": job.id,
+                                  "tool": job.tool,
+                                  "phase": "presumed-dead-settled",
+                                  "outcome_unknown": True})
+        return out
+
     def expire_terminal(
             self, *, ttl_s: float,
             predicate: Callable[[dict[str, Any]], bool] | None = None,
-            now: float | None = None) -> list[dict[str, Any]]:
+            now: float | None = None,
+            route_scopes: bool = False) -> list[dict[str, Any]]:
         """Drop terminal jobs older than ``ttl_s`` matching
         ``predicate(snapshot)``; return their snapshots.
 
@@ -484,10 +583,12 @@ class JobRegistry:
         surface *that* a job expired without leaking its
         payload to the wrong audience. Running jobs never
         expire here, and neither do presumed-dead jobs
-        whose worker has not finished (``ended_at`` unset):
-        their late result must land somewhere pollable, so
-        they stay listed (named) until the worker settles
-        and the TTL runs from ``ended_at``. Non-finite or
+        whose worker has not finished AND which are not yet
+        settled (see settle_presumed_dead): their late
+        result must land somewhere pollable, so they stay
+        listed (named) until settle, after which the TTL
+        runs from ``settled_at`` (or ``ended_at`` if the
+        worker does finish late). Non-finite or
         ``ttl_s <= 0`` expires nothing. Exactly-once:
         dropped jobs leave the registry, so a second call
         cannot re-report them.
@@ -502,7 +603,7 @@ class JobRegistry:
         for job_id, job in items:
             with job.lock:
                 terminal = job.status in TERMINAL_STATUSES
-                ended = job.ended_at
+                ended = job.ended_at or job.settled_at
                 age = at - ended if ended else -1.0
                 snap = job.snapshot() if terminal else None
             if (not terminal or ended is None
@@ -514,17 +615,34 @@ class JobRegistry:
                 # A late finish / collection between snapshot
                 # and delete must not be silently destroyed.
                 if (job.status != snap["status"]
-                        or job.ended_at != ended
+                        or (job.ended_at or job.settled_at) != ended
                         or job.late_result != snap["late_result"]
-                        or job.collected != snap["collected"]):
+                        or job.collected != snap["collected"]
+                        or job.settled_at != snap["settled_at"]):
                     continue
-            with self._lock:
-                # Re-check identity: a same-id replacement
-                # must never be dropped for the old job.
-                if self._jobs.get(job_id) is not job:
+            with job.lock:
+                if (job.status != snap["status"]
+                        or (job.ended_at or job.settled_at)
+                        != ended
+                        or job.late_result
+                        != snap["late_result"]
+                        or job.collected
+                        != snap["collected"]):
                     continue
-                del self._jobs[job_id]
-                self._threads.pop(job_id, None)
+                with self._lock:
+                    if self._jobs.get(job_id) is not job:
+                        continue
+                    del self._jobs[job_id]
+                    self._threads.pop(job_id, None)
+            # Scope hashes survive for notice routing to the
+            # owning chat+sender only; they are HMAC labels,
+            # not identity, and never enter the notice text.
+            _labels = snap.get("labels") or {}
+            if route_scopes:
+                snap["chat_scope"] = _labels.get("chat_scope")
+                snap["sender_scope"] = _labels.get(
+                    "sender_scope")
+                snap["actor_scope"] = _labels.get("actor_scope")
             for _k in ("error", "last_progress", "labels",
                        "args", "result"):
                 snap.pop(_k, None)
@@ -534,21 +652,41 @@ class JobRegistry:
 
     def sweep(self) -> int:
         """Drop terminal jobs older than the terminal TTL
-        (``terminal_job_ttl_s()``; 0 = never sweep). Returns count."""
-        ttl = terminal_job_ttl_s()
-        if ttl <= 0:
+        (``terminal_job_ttl_s()``; 0 = never sweep).
+
+        Loop-owned uncollected jobs are skipped: scoped
+        retention + owner/console notices own them, sweep
+        must not silently bypass the scoped horizon.
+        Unsettled presumed-dead never sweeps. Lock order
+        job->registry, same as expire_terminal. Returns count.
+        """
+        try:
+            ttl = float(terminal_job_ttl_s())
+        except Exception:
             return 0
+        if not math.isfinite(ttl) or ttl <= 0:
+            return 0
+        self.settle_presumed_dead()
         now = time.time()
         dropped = 0
         with self._lock:
-            for job_id, job in list(self._jobs.items()):
-                with job.lock:
-                    terminal = job.status in TERMINAL_STATUSES
-                    age = now - (job.ended_at or job.started_at)
-                if terminal and age > ttl:
+            items = list(self._jobs.items())
+        for job_id, job in items:
+            with job.lock:
+                if job.labels.get("owner") == "loop" \
+                        and not job.collected:
+                    continue
+                terminal = job.status in TERMINAL_STATUSES
+                basis = job.ended_at or job.settled_at
+                if not terminal or not basis \
+                        or now - basis <= ttl:
+                    continue
+                with self._lock:
+                    if self._jobs.get(job_id) is not job:
+                        continue
                     del self._jobs[job_id]
                     self._threads.pop(job_id, None)
-                    dropped += 1
+                dropped += 1
         return dropped
 
 

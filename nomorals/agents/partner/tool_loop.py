@@ -63,6 +63,14 @@ _EXPIRED_NOTICES: list[dict[str, Any]] = []
 _EXPIRED_NOTICES_LOCK = threading.Lock()
 _EXPIRED_NOTICES_CAP = 32
 _EXPIRED_NOTICES_DROPPED = 0
+#: Scoped expiry notices keyed by (chat_scope, sender_scope,
+#: actor_scope) HMAC labels — drained only by that exact
+#: chat+sender harvest, never by console or another chat.
+#: Per-scope cap + scope-count cap bound growth; overflow
+#: is named in a marker to the owning scope.
+_SCOPED_NOTICES: dict[tuple, list[dict[str, Any]]] = {}
+_SCOPED_NOTICES_DROPPED: dict[tuple, int] = {}
+_SCOPED_NOTICES_SCOPES_CAP = 256
 
 #: Shared/anonymous sender ids are never a person (ux_host).
 _SHARED_SENDER_IDS = frozenset({"1087968824", "136817688"})
@@ -483,7 +491,15 @@ class ToolCallingLoop:
             return f"{tag} tool '{job.tool}' finished:\n{job.result}"
         if job.status == "failed":
             return f"{tag} tool '{job.tool}' failed: {job.error}"
-        # presumed-dead: the honest UNKNOWN text lives on job.error.
+        # presumed-dead: honest UNKNOWN text on job.error;
+        # a late finish renders explicitly, never hidden.
+        if getattr(job, "late_result", False):
+            if job.result is not None:
+                return (f"{tag} tool '{job.tool}': {job.error}"
+                        f"\nLate result (arrived after the "
+                        f"presumed-dead verdict):\n{job.result}")
+            return (f"{tag} tool '{job.tool}': {job.error}"
+                    " (late finish recorded above)")
         return f"{tag} tool '{job.tool}': {job.error}"
 
     def _register_unknown(self, call: ToolCall, fut: Any) -> None:
@@ -910,73 +926,178 @@ class ToolCallingLoop:
                     "actor", "")}
 
     @staticmethod
-    def _legacy_ttl_s() -> float:
+    def _ttl_or_zero(fn_name: str) -> float:
         try:
-            from ...core.jobs import terminal_job_ttl_s
-            ttl = float(terminal_job_ttl_s())
+            from ...core import jobs as _jobs_mod
+            ttl = float(getattr(_jobs_mod, fn_name)())
         except Exception as e:
-            record_failure("tool_loop.legacy_ttl", e)
+            record_failure(f"tool_loop.{fn_name}", e)
             return 0.0  # fail closed: never expire on error
-        return ttl if ttl == ttl and abs(ttl) != float(
-            "inf") else 0.0
+        if ttl != ttl or abs(ttl) == float("inf") or ttl < 0:
+            record_failure(
+                f"tool_loop.{fn_name}",
+                ValueError(f"invalid ttl {ttl!r}; expiry off"))
+            return 0.0
+        return ttl
+
+    @staticmethod
+    def _legacy_ttl_s() -> float:
+        return ToolCallingLoop._ttl_or_zero(
+            "terminal_job_ttl_s")
+
+    @staticmethod
+    def _scoped_ttl_s() -> float:
+        return ToolCallingLoop._ttl_or_zero(
+            "scoped_job_ttl_s")
+
+    def _settle_presumed_dead(self) -> None:
+        settle = getattr(self._jobs, "settle_presumed_dead",
+                         None)
+        if settle is None:
+            return
+        try:
+            settle()
+        except Exception as e:
+            record_failure("tool_loop.settle_presumed", e)
 
     def _expire_legacy_parked(self) -> list[dict[str, Any]]:
-        """Expire terminal legacy/unscoped loop jobs.
+        """Expire terminal parked loop jobs by retention class.
 
-        Pre-scope jobs (no scope labels) and unscoped jobs
-        can never harvest — left alone they accumulate in
-        the process-wide registry forever (``sweep`` has
-        no caller). Any turn drives expiry; the metadata
-        notice (id/tool/status/age only, never result,
-        error text or args) queues for the console
-        operator, the one audience that may see that
-        *something* expired. Scoped uncollected jobs are
-        NOT expired here — their owner may still return
-        (scoped retention owed, named). Running jobs
-        never expire; presumed-dead expiry names the
-        outcome-unknown honestly in the notice.
+        Legacy/unscoped (can never harvest): terminal TTL,
+        metadata notice to the console operator only.
+        Scoped uncollected: scoped TTL (default 7d — owner
+        may return), metadata notice queued for that exact
+        chat+sender scope only. Collected (already surfaced
+        once): scoped TTL, silent — no second notice.
+        Running and unsettled presumed-dead never expire;
+        every call first drives presumed-dead settle so a
+        never-finishing worker eventually enters retention
+        with outcome UNKNOWN named. Notices carry
+        id/tool/status/age only, never result/error/args.
         """
         expire = getattr(self._jobs, "expire_terminal", None)
         if expire is None:
             return []
-        ttl = self._legacy_ttl_s()
-        if ttl <= 0:
-            return []
+        legacy_ttl = self._legacy_ttl_s()
+        scoped_ttl = self._scoped_ttl_s()
+        if legacy_ttl > 0 or scoped_ttl > 0:
+            self._settle_presumed_dead()
+        notices: list[dict[str, Any]] = []
+
+        def _is_scoped(snap: dict[str, Any]) -> bool:
+            labels = snap.get("labels") or {}
+            return bool(
+                labels.get("chat_scope")
+                and labels.get("chat_scope") != "unscoped"
+                and labels.get("sender_scope")
+                and labels.get("sender_scope") != "unscoped"
+                and labels.get("actor_scope")
+                == self._scope_hash("actor", ""))
 
         def _legacy(snap: dict[str, Any]) -> bool:
             labels = snap.get("labels") or {}
-            if labels.get("owner") != "loop":
-                return False
-            if snap.get("collected"):
-                return False
-            return (not labels.get("chat_scope")
-                    or labels.get("chat_scope") == "unscoped"
-                    or not labels.get("sender_scope")
-                    or labels.get("sender_scope") == "unscoped")
+            return (labels.get("owner") == "loop"
+                    and not snap.get("collected")
+                    and not _is_scoped(snap))
+
+        def _scoped(snap: dict[str, Any]) -> bool:
+            labels = snap.get("labels") or {}
+            return (labels.get("owner") == "loop"
+                    and _is_scoped(snap))
+
+        def _collected(snap: dict[str, Any]) -> bool:
+            labels = snap.get("labels") or {}
+            return (labels.get("owner") == "loop"
+                    and bool(snap.get("collected")))
+
+        def _notice(d: dict[str, Any]) -> dict[str, Any]:
+            return {
+                "id": str(d.get("id") or ""),
+                "tool": str(d.get("tool") or ""),
+                "status": str(d.get("status") or ""),
+                "age_s": d.get("age_s"),
+                "outcome_unknown": bool(
+                    d.get("outcome_unknown")
+                    or d.get("status") == "presumed-dead"),
+                "chat_scope": d.get("chat_scope"),
+                "sender_scope": d.get("sender_scope"),
+                "actor_scope": d.get("actor_scope"),
+            }
 
         try:
-            dropped = expire(ttl_s=ttl, predicate=_legacy)
+            if legacy_ttl > 0:
+                dropped = expire(ttl_s=legacy_ttl,
+                                 predicate=_legacy)
+                legacy_notices = []
+                for d in dropped:
+                    _n = _notice(d)
+                    for _h in ("chat_scope", "sender_scope",
+                               "actor_scope"):
+                        _n.pop(_h, None)
+                    legacy_notices.append(_n)
+                notices.extend(legacy_notices)
+                if legacy_notices:
+                    global _EXPIRED_NOTICES_DROPPED
+                    with _EXPIRED_NOTICES_LOCK:
+                        _EXPIRED_NOTICES.extend(legacy_notices)
+                        overflow = (len(_EXPIRED_NOTICES)
+                                    - _EXPIRED_NOTICES_CAP)
+                        if overflow > 0:
+                            _EXPIRED_NOTICES_DROPPED += overflow
+                            del _EXPIRED_NOTICES[:overflow]
+            if scoped_ttl > 0:
+                dropped = expire(ttl_s=scoped_ttl,
+                                 predicate=_scoped,
+                                 route_scopes=True)
+                for d in dropped:
+                    if d.get("collected"):
+                        continue  # already surfaced once
+                    n = _notice(d)
+                    notices.append(n)
+                    key = (n["chat_scope"], n["sender_scope"],
+                           n["actor_scope"])
+                    for _h in ("chat_scope", "sender_scope",
+                               "actor_scope"):
+                        n.pop(_h, None)
+                    with _EXPIRED_NOTICES_LOCK:
+                        if (key not in _SCOPED_NOTICES
+                                and len(_SCOPED_NOTICES)
+                                >= _SCOPED_NOTICES_SCOPES_CAP):
+                            # Bound scope growth: oldest scope
+                            # queue falls off (named in report;
+                            # its owner gets no marker — the
+                            # queue itself is gone).
+                            _oldest = next(
+                                iter(_SCOPED_NOTICES))
+                            record_failure(
+                                "tool_loop.scoped_notices",
+                                RuntimeError(
+                                    "scoped notice scope cap; "
+                                    f"{len(_SCOPED_NOTICES[_oldest])}"
+                                    " notice(s) evicted"))
+                            _SCOPED_NOTICES.pop(_oldest)
+                            _SCOPED_NOTICES_DROPPED.pop(
+                                _oldest, None)
+                        queue = _SCOPED_NOTICES.setdefault(
+                            key, [])
+                        queue.append(n)
+                        overflow = (len(queue)
+                                    - _EXPIRED_NOTICES_CAP)
+                        if overflow > 0:
+                            _SCOPED_NOTICES_DROPPED[key] = (
+                                _SCOPED_NOTICES_DROPPED.get(
+                                    key, 0) + overflow)
+                            del queue[:overflow]
+            # Collected legacy/unscoped: silent retention
+            # at the scoped horizon (already surfaced),
+            # independent of the scoped TTL switch.
+            expire(ttl_s=scoped_ttl or 7 * 86400.0,
+                   predicate=lambda snap: (
+                       _collected(snap)
+                       and not _is_scoped(snap)))
         except Exception as e:
             record_failure("tool_loop.expire_legacy", e)
-            return []
-        notices = [{
-            "id": str(d.get("id") or ""),
-            "tool": str(d.get("tool") or ""),
-            "status": str(d.get("status") or ""),
-            "age_s": d.get("age_s"),
-            "outcome_unknown": bool(
-                d.get("outcome_unknown")
-                or d.get("status") == "presumed-dead"),
-        } for d in dropped]
-        if notices:
-            global _EXPIRED_NOTICES_DROPPED
-            with _EXPIRED_NOTICES_LOCK:
-                _EXPIRED_NOTICES.extend(notices)
-                overflow = (len(_EXPIRED_NOTICES)
-                            - _EXPIRED_NOTICES_CAP)
-                if overflow > 0:
-                    _EXPIRED_NOTICES_DROPPED += overflow
-                    del _EXPIRED_NOTICES[:overflow]
+            return notices
         return notices
 
     @staticmethod
@@ -1012,15 +1133,26 @@ class ToolCallingLoop:
                     str(ctx.get("chat_key") or "").strip())
                 == "console")
 
-    def _drain_expired_notices(self) -> list:
-        """Notice pseudo-jobs for the console operator,
-        exactly once. Metadata only by construction."""
+    def _drain_expired_notices(
+            self, scope: dict[str, str] | None = None) -> list:
+        """Notice pseudo-jobs exactly once, metadata only.
+
+        Console seat drains legacy/unscoped notices; any
+        scoped harvest drains only its own scope queue.
+        """
         global _EXPIRED_NOTICES_DROPPED
         with _EXPIRED_NOTICES_LOCK:
-            notices = list(_EXPIRED_NOTICES)
-            _EXPIRED_NOTICES.clear()
-            dropped = _EXPIRED_NOTICES_DROPPED
-            _EXPIRED_NOTICES_DROPPED = 0
+            if scope is None:
+                notices = list(_EXPIRED_NOTICES)
+                _EXPIRED_NOTICES.clear()
+                dropped = _EXPIRED_NOTICES_DROPPED
+                _EXPIRED_NOTICES_DROPPED = 0
+            else:
+                key = (scope.get("chat_scope"),
+                       scope.get("sender_scope"),
+                       scope.get("actor_scope"))
+                notices = _SCOPED_NOTICES.pop(key, [])
+                dropped = _SCOPED_NOTICES_DROPPED.pop(key, 0)
         out = []
         if dropped:
             out.append(_ExpiredNotice(
@@ -1028,21 +1160,23 @@ class ToolCallingLoop:
                 tool="parked-jobs",
                 error=(f"{dropped} older expired parked-job"
                        " notice(s) fell off the capped"
-                       " queue before a console turn"
+                       " queue before the owning turn"
                        " drained them (metadata lost,"
                        " named).")))
         for n in notices:
             unknown = (" Outcome UNKNOWN (presumed-dead):"
                        " it may still have run; check state"
-                       " before re-issuing."
+                       " before re-issuing. A later finish"
+                       " past retention will not surface."
                        if n["outcome_unknown"] else "")
             out.append(_ExpiredNotice(
                 id=n["id"], tool=n["tool"],
                 error=(
                     f"expired unharvested after "
                     f"{float(n['age_s'] or 0):.0f}s "
-                    f"(status {n['status']}; legacy/unscoped"
-                    f" parked job, result not surfaced)."
+                    f"(status {n['status']}; parked job"
+                    f" past its retention window, result"
+                    f" not surfaced)."
                     f"{unknown}")))
         return out
 
@@ -1075,9 +1209,12 @@ class ToolCallingLoop:
             out.append(job)
         # Drain notices only after collect succeeds, so a
         # collect failure cannot eat them (breaker).
+        # Scoped notices go to the exact owning scope;
+        # legacy notices only to the console seat.
+        drained = self._drain_expired_notices(scope)
         if self._is_console_seat(loop_ctx):
-            out = self._drain_expired_notices() + out
-        return out
+            drained = self._drain_expired_notices() + drained
+        return drained + out
 
     def _submit_job(self, call: ToolCall, *, actor: str,
                     capabilities: Any = None,
@@ -1105,6 +1242,11 @@ class ToolCallingLoop:
         if status == "presumed-dead":
             # The dead-man's switch fired: honest UNKNOWN, never a failure.
             self._note_tool_weakness(call.name, "presumed-dead: no heartbeat")
+            if getattr(job, "late_result", False) \
+                    and job.result is not None:
+                return (f"[job {job.id}] '{call.name}': "
+                        f"{job.error}\nLate result:\n"
+                        f"{job.result}")
             return f"[job {job.id}] '{call.name}': {job.error}"
         return None
 
