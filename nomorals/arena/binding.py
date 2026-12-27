@@ -314,6 +314,7 @@ FLOOR_KINDS: tuple[str, ...] = (
     'arena_floor_heist', 'arena_floor_taxes', 'arena_floor_apk', 'arena_floor_modmake', 'arena_floor_travel', 'arena_floor_buypassport', 'arena_floor_torchpass', 'arena_floor_anticall', 'arena_floor_antichannel', 'arena_floor_antigroupstatus', 'arena_floor_antiviewchannel', 'arena_floor_sellplot', 'arena_floor_giftplot', 'arena_floor_upgrade', 'arena_floor_bridgequeue', 'arena_floor_councilspend',
     'arena_floor_dashboard', 'arena_floor_landmap', 'arena_floor_bridgedrain', 'arena_floor_provision',
     'arena_floor_buybot', 'arena_floor_redeem', 'arena_floor_webdashboard',
+    'arena_floor_slots', 'arena_floor_slotodds',
 )
 FLOOR_MENU_KINDS: frozenset[str] = frozenset(FLOOR_KINDS)
 DESIGN_KINDS: tuple[str, ...] = (

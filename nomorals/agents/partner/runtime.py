@@ -18511,6 +18511,8 @@ class PartnerRuntime(
                     "arena_floor_buybot",
                     "arena_floor_redeem",
                     "arena_floor_webdashboard",
+                    "arena_floor_slots",
+                    "arena_floor_slotodds",
                     # wave 33: 6 Design/UX primaries (fake sender)
                     "design", "design_identity", "design_card",
                     "design_audit", "design_benchmark",

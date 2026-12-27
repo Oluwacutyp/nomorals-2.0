@@ -46,7 +46,7 @@ from pathlib import Path
 from typing import Any
 
 __all__ = ["Floor", "parse_floor_text", "FLOOR_COMMANDS",
-           "FLOOR_ALIASES", "WAVE6_COMMANDS", "WAVE7_COMMANDS",
+           "FLOOR_ALIASES", "WAVE6_COMMANDS", "WAVE7_COMMANDS", "WAVE10_COMMANDS",
            "SHOP", "COUNTRIES", "ASSETS", "UNITS", "ARSENAL",
            "STRUCTURES", "DISTRICTS", "CATALOG_COUNTS",
            "catalog_rows", "dynamic_help",
@@ -441,7 +441,7 @@ _GAME_COMMANDS = frozenset({
     "rob", "shoot", "nuke", "matchbet", "scamraid", "hack",
     "tictactoe", "mathgame", "guess", "dice", "flip", "roll",
     "asawo", "club", "beg", "spray", "surrender",
-    "forcesurrender",
+    "forcesurrender", "slots",
 })
 
 WAVE7_COMMANDS = (
@@ -454,9 +454,10 @@ WAVE8_COMMANDS = (
     "dashboard", "landmap", "bridgedrain", "provision",
 )
 WAVE9_COMMANDS = ("buybot", "redeem", "webdashboard")
+WAVE10_COMMANDS = ("slots", "slotodds")
 FLOOR_COMMANDS = (FLOOR_COMMANDS + WAVE6_COMMANDS
                   + WAVE7_COMMANDS + WAVE8_COMMANDS
-                  + WAVE9_COMMANDS)
+                  + WAVE9_COMMANDS + WAVE10_COMMANDS)
 BOT_PLANS = {
     "starter": {"price": 500_000, "days": 30, "vip": False,
                 "blurb": "Arena bot for your group, 30 days"},
@@ -709,6 +710,10 @@ _HELP_CATS["economy"] = _HELP_CATS["economy"][0], (
         "cap", "dailycap", "ref", "invitebonus", "kingmaker",
         "kingmakers", "waste", "livescore", "livematch",
         "score", "scores", "nextmatch", "settlematch"))
+_HELP_CATS["games"] = (_HELP_CATS["games"][0],
+    _HELP_CATS["games"][1] + WAVE10_COMMANDS)
+_HELP_DESC.update({'slots': 'Slots, one edited message, jackpot pool',
+    'slotodds': 'Slots odds + payout table disclosed'})
 _HELP_DESC.update({'notes': 'Personal notes vault', 'antibadword': 'Bad-word sensor + scan', 'addbadword': 'Ban a word (admin)', 'delbadword': 'Unban a word (admin)', 'listbannedwords': 'List banned words', 'threads': 'Threads post download', 'docai': 'Summarize a document', 'emojimix': 'Mix two emoji', 'logo': 'Logo maker, 18 styles', 'define': 'Dictionary definition', 'country': 'Country facts + plot price', 'movieinfo': 'Movie info lookup', 'asawo': 'Nightlife club tiers', 'club': 'Nightlife club tiers', 'beg': 'Beg the group for cash', 'clanshield': 'Clan shield vs clash', 'clanheat': 'Clan heat / EFCC watch', 'rr': 'Russian roulette bet', 'scamraid': 'Raid a scammer', 'rumour': 'Plant a market rumour', 'lowkey': 'Hide from leaderboards', 'bank': 'Bank statement', 'cars': 'Garage, buy + race cars', 'cashout': 'Cash out bank to wallet', 'cf': 'Coinflip bet, 5% edge named', 'cityheist': 'Heist the city vault', 'dare': 'Truth-or-dare: dare', 'devjoke': 'Developer joke', 'dice': 'Roll a die', 'eightball': 'Magic 8-ball', 'exit': 'Leave bunker', 'flip': 'Coin flip', 'forcesurrender': 'Force surrender (admin)', 'gameshop': 'Game shop menu', 'guess': 'Guess the number 1-100', 'hack': "Hack a rival's bank", 'hospital': 'ICU status', 'img': 'Image search', 'insurance': 'Insurance status/buy', 'jail': 'Jail status', 'leaderboard': 'Net-worth leaderboard', 'livescore': 'Live score (feed seam)', 'loveserver': 'Love match, ungated', 'mathgame': 'Maths game', 'move': 'Move city/country', 'nextmatch': 'Next fixture', 'pardon': 'Pardon a member (admin)', 'quoteofday': 'Quote of the day', 'rank': 'Your rank + title', 'roll': 'Roll dice', 'roseday': 'Send a rose', 'run': 'Escape jail', 'scamhunt': 'Hunt scammers, ₦1,000 bait', 'secrets': 'Secret vault', 'sell': 'Sell an item back', 'shayari': 'Shayari verse', 'ship': 'Ship two members %', 'spray': 'Spray cash on the group', 'surrender': 'Surrender, tribute + heat down', 'tictactoe': 'Tic-tac-toe vs Devon', 'topgamers': 'Top gamers by XP', 'transfer': 'Send cash to a member', 'truth': 'Truth-or-dare: truth', 'tweet': 'Tweet card', 'urban': 'Urban slang definition', 'settlematch': 'Settle match bets on real result', 'animechar': 'Anime character card', 'youtubemedia': 'YouTube media', 'acertijo': 'Spanish riddle', 'addcash': 'Admin cash grant', 'givecash': 'Give cash to a member', 'adv': 'Money advice', 'alive': 'Devon alive + census', 'animuquote': 'Anime quote', 'answer': 'Answer pending game', 'antidisrespect': 'Respect guard', 'antigames': 'Lock games (admin)', 'blur': 'Blur text', 'boooooooot': 'Bot alive check', 'bountydrop': 'Drop a bounty pool', 'claimbounty': 'Claim bounty pool', 'buyvip': 'Buy VIP with coins', 'cap': 'Daily earn cap status', 'claimjackpot': 'Enter mega jackpot', 'megajackpot': 'Mega jackpot pool', 'clean': 'Clean bot messages', 'coffee': 'Brew coffee', 'confirm': 'Confirm pending action', 'cancel': 'Cancel pending action', 'dailycap': 'Set daily cap (admin)', 'del': 'Delete quoted message', 'delvoice': 'Delete voice profile', 'forbeslist': 'Richest citizens', 'globallb': 'Global leaderboard', 'groupstatus': 'Group status line', 'invitebonus': 'Claim invite bonus', 'iplookup': 'IP lookup', 'kingmaker': 'Back a kingmaker candidate', 'kingmakers': 'Kingmaker standings', 'livematch': 'Live match score', 'mathfact': 'Maths fact', 'sciencefact': 'Science fact', 'pelicula': 'Movie info (ES)', 'ref': 'Your invite code', 'remove': 'Remove member (admin)', 'respectwatch': 'Respect watch', 'reward': 'Admin reward', 'rvo': 'Reveal view-once, then burn', 'savestatus': 'Save a status', 'score': 'Match score', 'scores': 'All live scores', 'speed': 'Dispatch speed', 'stackoverflow': 'StackOverflow search', 'stsexclude': 'Exclude from STS (admin)', 'stsinclude': 'Re-include in STS (admin)', 'switchfake': 'Toggle fake mode', 'tier': 'Your tier by net worth', 'vo': 'Seal view-once secret', 'waste': 'Waste cash to council', 'fakemode': 'Fake mode toggle (owner)', 'myschedules': 'Your schedules', 'schedule': 'Schedule a reminder', 'unschedule': 'Remove a schedule', 'setchannel': 'Set channel (owner)', 'sniff': 'Group activity sniff', 'stealthsend': 'Stealth send (owner)', 'targetregion': 'Target region (owner)', 'torchvoice': 'Voice profiles', 'sora': 'Video generation seam', 'purge4h': 'Purge last 4 hours (admin)', 'tagnotadmin': 'Tag non-admin members', 'warnings': 'Warning count', 'septorchai': 'Devon brain, ungated', 'play': 'Play a song (MP3 doc)', 'leave': 'Go dormant — data persists', 'season': 'Season status / archive restart', 'hug': 'Hug reaction (+bond/xp)', 'kiss': 'Kiss reaction (+bond/xp)', 'slap': 'Slap reaction (+bond/xp)', 'bite': 'Bite reaction (+bond/xp)', 'pat': 'Pat reaction (+bond/xp)', 'poke': 'Poke reaction (+bond/xp)', 'cuddle': 'Cuddle reaction (+bond/xp)', 'dance': 'Dance reaction (+bond/xp)', 'wave': 'Wave reaction (+bond/xp)', 'wink': 'Wink reaction (+bond/xp)', 'blush': 'Blush reaction (+bond/xp)', 'cry': 'Cry reaction (+bond/xp)', 'happy': 'Happy reaction (+bond/xp)', 'sleep': 'Sleep reaction (+bond/xp)', 'smile': 'Smile reaction (+bond/xp)', 'smug': 'Smug reaction (+bond/xp)', 'stare': 'Stare reaction (+bond/xp)', 'tickle': 'Tickle reaction (+bond/xp)', 'punch': 'Punch reaction (+bond/xp)', 'smack': 'Smack reaction (+bond/xp)', 'compliment': 'Compliment reaction (+bond/xp)', 'flirt': 'Flirt reaction (+bond/xp)', 'glance': 'Glance reaction (+bond/xp)', 'goodnight': 'Goodnight reaction (+bond/xp)', 'insult': 'Insult reaction (+bond/xp)', 'roast': 'Roast reaction (+bond/xp)', 'simp': 'Simp reaction (+bond/xp)', 'stupid': 'Stupid reaction (+bond/xp)', 'cheers': 'Cheers reaction (+bond/xp)', 'bonk': 'Bonk reaction (+bond/xp)', 'bully': 'Bully reaction (+bond/xp)', 'cringe': 'Cringe reaction (+bond/xp)', 'facepalm': 'Facepalm reaction (+bond/xp)', 'feed': 'Feed reaction (+bond/xp)', 'handhold': 'Handhold reaction (+bond/xp)', 'highfive': 'Highfive reaction (+bond/xp)', 'kill': 'Kill reaction (+bond/xp)', 'lick': 'Lick reaction (+bond/xp)', 'nom': 'Nom reaction (+bond/xp)', 'pout': 'Pout reaction (+bond/xp)', 'yeet': 'Yeet reaction (+bond/xp)', 'awoo': 'Awoo reaction (+bond/xp)', 'baka': 'Baka reaction (+bond/xp)', 'wasted': 'Wasted reaction (+bond/xp)'})
 _HELP_USAGE = {
     "crash": ".crash 5000 2.5x", "help": ".help [category|cmd|page]",
@@ -1000,6 +1005,9 @@ def parse_floor_text(text: Any) -> tuple[str, list[str]] | None:
         return None
     if raw.lower() in ("help", ".help", "catalog", ".catalog"):
         return "support", ["help"]
+    if raw.lower().startswith("floor:slots"):
+        parts = raw.split(":")[2:]
+        return "slots", [p for p in parts if p]
     if raw.lower().startswith("floor:safe"):
         parts = raw.split(":")[2:]
         return "safe", [p for p in parts if p]
@@ -1068,6 +1076,11 @@ def parse_floor_text(text: Any) -> tuple[str, list[str]] | None:
         return "lands", []
     if re.search(r"\bcollect\s+(rent|proceeds)\b", low):
         return "rent", []
+    m = re.search(r"\b(?:spin\s+)?slots?\s+([\d,]+[km]?)\b", low)
+    if m:
+        return "slots", [m.group(1).replace(",", "")]
+    if low in ("slots odds", "slot odds", "slots payout"):
+        return "slotodds", []
     if low in ("beg for money", "beg"):
         return "beg", []
     if low in ("claim daily", "daily reward"):
@@ -1311,7 +1324,8 @@ class Floor:
                 ("home_state", None), ("location_state", None),
                 ("torch_pass", False), ("fbi_fines", 0),
                 ("heat", 0),
-                ("shards", 0), ("xp", 0)):
+                ("shards", 0), ("xp", 0),
+                ("slot_streak", 0), ("slot_spins", 0)):
             player.setdefault(key, default)
         return player
 
@@ -1406,6 +1420,10 @@ class Floor:
         now = time.time() if now is None else float(now)
         args = list(args or [])
         command = str(command or "").strip().lower().lstrip(".")
+        if command.startswith("floor:slots"):
+            if not args:
+                args = [p for p in command.split(":")[2:] if p]
+            command = "slots"
         if command == "floor:safe" or \
                 command.startswith("floor:safe:"):
             # Ìpamọ button taps dispatch into _cmd_safe with
@@ -1481,7 +1499,8 @@ class Floor:
             if op_id and out.get("ok"):
                 state["receipts"][op_id] = {
                     k: out[k] for k in ("ok", "command", "reply",
-                                        "result") if k in out}
+                                        "result", "menu")
+                    if k in out}
                 if len(state["receipts"]) > 2000:
                     state["receipts"] = dict(
                         list(state["receipts"].items())[-1000:])
@@ -5452,6 +5471,166 @@ class Floor:
             {"won": won, "prize": prize,
              "pool": state["jackpot_pool"],
              "wallet": player["wallet"]})
+
+    # ── wave10 slots (beat Septorch 3-message flow) ──────────
+    _SLOT_MIN, _SLOT_MAX = 100, 1_000_000
+
+    def _slots_menu(self, bet):
+        return _menu("🎰 Devon Slots", [
+            {"id": f"floor:slots:{bet}",
+             "label": f"🎰 Spin Again ₦{bet:,}",
+             "blurb": "Same bet, one edited message"},
+            {"id": "floor:forbeslist", "label": "🏆 Forbes",
+             "blurb": "Richest citizens"},
+            {"id": "floor:slotodds", "label": "📊 Odds",
+             "blurb": "Payout table + RTP disclosed"}])
+
+    def _cmd_slotodds(self, state, player, member, args, *,
+                      role, now):
+        from .casino import SLOT_SYMBOLS, slot_rtp
+        rtp = slot_rtp()
+        pool = self._jackpot_pool(state)
+        lines = ["🎰 DEVON SLOTS — odds disclosed, no hidden edge",
+                 f"Bet ₦{self._SLOT_MIN:,}–₦{self._SLOT_MAX:,} "
+                 "(Septorch caps ₦15,000)"]
+        total = sum(w for _, w, _ in SLOT_SYMBOLS)
+        for sym, weight, pay in SLOT_SYMBOLS:
+            lines.append(
+                f"{sym}{sym}{sym} pays {pay}x · "
+                f"chance {(weight / total) ** 3 * 100:.3f}%")
+        lines += [
+            "Premium pair (🔔🍫💎👑) returns stake",
+            f"👑👑👑 also wins progressive jackpot ₦{pool:,} "
+            "(2% of every stake feeds it)",
+            "Win streak 3+ adds +10% payout, disclosed",
+            f"RTP {rtp['total_rtp_pct']}% (base "
+            f"{rtp['base_rtp_pct']}% + jackpot "
+            f"{rtp['jackpot_contribution_pct']}%) · house edge "
+            f"{rtp['house_edge_pct']}%",
+            "Spin: .slots 10000 · tap Spin Again below"]
+        return self._ok("slotodds", "\n".join(lines),
+                        {"rtp": rtp, "jackpot_pool": pool,
+                         "min_bet": self._SLOT_MIN,
+                         "max_bet": self._SLOT_MAX},
+                        menu=self._slots_menu(10000))
+
+    def _cmd_slots(self, state, player, member, args, *, role,
+                   now):
+        from .casino import SLOT_SYMBOLS
+        bet = _amount(args[0]) if args else None
+        if not bet or not (self._SLOT_MIN <= bet
+                           <= self._SLOT_MAX):
+            return self._no(
+                "slots",
+                f"🎰 Usage: .slots <{self._SLOT_MIN:,}-"
+                f"{self._SLOT_MAX:,}> · Min Bet: "
+                f"₦{self._SLOT_MIN:,} · Max Bet: "
+                f"₦{self._SLOT_MAX:,} (Septorch caps ₦15,000)\n"
+                "Example: .slots 10000 · odds: .slotodds",
+                menu=self._slots_menu(10000))
+        if player["wallet"] < bet:
+            return self._no(
+                "slots",
+                f"🎰 Insufficient wallet ₦{player['wallet']:,} "
+                f"for ₦{bet:,} spin — .daily / .work / .beg",
+                menu=self._slots_menu(
+                    max(self._SLOT_MIN,
+                        min(bet, player["wallet"]))))
+        player["slot_spins"] = int(
+            player.get("slot_spins") or 0) + 1
+        seq = player["slot_spins"]
+        total = sum(w for _, w, _ in SLOT_SYMBOLS)
+        reels = []
+        for block in range(3):
+            pick = self._roll(member, "slots", seq, bet,
+                              block) * total
+            acc = 0
+            for sym, weight, _pay in SLOT_SYMBOLS:
+                acc += weight
+                if pick < acc:
+                    reels.append(sym)
+                    break
+        pool = self._jackpot_pool(state) + bet * 2 // 100
+        payout, kind, jackpot_won = 0, "No Match", 0
+        if reels[0] == reels[1] == reels[2]:
+            pay = next(p for s, _, p in SLOT_SYMBOLS
+                       if s == reels[0])
+            payout, kind = bet * pay, f"Triple {reels[0]}"
+            if reels[0] == "👑":
+                jackpot_won, payout = pool, payout + pool
+                kind = "JACKPOT 👑👑👑"
+        elif len(set(reels)) == 2 and max(
+                set(reels), key=reels.count) in (
+                "🔔", "🍫", "💎", "👑"):
+            payout, kind = bet, "Premium Pair"
+        near_miss = bool(
+            not payout and len(set(reels)) == 2)
+        streak = int(player.get("slot_streak") or 0)
+        streak = streak + 1 if payout > bet else (
+            streak if payout == bet else 0)
+        bonus = int(payout * 0.10) if streak >= 3 \
+            and payout > bet else 0
+        payout += bonus
+        player["slot_streak"] = streak
+        player["wallet"] += payout - bet
+        state["jackpot_pool"] = 1_000_000 if jackpot_won \
+            else pool
+        net = payout - bet
+        outcome = ("JACKPOT" if jackpot_won else
+                   "WIN" if net > 0 else
+                   "PUSH" if net == 0 else "SPIN LOST")
+        spin_syms = [s for s, _, _ in SLOT_SYMBOLS]
+        frames = []
+        for step in range(3):
+            shown = [reels[i] if i < step else
+                     spin_syms[int(self._roll(
+                         member, "slotframe", seq, step, i)
+                         * len(spin_syms))]
+                     for i in range(3)]
+            frames.append({
+                "step": step, "reels": shown,
+                "text": f"🎰 {' | '.join(shown)} "
+                        f"{'·' * (step + 1)} spinning"})
+        card = {
+            "title": "🎰 DEVON SLOTS", "outcome": outcome,
+            "kind": kind, "reels": reels, "wager": bet,
+            "payout": payout, "net": net,
+            "balance": player["wallet"],
+            "jackpot_pool": state["jackpot_pool"],
+            "jackpot_won": jackpot_won,
+            "near_miss": near_miss, "streak": streak,
+            "streak_bonus": bonus}
+        frames.append({"step": 3, "reels": reels,
+                       "text": f"🎰 {' | '.join(reels)} — "
+                               f"{outcome}"})
+        reply = "\n".join([
+            f"🎰 *DEVON SLOTS* · {outcome}",
+            f"[ {' | '.join(reels)} ]",
+            (f"💸 +₦{net:,} won" if net > 0 else
+             "↩️ Stake returned" if net == 0 else
+             f"💸 -₦{bet:,} lost"
+             + (" · so close — pair, third reel away"
+                if near_miss else "")),
+            f"Outcome: {kind} · Wager ₦{bet:,}",
+            f"Pocket Balance: ₦{player['wallet']:,}",
+            f"🏆 Jackpot pool ₦{state['jackpot_pool']:,}"
+            + (f" · streak {streak} (+10% bonus "
+               f"₦{bonus:,})" if bonus else
+               f" · win streak {streak}"),
+            ".slots 10000 · .slotodds · .forbeslist"])
+        return self._ok(
+            "slots", reply,
+            {"bet": bet, "reels": reels, "kind": kind,
+             "payout": payout, "net": net,
+             "wallet": player["wallet"],
+             "jackpot_pool": state["jackpot_pool"],
+             "jackpot_won": jackpot_won,
+             "near_miss": near_miss, "streak": streak,
+             "streak_bonus": bonus, "card": card,
+             "frames": frames, "messages": 1,
+             "edit_in_place": True,
+             "animation": "edit_sequence"},
+            menu=self._slots_menu(bet))
 
     def _cmd_buyvip(self, state, player, member, args, *,
                     role, now):

@@ -160,15 +160,7 @@ from __future__ import annotations
 #: (anu/expansion-audit-escalation c436cb97):
 #: + expansion_planner tool, declared needs_brain=False,
 #: graph dimensions author-declared.
-#: 1211 after agent-society graft 2026-12-27
-#: (anu/agent-society-dispatch-delivery-watch-delivery fbbc7c7e):
-#: + agent_society tool, declared needs_brain=False,
-#: graph dimensions author-declared; distinct from team_os.
-#: 1212 after board-decision-audit graft 2026-12-27
-#: (anu/board-decision-audit 09957b58):
-#: + self_evolving_dev tool, declared needs_brain=False,
-#: graph dimensions author-declared; manual merge only.
-TOOL_CENSUS = 1212
+TOOL_CENSUS = 1210
 
 #: Tools whose derived needs-brain flag is set, same registry.
 #: Slice 42 fixed the voice_status derivation (it used to raise
@@ -235,11 +227,7 @@ NEEDS_BRAIN_DECLARED_TRUE = 26
 #: ceiling unchanged (1209 - 26 - 34 = 1149).
 #: Expansion planner: +1 declared-False (34 -> 35), undeclared
 #: ceiling unchanged (1210 - 26 - 35 = 1149).
-#: Agent-society: +1 declared-False (35 -> 36), undeclared
-#: ceiling unchanged (1211 - 26 - 36 = 1149).
-#: Self-evolving Dev: +1 declared-False (36 -> 37), undeclared
-#: ceiling unchanged (1212 - 26 - 37 = 1149).
-NEEDS_BRAIN_DECLARED_FALSE = 37
+NEEDS_BRAIN_DECLARED_FALSE = 35
 NEEDS_BRAIN_DERIVED_TRUE_CEILING = 58
 NEEDS_BRAIN_UNDECLARED_CEILING = 1149
 
@@ -319,12 +307,12 @@ NEEDS_BRAIN_UNDECLARED_CEILING = 1149
 #: dimension, each declared count +1 (idempotency 34 -> 35),
 #: unknown ceilings unchanged.
 GRAPH_DECLARED = {
-    "inputs": 23,
-    "outputs": 26,
-    "cost": 26,
-    "latency": 26,
-    "idempotency": 39,
-    "surfaces": 23,
+    "inputs": 21,
+    "outputs": 24,
+    "cost": 24,
+    "latency": 24,
+    "idempotency": 37,
+    "surfaces": 21,
 }
 GRAPH_UNKNOWN_CEILING = {
     "inputs": 129,
@@ -364,7 +352,7 @@ SCHEMA_HANDLER_CEILING = {
     "unknown": 25,
 }
 
-CONTROL_COMMAND_CENSUS = 1312
+CONTROL_COMMAND_CENSUS = 1314
 
 #: Public (non-owner-only) commands: len(PUBLIC_COMMANDS).
 #: 340 after slices 36-39 (337 after phone-osint).
@@ -379,10 +367,9 @@ CONTROL_COMMAND_CENSUS = 1312
 #: 496 after wave-39; 495 after wave-48 (bare /arena is
 #: verb-scoped personal, living verbs public via scope).
 #: 559 after wave-56; 566 after wave-57; 855 after Septorch
-#: floor (+289 public arena_floor primaries, measured live);
-#: 857 after arena_armoury/arena_hire (+2 public department
-#: primaries, measured live).
-PUBLIC_COMMAND_CENSUS = 857
+#: floor (+289 public arena_floor primaries, measured live).
+#: 857 after Septorch wave10 slots (+2 public arena_floor).
+PUBLIC_COMMAND_CENSUS = 859
 
 #: Storage schema: max migration version / len(MIGRATIONS).
 SCHEMA_VERSION = 97
