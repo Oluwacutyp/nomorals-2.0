@@ -29,8 +29,16 @@ authority/scope/budget. No grants configured, or no executor
 wired, means every task is ``TASK_STATE_REJECTED`` with the
 reason named in the status message — never a fake completion.
 The executor is injected (``executor(text, skill, context_id)``
--> reply text); wiring it to a brain turn under a peer principal
-is the named slice-2 residual, as is operator grant provisioning.
+-> reply text). Slice 2 wires it: operator grants are provisioned
+from config (``a2a.server_grants``, validated by
+:func:`grants_from_config` -- unknown keys, duplicate ids and
+``owner`` authority refused by name, chain verified at mount) and,
+only on explicit ``a2a.server_executor = "brain"`` opt-in,
+:func:`make_brain_executor` runs one agentic turn under a capped
+peer principal (``model.call``; read caps only when the grant
+authority is above ``read_only``; never write/exec/social/net,
+never ``CapabilitySet.all()``). Defaults stay off: no grants or
+no executor still rejects every task by name.
 
 Garbage is a JSON-RPC error naming the field (``-32602``), unknown
 methods ``-32601``, unknown tasks ``-32001``; task state is
@@ -47,10 +55,12 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional, Sequence
 
-from ..agents.a2a_peer import Grant, PeerError, build_self_card, inbound_task_gate
+from ..agents.a2a_peer import (
+    Grant, PeerError, build_self_card, inbound_task_gate, verify_chain)
 from ..agents.agent_directory import AgentDescriptor, AgentKind, Authority, Presence
 
-__all__ = ["A2AServer", "register_a2a"]
+__all__ = ["A2AServer", "register_a2a", "grants_from_config",
+           "make_brain_executor", "peer_principal", "ExecutorRefused"]
 
 PARSE_ERROR = -32700
 INVALID_REQUEST = -32600
@@ -81,6 +91,132 @@ class _RpcError(Exception):
 
 def _bad(field: str, want: str) -> _RpcError:
     return _RpcError(INVALID_PARAMS, f"bad_input: {field} must be {want}")
+
+
+class ExecutorRefused(Exception):
+    """Named executor refusal safe to show the peer (our own words,
+    never exception detail from deeper layers)."""
+
+
+_GRANT_KEYS = {"grant_id", "issuer", "holder", "authority",
+               "capabilities", "scope", "budget", "expires_s",
+               "parent_id", "depth"}
+
+
+def grants_from_config(entries: Any, *, now_s: Optional[float] = None
+                       ) -> tuple[Grant, ...]:
+    """Operator grant provisioning: config dicts -> verified Grants.
+
+    Garbage refuses by field (unknown key, missing required field,
+    duplicate grant_id, ``owner`` authority -- a peer chain never
+    carries owner). With ``now_s`` the whole chain is verified at
+    provision time, so an expired/widened/broken chain fails mount
+    closed instead of silently rejecting every task later.
+    """
+    if entries is None:
+        return ()
+    if not isinstance(entries, (list, tuple)):
+        raise PeerError("bad_input",
+                        "a2a.server_grants must be a list of tables")
+    grants: list[Grant] = []
+    seen: set[str] = set()
+    for i, entry in enumerate(entries):
+        where = f"a2a.server_grants[{i}]"
+        if not isinstance(entry, dict):
+            raise PeerError("bad_input", f"{where} must be a table")
+        unknown = sorted(set(entry) - _GRANT_KEYS)
+        if unknown:
+            raise PeerError("bad_input",
+                            f"{where}: unknown key(s) {unknown}")
+        for req in ("grant_id", "issuer", "holder", "authority",
+                    "expires_s"):
+            if req not in entry:
+                raise PeerError("bad_input",
+                                f"{where}.{req} is required")
+        if str(entry.get("authority")) == Authority.OWNER.value:
+            raise PeerError(
+                "bad_input",
+                f"{where}.authority: owner authority is never "
+                "provisioned to a peer chain")
+        grant = Grant(
+            grant_id=entry["grant_id"], issuer=entry["issuer"],
+            holder=entry["holder"], authority=entry["authority"],
+            capabilities=frozenset(entry.get("capabilities") or ()),
+            scope=frozenset(entry.get("scope") or ()),
+            budget=entry.get("budget", 0.0),
+            expires_s=entry["expires_s"],
+            parent_id=entry.get("parent_id"),
+            depth=entry.get("depth", 0))
+        if grant.grant_id in seen:
+            raise PeerError("bad_input",
+                            f"{where}.grant_id duplicate: "
+                            f"{grant.grant_id}")
+        seen.add(grant.grant_id)
+        grants.append(grant)
+    if grants and now_s is not None:
+        verdict = verify_chain(grants, now_s=now_s)
+        if not verdict.ok:
+            raise PeerError(
+                "bad_input",
+                "a2a.server_grants chain invalid: "
+                + "; ".join(verdict.reasons))
+    return tuple(grants)
+
+
+def peer_principal(grants: Sequence[Grant]) -> tuple[str, tuple[str, ...]]:
+    """Capped peer principal for a brain turn: (actor, capabilities).
+
+    Attenuation only: ``model.call`` always (the turn itself), read
+    caps only when the effective grant authority is above
+    ``read_only``. Write/exec/social/net caps are never granted to
+    a peer turn in this slice, whatever the chain says.
+    """
+    if not grants:
+        return "a2a-peer:unprovisioned", ()
+    effective = grants[-1]
+    caps = ["model.call"]
+    if effective.authority.rank >= Authority.WORKSPACE_WRITE.rank:
+        caps += ["fs.read", "mem.read", "db.read"]
+    return f"a2a-peer:{grants[0].issuer}", tuple(caps)
+
+
+def make_brain_executor(context: Any, grants: Sequence[Grant],
+                        *, run_agentic_fn: Any = None
+                        ) -> Callable[[str, Optional[str], str], str]:
+    """Executor running one agentic (brain) turn per peer task,
+    under :func:`peer_principal` -- same loop ACP drives, narrower
+    grant. Missing LLM/registry, a turn asking the user, or a
+    failed-closed turn are named refusals, never fake replies."""
+    actor, cap_names = peer_principal(grants)
+
+    def executor(text: str, skill: Optional[str],
+                 context_id: str) -> str:
+        llm = getattr(context, "llm", None) or \
+            getattr(context, "router", None)
+        registry = getattr(context, "tools", None)
+        if llm is None or registry is None:
+            raise ExecutorRefused(
+                "executor_unavailable: brain executor needs an LLM "
+                "and a tool registry on the context; task not run")
+        run = run_agentic_fn
+        if run is None:
+            from ..agents.orchestration import run_agentic as run
+        from ..core.policy import CapabilitySet
+        result = run(
+            f"[A2A peer task skill={skill} context={context_id}] {text}",
+            llm=llm, registry=registry, history=[], actor=actor,
+            capabilities=CapabilitySet.of(*cap_names))
+        if getattr(result, "asked_user", False):
+            raise ExecutorRefused(
+                "brain_turn_refused: turn asked the user; a peer "
+                "task cannot answer for the operator")
+        if not getattr(result, "success", False):
+            raise ExecutorRefused(
+                "brain_turn_refused: turn failed closed")
+        return str(getattr(result, "response", "") or "")
+
+    return executor
+
 
 
 class A2AServer:
@@ -313,6 +449,9 @@ class A2AServer:
                           "timestamp": self._now_iso()}
         try:
             reply = self.executor(text, capability, context_id)
+        except ExecutorRefused as exc:
+            return self._finish(
+                task, "TASK_STATE_FAILED", str(exc))
         except Exception as exc:  # noqa: BLE001 - named, not leaked
             return self._finish(
                 task, "TASK_STATE_FAILED",

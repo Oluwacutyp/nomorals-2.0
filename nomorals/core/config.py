@@ -837,14 +837,21 @@ class A2ASettings:
     # The A2A SERVER (peers discovering/calling Devon). Off by
     # default; enabling needs the public endpoint URL peers will
     # POST to (advertised on the Agent Card). Capabilities listed
-    # here are exactly the card skills. No grants/executor are
-    # provisioned from config yet, so inbound tasks are rejected
-    # by name until that wiring lands (a2a_server docstring).
+    # here are exactly the card skills. Slice 2 provisioning:
+    # ``server_grants`` is a list of grant tables
+    # ([[a2a.server_grants]]: grant_id/issuer/holder/authority/
+    # capabilities/scope/budget/expires_s/parent_id/depth) deep-
+    # validated at mount by a2a_server.grants_from_config (owner
+    # authority refused, chain verified); ``server_executor`` is
+    # "" (none, tasks rejected by name) or "brain" (one agentic
+    # turn under a capped peer principal). Both default off/empty.
     server_enabled: bool = False
     server_endpoint_url: str = ""
     server_name: str = "Devon"
     server_description: str = "Devon, a peer agent (Nomorals)."
     server_capabilities: list[str] = field(default_factory=list)
+    server_executor: str = ""
+    server_grants: list = field(default_factory=list)
 
     def __post_init__(self) -> None:
         if not isinstance(self.server_enabled, bool):
@@ -862,6 +869,17 @@ class A2ASettings:
             raise ConfigError(
                 "a2a.server_capabilities must be a list of "
                 "non-empty strings")
+        if self.server_executor not in ("", "brain"):
+            from nomorals.core.errors import ConfigError
+            raise ConfigError(
+                "a2a.server_executor must be '' or 'brain', got "
+                f"{self.server_executor!r}")
+        if not isinstance(self.server_grants, list) or not all(
+                isinstance(g, dict) for g in self.server_grants):
+            from nomorals.core.errors import ConfigError
+            raise ConfigError(
+                "a2a.server_grants must be a list of tables "
+                "([[a2a.server_grants]])")
         # _build passes the TOML table through as plain dicts; coerce
         # each entry to A2AAgentEntry here (unknown keys are a config
         # error, never silently dropped — a mistyped agent entry must

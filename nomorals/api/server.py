@@ -2733,7 +2733,9 @@ def serve(
             try:
                 from ..agents.agent_directory import (
                     AgentDescriptor, AgentKind, Authority, Presence)
-                from .a2a_server import A2AServer, register_a2a
+                from .a2a_server import (
+                    A2AServer, grants_from_config,
+                    make_brain_executor, register_a2a)
 
                 _endpoint = str(getattr(
                     _a2a_settings, "server_endpoint_url", "") or "")
@@ -2742,7 +2744,15 @@ def serve(
                         "a2a server enabled but server_endpoint_url "
                         "is empty; routes not mounted")
                 else:
+                    _grants = grants_from_config(
+                        getattr(_a2a_settings, "server_grants", []),
+                        now_s=time.time())
+                    _executor = (
+                        make_brain_executor(context, _grants)
+                        if getattr(_a2a_settings, "server_executor",
+                                   "") == "brain" else None)
                     register_a2a(api, A2AServer(
+                        executor=_executor, grants=_grants,
                         endpoint_url=_endpoint,
                         descriptor=AgentDescriptor(
                             agent_id="devon", kind=AgentKind.INTERNAL,

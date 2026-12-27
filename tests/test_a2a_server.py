@@ -207,5 +207,115 @@ class TestRegister(unittest.TestCase):
         self.assertEqual(card["name"], "Devon")
 
 
+
+
+class TestSlice2Provisioning(unittest.TestCase):
+    def _entry(self, **kw):
+        e = {"grant_id": "g1", "issuer": "operator", "holder": "devon",
+             "authority": "read_only", "capabilities": ["research"],
+             "budget": 10.0, "expires_s": NOW + 3600}
+        e.update(kw)
+        return e
+
+    def test_grants_from_config_ok_and_task_runs(self):
+        from nomorals.api.a2a_server import grants_from_config
+        grants = grants_from_config([self._entry()], now_s=NOW)
+        reply = _server(executor=lambda t, s, c: "done",
+                        grants=grants).handle(_send())
+        self.assertEqual(reply["result"]["status"]["state"],
+                         "TASK_STATE_COMPLETED")
+
+    def test_grants_from_config_refusals_named(self):
+        from nomorals.agents.a2a_peer import PeerError
+        from nomorals.api.a2a_server import grants_from_config
+        cases = [
+            ([self._entry(surprise=1)], "unknown key"),
+            ([self._entry(authority="owner")], "owner"),
+            ([{k: v for k, v in self._entry().items()
+               if k != "holder"}], "holder"),
+            ([self._entry(), self._entry()], "duplicate"),
+            ([self._entry(expires_s=NOW - 1)], "grant_expired"),
+            ("nope", "list of tables"),
+        ]
+        for entries, needle in cases:
+            with self.assertRaises(PeerError) as cm:
+                grants_from_config(entries, now_s=NOW)
+            self.assertIn(needle, str(cm.exception), entries)
+
+    def test_peer_principal_caps_attenuated(self):
+        from nomorals.api.a2a_server import peer_principal
+        actor, caps = peer_principal(_grants())
+        self.assertEqual(actor, "a2a-peer:operator")
+        self.assertEqual(caps, ("model.call",))
+        write = (Grant(
+            grant_id="g1", issuer="operator", holder="devon",
+            authority=Authority.WORKSPACE_WRITE,
+            capabilities=frozenset({"research"}), budget=10.0,
+            expires_s=NOW + 3600),)
+        _, caps2 = peer_principal(write)
+        self.assertIn("fs.read", caps2)
+        for banned in ("fs.write", "exec.shell", "social.post",
+                       "net.out", "db.write", "mem.write"):
+            self.assertNotIn(banned, caps2)
+        self.assertEqual(peer_principal(()),
+                         ("a2a-peer:unprovisioned", ()))
+
+    def test_brain_executor_capped_actor_and_caps(self):
+        from types import SimpleNamespace
+        from nomorals.api.a2a_server import make_brain_executor
+        seen = {}
+
+        def fake_run(prompt, **kw):
+            seen.update(kw, prompt=prompt)
+            return SimpleNamespace(success=True, asked_user=False,
+                                   response="peer answer")
+
+        ctx = SimpleNamespace(llm=object(), tools=object())
+        ex = make_brain_executor(ctx, _grants(),
+                                 run_agentic_fn=fake_run)
+        self.assertEqual(ex("hi", "research", "ctx1"), "peer answer")
+        self.assertEqual(seen["actor"], "a2a-peer:operator")
+        self.assertTrue(seen["capabilities"].grants("model.call"))
+        self.assertFalse(seen["capabilities"].grants("fs.write"))
+        self.assertIn("skill=research", seen["prompt"])
+
+    def test_brain_executor_missing_llm_named_not_leaked(self):
+        from types import SimpleNamespace
+        from nomorals.api.a2a_server import make_brain_executor
+        ex = make_brain_executor(SimpleNamespace(), _grants())
+        reply = _server(executor=ex, grants=_grants()).handle(_send())
+        task = reply["result"]
+        self.assertEqual(task["status"]["state"], "TASK_STATE_FAILED")
+        self.assertIn("executor_unavailable",
+                      task["status"]["message"]["parts"][0]["text"])
+
+    def test_brain_executor_asked_user_refused(self):
+        from types import SimpleNamespace
+        from nomorals.api.a2a_server import make_brain_executor
+        ctx = SimpleNamespace(llm=object(), tools=object())
+        ex = make_brain_executor(
+            ctx, _grants(),
+            run_agentic_fn=lambda p, **kw: SimpleNamespace(
+                success=True, asked_user=True, response="?",
+                question="secret question"))
+        reply = _server(executor=ex, grants=_grants()).handle(_send())
+        text = reply["result"]["status"]["message"]["parts"][0]["text"]
+        self.assertIn("brain_turn_refused", text)
+        self.assertNotIn("secret question", text)
+
+    def test_config_executor_and_grants_validated(self):
+        from nomorals.core.config import A2ASettings
+        ok = A2ASettings(server_executor="brain",
+                         server_grants=[self._entry()])
+        self.assertEqual(ok.server_executor, "brain")
+        self.assertEqual(A2ASettings().server_executor, "")
+        self.assertEqual(A2ASettings().server_grants, [])
+        for kw in ({"server_executor": "shell"},
+                   {"server_grants": "x"},
+                   {"server_grants": [1]}):
+            with self.assertRaises(Exception, msg=str(kw)):
+                A2ASettings(**kw)
+
+
 if __name__ == "__main__":
     unittest.main()
