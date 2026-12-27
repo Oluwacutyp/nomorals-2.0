@@ -460,6 +460,51 @@ class DevonAgentTest(unittest.TestCase):
             self.assertTrue(names[name], name)
         self.assertFalse(out["gating_authorized"])
 
+    def test_settings_have_all_default_off_on_reset_per_user(self):
+        out = self.call(action="settings", owner="user-a")
+        self.assertTrue(all(out["settings"].values()))
+        for key in ("commands", "economy", "gang", "federation",
+                    "ux_buttons", "instant_feedback"):
+            self.assertIn(key, out["settings"])
+        off = self.call(action="settings_set", owner="user-a",
+                        field="clan", text="off")
+        self.assertTrue(off["ok"], off)
+        self.assertFalse(off["settings"]["gang"])
+        other = self.call(action="settings", owner="user-b")
+        self.assertTrue(other["settings"]["gang"])
+        chat = self.call(action="chat", owner="user-a",
+                         text="turn on federation")
+        self.assertEqual(chat["routed_action"], "settings_set")
+        bad = self.call(action="settings_set", owner="user-a",
+                        field="nope", text="off")
+        self.assertFalse(bad["ok"])
+        reset = self.call(action="chat", owner="user-a",
+                          text="reset settings")
+        self.assertIn("have-all", reset["reply"])
+        self.assertTrue(self.call(
+            action="settings", owner="user-a")["settings"]["gang"])
+        self.assertFalse(DA.devon_agent_is_write("settings"))
+        self.assertTrue(DA.devon_agent_is_write("settings_set"))
+
+    def test_github_read_never_rides_production_account(self):
+        os.environ["GITHUB_TOKEN"] = "fixture-env-token"
+        seen = {}
+        def transport(method, path, payload):
+            seen["call"] = (method, path)
+            return 200, [{"number": 1, "title": "t",
+                          "html_url": "u", "state": "open"}]
+        out = self.call(action="github_issues", owner="user-a",
+                        repo="someone/project",
+                        transport=transport)
+        self.assertTrue(out["ok"], out)
+        self.assertIn("production account not used",
+                      out["credential"])
+        help_out = self.call(action="help")
+        self.assertNotIn("Oluwacutyp",
+                         json.dumps(help_out))
+        self.assertIn("github issues owner/repo",
+                      help_out["examples"])
+
 
 
 if __name__ == "__main__":

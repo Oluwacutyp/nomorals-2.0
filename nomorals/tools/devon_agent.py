@@ -1,16 +1,18 @@
-"""Devon herself — personal agent organ (Hack-mas shape, corrected).
+"""Devon herself — personal agent organ.
 
-Death's correction: the Hack-mas entry is not a composition-with-proof
-toy. It is a PERSONAL AGENT living on a Fly Sprite with a Sprites
-connector: Devon herself — chat with her owner, owner memory, her
-tools, real GitHub work through the connector, and daily life
-(tasks, reminders, brief). This organ is that agent's body in Devon;
-the Sprite is where she lives, the connector is how she reaches
-GitHub with the credential staying off-Sprite.
+A PERSONAL AGENT living on a Fly Sprite with a Sprites connector:
+Devon herself — chat with her user, per-user memory, her tools,
+real GitHub work through that user's connector, and daily life
+(tasks, reminders, brief). This organ is that agent's body in
+Devon; the Sprite is where she lives, the connector is how she
+reaches GitHub with the credential staying off-Sprite. No user,
+account, repo, or owner is hardcoded anywhere in this organ:
+every identity, connector, and setting is learned per user.
 
 Plain words: "remember my dentist is Dr Ada", "what do you remember
 about dentist", "add task ship the demo", "remind me to call mum",
-"my day", "github issues Oluwacutyp/nomorals-2.0", "your tools".
+"my day", "github issues owner/repo", "your tools", "settings",
+"turn off gang", "reset settings".
 
 Honesty rules, load-bearing:
 * Chat routing is deterministic plain-word, labelled
@@ -126,12 +128,65 @@ DEVON_AGENT_ACTIONS = (
     "daily", "tools", "github_issues", "github_issue_create",
     "github_comment", "sprite", "heartbeat", "verify",
     "onboard", "learn", "connectors", "connector_set",
+    "settings", "settings_set",
 )
 _WRITE_ACTIONS = frozenset({
     "chat", "remember", "forget", "task_add", "task_done",
     "remind", "github_issue_create", "github_comment",
     "heartbeat", "onboard", "learn", "connector_set",
+    "settings_set",
 })
+#: Unified settings, have-all by default: every surface is ON for
+#: a new user — commands, economy, gang (clan), federation
+#: (alliance), UX buttons, instant feedback, quote context,
+#: daily brief, anticipatory, silent DM, group redaction. The
+#: user turns any of them off (or back on, or resets) per user;
+#: turning one off never removes the command surface itself —
+#: commands stay, the preference is honoured where it applies.
+#: Same keys/defaults as the septorch organ's per-player
+#: settings, so one vocabulary governs both surfaces.
+SETTINGS_DEFAULTS = {
+    "commands": True,
+    "economy": True,
+    "gang": True,
+    "federation": True,
+    "gang_invites": True,
+    "federation_invites": True,
+    "ux_buttons": True,
+    "instant_feedback": True,
+    "quote_context": True,
+    "daily_brief": True,
+    "anticipatory": True,
+    "silent_dm": True,
+    "group_redaction": True,
+}
+_SETTING_ALIASES = {
+    "clan": "gang", "clans": "gang", "house": "gang",
+    "houses": "gang", "alliance": "federation",
+    "alliances": "federation", "buttons": "ux_buttons",
+    "feedback": "instant_feedback", "quote": "quote_context",
+    "brief": "daily_brief", "dm": "silent_dm",
+    "redaction": "group_redaction",
+}
+
+
+def _settings_of(rec: dict[str, Any]) -> dict[str, bool]:
+    """Current settings: have-all defaults overlaid with this
+    user's explicit choices. Unknown stored keys are dropped,
+    never surfaced; a stored non-bool never flips a default."""
+    out = dict(SETTINGS_DEFAULTS)
+    stored = rec.get("settings") if isinstance(rec, dict) else None
+    if isinstance(stored, dict):
+        for key, val in stored.items():
+            if key in out and isinstance(val, bool):
+                out[key] = val
+    return out
+
+
+def _setting_key(raw: str) -> str:
+    key = str(raw or "").strip().lower().replace("-", "_")
+    key = key.replace(" ", "_")
+    return _SETTING_ALIASES.get(key, key)
 _SECRET_RE = re.compile(
     r"(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
     r"sk-[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|"
@@ -163,6 +218,11 @@ _CAPABILITIES = {
     "connectors": "per-user connector records (present boolean, "
                   "account label, scopes; credential never "
                   "accepted/stored, stays off-Sprite)",
+    "settings": "unified per-user settings, have-all ON by "
+                "default (commands/economy/gang/federation/UX/"
+                "feedback/quote/brief/anticipatory/silent-DM/"
+                "redaction); turn off/on/reset per user, "
+                "commands stay",
 }
 
 
@@ -236,6 +296,7 @@ def _owner(data: dict[str, Any], owner: str) -> dict[str, Any]:
     rec.setdefault("namespace", ns)
     rec.setdefault("identity", [])
     rec.setdefault("connectors", {})
+    rec.setdefault("settings", {})
     rec.setdefault("onboarded_at", None)
     for key in ("memories", "tasks", "reminders", "turns"):
         rec.setdefault(key, [])
@@ -334,12 +395,20 @@ def _github_token() -> str:
 def _github_call(method: str, path: str,
                  payload: dict[str, Any] | None,
                  transport: Callable[..., Any] | None,
+                 use_token: bool = False,
                  ) -> tuple[int, Any, str]:
-    """Return (status, json, transport_label). Real or named."""
+    """Return (status, json, transport_label). Real or named.
+
+    The injected connector credential is used ONLY when the
+    caller proved this user's own github connector is present
+    (``use_token=True``). A bare env token is a production
+    account, not every user's account: reads for a user without
+    their connector go public-unauthenticated and say so, never
+    silently riding the production credential."""
     if transport is not None:
         status, body = transport(method, path, payload)
         return int(status), body, "fixture"
-    token = _github_token()
+    token = _github_token() if use_token else ""
     req = urllib.request.Request(
         "https://api.github.com" + path, method=method,
         data=json.dumps(payload).encode() if payload else None,
@@ -677,7 +746,16 @@ def devon_agent(action: str = "status", owner: str = "",
                 "capabilities": _CAPABILITIES,
                 "router": "deterministic plain-word (not an LLM); "
                           "host brain injectable",
+                "settings_defaults": dict(SETTINGS_DEFAULTS),
+                "settings_note": "have-all ON by default, "
+                                 "per-user off/on/reset; no "
+                                 "user/account hardcoded",
                 "github_connector_present": bool(_github_token()),
+                "github_connector_scope": "env presence only; "
+                                          "a write/read uses it "
+                                          "only for the user "
+                                          "whose own connector "
+                                          "is present",
                 "living_on_sprite":
                     _sprite_status()["living_on_sprite"]}
     if action == "help":
@@ -690,9 +768,11 @@ def devon_agent(action: str = "status", owner: str = "",
                     "add task ship the demo",
                     "remind me to call mum in 2 hours",
                     "my day",
-                    "github issues Oluwacutyp/nomorals-2.0",
+                    "github issues owner/repo",
                     "your tools", "call me Ada",
-                    "who am I", "onboard me"]}
+                    "who am I", "onboard me", "settings",
+                    "turn off gang", "turn on federation",
+                    "reset settings"]}
     if action == "tools":
         return {"ok": True, "action": "tools",
                 "capabilities": _CAPABILITIES,
@@ -706,9 +786,19 @@ def devon_agent(action: str = "status", owner: str = "",
         if not _REPO_RE.match(str(repo or "")):
             return _err("bad_input", "repo must be owner/name")
         if action == "github_issues":
+            # Per-user credential binding: the production env
+            # token rides only for the user whose own github
+            # connector is present; everyone else reads public.
+            _mine = False
+            if owner:
+                with _LOCK, _store_lock(_store_path(store_path)):
+                    _rec = _owner(_load(_store_path(store_path)),
+                                  owner)
+                    _mine = (_rec["connectors"].get("github")
+                             or {}).get("present") is True
             status, data, label = _github_call(
                 "GET", f"/repos/{repo}/issues?state=open&per_page=20",
-                None, transport)
+                None, transport, use_token=_mine)
             if status != 200 or not isinstance(data, list):
                 return {"ok": False, "error_kind": "github_down",
                         "error": f"github issues HTTP {status}: "
@@ -721,7 +811,11 @@ def devon_agent(action: str = "status", owner: str = "",
                       for i in data if "pull_request" not in i]
             return {"ok": True, "action": action, "repo": repo,
                     "issues": issues, "count": len(issues),
-                    "transport": label, "real": label != "fixture"}
+                    "transport": label, "real": label != "fixture",
+                    "credential": ("this user's connector"
+                                   if _mine else
+                                   "none — public read, "
+                                   "production account not used")}
         # Writes: owner-only + confirm + connector, or named refusal.
         if not owner:
             return _err("refused", "github writes are owner-only")
@@ -754,7 +848,7 @@ def devon_agent(action: str = "status", owner: str = "",
             status, data, label = _github_call(
                 "POST", f"/repos/{repo}/issues",
                 {"title": clean, "body": str(body or "")[:MAX_TEXT]},
-                transport)
+                transport, use_token=True)
         else:
             if int(number or 0) <= 0:
                 return _err("bad_input", "issue number required")
@@ -763,7 +857,7 @@ def devon_agent(action: str = "status", owner: str = "",
                 return clean
             status, data, label = _github_call(
                 "POST", f"/repos/{repo}/issues/{int(number)}/comments",
-                {"body": clean}, transport)
+                {"body": clean}, transport, use_token=True)
         if status not in (200, 201) or not isinstance(data, dict):
             return {"ok": False, "error_kind": "github_down",
                     "error": f"github write HTTP {status}: "
@@ -995,7 +1089,9 @@ def devon_agent(action: str = "status", owner: str = "",
                     "reminders": len(rec_owner["reminders"])
                     if scope == "dm" else 0,
                     "turns": len(rec_owner["turns"])
-                    if scope == "dm" else 0}
+                    if scope == "dm" else 0,
+                    "settings": _settings_of(rec_owner)
+                    if scope == "dm" else {}}
         if action == "task_add":
             clean = _clean_text(text, "task")
             if isinstance(clean, dict):
@@ -1191,6 +1287,58 @@ def devon_agent(action: str = "status", owner: str = "",
                            "scopes": scopes[:20],
                            "credential": "not accepted, not "
                                          "stored; off-Sprite"})
+        if action == "settings":
+            current = _settings_of(rec_owner)
+            return {"ok": True, "action": action, "owner": owner,
+                    "namespace": _namespace(owner),
+                    "settings": current,
+                    "defaults": dict(SETTINGS_DEFAULTS),
+                    "explicit": {
+                        k: v for k, v in
+                        (rec_owner.get("settings") or {}).items()
+                        if k in SETTINGS_DEFAULTS
+                        and isinstance(v, bool)},
+                    "note": "have-all ON by default; off/on/"
+                            "reset is per user; commands stay "
+                            "either way"}
+        if action == "settings_set":
+            raw_key = _setting_key(field or query)
+            want = str(text or "").strip().lower()
+            if raw_key in ("reset", "defaults", "all") or \
+                    want == "reset":
+                rec_owner["settings"] = {}
+                return commit(
+                    action, {"owner": owner, "reset": True},
+                    {"ok": True, "action": action,
+                     "namespace": _namespace(owner),
+                     "settings": _settings_of(rec_owner),
+                     "reset": True})
+            if raw_key not in SETTINGS_DEFAULTS:
+                return _err(
+                    "bad_input",
+                    "unknown setting; settings lists all: "
+                    + ", ".join(sorted(SETTINGS_DEFAULTS)))
+            if present is True or want in ("on", "true", "yes",
+                                           "enable", "enabled"):
+                value = True
+            elif present is False or want in (
+                    "off", "false", "no", "disable", "disabled"):
+                value = False
+            else:
+                return _err("bad_input",
+                            "settings_set needs on/off "
+                            "(present true/false or text on/off)")
+            stored = rec_owner.setdefault("settings", {})
+            if not isinstance(stored, dict):
+                stored = rec_owner["settings"] = {}
+            stored[raw_key] = value
+            return commit(
+                action, {"owner": owner, "setting": raw_key,
+                         "value": value},
+                {"ok": True, "action": action,
+                 "namespace": _namespace(owner),
+                 "setting": raw_key, "value": value,
+                 "settings": _settings_of(rec_owner)})
         if action == "chat":
             clean = _clean_text(text, "message")
             if isinstance(clean, dict):
@@ -1324,6 +1472,31 @@ def _chat_route(text: str, owner: str, scope: str,
             f"({r.get('transport')})." if r.get("ok") else
             f"GitHub leg down: {r.get('error')}")
         return out
+    if low in ("settings", "my settings", "show settings"):
+        out = run("settings", "")
+        cur = out["result"].get("settings", {})
+        out["reply"] = "Settings: " + ", ".join(
+            f"{k}={'on' if v else 'off'}"
+            for k, v in cur.items()) + \
+            ". Say 'turn off gang' / 'reset settings'."
+        return out
+    m = re.match(r"(?:turn )?(on|off) ([a-z][a-z _-]*)$", low)
+    if m:
+        out = run("settings_set", "",
+                  field=m.group(2).strip(), text=m.group(1))
+        r = out["result"]
+        out["reply"] = (
+            f"{r.get('setting')} is now "
+            f"{'on' if r.get('value') else 'off'}."
+            if r.get("ok") else
+            "Refused: " + str(r.get("error")))
+        return out
+    if low in ("reset settings", "settings reset",
+               "default settings"):
+        out = run("settings_set", "", field="reset")
+        out["reply"] = ("Settings reset — have-all defaults "
+                        "back on.")
+        return out
     if low in ("your tools", "tools", "help", "what can you do"):
         out = run("tools", "")
         out["reply"] = "I can: " + "; ".join(
@@ -1337,8 +1510,9 @@ def _chat_route(text: str, owner: str, scope: str,
     return {"routed_action": None,
             "reply": "I don't have a deterministic route for that "
                      "yet — try 'remember ...', 'add task ...', "
-                     "'my day', 'github issues owner/repo', or "
-                     "'your tools'. Named, not guessed.",
+                     "'my day', 'github issues owner/repo', "
+                     "'settings', or 'your tools'. "
+                     "Named, not guessed.",
             "result": {"ok": True, "unknown_intent": True},
             "router": "deterministic"}
 
@@ -1386,7 +1560,10 @@ def register(registry: Any) -> None:
             "learned, never hardcoded: onboard asks missing, "
             "learn supersedes identity facts per field, "
             "per-user namespace isolation, connectors per user "
-            "(credential never accepted/stored). Deterministic "
+            "(credential never accepted/stored, production "
+            "account never rides for another user), unified "
+            "settings have-all ON by default per user off/on/"
+            "reset, commands stay. Deterministic "
             "router labelled, host brain injectable. Plain words: "
             "'remember ...', 'my day', 'github issues owner/repo', "
             "'your tools'. Actions: "
@@ -1408,6 +1585,8 @@ def register(registry: Any) -> None:
             "learn": Capability.MEM_WRITE,
             "connectors": Capability.DB_READ,
             "connector_set": Capability.MEM_WRITE,
+            "settings": Capability.DB_READ,
+            "settings_set": Capability.MEM_WRITE,
         },
         needs_brain=False,
         annotations={"idempotent": False, "open_world": True},
@@ -1449,7 +1628,7 @@ def register(registry: Any) -> None:
             "present": "bool — connector present for THIS user",
         },
         examples=["remember my dentist is Dr Ada", "my day",
-                  "github issues Oluwacutyp/nomorals-2.0",
+                  "github issues owner/repo",
                   "your tools"],
     )
     def devon_agent_tool(action: str = "status", owner: str = "",

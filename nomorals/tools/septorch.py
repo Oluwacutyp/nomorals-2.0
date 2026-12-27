@@ -277,7 +277,7 @@ SEPTORCH_ACTIONS = (
     "ranked_queue", "ranked_queue_leave", "parity", "benchmark",
     "tap", "shop_quote", "assassins", "assassinate", "depot",
     "depot_deposit", "depot_withdraw", "depot_store",
-    "depot_take",
+    "depot_take", "settings", "settings_set",
 )
 _WRITE_ACTIONS = frozenset({
     "join", "deposit", "withdraw", "safe_deposit", "safe_withdraw",
@@ -297,8 +297,46 @@ _WRITE_ACTIONS = frozenset({
     "ranked_strike", "ranked_surrender", "ranked_settle",
     "ranked_queue", "ranked_queue_leave", "tap", "assassinate",
     "depot_deposit", "depot_withdraw", "depot_store",
-    "depot_take",
+    "depot_take", "settings_set",
 })
+#: Unified settings — same keys/defaults as devon_agent, have-all
+#: ON by default for every player (commands/economy/gang/
+#: federation/UX/feedback/quote/brief/anticipatory/silent-DM/
+#: redaction). Off/on/reset is per player; commands stay either
+#: way, preferences are honoured where they apply (UX card,
+#: gang/federation invites). No player/account is hardcoded.
+SETTINGS_DEFAULTS = {
+    "commands": True, "economy": True, "gang": True,
+    "federation": True, "gang_invites": True,
+    "federation_invites": True, "ux_buttons": True,
+    "instant_feedback": True, "quote_context": True,
+    "daily_brief": True, "anticipatory": True,
+    "silent_dm": True, "group_redaction": True,
+}
+_SETTING_ALIASES = {
+    "clan": "gang", "clans": "gang", "house": "gang",
+    "houses": "gang", "alliance": "federation",
+    "alliances": "federation", "buttons": "ux_buttons",
+    "feedback": "instant_feedback", "quote": "quote_context",
+    "brief": "daily_brief", "dm": "silent_dm",
+    "redaction": "group_redaction",
+}
+
+
+def _settings_of(rec):
+    out = dict(SETTINGS_DEFAULTS)
+    stored = rec.get("settings") if isinstance(rec, dict) else None
+    if isinstance(stored, dict):
+        for k, v in stored.items():
+            if k in out and isinstance(v, bool):
+                out[k] = v
+    return out
+
+
+def _setting_key(raw):
+    key = str(raw or "").strip().lower().replace("-", "_")
+    key = key.replace(" ", "_")
+    return _SETTING_ALIASES.get(key, key)
 
 _SECRET = re.compile(
     r"(api[_-]?key|secret|password|passwd|token|private[_-]?key|"
@@ -351,6 +389,8 @@ PARITY_ROWS = (
  ("depot", "Devon Raid-Price Depot", "depot",
   ("depot", "depot_deposit", "depot_withdraw",
    "depot_store", "depot_take"), "parity"),
+ ("unified settings", "Devon Have-All Settings", "settings",
+  ("settings", "settings_set"), "surpass"),
 )
 #: Reference catalog floor (Septorch V4 rendered entries).
 REFERENCE_CATALOG_FLOOR = 289
@@ -617,7 +657,7 @@ def living_benchmark() -> dict[str, Any]:
 
 
 # ------------------------------------------------------------------
-# UX priority (death: not a Septorch copy — Devon-native feel).
+# UX priority (Devon-native feel, not a copy of the floor).
 # Every result carries a card: instant ack first (never fake
 # success), material lines first and capped (truncation named,
 # never silent), surface-capped buttons, scoped quote context.
@@ -635,7 +675,8 @@ _UX_PARAM_KEYS = frozenset({
     "symbols", "clan", "hours"})
 _UX_PRIVATE_ACTIONS = frozenset({
     "balance", "state", "history", "portfolio", "positions",
-    "tickets", "ranked", "depot", "assassinate"})
+    "tickets", "ranked", "depot", "assassinate", "settings",
+    "settings_set"})
 _UX_NEXT = {
     "balance": [("Shop", "shop", {}), ("Market", "market", {}),
                 ("History", "history", {})],
@@ -737,7 +778,7 @@ def _ux_quote(quote, *, actor, scope):
 
 def ux_card(out: dict[str, Any], *, surface: str = "whatsapp",
             actor: str = "", scope: str = "dm",
-            quote: Any = None,
+            quote: Any = None, settings: Any = None,
             now: float | None = None) -> dict[str, Any]:
     """Result card for any septorch result. Material first."""
     now = _now() if now is None else now
@@ -831,22 +872,34 @@ def ux_card(out: dict[str, Any], *, surface: str = "whatsapp",
                 str(out.get("error_kind") or ""),
                 [("Help", "help", {}),
                  ("Balance", "balance", {})]))
-    cap = UX_SURFACES[surface]
+    prefs = _settings_of({"settings": settings}
+                         if isinstance(settings, dict) else {})
+    cap = UX_SURFACES[surface] if prefs["ux_buttons"] else 0
     buttons = [_ux_button(label, act, params, actor=who,
                           scope=scope, now=now)
                for label, act, params in specs[:cap]]
+    feedback = ({**instant_feedback(action),
+                 "final_state": state}
+                if prefs["instant_feedback"] else
+                {"ack_text": "", "state": state,
+                 "action": action, "fake_success": False,
+                 "host_must_send_ack_first": False,
+                 "final_state": state,
+                 "instant_feedback_off_by_user": True})
     return {
         "surface": surface, "scope": scope, "action": action,
         "state": state,
-        "feedback": {**instant_feedback(action),
-                     "final_state": state},
+        "feedback": feedback,
         "title": lines[0] if lines else "",
         "lines": lines,
         "buttons": buttons,
         "numbered_fallback": [
             f"{i + 1}. {label}" for i, (label, _a, _p)
             in enumerate(specs[:max(cap, 3)])] if cap == 0 else [],
-        "quote_context": _ux_quote(quote, actor=who, scope=scope),
+        "quote_context": (_ux_quote(quote, actor=who, scope=scope)
+                          if prefs["quote_context"] else
+                          {"state": "off_by_user",
+                           "text": ""} if quote else None),
         "receipt_hash": out.get("receipt_hash"),
         "real_money": False,
         "live": False,
@@ -1055,7 +1108,7 @@ def _new_player(name: str) -> dict[str, Any]:
             "clan": "", "season_points": 0, "rating": RANKED_START,
             "ranked_wins": 0, "ranked_losses": 0,
             "ranked_draws": 0,
-            "season_claimed": -1,
+            "season_claimed": -1, "settings": {},
             "joined_at": _iso(_now())}
 
 
@@ -1095,7 +1148,38 @@ def _elo(ra: float, rb: float, score_a: float):
     return da, db
 
 
-def _public(p: dict[str, Any]) -> dict[str, Any]:
+def _shares(state, p):
+    """Gang treasury + federation vault shares for one player.
+
+    Economy wiring: clan/federation money is part of the
+    player's economic picture, named as shares — never silently
+    merged into wallet cash, never double-counted (treasury and
+    vault stay collective until a split/payout moves them)."""
+    clan_share = fed_share = 0
+    clan_name = fed_name = ""
+    if isinstance(state, dict):
+        clans = state.get("clans", {}) or {}
+        ckey = p.get("clan", "")
+        clan = clans.get(ckey) if ckey else None
+        if clan and clan.get("members"):
+            clan_share = (clan.get("treasury_kobo", 0)
+                          // len(clan["members"]))
+            clan_name = clan.get("name", ckey)
+            akey = clan.get("alliance", "")
+            al = (state.get("alliances", {}) or {}).get(akey)
+            if al and al.get("clans"):
+                fed_share = (al.get("vault_kobo", 0)
+                             // len(al["clans"])
+                             // max(1, len(clan["members"])))
+                fed_name = al.get("name", akey)
+    return clan_share, fed_share, clan_name, fed_name
+
+
+def _public(p: dict[str, Any],
+            state: dict[str, Any] | None = None) -> dict[str, Any]:
+    clan_share, fed_share, clan_name, fed_name = _shares(state, p)
+    cash = (p["wallet_kobo"] + p["bank_kobo"] + p["safe_kobo"]
+            + p.get("depot_kobo", 0))
     return {
         "player": p["name"],
         "wallet_ngn": _ngn(p["wallet_kobo"]),
@@ -1103,9 +1187,13 @@ def _public(p: dict[str, Any]) -> dict[str, Any]:
         "safe_ngn": _ngn(p["safe_kobo"]),
         "depot_ngn": _ngn(p.get("depot_kobo", 0)),
         "depot_items": p.get("depot_items", {}),
-        "net_worth_ngn": _ngn(p["wallet_kobo"] + p["bank_kobo"]
-                               + p["safe_kobo"]
-                               + p.get("depot_kobo", 0)),
+        "net_worth_ngn": _ngn(cash),
+        "gang_treasury_share_ngn": _ngn(clan_share),
+        "federation_vault_share_ngn": _ngn(fed_share),
+        "net_worth_with_shares_ngn": _ngn(
+            cash + clan_share + fed_share),
+        "gang": clan_name, "federation": fed_name,
+        "settings": _settings_of(p),
         "tickets": p["tickets"], "bunker_level": p["bunker_level"],
         "shield_active": p["shield_until"] > _now(),
         "insurance_active": p["insurance_until"] > _now(),
@@ -1944,7 +2032,8 @@ def septorch(action: str = "status", *, player: str = "",
              country: str = "", op_id: str = "", actor: str = "",
              query: str = "", page: Any = 1, limit: Any = 20,
              kind: str = "", symbols: Any = "", clan: str = "",
-             hours: Any = 24,
+             hours: Any = 24, setting: str = "",
+             value: Any = None,
              store_path: str = "", fetcher: Any = None,
              **_kw: Any) -> dict[str, Any]:
     action = str(action or "status").strip().lower()
@@ -1965,9 +2054,12 @@ def septorch(action: str = "status", *, player: str = "",
                 "starting_ngn": STARTING_NGN,
                 "max_leverage": MAX_LEVERAGE,
                 "currency": "NGN (play)", "real_money": False,
+                "settings_defaults": dict(SETTINGS_DEFAULTS),
                 "plain_words": ["my septorch balance", "shop",
                                 "quick buy bunker", "long btc 50000 5x",
-                                "buy land in ghana", "nuke <player>", "septorch benchmark", "septorch parity", "tap a card button"]}
+                                "buy land in ghana", "nuke <player>", "septorch benchmark", "septorch parity", "tap a card button",
+                                "settings", "turn off gang",
+                                "reset settings"]}
     if action == "help":
         reads = [a for a in SEPTORCH_ACTIONS
                  if a not in _WRITE_ACTIONS]
@@ -2273,6 +2365,8 @@ def septorch(action: str = "status", *, player: str = "",
                 rows = sorted(
                     ({"player": p["name"], "equity_ngn": _ngn(
                         p["wallet_kobo"]+p["bank_kobo"]
+                        + p["safe_kobo"] + p.get("depot_kobo", 0)
+                        + sum(_shares(state, p)[:2])
                         + sum(int(x.get("paid_ngn",0)*100)
                               for x in p["land"]))}
                      for p in state["players"].values()),
@@ -2378,17 +2472,19 @@ def septorch(action: str = "status", *, player: str = "",
             if key in players:
                 return {"ok": True, "action": action,
                         "already_joined": True,
-                        **_public(players[key])}
+                        **_public(players[key], state)}
             players[key] = _new_player(name)
             rec = _receipt(state, key, action,
                            {"starting_ngn": STARTING_NGN}, op_id, fp)
             _save(path, state)
             return {"ok": True, "action": action, **rec,
-                    **_public(players[key])}
+                    **_public(players[key], state)}
         if action == "leaderboard":
             rows = sorted(
                 ({"player": p["name"], "equity_ngn": _ngn(
                     p["wallet_kobo"]+p["bank_kobo"]
+                    + p["safe_kobo"] + p.get("depot_kobo", 0)
+                    + sum(_shares(state, p)[:2])
                     + sum(int(x.get("paid_ngn",0)*100)
                           for x in p["land"]))}
                  for p in players.values()),
@@ -2422,7 +2518,21 @@ def septorch(action: str = "status", *, player: str = "",
             rows, meta = _page(rows, query, page, limit)
             return {"ok": True, "action": action, "rows": rows,
                     **meta, "real_money": False}
+        if action == "settings":
+            return {"ok": True, "action": action,
+                    "player": p["name"],
+                    "settings": _settings_of(p),
+                    "defaults": dict(SETTINGS_DEFAULTS),
+                    "explicit": {
+                        k: v for k, v in
+                        (p.get("settings") or {}).items()
+                        if k in SETTINGS_DEFAULTS
+                        and isinstance(v, bool)},
+                    "note": "have-all ON by default; off/on/"
+                            "reset per player; commands stay",
+                    "real_money": False}
         if action == "portfolio":
+            _cs, _fs, _cn, _fn = _shares(state, p)
             return {"ok": True, "action": action,
                     "holdings": p["holdings"],
                     "positions": p["positions"],
@@ -2433,6 +2543,11 @@ def septorch(action: str = "status", *, player: str = "",
                                      + p["bank_kobo"]
                                      + p["safe_kobo"]
                                      + p.get("depot_kobo", 0)),
+                    "gang": _cn,
+                    "gang_treasury_share_ngn": _ngn(_cs),
+                    "federation": _fn,
+                    "federation_vault_share_ngn": _ngn(_fs),
+                    "settings": _settings_of(p),
                     "note": "mark-to-market via quote per symbol; "
                             "rung-down never zeroed",
                     "real_money": False}
@@ -2453,7 +2568,7 @@ def septorch(action: str = "status", *, player: str = "",
                             "is capped + raidable + fee",
                     "real_money": False}
         if action in ("state", "balance", "tickets", "positions"):
-            out = {"ok": True, "action": action, **_public(p)}
+            out = {"ok": True, "action": action, **_public(p, state)}
             if action == "positions":
                 out["positions"] = p["positions"]
             return out
@@ -2508,8 +2623,38 @@ def septorch(action: str = "status", *, player: str = "",
             rec = _receipt(state, key, action, detail, op_id, fp)
             _save(path, state)
             return {"ok": True, "action": action, **rec,
-                    **(extra or {}), **_public(p)}
+                    **(extra or {}), **_public(p, state)}
 
+        if action == "settings_set":
+            raw_key = _setting_key(setting or query or item)
+            want = str(value if value is not None else "").strip().lower()
+            if raw_key in ("reset", "defaults", "all") or \
+                    want == "reset":
+                p["settings"] = {}
+                return finish({"settings_reset": True},
+                              {"settings": _settings_of(p),
+                               "reset": True})
+            if raw_key not in SETTINGS_DEFAULTS:
+                return _err("bad_input",
+                            "unknown setting; settings lists "
+                            "all: " + ", ".join(
+                                sorted(SETTINGS_DEFAULTS)))
+            if value is True or want in ("on", "true", "yes",
+                                         "enable", "enabled"):
+                val = True
+            elif value is False or want in (
+                    "off", "false", "no", "disable", "disabled"):
+                val = False
+            else:
+                return _err("bad_input",
+                            "settings_set needs value on/off")
+            stored = p.setdefault("settings", {})
+            if not isinstance(stored, dict):
+                stored = p["settings"] = {}
+            stored[raw_key] = val
+            return finish({"setting": raw_key, "value": val},
+                          {"setting": raw_key, "value": val,
+                           "settings": _settings_of(p)})
         if action in ("deposit", "withdraw", "safe_deposit",
                       "safe_withdraw"):
             src, dst = {
@@ -2842,6 +2987,12 @@ def septorch(action: str = "status", *, player: str = "",
                               {"clan_state": _clan_public(
                                   state, clans[ckey])})
             if action == "clan_join":
+                if not _settings_of(p)["gang_invites"] or \
+                        not _settings_of(p)["gang"]:
+                    return _err("refused",
+                                "gang invites are off in your "
+                                "settings — turn on gang to "
+                                "join; nothing changed")
                 if mine:
                     return _err("refused", "already in a clan — "
                                 "clan_leave first")
@@ -3016,6 +3167,13 @@ def septorch(action: str = "status", *, player: str = "",
                     return _err("not_found", "no pending invite "
                                 "from that alliance")
                 if action == "alliance_accept":
+                    if not _settings_of(p)["federation_invites"] \
+                            or not _settings_of(p)["federation"]:
+                        return _err("refused",
+                                    "federation invites are "
+                                    "off in your settings — "
+                                    "turn on federation to "
+                                    "accept; invite kept")
                     if c.get("alliance"):
                         return _err("refused", "clan already "
                                     "in an alliance — invite "
@@ -3254,7 +3412,7 @@ def septorch(action: str = "status", *, player: str = "",
                             "already_settled": True,
                             "tournament":
                             _tourney_public(state, t),
-                            **_public(p)}
+                            **_public(p, state)}
                 if not _advance_tourney(state, t):
                     return _err("refused", "no match expired "
                                 "yet — bracket still running")
@@ -3508,7 +3666,7 @@ def septorch(action: str = "status", *, player: str = "",
                     return {"ok": True, "action": action,
                             "already_settled": True,
                             "duel": _duel_public(state, d),
-                            **_public(p)}
+                            **_public(p, state)}
                 if d["status"] != "active":
                     return _err("refused", f"duel is "
                                 f"{d['status']}")
@@ -3731,7 +3889,7 @@ def septorch(action: str = "status", *, player: str = "",
                     return {"ok": True, "action": action,
                             "already_settled": True,
                             "war": _war_public(state, war),
-                            **_public(p)}
+                            **_public(p, state)}
                 if war["status"] != "active":
                     return _err("refused", f"war is "
                                 f"{war['status']}")
@@ -3935,8 +4093,17 @@ def septorch(action: str = "status", *, player: str = "",
             # protected target never burns the contract.
             if p.get("clan") and p.get("clan") == t.get("clan"):
                 return _err("refused",
-                            "same clan — assassin refused, "
+                            "same gang — assassin refused, "
                             "not charged")
+            _clans = state.get("clans", {}) or {}
+            _mine_al = (_clans.get(p.get("clan", ""), {})
+                        .get("alliance", ""))
+            _tgt_al = (_clans.get(t.get("clan", ""), {})
+                       .get("alliance", ""))
+            if _mine_al and _mine_al == _tgt_al:
+                return _err("refused",
+                            "same federation — assassin "
+                            "refused, not charged")
             if t.get("icu"):
                 return _err("refused",
                             "target in ICU — refused, "
@@ -4064,6 +4231,20 @@ def septorch(action: str = "status", *, player: str = "",
                 return _err("bad_input", "cannot nuke yourself")
             if tkey not in players:
                 return _err("not_joined", f"{tname} has not joined")
+            _t = players[tkey]
+            if p.get("clan") and p.get("clan") == _t.get("clan"):
+                return _err("refused",
+                            "same gang — nuke refused, "
+                            "not charged")
+            _clans = state.get("clans", {}) or {}
+            _mine_al = (_clans.get(p.get("clan", ""), {})
+                        .get("alliance", ""))
+            _tgt_al = (_clans.get(_t.get("clan", ""), {})
+                       .get("alliance", ""))
+            if _mine_al and _mine_al == _tgt_al:
+                return _err("refused",
+                            "same federation — nuke refused, "
+                            "not charged")
             if _now() - p["last_nuke_at"] < NUKE_COOLDOWN_S:
                 return _err("refused", "nuke cooldown 1h — refused")
             if p["inventory"].get("nuke", 0) > 0:
@@ -4106,10 +4287,26 @@ def septorch_query(action: str = "status", **kw: Any) -> dict[str, Any]:
     quote_ctx = kw.pop("quote", None)
     out = septorch(action, **kw)
     if isinstance(out, dict) and "ux" not in out:
+        # Honour this player's unified settings on the card:
+        # buttons/feedback/quote off means off, commands stay.
+        prefs = out.get("settings") if isinstance(
+            out.get("settings"), dict) else None
+        if prefs is None:
+            who = str(kw.get("actor") or kw.get("player") or "")
+            if who:
+                try:
+                    _st = _load(_store_path(
+                        str(kw.get("store_path") or "")))
+                    _rec = (_st.get("players", {}) or {}).get(
+                        _canon(who))
+                    if isinstance(_rec, dict):
+                        prefs = _settings_of(_rec)
+                except Exception:
+                    prefs = None
         out = {**out, "ux": ux_card(
             out, surface=surface,
             actor=str(kw.get("actor") or kw.get("player") or ""),
-            scope=scope, quote=quote_ctx)}
+            scope=scope, quote=quote_ctx, settings=prefs)}
     return out
 
 
@@ -4128,6 +4325,12 @@ def format_septorch_query(out: dict[str, Any]) -> str:
         return (f"❌ {out.get('error') or 'that did not work'}"
                 f"\n↪ {nxt}")
     action = out.get("action")
+    if action in ("settings", "settings_set"):
+        cur = out.get("settings", {})
+        return ("⚙️ Settings: " + ", ".join(
+            f"{k}={'on' if v else 'off'}"
+            for k, v in cur.items())
+            + " — have-all by default, commands stay")
     if out.get("receipt_hash") and (out.get("deduped")
                                     or not out.get("player")):
         head = ("✅ Already done — same receipt, not charged "
@@ -4474,6 +4677,8 @@ def register(registry: Any) -> None:
             "ranked": Capability.DB_READ,
             "duels": Capability.DB_READ,
             "cbn": Capability.NET_OUT, "inflation": Capability.NET_OUT,
+            "settings": Capability.DB_READ,
+            "settings_set": Capability.MEM_WRITE,
             "state": Capability.DB_READ, "balance": Capability.DB_READ,
             "leaderboard": Capability.DB_READ,
             "verify": Capability.VERIFY_RUN,

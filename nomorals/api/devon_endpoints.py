@@ -848,8 +848,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/card-arena": "Anime card arena search/card/collection/trades/profile/tiers/status paged (?action=search&q=Luffy&limit=5&offset=5 | ?action=profile&player=Anu | ?action=tiers)",
     "GET /v1/devon/search-everything": "Federated search status/sources/search/retrieve/ask paged (?action=search&q=tide&sources=memory,books&fusion=rrf&limit=5&offset=5 | ?action=ask&text=search+everything+for+tide; provenance per hit, searched/skipped named, caps refused not clamped; private sources only with the bearer token, loopback/no-token is public-only audience_restricted; canary proof is POST-only, never GET, so the seeded token stays out of URLs/logs; action=canary_runbook|canary_preflight host runbook/preflight reads, receipt intake and canary-bearing seed plan are POST-only)",
     "POST /v1/devon/search-everything": "Federated search (JSON {action, q, text, sources, types, fusion, mode, limit, offset, since, before, parallel, diversify, deadline_s}; private sources only with the bearer token, loopback/no-token public-only; {action:canary, canary} DM canary proof receipt POST-only, token-only; HTTP has no memory manager so proof_kind=rung_down by construction over HTTP, live only via the brain/tool surface; {action:canary_runbook|canary_preflight|canary_seed_plan|canary_receipt_intake, step, receipt, expiry_hours} host canary runbook organ, intake re-derives live criteria, raw canary/token never echoed, bearer_present server-derived)",
-    "GET /v1/devon/septorch": "Septorch reads; ?action=help lists all dynamically, ?action=catalog&query=btc searches hundreds catalog, ?action=parity living-economy creative-names matrix, ?action=benchmark exactly-once fixture bench (play NGN, live named rungs, down named)",
-    "POST /v1/devon/septorch": "Septorch writes POST-only + reads (JSON {action, player, actor, target, symbol, amount, qty, leverage, item, country, op_id, query, page, limit, kind, symbols, clan, hours}; NGX/bulk/seasons/clans/clan-wars/alliances/tournaments/ranked; leverage cap 5x refused, op_id scoped dedupe + payload fingerprint conflict 409, real_money=false)",
+    "GET /v1/devon/septorch": "Septorch reads; ?action=help lists all dynamically, ?action=catalog&query=btc searches hundreds catalog, ?action=parity living-economy creative-names matrix, ?action=benchmark exactly-once fixture bench, ?action=settings&player=<user> unified have-all settings (play NGN, live named rungs, down named)",
+    "POST /v1/devon/septorch": "Septorch writes POST-only + reads (JSON {action, player, actor, target, symbol, amount, qty, leverage, item, country, op_id, query, page, limit, kind, symbols, clan, hours, setting, value, surface, scope, quote}; NGX/bulk/seasons/gangs(clans)/gang-wars/federations(alliances)/tournaments/ranked/assassins/depot/settings; unified settings have-all ON by default per player off/on/reset, commands stay; gang treasury + federation vault shares in state/portfolio/leaderboard equity, same-gang/federation nuke+assassin refused uncharged; leverage cap 5x refused, op_id scoped dedupe + payload fingerprint conflict 409, real_money=false)",
     "GET /v1/devon/verify-fabric": "Verification fabric status/contract/generate/mutate reads only (?action=contract&tool=card_arena | ?action=generate&tool=card_arena&seed=7; text/plain words and run/fuzz execution are POST-only in every casing, proof labelled fixture/live/unknown by derived provenance)",
     "POST /v1/devon/verify-fabric": "Verification fabric run/fuzz/ask POST-only (JSON {action, tool, text, seed, count, deadline_s, total_budget_s}; only allowlisted or author-opted-in safe tools execute through registry dispatch under one total budget, unsafe refused by name)",
     "GET /v1/devon/plain-word": "Plain-word intent compiler status/compile/render/parity (?action=compile&text=search+memory+for+tide+then+summarise&surface=whatsapp; entities, candidate tools, ambiguity questions, plan receipt, unknowns named never defaulted)",
@@ -859,8 +859,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/hot-patch": "Devon hot-patch writes POST-only (JSON {action, user, organ, ticket_id, symptom, scope, patch, requirement, op_id, confirm}; ticket/propose/reload/rollback/tag, high-radius never hot-patches)",
     "GET /v1/devon/hot-patch": "Devon hot-patch reads: status/diagnose/gate/test/shadow/canary/health/receipts/verify_chain/benchmark (?action=status; high-radius never hot-patches)",
     "GET /v1/devon/devon-canary": "Devon canary status/verify/receipts/verify_chain/latency reads (?action=verify&name=judge-artifact; tamper catch by hash, chained receipts)",
-    "GET /v1/devon/agent": "Devon herself reads: status/help/tools/sprite/recall/daily/tasks/profile/verify/measure/connectors/github_issues (?action=recall&owner=<user>&include_superseded=true for history; recall current-only default, measure fixture canary P/R gating never authorized, owner memory scope-aware, GitHub public/connector labelled)",
-    "POST /v1/devon/agent": "Devon herself chat/remember/forget/task/remind/onboard/learn/connector_set/github writes POST-only (JSON {action, owner, text, query, scope, repo, title, body, number, confirm, due_in_hours, op_id, supersedes, include_superseded, field, connector, account, present}; each user learned never hardcoded, per-user namespace+connectors, credential never accepted; remember supersedes=<id> same owner+scope single successor, github writes owner+confirm+connector or refused named, secrets refused no echo)",
+    "GET /v1/devon/agent": "Devon herself reads: status/help/tools/sprite/recall/daily/tasks/profile/verify/measure/connectors/settings/github_issues (?action=recall&owner=<user>&include_superseded=true for history; recall current-only default, measure fixture canary P/R gating never authorized, owner memory scope-aware, unified settings have-all ON by default per user, GitHub read uses only this user's connector else public — production account never rides for another user)",
+    "POST /v1/devon/agent": "Devon herself chat/remember/forget/task/remind/onboard/learn/connector_set/settings_set/github writes POST-only (JSON {action, owner, text, query, scope, repo, title, body, number, confirm, due_in_hours, op_id, supersedes, include_superseded, field, connector, account, present}; each user learned never hardcoded, per-user namespace+connectors+settings, credential never accepted; settings_set field=<setting> present=true/false or text=on/off/reset, have-all defaults, commands stay; remember supersedes=<id> same owner+scope single successor, github writes owner+confirm+this-user-connector or refused named, secrets refused no echo)",
     "POST /v1/devon/devon-canary": "Devon canary seal/sabotage/repair/judge writes (JSON {action, name, content, content_b64, mode, op_id, budget_ms}; judge sabotages external artifact, Devon catches, vault self-repairs, reexecutes identical, chained receipt + measured latency)",
     "GET /v1/devon/scene-kernel": "World-rendering scene kernel status/scene/entities/lighting/camera/physics/render_plan/validate/verify/audit/audit_verify/audit_delivery/audit_delivery_verify/audit_watch/audit_watch_verify/audit_watch_delivery/audit_watch_delivery_verify, deterministic simulation never observation (?action=status; audit policy/previous, delivery envelope/previous_delivery and watch delivery/watch_policy/previous_watch/tick/watch/watch_delivery_policy/previous_watch_delivery POST-only, never in query; no sender over HTTP, deliveries sealed, watch sends nothing)",
     "POST /v1/devon/scene-kernel": "Scene kernel (JSON {action, scene, steps, triangle_budget, receipt, policy, previous, envelope, previous_delivery, delivery, watch_policy, previous_watch, tick, watch, watch_delivery_policy, previous_watch_delivery}); fixture stays fixture, plan is not a rendered frame, audit is receipt-only sealed-policy findings with re-deriving audit_verify, audit delivery is sealed over HTTP (host-injected sender only, sender key refused; masked deduped recipients, ack is not a fix), audit watch is receipt-only longitudinal drift/escalation vs previous_watch at a caller tick (not a wall clock, ack never suppresses escalation, watch fixes/sends nothing), audit watch delivery transports a verified watch receipt sealed over HTTP (threshold/duplicate suppression and ack never clear escalation or resolve findings, fixture blocked unless allow_fixture), persists nothing",
@@ -7634,6 +7634,19 @@ class DevonEndpoints:
             except (TypeError, ValueError):
                 raise HttpError(400, "bad_input",
                                 f"{name} must be a number") from None
+        # Production wiring: surface/scope/quote/settings ride
+        # through, so group redaction, buttons, quote context
+        # and per-player unified settings actually apply over
+        # HTTP — not only in-process.
+        quote = params.get("quote")
+        if quote is not None and not isinstance(quote, dict):
+            raise HttpError(400, "bad_input",
+                            "quote must be an object")
+        raw_value = params.get("value")
+        if raw_value is not None and not isinstance(
+                raw_value, (bool, str)):
+            raise HttpError(400, "bad_input",
+                            "value must be boolean or on/off")
         out = septorch_query(
             action=action,
             player=str(params.get("player") or ""),
@@ -7651,7 +7664,13 @@ class DevonEndpoints:
             kind=str(params.get("kind") or ""),
             symbols=str(params.get("symbols") or ""),
             clan=str(params.get("clan") or ""),
-            hours=numbers["hours"])
+            hours=numbers["hours"],
+            setting=str(params.get("setting")
+                        or params.get("field") or ""),
+            value=raw_value,
+            surface=str(params.get("surface") or "whatsapp"),
+            scope=str(params.get("scope") or "dm"),
+            quote=quote)
         if not out.get("ok"):
             status = {"bad_input": 400, "not_found": 404,
                       "not_joined": 404, "refused": 403,

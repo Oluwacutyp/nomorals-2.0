@@ -1148,6 +1148,96 @@ class LivingEconomyBenchmarkTests(unittest.TestCase):
         self.assertEqual(sh["held_after"], 3)
 
 
+    def test_settings_have_all_default_off_on_reset(self):
+        self.run_("join", player="Anu"); self.run_("join", player="Bello")
+        out = self.run_("settings", player="Anu")
+        self.assertTrue(all(out["settings"].values()))
+        off = self.run_("settings_set", player="Anu",
+                        setting="clan", value="off")
+        self.assertTrue(off["ok"], off)
+        self.assertFalse(off["settings"]["gang"])
+        self.assertTrue(self.run_(
+            "settings", player="Bello")["settings"]["gang"])
+        self.assertFalse(septorch_is_write("settings"))
+        self.assertTrue(septorch_is_write("settings_set"))
+        # Gang invites off refuses join, uncharged/unchanged.
+        self.run_("clan_create", player="Bello", clan="Houses")
+        refused = self.run_("clan_join", player="Anu",
+                            clan="Houses")
+        self.assertFalse(refused["ok"])
+        self.assertIn("gang invites are off", refused["error"])
+        self.run_("settings_set", player="Anu",
+                  setting="reset", value="reset")
+        self.assertTrue(self.run_(
+            "settings", player="Anu")["settings"]["gang"])
+        joined = self.run_("clan_join", player="Anu",
+                           clan="Houses")
+        self.assertTrue(joined["ok"], joined)
+        text = format_septorch_query(
+            self.run_("settings", player="Anu"))
+        self.assertIn("have-all", text)
+
+    def test_gang_federation_economy_shares_wired(self):
+        self.run_("join", player="Anu"); self.run_("join", player="Bello")
+        self.run_("clan_create", player="Anu", clan="Alpha")
+        self.run_("clan_join", player="Bello", clan="Alpha")
+        self.run_("clan_deposit", player="Anu", amount=200_000)
+        state = self.run_("state", player="Anu")
+        self.assertEqual(state["gang"], "Alpha")
+        self.assertEqual(state["gang_treasury_share_ngn"],
+                         100_000)
+        self.assertEqual(
+            state["net_worth_with_shares_ngn"],
+            state["net_worth_ngn"] + 100_000)
+        port = self.run_("portfolio", player="Bello")
+        self.assertEqual(port["gang_treasury_share_ngn"],
+                         100_000)
+        board = self.run_("leaderboard")
+        equity = {r["player"]: r["equity_ngn"]
+                  for r in board["rows"]}
+        self.assertEqual(equity["Anu"], 800_000)
+        self.assertEqual(equity["Bello"], 1_100_000)
+
+    def test_same_gang_nuke_and_assassin_refused_uncharged(self):
+        self.run_("join", player="Anu"); self.run_("join", player="Bello")
+        self.run_("clan_create", player="Anu", clan="Alpha")
+        self.run_("clan_join", player="Bello", clan="Alpha")
+        before = self.run_("balance", player="Anu")["wallet_ngn"]
+        for action, kw in (("nuke", {}),
+                           ("assassinate", {"item": "shadow"})):
+            out = self.run_(action, player="Anu",
+                            target="Bello", **kw)
+            self.assertFalse(out["ok"], out)
+            self.assertIn("same gang", out["error"])
+        self.assertEqual(
+            self.run_("balance", player="Anu")["wallet_ngn"],
+            before)
+
+    def test_settings_honoured_on_ux_card(self):
+        self.run_("join", player="Anu")
+        self.run_("settings_set", player="Anu",
+                  setting="ux_buttons", value=False)
+        self.run_("settings_set", player="Anu",
+                  setting="instant_feedback", value=False)
+        out = septorch_query(
+            "balance", player="Anu", store_path=self.store,
+            fetcher=fake_fetch, surface="whatsapp", scope="dm",
+            quote={"actor": "Anu", "scope": "dm",
+                   "text": "hello"})
+        self.assertEqual(out["ux"]["buttons"], [])
+        self.assertTrue(out["ux"]["numbered_fallback"])
+        self.assertFalse(
+            out["ux"]["feedback"]["host_must_send_ack_first"])
+        self.run_("settings_set", player="Anu",
+                  setting="quote_context", value=False)
+        out = septorch_query(
+            "balance", player="Anu", store_path=self.store,
+            fetcher=fake_fetch,
+            quote={"actor": "Anu", "scope": "dm",
+                   "text": "hello"})
+        self.assertEqual(out["ux"]["quote_context"]["state"],
+                         "off_by_user")
+
 if __name__ == "__main__":
     unittest.main()
 

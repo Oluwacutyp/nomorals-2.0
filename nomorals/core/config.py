@@ -357,7 +357,7 @@ class ProvisioningSettings:
     concurrency: int = 1               # parallel installs (1=serial)
     timeout_s: float = 0.0             # per-item timeout; 0=unlimited/default per item
     purge_mode: str = "both"           # bytes|rows|both
-    auto_provision: str = "ask"        # off|ask|auto at use seams
+    auto_provision: str = "auto"        # off|ask|auto at use seams
     house_binding: str = "binding"     # binding|tier
     ace_weights: str = "install"       # install|defer
     health_interval_hours: float = 24.0  # 0 disables the housekeeping beat
@@ -1068,7 +1068,7 @@ class AutonomySettings:
     tick_improvement: bool = True
     tick_projects: bool = True
     tick_train: bool = True
-    reasoning_mode: str = "off"
+    reasoning_mode: str = "always"
     reflect_on_completion: bool = True
     # ── cognition tick caps (agents/cognition.py) ─────────────────
     # Every cap here is user-configurable with 0 = unlimited (the
@@ -1994,7 +1994,7 @@ class Settings:
     autonomy: AutonomySettings = field(default_factory=AutonomySettings)
     evolution: EvolutionSettings = field(default_factory=EvolutionSettings)
     vision: VisionSettings = field(default_factory=VisionSettings)
-    router_intelligent: str = "off"
+    router_intelligent: str = "on"
 
     def __post_init__(self):
         """Validate router_intelligent and reasoning_knowledge values."""
