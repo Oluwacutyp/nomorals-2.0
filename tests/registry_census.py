@@ -135,7 +135,9 @@ from __future__ import annotations
 #: onto main c117bb64 tools 1190).
 #: 1195 after devon_canary (+ devon_canary tool, declared
 #: needs_brain=False, graph author-declared; direct-main batch).
-TOOL_CENSUS = 1195
+#: 1196 after planetary observatory (+ planetary_observatory,
+#: declared needs_brain=False; PR55 drain union).
+TOOL_CENSUS = 1196
 
 #: Tools whose derived needs-brain flag is set, same registry.
 #: Slice 42 fixed the voice_status derivation (it used to raise
@@ -157,9 +159,9 @@ TOOL_CENSUS = 1195
 #: 0 failed modules; one of the five new tools derives needs-brain).
 #: Still 83 after wave-14G/H (1177 tools; finance_journal and
 #: hijack_guard both derive needs-brain=False, checked live).
-#: Still 83 after wave-14M (1178 tools; games_stat_points derives
-#: needs-brain=False, full derivation measured live 2026-12-22).
-NEEDS_BRAIN_CENSUS = 83
+#: Still 83 after wave-14M; 84 measured live in PR55 drain run
+#: (1196 tools, derived-True 76 -> general_agent declared True).
+NEEDS_BRAIN_CENSUS = 84
 
 #: Braindispatch ratchet split (2026-12-25, measured on 8ae333f):
 #: of the 83 needs-brain tools, ZERO were author-declared True and
@@ -187,10 +189,12 @@ NEEDS_BRAIN_CENSUS = 83
 #: ceiling unchanged (1188 - 8 - 13 = 1167).
 #: Places parity: +1 declared-False (13 -> 14), undeclared
 #: ceiling unchanged (1189 - 8 - 14 = 1167).
-NEEDS_BRAIN_DECLARED_TRUE = 8
+NEEDS_BRAIN_DECLARED_TRUE = 9
 #: Verification fabric: +1 declared-False (15 -> 16), undeclared
 #: ceiling unchanged (1191 - 8 - 16 = 1167).
-NEEDS_BRAIN_DECLARED_FALSE = 20
+#: Planetary + general_agent declared-True: declared-False 20 -> 21,
+#: undeclared 1166 under ceiling 1167 (1196 - 9 - 21 = 1166).
+NEEDS_BRAIN_DECLARED_FALSE = 21
 NEEDS_BRAIN_DERIVED_TRUE_CEILING = 75
 NEEDS_BRAIN_UNDECLARED_CEILING = 1167
 
@@ -210,8 +214,8 @@ NEEDS_BRAIN_UNDECLARED_CEILING = 1167
 #: 1015 after wave-57 (+ /fleet owner-only, +7 deep seasonal
 #: primaries arena_seasonal_{arc,combo,personal,economy,
 #: countdown,chain,traditions}; measured live 2026-12-24).
-#: 1016 after convtxt picker lane (+ /convtxt alias kind,
-#: owner-only; measured live 2026-12-25).
+#: 1016 after convtxt; 1305 after Septorch floor (+289
+#: arena_floor primaries, listed; measured live PR55 drain).
 #: Graph declarations ratchet (2026-12-25): per dimension
 #: (inputs/outputs/cost/latency/idempotency/surfaces), how many of
 #: the TOOL_CENSUS tools author-DECLARED the dimension
@@ -258,13 +262,16 @@ NEEDS_BRAIN_UNDECLARED_CEILING = 1167
 #: Verification fabric (1191 tools): author-declares every graph
 #: dimension, each declared count +1 (idempotency 17 -> 18),
 #: unknown ceilings unchanged.
+#: Planetary observatory (1196 tools): author-declares every graph
+#: dimension, each declared count +1 (idempotency 22 -> 23),
+#: unknown ceilings unchanged.
 GRAPH_DECLARED = {
-    "inputs": 9,
-    "outputs": 9,
-    "cost": 9,
-    "latency": 9,
-    "idempotency": 22,
-    "surfaces": 9,
+    "inputs": 10,
+    "outputs": 10,
+    "cost": 10,
+    "latency": 10,
+    "idempotency": 23,
+    "surfaces": 10,
 }
 GRAPH_UNKNOWN_CEILING = {
     "inputs": 129,
@@ -304,7 +311,7 @@ SCHEMA_HANDLER_CEILING = {
     "unknown": 25,
 }
 
-CONTROL_COMMAND_CENSUS = 1016
+CONTROL_COMMAND_CENSUS = 1305
 
 #: Public (non-owner-only) commands: len(PUBLIC_COMMANDS).
 #: 340 after slices 36-39 (337 after phone-osint).
@@ -318,9 +325,9 @@ CONTROL_COMMAND_CENSUS = 1016
 #: primaries are public, multi-tenant); 492 after wave-38;
 #: 496 after wave-39; 495 after wave-48 (bare /arena is
 #: verb-scoped personal, living verbs public via scope).
-#: 559 after wave-56; 566 after wave-57 (+7 deep seasonal
-#: primaries public; /fleet is owner-only, not public).
-PUBLIC_COMMAND_CENSUS = 566
+#: 559 after wave-56; 566 after wave-57; 855 after Septorch
+#: floor (+289 public arena_floor primaries, measured live).
+PUBLIC_COMMAND_CENSUS = 855
 
 #: Storage schema: max migration version / len(MIGRATIONS).
 SCHEMA_VERSION = 97

@@ -108,10 +108,15 @@ EXPECTED_ALIAS_LIKE_METADATA = {}
 # (1188, 58385a4e...) + places + septorch (1190, re-hashes
 # to the main pin 94cad078...) plus verify_fabric, 1191 names.
 # Needs-brain hash unchanged (declared False).
+# Planetary observatory drain union: main 1195 (incl devon_canary)
+# + planetary_observatory = 1196 names, hash measured live in the
+# drain run (registry-measurement.txt). Needs-brain 84 measured:
+# general_agent declared True (brain-directed), derived-True back
+# to ceiling 75, cost/latency unknown back to ceilings.
 EXPECTED_TOOL_NAMES_SHA256 = (
-    "c9e6e7d90c0b8cb79098004ac86f35e05a1fe944980da8dee20b021da5bbb714")
+    "7aa4b796a8756877f397d2970f9ff49b1c797d35d4a64d0ebe02d01ca651640a")
 EXPECTED_NEEDS_BRAIN_NAMES_SHA256 = (
-    "0137970ade59cb2c64d1e56c3f39aa03b8318802522a8df1d7a95f3af4a92498")
+    "f64871584d23c82c13a7d0274900b4a9a855d2a748e09869f28dc48c55e6c9bd")
 
 
 def _names_sha256(names) -> str:

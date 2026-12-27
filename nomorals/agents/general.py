@@ -527,6 +527,7 @@ def register(registry: Any) -> None:
             "directive (optional brain direction)."
         ),
         capability=Capability.AGENT_SPAWN,
+        needs_brain=True,
         parameters={
             "goal": "str — the goal in plain language",
             "mode": "str — auto|inline|mission (default auto)",

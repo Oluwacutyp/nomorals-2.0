@@ -19,6 +19,7 @@ on:
       - tests/test_faith.py
       - tests/test_streaming.py
       - tests/test_card_arena.py
+      - tests/test_planetary_observatory.py
       - tests/test_verification_fabric.py
       - tests/test_plain_word.py
       - tests/test_team_os.py
@@ -55,6 +56,7 @@ on:
       - tests/test_faith.py
       - tests/test_streaming.py
       - tests/test_card_arena.py
+      - tests/test_planetary_observatory.py
       - tests/test_verification_fabric.py
       - tests/test_plain_word.py
       - tests/test_team_os.py

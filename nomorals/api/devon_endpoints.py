@@ -367,6 +367,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("GET", "/v1/devon/radio", "devon_radio"),
     ("GET", "/v1/devon/card-arena", "devon_card_arena"),
     ("POST", "/v1/devon/card-arena", "devon_card_arena"),
+    ("GET", "/v1/devon/planetary-observatory", "devon_planetary_observatory"),
+    ("POST", "/v1/devon/planetary-observatory", "devon_planetary_observatory"),
     ("GET", "/v1/devon/plain-word", "devon_plain_word"),
     ("POST", "/v1/devon/plain-word", "devon_plain_word"),
     ("GET", "/v1/devon/team-os", "devon_team_os"),
@@ -799,6 +801,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/devon-canary": "Devon canary status/verify/receipts/verify_chain/latency reads (?action=verify&name=judge-artifact; tamper catch by hash, chained receipts)",
     "POST /v1/devon/devon-canary": "Devon canary seal/sabotage/repair/judge writes (JSON {action, name, content, content_b64, mode, op_id, budget_ms}; judge sabotages external artifact, Devon catches, vault self-repairs, reexecutes identical, chained receipt + measured latency)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
+    "GET /v1/devon/planetary-observatory": "Earth-systems observatory status/sources/species/sky reads (?action=species&q=red+panda | ?action=status; precise coordinates via POST so they never ride the URL/logs; provenance per row, rung-down named, caps refused not clamped)",
+    "POST /v1/devon/planetary-observatory": "Earth-systems observatory earthquakes/air_quality/climate/species/sky/place_brief/ask (JSON {action, q, text, latitude, longitude, radius_km, days, min_magnitude, limit, offset, start, end, baseline_start, baseline_end, on}; coordinates in body, strict numeric casting refuses bool/non-integral, schema-drift rungs fail named)",
     "GET /v1/devon/route-place-chem": "Geocode/reverse/places/route/matrix/nearest (OSM/OSRM), periodic table, PubChem compound, molar mass, constants, unit conversion (?action=route&origin=Lagos&destination=Ibadan | ?action=places&category=pharmacy&latitude=6.52&longitude=3.38 | ?action=element&q=iron | ?action=ask&text=convert+5+miles+to+km; provenance per row, rung-down named, caps refused not clamped)",
     "POST /v1/devon/route-place-chem": "Routing/places/chemistry/constants (JSON {action, q, text, latitude, longitude, category, radius_m, limit, profile, points, origins, destinations, origin, destination, formula, value, from_unit, to_unit, zoom})",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
@@ -3179,6 +3183,69 @@ class DevonEndpoints:
                 str(out.get("error_kind") or "verify_fabric_failed"),
                 str(out.get("error") or "verification failed")[:400])
         return 200, "application/json", _json_bytes(out)
+
+    def h_devon_planetary_observatory(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import planetary_observatory as obs_tool
+
+        # GET for status/sources/species; precise coordinates via
+        # POST JSON so they never ride the URL/logs. Caps/refusals
+        # live in the organ; casting here is strict, never clamps
+        # (bool / non-integral int fields refused, Breaker F8).
+        params = dict(request.query)
+        if request.handler.command == "POST":
+            body = request.json()
+            if not isinstance(body, dict):
+                raise HttpError(400, "bad_input",
+                                "JSON body must be an object")
+            params.update(body)
+        numbers: dict[str, float | int | None] = {}
+        for name, default, integer in (
+                ("latitude", None, False), ("longitude", None, False),
+                ("radius_km", 500, False),
+                ("min_magnitude", 2.5, False),
+                ("days", 7, True), ("limit", 20, True),
+                ("offset", 0, True)):
+            raw = params.get(name)
+            if raw in (None, ""):
+                numbers[name] = default
+                continue
+            try:
+                numbers[name] = obs_tool.strict_number(
+                    name, raw, integer=integer)
+            except ValueError as exc:
+                raise HttpError(400, "bad_input", str(exc)) from None
+        strings: dict[str, str] = {}
+        for name in ("action", "q", "query", "text", "start", "end",
+                     "baseline_start", "baseline_end", "on"):
+            raw = params.get(name)
+            if raw is None:
+                strings[name] = ""
+            elif isinstance(raw, str):
+                strings[name] = raw.strip()
+            else:
+                raise HttpError(
+                    400, "bad_input",
+                    f"{name} must be a string, got {raw!r}")
+        out = obs_tool.planetary_observatory(
+            action=strings["action"] or "status",
+            query=strings["q"] or strings["query"],
+            text=strings["text"],
+            latitude=numbers["latitude"],
+            longitude=numbers["longitude"],
+            radius_km=numbers["radius_km"], days=numbers["days"],
+            min_magnitude=numbers["min_magnitude"],
+            limit=numbers["limit"], offset=numbers["offset"],
+            start=strings["start"], end=strings["end"],
+            baseline_start=strings["baseline_start"],
+            baseline_end=strings["baseline_end"],
+            on=strings["on"])
+        if not out.get("ok"):
+            status = 400 if out.get("error_kind") == "bad_input" else 502
+            code = "bad_input" if status == 400 else "planetary_observatory_failed"
+            raise HttpError(status, code,
+                            str(out.get("error") or "observatory failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
 
     def h_devon_card_arena(self, request: Request) -> tuple[int, str, bytes]:
         from nomorals.tools import card_arena as arena_tool

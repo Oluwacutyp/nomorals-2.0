@@ -8972,6 +8972,8 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       'arena_saga_npc', 'arena_saga_history',
       *ARENA_SEASONAL_COMMANDS,
       ]),
+    ("septorch floor — exchange · empire · games",
+     list(ARENA_FLOOR_COMMANDS)),
     ("discovery",
      ["list", "commands", "menu", "help", "pack"]),
 ]
