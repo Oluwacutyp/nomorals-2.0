@@ -380,6 +380,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/search-everything", "devon_search_everything"),
     ("GET", "/v1/devon/scene-kernel", "devon_scene_kernel"),
     ("POST", "/v1/devon/scene-kernel", "devon_scene_kernel"),
+    ("GET", "/v1/devon/expansion-planner", "devon_expansion_planner"),
+    ("POST", "/v1/devon/expansion-planner", "devon_expansion_planner"),
     ("GET", "/v1/devon/septorch", "devon_septorch"),
     ("POST", "/v1/devon/septorch", "devon_septorch"),
     ("GET", "/v1/devon/devon-canary", "devon_canary"),
@@ -829,6 +831,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/devon-canary": "Devon canary seal/sabotage/repair/judge writes (JSON {action, name, content, content_b64, mode, op_id, budget_ms}; judge sabotages external artifact, Devon catches, vault self-repairs, reexecutes identical, chained receipt + measured latency)",
     "GET /v1/devon/scene-kernel": "World-rendering scene kernel status/scene/entities/lighting/camera/physics/render_plan/validate/verify/audit/audit_verify/audit_delivery/audit_delivery_verify/audit_watch/audit_watch_verify/audit_watch_delivery/audit_watch_delivery_verify, deterministic simulation never observation (?action=status; audit policy/previous, delivery envelope/previous_delivery and watch delivery/watch_policy/previous_watch/tick/watch/watch_delivery_policy/previous_watch_delivery POST-only, never in query; no sender over HTTP, deliveries sealed, watch sends nothing)",
     "POST /v1/devon/scene-kernel": "Scene kernel (JSON {action, scene, steps, triangle_budget, receipt, policy, previous, envelope, previous_delivery, delivery, watch_policy, previous_watch, tick, watch, watch_delivery_policy, previous_watch_delivery}); fixture stays fixture, plan is not a rendered frame, audit is receipt-only sealed-policy findings with re-deriving audit_verify, audit delivery is sealed over HTTP (host-injected sender only, sender key refused; masked deduped recipients, ack is not a fix), audit watch is receipt-only longitudinal drift/escalation vs previous_watch at a caller tick (not a wall clock, ack never suppresses escalation, watch fixes/sends nothing), audit watch delivery transports a verified watch receipt sealed over HTTP (threshold/duplicate suppression and ack never clear escalation or resolve findings, fixture blocked unless allow_fixture), persists nothing",
+    "GET /v1/devon/expansion-planner": "Universal expansion planner status/gap_scan/departments/primitives/waves/plan/sequence/risk/coverage/verify/audit/verify_packet/deliver_audit/verify_delivery/ack_delivery/watch_audit_delivery/verify_audit_watch/ack_audit_watch/escalate_audit_watch/verify_escalation/ack_escalation, originates departments beyond existing, silent_skips=0, plan is not bytes (?action=plan)",
+    "POST /v1/devon/expansion-planner": "Universal expansion planner + audit layer (JSON {action, goal, domains, existing_departments, existing_tools, candidates, scenarios, tasks, risks, receipt, recipient, expected_sha, packet, acknowledged}; dispatch/delivery/escalation over HTTP is receipt-only sealed_not_sent_no_sender/sealed_not_delivered_no_sender/sealed_not_escalated_no_sender, ack is not a fix, delivery/escalation/watch is not a fix, fixture never live)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
     "GET /v1/devon/composition": "Deterministic composition planner over graph declarations (?action=plan&goal=media.artifact&have=text.raw | ?action=explain&tool=card_arena | ?action=graph&goal=game.card | ?action=dry_run&goal=social.post&allow_non_idempotent=true | ?action=validate&goal=media.artifact | ?action=goal_plan&goal=social.post&brain_chain=fetch_text->summarize->publish; receipt/caller_inputs/learned JSON query params; execute/execute_goal are never endpoint actions)",
     "GET /v1/devon/planetary-observatory": "Earth-systems observatory status/sources/species/sky reads (?action=species&q=red+panda | ?action=status; precise coordinates via POST so they never ride the URL/logs; provenance per row, rung-down named, caps refused not clamped)",
@@ -16923,6 +16927,87 @@ class DevonEndpoints:
                                 or "scene kernel failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
+
+    def h_devon_expansion_planner(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import expansion_planner as planner_tool
+
+        # GET carries plain words / action in the query; POST JSON
+        # carries domains, candidates, scenarios, tasks and risks.
+        # No sender is injected over HTTP, so dispatch_audit and
+        # deliver_audit seal and receipt only (sent/delivered=False);
+        # ack_audit/ack_delivery never claim a fix. The
+        # audit-watch over delivery has no sender either: it
+        # verifies receipts against the caller's clock/SLAs and
+        # names overdue entries, sending and fixing nothing.
+        # Escalation over watch likewise gets no sender over
+        # HTTP: it seals the envelope and receipts
+        # escalated=False; only an injected sender elsewhere
+        # turns the watch plan into bytes, never a fix.
+        # Caps and secret refusals live in the organ, never clamped
+        # or echoed here. A plan receipt is not built bytes.
+        params = dict(request.query)
+        if request.handler.command == "POST":
+            body = request.json()
+            params.update({k: v if isinstance(v, (bool, int, list, dict))
+                           else str(v) for k, v in body.items()})
+        out = planner_tool.expansion_planner(
+            action=str(params.get("action") or "status").strip(),
+            query=str(params.get("q") or params.get("query")
+                      or "").strip(),
+            goal=str(params.get("goal") or "").strip(),
+            domains=params.get("domains") or "",
+            existing_departments=params.get("existing_departments")
+            or "",
+            existing_tools=params.get("existing_tools") or "",
+            candidates=params.get("candidates") or "",
+            departments=params.get("departments") or "",
+            scenarios=params.get("scenarios") or "",
+            tasks=params.get("tasks") or "",
+            risks=params.get("risks") or "",
+            goals=params.get("goals") or "",
+            limit=params.get("limit") or "",
+            receipt=params.get("receipt") or "",
+            recipient=params.get("recipient") or "",
+            prior_dispatches=params.get("prior_dispatches") or "",
+            cooldown_seconds=params.get("cooldown_seconds")
+            if params.get("cooldown_seconds") not in (None, "")
+            else 3600,
+            now=params.get("now") or "",
+            fixture=params.get("fixture")
+            if params.get("fixture") is not None else False,
+            expected_sha=params.get("expected_sha") or "",
+            packet=params.get("packet") or "",
+            acknowledged=params.get("acknowledged"),
+            acknowledged_by=params.get("acknowledged_by") or "",
+            prior_deliveries=params.get("prior_deliveries") or "",
+            delivery_receipt=params.get("delivery_receipt") or "",
+            dispatch_receipt=params.get("dispatch_receipt") or "",
+            deliveries=params.get("deliveries") or "",
+            delivery_acks=params.get("delivery_acks") or "",
+            ack_sla_seconds=params.get("ack_sla_seconds")
+            if params.get("ack_sla_seconds") not in (None, "")
+            else 86400,
+            remediation_sla_seconds=params.get(
+                "remediation_sla_seconds")
+            if params.get("remediation_sla_seconds")
+            not in (None, "") else 604800,
+            watch_receipt=params.get("watch_receipt") or "",
+            prior_escalations=params.get("prior_escalations")
+            or "",
+            escalation_receipt=params.get("escalation_receipt")
+            or "",
+            watch_ack_receipt=params.get("watch_ack_receipt")
+            or "")
+        if not out.get("ok"):
+            status = {"bad_input": 400,
+                      "refused": 400}.get(
+                          str(out.get("error_kind")), 502)
+            code = (str(out.get("error_kind")) if status == 400
+                    else "expansion_planner_failed")
+            raise HttpError(status, code,
+                            str(out.get("error")
+                                or "expansion planner failed")[:400])
+        return 200, "application/json", _json_bytes(out)
 
     def h_devon_translate(self, request: Request) -> tuple[int, str, bytes]:
         # Wave 99: compose the translation ladder organ instead of a

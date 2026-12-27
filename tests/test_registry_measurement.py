@@ -141,8 +141,14 @@ EXPECTED_ALIAS_LIKE_METADATA = {}
 # scene_kernel re-hashes to the previous 1208 pin c0a02e4a...,
 # proving the diff is exactly that one name. Needs-brain hash
 # unchanged (declared needs_brain=False).
+# Expansion planner graft adds exactly expansion_planner
+# (1209 -> 1210): hash recomputed 2026-12-27 from the measured
+# 1208-name list (re-hashes to c0a02e4a...) plus scene_kernel
+# (1209, re-hashes to 9e00e58c...) plus expansion_planner;
+# diff is exactly that one name. Needs-brain hash unchanged
+# (declared needs_brain=False).
 EXPECTED_TOOL_NAMES_SHA256 = (
-    "9e00e58c038af1eb58ed73437d1078e0599a5ab7070aaf7c51697bc6518364df")
+    "ac8f9f1fed073074a32f01514768b1fc29dd523d277937b72fdf1c01599766d9")
 EXPECTED_NEEDS_BRAIN_NAMES_SHA256 = (
     "f64871584d23c82c13a7d0274900b4a9a855d2a748e09869f28dc48c55e6c9bd")
 
