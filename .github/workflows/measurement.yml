@@ -52,7 +52,6 @@ on:
       - tests/test_graph_declarations.py
       - tests/test_schema_handler_guard.py
       - tests/test_temp_comms.py
-      - tests/test_temp_comms.py
       - tests/test_sports.py
       - tests/test_devon_endpoint_honesty.py
       - tests/test_registry_incidents.py
@@ -79,6 +78,9 @@ on:
       - tests/test_ocr_cap_wiring.py
       - docs/capability-ledger-baseline.json
       - .github/workflows/shared-measurement.yml
+      - .github/workflows/shared-ci.yml
+      - .github/actions/ci-setup/action.yml
+      - tests/test_workflow_evidence.py
   pull_request:
     branches: [main]
     paths:
@@ -155,6 +157,9 @@ on:
       - tests/test_ocr_cap_wiring.py
       - docs/capability-ledger-baseline.json
       - .github/workflows/shared-measurement.yml
+      - .github/workflows/shared-ci.yml
+      - .github/actions/ci-setup/action.yml
+      - tests/test_workflow_evidence.py
 
 permissions:
   contents: read
