@@ -191,6 +191,133 @@ class DevonAgentTest(unittest.TestCase):
         out = self.call(action="chat", owner="anu", text="my day")
         self.assertIn("open tasks", DA.format_devon_agent_query(out))
 
+    def test_supersede_current_only_and_history(self):
+        a = self.call(action="remember", owner="anu",
+                      text="dentist is Dr Ada")
+        b = self.call(action="remember", owner="anu",
+                      text="dentist is Dr Bello",
+                      supersedes=a["memory"]["id"])
+        self.assertTrue(b["ok"])
+        out = self.call(action="recall", owner="anu",
+                        query="dentist")
+        self.assertEqual([m["text"] for m in out["memories"]],
+                         ["dentist is Dr Bello"])
+        self.assertEqual(out["superseded_filtered"], 1)
+        self.assertEqual(out["silent_drops"], 0)
+        hist = self.call(action="recall", owner="anu",
+                         query="dentist", include_superseded=True)
+        self.assertEqual(len(hist["memories"]), 2)
+        self.assertEqual(hist["memories"][0]["superseded_by"],
+                         b["memory"]["id"])
+        self.assertEqual(hist["memories"][1]["supersedes"],
+                         a["memory"]["id"])
+        prof = self.call(action="profile", owner="anu")
+        self.assertEqual((prof["memory_count"],
+                          prof["superseded_count"]), (1, 1))
+        brief = self.call(action="daily", owner="anu")
+        self.assertEqual([m["text"]
+                          for m in brief["recent_memories"]],
+                         ["dentist is Dr Bello"])
+
+    def test_supersede_refusals_hidden_equals_absent(self):
+        grp = self.call(action="remember", owner="anu",
+                        text="shared plan", scope="group")
+        cross = self.call(action="remember", owner="anu",
+                          text="takeover", scope="dm",
+                          supersedes=grp["memory"]["id"])
+        self.assertEqual(cross["error_kind"], "not_found")
+        other = self.call(action="remember", owner="someone",
+                          text="hijack",
+                          supersedes=grp["memory"]["id"])
+        self.assertEqual(other["error_kind"], "not_found")
+        miss = self.call(action="remember", owner="anu", text="x",
+                         supersedes=9999)
+        self.assertEqual(miss["error_kind"], "not_found")
+        a = self.call(action="remember", owner="anu", text="v1")
+        self.call(action="remember", owner="anu", text="v2",
+                  supersedes=a["memory"]["id"])
+        dbl = self.call(action="remember", owner="anu", text="v3",
+                        supersedes=a["memory"]["id"])
+        self.assertFalse(dbl["ok"])
+        group = self.call(action="recall", owner="anu",
+                          scope="group", query="shared")
+        self.assertEqual(group["count"], 1)
+
+    def test_measure_fixture_canary_read_only(self):
+        self.call(action="remember", owner="anu", text="keep me")
+        before = pathlib.Path(self.store).read_text()
+        out = self.call(action="measure", owner="anu")
+        self.assertTrue(out["ok"])
+        self.assertTrue(out["fixture"])
+        self.assertFalse(out["live"])
+        self.assertFalse(out["gating_authorized"])
+        self.assertEqual(out["passed"], out["total"])
+        self.assertEqual(out["stale_precision"], 1.0)
+        self.assertEqual(out["stale_recall"], 1.0)
+        self.assertTrue(out["owner_store"]["integrity"]["intact"])
+        self.assertFalse(DA.devon_agent_is_write("measure"))
+        self.assertEqual(pathlib.Path(self.store).read_text(),
+                         before)
+
+    def test_measure_names_broken_chain(self):
+        a = self.call(action="remember", owner="anu", text="v1")
+        self.call(action="remember", owner="anu", text="v2",
+                  supersedes=a["memory"]["id"])
+        data = json.loads(pathlib.Path(self.store).read_text())
+        data["owners"]["anu"]["memories"][1]["supersedes"] = 777
+        pathlib.Path(self.store).write_text(json.dumps(data))
+        out = self.call(action="measure", owner="anu")
+        self.assertFalse(out["owner_store"]["integrity"]["intact"])
+        self.assertTrue(out["owner_store"]["integrity"]["dangling"])
+
+    def test_forget_scope_load_bearing(self):
+        self.call(action="remember", owner="anu",
+                  text="private plan", scope="dm")
+        self.call(action="remember", owner="anu",
+                  text="shared plan", scope="group")
+        out = self.call(action="forget", owner="anu", scope="group",
+                        query="plan")
+        self.assertEqual(out["removed"], 1)
+        dm = self.call(action="recall", owner="anu", query="plan")
+        self.assertEqual([m["text"] for m in dm["memories"]],
+                         ["private plan"])
+
+    def test_chat_supersede_and_what_changed(self):
+        a = self.call(action="remember", owner="anu",
+                      text="dentist is Dr Ada")
+        out = self.call(
+            action="chat", owner="anu",
+            text=f"supersede {a['memory']['id']}: "
+                 "dentist is Dr Bello")
+        self.assertEqual(out["routed_action"], "remember")
+        out = self.call(action="chat", owner="anu",
+                        text="what changed about dentist")
+        self.assertIn("Dr Ada (superseded)", out["reply"])
+        self.assertIn("Dr Bello (current)", out["reply"])
+        out = self.call(action="chat", owner="anu",
+                        text="what do you remember about dentist")
+        self.assertNotIn("Dr Ada", out["reply"])
+
+
+    def test_supersede_strict_types_and_group_measure_scope(self):
+        a = self.call(action="remember", owner="anu",
+                      text="private v1")
+        for bad in (True, "1", -1, 1.5):
+            out = self.call(action="remember", owner="anu",
+                            text="v2", supersedes=bad)
+            self.assertFalse(out["ok"], bad)
+        out = self.call(action="recall", owner="anu",
+                        include_superseded="false")
+        self.assertFalse(out["ok"])
+        self.call(action="remember", owner="anu",
+                  text="shared v1", scope="group")
+        gm = self.call(action="measure", owner="anu", scope="group")
+        self.assertEqual(gm["owner_store"]["memories"], 1)
+        dm = self.call(action="measure", owner="anu")
+        self.assertEqual(dm["owner_store"]["memories"], 2)
+        self.assertEqual(a["memory"]["id"], 1)
+
+
 
 if __name__ == "__main__":
     unittest.main()

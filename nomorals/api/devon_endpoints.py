@@ -817,8 +817,8 @@ ROUTE_DOCS: dict[str, str] = {
     "GET /v1/devon/team-os": "Team OS pure reads only: snapshot/train/verify/members/lanes/decisions (?action=snapshot|train|verify; reads sweep nothing, generate nothing and save nothing — the writing status board is POST-only)",
     "POST /v1/devon/team-os": "Team OS mutations + writing status board (JSON {action, member, actor, lane, title, department, departments, files, blocker_kind, detail, evidence, reason, to, decision, proposal, stance, argument, outcome, ref, depends_on, ttl_seconds, override, query}; member required, register update actor required, lane owner unless override=true recorded, blocked/landed lanes emit successor lanes)",
     "GET /v1/devon/devon-canary": "Devon canary status/verify/receipts/verify_chain/latency reads (?action=verify&name=judge-artifact; tamper catch by hash, chained receipts)",
-    "GET /v1/devon/agent": "Devon herself reads: status/help/tools/sprite/recall/daily/tasks/profile/verify/github_issues (?action=daily&owner=death; owner memory scope-aware, GitHub public/connector labelled)",
-    "POST /v1/devon/agent": "Devon herself chat/remember/forget/task/remind/github writes POST-only (JSON {action, owner, text, query, scope, repo, title, body, number, confirm, due_in_hours, op_id}; github writes owner+confirm+connector or refused named, secrets refused no echo)",
+    "GET /v1/devon/agent": "Devon herself reads: status/help/tools/sprite/recall/daily/tasks/profile/verify/measure/github_issues (?action=recall&owner=death&include_superseded=true for history; recall current-only default, measure fixture canary P/R gating never authorized, owner memory scope-aware, GitHub public/connector labelled)",
+    "POST /v1/devon/agent": "Devon herself chat/remember/forget/task/remind/github writes POST-only (JSON {action, owner, text, query, scope, repo, title, body, number, confirm, due_in_hours, op_id, supersedes, include_superseded}; remember supersedes=<id> same owner+scope single successor, github writes owner+confirm+connector or refused named, secrets refused no echo)",
     "POST /v1/devon/devon-canary": "Devon canary seal/sabotage/repair/judge writes (JSON {action, name, content, content_b64, mode, op_id, budget_ms}; judge sabotages external artifact, Devon catches, vault self-repairs, reexecutes identical, chained receipt + measured latency)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
     "GET /v1/devon/planetary-observatory": "Earth-systems observatory status/sources/species/sky reads (?action=species&q=red+panda | ?action=status; precise coordinates via POST so they never ride the URL/logs; provenance per row, rung-down named, caps refused not clamped)",
@@ -3454,9 +3454,22 @@ class DevonEndpoints:
         try:
             number = int(params.get("number") or 0)
             due = float(params.get("due_in_hours") or 0)
+            supersedes = int(params.get("supersedes") or 0)
         except (TypeError, ValueError):
+            raise HttpError(
+                400, "bad_input",
+                "number/due_in_hours/supersedes must be numeric"
+            ) from None
+        raw_inc = params.get("include_superseded", False)
+        if isinstance(raw_inc, bool):
+            include_superseded = raw_inc
+        elif str(raw_inc).strip().lower() in ("true", "1", "yes"):
+            include_superseded = True
+        elif str(raw_inc).strip().lower() in ("false", "0", "no", ""):
+            include_superseded = False
+        else:
             raise HttpError(400, "bad_input",
-                            "number/due_in_hours must be numeric") from None
+                            "include_superseded must be boolean")
         out = devon_agent_query(
             action=action, owner=str(params.get("owner") or ""),
             text=str(params.get("text") or ""),
@@ -3466,7 +3479,9 @@ class DevonEndpoints:
             title=str(params.get("title") or ""),
             body=str(params.get("body") or ""), number=number,
             confirm=params.get("confirm") is True,
-            due_in_hours=due, op_id=str(params.get("op_id") or ""))
+            due_in_hours=due, op_id=str(params.get("op_id") or ""),
+            supersedes=supersedes,
+            include_superseded=include_superseded)
         if not out.get("ok"):
             status = {"bad_input": 400, "not_found": 404,
                       "refused": 403,

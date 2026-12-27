@@ -20,7 +20,14 @@ Honesty rules, load-bearing:
 * Owner memory is owner-bound and scope-aware: private (DM) memory
   is invisible to group recall; group recall sees only memories
   explicitly shared. Hidden == absent. Secret-shaped content is
-  refused, never echoed, never stored.
+  refused, never echoed, never stored. Supersession is a graph,
+  not a timestamp: ``remember(..., supersedes=<id>)`` links a new
+  current memory to the one it replaces (same owner, same scope,
+  single successor); recall returns current memories only unless
+  history is asked for, and accounts for every visible record
+  (``silent_drops=0``). ``measure`` runs a labelled fixture canary
+  corpus (stale/scope precision+recall) plus owner-store chain
+  integrity — fixture is not live, ``gating_authorized=False``.
 * GitHub work is real or named not-connected. With a connector
   token in env (``GITHUB_TOKEN``/``GH_TOKEN``, injected by the
   Sprites connector — value never read into output, receipts, or
@@ -66,6 +73,7 @@ MAX_TASKS = 1000
 
 DEVON_AGENT_ACTIONS = (
     "status", "help", "chat", "remember", "recall", "forget",
+    "measure",
     "profile", "task_add", "task_done", "tasks", "remind",
     "daily", "tools", "github_issues", "github_issue_create",
     "github_comment", "sprite", "heartbeat", "verify",
@@ -86,8 +94,12 @@ _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 #: from the action table, never a hand-copied list that drifts.
 _CAPABILITIES = {
     "chat": "talk to Devon in plain words; she routes and does",
-    "memory": "owner memory: remember/recall/forget, DM-private "
-              "vs group-shared scope",
+    "memory": "owner memory: remember/recall/forget + supersession "
+              "graph (current-only recall, history on ask), "
+              "DM-private vs group-shared scope",
+    "measure": "memory supersession measurement: labelled fixture "
+               "canary P/R + chain integrity, gating never "
+               "authorized on fixture",
     "daily": "tasks, reminders, daily brief (due + memory + GitHub)",
     "github": "real GitHub work via Sprites connector: issues "
               "read, issue create/comment owner+confirm",
@@ -236,6 +248,157 @@ def _sprite_status() -> dict[str, Any]:
     }
 
 
+def _current(memories: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [m for m in memories if not m.get("superseded_by")]
+
+
+def _chain_integrity(memories: list[dict[str, Any]]) -> dict[str, Any]:
+    by_id = {m.get("id"): m for m in memories}
+    dangling, asymmetric, scope_mismatch, cycles = [], [], [], []
+    for m in memories:
+        for key, back in (("supersedes", "superseded_by"),
+                          ("superseded_by", "supersedes")):
+            ref = m.get(key)
+            if not ref:
+                continue
+            target = by_id.get(ref)
+            if target is None:
+                dangling.append({"id": m.get("id"), key: ref})
+            elif target.get(back) != m.get("id"):
+                asymmetric.append({"id": m.get("id"), key: ref})
+            elif target.get("scope") != m.get("scope"):
+                scope_mismatch.append({"id": m.get("id"), key: ref})
+        seen, node = set(), m
+        while node.get("superseded_by"):
+            nxt = node["superseded_by"]
+            if nxt in seen:
+                cycles.append(m.get("id"))
+                break
+            seen.add(nxt)
+            node = by_id.get(nxt) or {}
+    return {"dangling": dangling, "asymmetric": asymmetric,
+            "scope_mismatch": scope_mismatch, "cycles": cycles,
+            "intact": not (dangling or asymmetric or scope_mismatch
+                           or cycles)}
+
+
+def _measure_supersession(owner_rec: dict[str, Any],
+                          scope: str = "dm") -> dict[str, Any]:
+    """Labelled fixture canary + owner-store integrity. Read-only:
+    the corpus runs on an isolated temp store, never the owner's."""
+    import tempfile
+    started = time.time()
+    checks: list[dict[str, Any]] = []
+
+    def check(name: str, passed: bool, detail: str = "") -> None:
+        checks.append({"name": name, "passed": bool(passed),
+                       "detail": detail})
+
+    stale_labelled: set[int] = set()
+    stale_filtered: set[int] = set()
+    with tempfile.TemporaryDirectory() as tmp:
+        store = str(Path(tmp) / "canary.json")
+
+        def call(**kw: Any) -> dict[str, Any]:
+            kw.setdefault("store_path", store)
+            kw.setdefault("owner", "canary-owner")
+            return devon_agent(**kw)
+
+        a = call(action="remember", text="dentist is Dr Ada")
+        b = call(action="remember", text="dentist is Dr Bello",
+                 supersedes=a["memory"]["id"])
+        stale_labelled.add(a["memory"]["id"])
+        out = call(action="recall", query="dentist")
+        texts = [m["text"] for m in out["memories"]]
+        check("stale_filtered_current_only",
+              texts == ["dentist is Dr Bello"]
+              and out["silent_drops"] == 0, str(texts))
+        hist_ids = {m["id"] for m in call(
+            action="recall", query="dentist",
+            include_superseded=True)["memories"]}
+        stale_filtered |= hist_ids - {m["id"]
+                                      for m in out["memories"]}
+        hist = call(action="recall", query="dentist",
+                    include_superseded=True)
+        check("history_on_ask_with_chain",
+              [m["id"] for m in hist["memories"]]
+              == [a["memory"]["id"], b["memory"]["id"]]
+              and hist["memories"][0]["superseded_by"]
+              == b["memory"]["id"]
+              and hist["memories"][1]["supersedes"]
+              == a["memory"]["id"])
+        # Graph, not timestamp: make the stale record newer on disk.
+        data = json.loads(Path(store).read_text())
+        for m in data["owners"]["canary-owner"]["memories"]:
+            m["at"] = 9999999999.0 if m["id"] == a["memory"]["id"] \
+                else 1.0
+        Path(store).write_text(json.dumps(data))
+        out = call(action="recall", query="dentist")
+        check("older_current_beats_newer_superseded",
+              [m["text"] for m in out["memories"]]
+              == ["dentist is Dr Bello"])
+        dbl = call(action="remember", text="dentist is Dr C",
+                   supersedes=a["memory"]["id"])
+        check("double_supersede_refused", not dbl["ok"])
+        miss = call(action="remember", text="x", supersedes=424242)
+        check("missing_target_not_found",
+              not miss["ok"] and miss["error_kind"] == "not_found")
+        grp = call(action="remember", text="team dentist plan",
+                   scope="group")
+        cross = call(action="remember", text="private takeover",
+                     scope="dm", supersedes=grp["memory"]["id"])
+        check("private_cannot_supersede_group",
+              not cross["ok"]
+              and cross["error_kind"] == "not_found")
+        grp2 = call(action="remember", text="team dentist plan v2",
+                    scope="group", supersedes=grp["memory"]["id"])
+        stale_labelled.add(grp["memory"]["id"])
+        gout = call(action="recall", scope="group", query="dentist")
+        gtexts = [m["text"] for m in gout["memories"]]
+        check("group_recall_scope_and_stale",
+              gtexts == ["team dentist plan v2"]
+              and gout["silent_drops"] == 0, str(gtexts))
+        ghist_ids = {m["id"] for m in call(
+            action="recall", scope="group", query="dentist",
+            include_superseded=True)["memories"]}
+        stale_filtered |= ghist_ids - {m["id"]
+                                       for m in gout["memories"]}
+        sec = call(action="remember",
+                   text="token: ghp_" + "a" * 30,
+                   supersedes=b["memory"]["id"])
+        still = call(action="recall", query="Bello")
+        check("secret_supersede_refused_no_echo_target_current",
+              not sec["ok"] and "ghp_" not in json.dumps(sec)
+              and still["count"] == 1)
+        other = call(action="remember", owner="other-owner",
+                     text="hijack", supersedes=b["memory"]["id"])
+        check("cross_owner_not_found",
+              not other["ok"]
+              and other["error_kind"] == "not_found")
+    tp = len(stale_labelled & stale_filtered)
+    precision = tp / len(stale_filtered) if stale_filtered else 0.0
+    recall = tp / len(stale_labelled) if stale_labelled else 0.0
+    # Scope load-bearing: group measure sees group memories only,
+    # never private counts/ids. Hidden == absent.
+    memories = [m for m in owner_rec["memories"]
+                if scope == "dm" or m.get("scope") == "group"]
+    return {
+        "fixture": True, "live": False, "gating_authorized": False,
+        "checks": checks,
+        "passed": sum(1 for c in checks if c["passed"]),
+        "total": len(checks),
+        "stale_precision": precision, "stale_recall": recall,
+        "latency_ms": round((time.time() - started) * 1000, 3),
+        "owner_store": {
+            "memories": len(memories),
+            "current": len(_current(memories)),
+            "superseded": len(memories) - len(_current(memories)),
+            "integrity": _chain_integrity(memories)},
+        "note": "fixture canary is measurement, not live proof; "
+                "real-corpus thresholds are a team call before "
+                "any gating"}
+
+
 def _brief(owner_rec: dict[str, Any], now: float) -> dict[str, Any]:
     due = [r for r in owner_rec["reminders"]
            if not r.get("done") and r.get("due_at", 0) <= now]
@@ -246,8 +409,10 @@ def _brief(owner_rec: dict[str, Any], now: float) -> dict[str, Any]:
         "due_reminders": due, "upcoming_reminders": upcoming[:10],
         "open_tasks": open_tasks[:20],
         "open_task_count": len(open_tasks),
-        "recent_memories": owner_rec["memories"][-5:],
-        "memory_count": len(owner_rec["memories"]),
+        "recent_memories": _current(owner_rec["memories"])[-5:],
+        "memory_count": len(_current(owner_rec["memories"])),
+        "superseded_count": len(owner_rec["memories"])
+        - len(_current(owner_rec["memories"])),
     }
 
 
@@ -256,6 +421,8 @@ def devon_agent(action: str = "status", owner: str = "",
                 repo: str = "", title: str = "", body: str = "",
                 number: int = 0, confirm: bool = False,
                 due_in_hours: float = 0, op_id: str = "",
+                supersedes: int = 0,
+                include_superseded: bool = False,
                 store_path: str = "",
                 transport: Callable[..., Any] | None = None,
                 brain: Callable[[str], str] | None = None,
@@ -374,6 +541,13 @@ def devon_agent(action: str = "status", owner: str = "",
     # Everything below is owner-bound.
     if not owner:
         return _err("bad_input", "owner is required")
+    if isinstance(supersedes, bool) or not isinstance(
+            supersedes, int) or supersedes < 0:
+        return _err("bad_input",
+                    "supersedes must be a non-negative int id")
+    if not isinstance(include_superseded, bool):
+        return _err("bad_input",
+                    "include_superseded must be boolean")
     with _LOCK:
         path = _store_path(store_path)
         store = _load(path)
@@ -402,42 +576,91 @@ def devon_agent(action: str = "status", owner: str = "",
                 return clean
             if len(rec_owner["memories"]) >= MAX_MEMORIES:
                 return _err("refused", "memory cap reached, named")
+            target = None
+            if supersedes:
+                # Same owner (this record) + same scope, else the
+                # target is hidden == absent: a private memory must
+                # never filter or reveal a group memory, or reverse.
+                target = next(
+                    (m for m in rec_owner["memories"]
+                     if m.get("id") == int(supersedes)
+                     and m.get("scope") == scope), None)
+                if target is None:
+                    return _err("not_found",
+                                "no memory with that id in this "
+                                "scope to supersede")
+                if target.get("superseded_by"):
+                    return _err("bad_input",
+                                "already superseded; supersede "
+                                "the current successor instead")
             rec_owner["counter"] += 1
             mem = {"id": rec_owner["counter"], "text": clean,
-                   "scope": scope, "at": round(now, 3)}
+                   "scope": scope, "at": round(now, 3),
+                   "supersedes": target["id"] if target else None,
+                   "superseded_by": None}
+            if target is not None:
+                target["superseded_by"] = mem["id"]
+                target["superseded_at"] = round(now, 3)
             rec_owner["memories"].append(mem)
             return commit("remember",
                           {"owner": owner, "id": mem["id"],
-                           "scope": scope},
+                           "scope": scope,
+                           "supersedes": mem["supersedes"]},
                           {"ok": True, "action": action,
                            "memory": mem})
         if action == "recall":
             q = str(query or text or "").strip().lower()
             visible = [m for m in rec_owner["memories"]
                        if scope == "dm" or m["scope"] == "group"]
-            hits = [m for m in visible
-                    if not q or q in m["text"].lower()]
+            matched = [m for m in visible
+                       if not q or q in m["text"].lower()]
+            stale = [m for m in matched if m.get("superseded_by")]
+            hits = matched if include_superseded else _current(matched)
+            returned = hits[-20:]
             return {"ok": True, "action": action, "scope": scope,
-                    "memories": hits[-20:], "count": len(hits),
+                    "memories": returned, "count": len(hits),
+                    "include_superseded": bool(include_superseded),
+                    "superseded_filtered": (
+                        0 if include_superseded else len(stale)),
+                    "accounting": {
+                        "visible_total": len(visible),
+                        "query_matched": len(matched),
+                        "returned": len(returned),
+                        "truncated": len(hits) - len(returned),
+                        "superseded_filtered": (
+                            0 if include_superseded else len(stale))},
+                    "silent_drops": 0,
                     "hidden_private": (
                         len(rec_owner["memories"]) - len(visible)
                         if scope == "group" else 0)}
+        if action == "measure":
+            out = _measure_supersession(rec_owner, scope)
+            out.update({"ok": True, "action": action,
+                        "owner": owner, "scope": scope})
+            return out
         if action == "forget":
             q = str(query or text or "").strip().lower()
             if not q:
                 return _err("bad_input", "forget needs a query")
             before = len(rec_owner["memories"])
+            # Scope load-bearing: group forget cannot delete private.
             rec_owner["memories"] = [
                 m for m in rec_owner["memories"]
-                if q not in m["text"].lower()]
+                if not (q in m["text"].lower()
+                        and (scope == "dm"
+                             or m.get("scope") == "group"))]
             removed = before - len(rec_owner["memories"])
             return commit("forget", {"owner": owner,
-                                     "removed": removed},
+                                     "removed": removed,
+                                     "scope": scope},
                           {"ok": True, "action": action,
                            "removed": removed})
         if action == "profile":
             return {"ok": True, "action": action, "owner": owner,
-                    "memory_count": len(rec_owner["memories"]),
+                    "memory_count": len(
+                        _current(rec_owner["memories"])),
+                    "superseded_count": len(rec_owner["memories"])
+                    - len(_current(rec_owner["memories"])),
                     "open_tasks": sum(
                         1 for t in rec_owner["tasks"]
                         if not t.get("done")),
@@ -562,10 +785,26 @@ def _chat_route(text: str, owner: str, scope: str,
                              transport=transport, **kw)
         return {"routed_action": routed, "reply": reply,
                 "result": result, "router": "deterministic"}
+    m = re.match(r"(?:supersede|update memory) (\d+)[: ]+(.+)", low)
+    if m:
+        return run("remember", "Updated — old memory superseded.",
+                   text=text[m.start(2):],
+                   supersedes=int(m.group(1)))
     m = re.match(r"(?:please )?remember (?:that )?(.+)", low)
     if m:
         return run("remember", "Remembered.",
                    text=text[m.start(1):])
+    m = re.match(r"what changed about (.+)", low)
+    if m:
+        out = run("recall", "", query=m.group(1).strip(" ?"),
+                  include_superseded=True)
+        hits = out["result"].get("memories", [])
+        out["reply"] = (" -> ".join(
+            h["text"] + (" (superseded)"
+                         if h.get("superseded_by") else " (current)")
+            for h in hits) if hits else
+            "Nothing in memory about that yet.")
+        return out
     m = re.match(r"(?:what do you remember about|recall|"
                  r"do you remember) (.+)", low)
     if m:
@@ -660,7 +899,10 @@ def register(registry: Any) -> None:
         description=(
             "Devon herself, personal agent: chat in plain words, "
             "owner memory (DM-private vs group-shared, hidden==absent, "
-            "secrets refused no echo), daily life (tasks/reminders/"
+            "secrets refused no echo, supersession graph: current-"
+            "only recall, history on ask, measure = fixture canary "
+            "P/R + chain integrity, gating never authorized on "
+            "fixture), daily life (tasks/reminders/"
             "brief), her tools generated from the action table, real "
             "GitHub work through the Sprites connector (public reads "
             "named, writes owner+confirm+connector or refused by "
@@ -679,6 +921,7 @@ def register(registry: Any) -> None:
             "github_issue_create": Capability.NET_OUT,
             "github_comment": Capability.NET_OUT,
             "verify": Capability.VERIFY_RUN,
+            "measure": Capability.DB_READ,
             "daily": Capability.DB_READ,
             "tasks": Capability.DB_READ,
             "profile": Capability.DB_READ,
@@ -707,6 +950,11 @@ def register(registry: Any) -> None:
             "confirm": "bool — required True for github writes",
             "due_in_hours": "number — reminder due offset",
             "op_id": "str — idempotency key, retry dedupes",
+            "supersedes": "int — memory id this remember replaces "
+                          "(same owner+scope, single successor)",
+            "include_superseded": "bool — recall history incl. "
+                                  "superseded (default current "
+                                  "only)",
         },
         examples=["remember my dentist is Dr Ada", "my day",
                   "github issues Oluwacutyp/nomorals-2.0",
@@ -718,9 +966,13 @@ def register(registry: Any) -> None:
                          title: str = "", body: str = "",
                          number: int = 0, confirm: bool = False,
                          due_in_hours: float = 0,
-                         op_id: str = "") -> dict[str, Any]:
+                         op_id: str = "", supersedes: int = 0,
+                         include_superseded: bool = False,
+                         ) -> dict[str, Any]:
         return devon_agent(
             action=action, owner=owner, text=text, query=query,
             scope=scope, repo=repo, title=title, body=body,
             number=number, confirm=confirm,
-            due_in_hours=due_in_hours, op_id=op_id)
+            due_in_hours=due_in_hours, op_id=op_id,
+            supersedes=supersedes,
+            include_superseded=include_superseded)
