@@ -31,7 +31,7 @@ single model vendor.
 Strictly layered. Lower layers never import higher layers. Dependencies point downward only.
 
 Diagram regenerated 2026-12-23 (wave-34 suite builder A) from
-`tests/test_layering.py` (`LAYERS`: 135 packages, 191 `MODULE_PINS`,
+`tests/test_layering.py` (`LAYERS`: 136 packages, 191 `MODULE_PINS`,
 71 grandfathered pairs — see that file for the authoritative map;
 this diagram is a rendering of it, not a second source of truth).
 Command census (2026-12-24, wave-57): 254 `nm` CLI commands with
@@ -81,7 +81,7 @@ commands (855 public, all 1305 listed) in
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
-Per-module pins (`MODULE_PINS`, 190 entries) place individual modules
+Per-module pins (`MODULE_PINS`, 191 entries) place individual modules
 at their true layer when the package is too coarse a unit (e.g.
 `nomorals.agency.sourcehealth` at L3, `nomorals.agency.wiring` at L5).
 Grandfathered upward imports (`KNOWN_VIOLATIONS`, 71 pairs) each carry
@@ -313,7 +313,7 @@ No-morals-ai/
 └── docs/                      deployment, termux, models, security
 ```
 
-`nomorals/` holds 135 packages (measured 2026-12-24, wave-44 layering sync;
+`nomorals/` holds 136 packages (measured 2026-12-24, wave-44 layering sync;
 `tests/test_layering.py::TestLayering::test_no_unmapped_packages`
 re-asserts the count and that every package has a layer on every run;
 `music/` shipped unmapped and was layered L4 in the 2026-12-12
