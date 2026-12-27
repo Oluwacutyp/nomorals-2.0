@@ -240,6 +240,40 @@ def _build_agent_roster(registry: Any, query: str = "") -> dict[str, Any]:
     }
 
 
+class _AgentsBridgeRegistry:
+    """Registry view the agent modules register through.
+
+    Duplicate registration is first-wins, so an agent module that
+    registers a name a thin ``tools/`` wrapper already claimed
+    would silently lose. The bridge's contract is the opposite:
+    agent modules own the real implementations. This proxy injects
+    an explicit ``override_reason`` — only when the name is already
+    registered and the caller gave no reason of its own — so the
+    replacement happens deliberately and is ledgered as an override
+    incident, never a silent overwrite. Fresh names register
+    untouched. Everything else delegates to the real registry.
+    """
+
+    def __init__(self, inner: Any) -> None:
+        object.__setattr__(self, "_inner", inner)
+
+    def __getattr__(self, item: str) -> Any:
+        return getattr(object.__getattribute__(self, "_inner"), item)
+
+    def __setattr__(self, item: str, value: Any) -> None:
+        setattr(object.__getattribute__(self, "_inner"), item, value)
+
+    def register(self, name: str, fn: Any = None, **kwargs: Any) -> Any:
+        inner = object.__getattribute__(self, "_inner")
+        tools = getattr(inner, "_tools", None)
+        if (isinstance(tools, dict) and name in tools
+                and not str(kwargs.get("override_reason") or "").strip()):
+            kwargs["override_reason"] = (
+                "agents bridge: agent module owns the real "
+                "implementation; replaces same-name tools/ wrapper")
+        return inner.register(name, fn, **kwargs)
+
+
 def register(registry: Any) -> None:
     """Attach the agent-module tools to a registry.
 
@@ -263,7 +297,7 @@ def register(registry: Any) -> None:
             hook = getattr(module, "register", None)
             if hook is None:
                 continue
-            hook(registry)
+            hook(_AgentsBridgeRegistry(registry))
         except Exception as exc:  # noqa: BLE001 — one bad module ≠ bad registry
             _log.warning("agent tool module %r failed to register: %s: %s",
                          name, type(exc).__name__, exc)
