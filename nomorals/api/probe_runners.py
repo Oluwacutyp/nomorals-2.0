@@ -81,6 +81,10 @@ inventing a pass:
   resolve per call from ``media_probe_backends`` mapping or
   ``media_<leg>_backend`` attrs on the context / runtime; an
   unwired leg is unknown, overall inconclusive, never minted.
+  Operators attach with ``attach_media_backends`` (atomic,
+  validated, optional exact ``expected_build``) and prove the
+  current attachment without running legs via
+  ``media_backend_attachment``.
 * ``NM_PUBLIC_BOT_USERNAME`` / ``NM_NOTIFICATION_LEDGER_PATH``
   — the wave-29/30 config the tick and gateway already read.
 
@@ -104,7 +108,9 @@ from typing import Any
 __all__ = [
     "ProbeRunnerConfig",
     "ProbeRunners",
+    "attach_media_backends",
     "build_probe_runners",
+    "media_backend_attachment",
     "probe_runner_config",
 ]
 
@@ -1023,33 +1029,142 @@ def _start_bot_runner(context: Any, config: ProbeRunnerConfig, *,
 # ── media ─────────────────────────────────────────────────────────
 
 
-def _media_backends(context: Any, injected: Any,
-                    ) -> tuple[dict[str, Any], list[str]]:
+_BUILD_TOKEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$")
+_SECRET_BUILD_RE = re.compile(
+    r"(?i)^(sk-|ghp_|gho_|github_pat_|xox[baprs]-|bearer|"
+    r"akia|-----begin)")
+
+
+def _safe_attr(holder: Any, attr: str) -> tuple[bool, Any]:
+    """(present, value); a raising property is present garbage,
+    never a crash and never an echoed message."""
+    try:
+        if holder is None or not hasattr(holder, attr):
+            return False, None
+        return True, getattr(holder, attr)
+    except Exception:  # noqa: BLE001 - code only, no leak
+        return True, _RAISING_ATTR
+
+
+class _RaisingAttr:
+    pass
+
+
+_RAISING_ATTR = _RaisingAttr()
+
+
+def _media_build(context: Any, env: Mapping[str, str] | None,
+                 expected_build: Any) -> dict[str, Any]:
+    """Exact build identity for operator attachment.
+
+    Context attrs then ``NM_BUILD_SHA``/``NM_DEPLOYMENT_VERSION``;
+    garbage/secret-shaped configured identity is ``invalid`` and
+    never echoed.  ``expected_build`` garbage is
+    ``bad_input:expected_build``; mismatch/unconfigured/invalid
+    are named, never a silent pass.
+    """
+    environ = os.environ if env is None else env
+    findings: list[str] = []
+    build = ""
+    source = ""
+    for attr in ("build_sha", "deployment_version", "build_version"):
+        present, raw = _safe_attr(context, attr)
+        if not present:
+            continue
+        text = raw.strip() if isinstance(raw, str) else ""
+        if text and _BUILD_TOKEN_RE.match(text) \
+                and not _SECRET_BUILD_RE.match(text):
+            build, source = text, f"context.{attr}"
+            break
+        if raw is _RAISING_ATTR or text or raw not in (None, ""):
+            findings.append(f"bad_input:context.{attr}")
+    if not build:
+        for name in ("NM_BUILD_SHA", "NM_DEPLOYMENT_VERSION"):
+            try:
+                raw = environ.get(name, "")
+            except Exception:  # noqa: BLE001
+                raw = _RAISING_ATTR
+            text = raw.strip() if isinstance(raw, str) else ""
+            if text and _BUILD_TOKEN_RE.match(text) \
+                    and not _SECRET_BUILD_RE.match(text):
+                build, source = text, f"env.{name}"
+                break
+            if raw is _RAISING_ATTR or text or raw not in (None, ""):
+                findings.append(f"bad_input:{name}")
+    status = ("configured" if build else
+              "invalid" if findings else "unconfigured")
+    expected = expected_build.strip() \
+        if isinstance(expected_build, str) else ""
+    match: bool | None = None
+    if expected_build not in (None, ""):
+        if not expected or not _BUILD_TOKEN_RE.match(expected) \
+                or _SECRET_BUILD_RE.match(expected):
+            findings.append("bad_input:expected_build")
+            match = False
+        elif status != "configured":
+            findings.append(f"build_{status}")
+            match = False
+        elif build != expected:
+            findings.append("build_mismatch")
+            match = False
+        else:
+            match = True
+    return {"build": build, "build_source": source or "package",
+            "build_identity_status": status,
+            "build_match": match, "findings": findings}
+
+
+def _media_backends_detailed(
+        context: Any, injected: Any,
+        ) -> tuple[dict[str, Any], list[str], dict[str, str]]:
     """Resolve leg backends per call; callable only, garbage named.
 
     Sources, in order: injected mapping, ``media_probe_backends``
     mapping on context/runtime, then per-leg attrs.  Unknown
     mapping keys are counted by name in errors (never values);
-    a non-mapping container is ``bad_input:media_probe_backends``.
+    a non-mapping container, a non-callable leg, or a raising
+    attribute is ``bad_input`` named by field — never a crash,
+    never an echoed value/message.
     """
     from .media_probe import MEDIA_LEGS
 
     errors: list[str] = []
-    holders = [context, getattr(context, "partner_runtime", None),
-               getattr(context, "runtime", None)]
+    sources: dict[str, str] = {}
+    holders = [context]
+    for attr in ("partner_runtime", "runtime"):
+        present, holder = _safe_attr(context, attr)
+        if present and holder is _RAISING_ATTR:
+            errors.append(f"bad_input:{attr}")
+        elif holder is not None:
+            holders.append(holder)
     mapping: Any = injected
+    mapping_source = "injected"
     if mapping is None:
         for holder in holders:
-            if holder is not None and hasattr(
-                    holder, "media_probe_backends"):
-                mapping = getattr(holder, "media_probe_backends")
-                break
+            present, value = _safe_attr(
+                holder, "media_probe_backends")
+            if not present:
+                continue
+            if value is _RAISING_ATTR:
+                errors.append("bad_input:media_probe_backends")
+                mapping = _RAISING_ATTR
+            else:
+                mapping = value
+            mapping_source = "media_probe_backends"
+            break
     backends: dict[str, Any] = {}
-    if mapping is not None:
+    if mapping is _RAISING_ATTR:
+        pass
+    elif mapping is not None:
         if not isinstance(mapping, Mapping):
             errors.append("bad_input:media_probe_backends")
         else:
-            for key in mapping:
+            try:
+                keys = list(mapping.keys())
+            except Exception:  # noqa: BLE001
+                keys = []
+                errors.append("bad_input:media_probe_backends")
+            for key in keys:
                 if key not in MEDIA_LEGS:
                     errors.append(
                         f"bad_input:media_backend:{key}"
@@ -1057,23 +1172,161 @@ def _media_backends(context: Any, injected: Any,
                         and re.match(r"^[a-z][a-z0-9_]{0,31}$", key)
                         else "bad_input:media_backend_key")
             for leg in MEDIA_LEGS:
-                fn = mapping.get(leg)
+                if leg not in keys:
+                    continue
+                try:
+                    fn = mapping.get(leg)
+                except Exception:  # noqa: BLE001
+                    fn = _RAISING_ATTR
                 if callable(fn):
                     backends[leg] = fn
+                    sources[leg] = mapping_source
+                elif fn is not None:
+                    errors.append(f"bad_input:media_backend:{leg}")
     for leg in MEDIA_LEGS:
         if leg in backends:
             continue
         for holder in holders:
-            if holder is None:
-                continue
             for attr in MEDIA_BACKEND_ATTRS[leg]:
-                fn = getattr(holder, attr, None)
+                present, fn = _safe_attr(holder, attr)
+                if not present:
+                    continue
+                if fn is _RAISING_ATTR:
+                    errors.append(
+                        f"bad_input:media_backend_attr:{leg}")
+                    continue
                 if callable(fn):
                     backends[leg] = fn
+                    sources[leg] = attr
                     break
             if leg in backends:
                 break
+    return backends, errors, sources
+
+
+def _media_backends(context: Any, injected: Any,
+                    ) -> tuple[dict[str, Any], list[str]]:
+    backends, errors, _sources = _media_backends_detailed(
+        context, injected)
     return backends, errors
+
+
+def media_backend_attachment(
+        context: Any, *, injected: Any = None,
+        expected_build: Any = "",
+        env: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """Current media attachment, proven without running legs.
+
+    ``legs_wired_at_build`` goes stale the moment an operator
+    attaches late; this resolves per call and never invokes a
+    backend (no generation/download/voice spend to prove wiring).
+    Ready requires every leg wired, no wiring errors, and an
+    exact build match when ``expected_build`` is given.
+    """
+    from .media_probe import MEDIA_LEGS
+
+    backends, errors, sources = _media_backends_detailed(
+        context, injected)
+    build = _media_build(context, env, expected_build)
+    legs = {leg: leg in backends for leg in MEDIA_LEGS}
+    ready = all(legs.values()) and not errors \
+        and build["build_match"] is not False
+    return {
+        "ok": ready,
+        "verdict": "ready" if ready else "incomplete",
+        "legs_wired": legs,
+        "leg_sources": {leg: sources.get(leg, "")
+                        for leg in MEDIA_LEGS},
+        "wiring_errors": list(errors),
+        **build,
+    }
+
+
+def attach_media_backends(
+        context: Any, backends: Any, *,
+        expected_build: Any = "",
+        env: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """Operator attachment: validated, atomic, exact-build aware.
+
+    Merges callable leg backends into
+    ``context.media_probe_backends``.  Garbage container, unknown
+    or secret-shaped key, non-callable leg, empty attachment, or
+    a build mismatch/unconfigured/invalid expected build refuses
+    ``bad_input``/named findings with NO mutation and no echoed
+    value.  Partial attachment is allowed and reported
+    incomplete until every leg is wired.
+    """
+    from .media_probe import MEDIA_LEGS
+
+    errors: list[str] = []
+    clean: dict[str, Any] = {}
+    if context is None:
+        errors.append("bad_input:context")
+    if not isinstance(backends, Mapping):
+        errors.append("bad_input:media_probe_backends")
+    else:
+        try:
+            keys = list(backends.keys())
+        except Exception:  # noqa: BLE001
+            keys = []
+            errors.append("bad_input:media_probe_backends")
+        if not keys and not errors:
+            errors.append("bad_input:media_probe_backends")
+        for key in keys:
+            if key not in MEDIA_LEGS:
+                errors.append(
+                    f"bad_input:media_backend:{key}"
+                    if isinstance(key, str)
+                    and re.match(r"^[a-z][a-z0-9_]{0,31}$", key)
+                    else "bad_input:media_backend_key")
+                continue
+            try:
+                fn = backends.get(key)
+            except Exception:  # noqa: BLE001
+                fn = _RAISING_ATTR
+            if callable(fn):
+                clean[key] = fn
+            else:
+                errors.append(f"bad_input:media_backend:{key}")
+    build = _media_build(context, env, expected_build)
+    if errors or build["build_match"] is False:
+        report = media_backend_attachment(
+            context, expected_build=expected_build, env=env) \
+            if context is not None else {
+                "legs_wired": {leg: False for leg in MEDIA_LEGS},
+                "leg_sources": {leg: "" for leg in MEDIA_LEGS}}
+        return {"ok": False, "verdict": "bad_input",
+                "attached": [], "wiring_errors": errors,
+                "legs_wired": report["legs_wired"],
+                "leg_sources": report["leg_sources"], **build}
+    present, existing = _safe_attr(context, "media_probe_backends")
+    merged: dict[str, Any] = {}
+    if present and isinstance(existing, Mapping):
+        for leg in MEDIA_LEGS:
+            try:
+                fn = existing.get(leg)
+            except Exception:  # noqa: BLE001
+                fn = None
+            if callable(fn):
+                merged[leg] = fn
+    merged.update(clean)
+    try:
+        context.media_probe_backends = merged
+    except Exception:  # noqa: BLE001 - code only
+        return {"ok": False, "verdict": "bad_input",
+                "attached": [],
+                "wiring_errors": ["bad_input:context"],
+                "legs_wired": {leg: leg in merged
+                               for leg in MEDIA_LEGS},
+                "leg_sources": {leg: "" for leg in MEDIA_LEGS},
+                **build}
+    report = media_backend_attachment(
+        context, expected_build=expected_build, env=env)
+    return {"ok": report["ok"], "verdict": report["verdict"],
+            "attached": sorted(clean),
+            "wiring_errors": report["wiring_errors"],
+            "legs_wired": report["legs_wired"],
+            "leg_sources": report["leg_sources"], **build}
 
 
 def _media_runner(context: Any, config: ProbeRunnerConfig, *,
@@ -1086,7 +1339,7 @@ def _media_runner(context: Any, config: ProbeRunnerConfig, *,
     unknown ``bad_input``, pin value never echoed.
     """
     def run(timeout_s: float) -> dict[str, Any]:
-        from .media_probe import run_media_probe
+        from .media_probe import MEDIA_LEGS, run_media_probe
 
         backends, errors = _media_backends(context, injected)
         sha = ("" if config.media_sha256_error
@@ -1095,16 +1348,23 @@ def _media_runner(context: Any, config: ProbeRunnerConfig, *,
             backends, timeout_s, download_sha256=sha)
         if errors:
             # Per-call attachment garbage is named, never
-            # discarded: a late-attached junk container reads
-            # bad_input on unwired legs (not backend_not_wired),
-            # and every wiring error code rides the result.
-            # Codes only — values never echoed; unknown legs
-            # stay unknown, overall never mints.
+            # discarded: a late-attached junk container or a
+            # non-callable leg reads bad_input on that leg (not
+            # backend_not_wired), and every wiring error code
+            # rides the result.  Codes only — values never
+            # echoed; unknown legs stay unknown, overall never
+            # mints.
             result["wiring_errors"] = list(errors)
-            if "bad_input:media_probe_backends" in errors:
-                for leg in result["legs"].values():
-                    if leg.get("error_code") == "backend_not_wired":
-                        leg["error_code"] = "bad_input"
+            bad_legs = {
+                leg for leg in MEDIA_LEGS
+                if f"bad_input:media_backend:{leg}" in errors
+                or f"bad_input:media_backend_attr:{leg}" in errors}
+            for name, leg in result["legs"].items():
+                if leg.get("error_code") != "backend_not_wired":
+                    continue
+                if "bad_input:media_probe_backends" in errors \
+                        or name in bad_legs:
+                    leg["error_code"] = "bad_input"
         if config.media_sha256_error:
             result["legs"]["download"] = {
                 "verdict": "unknown", "bytes": 0, "sha256": "",

@@ -132,3 +132,82 @@ class MediaLateAttachTests(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertEqual(result["wiring_errors"],
                          ["bad_input:media_backend:bogus"])
+
+
+class MediaOperatorAttachTests(unittest.TestCase):
+    def test_attach_atomic_garbage_no_mutation_no_echo(self):
+        from nomorals.api.probe_runners import attach_media_backends
+        ctx = types.SimpleNamespace(
+            media_probe_backends={"generation": lambda t: b"g"})
+        secret = "sk-live-secret-value"
+        report = attach_media_backends(
+            ctx, {"download": secret, secret: lambda t: b"x"},
+            env={})
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["verdict"], "bad_input")
+        self.assertEqual(report["attached"], [])
+        self.assertIn("bad_input:media_backend:download",
+                      report["wiring_errors"])
+        self.assertIn("bad_input:media_backend_key",
+                      report["wiring_errors"])
+        self.assertNotIn(secret, repr(report))
+        self.assertEqual(list(ctx.media_probe_backends),
+                         ["generation"])
+
+    def test_attach_expected_build_exact_and_report_no_run(self):
+        from nomorals.api.probe_runners import (
+            attach_media_backends, media_backend_attachment)
+        calls = []
+        backends = {
+            leg: (lambda *a, _leg=leg: calls.append(_leg) or b"x")
+            for leg in ("generation", "download", "tts")}
+        backends["stt"] = lambda a, t: calls.append("stt") or "x"
+        ctx = types.SimpleNamespace()
+        bad = attach_media_backends(
+            ctx, backends, expected_build="98e84222", env={})
+        self.assertEqual(bad["verdict"], "bad_input")
+        self.assertIn("build_unconfigured", bad["findings"])
+        self.assertFalse(hasattr(ctx, "media_probe_backends"))
+        ok = attach_media_backends(
+            ctx, backends, expected_build="98e84222",
+            env={"NM_BUILD_SHA": "98e84222"})
+        self.assertTrue(ok["ok"])
+        self.assertEqual(ok["verdict"], "ready")
+        self.assertTrue(ok["build_match"])
+        report = media_backend_attachment(
+            ctx, expected_build="98e84222",
+            env={"NM_BUILD_SHA": "98e84222"})
+        self.assertTrue(report["ok"])
+        self.assertEqual(calls, [])
+        garbage = media_backend_attachment(
+            ctx, expected_build="sk-secret", env={})
+        self.assertFalse(garbage["ok"])
+        self.assertIn("bad_input:expected_build",
+                      garbage["findings"])
+        self.assertNotIn("sk-secret", repr(garbage))
+
+    def test_noncallable_and_raising_backend_named_unknown(self):
+        ctx = types.SimpleNamespace(media_probe_backends={
+            **_backends(), "generation": "junk-secret"})
+        runners = build_probe_runners(ctx, env={})
+        self.assertIn("bad_input:media_backend:generation",
+                      runners.wiring["media"]["errors"])
+        result = runners.media(5.0)
+        self.assertEqual(result["verdict"], "inconclusive")
+        self.assertEqual(result["legs"]["generation"]["verdict"],
+                         "unknown")
+        self.assertEqual(result["legs"]["generation"]["error_code"],
+                         "bad_input")
+        self.assertNotIn("junk-secret", repr(result))
+
+        class Boom:
+            @property
+            def media_probe_backends(self):
+                raise RuntimeError("secret-boom")
+        runners2 = build_probe_runners(Boom(), env={})
+        self.assertIn("bad_input:media_probe_backends",
+                      runners2.wiring["media"]["errors"])
+        result2 = runners2.media(5.0)
+        self.assertEqual(result2["verdict"], "inconclusive")
+        self.assertNotIn("secret-boom", repr(result2))
+        self.assertNotIn("secret-boom", repr(runners2.wiring))
