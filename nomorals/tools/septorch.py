@@ -44,6 +44,10 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from ..core.cross_stack_bridge import (
+    bridge_identity as _bridge_identity,
+    bridge_receipt as _bridge_receipt)
+
 __all__ = ["register", "septorch", "septorch_query",
            "format_septorch_query", "SEPTORCH_ACTIONS",
            "septorch_is_write", "bulk_quotes", "CATALOG_COUNTS",
@@ -2391,9 +2395,21 @@ def _link_begin(player, actor, target, scope, op_id, store_path):
         salt = _secrets.token_hex(8)
         digest = hashlib.sha256(
             f"{salt}|{lk}|{hk}|{raw}".encode()).hexdigest()
+        _prior = (state.get("link_challenges", {}) or {}).get(
+            f"{lk}|{hk}") or {}
+        _attempts = int(_prior.get("attempts") or 0) \
+            if _now() <= float(_prior.get("expires_at") or 0) \
+            else 0
+        if _attempts >= LINK_MAX_ATTEMPTS:
+            return _err("refused", "link attempts capped for "
+                        "this pair — wait for the challenge "
+                        "window to expire; re-minting does not "
+                        "reset the cap")
         state.setdefault("link_challenges", {})[f"{lk}|{hk}"] = {
             "salt": salt, "hash": digest,
-            "expires_at": _now() + LINK_CODE_TTL_S, "attempts": 0}
+            "expires_at": _now() + LINK_CODE_TTL_S,
+            "attempts": _attempts,
+            "mints": int(_prior.get("mints") or 0) + 1}
         _save(path, state)
     return {"ok": True, "action": "link_begin", "code": code,
             "legacy": legacy, "host": host,
@@ -2458,7 +2474,8 @@ def _link_redeem(player, actor, target, query, scope, op_id,
         if not _hmac.compare_digest(digest, chal.get("hash", "")):
             chal["attempts"] = int(chal.get("attempts") or 0) + 1
             if chal["attempts"] >= LINK_MAX_ATTEMPTS:
-                del state["link_challenges"][f"{lk}|{hk}"]
+                chal["hash"] = ""  # tombstone: cap survives
+                # re-mint until the window expires
             _save(path, state)
             return _err("refused", "link code refused — "
                         "attempts capped, code not echoed")
@@ -2503,14 +2520,23 @@ def _link_status(player, store_path):
                 "alias": name,
                 "canonical_key": links[key]["canonical"],
                 "proof": links[key].get("proof"),
+                "bridge": _bridge_identity(
+                    "septorch", links[key]["canonical"],
+                    basis="operator_attested"),
                 "real_money": False}
     for alias, v in links.items():
         if v.get("canonical") == key:
             return {"ok": True, "action": "link_status",
                     "canonical": name, "alias_key": alias,
-                    "proof": v.get("proof"), "real_money": False}
+                    "proof": v.get("proof"),
+                    "bridge": _bridge_identity(
+                        "septorch", key,
+                        basis="operator_attested"),
+                    "real_money": False}
     return {"ok": True, "action": "link_status", "linked": False,
-            "player": name, "real_money": False}
+            "player": name, "real_money": False,
+            "bridge": _bridge_identity(
+                "septorch", _resolve_alias(state, name))}
 
 
 def _link_unlink(player, actor, target, scope, op_id, store_path):
@@ -2843,9 +2869,19 @@ def _new_player(name: str) -> dict[str, Any]:
 def _receipt(state: dict[str, Any], player: str, action: str,
              detail: dict[str, Any], op_id: str,
              fp: str = "") -> dict[str, Any]:
+    _linked = any(v.get("canonical") == _canon(player)
+                  for v in (state.get("identity_links")
+                            or {}).values()
+                  if isinstance(v, dict))
+    _bridge = _bridge_receipt(
+        "septorch", _canon(player), action, op_id=op_id,
+        detail=detail, prev_hash=state["last_hash"],
+        basis="operator_attested" if _linked else "local_only",
+        at=_iso(_now()))
     body = {"player": player, "action": action, "detail": detail,
             "op_id": op_id, "at": _iso(_now()),
-            "prev": state["last_hash"]}
+            "prev": state["last_hash"],
+            "bridge": _bridge if _bridge.get("ok") else None}
     digest = hashlib.sha256(
         json.dumps(body, sort_keys=True).encode()).hexdigest()
     entry = {**body, "hash": digest}
@@ -2854,7 +2890,9 @@ def _receipt(state: dict[str, Any], player: str, action: str,
     if op_id:
         state["ops"][f"{player}|{action}|{op_id}"] = {
             "hash": digest, "fp": fp}
-    return {"receipt_hash": digest, "ledger_len": len(state["ledger"])}
+    return {"receipt_hash": digest,
+            "ledger_len": len(state["ledger"]),
+            "bridge": body["bridge"]}
 
 
 def _tier(rating: Any) -> str:

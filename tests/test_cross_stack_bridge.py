@@ -1,0 +1,216 @@
+"""Cross-stack bridge: canonical identity + receipts across
+septorch / devon_agent / gang / guild."""
+import copy
+
+from nomorals.core.cross_stack_bridge import (
+    bridge_identity, bridge_receipt, verify_bridge_receipt)
+
+
+def test_registry_m_is_the_cross_stack_join():
+    keys = {bridge_identity(
+        s, "local-1", registry_canonical="m_abc12345"
+    )["bridge_key"] for s in
+        ("septorch", "devon_agent", "gang", "guild")}
+    assert len(keys) == 1
+    ident = bridge_identity(
+        "gang", "x", registry_canonical="m_abc12345")
+    assert ident["basis"] == "registry_m"
+    assert ident["cross_stack"] is True
+
+
+def test_without_registry_stacks_stay_scoped_and_named():
+    a = bridge_identity("septorch", "ada")
+    b = bridge_identity("guild", "ada")
+    assert a["bridge_key"] != b["bridge_key"]
+    assert a["basis"] == "local_only"
+    assert a["cross_stack"] is False
+    assert bridge_identity(
+        "septorch", "ada", basis="operator_attested"
+    )["bridge_key"] == a["bridge_key"]
+
+
+def test_malformed_registry_claim_and_basis_refuse():
+    assert bridge_identity(
+        "gang", "x", registry_canonical="ada"
+    )["reason"] == "bridge_registry_canonical_bad"
+    assert bridge_identity(
+        "gang", "x", basis="registry_m"
+    )["reason"] == "bridge_basis_bad"
+    assert bridge_identity(
+        "nope", "x")["reason"] == "bridge_stack_unknown"
+    assert bridge_identity(
+        "gang", "a b")["reason"] == "bridge_local_key_bad"
+
+
+def test_receipt_verify_and_cross_stack_replay_refused():
+    env = bridge_receipt(
+        "septorch", "ada", "transfer", op_id="op1",
+        detail={"amount_kobo": 500}, prev_hash="genesis")
+    assert env["ok"] and "amount_kobo" not in str(env)
+    assert verify_bridge_receipt(
+        env, expect_stack="septorch")["ok"]
+    assert verify_bridge_receipt(
+        env, expect_stack="guild"
+    )["reason"] == "bridge_cross_stack_replay"
+    assert verify_bridge_receipt(
+        env, expect_bridge_key="bridge:other"
+    )["reason"] == "bridge_identity_mismatch"
+
+
+def test_tamper_and_legacy_refuse_by_name():
+    env = bridge_receipt("guild", "t|ada", "grant",
+                         op_id="g1", detail={"n": 1})
+    bad = copy.deepcopy(env)
+    bad["detail_hash"] = "0" * 64
+    assert verify_bridge_receipt(
+        bad)["reason"] == "bridge_tampered"
+    assert verify_bridge_receipt(
+        {"op_id": "g1"}
+    )["reason"] == "bridge_envelope_legacy_or_bad"
+    unscoped = bridge_receipt("guild", "t|ada", "grant")
+    unscoped["op_id"] = "late"
+    # rehash so only the unscoped rule can refuse it
+    from nomorals.core.cross_stack_bridge import _canon, _sha
+    body = {k: v for k, v in unscoped.items()
+            if k not in ("bridge_hash", "ok")}
+    unscoped["bridge_hash"] = _sha(_canon(body))
+    assert verify_bridge_receipt(
+        unscoped)["reason"] == "bridge_op_unscoped"
+
+
+def test_op_scope_conflict_vs_duplicate():
+    e1 = bridge_receipt("gang", "ada", "war_declare",
+                        op_id="w1", detail={"target": "g2"})
+    e2 = bridge_receipt("gang", "ada", "war_declare",
+                        op_id="w1", detail={"target": "g3"})
+    seen = {"w1": e1["op_scope"]}
+    assert verify_bridge_receipt(
+        e1, seen_scopes=seen)["duplicate"] is True
+    assert verify_bridge_receipt(
+        e2, seen_scopes=seen
+    )["reason"] == "bridge_op_scope_conflict"
+    # same op_id, other stack/identity: different scope
+    e3 = bridge_receipt("guild", "ada", "war_declare",
+                        op_id="w1", detail={"target": "g2"})
+    assert e3["op_scope"] != e1["op_scope"]
+
+
+def test_septorch_and_devon_receipts_carry_bridge(tmp_path):
+    from nomorals.tools import devon_agent, septorch
+    sp = str(tmp_path / "sept.json")
+    out = septorch.septorch_query(
+        "join", player="Ada", actor="Ada", store_path=sp)
+    assert out["ok"], out
+    out = septorch.septorch_query(
+        "link_status", player="Ada", store_path=sp)
+    assert out["bridge"]["stack"] == "septorch"
+    assert out["bridge"]["basis"] == "local_only"
+    dp = str(tmp_path / "devon.json")
+    out = devon_agent.devon_agent_query(
+        action="remember", owner="Ada",
+        text="dentist is Dr Ada", store_path=dp)
+    assert out["ok"], out
+    import json
+    store = json.loads(open(dp).read())
+    env = store["receipts"][-1]["bridge"]
+    assert env["stack"] == "devon_agent"
+    assert verify_bridge_receipt(
+        env, expect_stack="devon_agent")["ok"]
+    assert devon_agent.devon_agent_query(
+        action="verify", owner="Ada", store_path=dp
+    )["verified"] is True
+
+
+def test_gang_and_guild_bridge_doors(tmp_path):
+    from nomorals.arena.guilds import GuildHall
+    from nomorals.community.group_gangs import GangRegistry
+
+    class _Conflict:
+        pass
+
+    gang = GangRegistry(_Conflict(), tmp_path / "gang.json")
+    ident = gang.bridge_identity("telegram:42")
+    assert ident["ok"] and ident["stack"] == "gang"
+    assert ident["basis"] == "local_only"
+    reg = gang.bridge_identity(
+        "telegram:42", registry_canonical="m_abc12345")
+    assert reg["cross_stack"] is True
+    env = gang.bridge_receipt(
+        "telegram:42", "war_declare", op_id="w1",
+        detail={"target": "g2"})
+    assert verify_bridge_receipt(
+        env, expect_stack="gang")["ok"]
+
+    hall = GuildHall()
+    hall._tenant("t1")["members"]["ada"] = {
+        "name": "Ada", "wallet": 0, "guild_id": "",
+        "standing": 0, "contributed_total": 0,
+        "quests_done": 0, "cooldown_until": 0.0,
+        "events": {}}
+    gident = hall.bridge_identity("t1", "ada")
+    assert gident["ok"] and gident["basis"] == "local_only"
+    # tenant scoping: same member, other tenant, other key
+    hall._tenant("t2")["members"]["ada"] = dict(
+        hall._tenant("t1")["members"]["ada"])
+    assert hall.bridge_identity(
+        "t2", "ada")["bridge_key"] != gident["bridge_key"]
+    genv = hall.bridge_receipt(
+        "t1", "ada", "grant", op_id="g1", detail={"n": 5})
+    assert verify_bridge_receipt(
+        genv, expect_stack="guild")["ok"]
+    # stored registry proof without a bound registry degrades
+    hall._tenant("t1")["identity_links"]["lid:9"] = {
+        "canonical": "ada", "proof": "registry:m_abc12345"}
+    degraded = hall.bridge_identity("t1", "ada")
+    assert degraded["basis"] == "tenant_link"
+    assert degraded["cross_stack"] is False
+    hall.bind_registry(object())
+    joined = hall.bridge_identity("t1", "ada")
+    assert joined["basis"] == "registry_m"
+    assert joined["bridge_key"] == reg["bridge_key"]
+
+
+def test_guild_link_proof_not_opt_in(tmp_path):
+    from nomorals.arena.guilds import GuildHall
+    hall = GuildHall()
+    t = hall._tenant("t1")
+    for k in ("ada", "lid:9"):
+        t["members"][k] = {
+            "name": k, "wallet": 0, "guild_id": "",
+            "standing": 0, "contributed_total": 0,
+            "quests_done": 0, "cooldown_until": 0.0,
+            "events": {}}
+    for bad in ("", "claim_code", "integrator_confirmed",
+                "operator_attested:"):
+        out = hall.link_member("t1", "ada", "lid:9", proof=bad)
+        assert out["reason"] == "proof_required", (bad, out)
+        assert not t["identity_links"]
+    out = hall.link_member(
+        "t1", "ada", "lid:9",
+        proof="operator_attested:integrator-1")
+    assert out["ok"], out
+    assert hall.bridge_identity(
+        "t1", "ada")["cross_stack"] is False
+
+
+def test_link_remint_does_not_reset_attempt_cap(tmp_path):
+    from nomorals.tools import septorch
+    sp = str(tmp_path / "sept.json")
+    assert septorch.septorch_query(
+        "join", player="Ada", actor="Ada",
+        store_path=sp)["ok"]
+    for _ in range(5):
+        begin = septorch.septorch_query(
+            "link_begin", player="Ada", actor="Ada",
+            target="whatsapp:123", store_path=sp)
+        assert begin["ok"], begin
+        out = septorch.septorch_query(
+            "link_redeem", player="whatsapp:123",
+            actor="whatsapp:123", target="Ada",
+            query="ZZZZ-ZZZZ", store_path=sp)
+        assert not out["ok"]
+    begin = septorch.septorch_query(
+        "link_begin", player="Ada", actor="Ada",
+        target="whatsapp:123", store_path=sp)
+    assert not begin["ok"]
+    assert "does not" in begin["error"]

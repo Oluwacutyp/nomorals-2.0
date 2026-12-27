@@ -69,6 +69,9 @@ import json
 from pathlib import Path
 from typing import Any
 
+from ..core.cross_stack_bridge import (
+    bridge_identity as _bridge_identity,
+    bridge_receipt as _bridge_receipt)
 from ..core.ids import new_short_id
 from .group_conflict import (
     HQ_TIERS,
@@ -284,6 +287,44 @@ class GangRegistry:
                         return key
             return person_key(plat, local)
         return raw
+
+    def bridge_identity(self, person: str, *,
+                        registry_canonical: str = ""
+                        ) -> dict[str, Any]:
+        """Cross-stack bridge identity for a gang person:
+        roster claim binding is the basis unless the caller
+        passes a registry canonical it verified upstream
+        (verify_canonical_proof) — never name-matched here."""
+        data = self._load()
+        key = self.resolve_person(person, data)
+        if not key:
+            return {"ok": False, "reason": "person_required"}
+        bound = any(
+            key in (r.get("roster") or {})
+            and ((r["roster"][key].get("platforms") or {}))
+            for r in data["gangs"].values())
+        return _bridge_identity(
+            "gang", key,
+            registry_canonical=registry_canonical,
+            basis="roster_claim" if bound else "local_only")
+
+    def bridge_receipt(self, person: str, action: str, *,
+                       op_id: str = "", detail: Any = None,
+                       registry_canonical: str = ""
+                       ) -> dict[str, Any]:
+        """Bridge receipt envelope for a gang effect (journal
+        entries carried no op scope before the bridge)."""
+        ident = self.bridge_identity(
+            person, registry_canonical=registry_canonical)
+        if not ident.get("ok"):
+            return ident
+        data = self._load()
+        key = self.resolve_person(person, data)
+        return _bridge_receipt(
+            "gang", key, action, op_id=op_id, detail=detail,
+            registry_canonical=registry_canonical,
+            basis=ident["basis"]
+            if ident["basis"] != "registry_m" else "local_only")
 
     def memberships(self, person: str) -> list[dict[str, Any]]:
         data = self._load()

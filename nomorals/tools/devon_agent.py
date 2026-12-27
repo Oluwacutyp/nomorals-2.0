@@ -81,6 +81,10 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
+from ..core.cross_stack_bridge import (
+    bridge_identity as _bridge_identity,
+    bridge_receipt as _bridge_receipt)
+
 __all__ = ["register", "devon_agent", "devon_agent_query",
            "format_devon_agent_query", "DEVON_AGENT_ACTIONS",
            "devon_agent_is_write"]
@@ -376,13 +380,30 @@ def _validate_field(field: str) -> str | dict[str, Any]:
     return field
 
 
+def _ACTION_OK(stage: str) -> bool:
+    return bool(re.match(r'^[a-z][a-z0-9_]{0,63}$',
+                         str(stage or '')))
+
+
 def _receipt(data: dict[str, Any], stage: str,
              detail: dict[str, Any], op_id: str = "") -> dict[str, Any]:
     ledger = data["receipts"]
     prev = ledger[-1]["receipt_hash"] if ledger else "GENESIS"
+    _ns = str((detail or {}).get("namespace") or "")
+    _linked = bool(_ns) and any(
+        v.get("canonical") == _ns
+        for v in (data.get("identity_links") or {}).values()
+        if isinstance(v, dict))
+    _bridge = _bridge_receipt(
+        "devon_agent", _ns or "owner", stage, op_id=op_id,
+        detail=detail, prev_hash=prev,
+        basis="operator_attested" if _linked else "local_only",
+        at=round(time.time(), 3)) \
+        if _ACTION_OK(stage) else {"ok": False}
     body = {"seq": len(ledger), "stage": stage, "detail": detail,
             "op_id": op_id, "prev_hash": prev,
-            "at": round(time.time(), 3)}
+            "at": round(time.time(), 3),
+            "bridge": _bridge if _bridge.get("ok") else None}
     body["receipt_hash"] = _sha(_canon(body))
     ledger.append(body)
     return body
@@ -830,7 +851,9 @@ def devon_agent(action: str = "status", owner: str = "",
                                 "linked": True, "alias": False,
                                 "alias_namespace": alias}
                 return {"ok": True, "action": action,
-                        "linked": False}
+                        "linked": False,
+                        "bridge": _bridge_identity(
+                            "devon_agent", ons)}
             if action == "link_begin":
                 host = str(target or "").strip()
                 if ":" not in host:
@@ -870,12 +893,22 @@ def devon_agent(action: str = "status", owner: str = "",
                 raw = "".join(_secrets.choice(alphabet)
                               for _ in range(8))
                 salt = _secrets.token_hex(8)
+                _prior = chals.get(f"{ons}|{hns}") or {}
+                _attempts = int(_prior.get("attempts") or 0) \
+                    if time.time() <= float(
+                        _prior.get("expires_at") or 0) else 0
+                if _attempts >= 5:
+                    return _err(
+                        "refused", "link attempts capped for "
+                        "this pair — re-minting does not "
+                        "reset the cap")
                 chals[f"{ons}|{hns}"] = {
                     "salt": salt,
                     "hash": _sha(
                         f"{salt}|{ons}|{hns}|{raw}".encode()),
                     "expires_at": time.time() + 900,
-                    "attempts": 0}
+                    "attempts": _attempts,
+                    "mints": int(_prior.get("mints") or 0) + 1}
                 _save(path, store)
                 return {"ok": True, "action": action,
                         "code": raw[:4] + "-" + raw[4:],
@@ -941,7 +974,7 @@ def devon_agent(action: str = "status", owner: str = "",
                     chal["attempts"] = int(
                         chal.get("attempts") or 0) + 1
                     if chal["attempts"] >= 5:
-                        del chals[f"{lns}|{ons}"]
+                        chal["hash"] = ""  # tombstone cap
                     _save(path, store)
                     return _err("refused",
                                 "link code refused — attempts "

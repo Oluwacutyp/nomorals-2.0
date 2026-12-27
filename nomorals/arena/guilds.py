@@ -100,6 +100,9 @@ import time
 from typing import Any
 
 from ..community.group_economy import canonical_member_key
+from ..core.cross_stack_bridge import (
+    bridge_identity as _bridge_identity,
+    bridge_receipt as _bridge_receipt)
 from .empire import format_big, redact_phones, safe_name
 from .festival import generate_world_map
 from .menus import Menu, MenuAction, render_numbered, render_telegram, render_whatsapp
@@ -586,6 +589,19 @@ class GuildHall:
             return {"ok": False, "reason": "proof_malformed",
                     "reply": "Proof must be a string."}
         _proof = str(proof or "").strip()
+        if not (_proof.casefold().startswith("registry:")
+                or _proof.casefold().startswith("m_")
+                or (_proof.startswith("operator_attested:")
+                    and _proof.split(":", 1)[1].strip())):
+            # Proof is not opt-in: empty/arbitrary strings
+            # (incl. legacy "integrator_confirmed") never bind
+            # an alias.  Registry proof verifies below;
+            # operator attestation must name its attestor and
+            # stays canonical_id="" (never cross-stack).
+            return {"ok": False, "reason": "proof_required",
+                    "reply": "Link proof required: a verified "
+                             "registry:m_ proof or "
+                             "operator_attested:<attestor>."}
         if _proof.casefold().startswith("registry:") or \
                 _proof.casefold().startswith("m_"):
             _proof = "registry:" + _proof.split(":", 1)[1] \
@@ -635,7 +651,7 @@ class GuildHall:
                              "or discarded."}
         _c = t["members"][ck]
         links[ak] = {"canonical": ck,
-                     "proof": str(proof or "integrator_confirmed"),
+                     "proof": _proof,
                      "snapshot": {
                          k: _c.get(k) for k in (
                              "wallet", "guild_id", "standing",
@@ -683,6 +699,51 @@ class GuildHall:
                 "rewritten": sorted(set(rewritten)),
                 "reply": "Identities linked; the alias now acts "
                          "as the canonical member."}
+
+    def bridge_identity(self, tenant: str, member: str
+                        ) -> dict[str, Any]:
+        """Cross-stack bridge identity for a guild member.
+        A stored registry:m_ link proof counts as the
+        cross-stack join only while a registry is bound (it
+        was verified at link time); unbound, basis degrades
+        honestly to tenant_link, never string-trusted."""
+        t = self._tenant(tenant)
+        ck = self._resolve_key(t, member)
+        if not ck:
+            return {"ok": False, "reason": "member_required"}
+        reg = ""
+        linked = False
+        for v in (t.get("identity_links") or {}).values():
+            if isinstance(v, dict) and \
+                    v.get("canonical") == ck:
+                linked = True
+                proof = str(v.get("proof") or "")
+                if self._registry is not None and \
+                        proof.startswith("registry:m_"):
+                    reg = proof[len("registry:"):]
+        return _bridge_identity(
+            "guild", f"{tenant}|{ck}",
+            registry_canonical=reg,
+            basis="tenant_link" if linked else "local_only")
+
+    def bridge_receipt(self, tenant: str, member: str,
+                       action: str, *, op_id: str = "",
+                       detail: Any = None) -> dict[str, Any]:
+        """Bridge receipt envelope for a guild effect, scoped
+        to tenant+canonical member (same op_id in another
+        tenant/member/action is a conflict, not a replay)."""
+        ident = self.bridge_identity(tenant, member)
+        if not ident.get("ok"):
+            return ident
+        t = self._tenant(tenant)
+        ck = self._resolve_key(t, member)
+        return _bridge_receipt(
+            "guild", f"{tenant}|{ck}", action, op_id=op_id,
+            detail=detail,
+            registry_canonical=ident["registry_canonical"],
+            basis=ident["basis"]
+            if ident["basis"] != "registry_m"
+            else "local_only")
 
     def unlink_member(self, tenant: str,
                       alias: str) -> dict[str, Any]:
