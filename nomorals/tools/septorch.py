@@ -2425,6 +2425,65 @@ def _ux_claim_fresh(entry, now):
             and now - claimed < UX_TAP_CLAIM_TTL_S)
 
 
+
+def _ux_button_actor(entry):
+    """Canon actor of a button entry; '' if unprovable."""
+    if not isinstance(entry, dict):
+        return ""
+    payload = entry.get("payload")
+    if not isinstance(payload, dict):
+        return ""
+    return _canon(str(payload.get("actor") or ""))
+
+
+def _ux_reg(state):
+    reg = state.get("ux_buttons", {})
+    return reg if isinstance(reg, dict) else {}
+
+
+def _ux_fresh_tapping_for(state, keys):
+    """True iff ANY tap claim is in flight for keys.
+
+    Link redeem/unlink delete the actor's buttons; deleting a
+    `tapping` entry mid-execution orphans the tap's release
+    and lets identity change under a running action. Age does
+    not prove death: a live tap heartbeats its claim (below),
+    but flock queueing can starve the heartbeat past the TTL
+    while the inner action still runs. So any tapping entry
+    blocks the identity change; the named escape for a truly
+    crashed claim is host ux_deactivate once stale, then
+    retry the link.
+    """
+    return any(
+        isinstance(v, dict) and v.get("state") == "tapping"
+        and _ux_button_actor(v) in keys
+        for v in _ux_reg(state).values())
+
+
+def _ux_tap_heartbeat(store_path, bid, nonce, stop,
+                      interval=30.0):
+    """Extend a live tap claim so stale means crashed.
+
+    Runs beside execution (which holds neither lock); each
+    beat re-reads under both locks and only extends its own
+    nonce. Failure is silent: the any-age link guard and
+    op_id=bid exactly-once still hold without it.
+    """
+    path = _store_path(store_path)
+    while not stop.wait(interval):
+        try:
+            with _LOCK, _store_lock(path):
+                state = _load(path)
+                entry = _ux_reg(state).get(bid)
+                if not isinstance(entry, dict) or entry.get(
+                        "state") != "tapping" or entry.get(
+                        "tap_claim_nonce") != nonce:
+                    return
+                entry["tap_claimed_at"] = int(_now())
+                _save(path, state)
+        except Exception:
+            pass
+
 def _ux_tap_claim(store_path, bid, payload):
     """Atomically claim an ACTIVE button for one tap.
 
@@ -2662,10 +2721,16 @@ def _ux_tap_execute(player, actor, payload, action, params,
                         "corrupt — named, not reset")
         return _err("refused", "this card was not delivered — "
                     "tap a fresh card, nothing charged")
+    _stop = threading.Event()
+    _beat = threading.Thread(
+        target=_ux_tap_heartbeat,
+        args=(store_path, _bid, _nonce, _stop), daemon=True)
+    _beat.start()
     try:
         out = septorch(action, store_path=store_path,
                        fetcher=fetcher, **call)
     finally:
+        _stop.set()
         _ux_tap_release(store_path, _bid, _nonce)
     return {"ok": bool(out.get("ok")), "action": "tap",
             "state": ("already_done" if out.get("deduped")
@@ -2852,6 +2917,11 @@ def _link_redeem(player, actor, target, query, scope, op_id,
             return _err("conflict", "host actor already linked")
         if any(v.get("canonical") == lk for v in links.values()):
             return _err("conflict", "legacy record already linked")
+        if _ux_fresh_tapping_for(state, (lk, hk)):
+            return _err("conflict", "a card tap is in flight "
+                        "for this identity — retry link in a "
+                        "moment (stale claim: host-deactivate "
+                        "the card first), code not consumed")
         if lk not in state["players"]:
             return _err("not_joined", "legacy player has not joined")
         if hk in state["players"] and not _pristine(
@@ -2915,10 +2985,8 @@ def _link_redeem(player, actor, target, query, scope, op_id,
         if hk in state["players"]:
             state["players"][hk]["linked_alias_of"] = lk
         for _bid in [k for k, v in
-                     (state.get("ux_buttons", {}) or {}).items()
-                     if isinstance(v, dict) and _canon(str(
-                         (v.get("payload") or {}).get("actor")
-                         or "")) in (lk, hk)]:
+                     _ux_reg(state).items()
+                     if _ux_button_actor(v) in (lk, hk)]:
             del state["ux_buttons"][_bid]
         rec = _receipt(state, lk, "link_redeem",
                        {"alias_platform": hk.split(":", 1)[0],
@@ -3087,16 +3155,21 @@ def _link_unlink(player, actor, target, scope, op_id, store_path):
             return _err("conflict", "post-link activity exists "
                         "— unlink refused, manual dispute "
                         "protocol required (no duplication)")
+        if _ux_fresh_tapping_for(
+                state, (alias, links[alias]["canonical"])):
+            return _err("conflict", "a card tap is in flight "
+                        "for this identity — retry unlink in "
+                        "a moment (stale claim: host-deactivate "
+                        "the card first), link intact")
         _popped = links.pop(alias)
         canonical = _popped["canonical"]
         if _popped.get("registry_canonical"):
             state.setdefault("stamp_tombstones", {})[
                 _popped["registry_canonical"]] = canonical
         for _bid in [k for k, v in
-                     (state.get("ux_buttons", {}) or {}).items()
-                     if isinstance(v, dict) and _canon(str(
-                         (v.get("payload") or {}).get("actor")
-                         or "")) in (alias, canonical)]:
+                     _ux_reg(state).items()
+                     if _ux_button_actor(v)
+                     in (alias, canonical)]:
             del state["ux_buttons"][_bid]
         if alias in state["players"]:
             state["players"][alias].pop("linked_alias_of", None)
@@ -3371,10 +3444,11 @@ def _ux_plan(player, actor, query, surface, scope,
                 _evict = next(
                     (k for k, v in reg.items()
                      if not isinstance(v, dict)
-                     or v.get("state") not in (
-                         "pending", "active", "tapping")
-                     or (_safe_exp(v) is not None
-                         and _safe_exp(v) < now)),
+                     or (v.get("state") != "tapping" and (
+                         v.get("state") not in (
+                             "pending", "active")
+                         or (_safe_exp(v) is not None
+                             and _safe_exp(v) < now)))),
                     None)
                 if _evict is None:
                     break  # never evict live pending/active
@@ -3751,10 +3825,45 @@ def _load(path: Path) -> dict[str, Any]:
 
 
 def _save(path: Path, state: dict[str, Any]) -> None:
+    """Atomic whole-state write.
+
+    Unique temp per writer: the old shared ``<store>.tmp``
+    let a writer outside the flock (or a second process)
+    clobber/replace another writer's temp mid-write — lost
+    update or torn state. Serialize first (a dumps failure
+    leaves no temp), fsync, replace, clean up on failure.
+    Callers still hold _LOCK + _store_lock for RMW atomicity;
+    unique temps only remove the temp-file race itself.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state, sort_keys=True), encoding="utf-8")
-    os.replace(tmp, path)
+    data = json.dumps(state, sort_keys=True)
+    fd, tmp = tempfile.mkstemp(
+        dir=str(path.parent), prefix=path.name + ".",
+        suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        try:
+            os.chmod(tmp, path.stat().st_mode & 0o777)
+        except OSError:
+            pass  # new store keeps mkstemp 0600
+        os.replace(tmp, path)
+        try:
+            dfd = os.open(str(path.parent), os.O_RDONLY)
+            try:
+                os.fsync(dfd)
+            finally:
+                os.close(dfd)
+        except OSError:
+            pass
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def _new_player(name: str) -> dict[str, Any]:
@@ -3932,14 +4041,17 @@ def _season_window(sid: int) -> dict[str, Any]:
             "days": SEASON_DAYS}
 
 
-def _roll_season(state: dict[str, Any]) -> None:
-    """Lazy rollover: freeze standings, reset points, never lose."""
+def _roll_season(state: dict[str, Any]) -> bool:
+    """Lazy rollover: freeze standings, reset points, never
+    lose. Returns True when state changed — callers must
+    persist, else the next writer reloads pre-roll totals
+    and adds new-season points onto them."""
     sid = _season_id()
     if state.get("season_id") is None:
         state["season_id"] = sid
-        return
+        return True
     if sid <= state["season_id"]:
-        return
+        return False
     rows = sorted(
         ({"player": p["name"],
           "points": p.get("season_points", 0)}
@@ -3959,6 +4071,7 @@ def _roll_season(state: dict[str, Any]) -> None:
         r = c.get("rating", RANKED_START)
         c["rating"] = RANKED_START + (r - RANKED_START) // 2
     state["season_id"] = sid
+    return True
 
 
 def _clan_public(state: dict[str, Any], clan: dict[str, Any],
@@ -5560,14 +5673,18 @@ def septorch(action: str = "status", *, player: str = "",
                   "clan_board", "wars", "war", "war_board",
                   "alliances", "alliance", "alliance_board",
                   "tournaments", "tournament", "ranked_board",
-                  "ranked", "duels"):
-        with _LOCK:
+                  "duels"):
+        # Whole-state RMW (_roll_season/_lazy_all/_save): take
+        # the interprocess flock like the main dispatch, else a
+        # second process's transfer/claim is lost-updated by
+        # this board read.
+        with _LOCK, _store_lock(_store_path(store_path)):
             state = _load(_store_path(store_path))
             if state.get("_corrupt"):
                 return _err("store_corrupt",
                             "Devon economy store corrupt — named")
-            _roll_season(state)
-            if _lazy_all(state):
+            _rolled = _roll_season(state)
+            if _rolled or _lazy_all(state):
                 _save(_store_path(store_path), state)
             if action in ("alliances", "alliance",
                           "alliance_board"):
@@ -5980,8 +6097,8 @@ def septorch(action: str = "status", *, player: str = "",
         if state.get("_corrupt"):
             return _err("store_corrupt",
                         "Devon economy store corrupt — named, not reset")
-        _roll_season(state)
-        if _lazy_all(state):
+        _rolled = _roll_season(state)
+        if _rolled or _lazy_all(state):
             _save(path, state)
         scoped = f"{key}|{action}|{op_id}"
         fp = _op_fingerprint(action, key, target, symbol, amount,
