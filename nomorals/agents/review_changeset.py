@@ -49,6 +49,9 @@ __all__ = [
 _SHA_RE = re.compile(r"^[0-9a-f]{7,64}$")
 _HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 _GITHUB_COMPARE_FILE_CEILING = 300
+#: One PR file-list fetch pages to this hard ceiling; a PR
+#: changed past it is named-incomplete, never planned clean.
+_PR_FILES_CEILING = 3000
 
 _STATUS_MAP = {
     "added": "added",
@@ -338,11 +341,14 @@ def changeset_from_pull_files(
     changed = pull_request.get("changed_files")
     if isinstance(changed, int) and not isinstance(changed, bool) \
             and changed > len(files):
+        ceiling = (f" (hard fetch ceiling "
+                   f"{_PR_FILES_CEILING})"
+                   if changed > _PR_FILES_CEILING else "")
         incomplete.append({
             "path": None, "reason": "files_pagination_cap",
             "detail": f"file list holds {len(files)} of "
-                      f"{changed} changed files; the rest were "
-                      "not fetched"})
+                      f"{changed} changed files{ceiling}; "
+                      "the rest were not fetched"})
     return _done("github_pull_files",
                  _request(_norm_sha(base), _norm_sha(head),
                           _norm_sha(current), files, options),

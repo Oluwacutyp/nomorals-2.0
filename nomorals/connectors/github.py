@@ -38,11 +38,16 @@ from .base import (
 )
 from .registry import register_connector
 
-__all__ = ["GitHubConnector", "GitHubError"]
+__all__ = ["GitHubConnector", "GitHubError", "PR_FILES_CEILING"]
 
 _log = get_logger(__name__)
 
 API_BASE = "https://api.github.com"
+#: Hard ceiling for one PR file-list fetch.  The files endpoint
+#: paginates (100/page) far past the 300-file compare ceiling;
+#: 3000 bounds one review fetch, and a PR past it stays
+#: named-incomplete downstream, never silently complete.
+PR_FILES_CEILING = 3000
 API_VERSION = "2022-11-28"
 TOKEN_URL = "https://github.com/settings/tokens?type=beta"
 
@@ -590,18 +595,22 @@ class GitHubConnector(Connector):
         """Files changed in a PUBLIC repo PR — no token needed.
 
         Pages the unauthenticated files endpoint (100/page)
-        up to ``limit`` (clamped 1..300, the compare ceiling);
+        up to ``limit`` (hard ceiling ``PR_FILES_CEILING``);
         a shorter-than-changed list stays named-incomplete
-        downstream, never silently complete.
+        downstream, never silently complete.  Garbage
+        repo/number/limit is refused before any call, the
+        offending value never echoed.
         """
         repo = self._require_public_repo(full_name)
         if not isinstance(number, int) \
                 or isinstance(number, bool) or number <= 0:
             raise GitHubError(
                 "pull_number must be a positive integer")
-        if not isinstance(limit, int) or isinstance(limit, bool):
-            raise GitHubError("limit must be an integer")
-        cap = max(1, min(limit, 300))
+        if not isinstance(limit, int) or isinstance(limit, bool) \
+                or limit <= 0:
+            raise GitHubError(
+                "limit must be a positive integer")
+        cap = min(limit, PR_FILES_CEILING)
         items: list[dict[str, Any]] = []
         page = 1
         while len(items) < cap:
@@ -831,10 +840,28 @@ class GitHubConnector(Connector):
     def list_pull_files(
         self, full_name: str, number: int, *, limit: int = 100
     ) -> list[dict[str, Any]]:
-        """Files changed in a pull request."""
+        """Files changed in a pull request.
+
+        Pages the files endpoint (100/page) up to ``limit``
+        (hard ceiling ``PR_FILES_CEILING``, parity with the
+        keyless public route); a shorter-than-changed list
+        stays named-incomplete downstream.  Garbage
+        repo/number/limit is refused before any call, the
+        offending value never echoed.
+        """
+        repo = self._require_public_repo(full_name)
+        if not isinstance(number, int) \
+                or isinstance(number, bool) or number <= 0:
+            raise GitHubError(
+                "pull_number must be a positive integer")
+        if not isinstance(limit, int) or isinstance(limit, bool) \
+                or limit <= 0:
+            raise GitHubError(
+                "limit must be a positive integer")
         items = self._list_all(
-            f"/repos/{full_name}/pulls/{number}/files",
-            {"per_page": 100}, limit=limit,
+            f"/repos/{repo}/pulls/{number}/files",
+            {"per_page": 100},
+            limit=min(limit, PR_FILES_CEILING),
         )
         return self._shape_pull_files(items)
 

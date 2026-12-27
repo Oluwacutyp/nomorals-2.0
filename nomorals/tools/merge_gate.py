@@ -357,7 +357,7 @@ def review_live_plan(request: str = "", constraints: str = "",
         limit = changed if isinstance(changed, int) \
             and not isinstance(changed, bool) and changed > 0 else 100
         files = list_files(
-            repo, number, limit=min(limit, 300))
+            repo, number, limit=min(limit, 3000))
         # Re-check the head after listing: files fetched under a
         # head that has since moved must never plan as current.
         again = get_pull(repo, number)

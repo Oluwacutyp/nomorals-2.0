@@ -153,7 +153,7 @@ class LivePullTests(unittest.TestCase):
         self.assertEqual(out["result"]["status"], "partial")
         self.assertIn("files_pagination_cap",
                       [i["reason"] for i in out["incomplete"]])
-        self.assertEqual(fake.calls[1][3], 300)
+        self.assertEqual(fake.calls[1][3], 400)
 
 
 class RefusalTests(unittest.TestCase):
