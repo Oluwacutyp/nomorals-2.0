@@ -486,6 +486,13 @@ def gateway_attachment(context: Any = None, gateway: Any = None, *,
     identity = build_identity(context, environ) \
         if context is not None else build_identity(None, environ)
     findings: list[str] = list(errors)
+    findings.extend(identity["build_identity_findings"])
+    if identity["build_identity_status"] == "configured" \
+            and not _clean_expected_build(
+                str(identity.get("version") or "")):
+        # A prefix/package token is a configured label, never
+        # exact-head proof: ready must not mint on it.
+        findings.append("bad_input: build_identity")
     expected = str(expected_build or "").strip()
     build_match: bool | None = None
     if expected:
@@ -504,7 +511,7 @@ def gateway_attachment(context: Any = None, gateway: Any = None, *,
     missing = sorted(name for name, wired in doors.items()
                      if not wired)
     ready = bool(resolved is not None and not missing
-                 and not errors
+                 and not findings
                  and identity["build_identity_status"] == "configured"
                  and build_match is not False)
     return {
@@ -559,6 +566,8 @@ def attach_gateway(context: Any, gateway: Any, *,
     if not expected or not _clean_expected_build(expected):
         return refused(["bad_input: expected_build"])
     identity = build_identity(context, environ)
+    if identity["build_identity_findings"]:
+        return refused(list(identity["build_identity_findings"]))
     if identity["build_identity_status"] != "configured":
         return refused(
             ["build_" + identity["build_identity_status"]])

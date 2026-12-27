@@ -663,3 +663,47 @@ def test_gateway_prefix_expected_build_refused_no_mutation():
     assert smoke.main(
         ["--base-url", "http://127.0.0.1:9",
          "--expected-build", "dc895074"]) == 2
+
+
+def test_gateway_ready_requires_exact_configured_identity():
+    from nomorals.api.deployment_routes import (
+        attach_gateway, gateway_attachment)
+    full = "dc89507452d9219b0cf115ead6764a8e83d8384e"
+
+    class _Gateway:
+        def send(self, *a, **k):
+            return SimpleNamespace(ok=True, message_id="m")
+
+        def broadcast(self, *a, **k):
+            return {}
+
+        def escalate_stale_notifications(self, *a, **k):
+            return {}
+
+        def resolve_notification_unknown(self, *a, **k):
+            return {}
+
+    for label in ("dc895074", "1.2.3"):
+        ctx = SimpleNamespace(build_sha=label, gateway=_Gateway())
+        report = gateway_attachment(ctx, env={})
+        assert report["verdict"] == "incomplete", label
+        assert "bad_input: build_identity" in report["findings"]
+        assert report["live_allowed"] is False
+        assert report["green"] is False
+    secret = "sk-" + "C" * 20
+    ctx = SimpleNamespace(build_sha=secret, gateway=_Gateway())
+    report = gateway_attachment(
+        ctx, env={"NM_BUILD_SHA": full})
+    assert report["verdict"] == "incomplete"
+    assert "bad_input: context.build_sha" in report["findings"]
+    assert secret not in json.dumps(report)
+    ctx.gateway = None
+    refused = attach_gateway(
+        ctx, _Gateway(), expected_build=full,
+        env={"NM_BUILD_SHA": full})
+    assert refused["verdict"] == "refused"
+    assert refused["findings"] == ["bad_input: context.build_sha"]
+    assert ctx.gateway is None
+    assert secret not in json.dumps(refused)
+    exact = SimpleNamespace(build_sha=full, gateway=_Gateway())
+    assert gateway_attachment(exact, env={})["verdict"] == "ready"
