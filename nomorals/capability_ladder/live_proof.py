@@ -253,3 +253,219 @@ def make_probe_record(kind: str, *, evidence: str | bytes,
     if latency_ms is not None:
         record["latency_ms"] = latency_ms
     return record
+
+
+# ---------------------------------------------------------------------------
+# Exact-head live-proof evidence aggregator.
+#
+# validate_live_proof alone caps claims from probe records, but a
+# deployment record's free-text ``version`` and a surface record's
+# ``account_label`` bind to nothing: fresh records naming a garbage
+# version and an arbitrary account reached ``live_capability`` with no
+# exact head, no CI, and no Stephanie tap.  This aggregator composes
+# that validator with the team's other evidence legs and only verdicts
+# ``live_proven`` when every leg binds the same repo + full head:
+# exact CI/measurement completed success, probe ceiling with the
+# deployment version equal to the head, a fresh Stephanie tap receipt
+# at the head, and an operator preflight ready at the head.  Landed,
+# queued, pending, cancelled, failed, stale-head, and cross-repo
+# evidence are named incomplete, never live.  Pure: no traffic, no
+# credentials, garbage/secret input is ``bad_input`` with no echo, and
+# ``live_allowed`` is always False (this never unlocks trading/live).
+# ---------------------------------------------------------------------------
+
+AGGREGATOR_SCHEMA = "nomorals.live_proof_aggregator/v1"
+_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_FULL_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+_TAP_FRESH_SECONDS = 6 * 3600
+
+
+def _agg_bad(field: str) -> dict[str, Any]:
+    return {"schema": AGGREGATOR_SCHEMA, "verdict": "bad_input",
+            "live_proven": False, "live_allowed": False,
+            "reasons": [f"bad_input:{field}"], "missing": [],
+            "owed": []}
+
+
+def _secret_scan(value: Any, field: str) -> str | None:
+    if isinstance(value, Mapping):
+        if _secret_reasons(value):
+            return field
+        for item in value.values():
+            found = _secret_scan(item, field)
+            if found:
+                return found
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            found = _secret_scan(item, field)
+            if found:
+                return found
+    elif isinstance(value, str) and _SECRET_VALUE.search(value):
+        return field
+    return None
+
+
+def aggregate_live_proof_evidence(
+        *, repo: Any, head_sha: Any, ci_runs: Any,
+        probe_records: Any = None, stephanie_tap: Any = None,
+        operator_preflight: Any = None,
+        required_workflows: Any = ("ci", "Registry measurement"),
+        now: float | None = None) -> dict[str, Any]:
+    """Bind every live-proof leg to one repo + full head, or name
+    exactly which leg is missing.  See the section comment above."""
+    if now is not None and (isinstance(now, bool)
+                            or not isinstance(now, (int, float))):
+        return _agg_bad("now")
+    now = time.time() if now is None else float(now)
+    for field, value in (("repo", repo), ("head_sha", head_sha),
+                         ("ci_runs", ci_runs),
+                         ("probe_records", probe_records),
+                         ("stephanie_tap", stephanie_tap),
+                         ("operator_preflight", operator_preflight),
+                         ("required_workflows", required_workflows)):
+        if _secret_scan(value, field):
+            return _agg_bad(field)
+    if not isinstance(repo, str) or not _REPO_RE.match(repo):
+        return _agg_bad("repo")
+    if not isinstance(head_sha, str) \
+            or not _FULL_SHA_RE.match(head_sha.lower()):
+        return _agg_bad("head_sha")
+    head = head_sha.lower()
+    if not isinstance(required_workflows, (list, tuple)) \
+            or not required_workflows or any(
+                not isinstance(w, str) or not w.strip()
+                for w in required_workflows):
+        return _agg_bad("required_workflows")
+    if not isinstance(ci_runs, (list, tuple)):
+        return _agg_bad("ci_runs")
+    for run in ci_runs:
+        if not isinstance(run, Mapping):
+            return _agg_bad("ci_runs")
+        if run.get("live_allowed") is True:
+            return _agg_bad("live_allowed")
+    for field, value in (("stephanie_tap", stephanie_tap),
+                         ("operator_preflight", operator_preflight)):
+        if value is not None and not isinstance(value, Mapping):
+            return _agg_bad(field)
+        if isinstance(value, Mapping) \
+                and value.get("live_allowed") is True:
+            return _agg_bad("live_allowed")
+
+    missing: list[str] = []
+    legs: dict[str, Any] = {}
+
+    # Leg 1: exact-head CI/measurement completed success per workflow.
+    ci_leg: dict[str, Any] = {}
+    for workflow in required_workflows:
+        named = [r for r in ci_runs
+                 if str(r.get("name") or r.get("workflow") or "")
+                 == workflow]
+        same_repo = [r for r in named
+                     if r.get("repo") in (None, repo)]
+        if named and not same_repo:
+            state = "cross_repo"
+        elif not named:
+            state = "missing"
+        else:
+            exact = [r for r in same_repo
+                     if str(r.get("head_sha") or "").lower() == head]
+            if not exact:
+                state = "stale_head"
+            elif any(r.get("status") == "completed"
+                     and r.get("conclusion") == "success"
+                     for r in exact):
+                state = "success"
+            elif any(r.get("status") in ("queued", "pending",
+                                         "in_progress",
+                                         "waiting", "requested")
+                     for r in exact):
+                state = "pending"
+            else:
+                state = "not_success"
+        ci_leg[workflow] = state
+        if state != "success":
+            missing.append(f"ci_{state}:{workflow}")
+    legs["ci"] = ci_leg
+
+    # Leg 2: probe ceiling, deployment version bound to the head.
+    try:
+        probes = validate_live_proof(probe_records, now=now)
+    except (TypeError, ValueError):
+        return _agg_bad("probe_records")
+    deployment_exact = any(
+        record.get("valid")
+        and str(record.get("version") or "").lower() == head
+        for record in probes["kinds"]["deployment"]["records"])
+    legs["probes"] = {"claim_ceiling": probes["claim_ceiling"],
+                      "verified_kinds": probes["verified_kinds"],
+                      "missing_kinds": probes["missing_kinds"],
+                      "deployment_version_exact_head":
+                          deployment_exact}
+    if probes["claim_ceiling"] != "live_capability":
+        missing.append("probe_ceiling_below_live_capability")
+    if not deployment_exact:
+        missing.append("deployment_version_not_exact_head")
+
+    # Leg 3: fresh Stephanie tap receipt at the exact head.
+    tap_state = "missing"
+    if isinstance(stephanie_tap, Mapping):
+        checked = stephanie_tap.get("checked_at")
+        evidence = str(stephanie_tap.get("evidence_sha256") or "")
+        if str(stephanie_tap.get("seat") or "").lower() \
+                != "stephanie":
+            tap_state = "wrong_seat"
+        elif str(stephanie_tap.get("head_sha") or "").lower() != head:
+            tap_state = "stale_head"
+        elif stephanie_tap.get("ok") is not True:
+            tap_state = "not_ok"
+        elif not _EVIDENCE_HASH.match(evidence):
+            tap_state = "evidence_missing"
+        elif isinstance(checked, bool) \
+                or not isinstance(checked, (int, float)):
+            tap_state = "checked_at_missing"
+        elif now - float(checked) < -MAX_CLOCK_SKEW_SECONDS:
+            tap_state = "checked_at_in_future"
+        elif now - float(checked) > _TAP_FRESH_SECONDS:
+            tap_state = "stale"
+        elif not str(stephanie_tap.get("surface") or "").strip():
+            tap_state = "surface_missing"
+        else:
+            tap_state = "verified"
+    legs["stephanie_tap"] = tap_state
+    if tap_state != "verified":
+        missing.append(f"stephanie_tap_{tap_state}")
+
+    # Leg 4: operator preflight ready at the exact head, non-actuating
+    # claims only (a preflight that actuated is not a preflight).
+    pre_state = "missing"
+    if isinstance(operator_preflight, Mapping):
+        pre_head = str(operator_preflight.get("head_sha")
+                       or operator_preflight.get("build_sha")
+                       or "").lower()
+        if pre_head != head:
+            pre_state = "stale_head"
+        elif operator_preflight.get("ready") is not True:
+            pre_state = "not_ready"
+        elif operator_preflight.get("actuated") is True:
+            pre_state = "actuated"
+        else:
+            pre_state = "ready"
+    legs["operator_preflight"] = pre_state
+    if pre_state != "ready":
+        missing.append(f"operator_preflight_{pre_state}")
+
+    live = not missing
+    return {
+        "schema": AGGREGATOR_SCHEMA,
+        "verdict": "live_proven" if live else "incomplete",
+        "live_proven": live,
+        "live_allowed": False,
+        "repo": repo,
+        "head_sha": head,
+        "legs": legs,
+        "missing": missing,
+        "owed": [f"exact-head evidence: {item}" for item in missing],
+        "note": ("landed/queued/pending/cancelled/stale-head evidence "
+                 "is never live proof; every leg must bind the same "
+                 "repo + full head"),
+    }

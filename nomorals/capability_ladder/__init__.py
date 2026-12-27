@@ -87,7 +87,7 @@ from .evolution import (
                    record_run,
                    velocity_report,
 )
-from .live_proof import make_probe_record, validate_live_proof, validate_probe_record
+from .live_proof import aggregate_live_proof_evidence, make_probe_record, validate_live_proof, validate_probe_record
 from .query import (
                    CAPABILITY_LADDER_QUERY_ACTIONS,
                    capability_ladder_is_write,
@@ -118,6 +118,7 @@ __all__ = [
     "ClaimError", "Ledger",
     "deployment_smoke_gate", "provider_gate", "validate_claims",
     "make_probe_record", "validate_live_proof", "validate_probe_record",
+    "aggregate_live_proof_evidence",
     "run_ladder", "run_mission", "write_report",
     "EvolutionError", "default_state_dir", "ledger_path",
     "load_history", "record_run", "velocity_report",
