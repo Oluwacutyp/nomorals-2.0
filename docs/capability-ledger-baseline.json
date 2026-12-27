@@ -1,0 +1,14 @@
+{
+  "digest": "7dd3f44e33c3e06a12f04dbbf97169a57384ca3cbb6c49ef69675859a29c8097",
+  "entries": {
+    "capability-ledger-baseline": "compose_from_existing",
+    "capability-solve": "compose_from_existing",
+    "credentialed-external-review": "honest_blocker",
+    "ocr-repo-changeset": "compose_from_existing",
+    "ocr-review-plan": "compose_from_existing",
+    "review-live-github-fetch": "build_new_organ"
+  },
+  "head_sha": "81d0d198489f690d15c702b153aadd1939f1a844",
+  "schema": "capability-ledger/1",
+  "source": "ocr-cap-slice5 probe sites"
+}
