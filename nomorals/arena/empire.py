@@ -85,6 +85,7 @@ __all__ = [
     "SAFE_LABEL", "PURSE_LABEL", "SAFE_PROTECTION",
     "resolve_safe_amount",
     "catalog_entries", "control_entries", "parity_cells",
+    "WORK_DAILY_CAP",
     "empire_integrator_bundle", "audit_empire",
 ]
 
@@ -138,6 +139,10 @@ _HIDDEN = ("work_shifts", "collects", "deposits", "auctions_won",
 _SAFE_TIERS = ((0, 1_000_000), (1, 100_000_000),
                (2, 10_000_000_000), (3, 10**15))
 DAY_START, DAY_END = 6, 18
+#: Empire shift cap: parity with the careers default
+#: (``max_shifts_per_day`` 4).  One law for single shifts and
+#: batches alike — the hub is not a farm around careers.
+WORK_DAILY_CAP = 4
 #: Devon names for the benchmark pair: locked vs pocket money.
 SAFE_LABEL = "Ìpamọ Safe"
 PURSE_LABEL = "Àpò Purse"
@@ -309,6 +314,7 @@ class EmpireWorld:
             "bunker_diamonds": 0, "tax_due": 0, "xp": 0, "rank": 0,
             "vehicle": "", "vehicle_level": 0, "gun": "",
             "pass": "free", "plots": [], "quest": None,
+            "work_day": -1, "shifts_today": 0,
             "counters": {}, "materials": {}})
         if name:
             m["name"] = safe_name(name, m["name"])
@@ -375,7 +381,8 @@ class EmpireWorld:
     def _hub_menu(self, hub: str) -> dict[str, Any]:
         hubs = {
             "work": ("💼 Work & Tax", [
-                ("empire_work", "Work a shift", "arena_empire_work"),
+                ("empire_work", "Work all shifts",
+                 "arena_empire_work", ("all",)),
                 ("empire_paytax", "Pay tax", "arena_empire_paytax"),
                 ("empire_promotion", "Promotion", "arena_empire_promotion")]),
             "transport": ("🚌 Transport & Garage", [
@@ -518,43 +525,197 @@ class EmpireWorld:
         return out
 
     # -- work / tax / transport / garage / promotion / quest ------
-    def work(self, tenant: str, member: str, *, name: str = "",
-             op_id: str = "", now: float | None = None,
-             ) -> dict[str, Any]:
-        now = time.time() if now is None else now
-        t = self._tenant(tenant)
-        if (dup := self._once(t, op_id)) is not None:
-            return dup
-        m = self._member(t, member, name)
-        if self._jailed(t, member, now):
-            return self._result(t, op_id, False,
-                                "You are in jail — no shifts.",
-                                self._hub_menu("gov"))
-        if day_phase(now, t["tz_offset"]) != "day":
-            return self._result(t, op_id, False,
-                                "Work is daytime only. Rest, then "
-                                "return at dawn.", self._hub_menu("work"),
-                                phase="night")
+    def _work_day(self, t: dict, m: dict, now: float) -> int:
+        """Tenant-local day window for the shift cap; a new
+        local day resets today's count (legacy members without
+        the fields start at zero, never at a guessed count)."""
+        day = int((now + float(t.get("tz_offset") or 0) * 3600)
+                  // 86400)
+        if int(m.get("work_day", -1)) != day:
+            m["work_day"] = day
+            m["shifts_today"] = 0
+        return day
+
+    def _apply_shift(self, t: dict, m: dict, tenant: str,
+                     member: str, now: float) -> dict[str, Any]:
+        """One generated shift: wage, tax withheld, XP, quest
+        and hidden-objective progress.  Caller owns the cap,
+        jail and daytime gates."""
         day = int(now // 86400)
         seed = _seeded(tenant, canonical_member_key(member), day,
                        m["counters"].get("work_shifts", 0))
         job = _JOBS[seed % len(_JOBS)]
         wage = 800 + seed % 2400 + m["rank"] * 500
         tax = wage * t["tax_rate_bps"] // 10_000
+        xp_gain = 10 + seed % 15
         m["wallet"] += wage - tax
         m["tax_due"] += tax
-        m["xp"] += 10 + seed % 15
+        m["xp"] += xp_gain
+        m["shifts_today"] = int(m.get("shifts_today") or 0) + 1
         self._mint(wage - tax)  # net wage is the tracked source;
-        # tax portion is owed to treasury, minted on payment below
+        # tax portion is owed to treasury, minted on payment
         m["_tax_minted"] = m.get("_tax_minted", 0)
         wf = self._bump(t, m, "work_shifts", now, tenant)
         self._quest_progress(m, "work_shifts")
+        return {"job": job, "wage": wage, "tax": tax,
+                "net": wage - tax, "xp_gain": xp_gain,
+                "world_first": wf}
+
+    def _work_refusal(self, t: dict, op_id: str, m: dict,
+                      reason: str, reply: str,
+                      **extra: Any) -> dict[str, Any]:
+        return self._result(
+            t, op_id, False, reply, self._hub_menu("work"),
+            reason=reason, worked=0,
+            shifts_today=int(m.get("shifts_today") or 0),
+            daily_shift_limit=WORK_DAILY_CAP,
+            shifts_remaining=max(
+                0, WORK_DAILY_CAP
+                - int(m.get("shifts_today") or 0)),
+            **extra)
+
+    def work(self, tenant: str, member: str, *, name: str = "",
+             op_id: str = "", now: float | None = None,
+             ) -> dict[str, Any]:
+        """Work one shift under the daily cap (parity with
+        careers): tap-by-tap farming past the cap is refused
+        by name, exactly like a batch."""
+        now = time.time() if now is None else now
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        m = self._member(t, member, name)
+        self._work_day(t, m, now)
+        if self._jailed(t, member, now):
+            return self._work_refusal(
+                t, op_id, m, "jailed",
+                "You are in jail — no shifts.")
+        if day_phase(now, t["tz_offset"]) != "day":
+            return self._work_refusal(
+                t, op_id, m, "closed",
+                "Work is daytime only. Rest, then return at dawn.",
+                phase="night")
+        if int(m["shifts_today"]) >= WORK_DAILY_CAP:
+            return self._work_refusal(
+                t, op_id, m, "daily_shift_limit",
+                f"Daily shift limit reached "
+                f"({WORK_DAILY_CAP}/{WORK_DAILY_CAP} today) — "
+                f"return tomorrow, or tap Promotion.")
+        row = self._apply_shift(t, m, tenant, member, now)
         return self._result(
             t, op_id, True,
-            f"Shift done as {job}: +{format_big(wage - tax)} sparks "
-            f"(tax due {format_big(m['tax_due'])}).",
-            self._hub_menu("work"), job=job, wage=wage, tax=tax,
-            wallet=m["wallet"], xp=m["xp"], world_first=wf)
+            f"Shift done as {row['job']}: "
+            f"+{format_big(row['net'])} sparks "
+            f"(tax due {format_big(m['tax_due'])}; "
+            f"{m['shifts_today']}/{WORK_DAILY_CAP} shifts today).",
+            self._hub_menu("work"), job=row["job"],
+            wage=row["wage"], tax=row["tax"], net=row["net"],
+            xp_gain=row["xp_gain"], worked=1, requested=1,
+            shifts_today=int(m["shifts_today"]),
+            daily_shift_limit=WORK_DAILY_CAP,
+            shifts_remaining=WORK_DAILY_CAP
+            - int(m["shifts_today"]),
+            wallet=m["wallet"], xp=m["xp"],
+            world_first=row["world_first"])
+
+    def work_batch(self, tenant: str, member: str,
+                   count: Any = "all", *, name: str = "",
+                   op_id: str = "",
+                   now: float | None = None,
+                   ) -> dict[str, Any]:
+        """Work many shifts as ONE receipt: ``count="all"``
+        works every shift left today under the daily cap, an
+        int works up to that many.  Partial batches are named
+        (worked k of n, cap hit), never silent; garbage counts
+        refuse by name; replaying ``op_id`` returns the stored
+        receipt — exactly once.  One payslip line per shift."""
+        now = time.time() if now is None else now
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        m = self._member(t, member, name)
+        self._work_day(t, m, now)
+        if isinstance(count, str) \
+                and count.strip().lower() == "all":
+            requested: Any = "all"
+        elif isinstance(count, bool):
+            return self._work_refusal(
+                t, op_id, m, "bad_count",
+                "Work how many? Say work all or work <n> "
+                "with n >= 1.")
+        else:
+            try:
+                requested = int(str(count).strip())
+            except (TypeError, ValueError):
+                return self._work_refusal(
+                    t, op_id, m, "bad_count",
+                    "Work how many? Say work all or work <n> "
+                    "with n >= 1.")
+            if requested < 1:
+                return self._work_refusal(
+                    t, op_id, m, "bad_count",
+                    "Work how many? Say work all or work <n> "
+                    "with n >= 1.")
+        if self._jailed(t, member, now):
+            return self._work_refusal(
+                t, op_id, m, "jailed",
+                "You are in jail — no shifts.",
+                requested=requested)
+        if day_phase(now, t["tz_offset"]) != "day":
+            return self._work_refusal(
+                t, op_id, m, "closed",
+                "Work is daytime only. Rest, then return at dawn.",
+                phase="night", requested=requested)
+        remaining = max(0, WORK_DAILY_CAP
+                        - int(m["shifts_today"]))
+        if remaining == 0:
+            return self._work_refusal(
+                t, op_id, m, "daily_shift_limit",
+                f"Daily shift limit reached "
+                f"({WORK_DAILY_CAP}/{WORK_DAILY_CAP} today) — "
+                f"return tomorrow, or tap Promotion.",
+                requested=requested)
+        target = remaining if requested == "all" else min(
+            requested, remaining)
+        lines: list[dict[str, Any]] = []
+        world_first = None
+        for _ in range(target):
+            row = self._apply_shift(t, m, tenant, member, now)
+            world_first = world_first or row["world_first"]
+            lines.append({k: row[k] for k in
+                          ("job", "wage", "tax", "net",
+                           "xp_gain")})
+        worked = len(lines)
+        wage = sum(r["wage"] for r in lines)
+        tax = sum(r["tax"] for r in lines)
+        net = wage - tax
+        xp_gain = sum(r["xp_gain"] for r in lines)
+        stopped = ""
+        if requested != "all" and worked < requested:
+            stopped = "daily_shift_limit"
+        payslip = "; ".join(
+            f"{r['job']} +{format_big(r['net'])}"
+            for r in lines)
+        asked = worked if requested == "all" else requested
+        cap_note = (f" — daily cap {WORK_DAILY_CAP} reached"
+                    if stopped else "")
+        return self._result(
+            t, op_id, True,
+            f"Worked {worked} of {asked} shifts{cap_note}: "
+            f"+{format_big(net)} sparks "
+            f"(tax due {format_big(m['tax_due'])}; "
+            f"{m['shifts_today']}/{WORK_DAILY_CAP} today). "
+            f"Payslip: {payslip}.",
+            self._hub_menu("work"), worked=worked,
+            requested=requested, stopped_reason=stopped,
+            wage=wage, tax=tax, net=net, xp_gain=xp_gain,
+            lines=lines,
+            shifts_today=int(m["shifts_today"]),
+            daily_shift_limit=WORK_DAILY_CAP,
+            shifts_remaining=WORK_DAILY_CAP
+            - int(m["shifts_today"]),
+            wallet=m["wallet"], xp=m["xp"],
+            world_first=world_first)
 
     def paytax(self, tenant: str, member: str, amount: int = 0, *,
                op_id: str = "", now: float | None = None,
@@ -1683,8 +1844,12 @@ class EmpireWorld:
             a = a.removeprefix(_legacy)
         a = a.removeprefix("empire_")
         routes = {
-            "work": lambda: self.work(tenant, member, name=name,
-                                      op_id=op_id, now=now),
+            "work": lambda: (
+                self.work_batch(tenant, member, args["count"],
+                                name=name, op_id=op_id, now=now)
+                if "count" in args else
+                self.work(tenant, member, name=name,
+                          op_id=op_id, now=now)),
             "paytax": lambda: self.paytax(
                 tenant, member, int(args.get("amount", 0)),
                 op_id=op_id, now=now),
@@ -1754,7 +1919,8 @@ class EmpireWorld:
 # -- integrator surface -------------------------------------------
 _COMMANDS = [
     ("arena_empire", "Empire home (buttons + numbered)"),
-    ("arena_empire_work", "Work a generated shift (daytime)"),
+    ("arena_empire_work",
+     "Work shifts: one, all, or <n> (daily cap, daytime)"),
     ("arena_empire_paytax", "Pay accrued tax"),
     ("arena_empire_transport", "Ride transport / fares"),
     ("arena_empire_garage", "Buy a garage vehicle"),
@@ -1778,6 +1944,10 @@ _COMMANDS = [
 #: Argument text for the money-moving primaries (the generic
 #: ``/<command>`` usage hid amount|all from every catalog).
 _USAGE = {
+    "arena_empire_work":
+        "/arena_empire_work [all|<n>] "
+        "(one tap works every shift left today; "
+        "daily cap named, partial batch named)",
     "arena_empire_deposit":
         "/arena_empire_deposit "
         "<amount|all|half|percent> [bank|safe] "

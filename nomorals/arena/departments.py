@@ -390,8 +390,9 @@ EMPIRE_INTENTS: tuple[dict[str, Any], ...] = (
     _empire_intent("arena_empire", "",
                      "Empire home (buttons + numbered)",
                      mutating=False),
-    _empire_intent("arena_empire_work", "",
-                     "Work a generated shift (daytime)",
+    _empire_intent("arena_empire_work", "[all|<n>]",
+                     "Work shifts: one, all, or <n> "
+                     "(daily cap, daytime)",
                      phase="day"),
     _empire_intent("arena_empire_paytax", "[amount]",
                      "Pay accrued tax"),
@@ -1089,7 +1090,8 @@ _MENUS: dict[str, tuple[str, tuple[tuple[str, str, str, str],
     # (empire_*) so world-rendered taps and hub sessions agree;
     # WA list cap is 10, the rest ride their primaries.
     "empire_home": ("🌍 Empire", (
-        ("empire_work", "💼 Work a shift", "arena_empire_work", ""),
+        ("empire_work", "💼 Work all shifts",
+         "arena_empire_work", "all"),
         ("empire_paytax", "🧾 Pay tax", "arena_empire_paytax", ""),
         ("empire_transport", "🚌 Ride transport",
          "arena_empire_transport", ""),
@@ -4860,8 +4862,15 @@ class DepartmentHub:
                            if not hidden.get("revealed")
                            else "\n🏆 World-first claimed."))}
             elif verb == "work":
-                result = dict(world.work(tenant, member,
-                                         op_id=op, now=now))
+                # one tap = every shift left today; a count
+                # works up to that many; bare = one shift.
+                # Garbage counts refuse by name in the world.
+                if args:
+                    result = dict(world.work_batch(
+                        tenant, member, sub, op_id=op, now=now))
+                else:
+                    result = dict(world.work(
+                        tenant, member, op_id=op, now=now))
             elif verb == "paytax":
                 amount = _amount(args[0]) if args else 0
                 result = usage("Tax amount must be a number.") \
