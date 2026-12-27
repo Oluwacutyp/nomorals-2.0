@@ -48,7 +48,8 @@ __all__ = ["register", "septorch", "septorch_query",
            "format_septorch_query", "SEPTORCH_ACTIONS",
            "septorch_is_write", "bulk_quotes", "CATALOG_COUNTS",
            "PARITY_ROWS", "parity_matrix", "living_benchmark",
-           "ux_card", "instant_feedback", "UX_SURFACES"]
+           "ux_card", "instant_feedback", "UX_SURFACES",
+           "ux_host_plan"]
 
 _LOCK = threading.RLock()
 _UA = "nomorals-devon-septorch/1.0"
@@ -826,6 +827,8 @@ SEPTORCH_ACTIONS = (
     "business_collect", "daily", "daily_claim", "upgrades",
     "upgrade", "rebalance", "rebalance_apply", "tools",
     "petroleum", "petroleum_drill", "petroleum_collect",
+    "ux_plan", "ux_tap_host", "link_begin", "link_redeem",
+    "link_status", "link_unlink",
 )
 _WRITE_ACTIONS = frozenset({
     "join", "deposit", "withdraw", "safe_deposit", "safe_withdraw",
@@ -853,7 +856,8 @@ _WRITE_ACTIONS = frozenset({
     "decoration_claim", "hunt_go", "business_buy",
     "business_collect", "daily_claim", "upgrade",
     "rebalance_apply", "petroleum_drill",
-    "petroleum_collect",
+    "petroleum_collect", "ux_plan", "ux_tap_host",
+    "link_begin", "link_redeem", "link_unlink",
 })
 #: Unified settings — same keys/defaults as devon_agent, have-all
 #: ON by default for every player (commands/economy/gang/
@@ -1494,7 +1498,9 @@ _UX_PRIVATE_ACTIONS = frozenset({
     "decoration_claim", "hunt", "hunt_go", "business",
     "business_buy", "business_collect", "daily",
     "daily_claim", "upgrades", "upgrade", "tools",
-    "petroleum", "petroleum_drill", "petroleum_collect"})
+    "petroleum", "petroleum_drill", "petroleum_collect",
+    "link_begin", "link_redeem", "link_status",
+    "link_unlink", "ux_plan", "ux_tap_host"})
 _UX_NEXT = {
     "balance": [("Shop", "shop", {}), ("Market", "market", {}),
                 ("History", "history", {})],
@@ -2297,6 +2303,380 @@ def _ux_tap(player, actor, query, kind, op_id, store_path,
             "result": out, "real_money": False}
 
 
+# --- UX-envelope host consumer + identity bridge -------------------
+# Consumer: ux_plan turns a ux_card envelope into ordered host
+# sends (ack first, then WhatsApp interactive / Telegram inline /
+# plain numbered) and registers buttons server-side by id, so the
+# host callback carries only the id (Telegram callback_data cap,
+# WhatsApp reply id) — never the payload. ux_tap_host resolves
+# the id and delegates to _ux_tap, which revalidates actor/scope/
+# expiry/integrity and executes writes exactly once (op_id=button
+# id). This proves the consumer contract locally; sending on a
+# live WhatsApp/Telegram host is still host work, named not faked.
+# Bridge: legacy free-name record stays canonical (clan seat,
+# ledger, balances untouched — no store rewrite, no merge, no
+# minting). A host actor (platform:sender) becomes an alias that
+# resolves to the legacy record at entry. Proof of control both
+# sides: link_begin acting as the legacy player mints a hashed,
+# single-use, TTL code bound to legacy+host (DM only, shown once);
+# link_redeem as the host actor (host-bound by registry when a
+# live turn exists) redeems it. Conflicts refuse by name:
+# already-linked either side, nonempty host record. Operator
+# path can still forge both sides — webhook/host verification
+# remains gateway work, named in every bridge result.
+LINK_CODE_TTL_S = 900
+LINK_MAX_ATTEMPTS = 5
+_LINK_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+
+
+def _resolve_alias(state, name):
+    links = state.get("identity_links", {}) or {}
+    key = _canon(str(name or ""))
+    seen = set()
+    while key in links and key not in seen:
+        seen.add(key)
+        key = str(links[key].get("canonical", key))
+    return key
+
+
+def _pristine(p):
+    return (isinstance(p, dict)
+            and p.get("wallet_kobo") == STARTING_NGN * 100
+            and not p.get("bank_kobo") and not p.get("safe_kobo")
+            and not p.get("depot_kobo") and not p.get("clan")
+            and not p.get("positions") and not p.get("holdings")
+            and not p.get("land") and not p.get("inventory")
+            and not p.get("army") and not p.get("tickets")
+            and not p.get("season_points"))
+
+
+def _link_begin(player, actor, target, scope, op_id, store_path):
+    if scope == "group":
+        return _err("refused", "link codes are DM-only — "
+                    "never mint in a group")
+    legacy = _player(player)
+    if isinstance(legacy, dict):
+        return legacy
+    host = _player(target)
+    if isinstance(host, dict) or ":" not in str(host):
+        return _err("bad_input", "target must be the host actor "
+                    "platform:sender to link")
+    if not actor or _canon(actor) != _canon(legacy):
+        return _err("refused", "actor must act as legacy "
+                    "player — impersonation refused")
+    lk, hk = _canon(legacy), _canon(host)
+    if lk == hk:
+        return _err("bad_input", "legacy and host are the same key")
+    path = _store_path(store_path)
+    with _LOCK, _store_lock(path):
+        state = _load(path)
+        if state.get("_corrupt"):
+            return _err("store_corrupt", "septorch store corrupt")
+        if lk not in state["players"]:
+            return _err("not_joined", "legacy player has not joined")
+        links = state.setdefault("identity_links", {})
+        if hk in links or any(v.get("canonical") == lk
+                              for v in links.values()):
+            return _err("conflict", "already linked — unlink "
+                        "first, never silently re-point")
+        if hk in state["players"] and not _pristine(
+                state["players"][hk]):
+            return _err("conflict", "host record is nonempty — "
+                        "merge refused by name, nothing summed "
+                        "or discarded")
+        import secrets as _secrets
+        raw = "".join(_secrets.choice(_LINK_ALPHABET)
+                      for _ in range(8))
+        code = raw[:4] + "-" + raw[4:]
+        salt = _secrets.token_hex(8)
+        digest = hashlib.sha256(
+            f"{salt}|{lk}|{hk}|{raw}".encode()).hexdigest()
+        state.setdefault("link_challenges", {})[f"{lk}|{hk}"] = {
+            "salt": salt, "hash": digest,
+            "expires_at": _now() + LINK_CODE_TTL_S, "attempts": 0}
+        _save(path, state)
+    return {"ok": True, "action": "link_begin", "code": code,
+            "legacy": legacy, "host": host,
+            "expires_in_s": LINK_CODE_TTL_S,
+            "note": "shown once, DM only; redeem as the host "
+                    "actor with action=link_redeem "
+                    "target=<legacy> query=<code>; stored hashed, "
+                    "single-use; operator path can forge both "
+                    "sides until gateway verification lands",
+            "real_money": False}
+
+
+def _link_redeem(player, actor, target, query, scope, op_id,
+                 store_path):
+    if scope == "group":
+        return _err("refused", "link redeem is DM-only")
+    host = _player(player)
+    if isinstance(host, dict) or ":" not in str(host):
+        return _err("bad_input", "player must be the host actor "
+                    "platform:sender")
+    if not actor or _canon(actor) != _canon(host):
+        return _err("refused", "redeem must act as the host "
+                    "actor itself — proof of control")
+    legacy = _player(target)
+    if isinstance(legacy, dict):
+        return legacy
+    lk, hk = _canon(legacy), _canon(host)
+    raw = re.sub(r"[^A-Z0-9]", "", str(query or "").upper())
+    path = _store_path(store_path)
+    with _LOCK, _store_lock(path):
+        state = _load(path)
+        if state.get("_corrupt"):
+            return _err("store_corrupt", "septorch store corrupt")
+        scoped = f"{lk}|link_redeem|{op_id}" if op_id else ""
+        if scoped and scoped in state["ops"]:
+            return {"ok": True, "action": "link_redeem",
+                    "deduped": True, "canonical": legacy,
+                    "alias": host, "real_money": False}
+        links = state.setdefault("identity_links", {})
+        if hk in links:
+            return _err("conflict", "host actor already linked")
+        if any(v.get("canonical") == lk for v in links.values()):
+            return _err("conflict", "legacy record already linked")
+        if lk not in state["players"]:
+            return _err("not_joined", "legacy player has not joined")
+        if hk in state["players"] and not _pristine(
+                state["players"][hk]):
+            return _err("conflict", "host record is nonempty — "
+                        "merge refused by name")
+        chal = (state.get("link_challenges", {}) or {}).get(
+            f"{lk}|{hk}")
+        if not chal:
+            return _err("refused", "no live link challenge — "
+                        "begin again from the legacy player")
+        if _now() > float(chal.get("expires_at") or 0):
+            del state["link_challenges"][f"{lk}|{hk}"]
+            _save(path, state)
+            return _err("refused", "link code expired — begin again")
+        digest = hashlib.sha256(
+            f"{chal['salt']}|{lk}|{hk}|{raw}".encode()).hexdigest()
+        import hmac as _hmac
+        if not _hmac.compare_digest(digest, chal.get("hash", "")):
+            chal["attempts"] = int(chal.get("attempts") or 0) + 1
+            if chal["attempts"] >= LINK_MAX_ATTEMPTS:
+                del state["link_challenges"][f"{lk}|{hk}"]
+            _save(path, state)
+            return _err("refused", "link code refused — "
+                        "attempts capped, code not echoed")
+        del state["link_challenges"][f"{lk}|{hk}"]
+        links[hk] = {"canonical": lk, "proof": "code_both_sides",
+                     "linked_at": _iso(_now())}
+        if hk in state["players"]:
+            state["players"][hk]["linked_alias_of"] = lk
+        rec = _receipt(state, lk, "link_redeem",
+                       {"alias_platform": hk.split(":", 1)[0],
+                        "proof": "code_both_sides"}, op_id)
+        _save(path, state)
+    return {"ok": True, "action": "link_redeem",
+            "canonical": legacy, "alias": host, **rec,
+            "note": "host actor now resolves to the legacy "
+                    "record (clan/ledger/balances untouched, "
+                    "nothing merged or minted)",
+            "real_money": False}
+
+
+def _link_status(player, store_path):
+    name = _player(player)
+    if isinstance(name, dict):
+        return name
+    state = _load(_store_path(store_path))
+    if state.get("_corrupt"):
+        return _err("store_corrupt", "septorch store corrupt")
+    links = state.get("identity_links", {}) or {}
+    key = _canon(name)
+    if key in links:
+        return {"ok": True, "action": "link_status",
+                "alias": name,
+                "canonical_key": links[key]["canonical"],
+                "proof": links[key].get("proof"),
+                "real_money": False}
+    for alias, v in links.items():
+        if v.get("canonical") == key:
+            return {"ok": True, "action": "link_status",
+                    "canonical": name, "alias_key": alias,
+                    "proof": v.get("proof"), "real_money": False}
+    return {"ok": True, "action": "link_status", "linked": False,
+            "player": name, "real_money": False}
+
+
+def _link_unlink(player, actor, target, scope, op_id, store_path):
+    if scope == "group":
+        return _err("refused", "unlink is DM-only")
+    name = _player(player)
+    if isinstance(name, dict):
+        return name
+    if actor and _canon(actor) != _canon(name):
+        return _err("refused", "actor does not match player")
+    path = _store_path(store_path)
+    with _LOCK, _store_lock(path):
+        state = _load(path)
+        if state.get("_corrupt"):
+            return _err("store_corrupt", "septorch store corrupt")
+        links = state.setdefault("identity_links", {})
+        key, other = _canon(name), _canon(str(target or ""))
+        alias = key if key in links else next(
+            (a for a, v in links.items()
+             if v.get("canonical") == key), "")
+        if not alias or (other and other not in
+                         (alias, links[alias]["canonical"])):
+            return _err("not_found", "no such link")
+        canonical = links.pop(alias)["canonical"]
+        if alias in state["players"]:
+            state["players"][alias].pop("linked_alias_of", None)
+        rec = _receipt(state, canonical, "link_unlink",
+                       {"alias_platform": alias.split(":", 1)[0]},
+                       op_id)
+        _save(path, state)
+    return {"ok": True, "action": "link_unlink", **rec,
+            "note": "alias removed; both records intact, "
+                    "nothing moved", "real_money": False}
+
+
+def _ux_plan(player, actor, query, surface, scope, store_path):
+    try:
+        env = json.loads(str(query or ""))
+    except (TypeError, ValueError):
+        return _err("bad_input", "ux_plan query must be the "
+                    "ux envelope JSON")
+    if isinstance(env, dict) and isinstance(env.get("ux"), dict):
+        env = env["ux"]
+    if not isinstance(env, dict) or not isinstance(
+            env.get("lines"), list):
+        return _err("bad_input", "envelope needs lines[] — "
+                    "pass a ux_card result")
+    if _SECRET.search(json.dumps(env)):
+        return _err("refused", "secret-shaped envelope refused")
+    surface = surface if surface in UX_SURFACES else "plain"
+    scope = "group" if str(scope).lower() == "group" else "dm"
+    who = actor or player
+    buttons = env.get("buttons") or []
+    if not isinstance(buttons, list) or len(buttons) > 8:
+        return _err("bad_input", "buttons must be a list of <=8")
+    for b in buttons:
+        if not isinstance(b, dict) or not isinstance(
+                b.get("payload"), dict) or not b.get("id"):
+            return _err("bad_input", "each button needs id+payload")
+        bound = str(b["payload"].get("actor") or "")
+        if bound and who and _canon(bound) != _canon(who):
+            return _err("refused", "button actor does not match "
+                        "the person this plan is for")
+    path = _store_path(store_path)
+    with _LOCK, _store_lock(path):
+        state = _load(path)
+        if state.get("_corrupt"):
+            return _err("store_corrupt", "septorch store corrupt")
+        reg = state.setdefault("ux_buttons", {})
+        now = _now()
+        for bid in [k for k, v in reg.items()
+                    if isinstance(v, dict)
+                    and v.get("expires_at")
+                    and float(v["expires_at"]) < now - 3600]:
+            del reg[bid]
+        for b in buttons:
+            reg[str(b["id"])] = {
+                "payload": b["payload"], "label": b.get("label", ""),
+                "surface": surface, "scope": scope,
+                "expires_at": b.get("expires_at"),
+                "registered_at": int(now)}
+        while len(reg) > 1000:
+            reg.pop(next(iter(reg)))
+        _save(path, state)
+    lines = [str(x) for x in env["lines"]][:UX_CARD_MAX_LINES]
+    quote = env.get("quote_context") or {}
+    if isinstance(quote, dict) and quote.get("state") == "shown" \
+            and quote.get("text"):
+        lines = ["↩ " + str(quote["text"])] + lines
+    text = "\n".join(lines)
+    warnings, sends = [], []
+    fb = env.get("feedback") or {}
+    if fb.get("host_must_send_ack_first") and fb.get("ack_text"):
+        sends.append({"order": 0, "kind": "ack",
+                      "text": str(fb["ack_text"]),
+                      "fake_success": False})
+    cap = UX_SURFACES[surface]
+    shown, overflow = buttons[:cap], buttons[cap:]
+    if overflow:
+        warnings.append(f"{len(overflow)} button(s) over the "
+                        f"{surface} cap — named as numbered "
+                        "text, never silently dropped")
+        text += "\n" + "\n".join(
+            f"{i + 1}. {b.get('label', '')}"
+            for i, b in enumerate(overflow))
+    if surface == "whatsapp" and shown:
+        wa = []
+        for b in shown:
+            title = str(b.get("label") or "Open")
+            if len(title) > 20:
+                warnings.append("WhatsApp button title "
+                                "truncated to 20 chars: " + title)
+                title = title[:19] + "…"
+            wa.append({"type": "reply", "reply": {
+                "id": str(b["id"]), "title": title}})
+        body = text[:1024]
+        if len(text) > 1024:
+            warnings.append("WhatsApp body truncated to 1024")
+        sends.append({"order": 1, "kind": "card",
+                      "payload": {"type": "interactive",
+                                  "interactive": {
+                                      "type": "button",
+                                      "body": {"text": body},
+                                      "action": {"buttons": wa}}}})
+    elif surface == "telegram" and shown:
+        rows = [[{"text": str(b.get("label") or "Open"),
+                  "callback_data": str(b["id"])}]
+                for b in shown]
+        sends.append({"order": 1, "kind": "card", "payload": {
+            "method": "sendMessage", "text": text[:4096],
+            "reply_markup": {"inline_keyboard": rows}}})
+    else:
+        if env.get("numbered_fallback"):
+            text += "\n" + "\n".join(
+                str(x) for x in env["numbered_fallback"])
+        sends.append({"order": 1, "kind": "card",
+                      "payload": {"type": "text", "text": text}})
+    return {"ok": True, "action": "ux_plan", "surface": surface,
+            "scope": scope, "sends": sends,
+            "buttons_registered": len(buttons),
+            "buttons_shown": len(shown),
+            "overflow_named": [str(b.get("label", ""))
+                               for b in overflow],
+            "warnings": warnings, "silent_drops": 0,
+            "live": False,
+            "host_must_send_in_order": True,
+            "note": "consumer contract proven locally; live "
+                    "WhatsApp/Telegram send is host work",
+            "real_money": False}
+
+
+def _ux_tap_host(player, actor, query, kind, scope, op_id,
+                 store_path, fetcher):
+    bid = str(query or "").strip()
+    if not bid or len(bid) > 128 or _SECRET.search(bid):
+        return _err("bad_input", "button id required")
+    state = _load(_store_path(store_path))
+    if state.get("_corrupt"):
+        return _err("store_corrupt", "septorch store corrupt")
+    entry = (state.get("ux_buttons", {}) or {}).get(bid)
+    if not isinstance(entry, dict) or not isinstance(
+            entry.get("payload"), dict):
+        return _err("not_found", "unknown button — tap a fresh "
+                    "card, nothing charged")
+    out = _ux_tap(player, actor, json.dumps(entry["payload"]),
+                  scope or entry.get("scope") or kind,
+                  op_id, store_path, fetcher)
+    return {**out, "action": "ux_tap_host", "button_id": bid,
+            "consumer": "registered-id lookup, payload never "
+                        "rode the callback",
+            "live": False}
+
+
+ux_host_plan = _ux_plan
+
+
 def septorch_is_write(action: str) -> bool:
     return str(action or "").strip().lower() in _WRITE_ACTIONS
 
@@ -2374,7 +2754,8 @@ def _empty() -> dict[str, Any]:
             "tourney_counter": 0, "duels": {}, "duel_counter": 0,
             "ranked_queue": {}, "ranked_last_pair": {},
             "season_id": None, "season_archive": [],
-            "captives": {}, "suggestions": {},
+            "captives": {}, "suggestions": {}, "ux_buttons": {},
+            "identity_links": {}, "link_challenges": {},
             "suggestion_counter": 0, "rebalance_last_at": 0.0,
             "last_hash": "genesis"}
 
@@ -4485,9 +4866,43 @@ def septorch(action: str = "status", *, player: str = "",
                 "(amount binds qty+unit+total; a moved "
                 "price/slots/wallet refuses stale, "
                 "charges nothing)"}
+    _scope = str(_kw.get("scope") or "dm").lower()
+    _surface = str(_kw.get("surface") or kind or "whatsapp").lower()
+    if action == "ux_plan":
+        return _ux_plan(player, actor, query, _surface, _scope,
+                        store_path)
+    if action == "ux_tap_host":
+        return _ux_tap_host(player, actor, query, kind, _scope,
+                            op_id, store_path, fetcher)
+    if action == "link_begin":
+        return _link_begin(player, actor, target, _scope, op_id,
+                           store_path)
+    if action == "link_redeem":
+        return _link_redeem(player, actor, target, query, _scope,
+                            op_id, store_path)
+    if action == "link_status":
+        return _link_status(player or actor, store_path)
+    if action == "link_unlink":
+        return _link_unlink(player, actor, target, _scope, op_id,
+                            store_path)
     if action == "tap":
         return _ux_tap(player, actor, query, kind, op_id,
                        store_path, fetcher)
+    # Identity bridge alias resolution: a linked host actor acts
+    # as the canonical legacy record; target aliases resolve too
+    # so predation lands on the same record. No store rewrite.
+    if player or actor or target:
+        try:
+            _st = _load(_store_path(store_path))
+            if not _st.get("_corrupt") and _st.get("identity_links"):
+                if player:
+                    player = _resolve_alias(_st, player)
+                if actor:
+                    actor = _resolve_alias(_st, actor)
+                if target:
+                    target = _resolve_alias(_st, target)
+        except Exception:
+            pass
     name = _player(player)
     if isinstance(name, dict):
         return name
@@ -8874,6 +9289,7 @@ def register(registry: Any) -> None:
             "tools": Capability.DB_READ,
             "petroleum": Capability.DB_READ,
             "rebalance": Capability.DB_READ,
+            "link_status": Capability.DB_READ,
         },
         needs_brain=False,
         annotations={"idempotent": False, "open_world": True},
@@ -8920,7 +9336,7 @@ def register(registry: Any) -> None:
                   "armoury", "vehicles", "movement",
                   "devon benchmark", "devon parity",
                   "rewards", "daily", "hunt", "business",
-                  "decorations", "tools", "petroleum"],
+                  "decorations", "tools", "petroleum", "link_status", "ux_plan"],
     )
     def septorch_tool(action: str = "status", player: str = "",
                       target: str = "", symbol: str = "",
