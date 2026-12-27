@@ -52,7 +52,9 @@ class T(unittest.TestCase):
     def test_save_unique_tmp_sentinel_untouched(self):
         sentinel = self.dir / "s.tmp"
         sentinel.write_text("other-writer")
-        sx._save(Path(self.store), {"players": {}, "x": 1})
+        with sx._store_lock(sx._store_path(self.store)):
+            sx._save(Path(self.store),
+                     {"players": {}, "x": 1})
         self.assertEqual(sentinel.read_text(), "other-writer")
         self.assertEqual(
             json.loads(Path(self.store).read_text())["x"], 1)

@@ -31,6 +31,8 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import inspect
+import random
 import tempfile
 import hashlib
 import json
@@ -116,7 +118,14 @@ _LOCK = threading.RLock()
 #: ~7 flock acquisitions, each bounded, and the first timeout
 #: aborts the door, so a hung holder costs one budget, not
 #: seven. Legitimate holds include price fetches inside the
-#: main flock (fetcher timeout 12s), hence 45s default (two 12s fetches + queue).
+#: main flock (fetcher deadline 12s, enforced even for an
+#: injected fetcher — see _fetch), hence 45s default (two
+#: 12s fetches + queue). Snapshots take LOCK_SH, writers
+#: LOCK_EX: readers no longer exclude each other, only
+#: writers (a continuous reader stream can still starve a
+#: polling writer into its bounded refusal — flock has no
+#: fairness queue; SH holds are one _load, so the stream
+#: must be sustained to matter, named).
 #: Operator override NM_SEPTORCH_LOCK_TIMEOUT_S, finite
 #: (0, 600]; invalid values fail closed by name, never
 #: silently fall back to unbounded or to the default.
@@ -1302,6 +1311,14 @@ def _thread_lock():
     holding thread is immediate; other threads refuse by name
     after the budget instead of wedging every door.
     """
+    if _remaining_s() <= 0 and not _LOCK._is_owned():
+        # Expired door budget is a refusal, not a free
+        # instant acquire: a re-entrant fetcher worker
+        # queueing past its deadline must not commit
+        # after the caller already refused.
+        raise _StorePathError(
+            "store_lock_timeout: door budget exhausted "
+            "— retry, nothing charged")
     if _LOCK.acquire(blocking=False):
         try:
             yield
@@ -1318,17 +1335,20 @@ def _thread_lock():
         _LOCK.release()
 
 
-def _flock_bounded(fh, deadline):
-    """LOCK_EX with a monotonic deadline, poll nonblocking.
+def _flock_bounded(fh, deadline, shared=False):
+    """flock with a monotonic deadline, poll nonblocking.
 
-    Blocking flock has no timeout. Polling can starve under a
-    stream of short holders (no fairness queue) — named: the
-    bound guarantees refusal, not eventual acquisition.
+    Writers LOCK_EX, snapshots LOCK_SH (readers coexist,
+    writer excludes all). Blocking flock has no timeout.
+    Polling can starve under a stream of short holders (no
+    fairness queue; a reader stream can starve a writer) —
+    named: the bound guarantees refusal, not acquisition.
     """
     import fcntl
+    _op = (fcntl.LOCK_SH if shared else fcntl.LOCK_EX)
     while True:
         try:
-            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fh, _op | fcntl.LOCK_NB)
             return
         except BlockingIOError:
             remaining = deadline - time.monotonic()
@@ -1337,7 +1357,7 @@ def _flock_bounded(fh, deadline):
                     "store_lock_timeout: store lock held too "
                     "long (hung holder?) — retry, nothing "
                     "charged")
-            time.sleep(min(0.008 + (os.getpid() % 5) / 1000.0, remaining))
+            time.sleep(min(0.004 + random.random() * 0.008, remaining))
         except OSError as exc:
             raise _StorePathError(
                 "store_lock_refused: flock failed "
@@ -1345,6 +1365,12 @@ def _flock_bounded(fh, deadline):
 
 
 _HELD_LOCKS = threading.local()
+#: In-process writers queued for LOCK_EX. New snapshots
+#: defer to them (bounded) so a reader stream cannot
+#: starve a writer in-process; cross-process reader
+#: streams remain a named flock residual.
+_WRITERS_WAITING = [0]
+_WRITERS_WAITING_LOCK = threading.Lock()
 
 
 def _canonical_store_path(path) -> Path:
@@ -1395,7 +1421,7 @@ def _canonical_store_path(path) -> Path:
 
 
 @contextlib.contextmanager
-def _store_lock(path):
+def _store_lock(path, shared=False):
     """Interprocess flock so exactly-once holds across processes,
     not only threads. Falls back to thread lock where flock absent
         The lock file is the pinned canonical store path + ".lock",
@@ -1425,20 +1451,30 @@ def _store_lock(path):
     path = Path(path)
     lock_path = Path(str(path) + ".lock")
     _held_live = False
-    for _lp, _d, _i in getattr(_HELD_LOCKS, "stack", []):
+    for _lp, _d, _i, _m in getattr(_HELD_LOCKS, "stack", []):
         if _lp == str(lock_path):
             try:
                 _lst = lock_path.stat()
             except OSError:
                 _lst = None
-            _held_live = _lst is not None and (
-                _lst.st_dev, _lst.st_ino) == (_d, _i)
+            # Aggregate: any live entry counts; an orphan
+            # (replaced) entry never masks a live one.
+            _held_live = _held_live or (
+                _lst is not None and
+                (_lst.st_dev, _lst.st_ino) == (_d, _i))
     if _held_live:
-        # Nested writer on the held store would self-deadlock
-        # on a second fd for the full budget; refuse at once.
-        # Reads use _locked_snapshot held-lock shortcut.
+        # Any nested acquisition on the held store would
+        # self-deadlock on a second fd for the full budget
+        # (flock conflicts across fds even in-process; SH
+        # under own EX and EX upgrade under own SH both
+        # queue). Refuse at once. Reads use the
+        # _locked_snapshot held-lock shortcut instead.
         raise _StorePathError(
-            "store_lock_refused: nested writer on held store")
+            "store_lock_refused: nested lock on held store")
+    if _remaining_s() <= 0:
+        raise _StorePathError(
+            "store_lock_timeout: door budget exhausted "
+            "— retry, nothing charged")
     path.parent.mkdir(parents=True, exist_ok=True)
     fh = None
     _deadline = time.monotonic() + _remaining_s()
@@ -1466,7 +1502,15 @@ def _store_lock(path):
             if sst is not None and (sst.st_dev, sst.st_ino) ==                     (fst.st_dev, fst.st_ino):
                 raise _StorePathError(
                     "store_lock_refused: lock is the store")
-            _flock_bounded(fh, _deadline)
+            if not shared:
+                with _WRITERS_WAITING_LOCK:
+                    _WRITERS_WAITING[0] += 1
+            try:
+                _flock_bounded(fh, _deadline, shared=shared)
+            finally:
+                if not shared:
+                    with _WRITERS_WAITING_LOCK:
+                        _WRITERS_WAITING[0] -= 1
             try:
                 st = lock_path.stat()
             except OSError:
@@ -1494,13 +1538,19 @@ def _store_lock(path):
         held = _HELD_LOCKS.stack = []
     held.append((str(lock_path),
                  os.fstat(fh.fileno()).st_dev,
-                 os.fstat(fh.fileno()).st_ino))
+                 os.fstat(fh.fileno()).st_ino,
+                 "sh" if shared else "ex"))
+    _entry = held[-1]
     try:
         yield
     finally:
-        held.pop()
-        fcntl.flock(fh, fcntl.LOCK_UN)
+        try:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+        except OSError:
+            pass
         fh.close()
+        if _entry in held:
+            held.remove(_entry)
 
 
 def living_benchmark() -> dict[str, Any]:
@@ -1616,7 +1666,7 @@ def living_benchmark() -> dict[str, Any]:
         # tamper: flip a historical amount, verify must fail
         st = _load(Path(store))
         st["ledger"][0]["detail"]["starting_ngn"] = 9_999_999
-        _save(Path(store), st)
+        _save(Path(store), st, _bootstrap=True)
         ver2 = run("verify", player="BenchA")
         check("tampered_ledger_detected",
               not ver2.get("ok")
@@ -3162,7 +3212,7 @@ def _locked_snapshot(store_path):
     """
     path = _store_path(store_path)
     held = getattr(_HELD_LOCKS, "stack", [])
-    for lp, dev, ino in held:
+    for lp, dev, ino, _mode in held:
         if lp == str(path) + ".lock":
             try:
                 st = Path(lp).stat()
@@ -3170,16 +3220,29 @@ def _locked_snapshot(store_path):
                 st = None
             if st is not None and (st.st_dev, st.st_ino)                     == (dev, ino):
                 return _load(path)
-            # Held lock was unlinked/replaced mid-hold: our
-            # flock sits on an orphan inode and a new holder
-            # may own the live lock — queue on it below
+            # Orphan entry (lock replaced mid-hold): keep
+            # scanning — a later live entry still shortcuts;
+            # only with no live entry do we queue below
             # instead of reading unlocked.
-            break
+    # Writer preference (in-process): defer new snapshots
+    # while a writer queues for EX, bounded by the door
+    # budget, so reader streams cannot starve writers.
+    while _WRITERS_WAITING[0] > 0:
+        remaining = _remaining_s()
+        if remaining <= 0:
+            raise _StorePathError(
+                "store_lock_timeout: writer queued ahead "
+                "of snapshot — retry, nothing charged")
+        time.sleep(min(0.004 + random.random() * 0.008,
+                       remaining))
     # Flock only, never _LOCK: writers hold the flock for
     # every RMW, and holding the global thread lock while
     # queued on flock wedged every other door in-process
-    # (even other stores) behind one hung holder.
-    with _store_lock(path):
+    # (even other stores) behind one hung holder. LOCK_SH:
+    # snapshots coexist with each other and wait out any
+    # writer, so the load never observes a mid-RMW store;
+    # the SH hold spans exactly one _load.
+    with _store_lock(path, shared=True):
         return _load(path)
 
 
@@ -4421,7 +4484,8 @@ def _load(path: Path) -> dict[str, Any]:
     return base
 
 
-def _save(path: Path, state: dict[str, Any]) -> None:
+def _save(path: Path, state: dict[str, Any],
+          _bootstrap: bool = False) -> None:
     """Atomic whole-state write.
 
     Unique temp per writer: the old shared ``<store>.tmp``
@@ -4456,16 +4520,30 @@ def _save(path: Path, state: dict[str, Any]) -> None:
             raise _StorePathError(
                 "store_hardlinked: hardlinked store aliases "
                 "refused; remove the extra link")
-    for _lp, _dev, _ino in getattr(_HELD_LOCKS, "stack", []):
+    _live_modes = []
+    _orphan = False
+    for _lp, _dev, _ino, _mode in getattr(
+            _HELD_LOCKS, "stack", []):
         if _lp == str(path) + ".lock":
             try:
                 _lst = Path(_lp).stat()
             except OSError:
                 _lst = None
-            if _lst is None or (_lst.st_dev, _lst.st_ino) !=                     (_dev, _ino):
-                raise _StorePathError(
-                    "store_lock_lost: lock file replaced "
-                    "mid-hold; commit aborted")
+            if _lst is not None and (
+                    _lst.st_dev, _lst.st_ino) == (_dev, _ino):
+                _live_modes.append(_mode)
+            else:
+                _orphan = True
+    if "ex" not in _live_modes and not _bootstrap:
+        # No live exclusive hold: saving would write while
+        # readers/writers are unexcluded (shared snapshot
+        # hold, orphaned lock, or no lock at all).
+        raise _StorePathError(
+            "store_lock_lost: no live exclusive lock held "
+            "for save; commit aborted"
+            if _orphan else
+            "store_lock_refused: save without live "
+            "exclusive lock; commit aborted")
     fd, tmp = tempfile.mkstemp(
         dir=str(path.parent), prefix=path.name + ".",
         suffix=".tmp")
@@ -5173,12 +5251,136 @@ def _lazy_all(state):
 
 # ---------------------------------------------------------------- rungs
 
+class _FetchTimeout(Exception):
+    """Fetcher exceeded its deadline; rung named down."""
+
+
+#: In-flight fetch workers. A fetcher that ignores its
+#: deadline is abandoned in its daemon thread (the caller
+#: and any flock it held are released on time; the thread
+#: is not preempted and its late result is discarded).
+#: Slots bound abandoned-thread accumulation: saturated
+#: fetches refuse named instead of spawning unboundedly.
+_FETCH_SLOTS = threading.BoundedSemaphore(16)
+#: Set in the fetch worker context: septorch doors refuse
+#: re-entry from inside a fetcher (a re-entrant write
+#: could commit after the caller refused rung_down).
+#: Fetchers are pure GETs; spawning threads/processes to
+#: evade this is outside the contract, named.
+_IN_FETCH = contextvars.ContextVar(
+    "septorch_in_fetch", default=False)
+
+
+def _fetch_deadline_s() -> float:
+    """Per-fetch deadline: _TIMEOUT, capped by the door
+    budget remaining so a fetch inside the main flock can
+    never hold it past the door deadline."""
+    deadline = _DOOR_DEADLINE.get()
+    if deadline is None:
+        return float(_TIMEOUT)
+    return min(float(_TIMEOUT),
+               max(0.0, deadline - time.monotonic()))
+
+
+def _call_fetcher(fetcher, url, timeout_s):
+    """fetcher(url) legacy, or fetcher(url, timeout_s=...)
+    when the callable declares it (named param or **kwargs;
+    positional-only timeout_s does not count)."""
+    try:
+        params = inspect.signature(fetcher).parameters
+    except (TypeError, ValueError):
+        params = {}
+    p = params.get("timeout_s")
+    if p is not None and p.kind in (
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.KEYWORD_ONLY):
+        # Explicit named param only: **kwargs fetchers that
+        # forward kwargs must not receive an unknown
+        # timeout_s. An integrator-pinned shorter default
+        # is honoured, never extended upward.
+        d = p.default
+        if isinstance(d, (int, float)) and d == d                 and 0 < d < timeout_s:
+            timeout_s = float(d)
+        return fetcher(url, timeout_s=timeout_s)
+    return fetcher(url)
+
+
 def _fetch(url: str, fetcher: Any = None) -> str:
-    if fetcher is not None:
-        return fetcher(url)
-    req = urllib.request.Request(url, headers={"User-Agent": _UA})
-    with urllib.request.urlopen(req, timeout=_TIMEOUT) as resp:
-        return resp.read(2_000_000).decode("utf-8", "replace")
+    """One rung fetch under a hard caller deadline.
+
+    Injected fetchers previously had no deadline contract:
+    a hung fetcher inside the main flock held it forever
+    (waiters refused bounded, holder never released). Now
+    the fetch runs in a daemon worker and the caller waits
+    at most _fetch_deadline_s(); on expiry _FetchTimeout
+    names the rung down and the flock is released. The
+    worker inherits a context whose door deadline is the
+    fetch deadline, so a fetcher re-entering septorch on
+    the same store queues only until that instant, never
+    committing long after the caller refused (a commit
+    racing the deadline instant itself remains possible —
+    fetchers must not re-enter the same store, named).
+    Default urllib is wrapped too: its timeout is per
+    socket operation, so a trickling response could hold
+    the flock past _TIMEOUT in total.
+    """
+    timeout_s = _fetch_deadline_s()
+    if timeout_s < 0.05:
+        raise _FetchTimeout(
+            "fetch deadline exhausted before rung call")
+    if not _FETCH_SLOTS.acquire(blocking=False):
+        raise _FetchTimeout(
+            "fetch slots saturated by hung fetchers")
+    box: dict[str, Any] = {}
+    _end = time.monotonic() + timeout_s
+
+    def work():
+        try:
+            if fetcher is not None:
+                box["value"] = _call_fetcher(
+                    fetcher, url, timeout_s)
+            else:
+                req = urllib.request.Request(
+                    url, headers={"User-Agent": _UA})
+                with urllib.request.urlopen(
+                        req, timeout=timeout_s) as resp:
+                    box["value"] = resp.read(
+                        2_000_000).decode("utf-8", "replace")
+        except BaseException as exc:  # re-raised in caller
+            # Non-Exception (SystemExit etc.) must not kill
+            # the caller door at the join point.
+            box["error"] = exc if isinstance(
+                exc, Exception) else RuntimeError(
+                f"fetcher raised {type(exc).__name__}")
+        finally:
+            _FETCH_SLOTS.release()
+
+    ctx = contextvars.copy_context()
+
+    def run():
+        _DOOR_DEADLINE.set(_end)
+        _IN_FETCH.set(True)
+        work()
+        _v = box.get("value")
+        if isinstance(_v, str) and len(_v) > 2_000_000:
+            box.pop("value", None)
+            box["error"] = ValueError(
+                "fetcher response over 2MB cap")
+
+    t = threading.Thread(target=ctx.run, args=(run,),
+                         daemon=True, name="septorch-fetch")
+    try:
+        t.start()
+    except BaseException:
+        _FETCH_SLOTS.release()
+        raise
+    t.join(max(0.0, _end - time.monotonic()))
+    if t.is_alive():
+        raise _FetchTimeout(
+            f"fetcher exceeded {timeout_s:.3g}s deadline")
+    if "error" in box:
+        raise box["error"]
+    return box["value"]
 
 
 def quote(symbol: str, *, fetcher: Any = None,
@@ -5284,6 +5486,13 @@ def bulk_quotes(symbols: Any, *, fetcher: Any = None,
                     "symbols — refused, not truncated")
     rows: dict[str, dict[str, Any]] = {}
     fetched = _iso(_now())
+    # Bulk total deadline when called outside a door:
+    # per-fetch deadlines alone allow ~50 sequential
+    # 12s fetches. Inside a door the door budget governs.
+    _bulk_tok = None
+    if _DOOR_DEADLINE.get() is None:
+        _bulk_tok = _DOOR_DEADLINE.set(
+            time.monotonic() + 60.0)
     crypto = [s for s in syms
               if MARKETS.get(s, ("", ""))[0] == "crypto"]
     if crypto:
@@ -5305,6 +5514,14 @@ def bulk_quotes(symbols: Any, *, fetcher: Any = None,
                         "url": url, "fetched_at": fetched,
                         "as_of": _iso(int(d["closeTime"]) / 1000),
                         "live": True, "real_money": False}
+        except _FetchTimeout:
+            # Group timeout: per-symbol fallback would burn
+            # a fetch slot per symbol and saturate trades.
+            for s in crypto:
+                rows.setdefault(s, _err(
+                    "rung_down",
+                    f"crypto rung for {s} down "
+                    "(_FetchTimeout) — no price invented"))
         except Exception:
             pass  # per-symbol fallback below names each down rung
     fx_by_base: dict[str, list[str]] = {}
@@ -5398,6 +5615,8 @@ def bulk_quotes(symbols: Any, *, fetcher: Any = None,
                 "error_kind": q.get("error_kind"),
                 "error": q["error"]}
     ordered = [rows[s] for s in syms]
+    if _bulk_tok is not None:
+        _DOOR_DEADLINE.reset(_bulk_tok)
     return {"ok": True, "action": "quotes", "quotes": ordered,
             "requested": len(syms),
             "ok_count": sum(1 for r in ordered if r.get("ok")),
@@ -10372,6 +10591,11 @@ def septorch(action: str = "status", *, player: str = "",
     dispatch into callers expecting the err-dict contract.
     Only that named class maps; real bugs still raise.
     """
+    if _IN_FETCH.get():
+        return _err("refused",
+                    "septorch re-entry from inside a "
+                    "fetcher refused; fetchers are pure "
+                    "GETs and must not write the store")
     try:
         with _door_deadline():
                 return _septorch_dispatch(
