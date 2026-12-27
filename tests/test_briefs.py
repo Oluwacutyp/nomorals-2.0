@@ -5,7 +5,9 @@ import tempfile
 import unittest
 
 from nomorals.marketing.briefs import (
-    BriefStore, ContentBrief, control_brief, control_content,
+    BriefStore,
+    control_brief,
+    control_content,
 )
 
 

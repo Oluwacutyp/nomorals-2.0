@@ -26,7 +26,6 @@ from nomorals.agents.partner_runtime import PartnerRuntime
 from nomorals.browser.agent import AgentLoop, Decision, Observation
 from nomorals.browser.challenge import ChallengeSolver
 from nomorals.browser.loop_wiring import (
-    RenderedTabDriver,
     build_wired_agent_loop,
 )
 from nomorals.browser.service import RenderedTabTakeoverAdapter

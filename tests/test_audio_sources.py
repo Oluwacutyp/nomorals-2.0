@@ -871,8 +871,9 @@ class TestResolverWiring:
         # Boomplay is BACK in the chain (browser-backed search,
         # verified live 2026-10-18) after archiveorg, before the
         # metadata-only sources.
-        from nomorals.media import resolver as res_mod
         import inspect
+
+        from nomorals.media import resolver as res_mod
         src = inspect.getsource(res_mod.SourceResolver._resolve_text)
         assert "netnaija-search" in src
         assert "boomplay-search" in src
@@ -886,8 +887,9 @@ class TestResolverWiring:
         assert ao < bp < mb
 
     def test_url_chain_tries_audiomack_first(self):
-        from nomorals.media import resolver as res_mod
         import inspect
+
+        from nomorals.media import resolver as res_mod
         src = inspect.getsource(res_mod.SourceResolver._resolve_url)
         assert src.index('"audiomack"') < src.index('"yt-dlp"')
 

@@ -12,9 +12,9 @@ import time
 import pytest
 
 from nomorals.autonomy import idle as idle_mod
-from nomorals.autonomy import weakness as weak_mod
 from nomorals.autonomy import patterns as pat_mod
 from nomorals.autonomy import presence as pres_mod
+from nomorals.autonomy import weakness as weak_mod
 from nomorals.autonomy.coordinator import IdleCoordinator
 
 

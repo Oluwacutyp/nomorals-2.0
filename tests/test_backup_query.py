@@ -5,8 +5,7 @@ from types import SimpleNamespace
 from nomorals.core.config import Settings
 from nomorals.storage.db import Database
 from nomorals.storage.health import local_backup_manager
-from nomorals.tools.backup import (
-    BACKUP_QUERY_ACTIONS, backup_query, format_backup_query)
+from nomorals.tools.backup import BACKUP_QUERY_ACTIONS, backup_query, format_backup_query
 
 
 def _ctx(tmp_path):

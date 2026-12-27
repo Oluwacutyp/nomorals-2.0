@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import time
 
-import pytest
-
 from nomorals.llm.base import LLMResponse, Message, SamplingParams
 from nomorals.llm.brain import Brain, brain_for, explain_failure
 

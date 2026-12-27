@@ -11,9 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 # ── Tier 0: retrieval spine ────────────────────────────────────────────
-
-from nomorals.retrieval.spine import (
-    Hit, RetrievalSpine, HashEmbedder, mmr_rerank, rrf_fuse)
+from nomorals.retrieval.spine import HashEmbedder, Hit, RetrievalSpine, mmr_rerank, rrf_fuse
 
 
 def test_rrf_fuse_weights():
@@ -101,8 +99,7 @@ def test_continuity_drift_reported_not_assumed():
 
 def test_bible_facade_golden_set():
     """Real StoryBible (untouched bible.py) adapts to engine state."""
-    from nomorals.books.bible import (BibleCharacter, PlotThread,
-                                      StoryBible)
+    from nomorals.books.bible import BibleCharacter, PlotThread, StoryBible
     bible = StoryBible(
         story_slug="golden", title="Golden",
         characters=[BibleCharacter(name="Mara", role="protagonist"),
@@ -251,9 +248,16 @@ def test_coherence_dead_speaks():
 # ── Tier 3: publishing extras ──────────────────────────────────────────
 
 from nomorals.books.publish_ext import (
-    ARCProgram, BookMetadata, SeriesManager, attribution_label,
-    blurb, build_cover_brief, build_cover_prompt, generate_cover,
-    release_notification)
+    ARCProgram,
+    BookMetadata,
+    SeriesManager,
+    attribution_label,
+    blurb,
+    build_cover_brief,
+    build_cover_prompt,
+    generate_cover,
+    release_notification,
+)
 
 
 def test_publish_ext_cover_blurb_metadata():
@@ -295,8 +299,12 @@ def test_publish_ext_arc_series_release(tmp_path):
 # ── Tier 3: reader continuity ──────────────────────────────────────────
 
 from nomorals.books.reader_continuity import (
-    catch_up_digest, chapter_summary, extractive_summary,
-    group_by_series, return_after_break)
+    catch_up_digest,
+    chapter_summary,
+    extractive_summary,
+    group_by_series,
+    return_after_break,
+)
 
 
 def test_reader_continuity(tmp_path):
@@ -338,9 +346,14 @@ def test_reader_continuity(tmp_path):
 # ── Tier 2: tradition packs ────────────────────────────────────────────
 
 from nomorals.wisdom.traditions import (
-    RestrictedCorpusError, check_ingest, corpus_coverage, nigeria_pack,
-    pack_by_id)
-from nomorals.wisdom.traditions import PackText, all_packs
+    PackText,
+    RestrictedCorpusError,
+    all_packs,
+    check_ingest,
+    corpus_coverage,
+    nigeria_pack,
+    pack_by_id,
+)
 
 
 def test_tradition_packs_nigeria_first():
@@ -371,8 +384,7 @@ def test_corpus_coverage_measurable():
 # ── Tier 2: disagreements + lineage ────────────────────────────────────
 
 from nomorals.wisdom.disagreements import DisagreementMap, Position
-from nomorals.wisdom.lineage import (LineageEdge, LineageGraph,
-                                     LineageNode)
+from nomorals.wisdom.lineage import LineageEdge, LineageGraph, LineageNode
 
 
 def test_disagreements_never_averaged():
@@ -439,8 +451,12 @@ def test_lineage_graph():
 # ── Tier 3: oral ingest ────────────────────────────────────────────────
 
 from nomorals.wisdom.oral import (
-    MissingTranscriberError, OralIngest, PermissionRecord, align_words,
-    split_turns)
+    MissingTranscriberError,
+    OralIngest,
+    PermissionRecord,
+    align_words,
+    split_turns,
+)
 
 
 def test_oral_pipeline(tmp_path):
@@ -472,8 +488,7 @@ def test_oral_pipeline(tmp_path):
 
 # ── Tier 3: practice memory ────────────────────────────────────────────
 
-from nomorals.wisdom.practice_memory import (
-    MissingSourceError, PracticeMemory)
+from nomorals.wisdom.practice_memory import MissingSourceError, PracticeMemory
 
 
 def test_practice_memory_sm2(tmp_path):

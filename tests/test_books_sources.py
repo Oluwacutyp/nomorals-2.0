@@ -15,11 +15,15 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 
 from nomorals.books import sources
 from nomorals.books.sources import (
-    ADAPTERS, FreeWebNovelAdapter, GenericAdapter, NovelFullAdapter,
-    PandaNovelAdapter, RoyalRoadAdapter, SourceBlocked, adapter_for_url,
+    ADAPTERS,
+    FreeWebNovelAdapter,
+    GenericAdapter,
+    NovelFullAdapter,
+    PandaNovelAdapter,
+    RoyalRoadAdapter,
+    adapter_for_url,
 )
 from nomorals.tools.browser import parse_html
-
 
 FWN_CHAPTER = """<html><head><title>Ch 36 | Free Web Novel</title></head><body>
 <div class="main"><div class="txt "><div id="article">

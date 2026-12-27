@@ -17,7 +17,6 @@ registered + timed task booked under the queue id, no KeyError.
 """
 
 import os
-import tempfile
 
 import pytest
 

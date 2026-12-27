@@ -13,7 +13,6 @@ import builtins
 import io
 from unittest import mock
 
-import numpy as np
 from PIL import Image
 
 from nomorals.browser import failures as browser_failures

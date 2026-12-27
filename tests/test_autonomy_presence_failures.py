@@ -32,11 +32,11 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
-from nomorals.core import failure_store as fs
 from nomorals.autonomy import failures as pf
-from nomorals.autonomy import presence as pr
-from nomorals.autonomy import patterns as _patterns
 from nomorals.autonomy import idle as _idle
+from nomorals.autonomy import patterns as _patterns
+from nomorals.autonomy import presence as pr
+from nomorals.core import failure_store as fs
 from nomorals.core.events import global_bus
 
 

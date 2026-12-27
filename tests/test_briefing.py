@@ -312,7 +312,7 @@ class RepoSectionTests(unittest.TestCase):
         self.ctx, self.tmp = make_ctx(self)
 
     def test_repo_watcher_alerts_become_section(self):
-        from nomorals.agents.watchers import WatcherStore, Watcher
+        from nomorals.agents.watchers import Watcher, WatcherStore
         from nomorals.core.ids import new_id
         store = WatcherStore(self.ctx.db)
         w = store.create(Watcher(id=new_id(), name="my repo", kind="repo",
@@ -354,8 +354,7 @@ class MarketsProtocolTests(unittest.TestCase):
     for Prompt 04) — no parallel protocol."""
 
     def test_shared_protocol_imported(self):
-        from nomorals.integrations.sentinel_bridge import (
-            MarketDataProvider as Shared)
+        from nomorals.integrations.sentinel_bridge import MarketDataProvider as Shared
         self.assertIs(mb.MarketDataProvider, Shared)
 
     def test_coingecko_provider_implements_protocol(self):

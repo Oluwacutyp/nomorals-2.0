@@ -90,7 +90,6 @@ class SmsWatchPersistenceTests(unittest.TestCase):
         self.fail(f"watch {watch_id} never reached {want}")
 
     def test_async_persists_watch_and_finishes(self):
-        from nomorals.agents.trial.flow import TrialFlow
         flow = self._flow()
         self._stash(_NUMBER_A)
         with mock.patch("nomorals.accounts.temp_sms.wait_code",

@@ -21,7 +21,6 @@ import wave
 from nomorals.audio.fingerprint import has_numpy
 from nomorals.audio.soundscapes.engine import (
     BAND_FREQS,
-    MAX_DURATION_S,
     SR,
     animate_sliders,
     apply_eq,

@@ -16,7 +16,6 @@ from unittest import mock
 from nomorals.browser.service import BrowserError, BrowserService
 from nomorals.tools.browser import BrowserSession, parse_html
 
-
 # ── raw tab: select/check on the parsed DOM ──────────────────────────────────
 
 FORM_HTML = """

@@ -17,8 +17,8 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 
 from nomorals.books.library import Library, LibraryError, split_chapters
 from nomorals.cmdline.commands.books import _cmd_books
-from nomorals.documents.parsers import parse_bytes
 from nomorals.documents.errors import DocumentError
+from nomorals.documents.parsers import parse_bytes
 from nomorals.search.sources import BooksAdapter
 
 

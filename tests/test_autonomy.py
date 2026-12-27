@@ -6,9 +6,9 @@ import time
 import pytest
 
 from nomorals.autonomy import idle as _idle
-from nomorals.autonomy import weakness as _weakness
 from nomorals.autonomy import patterns as _patterns
 from nomorals.autonomy import presence as _presence
+from nomorals.autonomy import weakness as _weakness
 
 
 @pytest.fixture
@@ -26,7 +26,6 @@ class TestIdle:
         assert time.time() - ts < 5
 
     def test_monitor_detects_idle(self, db, tmp_path):
-        import pathlib
         # Simulate old activity by writing directly.
         _idle.ensure_schema(db)
         old = time.time() - 3600

@@ -31,7 +31,6 @@ from nomorals.browser import (
 from nomorals.browser.daemon import _handle_op, _handle_pacing_op
 from nomorals.browser.pacing import pacing_from_env
 
-
 # ── fake playwright page ───────────────────────────────────────────────────
 # Dispatches on JS content the same way the real page would execute it:
 # resolver ("offsetParent"), marker clear ("removeAttribute"), JS setter

@@ -13,10 +13,8 @@ from __future__ import annotations
 
 import contextlib
 import json
-import os
 import tempfile
 import time
-from typing import Any
 
 import pytest
 
@@ -31,7 +29,6 @@ from nomorals.browser.user_sessions import (
     CONTROL_OWNER,
     UserSessionStore,
 )
-
 
 # -- the store ---------------------------------------------------------------
 
@@ -339,8 +336,7 @@ def runtime():
     from nomorals.agents.context import build_context
     from nomorals.agents.partner_runtime import PartnerRuntime
     from nomorals.core.config import load_settings
-    from nomorals.social.chat.base import (
-        ChatAdapter, ChatKind, ChatMessage, ChatRef, SendResult)
+    from nomorals.social.chat.base import ChatAdapter, SendResult
     from nomorals.social.chat.gateway import ChatGateway
 
     class FakeTelegramAdapter(ChatAdapter):
@@ -414,8 +410,7 @@ def runtime():
 
 
 def _owner_msg(text="/browser start https://example.test/"):
-    from nomorals.social.chat.base import (
-        ChatKind, ChatMessage, ChatRef)
+    from nomorals.social.chat.base import ChatKind, ChatMessage, ChatRef
     return ChatMessage(
         chat=ChatRef(platform="telegram", chat_id="111",
                      kind=ChatKind.DM),
@@ -424,8 +419,7 @@ def _owner_msg(text="/browser start https://example.test/"):
 
 
 def _stranger_msg(text="/browser start https://example.test/"):
-    from nomorals.social.chat.base import (
-        ChatKind, ChatMessage, ChatRef)
+    from nomorals.social.chat.base import ChatKind, ChatMessage, ChatRef
     return ChatMessage(
         chat=ChatRef(platform="telegram", chat_id="999",
                      kind=ChatKind.DM),
@@ -593,8 +587,7 @@ def test_store_proxy_and_browser(tmp_path):
 
 
 def test_engine_probes_are_honest(monkeypatch):
-    from nomorals.browser.engines import (
-        ENGINE_NAMES, describe_engines, probe_engine)
+    from nomorals.browser.engines import ENGINE_NAMES, describe_engines, probe_engine
 
     assert set(ENGINE_NAMES) == {"chromium", "devon", "adspower",
                                  "dolphin", "octo", "kameleo",

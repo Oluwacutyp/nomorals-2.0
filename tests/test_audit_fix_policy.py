@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import json
 import pathlib
-import sqlite3
 import tempfile
 import unittest
 
@@ -41,7 +40,6 @@ from nomorals.core.policy import (
     PROGRESSION_GRANTABLE,
     ROLE_PRESETS,
     Capability,
-    CapabilitySet,
     ExplicitOverride,
     Policy,
     PolicyAuditLog,

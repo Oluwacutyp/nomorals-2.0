@@ -140,6 +140,7 @@ class TestSynth(unittest.TestCase):
 
     def test_wav_readable(self):
         import io
+
         from nomorals.core.midi import NoteEvent
         from nomorals.media.synth import render_wav
         parts = {"melody": [NoteEvent(69, 0, 2)], "chords": [],
@@ -165,7 +166,7 @@ class TestSynth(unittest.TestCase):
 
 class TestSongArtifacts(unittest.TestCase):
     def test_score_markdown_is_lead_sheet(self):
-        from nomorals.media.music import Song, Section
+        from nomorals.media.music import Section, Song
         song = Song(title="Test Song", style="pop", topic="test", key="C",
                     mode="major", tempo=120,
                     sections=[Section("verse", 4, chords=("I", "V"),

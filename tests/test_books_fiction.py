@@ -16,7 +16,11 @@ from types import SimpleNamespace
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from nomorals.books.fiction import (
-    ENGINES, FictionWriter, StoryState, engine_for, weave_wisdom,
+    ENGINES,
+    FictionWriter,
+    StoryState,
+    engine_for,
+    weave_wisdom,
 )
 
 

@@ -105,8 +105,6 @@ class SchedulerMessageTests(unittest.TestCase):
 class SpotifyRefreshTests(unittest.TestCase):
     def _connected(self):
         import json
-        import urllib.parse
-        from unittest import mock as _mock
 
         from nomorals.accounts.vault import CredentialVault
         from nomorals.connectors.spotify import SpotifyConnector
@@ -279,7 +277,6 @@ class TrialTempSmsTests(unittest.TestCase):
         import json as _json
 
         from nomorals.accounts.creator import AccountCreator
-        from nomorals.agents.trial.flow import TrialFlow
 
         flow = self._flow()
         flow.db.execute(

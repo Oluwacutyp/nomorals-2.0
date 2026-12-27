@@ -18,7 +18,6 @@ import time
 
 from nomorals.browser.profiles import BrowserProfile
 
-
 # ---------------------------------------------------------------- 160
 
 def test_masked_proxy_healthy_hides_password():

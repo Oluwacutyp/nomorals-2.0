@@ -35,7 +35,6 @@ Verdict notes (full grounds in the tail-44 SURVEY.md):
 - 139: press_key failure -> False; consumers discard the bool
   by design and let the settle re-read decide the solve.
 """
-import sys
 
 
 from nomorals.agents import failures as ag_fail

@@ -419,7 +419,7 @@ def test_fixed_score_virality_returns_live_score_not_neutral():
 
 
 def test_converted_save_draft_records_and_never_raises():
-    from nomorals.marketing.briefs import BriefStore, BriefDraft
+    from nomorals.marketing.briefs import BriefDraft, BriefStore
     store = BriefStore(":memory:")
 
     class ExecuteFails:
