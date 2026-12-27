@@ -48,8 +48,10 @@ def test_phone_jid_and_explicit_still_link(tmp_path):
     assert human.identities[0].phone == "2348012345678"
     assert human.identities[0].phone_source == "whatsapp_jid"
     # explicit international contact share links
-    tg = store.register("telegram", "424242",
-                        phone="+234 801 234 5678")
+    tg = store.register(
+        "telegram", "424242",
+        phone="+234 801 234 5678",
+        phone_provenance="explicit_contact_share")
     assert tg.person_id == human.person_id
     # bare phone= claim is discarded, never stored/merged
     bare = store.register("telegram", "555555",
@@ -73,12 +75,16 @@ def test_legacy_poison_scrubbed_on_load(tmp_path):
     store = _store(tmp_path)
     ghost = store.find("whatsapp", "2348012345678@lid")
     assert ghost.identities[0].phone == ""
-    # the real owner's explicit number still resolves, and a
-    # fresh phone-JID sighting joins Ada, never the LID ghost
-    assert store.find_by_phone("2348012345678").person_id == "p2"
+    # legacy explicit is tier 0 (channel unknown, may
+    # have been member-typed): it neither resolves nor
+    # absorbs a fresh phone-JID sighting until
+    # re-attested contact-share/operator
+    assert store.find_by_phone("2348012345678") is None
     joined = store.register(
         "whatsapp", "2348012345678@s.whatsapp.net")
-    assert joined.person_id == "p2"
+    assert joined.person_id not in ("p1", "p2")
+    assert store.find_by_phone(
+        "2348012345678").person_id == joined.person_id
 
 
 def test_bridge_attested_mapping(tmp_path):

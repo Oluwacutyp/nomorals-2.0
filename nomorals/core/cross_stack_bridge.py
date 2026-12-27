@@ -40,6 +40,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import threading
 from typing import Any
 
 __all__ = [
@@ -54,10 +55,82 @@ __all__ = [
     "bridge_op_scope",
     "bridge_receipt",
     "verify_bridge_receipt",
+    "PHONE_PROVENANCES",
+    "EXPLICIT_PHONE_PROVENANCES",
+    "BRIDGE_ATTESTORS",
+    "phone_provenance_tier",
+    "normalize_explicit_phone_provenance",
+    "LidMappingCoordinator",
 ]
 
 BRIDGE_STACKS = frozenset(
     {"septorch", "devon_agent", "gang", "guild"})
+#: Closed phone-provenance vocabulary, shared by every
+#: identity store.  A phone key is only as trustworthy as
+#: the channel it arrived on:
+#:   whatsapp_jid               tier 2 platform-derived
+#:   explicit_contact_share     tier 1 platform contact-share
+#:   explicit_operator_asserted tier 1 operator/integrator
+#:   explicit                   tier 0 LEGACY stored rows
+#:                              only (pre-enum, channel
+#:                              unknown — may have been
+#:                              member-typed, so it never
+#:                              absorbs/resolves until
+#:                              re-attested contact-share/
+#:                              operator); new writes never
+#:                              mint it
+#:   explicit_member_typed      tier 0 claim only: stored
+#:                              for the claimant, never
+#:                              absorbs / resolves / pre-claims
+#:   ""                         tier 0 legacy unlabelled
+PHONE_PROVENANCES = frozenset({
+    "whatsapp_jid", "explicit_contact_share",
+    "explicit_operator_asserted", "explicit",
+    "explicit_member_typed", ""})
+EXPLICIT_PHONE_PROVENANCES = frozenset({
+    "explicit_contact_share",
+    "explicit_operator_asserted",
+    "explicit_member_typed"})
+_PHONE_TIERS = {"whatsapp_jid": 2,
+                "explicit_contact_share": 1,
+                "explicit_operator_asserted": 1,
+                "explicit": 0,
+                "explicit_member_typed": 0, "": 0}
+#: Who may attest a bare/JID/LID bridge mapping.  Closed
+#: enum, never caller free text.
+BRIDGE_ATTESTORS = frozenset({
+    "baileys-lid-mapping", "adapter-pn", "operator",
+    "owner-confirmed"})
+
+
+def phone_provenance_tier(source: Any) -> int:
+    """Trust tier of a stored provenance; unknown/forged
+    labels tier 0 (never trusted)."""
+    return _PHONE_TIERS.get(str(source or ""), 0)
+
+
+def normalize_explicit_phone_provenance(
+        value: Any) -> str:
+    """Provenance for a NEW caller-supplied ``phone=``.
+
+    ``""``/omitted and the legacy bare ``explicit`` both
+    downgrade to ``explicit_member_typed``: a new claim
+    that does not name its verified channel is a typed
+    claim, whatever the caller hoped.  ``whatsapp_jid``
+    can never be asserted through ``phone=`` (platform
+    trust is derived from the surface itself, never
+    string shape) and unknown labels refuse (``""`` =
+    discard the phone, fail closed).  Provenance is an
+    integrator assertion about the CHANNEL — it must
+    never be parsed from member-supplied content."""
+    text = str(value or "").strip()
+    if text in ("", "explicit"):
+        return "explicit_member_typed"
+    if text in EXPLICIT_PHONE_PROVENANCES:
+        return text
+    return ""
+
+
 BRIDGE_BASES = frozenset({
     "registry_m", "operator_attested", "roster_claim",
     "tenant_link", "local_only"})
@@ -421,3 +494,248 @@ def verify_bridge_receipt(envelope: Any, *,
             "stack": envelope["stack"],
             "basis": envelope["basis"],
             "cross_stack": bool(envelope.get("cross_stack"))}
+
+
+class LidMappingCoordinator:
+    """One adapter lid-mapping door over BOTH identity
+    stores (PersonIdentityStore + MemberRegistry).
+
+    The two bridge doors must never diverge silently: a
+    mapping applied to one store and refused by the other
+    leaves person_id and m_ telling different truths.
+    So: preflight BOTH stores with ``dry_run`` first —
+    either refusal applies NEITHER — then apply both.
+    A race between preflight and apply can still split
+    them; that returns ``diverged: True`` naming which
+    side applied, and replaying the same attested
+    mapping converges (already-joined side is a no-op,
+    the other side merges).  Kinds only in results —
+    LID/phone digits never echoed.
+
+    ``register_missing`` is for the adapter that itself
+    observed both surfaces (Baileys lid-mapping /
+    senderPn): identity-only surfaces are fed first
+    (registry first, so an opt-out stops before the
+    IdentityStore mints), then the bridge runs.  It is
+    refused for operator/owner attestors — they attest
+    mappings between known surfaces, they do not mint.
+    """
+
+    _apply_lock = threading.Lock()
+
+    def __init__(self, identity_store: Any = None,
+                 registry: Any = None, *,
+                 allow_single_store: bool = False) -> None:
+        self.identity_store = identity_store
+        self.registry = registry
+        self.allow_single_store = allow_single_store
+
+    def apply(self, first_id: Any, second_id: Any, *,
+              attestor: str, signal: str = "",
+              register_missing: bool = False,
+              ) -> dict[str, Any]:
+        with self._apply_lock:
+            return self._apply_locked(
+                first_id, second_id, attestor=attestor,
+                signal=signal,
+                register_missing=register_missing)
+
+    def _apply_locked(self, first_id: Any,
+                      second_id: Any, *,
+                      attestor: str, signal: str = "",
+                      register_missing: bool = False,
+                      ) -> dict[str, Any]:
+        attestor = str(attestor or "").strip()
+        # Signal is persisted in audit trails: strip
+        # phone/LID-shaped digit runs, never persist them.
+        signal = re.sub(r"\+?\d[\d\s().-]{6,}\d",
+                        "[digits redacted]",
+                        str(signal or ""))[:200]
+        if attestor not in BRIDGE_ATTESTORS:
+            return {"ok": False,
+                    "error": "attestor_not_allowlisted"}
+        if self.identity_store is None \
+                and self.registry is None:
+            return {"ok": False, "error": "no_store_bound"}
+        if (self.identity_store is None
+                or self.registry is None) \
+                and not self.allow_single_store:
+            # One-sided truth is divergence, not success.
+            return {"ok": False,
+                    "error": "unbound_store",
+                    "bound": "registry"
+                    if self.registry is not None
+                    else "identity_store",
+                    "diverged": True, "applied": []}
+        sides = [canon_surface_id("whatsapp", str(x or ""))
+                 for x in (first_id, second_id)]
+        # Pin survivor order regardless of argument
+        # order: phone_jid, then bare, then lid.
+        _rank = {"phone_jid": 0, "bare": 1, "lid": 2}
+        sides.sort(key=lambda s: _rank.get(
+            whatsapp_id_kind(s), 3))
+        if register_missing:
+            if attestor not in ("baileys-lid-mapping",
+                                "adapter-pn"):
+                return {"ok": False, "error":
+                        "register_missing_adapter_only"}
+            fed = self._register_missing(sides)
+            if not fed.get("ok"):
+                return fed
+        # Preflight both: a refusal anywhere applies
+        # nowhere (no divergence by design).
+        pre: dict[str, Any] = {}
+        for name, store in (
+                ("registry", self.registry),
+                ("identity_store", self.identity_store)):
+            if store is None:
+                continue
+            try:
+                out = store.bridge_whatsapp_surfaces(
+                    sides[0], sides[1], attestor=attestor,
+                    **({"reason": signal}
+                       if name == "registry"
+                       else {"signal": signal}),
+                    dry_run=True)
+            except Exception:  # noqa: BLE001
+                out = {"ok": False,
+                       "error": "store_raised"}
+            pre[name] = out
+            if not out.get("ok"):
+                return {"ok": False,
+                        "error": "preflight_refused",
+                        "refused_by": name,
+                        "store_error": out.get("error", ""),
+                        "applied": [],
+                        "diverged": False}
+        applied: list[str] = []
+        results: dict[str, Any] = {}
+        for name, store in (
+                ("registry", self.registry),
+                ("identity_store", self.identity_store)):
+            if store is None:
+                continue
+            try:
+                out = store.bridge_whatsapp_surfaces(
+                    sides[0], sides[1], attestor=attestor,
+                    **({"reason": signal}
+                       if name == "registry"
+                       else {"signal": signal}))
+            except Exception:  # noqa: BLE001
+                out = {"ok": False,
+                       "error": "store_raised"}
+            results[name] = out
+            if not out.get("ok"):
+                # Preflight passed but apply refused (race
+                # / store changed under us).  Name the
+                # divergence; replay converges.
+                return {"ok": False,
+                        "error": "apply_refused",
+                        "refused_by": name,
+                        "store_error": out.get("error", ""),
+                        "applied": applied,
+                        "diverged": bool(applied),
+                        "diverged_blocked": out.get(
+                            "error") in (
+                            "quarantined_split_review",
+                            "bridge_opted_out",
+                            "bridge_phone_conflict",
+                            "bridge_owner_conflict"),
+                        "replay_converges": out.get(
+                            "error") not in (
+                            "quarantined_split_review",
+                            "bridge_opted_out",
+                            "bridge_phone_conflict",
+                            "bridge_owner_conflict")}
+            applied.append(name)
+        kinds = (results.get("registry")
+                 or results.get("identity_store")
+                 or {}).get("kinds", [])
+        return {"ok": True, "applied": applied,
+                "diverged": False,
+                "merged": {k: bool(v.get("merged"))
+                           for k, v in results.items()},
+                "already_joined": {
+                    k: bool(v.get("already_joined"))
+                    for k, v in results.items()},
+                "canonical_id": (results.get("registry")
+                                 or {}).get(
+                                     "canonical_id", ""),
+                "person_id": (results.get("identity_store")
+                              or {}).get("person_id", ""),
+                "kinds": kinds,
+                "basis": "bridge_attested",
+                "attestor": attestor}
+
+    def _register_missing(
+            self, sides: list) -> dict[str, Any]:
+        # Registry first: opt-out / refusal there stops
+        # before IdentityStore mints a person.
+        if self.registry is not None:
+            for sid in sides:
+                if whatsapp_id_kind(sid) not in (
+                        "phone_jid", "lid", "bare"):
+                    return {"ok": False, "error":
+                            "surface_kind_refused:"
+                            + whatsapp_id_kind(sid)}
+                out = self.registry.observe_surface(
+                    "whatsapp", sid,
+                    phone_dedupe=False)
+                if not (isinstance(out, dict)
+                        and out.get("fed")):
+                    return {"ok": False, "error":
+                            "register_refused_registry",
+                            "opted_out": bool(
+                                isinstance(out, dict)
+                                and out.get("opted_out"))}
+        if self.identity_store is not None:
+            for sid in sides:
+                self.identity_store.register(
+                    "whatsapp", sid,
+                    phone_absorb=False)
+        return {"ok": True}
+
+    def apply_event(self, event: Any, *,
+                    register_missing: bool = True,
+                    ) -> dict[str, Any]:
+        """Baileys-shaped lid-mapping event door.
+
+        Closed key extraction (lid / lid_jid /
+        remoteJidAlt for the LID side; pn / phone_jid /
+        senderPn / sender_pn for the phone side); the
+        attestor is fixed to the adapter that produced
+        the event, never read from the payload.  This is
+        an adapter-internal door — event dicts must come
+        from the adapter, never from member content."""
+        if not isinstance(event, dict):
+            return {"ok": False, "error": "event_not_mapping"}
+        lid = ""
+        for key in ("lid", "lid_jid", "remoteJidAlt",
+                    "lidJid"):
+            if event.get(key):
+                lid = str(event[key])
+                break
+        pn = ""
+        for key in ("pn", "phone_jid", "senderPn",
+                    "sender_pn", "pn_jid", "remoteJid"):
+            if event.get(key):
+                pn = str(event[key])
+                break
+        if not lid or not pn:
+            return {"ok": False,
+                    "error": "lid_mapping_fields_missing",
+                    "has_lid": bool(lid),
+                    "has_pn": bool(pn)}
+        if whatsapp_id_kind(
+                canon_surface_id("whatsapp", lid)) != "lid":
+            return {"ok": False,
+                    "error": "lid_side_not_lid"}
+        if whatsapp_id_kind(
+                canon_surface_id("whatsapp", pn)) \
+                not in ("phone_jid", "bare"):
+            return {"ok": False,
+                    "error": "pn_side_not_phone"}
+        return self.apply(
+            lid, pn, attestor="baileys-lid-mapping",
+            signal="adapter lid-mapping event",
+            register_missing=register_missing)

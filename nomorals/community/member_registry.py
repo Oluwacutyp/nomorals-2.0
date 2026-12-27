@@ -107,6 +107,9 @@ from typing import Any, Callable, Iterable, Mapping, Protocol
 from ..core.cross_stack_bridge import (
     canon_platform as _bridge_canon_platform,
     canon_surface_id as _canon_surface_id,
+    normalize_explicit_phone_provenance
+    as _normalize_phone_provenance,
+    phone_provenance_tier as _phone_tier,
     whatsapp_id_kind as _whatsapp_id_kind)
 
 __all__ = [
@@ -688,6 +691,11 @@ def _row_fields(row: Mapping[str, Any]) -> dict[str, Any]:
         "role": role,
         "status": str(row.get("status") or "").lower(),
         "phone": row.get("phone") or "",
+        # Provenance is NEVER read from a row/event
+        # payload (member-influenced dicts could assert
+        # contact-share): only the integrator code path
+        # sets it via the explicit parameter doors.
+        "phone_provenance": "",
         "was_online": _ts(row.get("was_online")
                           or row.get("account_last_seen_at")),
         "status_kind": str(row.get("status_kind")
@@ -748,10 +756,22 @@ def _canon_group_key(group_key: Any) -> str:
 #: phone key carries its source; '' on a present HMAC means a
 #: legacy row written before provenance existed (labelled, never
 #: silently upgraded to a trusted source).
-PHONE_SOURCES = ("explicit", "whatsapp_jid")
+PHONE_SOURCES = (
+    "whatsapp_jid", "explicit_contact_share",
+    "explicit_operator_asserted", "explicit",
+    "explicit_member_typed", "")
 _PHONE_SOURCE_LABELS = {
-    "explicit": "caller-supplied phone (HMAC only)",
     "whatsapp_jid": "derived from WhatsApp phone JID",
+    "explicit_contact_share":
+        "explicit contact-share, integrator-asserted "
+        "(ownership unverified, HMAC only)",
+    "explicit_operator_asserted":
+        "explicit operator-asserted (HMAC only)",
+    "explicit": "legacy explicit, channel unknown, "
+                "untrusted until re-attested (HMAC only)",
+    "explicit_member_typed":
+        "explicit member-typed claim, unverified "
+        "(HMAC only)",
     "": "legacy_unlabelled",
 }
 
@@ -763,6 +783,8 @@ def mask_surface_id(platform: Any, user_id: Any) -> str:
     text = str(user_id or "")
     if text.endswith(("@s.whatsapp.net", "@c.us")):
         return "[phone hidden]@s.whatsapp.net"
+    if text.lower().endswith("@lid"):
+        return "[lid hidden]@lid"
     if _canon_platform(platform) == "whatsapp" \
             and is_phone_shaped(text):
         return "[phone hidden]"
@@ -944,6 +966,7 @@ class MemberRegistry:
             try:
                 self._migrate_group_keys()
                 self._migrate_surface_spellings()
+                self._scrub_forged_identity_phone_labels()
             except Exception:
                 self._db.rollback()
                 raise
@@ -1142,6 +1165,30 @@ class MemberRegistry:
                         f"UPDATE {table} SET group_key=?"
                         " WHERE group_key=?",
                         (canon, row[0]))
+
+    def _scrub_forged_identity_phone_labels(self) -> None:
+        """identities-row whatsapp_jid provenance is true
+        only when that canonical owns the matching phone
+        JID surface with the same HMAC; forged labels
+        downgrade to legacy-unlabelled (tier 0)."""
+        for _r in self._db.execute(
+                "SELECT canonical_id, phone_hmac FROM"
+                " identities WHERE phone_source="
+                "'whatsapp_jid' AND phone_hmac<>''"
+                ).fetchall():
+            _ok = self._db.execute(
+                "SELECT 1 FROM identity_surfaces WHERE"
+                " canonical_id=? AND phone_hmac=? AND"
+                " platform='whatsapp' AND"
+                " surface_user_id LIKE '%@s.whatsapp.net'"
+                " LIMIT 1",
+                (_r["canonical_id"],
+                 _r["phone_hmac"])).fetchone()
+            if not _ok:
+                self._db.execute(
+                    "UPDATE identities SET phone_source=''"
+                    " WHERE canonical_id=?",
+                    (_r["canonical_id"],))
 
     def _migrate_surface_spellings(self) -> None:
         """Fold pre-canon identity_surfaces rows onto the
@@ -1421,7 +1468,10 @@ class MemberRegistry:
 
     def _resolve_identity(self, *, platform: str, user_id: str,
                           name: str = "", username: str = "",
-                          phone: Any = "", is_bot: bool = False,
+                          phone: Any = "",
+                          phone_provenance: str = "",
+                          phone_dedupe: bool = True,
+                          is_bot: bool = False,
                           deleted: bool = False,
                           at: float | None = None) -> str:
         """Canonical id for a surface sighting, creating / linking
@@ -1448,8 +1498,18 @@ class MemberRegistry:
             user_id, platform_jid=True) if (
             platform == "whatsapp" and user_id.endswith(
                 "@s.whatsapp.net")) else ""
+        if "@" in str(phone or ""):
+            phone = ""  # JID-shaped phone= never launders
         phone_h = self._phone_hmac(phone)
-        phone_source = "explicit" if phone_h else ""
+        # New explicit claims name their channel or are
+        # member-typed claims (tier 0: stored for the
+        # claimant, never absorbs/resolves/pre-claims).
+        # whatsapp_jid asserted via phone= / unknown
+        # labels discard the phone fail-closed.
+        phone_source = _normalize_phone_provenance(
+            phone_provenance) if phone_h else ""
+        if phone_h and not phone_source:
+            phone_h = ""
         if jid_h:
             # The surface's own JID number wins; a conflicting
             # caller-supplied number is discarded, never stored
@@ -1466,19 +1526,46 @@ class MemberRegistry:
                     str(row["canonical_id"]))
         phone_owner, phone_owner_tier, phone_ambiguous = \
             self._phone_owner(phone_h)
+        # Label-only upgrade: this canonical already
+        # stores THIS HMAC (e.g. member-typed claim now
+        # contact-shared).  Keeping phone_h duplicates
+        # nothing — it only lets the tier CASE upgrade
+        # the label — so owner/ambiguity conflicts with
+        # OTHER canonicals do not discard it.
+        _label_upgrade = bool(
+            canonical and phone_h and self._db.execute(
+                "SELECT 1 FROM identities WHERE"
+                " canonical_id=? AND phone_hmac=?"
+                " UNION ALL SELECT 1 FROM"
+                " identity_surfaces WHERE"
+                " canonical_id=? AND phone_hmac=?"
+                " LIMIT 1",
+                (canonical, phone_h,
+                 canonical, phone_h)).fetchone())
         if phone_ambiguous and not canonical:
             # Ambiguous owners never absorb; a WhatsApp
-            # surface still registers with its own key, a
-            # caller-supplied claim is discarded.
-            if phone_source != "whatsapp_jid":
+            # surface still registers with its own key.
+            # Tier-0 ambiguity never vetoes a tier>=1
+            # claim storing alongside (lookups prefer
+            # the labelled tier).
+            if phone_source != "whatsapp_jid" and not (
+                    phone_owner_tier == 0
+                    and _phone_tier(phone_source) >= 1):
                 phone_h, phone_source = "", ""
         elif phone_ambiguous and canonical \
-                and phone_source != "whatsapp_jid":
+                and phone_source != "whatsapp_jid" \
+                and not _label_upgrade \
+                and not (phone_owner_tier == 0
+                         and _phone_tier(phone_source)
+                         >= 1):
+            # Ambiguous tier-0 claims never veto a
+            # tier>=1 claim (typed never blocks).
             phone_h, phone_source = "", ""
         if phone_owner and canonical \
                 and phone_owner != canonical:
-            if phone_owner_tier >= 1 \
-                    or phone_source != "whatsapp_jid":
+            if (phone_owner_tier >= 1
+                    or _phone_tier(phone_source) == 0) \
+                    and not _label_upgrade:
                 # Phone already bound to another live person:
                 # never duplicate the HMAC onto this
                 # identity/surface.  A legacy-unlabelled owner
@@ -1493,13 +1580,14 @@ class MemberRegistry:
             # sources.
         elif phone_owner and not canonical:
             if phone_source == "whatsapp_jid" \
-                    and phone_owner_tier >= 1:
-                # Labelled claim (JID-derived, or explicit
-                # integrator-asserted at registration):
-                # phone dedupe across surfaces is the design.
-                # Integrators must only pass phone= they
-                # verified (platform contact share), never a
-                # member-typed claim — see report residual.
+                    and phone_owner_tier >= 1 \
+                    and phone_dedupe:
+                # Platform-derived claim dedupes onto a
+                # labelled owner.  A member-typed claim
+                # (tier 0) can never be that owner: it
+                # neither absorbs this surface nor blocks
+                # it — the trusted HMAC stores here and
+                # lookups prefer the labelled tier.
                 canonical = phone_owner
             elif phone_source == "whatsapp_jid":
                 # Legacy-unlabelled match only: never absorb
@@ -1514,6 +1602,17 @@ class MemberRegistry:
                 # absorb another person's identity.  The new
                 # surface registers as itself, phone unstored;
                 # joining needs the confirmed merge path.
+                phone_h, phone_source = "", ""
+        if canonical and phone_h and not _label_upgrade:
+            _existing_h = self._db.execute(
+                "SELECT phone_hmac FROM identities"
+                " WHERE canonical_id=?",
+                (canonical,)).fetchone()
+            if _existing_h and _existing_h["phone_hmac"] \
+                    and _existing_h["phone_hmac"] != phone_h:
+                # One canonical, one phone key: a
+                # different number never splits identity
+                # vs surface rows.
                 phone_h, phone_source = "", ""
         if not canonical:
             canonical = "m_" + secrets.token_hex(8)
@@ -1546,9 +1645,17 @@ class MemberRegistry:
                 " phone_hmac=CASE WHEN phone_hmac='' THEN ?"
                 " ELSE phone_hmac END,"
                 " phone_source=CASE WHEN phone_hmac='' THEN ?"
-                " WHEN phone_hmac=? AND ?='whatsapp_jid'"
-                " AND phone_source<>'whatsapp_jid' THEN ?"
-                " ELSE phone_source END,"
+                " WHEN phone_hmac=? AND (CASE ?"
+                " WHEN 'whatsapp_jid' THEN 2"
+                " WHEN 'explicit_contact_share' THEN 1"
+                " WHEN 'explicit_operator_asserted' THEN 1"
+                " WHEN 'explicit' THEN 1 ELSE 0 END)"
+                " > (CASE phone_source"
+                " WHEN 'whatsapp_jid' THEN 2"
+                " WHEN 'explicit_contact_share' THEN 1"
+                " WHEN 'explicit_operator_asserted' THEN 1"
+                " WHEN 'explicit' THEN 1 ELSE 0 END)"
+                " THEN ? ELSE phone_source END,"
                 " aliases_json=?,"
                 " first_seen_at=MIN(COALESCE(first_seen_at, ?), ?),"
                 " updated_at=? WHERE canonical_id=?",
@@ -1570,8 +1677,16 @@ class MemberRegistry:
                 " phone_source=CASE WHEN phone_hmac=''"
                 " THEN excluded.phone_source"
                 " WHEN phone_hmac=excluded.phone_hmac"
-                " AND excluded.phone_source='whatsapp_jid'"
-                " AND phone_source<>'whatsapp_jid'"
+                " AND (CASE excluded.phone_source"
+                " WHEN 'whatsapp_jid' THEN 2"
+                " WHEN 'explicit_contact_share' THEN 1"
+                " WHEN 'explicit_operator_asserted' THEN 1"
+                " WHEN 'explicit' THEN 1 ELSE 0 END)"
+                " > (CASE phone_source"
+                " WHEN 'whatsapp_jid' THEN 2"
+                " WHEN 'explicit_contact_share' THEN 1"
+                " WHEN 'explicit_operator_asserted' THEN 1"
+                " WHEN 'explicit' THEN 1 ELSE 0 END)"
                 " THEN excluded.phone_source"
                 " ELSE phone_source END,"
                 " phone_hmac=CASE WHEN phone_hmac=''"
@@ -1601,10 +1716,10 @@ class MemberRegistry:
     def _phone_owner(self, phone_h: str) -> tuple[str, int, bool]:
         """(live canonical owning this phone HMAC, trust tier).
 
-        Tier 2 = a ``whatsapp_jid``-labelled row (platform-
-        authenticated), tier 1 = ``explicit`` (integrator-
-        asserted at registration), tier 0 = legacy-unlabelled
-        (pre-provenance, weak evidence only).  Labelled tiers
+        Tier 2 = ``whatsapp_jid`` (platform-authenticated),
+        tier 1 = contact-share / operator-asserted / legacy
+        explicit, tier 0 = member-typed claim or legacy-
+        unlabelled (weak evidence only).  Labelled tiers
         dedupe a new WhatsApp surface; tier 0 never absorbs
         or solely resolves a person.  Highest tier wins.
         Caller holds the lock.
@@ -1622,8 +1737,7 @@ class MemberRegistry:
             live = self._follow_merged(str(row["canonical_id"]))
             if not live:
                 continue
-            tier = {"whatsapp_jid": 2, "explicit": 1}.get(
-                str(row["phone_source"] or ""), 0)
+            tier = _phone_tier(row["phone_source"])
             owners.setdefault(tier, set()).add(live)
         if not owners:
             return "", 0, False
@@ -1873,7 +1987,8 @@ class MemberRegistry:
 
     def bridge_whatsapp_surfaces(
             self, first_user_id: str, second_user_id: str, *,
-            attestor: str, reason: str = "") -> dict[str, Any]:
+            attestor: str, reason: str = "",
+            dry_run: bool = False) -> dict[str, Any]:
         """Attested bare / phone-JID / LID bridge mapping.
 
         The registry twin of the IdentityStore door: one
@@ -1951,16 +2066,57 @@ class MemberRegistry:
                                 "phone_jid":
                             _phones.add(
                                 _sid.split("@", 1)[0])
+                        elif _whatsapp_id_kind(_sid) == \
+                                "bare":
+                            # Bare digits are a CLAIMED
+                            # phone for conflict purposes:
+                            # lid<->bare(X) then lid<->JID(Y)
+                            # must not merge X into Y.
+                            _phones.add(_sid)
                 if len(_phones) > 1:
                     return {"ok": False,
                             "error": "bridge_phone_conflict"}
+        # Both surfaces must already be registered —
+        # checked here (not only inside join) so dry_run
+        # preflight for the lid-mapping coordinator sees
+        # the same refusal apply would.
+        if not _ca or not _cb:
+            return {"ok": False,
+                    "error": "unknown_surface",
+                    "first_found": bool(_ca),
+                    "second_found": bool(_cb)}
+        if dry_run:
+            if _ca != _cb:
+                with self._lock:
+                    for _plan in self._db.execute(
+                            "SELECT candidates_json FROM"
+                            " removal_plans WHERE"
+                            " status='executing'"
+                            ).fetchall():
+                        _raw = _plan["candidates_json"] \
+                            or "[]"
+                        if _ca in _raw or _cb in _raw:
+                            return {"ok": False,
+                                    "error":
+                                    "identity_in_executing_"
+                                    "removal_plan"}
+            return {"ok": True, "dry_run": True,
+                    "merged": False,
+                    "already_joined": _ca == _cb,
+                    "would_merge": _ca != _cb,
+                    "canonical_id": _ca if _ca == _cb
+                    else "",
+                    "kinds": [a_kind, b_kind],
+                    "basis": "bridge_attested",
+                    "attestor": attestor}
         audit = (f"whatsapp-bridge {a_kind}<->{b_kind} "
                  f"attested by {attestor}")
         if reason:
             audit += f": {str(reason)[:200]}"
-        out = self.join_surfaces(
-            "whatsapp", keep_id, "whatsapp", drop_id,
-            reason=audit)
+        with self._lock:
+            out = self.join_surfaces(
+                "whatsapp", keep_id, "whatsapp", drop_id,
+                reason=audit)
         if not out.get("ok"):
             return out
         return {"ok": True,
@@ -2281,7 +2437,8 @@ class MemberRegistry:
             # legacy one even across different HMACs (the
             # legacy number may be a pre-claim); same-HMAC
             # provenance upgrades to the stronger label.
-            _rank = {"whatsapp_jid": 2, "explicit": 1}
+            _rank = {s: _phone_tier(s)
+                     for s in PHONE_SOURCES}
             keep_rank = _rank.get(
                 str(keep_row["phone_source"] or ""), 0) \
                 if keep_row["phone_hmac"] else -1
@@ -2600,6 +2757,7 @@ class MemberRegistry:
     def observe_surface(self, platform: str, user_id: str, *,
                         name: str = "", username: str = "",
                         is_bot: bool = False,
+                        phone_dedupe: bool = True,
                         group_key: str = "",
                         at: float | None = None
                         ) -> dict[str, Any]:
@@ -2674,6 +2832,7 @@ class MemberRegistry:
                     platform=plat, user_id=uid,
                     name=str(name or "")[:200],
                     username=str(username or "")[:200],
+                    phone_dedupe=phone_dedupe,
                     is_bot=bool(is_bot), at=at)
                 self._db.commit()
             except Exception:
@@ -2690,6 +2849,7 @@ class MemberRegistry:
     def register_member(self, group_key: str, *, platform: str,
                         user_id: str, name: str = "",
                         username: str = "", phone: Any = "",
+                        phone_provenance: str = "",
                         role: str = "member", is_bot: bool = False,
                         deleted: bool = False, via: str = "manual",
                         joined_at: float | None = None,
@@ -2711,8 +2871,9 @@ class MemberRegistry:
         with self._lock:
             canonical = self._resolve_identity(
                 platform=platform, user_id=user_id, name=name,
-                username=username, phone=phone, is_bot=is_bot,
-                deleted=deleted, at=now)
+                username=username, phone=phone,
+                phone_provenance=phone_provenance,
+                is_bot=is_bot, deleted=deleted, at=now)
             self._upsert_membership(group_key, canonical, fields,
                                     via=via, now=now,
                                     first_seen_at=_ts(first_seen_at))
@@ -2721,7 +2882,9 @@ class MemberRegistry:
 
     def observe_join(self, group_key: str, *, platform: str,
                      user_id: str, name: str = "", username: str = "",
-                     phone: Any = "", is_bot: bool = False,
+                     phone: Any = "",
+                     phone_provenance: str = "",
+                     is_bot: bool = False,
                      at: float | None = None) -> dict[str, Any]:
         """A join / service event: registers the member immediately
         (before they ever text) and counts the join itself as
@@ -2731,8 +2894,9 @@ class MemberRegistry:
         with self._lock:
             canonical = self._resolve_identity(
                 platform=platform, user_id=user_id, name=name,
-                username=username, phone=phone, is_bot=is_bot,
-                at=now)
+                username=username, phone=phone,
+                phone_provenance=phone_provenance,
+                is_bot=is_bot, at=now)
             self._upsert_membership(
                 group_key, canonical,
                 {"name": name, "username": username,
@@ -2747,6 +2911,7 @@ class MemberRegistry:
     def observe_leave(self, group_key: str, *, platform: str,
                       user_id: str, name: str = "",
                       username: str = "", phone: Any = "",
+                      phone_provenance: str = "",
                       kicked: bool = False, banned: bool = False,
                       at: float | None = None) -> dict[str, Any]:
         """Leave / kicked / banned service event.  The record is
@@ -2758,7 +2923,8 @@ class MemberRegistry:
         with self._lock:
             canonical = self._resolve_identity(
                 platform=platform, user_id=user_id, name=name,
-                username=username, phone=phone, at=now)
+                username=username, phone=phone,
+                phone_provenance=phone_provenance, at=now)
             self._ensure_group(group_key, now)
             row = self._db.execute(
                 "SELECT 1 FROM memberships WHERE group_key=?"
@@ -2781,7 +2947,9 @@ class MemberRegistry:
     def observe_activity(self, group_key: str, *, platform: str,
                          user_id: str, kind: str = "message",
                          name: str = "", username: str = "",
-                         phone: Any = "", is_bot: bool = False,
+                         phone: Any = "",
+                         phone_provenance: str = "",
+                         is_bot: bool = False,
                          at: float | None = None) -> dict[str, Any]:
         """Message / reaction / button activity: register-or-touch.
         This is the speaker path — necessary, never sufficient."""
@@ -2792,8 +2960,9 @@ class MemberRegistry:
         with self._lock:
             canonical = self._resolve_identity(
                 platform=platform, user_id=user_id, name=name,
-                username=username, phone=phone, is_bot=is_bot,
-                at=now)
+                username=username, phone=phone,
+                phone_provenance=phone_provenance,
+                is_bot=is_bot, at=now)
             self._upsert_membership(
                 group_key, canonical,
                 {"name": name, "username": username,
@@ -2842,14 +3011,18 @@ class MemberRegistry:
                 out.append(self.observe_join(
                     group_key, platform=plat, user_id=f["user_id"],
                     name=f["name"], username=f["username"],
-                    phone=f["phone"], is_bot=f["is_bot"], at=now))
+                    phone=f["phone"],
+                    phone_provenance=f["phone_provenance"],
+                    is_bot=f["is_bot"], at=now))
         for row in left_rows:
             f = _row_fields(row)
             if f["user_id"]:
                 out.append(self.observe_leave(
                     group_key, platform=plat, user_id=f["user_id"],
                     name=f["name"], username=f["username"],
-                    phone=f["phone"], kicked=etype == "kicked",
+                    phone=f["phone"],
+                    phone_provenance=f["phone_provenance"],
+                    kicked=etype == "kicked",
                     banned=etype == "banned", at=now))
         transition = event.get("chat_member")
         if isinstance(transition, Mapping):
@@ -2948,7 +3121,9 @@ class MemberRegistry:
                 canonical = self._resolve_identity(
                     platform=plat, user_id=f["user_id"],
                     name=f["name"], username=f["username"],
-                    phone=f["phone"], is_bot=f["is_bot"],
+                    phone=f["phone"],
+                    phone_provenance=f["phone_provenance"],
+                    is_bot=f["is_bot"],
                     deleted=f["deleted"], at=now)
                 existed = self._db.execute(
                     "SELECT status FROM memberships"
@@ -3122,6 +3297,7 @@ class MemberRegistry:
                 canonical = self._resolve_identity(
                     platform=plat, user_id=str(uid), name=f["name"],
                     username=f["username"], phone=f["phone"],
+                    phone_provenance=f["phone_provenance"],
                     is_bot=f["is_bot"], deleted=f["deleted"],
                     at=now)
                 left_ts = _ts(led.get("left_ts"))
@@ -4717,6 +4893,13 @@ class MemberRegistryRuntime:
                        or _event_get(sender, "username") or "")
         phone = _event_get(event, "phone", "sender_phone") \
             or _event_get(sender, "phone") or ""
+        # Provenance never rides an event payload: a
+        # member-influenced dict asserting contact-share
+        # is exactly the laundering this enum exists to
+        # stop.  Runtime events are member-typed unless
+        # a future adapter code path (not payload)
+        # asserts otherwise.
+        phone_provenance = ""
         if not phone and plat == "whatsapp" \
                 and user_id.endswith("@s.whatsapp.net"):
             phone = user_id
@@ -4741,6 +4924,7 @@ class MemberRegistryRuntime:
             group, platform=plat, user_id=user_id,
             kind=activity_kind, name=name, username=username,
             phone=phone,
+            phone_provenance=phone_provenance,
             is_bot=bool(_event_get(event, "is_bot")
                         or _event_get(sender, "is_bot", "bot")),
             at=now)

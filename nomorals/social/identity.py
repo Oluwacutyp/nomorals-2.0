@@ -42,8 +42,12 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..core.cross_stack_bridge import (
+    BRIDGE_ATTESTORS as _CORE_BRIDGE_ATTESTORS,
     canon_platform as _bridge_canon_platform,
     canon_surface_id as _bridge_canon_surface_id,
+    normalize_explicit_phone_provenance
+    as _normalize_phone_provenance,
+    phone_provenance_tier as _phone_tier,
     whatsapp_id_kind,
 )
 from ..core.logging_setup import get_logger
@@ -57,9 +61,8 @@ CONF_LOW = "low"
 #: Who may attest a bare/JID/LID bridge mapping.  Closed
 #: enum, never caller free text — an exposed bridge door
 #: with a user-supplied attestor is a merge-anyone primitive.
-BRIDGE_ATTESTORS = frozenset({
-    "baileys-lid-mapping", "adapter-pn", "operator",
-    "owner-confirmed"})        # display-name similarity (suggest only, never merge)
+BRIDGE_ATTESTORS = _CORE_BRIDGE_ATTESTORS
+# display-name similarity (suggest only, never merge)
 
 
 @dataclass
@@ -71,7 +74,11 @@ class PlatformIdentity:
     display_name: str = ""
     username: str = ""
     phone: str = ""  # digits only, when known
-    #: "whatsapp_jid" | "explicit" | "" (legacy unlabelled).
+    #: Closed enum (core PHONE_PROVENANCES):
+    #: whatsapp_jid | explicit_contact_share |
+    #: explicit_operator_asserted | explicit (legacy
+    #: stored only) | explicit_member_typed (claim only)
+    #: | "" (legacy unlabelled).
     #: A phone key is only as trustworthy as its provenance.
     phone_source: str = ""
 
@@ -209,10 +216,16 @@ def _trusted_phone(ident: "PlatformIdentity") -> str:
         .split(":", 1)[0]
     if digits == _digits(local) and local.strip("+").isdigit():
         return ""
-    # Tier discipline (registry mirror): only a labelled
-    # explicit claim trusts; legacy-unlabelled / forged
-    # source labels never absorb or resolve a person.
-    return digits if ident.phone_source == "explicit" else ""
+    # Tier discipline (registry mirror): only tier>=1
+    # provenance trusts.  A member-typed claim, legacy-
+    # unlabelled row, or forged source label never
+    # absorbs or resolves a person.
+    if ident.phone_source == "whatsapp_jid":
+        # Platform label is only true on the JID surface
+        # itself (handled above); anywhere else forged.
+        return ""
+    return digits if _phone_tier(ident.phone_source) >= 1 \
+        else ""
 
 
 class PersonIdentityStore:
@@ -279,7 +292,21 @@ class PersonIdentityStore:
                              f"{ident.platform_id}", ident.phone))
                     # Scrub legacy LID/id-as-phone poison on
                     # load so it can never merge or backfill.
-                    if ident.phone and not _trusted_phone(ident):
+                    # A labelled member-typed claim is kept
+                    # as a claim (tier 0, never trusted);
+                    # forged/unknown labels scrub.
+                    _keep_claim = (
+                        ident.phone_source
+                        == "explicit_member_typed"
+                        and _strong_digits(ident.phone)
+                        and not (
+                            ident.phone == _digits(_local)
+                            and _local.strip("+").isdigit()
+                            and not _phone_from_jid(
+                                ident.platform_id)))
+                    if ident.phone \
+                            and not _trusted_phone(ident) \
+                            and not _keep_claim:
                         ident.phone = ""
                         ident.phone_source = ""
                     elif ident.phone and not ident.phone_source \
@@ -422,6 +449,8 @@ class PersonIdentityStore:
         display_name: str = "",
         username: str = "",
         phone: str = "",
+        phone_provenance: str = "",
+        phone_absorb: bool = True,
         is_owner: bool = False,
     ) -> Person:
         """Register (or fetch) a platform identity. Auto-links on HIGH
@@ -431,6 +460,52 @@ class PersonIdentityStore:
             platform, str(platform_id))
         existing = self.find(platform, platform_id)
         if existing:
+            # Provenance upgrade on the SAME surface: a
+            # contact-share/operator assertion for the
+            # number already claimed (or an empty phone
+            # slot) upgrades the label; a different
+            # number or weaker label never overwrites.
+            _digits_in = _explicit_phone(phone)
+            _src_in = _normalize_phone_provenance(
+                phone_provenance) if _digits_in else ""
+            if platform == "whatsapp":
+                _jid = _phone_from_jid(platform_id)
+                if _jid:
+                    _digits_in, _src_in = _jid, "whatsapp_jid"
+            _other_owner = any(
+                p.person_id != existing.person_id
+                and not p.quarantine and any(
+                    (_trusted_phone(i) or _phone_from_jid(
+                        i.platform_id)) == _digits_in
+                    for i in p.identities)
+                for p in self._people.values())
+            _person_phones = {
+                _trusted_phone(i) or _phone_from_jid(
+                    i.platform_id)
+                for i in existing.identities} - {""}
+            if _digits_in and _src_in \
+                    and not existing.quarantine \
+                    and not _other_owner \
+                    and _person_phones <= {_digits_in}:
+                for _ident in existing.identities:
+                    if _canon_platform(_ident.platform) \
+                            == platform and \
+                            _canon_surface_id(
+                                _ident.platform,
+                                _ident.platform_id) \
+                            == platform_id:
+                        if not _ident.phone:
+                            _ident.phone = _digits_in
+                            _ident.phone_source = _src_in
+                            self._save()
+                        elif _digits(_ident.phone) \
+                                == _digits_in and \
+                                _phone_tier(_src_in) > \
+                                _phone_tier(
+                                    _ident.phone_source):
+                            _ident.phone_source = _src_in
+                            self._save()
+                        break
             return existing
 
         # HIGH-confidence auto-link: same phone number.  The
@@ -438,7 +513,10 @@ class PersonIdentityStore:
         # or from THIS surface being a WhatsApp phone JID —
         # never from LID/group/bare/foreign id digits.
         digits = _explicit_phone(phone)
-        source = "explicit" if digits else ""
+        source = _normalize_phone_provenance(
+            phone_provenance) if digits else ""
+        if digits and not source:
+            digits = ""  # forged/whatsapp_jid claim
         if platform == "whatsapp":
             jid_phone = _phone_from_jid(platform_id)
             if jid_phone:
@@ -452,7 +530,22 @@ class PersonIdentityStore:
             # Quarantined owner exists: a competing claim
             # must not become sole trusted phone owner.
             digits, source = "", ""
-        if digits and not is_owner:
+        if digits and _phone_tier(source) >= 1:
+            _owners = [p for p in self._people.values()
+                       if not p.quarantine and any(
+                           (_trusted_phone(i) or
+                            _phone_from_jid(
+                                i.platform_id)) == digits
+                           for i in p.identities)]
+            if len(_owners) > 1 or (
+                    _owners and not phone_absorb):
+                # Ambiguous trusted owners: never mint a
+                # third.  No-absorb registration against
+                # an existing owner stores no phone key
+                # (surface row only).
+                digits, source = "", ""
+        if digits and not is_owner and phone_absorb \
+                and _phone_tier(source) >= 1:
             linked = self.find_by_phone(digits)
             if linked:
                 linked.identities.append(
@@ -509,6 +602,7 @@ class PersonIdentityStore:
         display_name: str = "",
         username: str = "",
         phone: str = "",
+        phone_provenance: str = "",
     ) -> bool:
         """Explicitly link a platform identity to a person (owner-confirmed
         or username match). Records WHY for audit."""
@@ -533,11 +627,22 @@ class PersonIdentityStore:
             return False
         if not person.has_platform(platform, platform_id):
             digits = _explicit_phone(phone)
-            source = "explicit" if digits else ""
+            source = _normalize_phone_provenance(
+                phone_provenance) if digits else ""
+            if digits and not source:
+                digits = ""
             if platform == "whatsapp":
                 jid_phone = _phone_from_jid(platform_id)
                 if jid_phone:
                     digits, source = jid_phone, "whatsapp_jid"
+            if digits and _phone_tier(source) >= 1 and any(
+                    p.person_id != person_id
+                    and not p.quarantine and any(
+                        (_trusted_phone(i) or
+                         _phone_from_jid(i.platform_id))
+                        == digits for i in p.identities)
+                    for p in self._people.values()):
+                digits, source = "", ""
             person.identities.append(
                 PlatformIdentity(
                     platform=platform,
@@ -636,7 +741,8 @@ class PersonIdentityStore:
 
     def bridge_whatsapp_surfaces(
             self, first_id: str, second_id: str, *,
-            attestor: str, signal: str = "") -> dict[str, Any]:
+            attestor: str, signal: str = "",
+            dry_run: bool = False) -> dict[str, Any]:
         """Attested bare / phone-JID / LID bridge mapping.
 
         One human arrives as bare digits from one adapter, a
@@ -695,6 +801,16 @@ class PersonIdentityStore:
                     "error": "unknown_surface",
                     "first_found": first is not None,
                     "second_found": second is not None}
+        if first.person_id == second.person_id:
+            # Already joined: replay is ok even under
+            # later quarantine/conflict — both stores
+            # already agree.
+            return {"ok": True, "merged": False,
+                    "already_joined": True,
+                    "person_id": first.person_id,
+                    "kinds": [a_kind, b_kind],
+                    "basis": "bridge_attested",
+                    "attestor": attestor}
         if first.quarantine or second.quarantine:
             return {"ok": False,
                     "error": "quarantined_split_review"}
@@ -703,6 +819,10 @@ class PersonIdentityStore:
         # for JID-B) or owner+non-owner refuse by name.
         phones = {
             _trusted_phone(i) or _phone_from_jid(i.platform_id)
+            or (i.platform_id if _canon_platform(
+                i.platform) == "whatsapp"
+                and whatsapp_id_kind(i.platform_id)
+                == "bare" else "")
             for person in (first, second)
             for i in person.identities} - {""}
         if len(phones) > 1:
@@ -712,6 +832,19 @@ class PersonIdentityStore:
                 attestor != "owner-confirmed":
             return {"ok": False,
                     "error": "bridge_owner_conflict"}
+        if dry_run:
+            return {"ok": True, "dry_run": True,
+                    "merged": False,
+                    "already_joined":
+                        first.person_id == second.person_id,
+                    "would_merge":
+                        first.person_id != second.person_id,
+                    "person_id": first.person_id
+                    if first.person_id == second.person_id
+                    else "",
+                    "kinds": [a_kind, b_kind],
+                    "basis": "bridge_attested",
+                    "attestor": attestor}
         if first.person_id == second.person_id:
             return {"ok": True, "merged": False,
                     "already_joined": True,
@@ -727,6 +860,9 @@ class PersonIdentityStore:
         if not self.merge(keep.person_id, absorb.person_id,
                           signal=audit):
             return {"ok": False, "error": "merge_refused"}
+        if not self._save():
+            return {"ok": False, "error": "save_failed",
+                    "merged": True}
         return {"ok": True, "merged": True,
                 "already_joined": False,
                 "person_id": keep.person_id,

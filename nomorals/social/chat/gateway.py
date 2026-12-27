@@ -38,7 +38,10 @@ from ...core.ids import new_id, new_short_id
 from ...core.logging_setup import get_logger, scrub_secrets
 from ...core.retry import BackoffPolicy
 from ...storage.db import Database
-from ...core.cross_stack_bridge import canon_surface_id
+from ...core.cross_stack_bridge import (
+    LidMappingCoordinator,
+    canon_surface_id,
+)
 from ..identity import IdentityStore
 from .base import (
     ChatAdapter,
@@ -1736,6 +1739,59 @@ class ChatGateway:
                 "opted_out" if isinstance(out, dict)
                 and out.get("opted_out")
                 else "refused")
+
+    def apply_lid_mapping(
+            self, first_id: str, second_id: str, *,
+            attestor: str, signal: str = "",
+            register_missing: bool = False,
+            ) -> dict[str, Any]:
+        """Adapter lid-mapping coordinator door: one
+        attested bare/JID/LID mapping applied to BOTH
+        the IdentityStore and the MemberRegistry, or
+        neither (preflight both, divergence named,
+        replay converges).  A merge changes the m_
+        canonical, so the known-surface cache entries
+        for both surfaces are invalidated — a stale
+        cached canonical must never stamp post-merge
+        messages.  Adapter-internal: attestor is the
+        adapter/operator naming itself, never member
+        content."""
+        coordinator = LidMappingCoordinator(
+            identity_store=self.identity_store,
+            registry=self.member_registry)
+        out = coordinator.apply(
+            first_id, second_id, attestor=attestor,
+            signal=signal,
+            register_missing=register_missing)
+        if out.get("ok") or out.get("applied"):
+            for raw in (first_id, second_id):
+                sid = canon_surface_id(
+                    "whatsapp", str(raw or ""))
+                self._registry_known.pop(
+                    ("whatsapp", sid), None)
+        return out
+
+    def apply_lid_mapping_event(
+            self, event: Any, *,
+            register_missing: bool = True,
+            ) -> dict[str, Any]:
+        """Baileys lid-mapping event -> both stores.
+        Attestor fixed to the adapter; payload fields
+        closed-extracted in the coordinator."""
+        coordinator = LidMappingCoordinator(
+            identity_store=self.identity_store,
+            registry=self.member_registry)
+        out = coordinator.apply_event(
+            event, register_missing=register_missing)
+        if out.get("ok") or out.get("applied"):
+            # Canonical may have moved for either side;
+            # drop every whatsapp cache entry rather
+            # than guess spellings from the payload.
+            self._registry_known = {
+                k: v for k, v in
+                self._registry_known.items()
+                if k[0] != "whatsapp"}
+        return out
 
     def sync_identity_store_to_registry(self) -> dict[str, Any]:
         """Backfill: feed every IdentityStore surface into
