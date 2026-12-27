@@ -209,6 +209,11 @@ class DownloadRequest:
     progress: Callable | None = field(
         default=None, repr=False, compare=False)
     source_door: str = ""              # /download, brain, cli… (audit)
+    #: Internal during-transfer fetch cap, set ONLY by the
+    #: step_down retry rung (see _fetch_cap_bytes).  Not a policy
+    #: knob: callers name caps through max_bytes/size_policy.
+    fetch_max_bytes: int | None = field(
+        default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if self.want is None:
@@ -284,6 +289,45 @@ class DownloadRequest:
             "playlist_cap": self.playlist_cap, "swarm": bool(self.swarm),
             "route": self.route, "source_door": self.source_door,
         }
+
+
+def _fetch_cap_bytes(req: DownloadRequest) -> int | None:
+    """The cap enforced DURING transfer for this run, or None.
+
+    Deliberately narrower than :meth:`DownloadRequest.cap_bytes`:
+    only ``refuse`` (the file will be rejected over cap anyway, so
+    fetching past it is pure waste) and a ``step_down`` *retry*
+    rung (``fetch_max_bytes``, set by ``_apply_size_policy``)
+    cap the fetch itself.  Every other policy keeps its shipped
+    shape: ``none``/explicit-unlimited fetches uncapped (H-22),
+    ``platform``/``document`` need the oversize file to deliver
+    as a document, ``shrink`` needs it to downscale, and the
+    ``step_down`` first fetch needs it as the shrink fallback /
+    best-oversize evidence.  Their caps stay post-download."""
+    if req.fetch_max_bytes:
+        return int(req.fetch_max_bytes)
+    if req.size_policy == "refuse":
+        return req.cap_bytes()
+    return None
+
+
+#: Markers a during-transfer cap abort leaves in a stage/failure
+#: text (kit/swarm ``size_cap``, yt-dlp ``max-filesize``, core
+#: HttpClient's body-cap error).  Used to name a refuse-policy
+#: cap abort ``size_cap`` instead of a generic download failure.
+_SIZE_CAP_MARKERS = (
+    "size_cap", "max-filesize", "max_filesize",
+    "exceeds cap", "exceeds the cap", "body exceeds",
+    "larger than max", "over the cap",
+)
+
+
+def _looks_like_size_cap(result: DownloadResult) -> bool:
+    text = " ".join(
+        [result.failure or "", result.likely_cause or ""]
+        + list(result.attempts or [])
+        + list(result.stages or [])).lower()
+    return any(marker in text for marker in _SIZE_CAP_MARKERS)
 
 
 @dataclass
@@ -442,12 +486,14 @@ def _run_fetch(req: DownloadRequest, result: DownloadResult,
     # Only a custom spec is forced; a ladder label lets fetch_media
     # apply the descriptor quality_map for that label.
     forced = spec if label == "custom" else ""
+    fetch_cap = _fetch_cap_bytes(req)
     out = fetch_fn(
         req.url, want=want, quality=label, context=req.context,
         dest_dir=req.dest_dir, timeout=req.timeout,
         gif_seconds=req.gif_seconds, gif_width=req.gif_width,
         swarm=bool(req.swarm), swarm_min_bytes=req.swarm_min_bytes,
-        format_spec=forced, page_url=req.page_url)
+        format_spec=forced, page_url=req.page_url,
+        **({"max_bytes": fetch_cap} if fetch_cap else {}))
     result.ok = bool(getattr(out, "ok", False))
     result.service = str(getattr(out, "service", "") or "")
     result.title = str(getattr(out, "title", "") or "")
@@ -480,11 +526,13 @@ def _run_chain(req: DownloadRequest, result: DownloadResult,
     else:
         from .downloader import MediaDownloader
 
+        fetch_cap = _fetch_cap_bytes(req)
         report = MediaDownloader(req.context).download(
             req.url, dest_dir=req.dest_dir,
             audio_only=req.want == "audio", format_spec=spec,
             page_url=req.page_url, timeout=req.timeout,
-            swarm=bool(req.swarm), swarm_min_bytes=req.swarm_min_bytes)
+            swarm=bool(req.swarm), swarm_min_bytes=req.swarm_min_bytes,
+            **({"max_bytes": fetch_cap} if fetch_cap else {}))
     result.ok = bool(getattr(report, "ok", False))
     result.title = str(getattr(report, "title", "") or "")
     result.service = str(getattr(report, "extractor", "") or "")
@@ -525,6 +573,9 @@ def _run_platform(req: DownloadRequest, result: DownloadResult,
     from .downloader import MediaDownloader
     from .platforms import fetch_instagram, fetch_tiktok
 
+    # Residual (named): the platform fetchers take no during-
+    # transfer cap in this slice — refuse/step_down-retry caps on
+    # this route stay post-download in _apply_size_policy.
     downloader = MediaDownloader(req.context)
     if platform_fn is not None:
         out = platform_fn(req, downloader)
@@ -639,16 +690,30 @@ def _run_raw(req: DownloadRequest, result: DownloadResult,
     dest = req.dest_dir
     if dest is None:
         dest = Path("data/downloads")
-    if raw_fn is not None:
-        out = raw_fn(req, dest)
-    else:
-        from ..tools import media as media_tools
+    try:
+        if raw_fn is not None:
+            out = raw_fn(req, dest)
+        else:
+            from ..tools import media as media_tools
 
-        out = media_tools.download(
-            req.url, dest, format_spec=spec,
-            audio_only=req.want == "audio", timeout=req.timeout,
-            progress=req.progress, progress_event=req.progress_event,
-            playlist=req.playlist, playlist_cap=req.playlist_cap)
+            fetch_cap = _fetch_cap_bytes(req)
+            out = media_tools.download(
+                req.url, dest, format_spec=spec,
+                audio_only=req.want == "audio", timeout=req.timeout,
+                progress=req.progress,
+                progress_event=req.progress_event,
+                playlist=req.playlist, playlist_cap=req.playlist_cap,
+                **({"max_bytes": fetch_cap} if fetch_cap else {}))
+    except Exception as exc:  # noqa: BLE001 - named, never raised
+        # The raw seam raises (MediaError); the service contract
+        # never does.  Keep the cause text so _apply_size_policy
+        # can name a refuse cap abort size_cap, and an SSRF
+        # refusal keeps its ssrf_block name.
+        result.ok = False
+        result.failure = ("ssrf_block" if "ssrf_block" in str(exc)
+                          else "raw_download_failed")
+        result.likely_cause = str(exc)[:300]
+        return result
     out = out or {}
     result.ok = bool(out.get("path"))
     result.title = str(out.get("title") or "")
@@ -687,6 +752,21 @@ def _apply_size_policy(req: DownloadRequest, result: DownloadResult,
     cap = req.cap_bytes()
     result.max_bytes = cap if req.size_policy != "none" else req.max_bytes
     if not result.ok or not result.path:
+        # A refuse fetch capped during transfer aborts before a
+        # file lands — that IS the size_cap verdict, named as
+        # such, not a generic download failure.  (When the file
+        # did land oversize, the post-download refuse below
+        # keeps its shipped shape, path included.)
+        if req.size_policy == "refuse" and cap \
+                and _looks_like_size_cap(result):
+            result.failure = "size_cap"
+            result.over_cap = True
+            result.likely_cause = (
+                f"over the {(cap or 0) / 1048576:g} MB cap "
+                "(size_policy=refuse) — fetch stopped at the cap, "
+                "nothing delivered")
+            result.hint = ("ask for a lower quality, raise the cap, "
+                           "or use size_policy=document")
         return result
     size = result.size_bytes or 0
     if not size:
@@ -750,9 +830,16 @@ def _apply_size_policy(req: DownloadRequest, result: DownloadResult,
         for rung in _STEP_DOWN_RUNGS:
             if rung >= current:
                 continue
+            # The retry rung fetches WITH the cap during transfer
+            # (fetch_max_bytes — the one step_down fetch that is
+            # capped; the first fetch stayed uncapped so the
+            # oversize original remains the shrink fallback).  A
+            # rung that aborts at the cap simply falls to the
+            # next rung below.
             retry = rerun(replace(
                 req, quality=f"{rung}p", format_spec="",
-                size_policy="none", max_bytes=None))
+                size_policy="none", max_bytes=None,
+                fetch_max_bytes=cap))
             retry.attempts = (list(result.attempts)
                               + [f"step_down {rung}p — "
                                  f"{retry.size_bytes / 1048576:.1f} MB"])

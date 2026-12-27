@@ -46,16 +46,18 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import threading
 import time
-import urllib.request
 from collections.abc import Callable
 from concurrent.futures import CancelledError, as_completed
+from contextlib import contextmanager
 from ..core.farm_executor import FarmThreadPoolExecutor as ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ..core.http import HttpClient, validate_public_url
 from ..core.ids import new_short_id
 from ..core.logging_setup import get_logger
 from .download_kit_failures import record_failure
@@ -112,6 +114,27 @@ _QUEUE_LOCK = threading.Lock()
 
 class _RangeRefused(Exception):
     """The server will not honour byte ranges for this file."""
+
+
+_CONTENT_RANGE_RE = re.compile(
+    r"^bytes\s+(\d+)-(\d+)/(\d+|\*)$", re.IGNORECASE)
+
+
+def _parse_content_range(
+        value: str) -> tuple[int, int, int | None] | None:
+    """``bytes start-end/total`` → (start, end, total|None)."""
+    match = _CONTENT_RANGE_RE.match(str(value or "").strip())
+    if not match:
+        return None
+    total = None if match.group(3) == "*" else int(match.group(3))
+    return int(match.group(1)), int(match.group(2)), total
+
+
+def _header(headers: dict[str, Any] | None, name: str) -> str:
+    for key, value in (headers or {}).items():
+        if str(key).lower() == name.lower():
+            return str(value)
+    return ""
 
 
 def _call_progress(progress: Callable[[int, int | None], None] | None,
@@ -248,6 +271,9 @@ class SwarmReport:
     refused_reason: str = ""
     segment_attempts: int = 0
     cancelled: bool = False
+    #: Machine-readable refusal name: "size_cap", "ssrf_block",
+    #: "range_refused" ("" otherwise / on success).
+    error_code: str = ""
 
 
 @dataclass
@@ -272,56 +298,119 @@ class SwarmDownloader:
 
     Transports are injectable (``head`` / ``get_range_stream``) so
     tests drive the validator, resume and refusal logic without a
-    network; the defaults are plain urllib, the kit's own shape.
+    network; the defaults ride core's guarded HttpClient,
+    the kit's own shape.
     """
 
     def __init__(self, *,
                  head: Callable[[str], dict[str, Any]] | None = None,
-                 get_range_stream: Callable[..., Any] | None = None
-                 ) -> None:
+                 get_range_stream: Callable[..., Any] | None = None,
+                 open_range: Callable[..., Any] | None = None,
+                 http_client: Any | None = None,
+                 allow_private_ips: bool = False) -> None:
         self._head = head or self._default_head
-        self._get_range_stream = (
-            get_range_stream or self._default_get_range_stream)
+        self._get_range_stream = get_range_stream
+        self._open_range_injected = open_range
+        self._http_client = http_client
+        self._allow_private_ips = allow_private_ips
 
-    # ── default transports (urllib) ──────────────────────────────────
+    # ── default transports (guarded core HttpClient) ──────────────
+    # Slice 5: never bare urllib — SSRF per hop, manual redirects,
+    # proxy chain and checked-IP dialing come from core.  A fresh
+    # client per fetch keeps parallel segment workers off shared
+    # client state.
 
-    @staticmethod
-    def _default_head(url: str) -> dict[str, Any]:
-        req = urllib.request.Request(url, method="HEAD",
-                                     headers={"User-Agent": "DevonBot/1.0"})
-        with urllib.request.urlopen(req, timeout=20.0) as resp:
-            return {"status": resp.status,
-                    "etag": resp.headers.get("ETag", ""),
-                    "last_modified": resp.headers.get("Last-Modified", ""),
-                    "content_length": resp.headers.get("Content-Length", ""),
-                    "accept_ranges": resp.headers.get("Accept-Ranges", "")}
+    def _client(self, timeout: float) -> Any:
+        if self._http_client is not None:
+            return self._http_client
+        return HttpClient(timeout=timeout, user_agent="DevonBot/1.0",
+                          allow_private_ips=self._allow_private_ips)
 
-    @staticmethod
-    def _default_get_range_stream(url: str, start: int, end: int | None,
-                                  headers: dict[str, str] | None = None):
-        """Yield one range in bounded pieces.  A non-206 answer to a
-        range request is a refusal, raised here — the length check
-        in the worker is the second line of defence for transports
-        that cannot see the status."""
-        hdrs = {"User-Agent": "DevonBot/1.0"}
+    def _default_head(self, url: str) -> dict[str, Any]:
+        resp = self._client(20.0).head(
+            url, headers={"Accept-Encoding": "identity"}, timeout=20.0)
+        headers = {str(k).lower(): str(v)
+                   for k, v in (resp.headers or {}).items()}
+        return {"status": resp.status,
+                "etag": headers.get("etag", ""),
+                "last_modified": headers.get("last-modified", ""),
+                "content_length": headers.get("content-length", ""),
+                "accept_ranges": headers.get("accept-ranges", ""),
+                "final_url": getattr(resp, "url", "") or url,
+                "headers": headers}
+
+    @contextmanager
+    def _default_open_range(self, url: str, start: int,
+                            end: int | None, *,
+                            max_bytes: int = 0):
+        """Guarded range stream: yields (status, headers, chunks)
+        with the status visible before any segment byte is written.
+        ``max_bytes`` is the segment size: core aborts during
+        transfer the chunk that overruns it (named size_cap, which
+        the worker reads as a range refusal)."""
+        hdrs: dict[str, str] = {}
         if start or end is not None:
-            if end is None:
-                hdrs["Range"] = f"bytes={start}-"
-            else:
-                hdrs["Range"] = f"bytes={start}-{end}"
-        hdrs.update(headers or {})
-        req = urllib.request.Request(url, headers=hdrs)
-        with urllib.request.urlopen(req, timeout=120.0) as resp:
-            if getattr(resp, "status", 200) != 206:
+            hdrs["Range"] = (f"bytes={start}-" if end is None
+                             else f"bytes={start}-{end}")
+        with self._client(120.0).open_stream(
+                "GET", url, headers=hdrs, timeout=120.0,
+                max_bytes=max_bytes) as stream:
+            yield stream.status, stream.headers, iter(stream)
+
+    def _default_get_range_stream(self, url: str, start: int,
+                                  end: int | None,
+                                  headers: dict[str, str] | None = None):
+        """Chunk-only compat shim over the guarded transport.  A
+        non-206 answer to a range request is a refusal, raised here
+        — the length check in the worker is the second line of
+        defence for transports that cannot see the status."""
+        with self._default_open_range(url, start, end) as (
+                status, _headers, chunks):
+            if status != 206 and (start or end is not None):
                 raise _RangeRefused(
                     f"server answered a range request with HTTP "
-                    f"{getattr(resp, 'status', '?')} instead of 206 — "
-                    "byte ranges are not honoured")
-            while True:
-                chunk = resp.read(1 << 18)
-                if not chunk:
-                    break
-                yield chunk
+                    f"{status} instead of 206 — byte ranges are not "
+                    "honoured")
+            yield from chunks
+
+    @contextmanager
+    def _open_range(self, url: str, start: int, end: int | None, *,
+                    max_bytes: int = 0):
+        """Yield (status|None, headers, chunk-iterator) for a range.
+        Status is None only for the legacy chunk-only injected seam,
+        which cannot surface it (the segment length contract still
+        applies, enforced during the write)."""
+        if self._open_range_injected is not None:
+            result = self._open_range_injected(url, start, end)
+            if hasattr(result, "__enter__"):
+                with result as opened:
+                    status, headers, chunks = opened
+                    yield status, headers or {}, iter(chunks)
+            else:
+                status, headers, chunks = result
+                yield status, headers or {}, iter(chunks)
+            return
+        if self._get_range_stream is not None:
+            result = self._get_range_stream(url, start, end)
+            if hasattr(result, "__enter__"):
+                with result as opened:
+                    if isinstance(opened, tuple):
+                        status, headers, chunks = opened
+                        yield status, headers or {}, iter(chunks)
+                    else:
+                        yield (getattr(opened, "status", None),
+                               getattr(opened, "headers", {}) or {},
+                               iter(opened))
+            elif hasattr(result, "status"):
+                yield (result.status,
+                       getattr(result, "headers", {}) or {},
+                       iter(result))
+            else:
+                yield None, {}, iter(result)
+            return
+        with self._default_open_range(
+                url, start, end, max_bytes=max_bytes) as opened:
+            yield opened
 
     # ── state on disk ────────────────────────────────────────────────
 
@@ -386,7 +475,8 @@ class SwarmDownloader:
 
     def _fetch_segment(self, url: str, dest: Path, seg: _Segment,
                        segment_retries: int,
-                       should_stop: Callable[[], bool] | None = None
+                       should_stop: Callable[[], bool] | None = None,
+                       total: int = 0
                        ) -> str:
         """Fetch one range into its part file.
 
@@ -405,14 +495,46 @@ class SwarmDownloader:
             digest = hashlib.sha256()
             written = 0
             try:
-                with part.open("wb") as fh:
-                    for chunk in self._get_range_stream(
-                            url, seg.start, seg.end):
-                        if not chunk:
-                            continue
-                        fh.write(chunk)
-                        digest.update(chunk)
-                        written += len(chunk)
+                with self._open_range(
+                        url, seg.start, seg.end,
+                        max_bytes=seg.size) as (status, resp_headers,
+                                                chunks):
+                    if status is not None and status != 206:
+                        raise _RangeRefused(
+                            f"server answered a range request with "
+                            f"HTTP {status} instead of 206 — byte "
+                            "ranges are not honoured")
+                    if status == 206:
+                        cr = _parse_content_range(_header(
+                            resp_headers, "content-range"))
+                        if cr is None or cr[0] != seg.start \
+                                or cr[1] != seg.end or (
+                                    cr[2] is not None and total
+                                    and cr[2] != total):
+                            raise _RangeRefused(
+                                f"206 Content-Range "
+                                f"{_header(resp_headers, 'content-range')!r} "
+                                f"does not match bytes="
+                                f"{seg.start}-{seg.end}")
+                    with part.open("wb") as fh:
+                        for chunk in chunks:
+                            if not chunk:
+                                continue
+                            if written + len(chunk) > seg.size:
+                                # Overrun aborted DURING transfer:
+                                # the crossing chunk is never
+                                # written and no further chunk is
+                                # pulled (the old post-write check
+                                # let the whole overrun land first).
+                                raise _RangeRefused(
+                                    f"range bytes={seg.start}-"
+                                    f"{seg.end} overran its "
+                                    f"{seg.size}-byte segment during "
+                                    "transfer — the server did not "
+                                    "honour the range")
+                            fh.write(chunk)
+                            digest.update(chunk)
+                            written += len(chunk)
                 if written != seg.size:
                     raise _RangeRefused(
                         f"range bytes={seg.start}-{seg.end} landed "
@@ -422,6 +544,15 @@ class SwarmDownloader:
             except _RangeRefused:
                 raise
             except Exception as exc:  # noqa: BLE001 — retry, then fail
+                if (getattr(exc, "details", {}) or {}).get(
+                        "error_code") == "size_cap":
+                    # Core aborted the chunk that overran the
+                    # segment cap: a range refusal, not a retry.
+                    raise _RangeRefused(
+                        f"range bytes={seg.start}-{seg.end} overran "
+                        f"its {seg.size}-byte segment during "
+                        "transfer — the server did not honour the "
+                        "range") from exc
                 if should_stop is not None and should_stop():
                     # Cancelled while retrying: stop here, do not
                     # start another fetch after the stop.  The
@@ -442,7 +573,8 @@ class SwarmDownloader:
                  progress: Callable[[int, int | None], None] | None = None,
                  tracker: Any | None = None,
                  executor: ThreadPoolExecutor | None = None,
-                 should_stop: Callable[[], bool] | None = None
+                 should_stop: Callable[[], bool] | None = None,
+                 max_bytes: int | None = None
                  ) -> SwarmReport:
         """Fetch *url* to *dest* with parallel range workers.
 
@@ -458,6 +590,26 @@ class SwarmDownloader:
         """
         dest_p = Path(dest)
         report = SwarmReport()
+        if max_bytes is not None:
+            try:
+                max_bytes = int(max_bytes)
+            except (TypeError, ValueError):
+                report.refused_reason = f"invalid max_bytes {max_bytes!r}"
+                report.error_code = "invalid_cap"
+                return report
+            if max_bytes < 0:
+                report.refused_reason = f"invalid max_bytes {max_bytes}"
+                report.error_code = "invalid_cap"
+                return report
+        # SSRF first, before HEAD — even with injected transports, a
+        # private/loopback URL never reaches a fetcher by default.
+        try:
+            validate_public_url(
+                url, allow_private_ips=self._allow_private_ips)
+        except Exception as exc:  # noqa: BLE001 — named refusal
+            report.refused_reason = f"ssrf_block: {exc}"
+            report.error_code = "ssrf_block"
+            return report
 
         def _stopped() -> bool:
             # A broken stop check never stops a download.
@@ -472,7 +624,13 @@ class SwarmDownloader:
         try:
             head = self._head(url)
         except Exception as exc:  # noqa: BLE001 — no HEAD, no swarm
-            report.refused_reason = f"HEAD failed: {exc}"
+            if "SSRF block" in str(exc) or (
+                    (getattr(exc, "details", {}) or {})
+                    .get("error_code") == "ssrf_block"):
+                report.refused_reason = f"ssrf_block: {exc}"
+                report.error_code = "ssrf_block"
+            else:
+                report.refused_reason = f"HEAD failed: {exc}"
             return report
         validators = {"etag": str(head.get("etag") or ""),
                       "last_modified": str(head.get("last_modified") or "")}
@@ -484,6 +642,15 @@ class SwarmDownloader:
             report.refused_reason = (
                 "server did not report a content length — a swarm "
                 "cannot plan segments without a known size")
+            return report
+        if max_bytes is not None and total > max_bytes:
+            # Refused at HEAD: no segment byte is fetched, no state
+            # is written.  The caller falls back / reports size_cap.
+            report.refused_reason = (
+                f"size_cap: file is {total} bytes, exceeds "
+                f"{max_bytes}-byte cap — refused before fetching "
+                "any segment")
+            report.error_code = "size_cap"
             return report
         accept = str(head.get("accept_ranges") or "").lower()
         if "bytes" not in accept:
@@ -629,7 +796,7 @@ class SwarmDownloader:
                     raise CancelledError("swarm cancelled")
                 digest, made = self._fetch_segment(
                     url, dest_p, seg, segment_retries,
-                    should_stop=_stopped)
+                    should_stop=_stopped, total=total)
                 attempts[0] += made
                 seg.sha256 = digest
                 seg.complete = True
@@ -701,6 +868,7 @@ class SwarmDownloader:
             # useless, so the attempt leaves nothing behind.
             self._discard_state(dest_p, len(ranges))
             report.refused_reason = refused
+            report.error_code = "range_refused"
             return report
         if failed is not None:
             # The partial state stays on disk: the next run resumes
@@ -717,25 +885,37 @@ class SwarmDownloader:
             report.error = "swarm cancelled"
             return report
         digest = hashlib.sha256()
+        # Reassemble beside dest (same filesystem) and rename
+        # atomically: dest never holds a half-reassembled file.
+        assembled = dest_p.parent / (dest_p.name + ".swarm.part")
         try:
-            with dest_p.open("wb") as out:
+            with assembled.open("wb") as out:
                 for seg in segments:
                     part = self._segment_path(dest_p, seg.index)
                     with part.open("rb") as fh:
                         for block in iter(lambda: fh.read(1 << 20), b""):
                             digest.update(block)
                             out.write(block)
+            landed = assembled.stat().st_size
         except OSError as exc:
-            report.error = f"reassembly failed: {exc}"
-            return report
-        try:
-            landed = dest_p.stat().st_size
-        except OSError as exc:
+            try:
+                assembled.unlink(missing_ok=True)
+            except OSError as e:
+                record_failure("SwarmDownloader.reassembly_cleanup", e)
             report.error = f"reassembly failed: {exc}"
             return report
         if landed != total:
+            try:
+                assembled.unlink(missing_ok=True)
+            except OSError as e:
+                record_failure("SwarmDownloader.reassembly_cleanup", e)
             report.error = (f"reassembled file is {landed} bytes, "
                             f"expected {total}")
+            return report
+        try:
+            os.replace(assembled, dest_p)
+        except OSError as exc:
+            report.error = f"reassembly failed: {exc}"
             return report
         self._discard_state(dest_p, len(ranges))
         report.ok = True
