@@ -164,7 +164,11 @@ from __future__ import annotations
 #: (anu/agent-society-dispatch-delivery-watch-delivery fbbc7c7e):
 #: + agent_society tool, declared needs_brain=False,
 #: graph dimensions author-declared; distinct from team_os.
-TOOL_CENSUS = 1211
+#: 1212 after board-decision-audit graft 2026-12-27
+#: (anu/board-decision-audit 09957b58):
+#: + self_evolving_dev tool, declared needs_brain=False,
+#: graph dimensions author-declared; manual merge only.
+TOOL_CENSUS = 1212
 
 #: Tools whose derived needs-brain flag is set, same registry.
 #: Slice 42 fixed the voice_status derivation (it used to raise
@@ -233,7 +237,9 @@ NEEDS_BRAIN_DECLARED_TRUE = 26
 #: ceiling unchanged (1210 - 26 - 35 = 1149).
 #: Agent-society: +1 declared-False (35 -> 36), undeclared
 #: ceiling unchanged (1211 - 26 - 36 = 1149).
-NEEDS_BRAIN_DECLARED_FALSE = 36
+#: Self-evolving Dev: +1 declared-False (36 -> 37), undeclared
+#: ceiling unchanged (1212 - 26 - 37 = 1149).
+NEEDS_BRAIN_DECLARED_FALSE = 37
 NEEDS_BRAIN_DERIVED_TRUE_CEILING = 58
 NEEDS_BRAIN_UNDECLARED_CEILING = 1149
 
@@ -313,12 +319,12 @@ NEEDS_BRAIN_UNDECLARED_CEILING = 1149
 #: dimension, each declared count +1 (idempotency 34 -> 35),
 #: unknown ceilings unchanged.
 GRAPH_DECLARED = {
-    "inputs": 22,
-    "outputs": 25,
-    "cost": 25,
-    "latency": 25,
-    "idempotency": 38,
-    "surfaces": 22,
+    "inputs": 23,
+    "outputs": 26,
+    "cost": 26,
+    "latency": 26,
+    "idempotency": 39,
+    "surfaces": 23,
 }
 GRAPH_UNKNOWN_CEILING = {
     "inputs": 129,

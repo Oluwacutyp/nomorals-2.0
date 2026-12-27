@@ -384,6 +384,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/expansion-planner", "devon_expansion_planner"),
     ("GET", "/v1/devon/agent-society", "devon_agent_society"),
     ("POST", "/v1/devon/agent-society", "devon_agent_society"),
+    ("GET", "/v1/devon/self-evolving-dev", "devon_self_evolving_dev"),
+    ("POST", "/v1/devon/self-evolving-dev", "devon_self_evolving_dev"),
     ("GET", "/v1/devon/septorch", "devon_septorch"),
     ("POST", "/v1/devon/septorch", "devon_septorch"),
     ("GET", "/v1/devon/devon-canary", "devon_canary"),
@@ -837,6 +839,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/expansion-planner": "Universal expansion planner + audit layer (JSON {action, goal, domains, existing_departments, existing_tools, candidates, scenarios, tasks, risks, receipt, recipient, expected_sha, packet, acknowledged}; dispatch/delivery/escalation over HTTP is receipt-only sealed_not_sent_no_sender/sealed_not_delivered_no_sender/sealed_not_escalated_no_sender, ack is not a fix, delivery/escalation/watch is not a fix, fixture never live)",
     "GET /v1/devon/agent-society": "Agent-society team OS status/roster/claim/heartbeat/handover/debate/roles/vote/decision_log/escalate/dispatch/watch/seal/verify/dispatch_audit_verify/dispatch_watch_verify/dispatch_audit_watch_delivery_verify/dispatch_delivery_audit_verify/dispatch_delivery_watch_verify/dispatch_delivery_watch_delivery_verify (?action=status | ?q=team+roster; ack/watch/audit never a fix, fixture never live, dissent preserved, breaker rotates, dispatch receipt-only over HTTP, audit/watch/delivery/delivery-audit/delivery-watch/delivery-watch-delivery POST-only, verify pure-read)",
     "POST /v1/devon/agent-society": "Agent-society receipts (JSON {action, members, lane, claimant, files, existing_claims, positions, votes, quorum, decisions, entry, issue, severity, owner, proof, receipt, recipient, contact, message, dedupe_key, cooldown_s, prior_dispatches, prior_watches, receipts, claimed_totals, prior_audit, current_audit, watch_receipt, prior_deliveries, dry_run, acknowledged}; dispatch is receipt-only over HTTP -- sending needs a sender injected in-process, never named in input; recipients masked, dedupe/cooldown suppress repeats, strict bools, sealed unkeyed SHA-256 is consistency not authenticity; dispatch_audit/dispatch_watch re-derive receipts present-or-null, dirty advisory never gated, ack/watch/audit never a fix, fixture never live, forged claims refused rehashed; dispatch_audit_watch_delivery is receipt-only over HTTP, sends only a re-derived delivery-due (medium+) watch via a sender injected in-process, clean watch never sent, dedupe/cooldown suppress repeats, delivery never a fix; dispatch_delivery_audit/dispatch_delivery_watch re-derive delivery receipts present-or-null, due-but-unsent advisory medium, dirty never gated, ack/watch/audit/delivery never a fix, fixture never live, forged claims refused rehashed, sends nothing; dispatch_delivery_watch_delivery is receipt-only over HTTP, sends only a re-derived delivery-due (medium+) delivery watch via a sender injected in-process, clean watch never sent, dedupe/cooldown suppress repeats, due-but-unsent stays sealed medium with no escalation claimed, delivery never a fix; caps refused named, secrets refused without echo)",
+    "GET /v1/devon/self-evolving-dev": "Self-evolving Dev status/ask/recall only (?action=ask&text=what+capability+gaps+should+we+fix+next&limit=20; structured evidence requires POST)",
+    "POST /v1/devon/self-evolving-dev": "Self-evolving Dev gaps/experiment/run/live_run/propose/evaluate/promotion_packet/review_board/review_board_import/board_transport_encode/board_transport_decode/board_transport_receipt/board_ledger_export/board_ledger_audit/verify/remember/recall (JSON {action, text, snapshot, gap, evidence, memory, lesson, receipt, runner, packet, board, transport, ledger, limit}; runner executes bounded declarative baseline-vs-candidate trials, live_run derives cases from an allowlisted PyPI/GitHub public JSON source and earns proof_level=live only on successful fetch, promotion_packet assembles evaluator/proof/exact-head/breaker/census/risk-rollback/reviewer-checklist evidence with missing evidence named inconclusive, strongest verdict promote_to_review, review_board convenes Author/Reviewer/Breaker seats with per-requirement verdicts bound to packet hash and exact head, quorum floor two non-author approvals incl. one breaker, author never breaks own packet, dissent hash-chained, stale-head verdicts invalidated, export/import tamper-evident by recomputation, board transport hash-verified envelopes with chunk codecs for file/http/telegram/whatsapp-sized messages, decode re-runs board rules before applying with named duplicate/replay/out-of-order/expired/stale outcomes and ack/nack receipts, dissent preserved, codec/plan only with no external send and encoded/handed-off/received/applied proof levels never blurred, decision ledger export/audit re-verifies every bundle by recomputation with dissent retained verbatim at least as long as its decision, promote_to_review expires by TTL/head movement into changes_requested, audit digest binds outcomes+as_of, merge never authorised)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
     "GET /v1/devon/composition": "Deterministic composition planner over graph declarations (?action=plan&goal=media.artifact&have=text.raw | ?action=explain&tool=card_arena | ?action=graph&goal=game.card | ?action=dry_run&goal=social.post&allow_non_idempotent=true | ?action=validate&goal=media.artifact | ?action=goal_plan&goal=social.post&brain_chain=fetch_text->summarize->publish; receipt/caller_inputs/learned JSON query params; execute/execute_goal are never endpoint actions)",
     "GET /v1/devon/planetary-observatory": "Earth-systems observatory status/sources/species/sky reads (?action=species&q=red+panda | ?action=status; precise coordinates via POST so they never ride the URL/logs; provenance per row, rung-down named, caps refused not clamped)",
@@ -3425,6 +3429,85 @@ class DevonEndpoints:
             raise HttpError(status, code,
                             str(out.get("error")
                                 or "agent society failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+
+    def h_devon_self_evolving_dev(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import self_evolving_dev as evolve_tool
+
+        # GET is read-only and carries status/ask/recall only,
+        # with plain text and limit in the query string;
+        # structured snapshot/gap/evidence/memory/lesson/
+        # receipt/runner/packet/board/transport objects ride
+        # POST JSON only, so evidence never lands in a query
+        # string or log, and no route sends anything externally.
+        # The organ proposes and evaluates only: no route here can
+        # merge, deploy or claim an unproven gain.
+        method = request.handler.command
+        if method == "GET":
+            params = dict(request.query)
+            structured = sorted(
+                {"snapshot", "gap", "evidence", "memory",
+                 "lesson", "receipt", "runner", "packet",
+                 "board", "transport", "ledger"}
+                & set(params))
+            if structured:
+                raise HttpError(
+                    400, "bad_input",
+                    "structured parameters require POST: "
+                    + ", ".join(structured))
+        else:
+            params = request.json()
+            if not isinstance(params, dict):
+                raise HttpError(400, "bad_input",
+                                "request body must be a JSON object")
+        action = params.get("action", "status")
+        text = params.get("text", params.get("q", ""))
+        if not isinstance(action, str) or not isinstance(text, str):
+            raise HttpError(400, "bad_input",
+                            "action and text must be strings")
+        action = action.strip().lower() or "status"
+        if method == "GET" and action not in ("status", "ask",
+                                              "recall"):
+            raise HttpError(
+                400, "bad_input",
+                "GET carries status/ask/recall only; "
+                f"'{action}' requires POST")
+        raw_limit = params.get("limit", 20)
+        if method == "GET" and isinstance(raw_limit, str) \
+                and re.fullmatch(r"-?\d+", raw_limit.strip()):
+            limit = int(raw_limit.strip())
+        elif type(raw_limit) is int:
+            limit = raw_limit
+        else:
+            raise HttpError(
+                400, "bad_input",
+                "limit must be an integer, refused not coerced")
+        out = evolve_tool.self_evolving_dev(
+            action=action,
+            text=text.strip(),
+            snapshot=params.get("snapshot"),
+            gap=params.get("gap"),
+            evidence=params.get("evidence"),
+            memory=params.get("memory"),
+            lesson=params.get("lesson"),
+            receipt=params.get("receipt"),
+            runner=params.get("runner"),
+            packet=params.get("packet"),
+            board=params.get("board"),
+            transport=params.get("transport"),
+            ledger=params.get("ledger"),
+            limit=limit,
+            surface="get" if method == "GET" else "full")
+        if not out.get("ok"):
+            status = {"bad_input": 400}.get(
+                str(out.get("error_kind")), 502)
+            code = ("bad_input" if status == 400
+                    else "self_evolving_dev_failed")
+            raise HttpError(
+                status, code,
+                str(out.get("error")
+                    or "self-evolving dev failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
 

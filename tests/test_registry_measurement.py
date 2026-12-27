@@ -153,8 +153,15 @@ EXPECTED_ALIAS_LIKE_METADATA = {}
 # (1209, 9e00e58c...) plus expansion_planner (1210,
 # ac8f9f1f...) plus agent_society; diff is exactly that one
 # name. Needs-brain hash unchanged (declared needs_brain=False).
+# Board-decision-audit graft adds exactly self_evolving_dev
+# (1211 -> 1212): hash recomputed 2026-12-27 from the measured
+# 1208-name list (re-hashes to c0a02e4a...) plus scene_kernel
+# (1209, 9e00e58c...) plus expansion_planner (1210,
+# ac8f9f1f...) plus agent_society (1211, 90ac5db6...) plus
+# self_evolving_dev; diff is exactly that one name.
+# Needs-brain hash unchanged (declared needs_brain=False).
 EXPECTED_TOOL_NAMES_SHA256 = (
-    "90ac5db60870e4f11cee1264876bcb750ec190a4ef8c53e8f90b230510d6b7b1")
+    "dee4b6a3db11d5c518b1b52d818f98de744a661d99e2b771bd60f7f833a2d72e")
 EXPECTED_NEEDS_BRAIN_NAMES_SHA256 = (
     "f64871584d23c82c13a7d0274900b4a9a855d2a748e09869f28dc48c55e6c9bd")
 

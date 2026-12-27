@@ -31,6 +31,7 @@ on:
       - tests/test_scene_kernel.py
       - tests/test_expansion_planner.py
       - tests/test_agent_society.py
+      - tests/test_self_evolving_dev.py
       - tests/test_partial_parity.py
       - tests/test_living_world.py
       - tests/test_creativity_chain.py
@@ -87,6 +88,7 @@ on:
       - tests/test_scene_kernel.py
       - tests/test_expansion_planner.py
       - tests/test_agent_society.py
+      - tests/test_self_evolving_dev.py
       - tests/test_partial_parity.py
       - tests/test_living_world.py
       - tests/test_creativity_chain.py
