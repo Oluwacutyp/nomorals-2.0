@@ -90,6 +90,7 @@ deliberately edits none of them):
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import json
@@ -1004,21 +1005,212 @@ class MemberRegistry:
                 " WHERE key='phone_salt_fp'").fetchone()
             _expected_fp = (str(_fp_row["value"])
                             if _fp_row else "")
+            # Purge tombstone PRE-RESOLVE probe: read-only,
+            # before _resolve_salt persists/mints/fchmods
+            # anything.  A purged salt reappearing (old
+            # replica, restored backup/file/meta, reuse)
+            # must alarm without the resolver first
+            # resurrecting it into .legacy or the salt
+            # file.  Tombstone also lives in a sidecar
+            # beside the salt file so restoring only the
+            # DB does not erase it; full-directory
+            # rollback remains undetectable without an
+            # external witness (named, not claimed).
+            self._purge_tombstone = {}
+            self._purge_tombstone_alarm = ""
+            _salt_path = str(self._path) + ".phone-salt"
+            _sidecar_path = _salt_path + ".purge-tombstone"
+            self._tombstone_sidecar_path = _sidecar_path
+
+            def _valid_salt(v):
+                return isinstance(v, str) and \
+                    32 <= len(v) <= 128 and all(
+                        c in "0123456789abcdef"
+                        for c in v)
+
+            def _read_salt_ro(path):
+                try:
+                    fd = os.open(path, os.O_RDONLY
+                                 | getattr(os, "O_NOFOLLOW",
+                                           0))
+                except OSError:
+                    return ""
+                try:
+                    data = os.read(fd, 4096).decode(
+                        "ascii", "ignore").strip()
+                except OSError:
+                    return ""
+                finally:
+                    os.close(fd)
+                return data if _valid_salt(data) else ""
+
+            def _read_legacy_ro(path):
+                try:
+                    fd = os.open(path, os.O_RDONLY
+                                 | getattr(os, "O_NOFOLLOW",
+                                           0))
+                except OSError:
+                    return []
+                try:
+                    data = os.read(fd, 65536).decode(
+                        "ascii", "ignore")
+                except OSError:
+                    return []
+                finally:
+                    os.close(fd)
+                return [v.strip() for v in
+                        data.splitlines()
+                        if _valid_salt(v.strip())]
+
+            def _parse_tomb(raw):
+                tomb = json.loads(raw)
+                if not isinstance(tomb, dict):
+                    raise ValueError("bad tombstone")
+                fps = tomb.get("purged_fps")
+                if not isinstance(fps, list) \
+                        or len(fps) > 64 or not all(
+                            isinstance(v, str)
+                            and len(v) == 16 and all(
+                                c in "0123456789abcdef"
+                                for c in v) for v in fps):
+                    raise ValueError("bad tombstone")
+                primary = tomb.get("primary_fp") or ""
+                if primary and (not isinstance(
+                        primary, str)
+                        or len(primary) != 16
+                        or primary in fps):
+                    # primary in purged_fps would silence
+                    # the alarm for that salt: malformed.
+                    raise ValueError("bad tombstone")
+                return tomb
+
+            _tomb_row = self._db.execute(
+                "SELECT value FROM meta WHERE"
+                " key='legacy_salt_purge'").fetchone()
+            _sidecar_raw = ""
             try:
-                _resolved = _resolve_salt(
-                    env_name="NM_MEMBER_REGISTRY_PHONE_SALT",
-                    salt_path=str(self._path) + ".phone-salt",
-                    legacy_salt=_legacy,
-                    expected_fingerprint=_expected_fp)
-            except Exception:
-                self._db.close()
-                raise
+                with open(_sidecar_path,
+                          encoding="utf-8") as _fh:
+                    _sidecar_raw = _fh.read(65536)
+            except OSError:
+                _sidecar_raw = ""
+            _tombs = []
+            for _raw in ((_tomb_row[0] if _tomb_row
+                          else ""), _sidecar_raw):
+                if not _raw:
+                    continue
+                try:
+                    _tombs.append(_parse_tomb(_raw))
+                except (TypeError, ValueError):
+                    self._purge_tombstone_alarm = \
+                        "purge_tombstone_malformed"
+            if _tombs:
+                _merged = dict(_tombs[0])
+                _merged["purged_fps"] = sorted({
+                    v for t in _tombs
+                    for v in t["purged_fps"]})
+                for t in _tombs:
+                    if t.get("primary_fp"):
+                        _merged["primary_fp"] = \
+                            t["primary_fp"]
+                if len(_tombs) == 2 and {
+                        tuple(sorted(t["purged_fps"]))
+                        for t in _tombs}.__len__() > 1:
+                    self._purge_tombstone_alarm = \
+                        self._purge_tombstone_alarm or \
+                        "purge_tombstone_mismatch"
+                self._purge_tombstone = _merged
+            elif _sidecar_raw or _tomb_row:
+                self._purge_tombstone = {
+                    "purged_fps": [], "_malformed": True}
+            _purged_fps = set(self._purge_tombstone.get(
+                "purged_fps", []))
+            _env_salt = (os.environ.get(
+                "NM_MEMBER_REGISTRY_PHONE_SALT")
+                or "").strip()
+            _prev_probe = (os.environ.get(
+                "NM_MEMBER_REGISTRY_PHONE_SALT_PREV")
+                or "").strip()
+            _filed_salt = _read_salt_ro(_salt_path)
+            _legacy_file_salts = _read_legacy_ro(
+                _salt_path + ".legacy")
+            _probed = [v for v in (
+                [_env_salt, _prev_probe, _filed_salt,
+                 _legacy] + _legacy_file_salts)
+                if _valid_salt(v)]
+            if _purged_fps and not \
+                    self._purge_tombstone_alarm:
+                _reintroduced = sorted({
+                    _salt_fp(v) for v in _probed}
+                    & _purged_fps)
+                _row_fps = {str(r[0]) for r in
+                            self._db.execute(
+                    "SELECT DISTINCT phone_salt_fp FROM"
+                    " identities WHERE phone_hmac<>''"
+                    " UNION SELECT DISTINCT phone_salt_fp"
+                    " FROM identity_surfaces WHERE"
+                    " phone_hmac<>''")}
+                if _expected_fp:
+                    _row_fps.add(_expected_fp)
+                if _reintroduced:
+                    self._purge_tombstone_alarm = \
+                        "purged_salt_reintroduced"
+                    self._purge_tombstone[
+                        "_reintroduced_fps"] = \
+                        _reintroduced
+                elif _row_fps & _purged_fps:
+                    # Old-code residue: purged-era rows
+                    # written while tombstone ignored.
+                    self._purge_tombstone_alarm = \
+                        "purged_salt_rows_present"
+                    self._purge_tombstone[
+                        "_reintroduced_fps"] = sorted(
+                            _row_fps & _purged_fps)
+            if self._purge_tombstone_alarm:
+                # Skip resolver side-effects entirely:
+                # no mint, no .legacy persist, no salt
+                # file write, no meta deletion later
+                # (strip_legacy_ok False).
+                _tomb_primary = str(
+                    self._purge_tombstone.get(
+                        "primary_fp") or "")
+                _clean = [v for v in _probed
+                          if _salt_fp(v)
+                          not in _purged_fps]
+                _primary = next(
+                    (v for v in _clean
+                     if _salt_fp(v) == _tomb_primary),
+                    _clean[0] if _clean else
+                    secrets.token_hex(32))
+                _resolved = {
+                    "salt": _primary,
+                    "source": "purge_tombstone_blocked",
+                    "legacy_salts": [
+                        v for v in dict.fromkeys(_clean)
+                        if v != _primary],
+                    "fingerprint": _salt_fp(_primary),
+                    "strip_legacy_ok": False,
+                    "fingerprint_mismatch": False}
+            else:
+                try:
+                    _resolved = _resolve_salt(
+                        env_name=
+                        "NM_MEMBER_REGISTRY_PHONE_SALT",
+                        salt_path=_salt_path,
+                        legacy_salt=_legacy,
+                        expected_fingerprint=_expected_fp)
+                except Exception:
+                    self._db.close()
+                    raise
             self._salt_file_path = \
                 str(self._path) + ".phone-salt"
             self._resolved_salt_source = _resolved["source"]
-            _priors = ([_legacy] if _legacy else []) + [
+            _priors = ([_legacy] if _legacy
+                        and _salt_fp(_legacy)
+                        not in _purged_fps else []) + [
                 v for v in _resolved["legacy_salts"]
-                if v != _legacy]
+                if v != _legacy
+                and _salt_fp(v) not in _purged_fps]
             # Env-only rotation chain: the outgoing env salt
             # is presented once as *_PREV while the new env
             # salt is the target — otherwise replacing the
@@ -1035,7 +1227,9 @@ class MemberRegistry:
                     raise ValueError(
                         "NM_MEMBER_REGISTRY_PHONE_SALT_PREV"
                         " must be 32-128 lowercase hex")
-                if _prev_env not in _priors:
+                if _prev_env not in _priors and \
+                        _salt_fp(_prev_env) \
+                        not in _purged_fps:
                     _priors.append(_prev_env)
             # The stored reps' salt is the one meta's
             # fingerprint names — after a completed rotation
@@ -1175,6 +1369,57 @@ class MemberRegistry:
                 _log.warning(
                     "registry: phone salt %s "
                     "(separation owed)", self._salt_source)
+            # Tombstone alarm was decided pre-resolve;
+            # here only block + recovery + sidecar
+            # backfill for pre-sidecar tombstones.
+            if self._purge_tombstone and not \
+                    self._purge_tombstone_alarm:
+                _rot_now = getattr(
+                    self, "_rotation", {}) or {}
+                _tomb_primary = str(
+                    self._purge_tombstone.get(
+                        "primary_fp") or "")
+                if _rot_now.get("status") == "pending" \
+                        and _rot_now.get("to_fp") \
+                        in _purged_fps \
+                        and not getattr(
+                            self, "_pending_salt", "") \
+                        and _tomb_primary \
+                        and _salt_fp(self._salt) \
+                        == _tomb_primary:
+                    self._rotation = {
+                        "status": "complete",
+                        "from_fp": _rot_now.get(
+                            "from_fp", ""),
+                        "to_fp": _tomb_primary,
+                        "remaining": [],
+                        "recovered_from":
+                            "purged_target_abandoned"}
+                    self._save_rotation_state()
+                    if self._rotation_blocked == \
+                            "rotation_from_salt_missing":
+                        self._rotation_blocked = ""
+                    _log.warning(
+                        "registry: abandoned pending"
+                        " rotation toward purged salt;"
+                        " tombstone primary restored")
+                if not _sidecar_raw:
+                    self._write_tombstone_sidecar()
+            if self._purge_tombstone_alarm:
+                _log.error(
+                    "registry: %s reintroduced_fps=%s"
+                    " — purged phone salt tombstone"
+                    " violated; phone writes blocked"
+                    " until the reintroduced salt is"
+                    " removed and the store restarted,"
+                    " purged again, acknowledged, or"
+                    " superseded by attestation",
+                    self._purge_tombstone_alarm,
+                    ",".join(self._purge_tombstone.get(
+                        "_reintroduced_fps", [])))
+                if not self._rotation_blocked:
+                    self._rotation_blocked = \
+                        self._purge_tombstone_alarm
             self._db.commit()
             self._db.execute("BEGIN IMMEDIATE")
             try:
@@ -1815,10 +2060,78 @@ class MemberRegistry:
             return None
         return limit, offset
 
+    @staticmethod
+    def _encode_cursor(payload: dict) -> str:
+        raw = json.dumps(payload, sort_keys=True,
+                         separators=(",", ":")).encode()
+        return base64.urlsafe_b64encode(raw).decode(
+            ).rstrip("=")
+
+    @staticmethod
+    def _decode_cursor(cursor, kind: str):
+        """Strict opaque keyset cursor.  Forged/malformed/
+        wrong-kind/filter-swapped cursors decode to None
+        and the door refuses by name — never a silent
+        restart from page one (which would re-list rows
+        an operator already acted on)."""
+        if not isinstance(cursor, str) or not cursor \
+                or len(cursor) > 1024:
+            return None
+        if any(c not in
+               "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+               "abcdefghijklmnopqrstuvwxyz0123456789-_"
+               for c in cursor):
+            return None
+        try:
+            raw = base64.urlsafe_b64decode(
+                cursor + "=" * (-len(cursor) % 4))
+            data = json.loads(raw.decode())
+        except Exception:  # noqa: BLE001
+            return None
+        if not isinstance(data, dict) \
+                or type(data.get("v")) is not int \
+                or data.get("v") != 1 \
+                or data.get("kind") != kind:
+            return None
+        cid = data.get("canonical_id")
+        if not isinstance(cid, str) or not cid \
+                or len(cid) > 512 or any(
+                    ord(c) < 32 or ord(c) == 127
+                    or 0xD800 <= ord(c) <= 0xDFFF
+                    for c in cid):
+            return None
+        if kind == "dispositions":
+            if set(data) != {"v", "kind", "at",
+                             "canonical_id", "filter"}:
+                return None
+            at = data.get("at")
+            if isinstance(at, bool) or not isinstance(
+                    at, (int, float)) or at != at \
+                    or not 0 <= at <= 253402300799:
+                return None
+            if data.get("filter") not in (
+                    "", "orphaned_retained",
+                    "purged_empty",
+                    "retained_live_surfaces"):
+                return None
+        elif kind == "dormant":
+            if set(data) != {"v", "kind",
+                             "canonical_id", "to_fp"}:
+                return None
+            if not isinstance(data.get("to_fp"), str) \
+                    or len(data["to_fp"]) != 16 or any(
+                        c not in "0123456789abcdef"
+                        for c in data["to_fp"]):
+                return None
+        else:
+            return None
+        return data
+
     def identity_dispositions(
             self, *, limit: int | None = None,
             offset: int = 0,
-            disposition: str = "") -> list[dict]:
+            disposition: str = "",
+            cursor: str = "") -> list[dict]:
         """Operator listing of loser dispositions (counts
         only — no digits, no HMACs, no surface ids).
 
@@ -1826,8 +2139,12 @@ class MemberRegistry:
         ``detail_live`` recomputes counts now and ``stale``
         names any drift (revival, merge, new opt-out...).
         Stable order (at, canonical_id); limit 1..500
-        (default 100), offset >= 0.  Invalid paging raises
-        ValueError rather than silently listing everything.
+        (default 100), offset >= 0.  ``cursor`` (from a
+        page's next_cursor) is keyset pagination stable
+        under inserts/deletes before the cursor, unlike
+        offset; cursor+offset together refuse.  Invalid
+        paging raises ValueError rather than silently
+        listing everything.
         """
         page = self._page_args(limit, offset)
         if page is None:
@@ -1837,15 +2154,45 @@ class MemberRegistry:
                 "retained_live_surfaces"):
             raise ValueError("unknown disposition filter")
         limit, offset = page
+        cur = None
+        if cursor != "":
+            if offset:
+                raise ValueError(
+                    "cursor and offset are exclusive")
+            cur = self._decode_cursor(
+                cursor, "dispositions")
+            if cur is None or cur["filter"] != str(
+                    disposition or ""):
+                raise ValueError("invalid cursor")
         with self._lock:
-            rows = self._db.execute(
-                "SELECT * FROM identity_dispositions"
-                " WHERE (?='' OR disposition=?)"
-                " ORDER BY at, canonical_id"
-                " LIMIT ? OFFSET ?",
-                (str(disposition or ""),
-                 str(disposition or ""), limit, offset)
-            ).fetchall()
+            return self._dispositions_query(
+                limit, offset, disposition, cur)
+
+    def _dispositions_query(self, limit, offset,
+                            disposition, cur):
+        # Caller holds the lock; limit may be cap+1 from
+        # the page door's has-more probe.
+        if True:
+            if cur is not None:
+                rows = self._db.execute(
+                    "SELECT * FROM identity_dispositions"
+                    " WHERE (?='' OR disposition=?)"
+                    " AND (at > ? OR (at = ? AND"
+                    " canonical_id > ?))"
+                    " ORDER BY at, canonical_id LIMIT ?",
+                    (str(disposition or ""),
+                     str(disposition or ""), cur["at"],
+                     cur["at"], cur["canonical_id"],
+                     limit)).fetchall()
+            else:
+                rows = self._db.execute(
+                    "SELECT * FROM identity_dispositions"
+                    " WHERE (?='' OR disposition=?)"
+                    " ORDER BY at, canonical_id"
+                    " LIMIT ? OFFSET ?",
+                    (str(disposition or ""),
+                     str(disposition or ""), limit,
+                     offset)).fetchall()
             out = []
             for r in rows:
                 try:
@@ -1895,9 +2242,14 @@ class MemberRegistry:
     def identity_dispositions_page(
             self, *, limit: int | None = None,
             offset: int = 0,
-            disposition: str = "") -> dict:
-        """Paginated disposition listing with total +
-        next_offset (None when exhausted)."""
+            disposition: str = "",
+            cursor: str = "") -> dict:
+        """Paginated disposition listing with total,
+        next_offset and next_cursor (None when
+        exhausted).  Cursor pages are stable under
+        mutation before the cursor; offset pages are
+        not, and say so via next_cursor being the
+        recommended continuation."""
         page = self._page_args(limit, offset)
         if page is None:
             return {"ok": False,
@@ -1908,19 +2260,39 @@ class MemberRegistry:
                 "retained_live_surfaces"):
             return {"ok": False,
                     "error": "unknown_disposition_filter"}
+        cur = None
+        if cursor != "":
+            if offset:
+                return {"ok": False, "error":
+                        "cursor_offset_exclusive"}
+            cur = self._decode_cursor(
+                cursor, "dispositions")
+            if cur is None or cur["filter"] != str(
+                    disposition or ""):
+                return {"ok": False,
+                        "error": "invalid_cursor"}
         with self._lock:
             total = int(self._db.execute(
                 "SELECT COUNT(*) FROM identity_dispositions"
                 " WHERE (?='' OR disposition=?)",
                 (str(disposition or ""),
                  str(disposition or ""))).fetchone()[0])
-            items = self.identity_dispositions(
-                limit=limit, offset=offset,
-                disposition=disposition)
+            fetched = self._dispositions_query(
+                limit + 1, offset, disposition, cur)
+        items = fetched[:limit]
+        has_more = len(fetched) > limit
         nxt = offset + len(items)
+        next_cursor = self._encode_cursor({
+            "v": 1, "kind": "dispositions",
+            "at": items[-1]["at"],
+            "canonical_id": items[-1]["canonical_id"],
+            "filter": str(disposition or "")}) \
+            if has_more and items else None
         return {"ok": True, "items": items, "total": total,
                 "limit": limit, "offset": offset,
-                "next_offset": nxt if nxt < total else None}
+                "next_offset": nxt if cur is None
+                and nxt < total else None,
+                "next_cursor": next_cursor}
 
     def resolve_surface_conflict(
             self, platform: str, surface_user_id: str, *,
@@ -2127,12 +2499,16 @@ class MemberRegistry:
         """Every salt a stored phone HMAC may be keyed by:
         primary, pending rotation target, legacy secondaries.
         Lookups check all; writes use pending-or-primary."""
+        purged = {str(v) for v in (getattr(
+            self, "_purge_tombstone", {}) or {}).get(
+                "purged_fps", [])}
         out = []
         for v in ([getattr(self, "_salt", ""),
                    getattr(self, "_pending_salt", "")]
                   + list(getattr(
                       self, "_legacy_salts", []))):
-            if v and v not in out:
+            if v and v not in out \
+                    and _salt_fp(v) not in purged:
                 out.append(v)
         return out
 
@@ -2146,6 +2522,57 @@ class MemberRegistry:
     def _target_salt(self) -> str:
         return getattr(self, "_pending_salt", "") \
             or self._salt
+
+    def _write_tombstone_sidecar(self) -> None:
+        tomb = {k: v for k, v in (getattr(
+            self, "_purge_tombstone", {}) or {}).items()
+            if not k.startswith("_")}
+        if not tomb:
+            return
+        path = getattr(self, "_tombstone_sidecar_path",
+                       str(self._path)
+                       + ".phone-salt.purge-tombstone")
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT
+                         | os.O_TRUNC
+                         | getattr(os, "O_NOFOLLOW", 0),
+                         0o600)
+            try:
+                os.fchmod(fd, 0o600)
+                data = (json.dumps(tomb, sort_keys=True)
+                        + "\n").encode()
+                while data:
+                    data = data[os.write(fd, data):]
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        except OSError:
+            _log.warning(
+                "registry: purge tombstone sidecar"
+                " write failed")
+
+    def _live_tombstone(self) -> dict:
+        """Re-read tombstone from meta (never the boot
+        snapshot) so a concurrent purge/ack/supersede
+        is not clobbered.  Malformed -> {} + alarm
+        preserved by caller checks."""
+        row = self._db.execute(
+            "SELECT value FROM meta WHERE"
+            " key='legacy_salt_purge'").fetchone()
+        if row is None:
+            return {}
+        try:
+            tomb = json.loads(row[0])
+        except (TypeError, ValueError):
+            return {}
+        return tomb if isinstance(tomb, dict) else {}
+
+    def _purged_fps_live(self) -> set:
+        fps = set((getattr(self, "_purge_tombstone", {})
+                   or {}).get("purged_fps", []))
+        fps |= set(self._live_tombstone().get(
+            "purged_fps", []) or [])
+        return {str(v) for v in fps}
 
     def _load_rotation_state(self) -> dict:
         try:
@@ -2243,6 +2670,15 @@ class MemberRegistry:
         """Re-derive rotation state from meta under the
         caller's lock: adopt completion another process
         landed, never overwrite it back to pending."""
+        live_tomb = self._live_tombstone()
+        if live_tomb:
+            merged = dict(live_tomb)
+            merged["purged_fps"] = sorted(
+                set(live_tomb.get("purged_fps", []) or [])
+                | set((getattr(
+                    self, "_purge_tombstone", {})
+                    or {}).get("purged_fps", [])))
+            self._purge_tombstone = merged
         persisted = self._load_rotation_state()
         if not persisted:
             return
@@ -2263,6 +2699,16 @@ class MemberRegistry:
         rot = getattr(self, "_rotation", {}) or {}
         if rot.get("status") != "pending" \
                 or rot.get("remaining"):
+            return
+        if rot.get("to_fp") in self._purged_fps_live():
+            self._purge_tombstone_alarm = \
+                "purged_salt_reintroduced"
+            self._rotation_blocked = \
+                "purged_salt_reintroduced"
+            _log.error(
+                "registry: refusing rotation completion"
+                " toward purged salt fp=%s",
+                rot.get("to_fp"))
             return
         # Snapshot-empty is not proof: rows minted after the
         # snapshot by old-env/old-code writers arrive
@@ -2301,6 +2747,32 @@ class MemberRegistry:
         # rotation it blocked is complete.
         self._db.execute(
             "DELETE FROM meta WHERE key='phone_salt'")
+        _tomb = self._live_tombstone() or (
+            getattr(self, "_purge_tombstone", {}) or {})
+        if _tomb:
+            _tomb = {k: v for k, v in _tomb.items()
+                     if not k.startswith("_")}
+            _tomb["purged_fps"] = sorted(
+                set(_tomb.get("purged_fps", []) or [])
+                | set((getattr(
+                    self, "_purge_tombstone", {})
+                    or {}).get("purged_fps", [])))
+            if _salt_fp(self._salt) in \
+                    _tomb["purged_fps"]:
+                # Never write primary in purged_fps:
+                # that state silences the boot alarm.
+                _tomb.pop("primary_fp", None)
+            else:
+                _tomb["primary_fp"] = \
+                    _salt_fp(self._salt)
+            self._purge_tombstone = _tomb
+            self._db.execute(
+                "INSERT INTO meta(key, value) VALUES"
+                "('legacy_salt_purge', ?)"
+                " ON CONFLICT(key) DO UPDATE SET"
+                " value=excluded.value",
+                (json.dumps(_tomb),))
+            self._write_tombstone_sidecar()
         _log.warning(
             "registry: phone salt rotation complete; "
             "env/file salt is primary")
@@ -2328,6 +2800,28 @@ class MemberRegistry:
                             False)),
                 "blocked": getattr(
                     self, "_rotation_blocked", ""),
+                "purge_tombstone": {
+                    "present": bool(getattr(
+                        self, "_purge_tombstone", {})),
+                    "at": (getattr(
+                        self, "_purge_tombstone", {})
+                        or {}).get("at"),
+                    "purged_salt_count": len((
+                        getattr(self,
+                                "_purge_tombstone", {})
+                        or {}).get("purged_fps", [])),
+                    "primary_fp": (getattr(
+                        self, "_purge_tombstone", {})
+                        or {}).get("primary_fp", ""),
+                    "alarm": getattr(
+                        self, "_purge_tombstone_alarm",
+                        ""),
+                    "reintroduced_fps": list((
+                        getattr(self,
+                                "_purge_tombstone", {})
+                        or {}).get(
+                            "_reintroduced_fps", [])),
+                },
                 "started_at": rot.get("started_at"),
                 "blocked_untagged_rows": rot.get(
                     "blocked_untagged_rows", 0),
@@ -2355,17 +2849,31 @@ class MemberRegistry:
 
     def dormant_phone_candidates(
             self, *, limit: int | None = None,
-            offset: int = 0) -> dict:
+            offset: int = 0, cursor: str = "") -> dict:
         """Canonicals whose stored phone reps still block
         salt rotation (fp != target), counts/sources/
         last-seen only — never digits/HMACs/surface ids.
         Operator reviews these, then retires per canonical.
-        Empty unless a rotation is pending."""
+        Empty unless a rotation is pending.  ``cursor`` keysets on canonical_id (stable as candidates retire between pages, unlike offset); cursor+offset refuse.  ``total`` counts all current candidates.  ``cursor``
+        keysets on canonical_id (stable as candidates
+        retire/re-attest between pages, unlike offset);
+        cursor+offset refuse.  ``total`` counts all
+        current candidates regardless of cursor.
+        """
         page = self._page_args(limit, offset)
         if page is None:
             return {"ok": False,
                     "error": "invalid_limit_offset"}
         limit, offset = page
+        cur = None
+        if cursor != "":
+            if offset:
+                return {"ok": False, "error":
+                        "cursor_offset_exclusive"}
+            cur = self._decode_cursor(cursor, "dormant")
+            if cur is None:
+                return {"ok": False,
+                        "error": "invalid_cursor"}
         with self._lock:
             self._sync_rotation_state()
             rot = getattr(self, "_rotation", {}) or {}
@@ -2374,6 +2882,7 @@ class MemberRegistry:
                 return {"ok": True, "items": [], "total": 0,
                         "limit": limit, "offset": offset,
                         "next_offset": None,
+                        "next_cursor": None,
                         "rotation_status":
                             rot.get("status", "none")}
             if rot.get("to_fp") != _salt_fp(
@@ -2382,6 +2891,12 @@ class MemberRegistry:
                         "error":
                             "rotation_direction_elsewhere"}
             target_fp = _salt_fp(self._pending_salt)
+            if cur is not None and \
+                    cur["to_fp"] != target_fp:
+                # Stale cursor from a prior rotation:
+                # refuse instead of silently skipping.
+                return {"ok": False,
+                        "error": "invalid_cursor"}
             rows = self._db.execute(
                 "SELECT canonical_id, phone_source,"
                 " phone_hmac FROM identities WHERE"
@@ -2436,13 +2951,30 @@ class MemberRegistry:
                     (cid,)).fetchone())
                 items.append(ent)
             total = len(items)
-            items = items[offset:offset + limit]
-            nxt = offset + len(items)
-            return {"ok": True, "items": items,
+            if cur is not None:
+                items = [e for e in items
+                         if e["canonical_id"] >
+                         cur["canonical_id"]]
+                page_items = items[:limit]
+                has_more = len(items) > limit
+                nxt = None
+            else:
+                page_items = items[offset:offset + limit]
+                has_more = offset + len(page_items) < total
+                nxt = offset + len(page_items)
+            next_cursor = self._encode_cursor({
+                "v": 1, "kind": "dormant",
+                "to_fp": target_fp,
+                "canonical_id":
+                    page_items[-1]["canonical_id"]}) \
+                if has_more and page_items else None
+            return {"ok": True, "items": page_items,
                     "total": total, "limit": limit,
                     "offset": offset,
                     "next_offset":
-                        nxt if nxt < total else None,
+                        nxt if nxt is not None
+                        and nxt < total else None,
+                    "next_cursor": next_cursor,
                     "rotation_status": "pending"}
 
     def retire_dormant_phone(
@@ -2565,6 +3097,8 @@ class MemberRegistry:
                     cand = self._hmac_digits(salt, digits)
                     if cand in rep_values:
                         jid_reps[cand] = digits
+            if opted_out:
+                jid_reps = {}
             preview = {"ok": True, "canonical_id": live,
                        "merged_into":
                            str(row["merged_into"] or ""),
@@ -2673,7 +3207,14 @@ class MemberRegistry:
             if rot.get("status") == "pending":
                 return {"ok": False,
                         "error": "rotation_pending"}
-            if getattr(self, "_rotation_blocked", ""):
+            if getattr(self, "_rotation_blocked", "") \
+                    and self._rotation_blocked not in (
+                        "purged_salt_reintroduced",
+                        "purge_tombstone_mismatch",
+                        "purged_salt_rows_present"):
+                # Tombstone-alarm blocks are purgeable:
+                # re-purging is the remedy.  Malformed
+                # tombstone still refuses (ack first).
                 return {"ok": False,
                         "error": "rotation_blocked",
                         "blocked": self._rotation_blocked}
@@ -2728,6 +3269,19 @@ class MemberRegistry:
                        "primary_fp": primary_fp}
             if not confirm:
                 return preview
+            _filed_before = ""
+            try:
+                with open(getattr(
+                        self, "_salt_file_path",
+                        str(self._path) + ".phone-salt"),
+                        encoding="ascii") as _fh:
+                    _cand = _fh.read(4096).strip()
+                if 32 <= len(_cand) <= 128 and all(
+                        c in "0123456789abcdef"
+                        for c in _cand):
+                    _filed_before = _cand
+            except OSError:
+                _filed_before = ""
             out = _purge_salt_files(
                 getattr(self, "_salt_file_path",
                         str(self._path) + ".phone-salt"),
@@ -2746,9 +3300,32 @@ class MemberRegistry:
                 (json.dumps({
                     "at": self._now(),
                     "attestor": attestor,
-                    "purged_fps": sorted(set(
-                        legacy_fps
-                        + out.get("purged_fps", []))),
+                    "primary_fp": primary_fp,
+                    "purged_fps": sorted({
+                        v for v in (
+                            legacy_fps
+                            + out.get("purged_fps", [])
+                            + list((getattr(
+                                self, "_purge_tombstone",
+                                {}) or {}).get(
+                                    "purged_fps", []))
+                            + list(self._live_tombstone(
+                                ).get("purged_fps", [])
+                                or [])
+                            + [rot.get("from_fp", "")]
+                            + [_salt_fp(_filed_before)]
+                            if _filed_before else
+                            legacy_fps
+                            + out.get("purged_fps", [])
+                            + list((getattr(
+                                self, "_purge_tombstone",
+                                {}) or {}).get(
+                                    "purged_fps", []))
+                            + list(self._live_tombstone(
+                                ).get("purged_fps", [])
+                                or [])
+                            + [rot.get("from_fp", "")])
+                        if v and v != primary_fp}),
                     "salt_file_rewritten": bool(
                         out.get("salt_file_rewritten")),
                 }),))
@@ -2757,12 +3334,256 @@ class MemberRegistry:
                 v for v in getattr(
                     self, "_legacy_salts", [])
                 if v == self._salt]
+            _tomb_now = self._db.execute(
+                "SELECT value FROM meta WHERE"
+                " key='legacy_salt_purge'").fetchone()
+            try:
+                self._purge_tombstone = json.loads(
+                    _tomb_now[0]) if _tomb_now else {}
+            except (TypeError, ValueError):
+                self._purge_tombstone = {}
+            self._purge_tombstone_alarm = ""
+            if getattr(self, "_rotation_blocked", "") \
+                    in ("purged_salt_reintroduced",
+                        "purge_tombstone_malformed",
+                        "purge_tombstone_mismatch",
+                        "purged_salt_rows_present"):
+                self._rotation_blocked = ""
+            self._write_tombstone_sidecar()
             preview.update({
                 "dry_run": False,
                 "legacy_salts_purged": out.get(
                     "legacy_salts_purged", 0),
                 "salt_file_rewritten": bool(
                     out.get("salt_file_rewritten"))})
+            return preview
+
+    def acknowledge_purge_tombstone(
+            self, *, attestor: str,
+            confirm: bool = False,
+            expected_tombstone_hash: str = "") -> dict:
+        """Operator exit from a tombstone alarm: only
+        when NO purged salt is currently presented
+        (meta/.legacy/PREV/env/file candidates rechecked
+        live).  Dry-run unless confirm.  A malformed
+        tombstone is replaced with an acknowledged empty
+        one (named in the record); a valid tombstone
+        keeps its purged_fps and gains acknowledged_at/
+        attestor.  Never clears while a purged salt is
+        still in the room."""
+        if attestor not in ("operator", "owner-confirmed"):
+            return {"ok": False,
+                    "error": "attestor_not_allowlisted"}
+        with self._lock:
+            row = self._db.execute(
+                "SELECT value FROM meta WHERE"
+                " key='legacy_salt_purge'").fetchone()
+            if row is None:
+                return {"ok": False,
+                        "error": "no_purge_tombstone"}
+            tomb, malformed = {}, False
+            try:
+                tomb = json.loads(row[0])
+                if not isinstance(tomb, dict) \
+                        or not isinstance(
+                            tomb.get("purged_fps"), list):
+                    raise ValueError("bad tombstone")
+            except (TypeError, ValueError):
+                tomb, malformed = {}, True
+            purged = {str(v) for v in
+                      tomb.get("purged_fps", [])}
+            tomb_primary = str(
+                tomb.get("primary_fp") or "")
+            prev_env = (os.environ.get(
+                "NM_MEMBER_REGISTRY_PHONE_SALT_PREV")
+                or "").strip()
+            meta_legacy_row = self._db.execute(
+                "SELECT value FROM meta WHERE"
+                " key='phone_salt'").fetchone()
+            _live_file_salts = []
+            for _path in (getattr(
+                    self, "_salt_file_path",
+                    str(self._path) + ".phone-salt"),
+                    getattr(self, "_salt_file_path",
+                            str(self._path)
+                            + ".phone-salt") + ".legacy"):
+                try:
+                    with open(_path,
+                              encoding="ascii") as _fh:
+                        for _line in _fh.read(
+                                65536).splitlines():
+                            _v = _line.strip()
+                            if 32 <= len(_v) <= 128 \
+                                    and all(
+                                        c in
+                                        "0123456789abcdef"
+                                        for c in _v):
+                                _live_file_salts.append(_v)
+                except OSError:
+                    pass
+            present = {_salt_fp(v) for v in
+                       ([prev_env,
+                         (os.environ.get(
+                             "NM_MEMBER_REGISTRY_"
+                             "PHONE_SALT") or "").strip(),
+                         str(meta_legacy_row[0])
+                         if meta_legacy_row else "",
+                         self._salt,
+                         getattr(self, "_pending_salt",
+                                 "")]
+                        + list(getattr(
+                            self, "_legacy_salts", []))
+                        + _live_file_salts)
+                       if v}
+            reintroduced = sorted(
+                (present & purged)
+                - ({tomb_primary} if tomb_primary
+                   else set()))
+            _tomb_hash = hashlib.sha256(
+                str(row[0]).encode()).hexdigest()
+            preview = {
+                "ok": True, "dry_run": not confirm,
+                "malformed": malformed,
+                "tombstone_hash": _tomb_hash,
+                "alarm": getattr(
+                    self, "_purge_tombstone_alarm", ""),
+                "reintroduced_fps": reintroduced,
+                "purged_salt_count": len(purged)}
+            if reintroduced:
+                return {"ok": False,
+                        "error":
+                            "purged_salt_still_present",
+                        **preview, "ok": False}
+            if malformed and (prev_env or meta_legacy_row
+                              or any(
+                                  v != self._salt
+                                  for v in getattr(
+                                      self, "_legacy_salts",
+                                      []))):
+                # Cannot attest a malformed tombstone away
+                # while unidentified legacy salts are in
+                # the room — purge/separate first.
+                return {"ok": False,
+                        "error": "legacy_salts_present_"
+                                 "tombstone_malformed",
+                        **preview, "ok": False}
+            if not confirm:
+                return preview
+            if malformed and expected_tombstone_hash \
+                    != _tomb_hash:
+                # Confirm binds to the previewed hash of
+                # exactly what is being discarded.
+                return {"ok": False,
+                        "error":
+                            "tombstone_hash_mismatch",
+                        **preview, "ok": False}
+            if malformed:
+                self._db.execute(
+                    "INSERT INTO meta(key, value) VALUES"
+                    "('legacy_salt_purge_quarantine', ?)"
+                    " ON CONFLICT(key) DO UPDATE SET"
+                    " value=excluded.value",
+                    (json.dumps({
+                        "at": self._now(),
+                        "attestor": attestor,
+                        "sha256": _tomb_hash,
+                        "bytes": len(str(row[0])),
+                    }),))
+                tomb = {"purged_fps": [],
+                        "replaced_malformed": True}
+            tomb = {k: v for k, v in tomb.items()
+                    if not k.startswith("_")}
+            tomb["acknowledged_at"] = self._now()
+            tomb["acknowledged_by"] = attestor
+            if not tomb.get("primary_fp"):
+                tomb["primary_fp"] = _salt_fp(self._salt)
+            self._db.execute(
+                "INSERT INTO meta(key, value) VALUES"
+                "('legacy_salt_purge', ?)"
+                " ON CONFLICT(key) DO UPDATE SET"
+                " value=excluded.value",
+                (json.dumps(tomb),))
+            self._db.commit()
+            self._purge_tombstone = tomb
+            if getattr(self, "_rotation_blocked", "") \
+                    == getattr(
+                        self, "_purge_tombstone_alarm",
+                        ""):
+                self._rotation_blocked = ""
+            self._purge_tombstone_alarm = ""
+            self._write_tombstone_sidecar()
+            preview.update({"dry_run": False,
+                            "acknowledged": True})
+            return preview
+
+    def supersede_purge_tombstone(
+            self, *, attestor: str,
+            confirm: bool = False,
+            expected_reintroduced_fps=None) -> dict:
+        """Attested intentional rotate-back: move the
+        currently-reintroduced purged fps out of
+        purged_fps into superseded history (retained,
+        audited) so a deliberate recovery can proceed
+        after restart.  Distinct from acknowledge,
+        which refuses while a purged salt is present.
+        Confirm binds to the exact reintroduced set."""
+        if attestor not in ("operator", "owner-confirmed"):
+            return {"ok": False,
+                    "error": "attestor_not_allowlisted"}
+        with self._lock:
+            tomb = self._live_tombstone()
+            if not tomb:
+                return {"ok": False,
+                        "error": "no_purge_tombstone"}
+            reintroduced = sorted(
+                (getattr(self, "_purge_tombstone", {})
+                 or {}).get("_reintroduced_fps", []))
+            preview = {
+                "ok": True, "dry_run": not confirm,
+                "reintroduced_fps": reintroduced,
+                "alarm": getattr(
+                    self, "_purge_tombstone_alarm", "")}
+            if not reintroduced:
+                return {"ok": False,
+                        "error": "nothing_reintroduced",
+                        **preview, "ok": False}
+            if not confirm:
+                return preview
+            if sorted(expected_reintroduced_fps or []) \
+                    != reintroduced:
+                return {"ok": False,
+                        "error":
+                            "reintroduced_set_mismatch",
+                        **preview, "ok": False}
+            tomb = {k: v for k, v in tomb.items()
+                    if not k.startswith("_")}
+            tomb["purged_fps"] = sorted(
+                set(tomb.get("purged_fps", []) or [])
+                - set(reintroduced))
+            history = list(tomb.get("superseded", [])
+                           or [])
+            history.append({
+                "at": self._now(),
+                "attestor": attestor,
+                "fps": reintroduced})
+            tomb["superseded"] = history[-16:]
+            self._db.execute(
+                "INSERT INTO meta(key, value) VALUES"
+                "('legacy_salt_purge', ?)"
+                " ON CONFLICT(key) DO UPDATE SET"
+                " value=excluded.value",
+                (json.dumps(tomb),))
+            self._db.commit()
+            self._purge_tombstone = tomb
+            self._purge_tombstone_alarm = ""
+            if getattr(self, "_rotation_blocked", "") \
+                    in ("purged_salt_reintroduced",
+                        "purged_salt_rows_present"):
+                self._rotation_blocked = ""
+            self._write_tombstone_sidecar()
+            preview.update({
+                "dry_run": False, "superseded": True,
+                "restart_required": True})
             return preview
 
     def _ensure_group(self, group_key: str, now: float,
