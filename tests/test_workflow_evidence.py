@@ -21,6 +21,12 @@ Contract pinned here, parsed from the workflow files themselves
   measurement pytest list or is named in ``_TRIGGER_ONLY`` with a
   reason — silent trigger-without-evidence is refused;
 * every shared-run pytest entry names a test file that exists;
+* every workflow-listed test entry exists (including the explicit
+  shared-ci layering job), every local import in those listed tests
+  resolves in-tree by AST, and every workflow ``python3 -m
+  nomorals.*`` module resolves — a deleted module leaving an orphan
+  test/entry (the GoldenSwing ci-evidence failure shape) goes red
+  here instead of at collection;
 * the trigger-only exemptions stay honest (Merlin PR968 condition):
   measurement never claims them as evidence, and the CI full suite
   they defer to is the unshrunk ``tests/`` population — shard list
@@ -33,7 +39,9 @@ Contract pinned here, parsed from the workflow files themselves
 
 from __future__ import annotations
 
+import ast
 import re
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -139,6 +147,73 @@ def _ci_suite_contract(ci_text: str, shared_text: str) -> dict:
             "population": "tests", "shrinking": []}
 
 
+_LOCAL_ROOTS = ("nomorals", "tests", "scripts")
+_MODULE_RE = re.compile(r"^[a-z_][a-z0-9_]*(\.[a-z_][a-z0-9_]*)*$")
+
+
+def _module_exists(repo: Path, module: str) -> bool:
+    if not isinstance(module, str) or not _MODULE_RE.match(module):
+        raise AssertionError("bad_input:dangling_module")
+    parts = module.split(".")
+    return ((repo.joinpath(*parts).with_suffix(".py")).is_file()
+            or (repo.joinpath(*parts) / "__init__.py").is_file())
+
+
+def _dangling_ci_contract(repo, workflow_texts) -> dict:
+    """Listed entries/imports/-m modules resolve; garbage bad_input.
+
+    Only local roots (nomorals/tests/scripts) are checked; external
+    modules (pytest, ruff, stdlib) are named by omission from the
+    local set, never guessed. Error messages name repo-relative
+    paths/modules only, never input text.
+    """
+    if not isinstance(repo, Path) or not repo.is_dir():
+        raise AssertionError("bad_input:dangling_repo")
+    if (not isinstance(workflow_texts, dict) or not workflow_texts
+            or not all(isinstance(k, str) and isinstance(v, str) and v.strip()
+                       for k, v in workflow_texts.items())):
+        raise AssertionError("bad_input:dangling_workflows")
+    joined = "\n".join(workflow_texts.values())
+    listed = sorted(set(re.findall(r"tests/test_[\w./]+\.py", joined)))
+    if not listed:
+        raise AssertionError("bad_input:dangling_listed")
+    missing = [entry for entry in listed if not (repo / entry).is_file()]
+    dash_m = sorted({m for m in re.findall(r"python3? -m ([\w.]+)", joined)
+                     if m.split(".")[0] == "nomorals"})
+    unresolved = [m for m in dash_m if not _module_exists(repo, m)]
+    dangling = []
+    for entry in listed:
+        if entry in missing:
+            continue
+        try:
+            tree = ast.parse((repo / entry).read_text(encoding="utf-8"))
+        except (SyntaxError, UnicodeDecodeError):
+            raise AssertionError("bad_input:dangling_test_syntax") from None
+        modules = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                modules.update(alias.name for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 \
+                    and node.module:
+                modules.add(node.module)
+            elif isinstance(node, ast.Call) and node.args \
+                    and isinstance(node.args[0], ast.Constant) \
+                    and isinstance(node.args[0].value, str) \
+                    and ((isinstance(node.func, ast.Attribute)
+                          and node.func.attr == "import_module")
+                         or (isinstance(node.func, ast.Name)
+                             and node.func.id in ("import_module",
+                                                  "__import__"))):
+                modules.add(node.args[0].value)
+        for module in sorted(modules):
+            if module.split(".")[0] in _LOCAL_ROOTS \
+                    and not _module_exists(repo, module):
+                dangling.append(f"{entry}:{module}")
+    return {"listed": listed, "missing": missing,
+            "dangling_imports": dangling, "dash_m_modules": dash_m,
+            "unresolved_dash_m": unresolved}
+
+
 class TestWorkflowEvidence(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -207,6 +282,61 @@ class TestWorkflowEvidence(unittest.TestCase):
         ):
             with self.assertRaises(AssertionError) as ctx:
                 _ci_suite_contract(ci_text, shared_text)
+            self.assertTrue(str(ctx.exception).startswith("bad_input:"))
+            self.assertNotIn(secret, str(ctx.exception))
+
+
+    def test_workflow_listed_entries_imports_and_modules_resolve(self):
+        texts = {p.name: _read(p) for p in WORKFLOWS.glob("*.yml")}
+        contract = _dangling_ci_contract(REPO, texts)
+        self.assertEqual(contract["missing"], [])
+        self.assertEqual(contract["dangling_imports"], [])
+        self.assertEqual(contract["unresolved_dash_m"], [])
+        self.assertIn("tests/test_workflow_evidence.py",
+                      contract["listed"])
+
+    def test_shared_ci_layering_entry_exists_and_is_listed(self):
+        shared = _read(WORKFLOWS / "shared-ci.yml")
+        self.assertIn("python3 -m pytest tests/test_layering.py", shared)
+        self.assertTrue((REPO / "tests/test_layering.py").is_file())
+        contract = _dangling_ci_contract(REPO, {"shared-ci.yml": shared})
+        self.assertIn("tests/test_layering.py", contract["listed"])
+        self.assertEqual(contract["missing"], [])
+
+    def test_dangling_contract_seed_orphans_go_red_named(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / "tests").mkdir()
+            (repo / "nomorals").mkdir()
+            (repo / "nomorals" / "__init__.py").write_text("")
+            (repo / "tests" / "test_present.py").write_text(
+                "import nomorals.gone_module\n")
+            orphan_entry = _dangling_ci_contract(
+                repo, {"ci.yml": "run: pytest tests/test_orphan.py"})
+            self.assertEqual(orphan_entry["missing"],
+                             ["tests/test_orphan.py"])
+            orphan_import = _dangling_ci_contract(
+                repo, {"ci.yml": "run: pytest tests/test_present.py"})
+            self.assertEqual(
+                orphan_import["dangling_imports"],
+                ["tests/test_present.py:nomorals.gone_module"])
+            orphan_module = _dangling_ci_contract(
+                repo, {"ci.yml": "run: python3 -m nomorals.gone_module\n"
+                                  "run: pytest tests/test_present.py"})
+            self.assertEqual(orphan_module["unresolved_dash_m"],
+                             ["nomorals.gone_module"])
+
+    def test_dangling_contract_garbage_is_bad_input_no_echo(self):
+        secret = "sk-" + "x" * 24
+        for repo, texts in (
+                (REPO, {"ci.yml": secret}),
+                (REPO, {"ci.yml": "python3 -m nomorals.." + secret
+                         + " tests/test_workflow_evidence.py"}),
+                (secret, {"ci.yml": "tests/test_workflow_evidence.py"}),
+                (REPO, {}),
+        ):
+            with self.assertRaises(AssertionError) as ctx:
+                _dangling_ci_contract(repo, texts)
             self.assertTrue(str(ctx.exception).startswith("bad_input:"))
             self.assertNotIn(secret, str(ctx.exception))
 
