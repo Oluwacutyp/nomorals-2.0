@@ -261,5 +261,19 @@ class TestDevonCanary(unittest.TestCase):
         self.assertTrue("devon_canary fields must be" in src)
 
 
+    def test_budget_must_be_finite(self):
+        for bad in (float("nan"), float("inf"), float("-inf")):
+            out = self.run_("latency", budget_ms=bad)
+            self.assertFalse(out["ok"], bad)
+            self.assertIn("finite", out["error"])
+
+    def test_secret_kv_refused_not_sealed_or_echoed(self):
+        out = self.run_("seal", name="skv",
+                        content="api_key=FAKESECRET123456 alpha")
+        self.assertFalse(out["ok"])
+        self.assertNotIn("FAKESECRET123456", str(out))
+        self.assertFalse(self.run_("status", name="skv")["sealed"])
+
+
 if __name__ == "__main__":
     unittest.main()

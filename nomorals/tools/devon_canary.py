@@ -47,6 +47,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import math
 import os
 import re
 import threading
@@ -70,9 +71,10 @@ SABOTAGE_MODES = ("flip_byte", "truncate", "swap", "delete",
                   "forge_manifest", "replay_receipt", "tamper_vault")
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _SECRET_RE = re.compile(
-    r"(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
-    r"sk-[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|"
-    r"-----BEGIN [A-Z ]*PRIVATE KEY-----)")
+    r"(?i)(api[_-]?key|secret|password|passwd|token|private[_-]?key)"
+    r"\s*(?:[:=]|is)\s*\S+|ghp_[A-Za-z0-9]{20,}"
+    r"|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9]{20,}"
+    r"|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----")
 _SAMPLE = (b"devon-canary judge artifact\n"
            b"tamper me, I catch it, repair, reexecute identical.\n")
 
@@ -458,8 +460,10 @@ def devon_canary(action: str = "status", name: str = "judge-artifact",
         return _err("bad_input", "name must be a simple slug, "
                     "no traversal")
     if isinstance(budget_ms, bool) or not isinstance(
-            budget_ms, (int, float)) or budget_ms <= 0:
-        return _err("bad_input", "budget_ms must be a positive number")
+            budget_ms, (int, float)) or not math.isfinite(budget_ms) \
+            or budget_ms <= 0:
+        return _err("bad_input", "budget_ms must be a positive "
+                    "finite number")
     store = _store_dir(store_path)
     with _LOCK:
         if action == "status":
