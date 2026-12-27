@@ -517,6 +517,30 @@ class TestWindowsLiveExactBuild:
             assert out["green"] is False
             assert svc.manager.calls == []
 
+    def test_no_demand_owed_and_claimed_live_named(self, tmp_path):
+        svc = self._svc(tmp_path)
+        out = windows_live_preflight(svc, "sess-1", env={})
+        assert out["ready"] is True and out["actuated"] is False
+        assert out["owed"] == ["exact_build_sha_demand_owed"]
+        out = windows_live_preflight(
+            svc, "sess-1", expected_build_sha=self._A, env={})
+        assert out["ready"] is True and out["owed"] == []
+        bare = self._svc(tmp_path, build=None)
+        out = windows_live_preflight(bare, "sess-1", env={})
+        assert out["ready"] is False
+        assert "build_sha_unconfigured_owed" in out["owed"]
+        svc = self._svc(tmp_path)
+        svc.live_allowed = True
+        svc.green = "true"
+        svc.ready = 1
+        out = windows_live_preflight(
+            svc, "sess-1", expected_build_sha=self._A, env={})
+        assert out["ready"] is False
+        assert "dom_claimed_live_unproven" in out["errors"]
+        assert out["live_allowed"] is False
+        assert out["green"] is False
+        assert svc.manager.calls == []
+
 
 class TestOpenAppHonesty:
     def test_unknown_app_is_an_honest_no_match_not_a_guessed_binary(

@@ -309,17 +309,37 @@ def _build_identity(service: Any, expected: str | None,
                 build, source = cleaned, f"env.{name}"
                 break
             findings.append(f"bad_input: {name}")
+    # Claimed live/green/ready on the service is never proof:
+    # named, never echoed, and preflight cannot be ready on it.
+    for attr in ("live_allowed", "live", "live_proven", "green",
+                 "ready"):
+        try:
+            claimed = getattr(service, attr, None)
+        except Exception:  # noqa: BLE001 - named, no echo
+            claimed = None
+            if f"bad_input: service.{attr}" not in findings:
+                findings.append(f"bad_input: service.{attr}")
+        if claimed is True or claimed == 1 or (
+                isinstance(claimed, str)
+                and claimed.strip().lower() in ("true", "1", "yes")):
+            if "dom_claimed_live_unproven" not in findings:
+                findings.append("dom_claimed_live_unproven")
     status = ("configured" if build
               else "invalid" if findings else "unconfigured")
     match = None
     if expected:
         match = bool(build) and build == expected
+    owed: list[str] = []
+    if not (expected and match):
+        owed.append("exact_build_sha_demand_owed")
+        if not build:
+            owed.append("build_sha_unconfigured_owed")
     return {"build_sha": build or None,
             "build_identity_status": status,
             "build_source": source or None,
             "build_identity_findings": findings,
             "expected_build_sha": expected,
-            "build_sha_match": match,
+            "build_sha_match": match, "owed": owed,
             "live_allowed": False, "green": False}
 
 
