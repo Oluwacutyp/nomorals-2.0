@@ -707,3 +707,60 @@ def test_gateway_ready_requires_exact_configured_identity():
     assert secret not in json.dumps(refused)
     exact = SimpleNamespace(build_sha=full, gateway=_Gateway())
     assert gateway_attachment(exact, env={})["verdict"] == "ready"
+
+
+def test_gateway_owed_and_claimed_live_named():
+    from nomorals.api.deployment_routes import (
+        attach_gateway, gateway_attachment)
+    full = "dc89507452d9219b0cf115ead6764a8e83d8384e"
+
+    class _Gateway:
+        def send(self, *a, **k):
+            return SimpleNamespace(ok=True, message_id="m")
+
+        def broadcast(self, *a, **k):
+            return {}
+
+        def escalate_stale_notifications(self, *a, **k):
+            return {}
+
+        def resolve_notification_unknown(self, *a, **k):
+            return {}
+
+    exact = SimpleNamespace(build_sha=full, gateway=_Gateway())
+    report = gateway_attachment(exact, env={})
+    assert report["verdict"] == "ready"
+    assert report["build_match"] is None
+    assert report["owed"] == ["exact_build_sha_demand_owed"]
+    assert report["live_allowed"] is False
+    assert report["green"] is False
+    demanded = gateway_attachment(
+        exact, expected_build=full, env={})
+    assert demanded["verdict"] == "ready"
+    assert demanded["build_match"] is True
+    assert demanded["owed"] == []
+    unstamped = gateway_attachment(
+        SimpleNamespace(gateway=_Gateway()), env={})
+    assert unstamped["verdict"] == "incomplete"
+    assert unstamped["owed"] == [
+        "exact_build_sha_demand_owed",
+        "build_sha_unconfigured_owed"]
+    for claim in ({"live_allowed": True}, {"green": "true"},
+                  {"ready": 1}, {"live": "yes"}):
+        ctx = SimpleNamespace(
+            build_sha=full, gateway=_Gateway(), **claim)
+        claimed = gateway_attachment(
+            ctx, expected_build=full, env={})
+        assert claimed["verdict"] == "incomplete", claim
+        assert "gateway_claimed_live_unproven" in \
+            claimed["findings"]
+        assert claimed["live_allowed"] is False
+        assert claimed["green"] is False
+        ctx.gateway = None
+        refused = attach_gateway(
+            ctx, _Gateway(), expected_build=full, env={})
+        assert refused["verdict"] == "refused", claim
+        assert refused["findings"] == [
+            "gateway_claimed_live_unproven"]
+        assert refused["attached"] is False
+        assert ctx.gateway is None

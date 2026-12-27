@@ -433,6 +433,26 @@ def _failure_ack(error_code: str, detail: str) -> dict[str, Any]:
 
 # ── operator gateway attachment ─────────────────────────────────────
 
+def _claimed_live_findings(context: Any) -> list[str]:
+    """A context claiming live/green/ready is named, never
+    believed: attachment proves wiring + build identity only,
+    and this surface never mints live/green.  Raising claim
+    properties are ``bad_input`` by field, message never echoed."""
+    findings: list[str] = []
+    if context is None:
+        return findings
+    for attr in ("live_allowed", "live", "green", "ready"):
+        raw, raised = _safe_getattr(context, attr)
+        if raised:
+            findings.append(f"bad_input: context.{attr}")
+        elif raw is True or raw == 1 or (
+                isinstance(raw, str)
+                and raw.strip().lower() in ("true", "yes")):
+            if "gateway_claimed_live_unproven" not in findings:
+                findings.append("gateway_claimed_live_unproven")
+    return findings
+
+
 def _gateway_doors(gateway: Any) -> tuple[dict[str, bool], list[str]]:
     doors: dict[str, bool] = {}
     errors: list[str] = []
@@ -462,6 +482,9 @@ def gateway_attachment(context: Any = None, gateway: Any = None, *,
     named ``bad_input`` findings; values are never echoed.
     ``ready`` requires every door, no wiring errors, a configured
     build identity, and an exact match when one is expected.
+    No proven exact demand names ``owed`` (ready alone never
+    proves the demanded head) and a context claiming
+    live/green/ready is ``gateway_claimed_live_unproven``.
     """
     environ = os.environ if env is None else env
     errors: list[str] = []
@@ -487,6 +510,7 @@ def gateway_attachment(context: Any = None, gateway: Any = None, *,
         if context is not None else build_identity(None, environ)
     findings: list[str] = list(errors)
     findings.extend(identity["build_identity_findings"])
+    findings.extend(_claimed_live_findings(context))
     if identity["build_identity_status"] == "configured" \
             and not _clean_expected_build(
                 str(identity.get("version") or "")):
@@ -508,6 +532,11 @@ def gateway_attachment(context: Any = None, gateway: Any = None, *,
             build_match = False
         else:
             build_match = True
+    owed: list[str] = []
+    if build_match is not True:
+        owed.append("exact_build_sha_demand_owed")
+        if identity["build_identity_status"] == "unconfigured":
+            owed.append("build_sha_unconfigured_owed")
     missing = sorted(name for name, wired in doors.items()
                      if not wired)
     ready = bool(resolved is not None and not missing
@@ -528,6 +557,7 @@ def gateway_attachment(context: Any = None, gateway: Any = None, *,
         "build_identity_status": identity["build_identity_status"],
         "build_source": identity["build_source"],
         "build_match": build_match,
+        "owed": owed,
         "live_allowed": False,
         "green": False,
         "live_claim": "not_attested_here",
@@ -573,6 +603,9 @@ def attach_gateway(context: Any, gateway: Any, *,
             ["build_" + identity["build_identity_status"]])
     if identity.get("version") != expected:
         return refused(["build_mismatch"])
+    claimed = _claimed_live_findings(context)
+    if claimed:
+        return refused(claimed)
     _doors, door_errors = _gateway_doors(gateway)
     if door_errors:
         return refused(door_errors)
@@ -769,6 +802,8 @@ def register_deployment_routes(
                 "gateway_verdict_doors": _attachment["doors_wired"],
                 "gateway_missing_doors": _attachment["missing_doors"],
                 "gateway_ready": _attachment["ok"],
+                "gateway_owed": _attachment["owed"],
+                "gateway_findings": _attachment["findings"],
                 "gateway_wiring_errors": _attachment["wiring_errors"],
             },
             "whatsapp_probe_records": len(probe_state.records),
