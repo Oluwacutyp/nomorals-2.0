@@ -27,16 +27,15 @@ Pinned contracts:
 from __future__ import annotations
 
 import json
-import time
 import unittest
 from typing import Any
 
 from nomorals.accounts.vault import CredentialVault
 from nomorals.connectors import (
     AuthMethod,
+    ConnectorError,
     KongaConnector,
     KongaError,
-    ConnectorError,
     get_connector,
 )
 from nomorals.connectors.checkpoints import (

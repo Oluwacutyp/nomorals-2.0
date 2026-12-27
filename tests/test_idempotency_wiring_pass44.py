@@ -49,7 +49,6 @@ from nomorals.core.idempotency_keys import (
 from nomorals.storage.db import Database
 from nomorals.tools.registry import ToolRegistry
 
-
 # ── helpers ─────────────────────────────────────────────────────────────
 
 def _registry(db=None, calls: list | None = None) -> ToolRegistry:
@@ -259,14 +258,14 @@ class _EffectAgent:
 
 def _mission_setup(tmp_path, monkeypatch, script: list[str],
                    amount: int = 10):
-    from nomorals.core.tasks import TaskKind
+    import nomorals.agents.roles as roles_mod
     from nomorals.agents.orchestrator import PlanStep
+    from nomorals.core.tasks import TaskKind
     from nomorals.missions import (
         IdempotencyStore,
         MissionRunner,
         MissionStore,
     )
-    import nomorals.agents.roles as roles_mod
 
     db = _file_db(tmp_path)
     calls: list = []
@@ -310,8 +309,8 @@ class TestMissionStepPath:
         # Second "process": a brand-new registry over the SAME db file.
         # The mission step runs again (e.g. resumed mission); the tool
         # call must replay from the durable table, not re-execute.
-        from nomorals.missions import MissionRunner, MissionStore
         import nomorals.agents.roles as roles_mod
+        from nomorals.missions import MissionRunner, MissionStore
 
         db2 = Database(str(tmp_path / "app.db"))
         calls2: list = []
@@ -330,9 +329,9 @@ class TestMissionStepPath:
 
     def test_distinct_step_and_distinct_args_execute(
             self, tmp_path, monkeypatch) -> None:
-        from nomorals.core.tasks import TaskKind
-        from nomorals.agents.orchestrator import PlanStep
         import nomorals.agents.roles as roles_mod
+        from nomorals.agents.orchestrator import PlanStep
+        from nomorals.core.tasks import TaskKind
 
         runner, mission, step, calls, ctx = _mission_setup(
             tmp_path, monkeypatch, ["ok"])

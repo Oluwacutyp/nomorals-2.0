@@ -29,7 +29,6 @@ The pins file itself contains no exception handlers, so it adds zero
 census sites.
 """
 
-import sys
 from unittest import mock
 
 from nomorals.agents import failures as ag_fail

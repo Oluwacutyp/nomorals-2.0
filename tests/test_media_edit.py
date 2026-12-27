@@ -9,7 +9,6 @@ Covers:
 - `nm media` CLI surface
 """
 
-import json
 import os
 import shutil
 import subprocess
@@ -23,15 +22,12 @@ from unittest import mock
 
 from PIL import Image
 
-from nomorals.media_edit import images
-from nomorals.media_edit.images import MediaEditError
-from nomorals.media_edit import intent as intent_mod
-from nomorals.media_edit.intent import (
-    AmbiguousInstructionError, parse_instruction)
-from nomorals.media_edit import videos
 from nomorals.core.policy import CapabilitySet
+from nomorals.media_edit import images, videos
+from nomorals.media_edit import intent as intent_mod
+from nomorals.media_edit.images import MediaEditError
+from nomorals.media_edit.intent import AmbiguousInstructionError, parse_instruction
 from nomorals.tools.registry import ToolRegistry
-
 
 # Absolute repo root (tests/ lives one level below it). Used as subprocess
 # cwd / PYTHONPATH so the suite works from any checkout location.

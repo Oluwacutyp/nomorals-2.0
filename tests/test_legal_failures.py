@@ -21,7 +21,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -32,8 +31,8 @@ ROOT = Path(__file__).resolve().parents[1]
 from nomorals.core import failure_store as fs
 from nomorals.legal import failures as lf
 from nomorals.legal import portfolio as portfolio_mod
-from nomorals.legal.portfolio import ContractPortfolio
 from nomorals.legal.contracts import review_contract
+from nomorals.legal.portfolio import ContractPortfolio
 
 TENANCY = """TENANCY AGREEMENT
 This tenancy agreement is between the landlord and the tenant for the

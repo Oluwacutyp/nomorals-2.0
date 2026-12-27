@@ -5,9 +5,7 @@ import numpy as np
 import pytest
 from PIL import Image, ImageDraw, ImageFilter
 
-from nomorals.media.imggen import ImgGenError
-from nomorals.media.imggen import edit
-from nomorals.media.imggen import masks
+from nomorals.media.imggen import ImgGenError, edit, masks
 
 
 def _gradient_square(size=96):
@@ -282,8 +280,7 @@ def test_extract_depth_pose_fail_honestly():
 def test_attach_controlnet_validates():
     from unittest.mock import MagicMock
 
-    from nomorals.media.imggen.pipeline import (
-        ControlCondition, NativePipeline)
+    from nomorals.media.imggen.pipeline import ControlCondition, NativePipeline
     # can't build a real pipeline without torch — exercise the
     # registration logic on an uninitialized instance
     pipe = NativePipeline.__new__(NativePipeline)

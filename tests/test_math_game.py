@@ -23,12 +23,18 @@ from nomorals.agents.context import build_context
 from nomorals.agents.partner_runtime import PartnerRuntime, PresenceOutcome
 from nomorals.core.config import load_settings
 from nomorals.games.math_commands import MathCommandHandler
-from nomorals.games.math_persist import (
-    dump_state, load_math_state, load_state, save_math_state)
+from nomorals.games.math_persist import dump_state, load_math_state, load_state, save_math_state
 from nomorals.social.chat.base import ChatKind, ChatMessage, ChatRef
 from nomorals.social.chat.control import (
-    COMMAND_DETAILS, CONTROL_COMMANDS, GAME_COMMANDS, LIST_GROUPS,
-    LIST_ONELINERS, _HELP_GROUPS, caller_may_run, parse_control)
+    _HELP_GROUPS,
+    COMMAND_DETAILS,
+    CONTROL_COMMANDS,
+    GAME_COMMANDS,
+    LIST_GROUPS,
+    LIST_ONELINERS,
+    caller_may_run,
+    parse_control,
+)
 
 
 def _msg(text: str, *, chat_key: str = "telegram:999",

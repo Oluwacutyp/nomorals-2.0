@@ -26,15 +26,12 @@ D7  ``vision_to_base64`` labelled bytes with the default/caller mime
 from __future__ import annotations
 
 import io
-import os
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
 from PIL import Image
 
 from nomorals.core.policy import CapabilitySet
-
 
 # ── helpers ──────────────────────────────────────────────────────────────
 
@@ -135,7 +132,6 @@ def test_vision_screen_returns_look_contract(tmp_path):
 def test_control_look_end_to_end(tmp_path):
     """The /look chat handler itself: was 'vision failed: unknown tool'."""
     from nomorals.agents.partner.runtime_voice import RuntimeVoiceMixin
-    from nomorals.tools.registry import ToolRegistry
 
     reg, context = _vision_registry(tmp_path)
     (tmp_path / "shot.png").write_bytes(_png())
@@ -250,8 +246,8 @@ def test_tool_generate_writes_into_out_dir(tmp_path, monkeypatch):
     # 'fs.write'") by the registry's "context" default-grant mode.
     context = SimpleNamespace(workspace=str(tmp_path),
                               capabilities=CapabilitySet.all())
-    from nomorals.tools.registry import ToolRegistry
     from nomorals.tools import media_gen
+    from nomorals.tools.registry import ToolRegistry
 
     reg = ToolRegistry()
     reg.context = context
@@ -288,8 +284,8 @@ def test_outpaint_direction_reaches_studio(tmp_path, monkeypatch):
         # Slice 80: owner grant — see _vision_registry above.
         capabilities=CapabilitySet.all())
 
-    from nomorals.tools.registry import ToolRegistry
     from nomorals.tools import media_gen
+    from nomorals.tools.registry import ToolRegistry
 
     reg = ToolRegistry()
     reg.context = context
@@ -315,8 +311,8 @@ def test_outpaint_unknown_direction_rejected(tmp_path, monkeypatch):
         # it this test passed for the wrong reason (the call was denied
         # at the policy gate before direction validation ever ran).
         capabilities=CapabilitySet.all())
-    from nomorals.tools.registry import ToolRegistry
     from nomorals.tools import media_gen
+    from nomorals.tools.registry import ToolRegistry
 
     reg = ToolRegistry()
     reg.context = context

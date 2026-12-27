@@ -17,14 +17,11 @@ All offline; network-touching helpers degrade gracefully. Nothing raises.
 
 import time
 
-import pytest
-
 from nomorals.marketing import aeo as A
-from nomorals.marketing import send as S
 from nomorals.marketing import briefs as B
-from nomorals.marketing import guardrails as G
 from nomorals.marketing import competitor as C
-
+from nomorals.marketing import guardrails as G
+from nomorals.marketing import send as S
 
 # ══════════════════════════════════════════════════════════════════════
 # aeo — consideration, sentiment, SOV, variants

@@ -8,8 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from nomorals.api.devon_endpoints import DevonEndpoints, HttpError
-from nomorals.tools.materialcraft import (
-    format_materialcraft_query, materialcraft_query)
+from nomorals.tools.materialcraft import format_materialcraft_query, materialcraft_query
 
 
 def _home(tmp_path):

@@ -19,50 +19,50 @@ import tempfile
 import time
 import unittest
 
-from nomorals.legal.contracts import (
-    DISCLAIMER,
-    extract_metadata,
-    extract_rights,
-    categorize_clauses,
-    plain_english,
-    review_contract,
-    format_review,
-    compare_reviews,
-    format_diff,
-    information_only_check,
-    control_contract,
-    extract_clauses,
-)
 from nomorals.legal.aid import (
     LANGUAGES,
     answer_legal_question,
+    chunk_for_sms,
+    control_legal,
     format_answer,
     format_answer_sms,
-    chunk_for_sms,
-    triage,
-    refer_lawyer,
     letter_kinds,
+    refer_lawyer,
     render_letter,
-    control_legal,
+    triage,
+)
+from nomorals.legal.contracts import (
+    DISCLAIMER,
+    categorize_clauses,
+    compare_reviews,
+    control_contract,
+    extract_clauses,
+    extract_metadata,
+    extract_rights,
+    format_diff,
+    format_review,
+    information_only_check,
+    plain_english,
+    review_contract,
+)
+from nomorals.legal.portfolio import ContractPortfolio
+from nomorals.legal.regulatory import (
+    OBLIGATION_CONTROLS,
+    REGULATORS,
+    RegulatoryItem,
+    RegulatoryWatch,
+    alert_text,
+    control_regwatch,
+    impact_score,
+    sync_calendar_to_portfolio,
+    upcoming_deadlines,
 )
 from nomorals.legal.research import (
     LegalResearch,
     expand_query,
-    verify_citations,
-    groundedness,
     format_research,
-)
-from nomorals.legal.portfolio import ContractPortfolio
-from nomorals.legal.regulatory import (
-    REGULATORS,
-    OBLIGATION_CONTROLS,
-    RegulatoryWatch,
-    RegulatoryItem,
-    alert_text,
-    impact_score,
-    upcoming_deadlines,
-    sync_calendar_to_portfolio,
-    control_regwatch,
+    groundedness,
+    verify_citations,
 )
 
 
@@ -405,7 +405,7 @@ class TestResearchSweep(unittest.TestCase):
             r.close()
 
     def test_verify_citations_drops_unverifiable(self):
-        from nomorals.legal.research import ResearchResult, Evidence
+        from nomorals.legal.research import Evidence, ResearchResult
         res = ResearchResult(
             query="x", answered=True, text="t",
             evidence=[Evidence(doc_id="nope", title="T", section="S",

@@ -7,6 +7,7 @@ import os
 
 import pytest
 
+from nomorals.legal.aid import answer_legal_question
 from nomorals.legal.contracts import DISCLAIMER, information_only_check
 from nomorals.legal.research import (
     CONFIDENTIALITY,
@@ -16,7 +17,6 @@ from nomorals.legal.research import (
     format_research,
     research_citations,
 )
-from nomorals.legal.aid import answer_legal_question
 
 
 @pytest.fixture()

@@ -22,12 +22,21 @@ import pytest
 from nomorals.marketing import failures as failures_mod
 from nomorals.marketing.aeo import ensure_weekly
 from nomorals.marketing.guardrails import (
-    GuardrailStore, Rule, ensure_schedule, evaluate, parse_rule,
+    GuardrailStore,
+    Rule,
+    ensure_schedule,
+    evaluate,
+    parse_rule,
     record_metrics,
 )
 from nomorals.marketing.jobs import (
-    AEO_JOB, GUARDRAILS_JOB, SEND_DRAIN_JOB, ensure_marketing_jobs,
-    run_aeo_tick_once, run_guardrails_tick_once, run_send_drain_tick_once,
+    AEO_JOB,
+    GUARDRAILS_JOB,
+    SEND_DRAIN_JOB,
+    ensure_marketing_jobs,
+    run_aeo_tick_once,
+    run_guardrails_tick_once,
+    run_send_drain_tick_once,
 )
 from nomorals.marketing.send import SendEngine, backend_status
 from nomorals.marketing.standalone import format_status, marketing_status

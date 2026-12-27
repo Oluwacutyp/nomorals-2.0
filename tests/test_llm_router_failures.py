@@ -24,16 +24,17 @@ from types import SimpleNamespace
 
 import pytest
 
+from nomorals.llm.base import LLMResponse
+
 ROOT = Path(__file__).resolve().parents[1]
 
 from nomorals.core import failure_store as fs
 from nomorals.llm import swallow_failures as lf
-from nomorals.llm.base import LLMResponse
 from nomorals.llm.router import (
+    _FLAT_LLM_CALL_USD,
     CostLog,
     LLMRouter,
     ProviderHealth,
-    _FLAT_LLM_CALL_USD,
     estimate_cost,
     log_llm_call,
 )

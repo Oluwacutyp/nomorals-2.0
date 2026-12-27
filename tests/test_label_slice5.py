@@ -89,6 +89,7 @@ def _diffsinger_bank_ready():
     """
     try:
         import onnxruntime  # noqa: F401
+
         from nomorals.voice.singing import SVS_DIR
         root = SVS_DIR()
         return any(

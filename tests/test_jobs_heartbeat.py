@@ -11,8 +11,6 @@ Semantics under test:
 import threading
 import time
 
-import pytest
-
 from nomorals.core.jobs import (
     HEARTBEAT_INTERVAL_S,
     MAX_MISSED_HEARTBEATS,

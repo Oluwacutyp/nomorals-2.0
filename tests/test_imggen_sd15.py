@@ -602,8 +602,7 @@ def test_unet_missing_key_is_an_error_path():
 
 @needs_torch
 def test_clip_key_map_is_complete_meta():
-    from nomorals.media.imggen.sdcompat import (
-        CLIPTextEncoder, _load_ldm_clip)
+    from nomorals.media.imggen.sdcompat import CLIPTextEncoder, _load_ldm_clip
 
     with torch.device("meta"):
         enc = CLIPTextEncoder()
@@ -614,8 +613,7 @@ def test_clip_key_map_is_complete_meta():
 
 @needs_torch
 def test_clip_loader_rejects_missing_and_extra_keys():
-    from nomorals.media.imggen.sdcompat import (
-        CLIPTextEncoder, _load_ldm_clip)
+    from nomorals.media.imggen.sdcompat import CLIPTextEncoder, _load_ldm_clip
 
     with torch.device("meta"):
         enc = CLIPTextEncoder()
@@ -634,8 +632,7 @@ def test_clip_loader_rejects_missing_and_extra_keys():
 
 @needs_torch
 def test_clip_text_projection_is_known_unused_not_an_error():
-    from nomorals.media.imggen.sdcompat import (
-        CLIPTextEncoder, _load_ldm_clip)
+    from nomorals.media.imggen.sdcompat import CLIPTextEncoder, _load_ldm_clip
 
     with torch.device("meta"):
         enc = CLIPTextEncoder()
@@ -648,8 +645,7 @@ def test_clip_text_projection_is_known_unused_not_an_error():
 
 @needs_torch
 def test_vae_key_map_is_complete_meta():
-    from nomorals.media.imggen.sdcompat import (
-        AutoencoderKL, _load_ldm_vae)
+    from nomorals.media.imggen.sdcompat import AutoencoderKL, _load_ldm_vae
 
     with torch.device("meta"):
         vae = AutoencoderKL()
@@ -660,8 +656,7 @@ def test_vae_key_map_is_complete_meta():
 
 @needs_torch
 def test_vae_loader_rejects_missing_and_extra_keys():
-    from nomorals.media.imggen.sdcompat import (
-        AutoencoderKL, _load_ldm_vae)
+    from nomorals.media.imggen.sdcompat import AutoencoderKL, _load_ldm_vae
 
     with torch.device("meta"):
         vae = AutoencoderKL()
@@ -687,8 +682,7 @@ def test_vae_loader_rejects_missing_and_extra_keys():
 def test_vae_real_weight_round_trip_fp16(tmp_path):
     from safetensors.torch import save_file
 
-    from nomorals.media.imggen.sdcompat import (
-        AutoencoderKL, _load_ldm_vae, load_safetensors)
+    from nomorals.media.imggen.sdcompat import AutoencoderKL, _load_ldm_vae, load_safetensors
 
     torch.manual_seed(0)
     vae = AutoencoderKL()
@@ -721,8 +715,7 @@ def test_vae_real_weight_round_trip_fp16(tmp_path):
 @needs_torch
 @needs_mem(1_150_000, "CLIP fp16 round-trip")
 def test_clip_real_weight_round_trip_fp16():
-    from nomorals.media.imggen.sdcompat import (
-        CLIPTextEncoder, _load_ldm_clip)
+    from nomorals.media.imggen.sdcompat import CLIPTextEncoder, _load_ldm_clip
 
     torch.manual_seed(0)
     enc = CLIPTextEncoder()
@@ -1090,8 +1083,7 @@ def test_imggen_checkpoints_lists_registry(model_roots):
 def test_full_sd15_round_trip_generate_64(tmp_path, monkeypatch):
     from safetensors.torch import save_file
 
-    from nomorals.media.imggen.sdcompat import (
-        AutoencoderKL, CLIPTextEncoder, SD15Pipeline, SDUNet)
+    from nomorals.media.imggen.sdcompat import AutoencoderKL, CLIPTextEncoder, SD15Pipeline, SDUNet
 
     monkeypatch.setenv("DEVON_IMGGEN_DIR", str(tmp_path / "ig"))
     monkeypatch.setenv("HOME", str(tmp_path))

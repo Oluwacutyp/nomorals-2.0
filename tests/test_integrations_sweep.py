@@ -30,12 +30,9 @@ import os
 import tempfile
 import time
 import unittest
-from pathlib import Path
 from unittest.mock import MagicMock
 
-
 # ── calendar ──────────────────────────────────────────────────────────
-
 from nomorals.integrations import calendar_integration as cal_mod
 from nomorals.integrations.calendar_integration import (
     CalendarEvent,
@@ -272,7 +269,6 @@ class TestMQTTBridge(unittest.TestCase):
 # ── routines ──────────────────────────────────────────────────────────
 
 from nomorals.integrations import routines as R
-
 
 DEVS = [
     {"entity_id": "light.kitchen", "friendly_name": "Kitchen Light"},
@@ -534,9 +530,9 @@ class TestSentinelValidation(unittest.TestCase):
 
 from nomorals.integrations.email_integration import (
     EmailMessage,
-    format_digest,
-    _html_to_text,
     _extract_body,
+    _html_to_text,
+    format_digest,
 )
 
 
@@ -677,8 +673,8 @@ class TestTTSSweep(unittest.TestCase):
 # ── payment ───────────────────────────────────────────────────────────
 
 from nomorals.integrations.payment_integration import (
-    PaymentIntegration,
     PaymentApproval,
+    PaymentIntegration,
     Transaction,
 )
 
@@ -750,9 +746,9 @@ class TestPaymentSweep(unittest.TestCase):
 # ── shopping ──────────────────────────────────────────────────────────
 
 from nomorals.integrations.shopping_integration import (
-    ShoppingIntegration,
-    Product,
     PriceComparison,
+    Product,
+    ShoppingIntegration,
 )
 
 
@@ -867,9 +863,9 @@ class TestNaijaSweep(unittest.TestCase):
 # ── smarthome ─────────────────────────────────────────────────────────
 
 from nomorals.integrations.smarthome_integration import (
-    SmartHomeIntegration,
-    HAWebSocket,
     Device,
+    HAWebSocket,
+    SmartHomeIntegration,
 )
 
 

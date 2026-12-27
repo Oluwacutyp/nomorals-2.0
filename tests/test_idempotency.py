@@ -6,8 +6,8 @@ the MissionRunner is driven with a stub context and a stubbed step executor
 so no LLM or agent is ever constructed.
 """
 
-import threading
 import os
+import threading
 import time
 import unittest
 from types import SimpleNamespace

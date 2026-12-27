@@ -8,8 +8,6 @@ catalog set so a green run here means something.
 
 from __future__ import annotations
 
-from pathlib import Path
-
 from nomorals.i18n import check_catalogs, load_catalogs, render_parity
 
 SHIPPED_LOCALES = {

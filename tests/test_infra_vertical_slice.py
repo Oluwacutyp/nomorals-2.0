@@ -7,10 +7,9 @@ Plus a partial-failure variant (one tool fails, the rest succeed).
 """
 
 import json
-import time
 import unittest
 
-from nomorals.agents.partner.tool_loop import ToolCallingLoop, ToolCall
+from nomorals.agents.partner.tool_loop import ToolCall, ToolCallingLoop
 from nomorals.core.correlation import correlation_context, current_correlation
 from nomorals.core.events import global_bus
 from nomorals.core.tool_render import render_tool_value

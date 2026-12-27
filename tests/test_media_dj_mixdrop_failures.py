@@ -42,9 +42,8 @@ import sys
 import types
 import wave
 
-from nomorals.media import dj_mixdrop as M
 import nomorals.media.cookies as cookies_mod
-
+from nomorals.media import dj_mixdrop as M
 
 # ── 129: cookie-opts crash — download proceeds cookieless ───────
 

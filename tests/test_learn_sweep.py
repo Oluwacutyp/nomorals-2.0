@@ -4,7 +4,6 @@ notebook, Ekiti dialect upgrades, curriculum exam simulation.
 All offline. No LLM, no network, no microphone.
 """
 
-import json
 import subprocess
 import sys
 import time
@@ -15,21 +14,18 @@ import pytest
 from nomorals.learn import (
     BKT_DEFAULTS,
     EXAM_FORMATS,
+    FSRS,
     MISCONCEPTION_BANK,
-    Course,
     CourseScope,
     EkitiTutor,
     ExamSim,
     Expectation,
-    FSRS,
     FSRSCardState,
-    Lesson,
     MasteryModel,
     Misconception,
     MistakeNotebook,
     QuestionScript,
     SocraticEngine,
-    StudyPlan,
     TutorSession,
     answer_scope,
     build_course,
@@ -49,9 +45,6 @@ from nomorals.learn import (
     tutor_from_files,
     waec_grade,
 )
-from nomorals.learn import flashcards as fc_mod
-from nomorals.learn import tutor as tutor_mod
-
 
 # ── BKT mastery ──────────────────────────────────────────────────────────────
 

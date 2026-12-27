@@ -44,7 +44,7 @@ class PowerStateTests(unittest.TestCase):
         self.assertFalse(model_usable(_ctx("mock", ["mock"])))
 
     def test_cached(self):
-        from nomorals.llm.power import power_state, invalidate
+        from nomorals.llm.power import invalidate, power_state
         ctx = _ctx("hf_serverless")
         self.assertEqual(power_state(ctx), "full")
         invalidate(ctx)

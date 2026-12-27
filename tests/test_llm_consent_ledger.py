@@ -17,12 +17,12 @@ from pathlib import Path
 
 from nomorals.core.consent import DATA_KINDS, ConsentLedger
 from nomorals.core.errors import CapabilityDenied
+from nomorals.llm.base import Message
 from nomorals.llm.consent import (
     guarded_chat,
     provider_consent_decision,
     require_provider_consent,
 )
-from nomorals.llm.base import Message
 from nomorals.llm.providers import build_provider
 
 

@@ -34,7 +34,7 @@ from __future__ import annotations
 import unittest
 from unittest import mock
 
-from nomorals.core.errors import ModelError, ProviderError, ProviderUnavailable, RateLimited
+from nomorals.core.errors import ModelError, ProviderError, RateLimited
 from nomorals.core.retry import CircuitBreaker
 from nomorals.llm.base import Message
 from nomorals.llm.providers.groq import GroqProvider

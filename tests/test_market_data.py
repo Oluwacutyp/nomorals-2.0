@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import json
 import unittest
-from types import SimpleNamespace
 from unittest.mock import patch
 
 from nomorals.integrations import market_data as md

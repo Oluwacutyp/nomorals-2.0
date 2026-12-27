@@ -13,16 +13,20 @@ legacy session flow still working, and the Dec-11 fetch/git fixes
 (response caps, per-page deadline, concurrency cap, git option
 injection). All offline.
 """
-import json
 import threading
 import time
 
 import pytest
 
 from nomorals.api.mcp_server import (
-    MCPServer, MCP_PROTOCOL_VERSION, LEGACY_PROTOCOL_VERSION,
-    HEADER_MISMATCH, MISSING_CAPABILITY, UNSUPPORTED_VERSION,
-    METHOD_NOT_FOUND, INVALID_PARAMS, RESOURCE_NOT_FOUND,
+    HEADER_MISMATCH,
+    INVALID_PARAMS,
+    LEGACY_PROTOCOL_VERSION,
+    METHOD_NOT_FOUND,
+    MISSING_CAPABILITY,
+    RESOURCE_NOT_FOUND,
+    UNSUPPORTED_VERSION,
+    MCPServer,
 )
 from nomorals.api.server import DEFAULT_PRINCIPAL
 
@@ -558,7 +562,8 @@ def test_fetch_clients_are_capped():
     """web_fetch/web_extract clients carry the Dec-11 bounds (encoded
     and decoded) instead of the old unlimited defaults."""
     from nomorals.tools.web import (
-        FETCH_MAX_BODY_BYTES, FETCH_MAX_DECOMPRESSED_BYTES,
+        FETCH_MAX_BODY_BYTES,
+        FETCH_MAX_DECOMPRESSED_BYTES,
     )
     assert FETCH_MAX_BODY_BYTES == 5_308_416
     assert FETCH_MAX_DECOMPRESSED_BYTES == 5_242_880
@@ -594,6 +599,7 @@ def test_fetch_oversized_body_refused():
     import gzip
     import http.server
     import threading
+
     from nomorals.tools.web import web_extract
 
     big = b"x" * (5_308_416 + 100_000)
@@ -638,6 +644,7 @@ def test_fetch_deadline_enforced():
     import http.server
     import threading
     import time as _time
+
     from nomorals.tools import web as web_mod
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -676,6 +683,7 @@ def test_research_workers_capped_at_four():
 
 def test_git_option_injection_refused(tmp_path):
     import subprocess
+
     from nomorals.tools import git as git_mod
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True,
                    capture_output=True)
@@ -694,6 +702,7 @@ def test_git_option_injection_refused(tmp_path):
 
 def test_fleet_revision_option_injection_refused(tmp_path):
     import subprocess
+
     from nomorals.agents import fleet as fleet_mod
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True,
                    capture_output=True)

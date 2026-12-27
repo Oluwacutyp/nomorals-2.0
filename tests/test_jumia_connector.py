@@ -28,12 +28,6 @@ from typing import Any
 from unittest import mock
 
 from nomorals.accounts.vault import CredentialVault
-from nomorals.connectors.jumia import (
-    JUMIA_API_BASE,
-    FEED_KINDS,
-    JumiaConnector,
-    JumiaError,
-)
 from nomorals.connectors import ConnectorError
 from nomorals.connectors.checkpoints import (
     CheckpointKind,
@@ -41,6 +35,12 @@ from nomorals.connectors.checkpoints import (
     CheckpointStore,
     HumanCheckpointPending,
     request_human_action,
+)
+from nomorals.connectors.jumia import (
+    FEED_KINDS,
+    JUMIA_API_BASE,
+    JumiaConnector,
+    JumiaError,
 )
 from nomorals.storage.db import Database
 

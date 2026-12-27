@@ -5,14 +5,12 @@ escalation, disclaimer on every output, grounded citations, billing,
 no-advice enforcement, chat control, never-raises.
 """
 
-import os
 import tempfile
 
 import pytest
 
 from nomorals.legal.aid import (
     LANGUAGES,
-    Answer,
     answer_legal_question,
     bill_answer,
     control_legal,
@@ -20,7 +18,6 @@ from nomorals.legal.aid import (
     format_answer,
 )
 from nomorals.legal.contracts import DISCLAIMER, information_only_check
-
 
 # ── helpers ────────────────────────────────────────────────────────────
 

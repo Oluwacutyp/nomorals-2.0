@@ -16,7 +16,7 @@ import threading
 import time
 import unittest
 
-from nomorals.agents.partner.tool_loop import ToolCallingLoop, ToolCall
+from nomorals.agents.partner.tool_loop import ToolCall, ToolCallingLoop
 from nomorals.core.tool_render import render_tool_value
 from nomorals.social.chat.base import ChatRef, SendResult
 from nomorals.social.chat.gateway import ChatGateway

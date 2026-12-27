@@ -31,8 +31,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 from nomorals.core import failure_store as fs
-from nomorals.llm import swallow_failures as lf
 from nomorals.llm import cost_display as cd
+from nomorals.llm import swallow_failures as lf
 
 
 @pytest.fixture(autouse=True)

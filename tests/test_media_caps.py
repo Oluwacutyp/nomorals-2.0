@@ -9,11 +9,7 @@ from __future__ import annotations
 import os
 import wave
 
-import pytest
-
-from nomorals.media import caps
-from nomorals.media import synth
-
+from nomorals.media import caps, synth
 
 # ── constants exist ────────────────────────────────────────────────────
 

@@ -27,19 +27,19 @@ from unittest import mock
 from PIL import Image, ImageDraw
 
 from nomorals.media_edit import images as images_mod
+from nomorals.media_edit import studio as studio_mod
+from nomorals.media_edit import videos as videos_mod
 from nomorals.media_edit.images import (
     MediaEditError,
     WatermarkSpec,
     clear_object_locators,
     register_object_locator,
 )
-from nomorals.media_edit import studio as studio_mod
 from nomorals.media_edit.studio import (
     build_template,
     compile_video,
     render_video_compiled,
 )
-from nomorals.media_edit import videos as videos_mod
 from nomorals.media_edit.videos import parse_time
 
 HAS_FFMPEG = shutil.which("ffmpeg") is not None

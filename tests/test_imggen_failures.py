@@ -12,8 +12,8 @@ import types
 
 import pytest
 
-from nomorals.media.imggen import failures as F
 from nomorals.media.imggen import data as imgdata
+from nomorals.media.imggen import failures as F
 from nomorals.media.imggen import studio as imgstudio
 
 
