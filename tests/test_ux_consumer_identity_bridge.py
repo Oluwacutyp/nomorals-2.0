@@ -2,7 +2,8 @@
 import json, sys, tempfile, unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from nomorals.tools.septorch import septorch, septorch_query
+from nomorals.tools.septorch import (
+    septorch, septorch_query, ux_activation)
 
 class T(unittest.TestCase):
     def setUp(self):
@@ -25,8 +26,19 @@ class T(unittest.TestCase):
                             for b in btns))
         self.assertEqual(plan["silent_drops"], 0)
         self.assertFalse(plan["live"])
-        # tap first button by id only, twice: exactly once
+        # two-phase: pending until host activates after send
         bid = btns[0]["reply"]["id"]
+        pend = septorch("ux_tap_host", player="ada", actor="ada",
+                        query=bid, scope="dm",
+                        store_path=self.store)
+        self.assertFalse(pend["ok"], pend)
+        act = ux_activation("ada", "ada",
+            query=json.dumps(
+                {"token": plan["activation_token"],
+                 "button_ids": plan["shown_button_ids"]}),
+            store_path=self.store, activate=True)
+        self.assertTrue(act["ok"], act)
+        # tap first button by id only, twice: exactly once
         t1 = septorch("ux_tap_host", player="ada", actor="ada",
                       query=bid, scope="dm", store_path=self.store)
         t2 = septorch("ux_tap_host", player="ada", actor="ada",

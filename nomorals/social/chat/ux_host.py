@@ -177,13 +177,23 @@ def send_ux_card(gateway: Any, platform: str, chat: Any,
     sends = []
     card_ok = False
     ack_ok = True
+    _card_attempted = False
+    _card_held = False
     for call in _plan_sends_to_gateway(plan):
         if not call["text"].strip() and not call["buttons"]:
             sends.append({**call, "ok": False,
                           "error": "empty send skipped by name"})
             continue
+        if call["kind"] == "card":
+            _card_attempted = True
         verdict = gateway.send(platform, chat, call["text"],
                                buttons=call["buttons"])
+        if call["kind"] == "card" and (
+                getattr(verdict, "queued", False)
+                or getattr(verdict, "delivery_unknown", False)):
+            # Queued/unknown: card may still land. Hold pending
+            # — neither activate nor deactivate (breaker P1-7).
+            _card_held = True
         ok = bool(getattr(verdict, "ok", False))
         sends.append({
             "kind": call["kind"], "ok": ok,
@@ -195,7 +205,48 @@ def send_ux_card(gateway: Any, platform: str, chat: Any,
             card_ok = ok
         if call["kind"] == "ack":
             ack_ok = ok
-    return {"ok": bool(card_ok and ack_ok),
+    # Phase two: buttons were registered pending. Activate
+    # exactly the shown ids iff the card send verdict is ok;
+    # any card failure deactivates every registered id so an
+    # undelivered card can never be tapped by typed id.
+    _activation = None
+    _token = str(plan.get("activation_token") or "")
+    if _card_held:
+        _activation = {"ok": False, "action": "ux_activate",
+                       "state": "held_pending",
+                       "note": "card queued/delivery-unknown - "
+                               "buttons held pending, neither "
+                               "armed nor killed"}
+    elif _token:
+        _door = "ux_activate" if card_ok else "ux_deactivate"
+        _ids = (plan.get("shown_button_ids") if card_ok
+                else plan.get("button_ids")) or []
+        if _ids:
+            try:
+                from ...tools.septorch import ux_activation
+                _activation = ux_activation(
+                    actor, actor,
+                    query=json.dumps(
+                        {"token": _token, "button_ids": _ids}),
+                    store_path=store_path,
+                    chat_key=str(getattr(chat, "key", "")
+                                 or ""),
+                    activate=card_ok)
+            except Exception as exc:  # noqa: BLE001 - named
+                _activation = {"ok": False, "action": _door,
+                               "error": str(exc)}
+        elif card_ok:
+            # Plain surface: no buttons shown, nothing to
+            # activate; pending ids stay untappable by design.
+            _activation = {"ok": True, "action": "ux_activate",
+                           "flipped": [], "refused": [],
+                           "note": "no buttons shown on this "
+                                   "surface — pending ids stay "
+                                   "untappable"}
+    return {"ok": bool(card_ok and ack_ok
+                       and (_activation is None
+                            or _activation.get("ok"))),
+            "activation": _activation,
             "ack_ok": ack_ok, "card_ok": card_ok,
             "degraded": bool(card_ok and not ack_ok),
             "action": "send_ux_card",

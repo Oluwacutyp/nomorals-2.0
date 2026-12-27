@@ -2242,6 +2242,24 @@ class PartnerBrain:
                 for _obs in (getattr(_step, "observations", None) or []):
                     if str(_obs).strip():
                         tool_observations.append(str(_obs))
+        # UX producer: if a tool step returned a septorch result
+        # carrying a ux envelope, stash it for the gateway to
+        # auto-send as a tappable card after this reply. Only
+        # tool-trace observations count (never model text); the
+        # gateway re-derives actor from platform+sender and
+        # ux_plan refuses any button bound to someone else, so
+        # a forged observation cannot issue another person's
+        # card. Last septorch result wins; consumed once.
+        for _obs in tool_observations:
+            try:
+                _parsed = json.loads(_obs)
+            except Exception:  # noqa: BLE001 - not JSON, skip
+                continue
+            if isinstance(_parsed, dict) and _parsed.get(
+                    "action") and isinstance(
+                    _parsed.get("ux"), dict) and \
+                    _parsed.get("real_money") is False:
+                message.meta["ux_producer_result"] = _parsed
         parts, _abstained = self._apply_abstention_gate(
             parts, message, bundle,
             evidence_texts=(list(memories) + list(proactive_lines)

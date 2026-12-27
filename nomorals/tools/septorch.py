@@ -1670,7 +1670,7 @@ _UX_PRIVATE_ACTIONS = frozenset({
     "petroleum", "petroleum_drill", "petroleum_collect",
     "link_begin", "link_redeem", "link_status",
     "link_unlink", "link_restamp", "ux_plan",
-    "ux_tap_host"})
+    "ux_tap_host", "ux_activate", "ux_deactivate"})
 _UX_PUBLIC_GROUP_ACTIONS = frozenset({
     "status", "help", "catalog", "shop", "shops", "browse",
     "market", "quote", "quotes", "inflation", "cbn",
@@ -1678,7 +1678,8 @@ _UX_PUBLIC_GROUP_ACTIONS = frozenset({
     "alliance_board", "tournaments", "ranked_board", "parity",
     "benchmark", "assassins", "land", "verify"})
 _UX_FORBIDDEN_BUTTON_ACTIONS = frozenset({
-    "tap", "ux_plan", "ux_tap_host", "link_begin",
+    "tap", "ux_plan", "ux_tap_host", "ux_activate",
+    "ux_deactivate", "link_begin",
     "link_redeem", "link_status", "link_unlink", "link_restamp"})
 _UX_NEXT = {
     "balance": [("Shop", "shop", {}), ("Market", "market", {}),
@@ -2173,7 +2174,13 @@ def ux_card(out: dict[str, Any], *, surface: str = "whatsapp",
                 specs += [("Armoury", "armoury", {}),
                           ("Balance", "balance", {})]
             if action == "rewards" and out.get("rows"):
-                live_r = [r for r in out["rows"] if r["claimable"]]
+                live_r = [r for r in out["rows"]
+                          if r.get("claimable") and r.get(
+                              "action") in (
+                              "daily_claim", "reward_claim",
+                              "decoration_claim",
+                              "business_collect",
+                              "petroleum_collect")]
                 specs = [(
                     f"{r['kind']} ₦{int(r['amount_ngn']):,}"
                     if r["amount_ngn"] else
@@ -2396,6 +2403,18 @@ def _ux_tap(player, actor, query, kind, op_id, store_path,
     if _SECRET.search(json.dumps(payload)):
         return _err("refused",
                     "secret-shaped button refused, not echoed")
+    # Registry gate: a payload alone never executes. The id
+    # must be a registered ACTIVE (or legacy no-state) entry
+    # whose stored payload matches exactly — pending/inactive/
+    # unregistered/crafted payloads refuse.
+    _reg_state = _load(_store_path(store_path))
+    _entry = (_reg_state.get("ux_buttons", {}) or {}).get(
+        str(payload.get("id") or ""))
+    if not isinstance(_entry, dict) or _entry.get(
+            "payload") != payload or _entry.get("state") in (
+            "pending", "inactive"):
+        return _err("refused", "this card was not delivered — "
+                    "tap a fresh card, nothing charged")
     bound = str(payload.get("actor") or "")
     tapper = actor or player
     if not bound or not tapper or \
@@ -3006,17 +3025,44 @@ def _ux_plan(player, actor, query, surface, scope,
                     and v.get("expires_at")
                     and float(v["expires_at"]) < now - 3600]:
             del reg[bid]
+        # Two-phase activation: buttons register PENDING and
+        # are not tappable until the host proves the card send
+        # verdict via ux_activate with this plan's token (only
+        # its hash is stored; the token never rides the chat).
+        # A card that never landed can never be tapped by a
+        # typed/guessed id; overflow/plain buttons never shown
+        # stay pending forever.
+        import secrets as _secrets
+        _act_token = _secrets.token_hex(16)
+        _act_hash = hashlib.sha256(
+            _act_token.encode()).hexdigest()
         for b in buttons:
             _existing = reg.get(str(b["id"]))
             if isinstance(_existing, dict) and _existing.get(
                     "payload") != b["payload"]:
                 return _err("refused", "button id already "
                             "registered to a different payload")
+            if isinstance(_existing, dict):
+                # Re-plan CAS: inactive terminal, active never
+                # demotes, host_chat immutable, pending retry
+                # rotates token.
+                if _existing.get("state") == "inactive":
+                    return _err("refused", "button was "
+                                "deactivated - tap a fresh card")
+                if str(_existing.get("host_chat") or "") and str(chat_key or "") and str(_existing.get("host_chat")) != str(chat_key):
+                    return _err("refused", "button belongs to another chat")
+                if _existing.get("state") == "active":
+                    continue
+                if _existing.get("state") == "pending":
+                    _existing["activation_hash"] = _act_hash
+                    continue
             reg[str(b["id"])] = {
                 "payload": b["payload"], "label": b.get("label", ""),
                 "surface": surface, "scope": scope,
                 "host_chat": str(chat_key or ""),
                 "expires_at": b.get("expires_at"),
+                "state": "pending",
+                "activation_hash": _act_hash,
                 "registered_at": int(now)}
         while len(reg) > 1000:
             reg.pop(next(iter(reg)))
@@ -3084,10 +3130,18 @@ def _ux_plan(player, actor, query, surface, scope,
                 str(x) for x in env["numbered_fallback"])
         sends.append({"order": 1, "kind": "card",
                       "payload": {"type": "text", "text": text}})
+    _shown_ids = [str(b["id"]) for b in shown] \
+        if surface in ("whatsapp", "telegram") else []
     return {"ok": True, "action": "ux_plan", "surface": surface,
             "scope": scope, "sends": sends,
             "buttons_registered": len(buttons),
             "buttons_shown": len(shown),
+            "button_ids": [str(b["id"]) for b in buttons],
+            "shown_button_ids": _shown_ids,
+            "activation_token": _act_token,
+            "activation": "pending — host must ux_activate "
+                          "shown ids after card send verdict, "
+                          "ux_deactivate on failure",
             "overflow_named": [str(b.get("label", ""))
                                for b in overflow],
             "warnings": warnings, "silent_drops": 0,
@@ -3115,6 +3169,12 @@ def _ux_tap_host(player, actor, query, kind, scope, op_id,
             != str(chat_key):
         return _err("refused", "this button belongs to another "
                     "chat — tap the card where it was sent")
+    # Two-phase: pending = registered but card send not proven;
+    # inactive = send failed / deactivated. Legacy entries with
+    # no state predate two-phase and stay active.
+    if entry.get("state") in ("pending", "inactive"):
+        return _err("refused", "this card was not delivered — "
+                    "tap a fresh card, nothing charged")
     out = _ux_tap(player, actor, json.dumps(entry["payload"]),
                   scope or entry.get("scope") or kind,
                   op_id, store_path, fetcher)
@@ -3122,6 +3182,88 @@ def _ux_tap_host(player, actor, query, kind, scope, op_id,
             "consumer": "registered-id lookup, payload never "
                         "rode the callback",
             "live": False}
+
+
+def _ux_activation(player, actor, query, store_path,
+                   chat_key="", *, activate):
+    """Phase two: flip pending buttons after the send verdict.
+
+    ``query`` is JSON {token, button_ids[]}. The token is the
+    plan's host-only activation token (hash compared); actor
+    must alias-match each button's bound actor and chat_key
+    must match the registered host chat when present. Only
+    pending buttons flip; already-active is idempotent-ok for
+    activate, deactivated buttons never reactivate.
+    """
+    try:
+        req = json.loads(str(query or ""))
+    except (TypeError, ValueError):
+        return _err("bad_input", "activation query must be JSON")
+    if not isinstance(req, dict):
+        return _err("bad_input", "activation query must be JSON")
+    token = str(req.get("token") or "")
+    ids = req.get("button_ids")
+    if not token or not isinstance(ids, list) or not ids \
+            or len(ids) > 8 or not all(
+                isinstance(i, str) and i for i in ids):
+        return _err("bad_input", "token + button_ids[1..8] "
+                    "required")
+    tok_hash = hashlib.sha256(token.encode()).hexdigest()
+    who = actor or player
+    path = _store_path(store_path)
+    flipped, refused = [], []
+    with _LOCK, _store_lock(path):
+        state = _load(path)
+        if state.get("_corrupt"):
+            return _err("store_corrupt", "septorch store corrupt")
+        reg = state.get("ux_buttons", {}) or {}
+        for bid in ids:
+            entry = reg.get(bid)
+            if not isinstance(entry, dict):
+                refused.append(bid)
+                continue
+            bound = str((entry.get("payload") or {})
+                        .get("actor") or "")
+            if entry.get("activation_hash") != tok_hash \
+                    or not who or _alias_resolved(
+                        store_path, bound) != _alias_resolved(
+                            store_path, who) \
+                    or (chat_key and str(
+                        entry.get("host_chat") or "")
+                        != str(chat_key)):
+                refused.append(bid)
+                continue
+            if activate:
+                if entry.get("state") == "pending":
+                    entry["state"] = "active"
+                    entry["activated_at"] = int(_now())
+                    flipped.append(bid)
+                elif entry.get("state") == "active":
+                    flipped.append(bid)
+                else:
+                    refused.append(bid)
+            else:
+                if entry.get("state") in ("pending", "active"):
+                    entry["state"] = "inactive"
+                    flipped.append(bid)
+                else:
+                    refused.append(bid)
+        if flipped:
+            _save(path, state)
+    return {"ok": bool(flipped) and not refused,
+            "action": "ux_activate" if activate
+            else "ux_deactivate",
+            "flipped": flipped, "refused": refused,
+            "live": False, "real_money": False}
+
+
+def ux_activation(player, actor, query, store_path="",
+                  chat_key="", *, activate):
+    """Host-internal phase-two door. NOT a septorch action:
+    absent from SEPTORCH_ACTIONS/dispatch/tool schema, callable
+    only by host code (ux_host) holding the plan token."""
+    return _ux_activation(player, actor, query, store_path,
+                          chat_key=chat_key, activate=activate)
 
 
 ux_host_plan = _ux_plan

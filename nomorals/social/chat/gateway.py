@@ -1744,8 +1744,38 @@ class ChatGateway:
         handler = self._inbound
         if handler is not None:
             _log.info("gateway: dispatching inbound %s to the brain", message.chat.key)
+            # Adapter-supplied meta can never inject a card:
+            # clear any producer result before the brain runs;
+            # only the brain's tool-trace stash may set it.
+            (message.meta or {}).pop("ux_producer_result", None)
             try:
                 handler(message)
+                # UX producer auto-send: the brain stashes a
+                # septorch tool result in meta; send its card
+                # (ack first, two-phase activation inside
+                # send_ux_card) for the platform-authenticated
+                # sender only. Consumed once — popped before
+                # send so a retry/echo cannot double-send.
+                _ux_result = (message.meta or {}).pop(
+                    "ux_producer_result", None)
+                if isinstance(_ux_result, dict):
+                    from .ux_host import actor_for as _ux_actor
+                    _actor = _ux_actor(
+                        message.chat.platform,
+                        getattr(message, "sender_id", ""))
+                    if _actor and message.incoming and not (
+                            message.meta or {}).get("service") \
+                            and not (message.meta or {}).get(
+                                "sender_is_bot"):
+                        _receipt = self.send_ux_card(
+                            message.chat.platform,
+                            message.chat, _ux_result,
+                            actor=_actor)
+                        self._bump("ux_cards_auto_sent")
+                        _log.info(
+                            "gateway: ux card auto-send %s ok=%s",
+                            message.chat.key,
+                            _receipt.get("ok"))
             except Exception as exc:  # noqa: BLE001 - brain errors must not kill the feed
                 _log.exception("inbound brain failed for %s: %s", message.chat.key, exc)
                 # No silent no-reply (wave 18): an owner command on
