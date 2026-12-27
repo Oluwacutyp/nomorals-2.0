@@ -237,7 +237,6 @@ _LOOP_CTX = {"chat_key": "telegram:123", "chat_kind": "ChatKind.DM",
 def _bridge_registry(fake: _FakeRuntime,
                      loop_ctx: dict | None = None) -> ToolRegistry:
     import nomorals.tools.control as control
-
     from nomorals.core.policy import CapabilitySet
 
     # Mirror the production owner context (AgentContext defaults to

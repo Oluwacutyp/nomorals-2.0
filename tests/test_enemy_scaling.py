@@ -390,7 +390,7 @@ class MythFoeTest(unittest.TestCase):
         self.assertTrue(saw_myth, "X-rank should sometimes roll myth gear")
 
     def test_ss_x_rank_skill_counts(self) -> None:
-        from nomorals.games.enemies import SKILL_COUNTS, ENEMY_EXCLUSIVE_COUNTS
+        from nomorals.games.enemies import ENEMY_EXCLUSIVE_COUNTS, SKILL_COUNTS
         self.assertEqual(SKILL_COUNTS[6], 3)
         self.assertEqual(SKILL_COUNTS[7], 4)
         self.assertEqual(ENEMY_EXCLUSIVE_COUNTS[7], 3)

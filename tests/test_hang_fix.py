@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import http.server
 import importlib.util
-import json
 import os
 import random
 import sys
@@ -27,16 +26,15 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from typing import Any
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from nomorals.agents.partner_runtime import PartnerBrain, PartnerRuntime
+from nomorals.agents.partner_runtime import PartnerRuntime
+from nomorals.agents.scheduler import Scheduler as UserScheduler
 from nomorals.core import incidents as incidents_mod
 from nomorals.core.error_intelligence import ErrorIntelligence
 from nomorals.core.http import HttpClient
-from nomorals.agents.scheduler import Scheduler as UserScheduler
 from nomorals.social.chat.base import (
     ChatAdapter,
     ChatKind,

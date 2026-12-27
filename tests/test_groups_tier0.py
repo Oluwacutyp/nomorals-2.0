@@ -14,8 +14,6 @@ from __future__ import annotations
 import re
 from datetime import timedelta
 
-import pytest
-
 from nomorals.agents.runtime_profile import (
     RuntimeProfileManager,
     process_workers,

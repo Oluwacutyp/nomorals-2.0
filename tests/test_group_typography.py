@@ -192,8 +192,7 @@ class _Adapter:
 
 
 def _rig(tmp_path: Path):
-    from nomorals.agents.partner.runtime_group import \
-        RuntimeGroupMixin
+    from nomorals.agents.partner.runtime_group import RuntimeGroupMixin
 
     class _RT(RuntimeGroupMixin):
         operator_ids = frozenset()

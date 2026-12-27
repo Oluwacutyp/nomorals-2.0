@@ -20,7 +20,6 @@ from types import SimpleNamespace
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from nomorals.integrations.smarthome_integration import (
-    HAAuthError,
     HAWebSocket,
     HAWebSocketError,
     SmartHomeIntegration,

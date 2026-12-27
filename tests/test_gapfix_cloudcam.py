@@ -23,6 +23,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from nomorals.core.policy import CapabilitySet
 from nomorals.media.cloudcam.errors import CloudCamError
 from nomorals.media.cloudcam.protocol import (
     COMMAND_APPEND,
@@ -55,7 +56,6 @@ from nomorals.media.cloudcam.stage import (
     placeholder_grid,
     stage_frame,
 )
-from nomorals.core.policy import CapabilitySet
 from nomorals.tools.registry import ToolRegistry
 from tests.registry_census import TOOL_CENSUS
 

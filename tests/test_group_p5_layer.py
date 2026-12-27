@@ -475,8 +475,7 @@ def _msg(key=BOTKEY, platform="telegram-bot", *,
 
 def _rig(tmp_path: Path, adapter=None, *, key=BOTKEY,
          designated=True):
-    from nomorals.agents.partner.runtime_group import \
-        RuntimeGroupMixin
+    from nomorals.agents.partner.runtime_group import RuntimeGroupMixin
 
     surface = GroupSurface(GroupStore(tmp_path / "g.json").load())
     if designated:

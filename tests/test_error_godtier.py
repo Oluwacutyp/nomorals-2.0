@@ -8,15 +8,14 @@ from nomorals.core.budgets import BudgetManager, ErrorBudget
 from nomorals.core.degradation import DegradationLadder, LadderExhausted, Rung
 from nomorals.core.error_intelligence import ErrorIntelligence
 from nomorals.core.incidents import IncidentJournal, signature_of
+from nomorals.core.retry import BackoffPolicy
 from nomorals.core.selfheal import (
     FallbackChainStrategy,
     RecoveryStatus,
-    RestartStrategy,
     RetryStrategy,
     SelfHealingExecutor,
     SubsystemSupervisor,
 )
-from nomorals.core.retry import BackoffPolicy
 
 
 def _boom(msg="boom"):

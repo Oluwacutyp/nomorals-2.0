@@ -15,7 +15,6 @@ desk's own failure), and the betting desk runs against a temp dir
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from types import SimpleNamespace
 

@@ -1,8 +1,7 @@
 """God-tier games phase: TriviaForge, recommender, wild cards."""
-import random
 
 from nomorals.games.gamemaster import WILD_CARDS, GameMaster
-from nomorals.games.recommender import GAME_CLUSTERS, GameRecommender
+from nomorals.games.recommender import GameRecommender
 from nomorals.games.trivia_forge import TriviaForge
 
 

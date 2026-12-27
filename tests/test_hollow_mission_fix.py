@@ -43,7 +43,6 @@ from nomorals.missions.mission import MISSION_TEMPLATES, validate_plan_roles
 from nomorals.missions.runner import MissionRunner, _rehydrate_plan
 from nomorals.storage.db import Database
 
-
 # ── fakes ─────────────────────────────────────────────────────────────
 
 

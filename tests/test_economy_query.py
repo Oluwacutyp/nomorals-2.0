@@ -10,8 +10,7 @@ import pytest
 from nomorals.api.devon_endpoints import DevonEndpoints, HttpError
 from nomorals.storage.db import Database
 from nomorals.tools import economy as econ_tool
-from nomorals.tools.economy import (economy_is_write, economy_query,
-                                    format_economy_query)
+from nomorals.tools.economy import economy_is_write, economy_query, format_economy_query
 
 KEY = "telegram-bot:-1001234567"
 

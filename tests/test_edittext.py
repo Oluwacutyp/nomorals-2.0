@@ -4,8 +4,7 @@ import pytest
 from PIL import Image, ImageDraw
 
 from nomorals.media_edit import edittext
-from nomorals.media_edit.edittext import TextRegion, _best_match, _fit_font_size
-from nomorals.media_edit.edittext import _sample_text_color
+from nomorals.media_edit.edittext import TextRegion, _best_match, _fit_font_size, _sample_text_color
 from nomorals.media_edit.images import MediaEditError
 
 

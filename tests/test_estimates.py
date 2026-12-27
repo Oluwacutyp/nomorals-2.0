@@ -3,8 +3,6 @@
 import os
 import tempfile
 
-import pytest
-
 from nomorals.planning import estimates
 from nomorals.planning.estimates import EstimateStore, _fmt_band, control_eta
 

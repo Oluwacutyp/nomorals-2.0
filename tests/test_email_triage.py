@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,10 +12,8 @@ from nomorals.agents.email_triage import (
     CATEGORY_ACTION,
     CATEGORY_FYI,
     CATEGORY_URGENT,
-    Draft,
     DraftQueue,
     EmailItem,
-    TriageReport,
     answer_vendor_query,
     check_explicit_send,
     classify_item,
@@ -26,7 +23,6 @@ from nomorals.agents.email_triage import (
     is_explicit_send,
     triage,
 )
-
 
 # ── fake gmail ───────────────────────────────────────────────────────────────
 

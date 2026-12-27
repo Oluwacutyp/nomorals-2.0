@@ -68,9 +68,10 @@ class VideoOpTests(unittest.TestCase):
         return patch("nomorals.media_edit.videos.video_probe", m)
 
     def test_speed_builds_filters(self):
-        from nomorals.media_edit import videos as V
-        import tempfile
         import os
+        import tempfile
+
+        from nomorals.media_edit import videos as V
         with tempfile.NamedTemporaryFile(suffix=".mp4",
                                          delete=False) as f:
             src = f.name
@@ -106,10 +107,11 @@ class VideoOpTests(unittest.TestCase):
                 V.speed(f.name, -1.0)
 
     def test_fade_builds_filters(self):
-        from nomorals.media_edit import videos as V
-        import tempfile
         import os
+        import tempfile
         from pathlib import Path as P
+
+        from nomorals.media_edit import videos as V
         with tempfile.NamedTemporaryFile(suffix=".mp4",
                                          delete=False) as f:
             src = f.name

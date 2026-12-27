@@ -283,7 +283,7 @@ class BgRemoveTests(unittest.TestCase):
 
 class OpRegistryTests(unittest.TestCase):
     def test_new_ops_registered(self):
-        from nomorals.media_edit.images import OP_ALLOWLIST, _OP_FUNCS
+        from nomorals.media_edit.images import _OP_FUNCS, OP_ALLOWLIST
         for name in ("img2img", "inpaint", "outpaint",
                      "bg_remove", "bg_replace"):
             self.assertIn(name, OP_ALLOWLIST, name)

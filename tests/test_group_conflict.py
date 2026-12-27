@@ -31,14 +31,8 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
-
 from nomorals.community.group_conflict import (
-    ARSENAL,
-    LIFESTYLES,
-    GroupConflict,
     counter_adjust,
-    gang_tier,
     heist_odds,
 )
 from nomorals.social.chat.group_surface import (
@@ -989,8 +983,7 @@ class _Adapter:
 
 
 def _rig(tmp_path: Path, *, admins=("99",)):
-    from nomorals.agents.partner.runtime_group import \
-        RuntimeGroupMixin
+    from nomorals.agents.partner.runtime_group import RuntimeGroupMixin
 
     class _RT(RuntimeGroupMixin):
         def _group_adapter(self, platform):

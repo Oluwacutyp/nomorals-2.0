@@ -104,8 +104,7 @@ def test_failure_ledger_unlimited_and_configurable(monkeypatch):
 
 
 def test_meal_questions_configurable(monkeypatch):
-    from nomorals.health.nutrition import MealDraft, MealItem, \
-        follow_up_questions
+    from nomorals.health.nutrition import MealDraft, MealItem, follow_up_questions
     draft = MealDraft(photo_path="x.jpg", items=[MealItem(
         name="jollof", portion_hint="", cal_low=1, cal_high=2,
         known=True, oily=True)])

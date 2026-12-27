@@ -791,9 +791,9 @@ class TestToolSurface(unittest.TestCase):
         self._tmp.cleanup()
 
     def _registry(self):
+        from nomorals.core.policy import CapabilitySet
         from nomorals.tools import registry as tool_registry
         from nomorals.tools import triage as triage_tool
-        from nomorals.core.policy import CapabilitySet
         # Deny-closed registry: test context carries the owner
         # grant explicitly (capability-context queue class).
         reg = tool_registry.ToolRegistry(SimpleNamespace(

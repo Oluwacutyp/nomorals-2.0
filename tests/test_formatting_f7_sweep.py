@@ -41,15 +41,13 @@ from nomorals.agents.notifier import Notifier
 from nomorals.core.ids import new_id
 from nomorals.social.chat.platforms import to_plain, to_telegram
 from nomorals.social.chat.present import (
-    Doc,
     KV,
+    Doc,
     Section,
-    body_text,
     canonical_text,
     doc_from_json,
     doc_to_json,
 )
-
 
 # ── fixtures ─────────────────────────────────────────────────────────
 

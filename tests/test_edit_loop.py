@@ -36,7 +36,6 @@ from nomorals.tools.edit_loop import (
 )
 from nomorals.tools.registry import ToolRegistry
 
-
 PY_SAMPLE = "x = 1\ny = 2\nz = 3\n"
 
 

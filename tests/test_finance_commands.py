@@ -307,8 +307,7 @@ class FinanceCommandTests(unittest.TestCase):
         self.assertIn("PASSES the bar", out)
 
     def test_control_command_registered(self):
-        from nomorals.social.chat.control import (COMMAND_DETAILS,
-                                                  CONTROL_COMMANDS)
+        from nomorals.social.chat.control import COMMAND_DETAILS, CONTROL_COMMANDS
         self.assertIn("finance", CONTROL_COMMANDS)
         self.assertIn("finance", COMMAND_DETAILS)
         self.assertIn("/finance", COMMAND_DETAILS["finance"]["usage"])

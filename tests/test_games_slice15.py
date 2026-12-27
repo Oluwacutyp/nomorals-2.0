@@ -21,33 +21,39 @@ from nomorals.games import invent as invent_mod
 from nomorals.games import tournaments as tourn_mod
 from nomorals.games import tournaments_seasons as seasons_mod
 from nomorals.games.daily_quiz import (
-    QUIZ_WEEKDAY_CATEGORIES, deal_quiz_question, quiz_category_for,
+    QUIZ_WEEKDAY_CATEGORIES,
+    deal_quiz_question,
+    quiz_category_for,
 )
 from nomorals.games.deepening import (
-    belt_holder, daily_streak, duel_rating, hunt_chain_info,
-    jackpot_pot, liar_of_week, pledges_for, record_deepening_finish,
-    record_mystery_win, reign_holder, season_pass_tiers,
-    trivia_champion, weekly_boss, weekly_boss_kills,
+    belt_holder,
+    daily_streak,
+    duel_rating,
+    hunt_chain_info,
+    jackpot_pot,
+    liar_of_week,
+    pledges_for,
+    record_deepening_finish,
+    record_mystery_win,
+    reign_holder,
+    season_pass_tiers,
+    trivia_champion,
+    weekly_boss,
+    weekly_boss_kills,
 )
-from nomorals.games.economy import GEM_SHOP, GameEconomy
+from nomorals.games.economy import GEM_SHOP
 from nomorals.games.engine import GameEngine, game_modes
 from nomorals.games.game_quests import quests_for
-from nomorals.games.games.arcade import (
-    ConnectFourGame, SnakeGame, TwentyFortyEightGame,
-)
-from nomorals.games.games.casino import BlackjackGame, RouletteGame
-from nomorals.games.games.easy import PartyGame, PredictGame, WordChainGame
+from nomorals.games.games.arcade import ConnectFourGame
+from nomorals.games.games.casino import BlackjackGame
+from nomorals.games.games.easy import PartyGame
 from nomorals.games.games.inbox import ReversiGame, _reversi_flips
-from nomorals.games.games.inbox import _reversi_legal as _rev_legal
 from nomorals.games.games.inbox import _reversi_count as _rev_count
-from nomorals.games.games.medium import (
-    KingOfHillGame, MafiaGame, MarketGame, QuizDuelGame,
-)
-from nomorals.games.games.pvp import DuelGame
+from nomorals.games.games.inbox import _reversi_legal as _rev_legal
+from nomorals.games.games.medium import KingOfHillGame
 from nomorals.games.games.puzzles import SudokuGame
-from nomorals.games.games.wild import (
-    BingoGame, CrapsGame, TicTacToeGame, WordleGame,
-)
+from nomorals.games.games.pvp import DuelGame
+from nomorals.games.games.wild import BingoGame
 from nomorals.games.players import Player
 from nomorals.storage.db import Database
 
@@ -816,8 +822,9 @@ class PvpAmbitiousTests(_EngineCase):
         self.assertEqual(room.state["rival"]["stance"], "rival")
 
     def test_arena_house_power_cap_knob(self):
-        from nomorals.games.limits import arena_house_power_cap
         import os
+
+        from nomorals.games.limits import arena_house_power_cap
         self.assertAlmostEqual(arena_house_power_cap(), 0.35)
         os.environ["NM_GAMES_ARENA_HOUSE_POWER_CAP"] = "0"
         try:

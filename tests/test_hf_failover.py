@@ -13,11 +13,11 @@ from __future__ import annotations
 import unittest
 from unittest import mock
 
+from nomorals.llm.base import Message
 from nomorals.llm.providers.hf_serverless import (
-    HFServerlessProvider,
     ROUTER_FALLBACK_MODELS,
+    HFServerlessProvider,
 )
-from nomorals.llm.base import Message, SamplingParams
 
 
 def _chat_response(text="hello", model="test-model"):

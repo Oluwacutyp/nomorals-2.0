@@ -11,12 +11,11 @@ Invariants under test:
 
 from __future__ import annotations
 
-import json
-import re
 from pathlib import Path
 
 import pytest
 
+from nomorals.community.events import EventStore
 from nomorals.community.group_economy import (
     CURRENCY_DISCLAIMER,
     POINTS_NAME,
@@ -40,7 +39,6 @@ from nomorals.community.parties import (
     PartyStore,
     format_recap,
 )
-from nomorals.community.events import EventStore
 from nomorals.stream.dashboard_client import (
     DashboardClient,
     render_phone_answer,

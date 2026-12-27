@@ -29,6 +29,7 @@ from types import SimpleNamespace
 from nomorals.agents.partner.runtime_mocap import RuntimeMocapMixin
 from nomorals.cmdline.commands.mocap import _cmd_mocap
 from nomorals.cmdline.parser import _parser
+from nomorals.core.policy import CapabilitySet
 from nomorals.hardware.kinect import (
     Calibration,
     Capture,
@@ -69,7 +70,6 @@ from nomorals.media.mocap.wire import (
     encode_data_length,
     encode_frame,
 )
-from nomorals.core.policy import CapabilitySet
 from nomorals.tools.registry import ToolRegistry
 from tests.registry_census import TOOL_CENSUS
 

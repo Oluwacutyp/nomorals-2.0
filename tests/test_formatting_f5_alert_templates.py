@@ -35,8 +35,6 @@ import tempfile
 import time
 from types import SimpleNamespace
 
-import pytest
-
 from nomorals.agents import alert_templates as T
 from nomorals.agents.notifier import Notifier
 from nomorals.immune.wiring import summarize_tick_event

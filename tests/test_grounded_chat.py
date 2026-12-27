@@ -13,7 +13,7 @@ from nomorals.agents import features
 from nomorals.agents.partner.runtime_live import RuntimeLiveMixin
 from nomorals.memory.embeddings import Embedder
 from nomorals.memory.vector_backends import LegacyStoreBackend
-from nomorals.research.grounded import GroundedSession, GroundedError
+from nomorals.research.grounded import GroundedError, GroundedSession
 from nomorals.research.grounded_store import GroundedSessionStore
 from nomorals.social.chat.base import ChatMessage, ChatRef, MediaRef
 from nomorals.storage.db import Database

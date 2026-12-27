@@ -10,8 +10,7 @@ import pytest
 
 from nomorals.agents.fleet import FleetError, FleetStore
 from nomorals.api.devon_endpoints import DevonEndpoints, HttpError
-from nomorals.tools.fleet import (fleet_is_write, fleet_query,
-                                  format_fleet_query)
+from nomorals.tools.fleet import fleet_is_write, fleet_query, format_fleet_query
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -362,7 +361,7 @@ def test_endpoint_reads_and_post_only(tmp_path, monkeypatch):
     assert status == 200
     assert json.loads(raw)["task"]["state"] == "merged"
     assert (repo / "b.txt").read_text() == "bee\n"
-    from nomorals.api.devon_endpoints import ROUTES, ROUTE_DOCS
+    from nomorals.api.devon_endpoints import ROUTE_DOCS, ROUTES
     assert ("GET", "/v1/devon/fleet", "devon_fleet") in ROUTES
     assert ("POST", "/v1/devon/fleet", "devon_fleet") in ROUTES
     assert "GET /v1/devon/fleet" in ROUTE_DOCS

@@ -10,9 +10,17 @@ import math
 import pytest
 
 from nomorals.finance.feed_validation import (
-    REASON_ABSURD_SPREAD, REASON_EMPTY, REASON_FUTURE, REASON_INVERTED,
-    REASON_JUMP, REASON_NAN, REASON_STALE, FeedPolicy,
-    SignalFeedEngine, qa_self_check, validate_frame,
+    REASON_ABSURD_SPREAD,
+    REASON_EMPTY,
+    REASON_FUTURE,
+    REASON_INVERTED,
+    REASON_JUMP,
+    REASON_NAN,
+    REASON_STALE,
+    FeedPolicy,
+    SignalFeedEngine,
+    qa_self_check,
+    validate_frame,
 )
 
 NOW = 1_800_000_000.0

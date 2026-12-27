@@ -5,29 +5,59 @@ mirroring, group_extras. All deterministic, no network, no owner data.
 import json
 import tempfile
 import time
-from pathlib import Path
 
 import pytest
 
 from nomorals.community.group_extras import (
-    EMOJI_VOCAB, REGISTER_PACKS, EmergencyBroadcast, Meeting, OnboardingDrip,
-    Poll, BirthdayStore, emoji_palette, explain, group_health_report,
-    handle_voice_note, mark_semantics, render_in_register, should_send_quiet,
-    text_to_voice, translate_in_group,
+    EMOJI_VOCAB,
+    REGISTER_PACKS,
+    BirthdayStore,
+    EmergencyBroadcast,
+    Meeting,
+    OnboardingDrip,
+    Poll,
+    emoji_palette,
+    explain,
+    group_health_report,
+    handle_voice_note,
+    mark_semantics,
+    render_in_register,
+    should_send_quiet,
+    text_to_voice,
+    translate_in_group,
 )
 from nomorals.community.mirroring import (
-    GroupMirror, MirrorEngine, mirrored_payload,
+    GroupMirror,
+    MirrorEngine,
+    mirrored_payload,
 )
 from nomorals.community.orchestration import (
-    Orchestrator, Router, RoutingLog, SessionRegistry,
+    Orchestrator,
+    Router,
+    RoutingLog,
+    SessionRegistry,
 )
 from nomorals.games.tournaments_seasons import (
-    ElectionGame, MurderMysteryGame, ScavengerHuntGame,
-    SeasonLeaderboard, SeasonPrize, build_trivia, quarter_of, season_id_for,
+    ElectionGame,
+    MurderMysteryGame,
+    ScavengerHuntGame,
+    SeasonLeaderboard,
+    SeasonPrize,
+    build_trivia,
+    quarter_of,
+    season_id_for,
 )
 from nomorals.media.dj_long import (
-    LiveDJ, LongTrack, TasteProfile, detect_drop, make_cover, make_cover_brief,
-    opus_profile, plan_long_mix, render_long_mix, resume_render,
+    LiveDJ,
+    LongTrack,
+    TasteProfile,
+    detect_drop,
+    make_cover,
+    make_cover_brief,
+    opus_profile,
+    plan_long_mix,
+    render_long_mix,
+    resume_render,
     tracklist_text,
 )
 

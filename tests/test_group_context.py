@@ -4,8 +4,7 @@ Owner correction 2026-12-14: in groups she must have the surrounding
 conversation (who said what, what the trigger replies to, where the
 topic stands) before deciding/generating, else the reply sounds off.
 """
-from nomorals.partner.group_context import (
-    build_group_context, recent_texts, speaker_label)
+from nomorals.partner.group_context import build_group_context, recent_texts, speaker_label
 
 ROWS = [
     {"id": "1", "role": "user", "name": "Ada", "content": "the venue moved to Lekki",
@@ -73,6 +72,7 @@ def test_brain_group_history_attributes_speakers():
     """_history(attribute_speakers=True) prefixes group speakers so the
     model can tell members apart even where provider drops name."""
     import inspect
+
     from nomorals.agents.partner.brain import PartnerBrain
     src = inspect.getsource(PartnerBrain._history)
     assert "attribute_speakers" in src

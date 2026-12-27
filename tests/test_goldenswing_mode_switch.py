@@ -26,7 +26,6 @@ import pytest
 from nomorals.finance.commands import control_trade
 from nomorals.finance.trading_desk import DeskError, TradingDesk
 from nomorals.finance.trading_mode import (
-    LIVE_PHRASE,
     TradingModeStore,
 )
 

@@ -21,7 +21,6 @@ import os
 import subprocess
 import sys
 import threading
-import types
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch

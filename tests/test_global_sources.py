@@ -19,8 +19,8 @@ from nomorals.agents.news import (
 )
 from nomorals.media.sources import (
     GLOBAL_REGIONS,
-    MUSIC_SOURCE_REGIONS,
     MUSIC_SEARCH_SOURCES,
+    MUSIC_SOURCE_REGIONS,
     MusicBrainzSource,
     OpenverseSource,
     WikimediaSource,

@@ -155,7 +155,7 @@ def _runtime(tmp_home: str):
     from nomorals.agents.context import build_context
     from nomorals.agents.partner_runtime import PartnerRuntime
     from nomorals.core.config import load_settings
-    from nomorals.social.chat.base import ChatAdapter, ChatRef, SendResult
+    from nomorals.social.chat.base import ChatAdapter, SendResult
     from nomorals.social.chat.gateway import ChatGateway
 
     class FakeAdapter(ChatAdapter):

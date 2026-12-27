@@ -653,8 +653,7 @@ def test_parity_toml(tmp_path):
 
 
 def test_attribution():
-    from nomorals.training.conditioning.attribution import (
-        DEFAULT_CLONE_ROOT, load_attribution)
+    from nomorals.training.conditioning.attribution import DEFAULT_CLONE_ROOT, load_attribution
     result = verify_attribution()
     assert result["failed"] == [], result["failed"]
     if DEFAULT_CLONE_ROOT.is_dir():

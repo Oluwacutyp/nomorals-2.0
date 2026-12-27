@@ -9,15 +9,12 @@ as empty (the organ's silent-loss shape, fixed at the source).
 """
 from __future__ import annotations
 
-import json
-import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from nomorals.community.group_economy import (
-    GroupEconomy,
     GroupEconomyError,
 )
 from nomorals.social.chat.group_surface import GroupStore, GroupSurface

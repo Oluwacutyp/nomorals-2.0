@@ -3,7 +3,9 @@
 import unittest
 
 from nomorals.research.grounded import (
-    GroundedSession, GroundedAnswer, GroundedError, _chunk,
+    GroundedError,
+    GroundedSession,
+    _chunk,
 )
 
 

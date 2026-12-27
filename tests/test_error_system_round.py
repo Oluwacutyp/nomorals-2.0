@@ -11,13 +11,9 @@ the red-team tick receipt + Crescendo.
 from __future__ import annotations
 
 import json
-import os
 import sys
 import threading
 from types import SimpleNamespace
-
-import pytest
-
 
 # ── helpers ──────────────────────────────────────────────────────────
 

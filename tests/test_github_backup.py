@@ -7,7 +7,6 @@ GitHub, no real tokens).
 
 from __future__ import annotations
 
-import base64
 import contextlib
 import json
 import sqlite3
@@ -16,7 +15,6 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest import mock
 
 from nomorals.backup import (
     BackupCoordinator,
@@ -37,11 +35,10 @@ from nomorals.backup import (
     take_snapshot,
 )
 from nomorals.backup.errors import BackupError
-from nomorals.backup.manifest import verify_manifest_files, write_manifest
+from nomorals.backup.manifest import write_manifest
 from nomorals.backup.policy import prune_github_releases
 from nomorals.backup.protect import (
     decrypt_bytes,
-    decrypt_file,
     encrypt_bytes,
     join_parts,
     protect_snapshot,

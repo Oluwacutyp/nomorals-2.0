@@ -274,14 +274,13 @@ def _sync_ctx(db=None, device="phone", peer_store=None):
 class SyncConflictsTests(unittest.TestCase):
     def _conflicted_session(self):
         """One open namespace conflict ('prefs' theme dark vs light)."""
-        from nomorals.sync import SyncStore
+        from nomorals.sync import SyncStore, surface
         from nomorals.sync.namespaces import NamespaceSet
         from nomorals.sync.ns_store import (
             load_set,
             merge_peer_namespaces,
             save_namespace,
         )
-        from nomorals.sync import surface
 
         db = Database(":memory:")
         store_a = SyncStore(db, device_id="phone")
@@ -331,7 +330,7 @@ class SyncConflictsTests(unittest.TestCase):
         self.assertTrue(out["peer_error"])
 
     def test_run_sync_reports_open_conflicts(self):
-        from nomorals.sync import LocalPeer, SyncStore, surface
+        from nomorals.sync import SyncStore, surface
 
         session, ctx = self._conflicted_session()
         peer = SyncStore(Database(":memory:"), device_id="peer")
@@ -349,7 +348,6 @@ class SyncConflictsTests(unittest.TestCase):
         self.assertIn("peer", out["error"].lower())
 
     def test_tool_status_reports_conflicts(self):
-        from nomorals.sync import surface
         from nomorals.tools import registry as tool_registry
         from nomorals.tools import sync as sync_tool
 
