@@ -28,7 +28,6 @@ from nomorals.missions import (
 )
 from nomorals.storage.db import Database
 
-
 # ── fakes ────────────────────────────────────────────────────────────────────
 
 class _SendResult:

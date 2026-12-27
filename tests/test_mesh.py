@@ -192,8 +192,9 @@ class MeshCLITests(unittest.TestCase):
 
     def _run(self, *words, **kw):
         import io
-        from contextlib import redirect_stdout, redirect_stderr
+        from contextlib import redirect_stderr, redirect_stdout
         from types import SimpleNamespace
+
         from nomorals.cmdline.commands.mesh import _cmd_mesh
         args = SimpleNamespace(task=list(words), json=kw.get("json", False))
         out, err = io.StringIO(), io.StringIO()

@@ -22,9 +22,8 @@ No except blocks at all in this file (stubs raise, the code under test
 catches), so the scanner counts 0 sites here.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from types import SimpleNamespace
-from typing import Any
 from unittest import mock
 
 from nomorals.missions import runner as R

@@ -40,7 +40,7 @@ import pytest
 from nomorals.documents.convert import to_markdown
 from nomorals.documents.model import Document as DocModel
 from nomorals.documents.model import Section, Table
-from nomorals.media.edit_engine.document import Document, DocTrack
+from nomorals.media.edit_engine.document import DocTrack, Document
 from nomorals.media.edit_engine.keyframes import Keyframe, KeyframeTrack
 from nomorals.media.edit_engine.text import TextLayer, ass_color, layer_to_ass
 from nomorals.media.edit_engine.timeline import Clip
@@ -209,8 +209,9 @@ def test_value_counts_labels_missing_with_empty_marker():
 def test_pie_labels_missing_with_empty_marker():
     pytest.importorskip("matplotlib")
     pd = pytest.importorskip("pandas")
-    from nomorals.datasci.plots import _render_pie
     import matplotlib
+
+    from nomorals.datasci.plots import _render_pie
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     frame = pd.DataFrame({"c": ["a", None, "b", None]})

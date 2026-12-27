@@ -15,13 +15,16 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
+from nomorals.books.reader import StoryReader
+
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from nomorals.books import reader as reader_mod
 from nomorals.books.novel_engine import NovelEngine
-from nomorals.books.reader import StoryReader
 from nomorals.books.sources import (
-    Chapter, FreeWebNovelAdapter, StoryMeta,
+    Chapter,
+    FreeWebNovelAdapter,
+    StoryMeta,
 )
 
 CHAPTER_URL = ("https://freewebnovel.com/novel/"
@@ -239,7 +242,8 @@ class _SeedCase(unittest.TestCase):
 class _PandaCoCase(unittest.TestCase):
     def test_pandanovel_co_resolves_to_pandanovel_adapter(self):
         from nomorals.books.sources import (
-            PandaNovelAdapter, adapter_for_url,
+            PandaNovelAdapter,
+            adapter_for_url,
         )
         self.assertIn("pandanovel.co", PandaNovelAdapter().domains)
         adapter = adapter_for_url(

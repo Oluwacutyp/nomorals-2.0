@@ -18,22 +18,24 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from nomorals.media_edit import images
-from nomorals.media_edit import studio
-from nomorals.media_edit import captions
-from nomorals.media_edit import videos
-from nomorals.media_edit import intent
-from nomorals.media_edit import generate
-from nomorals.media_edit import transcript_edit
-from nomorals.media_edit import jobs
-from nomorals.media_edit import layers
-from nomorals.media_edit import segment
-from nomorals.media_edit import upscale
-from nomorals.media_edit import edittext
-from nomorals.media_edit import avatar
-from nomorals.media_edit import faceswap
-from nomorals.media_edit import comfy
-from nomorals.media_edit import video_models
+from nomorals.media_edit import (
+    avatar,
+    captions,
+    comfy,
+    edittext,
+    faceswap,
+    generate,
+    images,
+    intent,
+    jobs,
+    layers,
+    segment,
+    studio,
+    transcript_edit,
+    upscale,
+    video_models,
+    videos,
+)
 
 
 def _img(w=120, h=80, color="red") -> Image.Image:

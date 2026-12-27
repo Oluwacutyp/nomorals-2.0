@@ -37,7 +37,6 @@ from nomorals.missions.progress import STALL_AFTER_FAILURES
 from nomorals.missions.runner import MissionRunner as RealRunner
 from nomorals.storage.db import Database
 
-
 # ── fixtures ─────────────────────────────────────────────────────────────────
 
 def make_ctx(test=None):

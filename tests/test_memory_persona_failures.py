@@ -18,7 +18,6 @@ from types import SimpleNamespace
 
 from nomorals.memory import persona as P
 
-
 # ── 60 (E104) _is_private: unreadable metadata → False ──────────
 
 def test_60_is_private_unreadable_metadata_defaults_false():

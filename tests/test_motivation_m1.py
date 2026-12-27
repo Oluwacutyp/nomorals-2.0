@@ -22,7 +22,7 @@ import shutil
 import tempfile
 import time
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
@@ -372,8 +372,8 @@ class RunTests(unittest.TestCase):
         self.assertEqual(ctx.notifier.calls, [])
 
     def test_delivery_renders_through_the_gateway(self):
-        from nomorals.social.chat.gateway import ChatGateway
         from nomorals.social.chat.base import ChatAdapter, SendResult
+        from nomorals.social.chat.gateway import ChatGateway
 
         class _RecordingAdapter(ChatAdapter):
             def __init__(self, name):

@@ -17,8 +17,8 @@ from __future__ import annotations
 
 import pytest
 
-from nomorals.memory import MemoryManager, MemoryRecord, TRUSTED, UNTRUSTED
-from nomorals.memory.base import MemoryKind, infer_trust
+from nomorals.memory import TRUSTED, UNTRUSTED, MemoryManager, MemoryRecord
+from nomorals.memory.base import infer_trust
 from nomorals.storage.db import Database
 
 

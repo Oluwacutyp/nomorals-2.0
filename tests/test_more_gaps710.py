@@ -12,7 +12,6 @@ Invariants:
 
 from __future__ import annotations
 
-import hashlib
 from datetime import date
 from pathlib import Path
 
@@ -24,7 +23,14 @@ from nomorals.finance.subscriptions import (
     draft_cancel_message,
     renewal_reminders,
 )
-from nomorals.legacy.will import SEALED_MARKER, Beneficiary, DigitalAsset, Executor, SealedError, Will
+from nomorals.legacy.will import (
+    SEALED_MARKER,
+    Beneficiary,
+    DigitalAsset,
+    Executor,
+    SealedError,
+    Will,
+)
 from nomorals.meta.expose_dormant import REGISTRY, SKIPPED, find, verify_all
 from nomorals.publicface.publish import PublicPage, list_public, publish, scan_private_data
 

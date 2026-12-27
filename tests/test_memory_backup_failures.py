@@ -17,8 +17,6 @@ Probed live first (nm-tail78-verify/probes.py).
 import logging
 from types import SimpleNamespace
 
-import pytest
-
 from nomorals.memory import backup as B
 
 

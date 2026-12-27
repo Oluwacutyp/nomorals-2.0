@@ -79,7 +79,7 @@ class EnsurePulseJobTests(unittest.TestCase):
 
 class ScriptTests(unittest.TestCase):
     def test_fallback_script_when_no_router(self):
-        from nomorals.agents.morning_pulse import _write_script, HOST_1_NAME
+        from nomorals.agents.morning_pulse import HOST_1_NAME, _write_script
         ctx = _ctx()
         ctx.router = None
         script = _write_script(ctx, "Test briefing content here.", [])

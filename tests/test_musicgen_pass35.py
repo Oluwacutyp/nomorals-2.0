@@ -16,10 +16,13 @@ from unittest.mock import MagicMock
 import pytest
 
 from nomorals.core.midi import (
-    MidiBuilder, NoteEvent, _parse_root, chord_progression, scale_notes,
+    MidiBuilder,
+    NoteEvent,
+    _parse_root,
+    chord_progression,
+    scale_notes,
     transpose_root,
 )
-
 
 # ── helpers ──────────────────────────────────────────────────────────────
 
@@ -86,7 +89,7 @@ def _parse_smf(path):
 
 
 def _small_spec():
-    from nomorals.media.songspec import SongSpec, SectionSpec
+    from nomorals.media.songspec import SectionSpec, SongSpec
     return SongSpec(
         title="Pass35 Spec", tempo=120, key="C", mode="minor",
         sections=[SectionSpec(name="chorus", bars=2,

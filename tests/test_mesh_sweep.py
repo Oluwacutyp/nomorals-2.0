@@ -13,7 +13,6 @@ import unittest
 
 from nomorals.mesh import (
     AuthError,
-    CircuitBreaker,
     CircuitOpen,
     HttpTransport,
     HubUnreachable,
@@ -49,6 +48,7 @@ def _file_db() -> Database:
     sharing an in-memory DB each see an empty database. Tests that span
     threads must use a file."""
     import tempfile
+
     from nomorals.storage.migrations import MIGRATIONS
     from nomorals.storage.schema import MigrationRunner
     path = tempfile.mktemp(suffix=".db")

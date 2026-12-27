@@ -21,7 +21,6 @@ from nomorals.music import search as search_mod  # noqa: E402
 from nomorals.music import sources as src_mod  # noqa: E402
 from nomorals.music.track import Track  # noqa: E402
 
-
 # ── helpers ──────────────────────────────────────────────────────────
 
 class _FakeMediaSource:

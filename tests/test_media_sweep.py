@@ -16,11 +16,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import pytest
 
-
 # ── style spine ──────────────────────────────────────────────────────────────
 
 def test_style_theme_primitives():
-    from nomorals.media.style import theme, banner, card, bar, journey_map, status_line
+    from nomorals.media.style import banner, bar, card, journey_map, status_line, theme
     th = theme()
     b = banner("Hello", "world")
     assert "Hello" in b and "world" in b
@@ -97,7 +96,7 @@ def test_harmonic_path():
 
 
 def test_sync_ratio_half_double_time():
-    from nomorals.media.dj_engine import sync_ratio, tempo_compatible, TrackAnalysis
+    from nomorals.media.dj_engine import TrackAnalysis, sync_ratio, tempo_compatible
     a = TrackAnalysis(title="a", bpm=87.0, duration_s=180)
     b = TrackAnalysis(title="b", bpm=174.0, duration_s=180)
     assert tempo_compatible(a, b)  # half/double-time counts
@@ -109,7 +108,7 @@ def test_sync_ratio_half_double_time():
 
 
 def test_plan_transition_uses_sync_ratio():
-    from nomorals.media.dj_engine import plan_transition, TrackAnalysis
+    from nomorals.media.dj_engine import TrackAnalysis, plan_transition
     a = TrackAnalysis(title="a", bpm=87.0, camelot="8A", duration_s=180)
     b = TrackAnalysis(title="b", bpm=174.0, camelot="9A", duration_s=180)
     plan = plan_transition(a, b)
@@ -118,7 +117,7 @@ def test_plan_transition_uses_sync_ratio():
 
 
 def test_energy_curves():
-    from nomorals.media.dj_engine import energy_curve, ENERGY_CURVES
+    from nomorals.media.dj_engine import ENERGY_CURVES, energy_curve
     for name in ENERGY_CURVES:
         c = energy_curve(name, 8)
         assert len(c) == 8 and all(0.0 <= v <= 1.0 for v in c)
@@ -126,7 +125,7 @@ def test_energy_curves():
 
 
 def test_plan_energy_arc_curve_and_floor():
-    from nomorals.media.dj_engine import plan_energy_arc, TrackAnalysis
+    from nomorals.media.dj_engine import TrackAnalysis, plan_energy_arc
     tracks = [TrackAnalysis(title=f"t{i}", bpm=120 + i, camelot="8A",
                             energy=e, duration_s=180)
               for i, e in enumerate([0.2, 0.9, 0.5, 0.7, 0.4, 0.95])]
@@ -143,8 +142,7 @@ def test_plan_energy_arc_curve_and_floor():
 
 
 def test_arc_report():
-    from nomorals.media.dj_engine import (plan_energy_arc, arc_report,
-                                          TrackAnalysis)
+    from nomorals.media.dj_engine import TrackAnalysis, arc_report, plan_energy_arc
     tracks = [TrackAnalysis(title=f"t{i}", bpm=120 + i, camelot="8A",
                             energy=0.3 + i * 0.1, duration_s=180)
               for i in range(4)]
@@ -156,10 +154,10 @@ def test_arc_report():
 # ── scene intel: excitement + reel ───────────────────────────────────────────
 
 def _make_test_wav(path, spikes=((10.0, 14.0),), dur=30.0, sr=22050):
-    import wave
-    import struct
     import math
     import random
+    import struct
+    import wave
     rng = random.Random(7)
     with wave.open(path, "wb") as w:
         w.setnchannels(1)
@@ -196,8 +194,7 @@ def test_assemble_highlight_reel(tmp_path):
     import shutil
     if not shutil.which("ffmpeg"):
         pytest.skip("ffmpeg not available")
-    from nomorals.media.scene_intel.score import (
-        assemble_highlight_reel, reel_report)
+    from nomorals.media.scene_intel.score import assemble_highlight_reel, reel_report
     p = str(tmp_path / "t.wav")
     _make_test_wav(p, spikes=((5.0, 7.0), (20.0, 23.0)))
     reel = assemble_highlight_reel(p, target_s=8.0,
@@ -242,8 +239,9 @@ def test_render_report_self_review_missing():
 
 
 def test_render_timeline_quality_param():
-    from nomorals.media.edit_engine.render import render_timeline
     import inspect
+
+    from nomorals.media.edit_engine.render import render_timeline
     sig = inspect.signature(render_timeline)
     assert "quality" in sig.parameters
 
@@ -295,8 +293,9 @@ def test_self_review_missing_file():
 
 
 def test_preflight_structure():
-    from nomorals.media.contentops.pipeline import ShortPipeline, Job
     import inspect
+
+    from nomorals.media.contentops.pipeline import ShortPipeline
     assert "preflight" in dir(ShortPipeline)
     sig = inspect.signature(ShortPipeline.preflight)
     assert "job" in sig.parameters
@@ -305,8 +304,7 @@ def test_preflight_structure():
 # ── camera ffmpeg export ─────────────────────────────────────────────────────
 
 def test_camera_to_ffmpeg():
-    from nomorals.media.directed.camera import (CameraProgram, CameraMove,
-                                                CameraError)
+    from nomorals.media.directed.camera import CameraError, CameraMove, CameraProgram
     prog = CameraProgram([CameraMove("dolly", "in", "slow", 0.7),
                           CameraMove("pan", "right", "normal", 0.5)])
     f = prog.to_ffmpeg(6.0)
@@ -320,7 +318,7 @@ def test_camera_to_ffmpeg():
 # ── synth voice/patch/bus ────────────────────────────────────────────────────
 
 def test_synth_patches():
-    from nomorals.media.synth import PATCHES, Patch
+    from nomorals.media.synth import PATCHES
     assert {"bass", "lead", "pad", "pluck", "stab", "sub", "keys"} <= set(PATCHES)
     p = PATCHES["bass"]
     assert p.cutoff < PATCHES["lead"].cutoff
@@ -343,7 +341,7 @@ def test_synth_bus_renders():
 
 
 def test_voice_render():
-    from nomorals.media.synth import Voice, PATCHES
+    from nomorals.media.synth import PATCHES, Voice
     v = Voice(PATCHES["lead"], 69, dur_beats=2.0, tempo=120)
     sig = v.render()
     assert len(sig) > 0
@@ -366,7 +364,7 @@ def test_pick_backend():
 # ── distribute mastering targets ─────────────────────────────────────────────
 
 def test_master_targets():
-    from nomorals.media.distribute import ReleasePacket, PLATFORM_MASTER
+    from nomorals.media.distribute import PLATFORM_MASTER, ReleasePacket
     p = ReleasePacket(packet_id="x", title="T", artist="A",
                       song_path="s.wav", platforms=("spotify", "club"))
     targets = p.master_targets()
@@ -390,8 +388,7 @@ def test_segment_start_field():
 # ── typography emphasis + safe areas ─────────────────────────────────────────
 
 def test_emphasis_words():
-    from nomorals.media.motion_studio.typography import (
-        emphasis_words, safe_area, Word)
+    from nomorals.media.motion_studio.typography import Word, emphasis_words, safe_area
     words = [Word("hold", 0, 1), Word("the", 1, 2), Word("NIGHT", 2, 3),
              Word("tonight!", 3, 4), Word("hold", 4, 5), Word("hold", 5, 6)]
     em = emphasis_words(words)
@@ -441,8 +438,9 @@ def test_harmonic_journey_verb():
 # ── videogen chaining carry options ──────────────────────────────────────────
 
 def test_chain_scenes_signature():
-    from nomorals.media.videogen import chaining
     import inspect
+
+    from nomorals.media.videogen import chaining
     sig = inspect.signature(chaining.chain_scenes)
     assert "carry_seed" in sig.parameters
     assert "carry_reference" in sig.parameters

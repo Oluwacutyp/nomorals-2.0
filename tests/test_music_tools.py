@@ -1,6 +1,5 @@
 """Tests for the music tool module (spine integration)."""
 import sys
-import types
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -56,6 +55,7 @@ class MusicToolTests(unittest.TestCase):
 
     def test_draft_taste_hint_param(self):
         import inspect
+
         from nomorals.media.song_draft import draft_song
         self.assertIn("taste_hint", inspect.signature(draft_song).parameters)
 

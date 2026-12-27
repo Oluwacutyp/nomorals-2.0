@@ -163,7 +163,6 @@ def test_briefing_provider(tl):
         real = tl_mod.HealthTimeline
         tl_mod.HealthTimeline = FakeTL  # type: ignore[assignment]
         # patterns.collect imports HealthTimeline from .timeline lazily
-        import importlib
         prov = PatternsBriefingProvider()
         sec = prov.collect(object(), time.time() - 86400)
         assert sec is not None

@@ -31,7 +31,6 @@ from nomorals.tools import archive as A
 from nomorals.tools import media_pipeline as P
 from nomorals.tools import vision as V
 
-
 # ── fixtures ─────────────────────────────────────────────────────────────────
 
 
@@ -181,7 +180,6 @@ class PipelineTests(unittest.TestCase):
     def test_pipeline_video_without_ffmpeg_skips_honestly(self) -> None:
         import shutil
 
-        import nomorals.tools.compress as C
 
         if shutil.which("ffmpeg"):
             self.skipTest("ffmpeg present — the honest-skip path needs it absent")
@@ -480,10 +478,21 @@ class MediaModulePresenceTests(unittest.TestCase):
 
     def test_media_edit_package_intact(self) -> None:
         from nomorals.media_edit import (
-            EditStudio, GenerativeBackend, apply_chain, batch_edit,
-            edit_image, image_probe, load_image, save_image, validate_ops,
+            EditStudio,
+            GenerativeBackend,
+            apply_chain,
+            batch_edit,
+            edit_image,
+            generate,
+            image_probe,
+            images,
+            jobs,
+            load_image,
+            save_image,
+            studio,
+            validate_ops,
+            videos,
         )
-        from nomorals.media_edit import generate, images, jobs, studio, videos
 
         for mod in (images, videos, generate, studio, jobs):
             self.assertTrue(mod.__name__.startswith("nomorals.media_edit"))
@@ -498,8 +507,7 @@ class MediaModulePresenceTests(unittest.TestCase):
                         and hasattr(GenerativeBackend, "__init__"))
 
     def test_tool_modules_intact(self) -> None:
-        from nomorals.tools import archive, compress, filesend, media, vision
-        from nomorals.tools import media_pipeline
+        from nomorals.tools import archive, compress, filesend, media, media_pipeline, vision
 
         self.assertTrue(callable(media.download) and callable(media.probe))
         self.assertTrue(callable(compress.compress_file))

@@ -38,11 +38,17 @@ from nomorals.agents.context import build_context
 from nomorals.agents.partner_runtime import PartnerRuntime
 from nomorals.core.config import load_settings
 from nomorals.partner import chat_modes
-from nomorals.social.chat.base import (
-    ChatKind, ChatMessage, ChatRef, MediaRef)
+from nomorals.social.chat.base import ChatKind, ChatMessage, ChatRef, MediaRef
 from nomorals.social.chat.control import (
-    COMMAND_DETAILS, CONTROL_COMMANDS, GAME_COMMANDS, LIST_GROUPS,
-    PUBLIC_COMMANDS, detailed_help, list_catalog, parse_control)
+    COMMAND_DETAILS,
+    CONTROL_COMMANDS,
+    GAME_COMMANDS,
+    LIST_GROUPS,
+    PUBLIC_COMMANDS,
+    detailed_help,
+    list_catalog,
+    parse_control,
+)
 from nomorals.voice import music_note as mn
 from nomorals.voice import pingpong as pp  # noqa: F401  (keeps parity with sibling suites)
 

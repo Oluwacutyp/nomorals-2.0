@@ -12,7 +12,6 @@ job was never registered and its maintain action did not exist.
 from __future__ import annotations
 
 import math
-import time
 
 import pytest
 

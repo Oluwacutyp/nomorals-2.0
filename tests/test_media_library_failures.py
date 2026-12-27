@@ -42,10 +42,9 @@ import logging
 import sys
 import types
 
-from nomorals.media import library as L
-import nomorals.media.scene_intel.segment as seg_mod
 import nomorals.media.highlight_model.features as feat_mod
-
+import nomorals.media.scene_intel.segment as seg_mod
+from nomorals.media import library as L
 
 # ── 67: mutagen crash gives up the rung, not the chain ──────────
 

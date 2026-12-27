@@ -11,7 +11,6 @@ No except handlers appear in this file (AST-checked).
 """
 import os
 import sys
-import tempfile
 from types import SimpleNamespace
 
 from nomorals.media import failures

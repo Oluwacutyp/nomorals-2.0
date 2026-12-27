@@ -28,8 +28,6 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-import pytest
-
 #: file -> direct-clock-read count. Re-pinned 2026-12-18 (slice 149)
 #: from the live scan: slice 148's leftover (62 mechanical-looking
 #: sites across 35 original-baseline files) re-derived at the

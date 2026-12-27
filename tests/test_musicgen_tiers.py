@@ -11,30 +11,56 @@ import wave
 
 import pytest
 
-from nomorals.media.tonal_g2p import (
-    ToneUnit, check_units, check_vowel_harmony, detect_languages,
-    fix_units, g2p, profile_for, quality_of, sandhi, syllabify,
-    tone_check, tone_fix_melody, tone_of, tones_of, units_of,
-)
+from nomorals.media.deliverables import cut_wav, deliverable_plan
 from nomorals.media.global_rhythm import (
-    apply_groove, extract_groove_template, generate_genre_drums,
-    genre_family, genre_rhythm,
+    apply_groove,
+    extract_groove_template,
+    generate_genre_drums,
+    genre_family,
+    genre_rhythm,
+)
+from nomorals.media.lora_global import corpus_licence_check, genre_corpus_spec, kaggle_runbook
+from nomorals.media.model_license import (
+    can_ship,
+    licence_audit,
+    license_report,
+    probe_matchering,
+    release_gate,
+)
+from nomorals.media.music_critique import critique_loop, critique_song, singability
+from nomorals.media.musicgen_chain import (
+    ChainRequest,
+    draft_melody,
+    fake_bed,
+    fake_vocal,
+    run_chain,
+    write_midi,
+    write_sine_wav,
 )
 from nomorals.media.sonic_bible import (
-    SonicBible, TrackDescriptor, album_consistency, check_consistency)
-from nomorals.media.music_critique import (
-    critique_loop, critique_song, singability)
-from nomorals.media.deliverables import (
-    PLATFORM_LOUDNESS, cut_wav, deliverable_plan)
-from nomorals.media.model_license import (
-    can_ship, licence_audit, license_report, probe_matchering, release_gate)
-from nomorals.media.taste_model import TasteModel, candidate_features
-from nomorals.media.lora_global import (
-    corpus_licence_check, genre_corpus_spec, kaggle_runbook)
-from nomorals.media.musicgen_chain import (
-    ChainRequest, draft_melody, fake_bed, fake_vocal, run_chain,
-    write_midi, write_sine_wav)
-
+    SonicBible,
+    TrackDescriptor,
+    album_consistency,
+    check_consistency,
+)
+from nomorals.media.taste_model import TasteModel
+from nomorals.media.tonal_g2p import (
+    ToneUnit,
+    check_units,
+    check_vowel_harmony,
+    detect_languages,
+    fix_units,
+    g2p,
+    profile_for,
+    quality_of,
+    sandhi,
+    syllabify,
+    tone_check,
+    tone_fix_melody,
+    tone_of,
+    tones_of,
+    units_of,
+)
 
 # ── Tier 1: Yoruba G2P (the moat) ──────────────────────────────────────────
 

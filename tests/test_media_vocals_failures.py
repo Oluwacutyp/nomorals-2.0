@@ -16,11 +16,9 @@ guards (no ledger call exists on these paths — behavior pinned).
 
 from types import SimpleNamespace
 
-
 import nomorals.core.profile as core_profile
 import nomorals.media.ace_step as ace_step
 from nomorals.media import vocals
-
 
 # ── 131: _importable ─────────────────────────────────────────────────
 

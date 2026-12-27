@@ -13,7 +13,7 @@ import unittest
 from contextlib import redirect_stdout
 
 from nomorals.core.config import Settings
-from nomorals.llm.base import LLMResponse, Message
+from nomorals.llm.base import Message
 from nomorals.llm.benchmarks import BenchmarkDB
 from nomorals.llm.broker import BrokerConstraints, ModelBroker, NoCandidate
 from nomorals.llm.capabilities import Capability, ModelCard
@@ -372,7 +372,6 @@ class BrokerPrefetchTests(unittest.TestCase):
         return calls, inner
 
     def test_select_single_db_query(self):
-        from nomorals.llm.broker import BrokerConstraints
         broker, bench = self._broker_with_data()
         calls, inner = self._count_queries(bench)
         try:
@@ -396,6 +395,7 @@ class BrokerPrefetchTests(unittest.TestCase):
         # The prefetch path must pick the same winner as the old naive
         # per-card queries (summary/score per model) would.
         import statistics
+
         from nomorals.llm.benchmarks import SUMMARY_WINDOW
         from nomorals.llm.broker import BrokerConstraints
         broker, bench = self._broker_with_data()

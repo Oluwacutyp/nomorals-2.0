@@ -6,7 +6,6 @@ import pytest
 from nomorals.media.directed.motion_score import (
     _extract_json,
     compile_score,
-    generate_motion_score,
     generate_track,
     kimodo_status,
 )

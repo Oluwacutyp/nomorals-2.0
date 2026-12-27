@@ -239,6 +239,7 @@ class TestSentLineReflectsVocals:
     def _run_music(self, vocal_path, vocal_note):
         from types import SimpleNamespace
         from unittest import mock
+
         from nomorals.agents.partner.runtime_media import RuntimeMediaMixin
 
         class Sec:
@@ -281,6 +282,7 @@ class TestSentLineReflectsVocals:
     def test_novocals_has_no_instrumental_qualifier(self):
         from types import SimpleNamespace
         from unittest import mock
+
         from nomorals.agents.partner.runtime_media import RuntimeMediaMixin
 
         class Sec:

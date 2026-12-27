@@ -18,10 +18,10 @@ from types import SimpleNamespace
 from nomorals.core import midi as M
 from nomorals.core.midi import (
     BASS_STYLES,
-    DRUM_PATTERNS,
     CRASH,
-    NoteEvent,
+    DRUM_PATTERNS,
     SNARE,
+    NoteEvent,
     generate_bass_line,
     generate_drums,
 )

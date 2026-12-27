@@ -16,8 +16,7 @@ The pins file itself contains no except handlers (AST-checked).
 import sys
 
 from nomorals.media import failures
-from nomorals.media.play_service import (
-    PlayService, merge_charts, quality_licence_rank)
+from nomorals.media.play_service import PlayService, merge_charts, quality_licence_rank
 
 
 def _snapshot():

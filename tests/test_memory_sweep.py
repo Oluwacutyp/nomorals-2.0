@@ -15,7 +15,6 @@ import unittest
 from nomorals.agents.context import build_context
 from nomorals.core.config import Settings
 from nomorals.memory.base import (
-    MemoryKind,
     MemoryRecord,
     format_recall,
     format_record,
@@ -31,7 +30,7 @@ from nomorals.memory.extract import (
 )
 from nomorals.memory.hybrid import Hit, mmr_select, rrf_fuse
 from nomorals.memory.manager import CoreBlocks, MemoryManager
-from nomorals.memory.persona import Community, PeopleGraph, PersonEntry
+from nomorals.memory.persona import PeopleGraph, PersonEntry
 from nomorals.memory.repetition import (
     FSRS,
     GRADE_AGAIN,

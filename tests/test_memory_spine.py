@@ -1,11 +1,10 @@
 """Spine-native memory tools + proactive recall."""
 
-import pytest
 
 from nomorals.core.policy import CapabilitySet
+from nomorals.memory.proactive import distill_candidates, surface
 from nomorals.tools.memory import register as register_memory_tools
 from nomorals.tools.registry import ToolRegistry
-from nomorals.memory.proactive import surface, distill_candidates
 
 
 class _FakeRecord:

@@ -10,12 +10,10 @@ backends, QA gate) on a synthetic song.
 
 from __future__ import annotations
 
-import json
 import math
 import os
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 import pytest
@@ -32,15 +30,23 @@ from nomorals.music import tagging as tag_mod  # noqa: E402
 from nomorals.music import variants as var_mod  # noqa: E402
 from nomorals.music.library import DownloadRecord, DownloadStore  # noqa: E402
 from nomorals.music.lyric_video import (  # noqa: E402
-    HtmlCanvasDept, JobContext, LyricsDept, LyricVideoPipeline,
-    PerformerDept, PerformerState, QaDept, RenderingDept, ShaderDept,
-    TimedWord, TimingDept, build_lyric_video,
+    HtmlCanvasDept,
+    JobContext,
+    LyricsDept,
+    PerformerDept,
+    PerformerState,
+    QaDept,
+    ShaderDept,
+    TimedWord,
+    TimingDept,
+    build_lyric_video,
 )
 from nomorals.music.settings import MusicSettings  # noqa: E402
 from nomorals.music.track import (  # noqa: E402
-    Track, parse_artist_title, track_key,
+    Track,
+    parse_artist_title,
+    track_key,
 )
-
 
 # ── helpers ──────────────────────────────────────────────────────────
 

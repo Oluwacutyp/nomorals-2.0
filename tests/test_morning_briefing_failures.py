@@ -23,8 +23,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
-from nomorals.core import failure_store as fs
 from nomorals.agents import morning_briefing_failures as mb
+from nomorals.core import failure_store as fs
 
 
 @pytest.fixture(autouse=True)
@@ -460,8 +460,8 @@ def test_converted_latest_briefing_records_and_returns_none():
 
 
 def test_converted_ensure_job_remove_records_and_schedules(tmp_path, monkeypatch):
-    from nomorals.agents import morning_briefing as mod
     import nomorals.agents.scheduler as sched_mod
+    from nomorals.agents import morning_briefing as mod
 
     class _Sched:
         def __init__(self, ctx):
@@ -483,8 +483,8 @@ def test_converted_ensure_job_remove_records_and_schedules(tmp_path, monkeypatch
 
 
 def test_converted_fallback_publish_records_and_reports_delivered(monkeypatch):
-    from nomorals.agents import morning_briefing as mod
     import nomorals.agents.notifier as notif_mod
+    from nomorals.agents import morning_briefing as mod
 
     class _RaisingNotifier:
         def __init__(self, ctx):
@@ -500,8 +500,8 @@ def test_converted_fallback_publish_records_and_reports_delivered(monkeypatch):
 
 
 def test_converted_status_summary_records_and_reports_empty(tmp_path, monkeypatch):
-    from nomorals.agents import morning_briefing as mod
     import nomorals.agents.notifier as notif_mod
+    from nomorals.agents import morning_briefing as mod
 
     class _Notifier:
         def __init__(self, ctx):

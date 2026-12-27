@@ -1,5 +1,4 @@
 """Photo meal logging + 2 questions (build-map #54). All offline."""
-import pytest
 
 from nomorals.health import nutrition as N
 

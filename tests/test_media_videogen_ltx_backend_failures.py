@@ -20,8 +20,6 @@ import logging
 import sys
 import types
 
-import pytest
-
 from nomorals.media.videogen import ltx_backend as ltx
 
 

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import unittest
 
-from nomorals.llm.base import LLMResponse, Message
+from nomorals.llm.base import LLMResponse
 from nomorals.llm.benchmarks import (
     BenchmarkDB,
     BenchmarkSample,
@@ -150,7 +150,6 @@ class PrefetchTests(unittest.TestCase):
                                success=(j % 5 != 0), sync=True)
 
     def test_samples_many_matches_samples(self):
-        from nomorals.llm.benchmarks import SCORE_WINDOW
         got = self.db.samples_many(["m0", "m1", "m2", "m3"], Capability.CHAT)
         self.assertEqual(set(got), {"m0", "m1", "m2", "m3"})
         for mid, rows in got.items():
