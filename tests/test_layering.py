@@ -663,6 +663,7 @@ MODULE_PINS: dict[str, int] = {
     "nomorals.tools.septorch": 5,      # Septorch game surface over market rungs + local store
     "nomorals.tools.devon_canary": 5,  # judge-sabotage canary surface over local sealed-artifact store
     "nomorals.tools.route_place_chem": 5,    # routing/places/chemistry surface over OSM/OSRM/PubChem rungs + local tables
+    "nomorals.tools.ocean_food": 5,    # ocean/tide/ephemeris/food surface over marine/NOAA/MealDB/OFF rungs
     "nomorals.tools.workspace": 5,     # tool surface over workspace/goals/projects
     # Slice 116: tools.stream is a tool surface over the L5 stream
     # organ — it IS the production caller for both stream clients

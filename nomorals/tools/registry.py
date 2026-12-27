@@ -4016,6 +4016,7 @@ class ToolRegistry:
             "card_arena",  # native anime card game: packs/collection/trades/profile (Wave-1 shoob parity)
             "planetary_observatory",  # Earth-systems: seismic/air/climate/species/sky (universal expansion)
             "route_place_chem",  # routing/places depth + chemistry/constants (universal expansion)
+            "ocean_food",  # ocean/tides/ephemeris + recipe/nutrition/meal-plan (universal expansion)
             "federated_search",  # federated search + retrieval spine brain tools
             "plain_word",  # universal plain-word intent compiler over registry/graph, surface parity
             "search_everything",  # federated search Devon plain-word surface, provenance per hit
