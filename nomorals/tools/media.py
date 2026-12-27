@@ -507,8 +507,14 @@ def _extract_info(
     format_spec: str,
     cookies_file: str = "",
     proxy: str = "",
+    playlist: bool = False,
+    playlist_cap: int | None = None,
 ) -> dict[str, Any]:
-    """Extract yt-dlp info only; never download file bytes here."""
+    """Extract yt-dlp info only; never download file bytes here.
+
+    ``playlist=True`` (slice 4) lifts ``noplaylist`` so the info
+    carries ``entries``; bytes still never ride yt-dlp — each entry
+    is re-resolved and fetched guarded by the caller."""
     _guard_fetch_url(url)
     from ..media.cookies import (
         ytdlp_cookie_args_for,
@@ -521,7 +527,10 @@ def _extract_info(
     if module is not None:
         try:
             opts = ytdlp_hardened_opts()
-            opts.update({"format": format_spec, "noplaylist": True})
+            opts.update({"format": format_spec,
+                         "noplaylist": not playlist})
+            if playlist and playlist_cap:
+                opts["playlistend"] = int(playlist_cap)
             opts.update({"cookiefile": cookies_file} if cookies_file
                         else ytdlp_cookie_opts_for(url))
             if proxy:
@@ -536,8 +545,13 @@ def _extract_info(
             last_error = exc
     if which("yt-dlp"):
         try:
+            playlist_args = (
+                ["--yes-playlist"]
+                + (["--playlist-end", str(int(playlist_cap))]
+                   if playlist_cap else [])
+                if playlist else ["--no-playlist"])
             argv = (["yt-dlp", "--dump-single-json", "--no-download",
-                     "--no-playlist", "--format", format_spec]
+                     "--format", format_spec] + playlist_args
                     + (["--cookies", cookies_file] if cookies_file
                        else ytdlp_cookie_args_for(url))
                     + (["--proxy", proxy] if proxy else [])
@@ -610,11 +624,90 @@ def resolve_download_plan(
     return _guard_resolved(_pick_download_plan(info))
 
 
+def _valid_playlist_cap(playlist_cap: int | None) -> int | None:
+    """A named playlist item cap, or None; garbage refuses named."""
+    if playlist_cap is None:
+        return None
+    if isinstance(playlist_cap, bool) \
+            or not isinstance(playlist_cap, int) \
+            or playlist_cap <= 0:
+        raise MediaError(
+            "bad_input: playlist_cap must be a positive integer "
+            "or None")
+    return playlist_cap
+
+
+def _playlist_entries(info: dict[str, Any],
+                      playlist_cap: int | None) -> list[dict[str, Any]]:
+    """Entry targets from playlist info; never file bytes/URLs signed.
+
+    Each entry keeps only its page URL (``webpage_url`` preferred
+    over a possibly-direct ``url``), title and id — the caller
+    re-resolves every entry through :func:`resolve_download_plan`,
+    so format choice, SSRF guarding and signed-URL freshness are
+    per-entry, exactly as a single download.  Unavailable (None),
+    nested-playlist and URL-less entries are kept as named-failure
+    rows instead of being silently dropped, so the landed/failed
+    denominator stays honest.
+    """
+    entries = info.get("entries")
+    if not isinstance(entries, list) or not entries:
+        raise MediaError(
+            "shape_playlist: extractor returned no playlist entries")
+    if playlist_cap:
+        entries = entries[:playlist_cap]
+    rows: list[dict[str, Any]] = []
+    for index, entry in enumerate(entries, 1):
+        row: dict[str, Any] = {"index": index, "url": "",
+                               "title": "", "id": "", "error": ""}
+        if not isinstance(entry, dict):
+            row["error"] = "entry_unavailable"
+        elif isinstance(entry.get("entries"), list):
+            row["error"] = "shape_playlist_nested"
+        else:
+            target = ""
+            for key in ("webpage_url", "original_url", "url"):
+                value = entry.get(key)
+                if isinstance(value, str) and value.startswith(
+                        ("http://", "https://")):
+                    target = value
+                    break
+            row["url"] = target
+            row["title"] = str(entry.get("title") or "")
+            row["id"] = str(entry.get("id") or "")
+            if not target:
+                row["error"] = "shape_no_url"
+        rows.append(row)
+    return rows
+
+
+def _resolve_playlist_entries(
+    url: str, *, format_spec: str, cookies_file: str, proxy: str,
+    playlist_cap: int | None,
+) -> tuple[str, list[dict[str, Any]]]:
+    """Extract playlist entry targets only; fetch nothing."""
+    info = _extract_info(
+        url, format_spec=format_spec, cookies_file=cookies_file,
+        proxy=proxy, playlist=True, playlist_cap=playlist_cap)
+    return (str(info.get("title") or ""),
+            _playlist_entries(info, playlist_cap))
+
+
+def _failure_code(exc: Exception) -> str:
+    """Named failure code for a playlist entry; never URL/secret text."""
+    text = str(exc)
+    head = text.split(":", 1)[0].strip()
+    if re.fullmatch(r"[a-z][a-z0-9_]*", head):
+        return head
+    return "entry_failed"
+
+
 def _download_guarded_extract(
     url: str, target_dir: Path, resolved: dict[str, Any], *,
     cap: int | None, proxy: str, started: float,
     progress_event: Callable[[int, int | None], None] | None,
     reresolve: Callable[[], dict[str, Any]],
+    label: str = "",
 ) -> dict[str, Any]:
     """Fetch the resolved single file through the guarded kit.
 
@@ -632,8 +725,10 @@ def _download_guarded_extract(
             f"named cap {cap} — refused before fetch")
     from ..media.download_kit import ResumeDownloader
     ext = re.sub(r"[^A-Za-z0-9]", "", str(resolved.get("ext") or ""))[:8]
-    dest = target_dir / (_clean(str(resolved.get("title") or "media"))
-                         + ("." + ext if ext else ""))
+    stem = str(resolved.get("title") or "media")
+    if label:
+        stem = f"{stem} - {label}"
+    dest = target_dir / (_clean(stem) + ("." + ext if ext else ""))
     current = resolved
     for attempt in (1, 2):
         report = ResumeDownloader().download(
@@ -813,6 +908,7 @@ def _download_guarded_merged(
     cap: int | None, proxy: str, started: float, timeout: float,
     progress_event: Callable[[int, int | None], None] | None,
     reresolve: Callable[[], dict[str, Any]],
+    label: str = "",
 ) -> dict[str, Any]:
     """Dual-fetch merged streams guarded, then merge locally.
 
@@ -842,7 +938,10 @@ def _download_guarded_merged(
     _check_merged_disk(plan, target_dir)
     video, audio = streams
     container = _merge_container(video, audio)
-    base = _clean(str(plan.get("title") or "media"))
+    stem = str(plan.get("title") or "media")
+    if label:
+        stem = f"{stem} - {label}"
+    base = _clean(stem)
     dest = target_dir / f"{base}.{container}"
 
     def _part(stream: dict[str, Any]) -> Path:
@@ -926,6 +1025,112 @@ def _download_guarded_merged(
     raise MediaError("guarded_extract_failed: unreachable")  # pragma: no cover
 
 
+def _download_guarded_playlist(
+    url: str, target_dir: Path, *, format_spec: str,
+    cap: int | None, proxy: str, started: float, timeout: float,
+    cookies_file: str, playlist_cap: int | None,
+    progress_event: Callable[[int, int | None], None] | None,
+) -> dict[str, Any]:
+    """Playlist slice 4: per-entry guarded loop, no internal bytes.
+
+    The playlist extraction resolves entry page URLs only.  Every
+    entry then rides the same guarded single/merged route as a
+    lone download (extract-only resolve, SSRF-guarded stream URLs,
+    guarded-kit bytes, local merge) with the caller's ``max_bytes``
+    cap applied per entry — matching the internal backend's
+    per-file ``max_filesize`` semantics, named here so nobody reads
+    it as a playlist total.  Entry failures (private URL, nested
+    playlist, segmented HLS/DASH, ffmpeg missing, cap) are named
+    by index + code with no URL or header text, the remaining
+    entries still land, and the result says ``partial``.  If no
+    entry lands the download raises — a guarded refusal never
+    falls back to yt-dlp's unguarded downloader.  Only a playlist
+    extraction failure before any entry is known keeps the prior
+    internal route, with the residual named by the caller.
+    """
+    title, rows = _resolve_playlist_entries(
+        url, format_spec=format_spec, cookies_file=cookies_file,
+        proxy=proxy, playlist_cap=playlist_cap)
+    paths: list[str] = []
+    failures: list[dict[str, Any]] = []
+    total_bytes = 0
+    landed_bytes = 0
+
+    def _progress(done: int, _total: int | None) -> None:
+        if progress_event is not None:
+            progress_event(landed_bytes + done, None)
+
+    for row in rows:
+        if _cancel_requested():
+            raise MediaError(CANCELLED_MESSAGE)
+        if row["error"]:
+            failures.append({"index": row["index"],
+                             "code": row["error"]})
+            continue
+        entry_url = row["url"]
+        label = _clean(str(row["id"] or row["index"]), limit=40)
+
+        def _reresolve(kind: str,
+                       _url: str = entry_url) -> dict[str, Any]:
+            fresh = resolve_download_plan(
+                _url, format_spec=format_spec,
+                cookies_file=cookies_file, proxy=proxy)
+            if fresh.get("kind") != kind:
+                raise MediaError(
+                    "guarded_extract_failed: re-resolved shape "
+                    f"changed from {kind} to "
+                    f"{fresh.get('kind') or 'unknown'} — no "
+                    "unguarded fallback")
+            return fresh
+
+        try:
+            plan = resolve_download_plan(
+                entry_url, format_spec=format_spec,
+                cookies_file=cookies_file, proxy=proxy)
+            if plan.get("kind") == "merged":
+                result = _download_guarded_merged(
+                    entry_url, target_dir, plan, cap=cap, proxy=proxy,
+                    started=started, timeout=timeout,
+                    progress_event=_progress if progress_event else None,
+                    reresolve=lambda: _reresolve("merged"),
+                    label=label)
+            else:
+                result = _download_guarded_extract(
+                    entry_url, target_dir, plan, cap=cap, proxy=proxy,
+                    started=started,
+                    progress_event=_progress if progress_event else None,
+                    reresolve=lambda: _reresolve("single"),
+                    label=label)
+        except MediaError as exc:
+            if str(exc) == CANCELLED_MESSAGE:
+                raise
+            failures.append({"index": row["index"],
+                             "code": _failure_code(exc)})
+            continue
+        paths.append(str(result["path"]))
+        total_bytes += int(result.get("bytes") or 0)
+        landed_bytes = total_bytes
+    if not paths:
+        codes = ", ".join(
+            f"#{row['index']}:{row['code']}" for row in failures)
+        raise MediaError(
+            "playlist_failed: no playlist entry landed guarded "
+            f"({codes}) — no unguarded fallback")
+    return {
+        "url": url, "path": paths[0], "paths": paths,
+        "bytes": total_bytes, "title": title,
+        "extractor": "yt_dlp",
+        "seconds": round(time.perf_counter() - started, 2),
+        "fetch_route": "guarded_extract_playlist",
+        "playlist": "all",
+        "entries_total": len(rows),
+        "entries_landed": len(paths),
+        "entries_failed": len(failures),
+        "failures": failures,
+        "partial": bool(failures),
+    }
+
+
 def download(
     url: str,
     destination: str | Path,
@@ -984,7 +1189,30 @@ def download(
 
     module = load_optional("yt_dlp")
     residual = ""
-    if playlist != "all" and not audio_only and (module is not None
+    if playlist == "all" and not audio_only and (module is not None
+                                                  or which("yt-dlp")):
+        # Slice 4: playlist entries resolve extract-only, then each
+        # entry fetches guarded.  Extraction failure before any
+        # entry is known keeps the internal route residual-named;
+        # once entries are known, guarded failures are terminal
+        # per entry (partial named, all-fail raises).
+        try:
+            return _download_guarded_playlist(
+                url, target_dir, format_spec=format_spec, cap=cap,
+                proxy=proxy, started=started, timeout=timeout,
+                cookies_file=cookies_file,
+                playlist_cap=_valid_playlist_cap(playlist_cap),
+                progress_event=progress_event)
+        except MediaError as exc:
+            if str(exc).startswith(("bad_input", "playlist_failed",
+                                     "ssrf_block")) \
+                    or str(exc) == CANCELLED_MESSAGE:
+                raise
+            residual = _shape_code(exc) or "extract_failed"
+            _log.info("yt-dlp playlist extract-first unavailable "
+                      "(%s) — internal route, residual named",
+                      residual)
+    elif playlist != "all" and not audio_only and (module is not None
                                                   or which("yt-dlp")):
         # Phase 2/3: extract-only first, one plan per extraction.
         # Single files and exactly-one-video+audio merged streams
@@ -1036,10 +1264,12 @@ def download(
                     url, target_dir, plan, cap=cap, proxy=proxy,
                     started=started, progress_event=progress_event,
                     reresolve=lambda: _reresolve("single"))
+    elif audio_only:
+        # Audio postprocess (and audio playlists) still ride the
+        # internal route; the residual names why, playlist or not.
+        residual = "audio_postprocess"
     elif playlist == "all":
         residual = "shape_playlist"
-    elif audio_only:
-        residual = "audio_postprocess"
     if module is not None:
         result = _download_python_api(module, url, target_dir, format_spec, audio_only, progress, started, cookies_file, progress_event, progress_segments, proxy=proxy, playlist=playlist, playlist_cap=playlist_cap, max_bytes=cap)
     elif which("yt-dlp"):
