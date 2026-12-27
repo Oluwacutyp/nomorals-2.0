@@ -15,7 +15,8 @@ class T(unittest.TestCase):
                              store_path=self.store)
         plan = ux_host_plan("ada", "ada",
                         json.dumps(out["ux"]),
-                        "whatsapp", "dm", self.store)
+                        "whatsapp", "dm", self.store,
+                        chat_key="whatsapp:ada")
         self.assertTrue(plan["ok"], plan)
         self.assertEqual(plan["sends"][0]["kind"], "ack")
         card = plan["sends"][1]["payload"]["interactive"]
@@ -29,19 +30,23 @@ class T(unittest.TestCase):
         bid = btns[0]["reply"]["id"]
         pend = septorch("ux_tap_host", player="ada", actor="ada",
                         query=bid, scope="dm",
-                        store_path=self.store)
+                        store_path=self.store,
+                        chat_key="whatsapp:ada")
         self.assertFalse(pend["ok"], pend)
         act = ux_activation("ada", "ada",
             query=json.dumps(
                 {"token": plan["activation_token"],
                  "button_ids": plan["shown_button_ids"]}),
-            store_path=self.store, activate=True)
+            store_path=self.store, chat_key="whatsapp:ada",
+            activate=True)
         self.assertTrue(act["ok"], act)
         # tap first button by id only, twice: exactly once
         t1 = septorch("ux_tap_host", player="ada", actor="ada",
-                      query=bid, scope="dm", store_path=self.store)
+                      query=bid, scope="dm", store_path=self.store,
+                      chat_key="whatsapp:ada")
         t2 = septorch("ux_tap_host", player="ada", actor="ada",
-                      query=bid, scope="dm", store_path=self.store)
+                      query=bid, scope="dm", store_path=self.store,
+                      chat_key="whatsapp:ada")
         self.assertTrue(t1["ok"], t1)
         if t1.get("executed"):
             self.assertEqual(t2["state"], "already_done")

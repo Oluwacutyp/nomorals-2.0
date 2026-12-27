@@ -2386,6 +2386,117 @@ def ux_card(out: dict[str, Any], *, surface: str = "whatsapp",
     }
 
 
+
+UX_TAP_CLAIM_TTL_S = 120
+
+
+def _ux_chat_key(chat_key):
+    """Canonical host chat key; '' when unprovable.
+
+    Whitespace/control/format characters or an over-long key
+    never bind a card: an empty key used to register buttons
+    with host_chat='' that no tap could ever match (or, with
+    an empty tap key, any chat could tap). Fail closed.
+    """
+    if not isinstance(chat_key, str):
+        return ""
+    key = chat_key
+    if not key or key != key.strip() or len(key) > 256             or any(ord(c) < 33 or ord(c) == 127
+                   or unicodedata.category(c) == "Cf"
+                   for c in key):
+        return ""
+    return key
+
+
+def _ux_claim_fresh(entry, now):
+    """Fresh iff claimed_at is finite, sane, within TTL.
+
+    Garbage/NaN/future claims are reclaimable, never a
+    permanent wedge (store-write attacker only)."""
+    raw = entry.get("tap_claimed_at")
+    if isinstance(raw, bool):
+        return False
+    try:
+        claimed = float(raw)
+    except (TypeError, ValueError):
+        return False
+    return (math.isfinite(claimed) and claimed > 0
+            and claimed <= now + 60
+            and now - claimed < UX_TAP_CLAIM_TTL_S)
+
+
+def _ux_tap_claim(store_path, bid, payload):
+    """Atomically claim an ACTIVE button for one tap.
+
+    Linearization point vs ux_deactivate: both take _LOCK +
+    the interprocess store flock and re-read state inside.
+    Whichever lands first wins — deactivate-first refuses the
+    tap, claim-first makes deactivate refuse that id while
+    the tap executes. The claim is a state (tapping), not a
+    held flock, so the executed action can re-take the store
+    lock without deadlock. A crashed tap's claim goes stale
+    after UX_TAP_CLAIM_TTL_S and may be reclaimed or
+    deactivated; write exactly-once still rides op_id=bid.
+    Returns (nonce, '') or (None, reason).
+    """
+    import secrets as _secrets
+    path = _store_path(store_path)
+    nonce = _secrets.token_hex(8)
+    now = _now()
+    with _LOCK, _store_lock(path):
+        state = _load(path)
+        if state.get("_corrupt"):
+            return None, "corrupt"
+        entry = (state.get("ux_buttons", {}) or {}).get(bid)
+        if not isinstance(entry, dict) or entry.get(
+                "payload") != payload:
+            return None, "not_active"
+        if not isinstance(entry.get("host_chat"), str) \
+                or not entry.get("host_chat"):
+            # Empty-chat legacy registration: retired on
+            # every door, direct payload tap included.
+            return None, "not_active"
+        if entry.get("state") == "tapping":
+            if _ux_claim_fresh(entry, now):
+                return None, "in_progress"
+            # Stale/garbage claim (crashed tap): reclaim.
+        elif entry.get("state") != "active":
+            return None, "not_active"
+        entry["state"] = "tapping"
+        entry["tap_claimed_at"] = int(now)
+        entry["tap_claim_nonce"] = nonce
+        _save(path, state)
+    return nonce, ""
+
+
+def _ux_tap_release(store_path, bid, nonce):
+    """Restore active iff our claim still owns the entry.
+
+    Never raises: a release failure must not mask a
+    committed execution; the claim goes stale and is
+    reclaimed/deactivated after the TTL (named)."""
+    try:
+        _ux_tap_release_inner(store_path, bid, nonce)
+    except Exception:
+        pass
+
+
+def _ux_tap_release_inner(store_path, bid, nonce):
+    path = _store_path(store_path)
+    with _LOCK, _store_lock(path):
+        state = _load(path)
+        if state.get("_corrupt"):
+            return
+        entry = (state.get("ux_buttons", {}) or {}).get(bid)
+        if isinstance(entry, dict) and entry.get(
+                "state") == "tapping" and entry.get(
+                "tap_claim_nonce") == nonce:
+            entry["state"] = "active"
+            entry.pop("tap_claimed_at", None)
+            entry.pop("tap_claim_nonce", None)
+            _save(path, state)
+
+
 def _ux_tap(player, actor, query, kind, op_id, store_path,
             fetcher):
     """Button tap: untrusted payload, revalidated server-side."""
@@ -2413,22 +2524,34 @@ def _ux_tap(player, actor, query, kind, op_id, store_path,
     if _SECRET.search(json.dumps(payload)):
         return _err("refused",
                     "secret-shaped button refused, not echoed")
-    # Registry gate: a payload alone never executes. The id
-    # must be a registered ACTIVE entry whose stored payload
-    # matches exactly — pending/inactive/unregistered/crafted
-    # payloads refuse, and so do legacy no-state/garbage-state
-    # entries: they predate two-phase, so no host ever proved
-    # the card was delivered, and read actions never expire.
-    # A legacy entry becomes tappable only by host re-plan
-    # (pending) + activation after a proven card send.
+    # Registry gate + atomic claim: a payload alone never
+    # executes. The id must be a registered ACTIVE entry
+    # whose stored payload matches exactly — pending/
+    # inactive/unregistered/crafted payloads refuse, and so
+    # do legacy no-state/garbage-state entries: they predate
+    # two-phase, so no host ever proved the card was
+    # delivered, and read actions never expire. The claim
+    # re-reads state under both locks, closing the tap-vs-
+    # deactivate TOCTOU: a deactivate that lands first
+    # refuses this tap; a claim that lands first makes the
+    # deactivate refuse this id until release.
     _reg_state = _load(_store_path(store_path))
     _entry = (_reg_state.get("ux_buttons", {}) or {}).get(
         str(payload.get("id") or ""))
     if not isinstance(_entry, dict) or _entry.get(
             "payload") != payload or _entry.get(
-            "state") != "active":
+            "state") not in ("active", "tapping"):
         return _err("refused", "this card was not delivered — "
                     "tap a fresh card, nothing charged")
+    return _ux_tap_execute(player, actor, payload, action,
+                           params, kind, store_path, fetcher)
+
+
+def _ux_tap_execute(player, actor, payload, action, params,
+                    kind, store_path, fetcher):
+    """Tap body; claim taken only after all validation, so
+    cross-actor/dm_only/expired/tampered taps never claim
+    (and never wedge) the owner's button."""
     bound = str(payload.get("actor") or "")
     tapper = actor or player
     if not bound or not tapper or \
@@ -2524,8 +2647,26 @@ def _ux_tap(player, actor, query, kind, op_id, store_path,
         # Exactly-once: op_id IS the button id; a caller-supplied
         # op_id can never mint a second execution.
         call["op_id"] = str(payload.get("id") or "")
-    out = septorch(action, store_path=store_path,
-                   fetcher=fetcher, **call)
+    _bid = str(payload.get("id") or "")
+    _nonce, _why = _ux_tap_claim(store_path, _bid, payload)
+    if _nonce is None:
+        if _why == "in_progress":
+            return {"ok": True, "action": "tap",
+                    "state": "in_progress", "executed": False,
+                    "note": "that tap is already being "
+                            "handled — wait for it, do not "
+                            "tap a fresh card",
+                    "real_money": False}
+        if _why == "corrupt":
+            return _err("store_corrupt", "septorch store "
+                        "corrupt — named, not reset")
+        return _err("refused", "this card was not delivered — "
+                    "tap a fresh card, nothing charged")
+    try:
+        out = septorch(action, store_path=store_path,
+                       fetcher=fetcher, **call)
+    finally:
+        _ux_tap_release(store_path, _bid, _nonce)
     return {"ok": bool(out.get("ok")), "action": "tap",
             "state": ("already_done" if out.get("deduped")
                       else "confirmed" if out.get("ok")
@@ -3067,6 +3208,7 @@ def _ux_plan(player, actor, query, surface, scope,
         if _issued < _now() - UX_BUTTON_TTL_S                 or _issued > _now() + 60:
             return _err("refused", "card expired — tap a "
                         "fresh card, nothing charged")
+    chat_key = _ux_chat_key(chat_key)
     # Shown-only registration: overflow/plain/collision buttons
     # are never tappable, so they never register or burn quota.
     _wa_collision = False
@@ -3082,6 +3224,15 @@ def _ux_plan(player, actor, query, surface, scope,
             _wa_collision = True
     _act_token = ""
     if _host_token:
+        if _reg_buttons and not chat_key:
+            # Empty chat_key host plan: registering would bind
+            # buttons to host_chat='' — untappable from the
+            # real chat, tappable from an empty-key tap. Refuse
+            # by name, register nothing; the host plain-sends
+            # the card lines + numbered labels instead.
+            return _err("refused", "host plan needs a chat_key "
+                        "to bind buttons to their chat — "
+                        "nothing registered, tap a fresh card")
         path = _store_path(store_path)
         with _LOCK, _store_lock(path):
             state = _load(path)
@@ -3099,6 +3250,7 @@ def _ux_plan(player, actor, query, surface, scope,
                     return None
             for bid in [k for k, v in reg.items()
                         if isinstance(v, dict)
+                        and v.get("state") != "tapping"
                         and _safe_exp(v) is not None
                         and _safe_exp(v) < now - 3600]:
                 del reg[bid]
@@ -3115,7 +3267,8 @@ def _ux_plan(player, actor, query, surface, scope,
                         if not isinstance(
                             reg.get(str(b["id"])), dict)
                         or reg[str(b["id"])].get("state")
-                        not in ("pending", "active")]
+                        not in ("pending", "active",
+                                "tapping")]
             if _new_ids:
                 _pending = [v for v in reg.values()
                             if isinstance(v, dict)
@@ -3138,7 +3291,8 @@ def _ux_plan(player, actor, query, surface, scope,
                 _mine_total = [v for v in reg.values()
                                if isinstance(v, dict)
                                and v.get("state") in (
-                                   "pending", "active")
+                                   "pending", "active",
+                                   "tapping")
                                and _alias_resolved(
                                    store_path, str(
                                        (v.get("payload")
@@ -3182,9 +3336,19 @@ def _ux_plan(player, actor, query, surface, scope,
                     if _existing.get("state") == "inactive":
                         return _err("refused", "button was "
                                     "deactivated - tap a fresh card")
+                    if _existing.get("state") in (
+                            "pending", "active", "tapping") \
+                            and not str(_existing.get(
+                                "host_chat") or ""):
+                        # Empty-chat legacy registration: never
+                        # adoptable into a chat after the fact.
+                        return _err("refused", "that old card "
+                                    "was retired — ask again "
+                                    "for a fresh one")
                     if str(_existing.get("host_chat") or "") and str(chat_key or "") and str(_existing.get("host_chat")) != str(chat_key):
                         return _err("refused", "button belongs to another chat")
-                    if _existing.get("state") == "active":
+                    if _existing.get("state") in (
+                            "active", "tapping"):
                         continue
                     if _existing.get("state") == "pending":
                         if not _host_token:
@@ -3208,7 +3372,7 @@ def _ux_plan(player, actor, query, surface, scope,
                     (k for k, v in reg.items()
                      if not isinstance(v, dict)
                      or v.get("state") not in (
-                         "pending", "active")
+                         "pending", "active", "tapping")
                      or (_safe_exp(v) is not None
                          and _safe_exp(v) < now)),
                     None)
@@ -3332,8 +3496,12 @@ def _ux_tap_host(player, actor, query, kind, scope, op_id,
             entry.get("payload"), dict):
         return _err("not_found", "unknown button — tap a fresh "
                     "card, nothing charged")
-    if chat_key and str(entry.get("host_chat") or "") \
-            != str(chat_key):
+    # Exact chat binding: empty tap key or empty registered
+    # host_chat (pre-fix empty-chat plan) both refuse — an
+    # unbound button is retired, never tappable anywhere.
+    if not _ux_chat_key(chat_key) or str(
+            entry.get("host_chat") or "") != _ux_chat_key(
+            chat_key):
         return _err("refused", "this button belongs to another "
                     "chat — tap the card where it was sent")
     # Two-phase: pending = registered but card send not proven;
@@ -3342,14 +3510,16 @@ def _ux_tap_host(player, actor, query, kind, scope, op_id,
     # ever proven, so they refuse by name until a host re-plan
     # migrates them pending -> active on a proven send.
     if entry.get("state") not in ("pending", "inactive",
-                                  "active"):
+                                  "active", "tapping"):
         # Legacy/garbage state: breaking change named to user.
         return _err("refused", "that old card was retired — "
                     "ask again for a fresh one, nothing "
                     "charged")
-    if entry.get("state") != "active":
+    if entry.get("state") not in ("active", "tapping"):
         return _err("refused", "this card was not delivered — "
                     "tap a fresh card, nothing charged")
+    # tapping passes through: the atomic claim inside _ux_tap
+    # is the linearization point (in_progress / stale reclaim).
     out = _ux_tap(player, actor, json.dumps(entry["payload"]),
                   scope or entry.get("scope") or kind,
                   op_id, store_path, fetcher)
@@ -3403,22 +3573,22 @@ def _ux_activation(player, actor, query, store_path,
                          if isinstance(entry.get("payload"),
                                        dict) else {})
                         .get("actor") or "")
+            _chat_ok = bool(_ux_chat_key(chat_key)) and (
+                str(entry.get("host_chat") or "")
+                == _ux_chat_key(chat_key)
+                or (not activate and not str(
+                    entry.get("host_chat") or "")))
             if activate and entry.get("state") == "active" \
                     and who and _alias_resolved(
                         store_path, bound) == _alias_resolved(
-                            store_path, who) and not (
-                        chat_key and str(
-                            entry.get("host_chat") or "")
-                        != str(chat_key)):
+                            store_path, who) and _chat_ok:
                 flipped.append(bid)  # resend: already armed
                 continue
             if entry.get("activation_hash") != tok_hash \
                     or not who or _alias_resolved(
                         store_path, bound) != _alias_resolved(
                             store_path, who) \
-                    or (chat_key and str(
-                        entry.get("host_chat") or "")
-                        != str(chat_key)):
+                    or not _chat_ok:
                 refused.append(bid)
                 continue
             if activate and entry.get("state") == "pending" and _ux_pending_expired(entry, _act_now):
@@ -3436,9 +3606,21 @@ def _ux_activation(player, actor, query, store_path,
                 elif entry.get("state") == "active":
                     flipped.append(bid)
                 else:
+                    # tapping: retry after the tap releases.
                     refused.append(bid)
             else:
-                if entry.get("state") in ("pending", "active"):
+                if entry.get("state") == "tapping":
+                    # Tap claimed first (linearized before this
+                    # deactivate): refuse while the claim is
+                    # fresh; a stale crashed claim deactivates.
+                    if _ux_claim_fresh(entry, _act_now):
+                        refused.append(bid)
+                    else:
+                        entry["state"] = "inactive"
+                        entry.pop("tap_claimed_at", None)
+                        entry.pop("tap_claim_nonce", None)
+                        flipped.append(bid)
+                elif entry.get("state") in ("pending", "active"):
                     entry["state"] = "inactive"
                     flipped.append(bid)
                 else:

@@ -484,7 +484,15 @@ def handle_tap_message(gateway: Any, message: Any, *,
                "error_kind": out.get("error_kind")}
     result = out.get("result") if isinstance(
         out.get("result"), dict) else None
-    if out.get("state") == "dm_only":
+    if out.get("state") == "in_progress":
+        # First tap may be charging right now: never say
+        # nothing charged / tap a fresh card.
+        gateway.send(platform, chat,
+                     "⏳ Already working on that tap — "
+                     "wait for the result, no need to "
+                     "tap again.")
+        receipt["sent"] = "in_progress"
+    elif out.get("state") == "dm_only":
         gateway.send(platform, chat, str(
             out.get("note") or "Private — check your DM."))
         receipt["sent"] = "dm_pointer"
