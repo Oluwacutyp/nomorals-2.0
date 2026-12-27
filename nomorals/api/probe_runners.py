@@ -1029,10 +1029,6 @@ def _start_bot_runner(context: Any, config: ProbeRunnerConfig, *,
 # ── media ─────────────────────────────────────────────────────────
 
 
-_BUILD_TOKEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$")
-_SECRET_BUILD_RE = re.compile(
-    r"(?i)^(sk-|ghp_|gho_|github_pat_|xox[baprs]-|bearer|"
-    r"akia|-----begin)")
 _FULL40_BUILD_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 
 
@@ -1058,14 +1054,14 @@ def _media_build(context: Any, env: Mapping[str, str] | None,
                  expected_build: Any) -> dict[str, Any]:
     """Exact build identity for operator attachment.
 
-    Context attrs then ``NM_BUILD_SHA``/``NM_DEPLOYMENT_VERSION``;
-    garbage/secret-shaped configured identity is ``invalid`` and
-    never echoed.  ``expected_build`` garbage is
-    ``bad_input:expected_build``; mismatch/unconfigured/invalid
-    are named, never a silent pass.  The demand is a full-40
-    hex head only: a prefix matching a prefix-stamped build
-    proves no exact head, so it refuses like garbage.  This
-    report never mints live/green.
+    Context attrs then ``NM_BUILD_SHA``/``NM_DEPLOYMENT_VERSION``.
+    Configured identity is a full-40 hex head only: a prefix,
+    package token, garbage, or secret-shaped value is
+    ``invalid`` named by field and never echoed, so a ready
+    report can prove the exact head even with no demand.
+    ``expected_build`` garbage is ``bad_input:expected_build``;
+    mismatch/unconfigured/invalid are named, never a silent
+    pass.  This report never mints live/green.
     """
     environ = os.environ if env is None else env
     findings: list[str] = []
@@ -1076,8 +1072,7 @@ def _media_build(context: Any, env: Mapping[str, str] | None,
         if not present:
             continue
         text = raw.strip() if isinstance(raw, str) else ""
-        if text and _BUILD_TOKEN_RE.match(text) \
-                and not _SECRET_BUILD_RE.match(text):
+        if text and _FULL40_BUILD_RE.match(text):
             build, source = text, f"context.{attr}"
             break
         if raw is _RAISING_ATTR or text or raw not in (None, ""):
@@ -1089,8 +1084,7 @@ def _media_build(context: Any, env: Mapping[str, str] | None,
             except Exception:  # noqa: BLE001
                 raw = _RAISING_ATTR
             text = raw.strip() if isinstance(raw, str) else ""
-            if text and _BUILD_TOKEN_RE.match(text) \
-                    and not _SECRET_BUILD_RE.match(text):
+            if text and _FULL40_BUILD_RE.match(text):
                 build, source = text, f"env.{name}"
                 break
             if raw is _RAISING_ATTR or text or raw not in (None, ""):
@@ -1224,8 +1218,9 @@ def media_backend_attachment(
     ``legs_wired_at_build`` goes stale the moment an operator
     attaches late; this resolves per call and never invokes a
     backend (no generation/download/voice spend to prove wiring).
-    Ready requires every leg wired, no wiring errors, and an
-    exact build match when ``expected_build`` is given.
+    Ready requires every leg wired, no wiring errors, a
+    configured full-40 build identity with no build findings,
+    and an exact build match when ``expected_build`` is given.
     """
     from .media_probe import MEDIA_LEGS
 
@@ -1234,6 +1229,8 @@ def media_backend_attachment(
     build = _media_build(context, env, expected_build)
     legs = {leg: leg in backends for leg in MEDIA_LEGS}
     ready = all(legs.values()) and not errors \
+        and build["build_identity_status"] == "configured" \
+        and not build["findings"] \
         and build["build_match"] is not False
     return {
         "ok": ready,
@@ -1255,10 +1252,12 @@ def attach_media_backends(
     Merges callable leg backends into
     ``context.media_probe_backends``.  Garbage container, unknown
     or secret-shaped key, non-callable leg, empty attachment, or
-    a build mismatch/unconfigured/invalid expected build refuses
+    an invalid/prefix build identity or a build
+    mismatch/unconfigured/invalid expected build refuses
     ``bad_input``/named findings with NO mutation and no echoed
-    value.  Partial attachment is allowed and reported
-    incomplete until every leg is wired.
+    value.  Partial attachment, and attachment with no build
+    identity configured, is allowed and reported incomplete
+    until every leg is wired at a configured exact head.
     """
     from .media_probe import MEDIA_LEGS
 
@@ -1293,7 +1292,8 @@ def attach_media_backends(
             else:
                 errors.append(f"bad_input:media_backend:{key}")
     build = _media_build(context, env, expected_build)
-    if errors or build["build_match"] is False:
+    if errors or build["findings"] \
+            or build["build_match"] is False:
         report = media_backend_attachment(
             context, expected_build=expected_build, env=env) \
             if context is not None else {

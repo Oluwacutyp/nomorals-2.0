@@ -210,8 +210,38 @@ class MediaOperatorAttachTests(unittest.TestCase):
             ctx, expected_build=full,
             env={"NM_BUILD_SHA": "98e84222"})
         self.assertFalse(prefix_stamped["ok"])
-        self.assertIn("build_mismatch",
+        self.assertIn("build_invalid",
                       prefix_stamped["findings"])
+
+    def test_ready_requires_configured_exact_build_identity(self):
+        from nomorals.api.probe_runners import (
+            attach_media_backends, media_backend_attachment)
+        for env in ({"NM_BUILD_SHA": "98e84222"},
+                    {"NM_BUILD_SHA": "v1.2.3"},
+                    {"NM_BUILD_SHA": "sk-secretvalue"}):
+            ctx = types.SimpleNamespace()
+            report = attach_media_backends(
+                ctx, _backends(), env=env)
+            self.assertFalse(report["ok"])
+            self.assertEqual(report["verdict"], "bad_input")
+            self.assertEqual(report["attached"], [])
+            self.assertEqual(
+                report["build_identity_status"], "invalid")
+            self.assertIn("bad_input:NM_BUILD_SHA",
+                          report["findings"])
+            self.assertFalse(hasattr(ctx, "media_probe_backends"))
+            self.assertNotIn("sk-secretvalue", repr(report))
+            self.assertFalse(report["live_allowed"])
+            self.assertFalse(report["green"])
+        ctx = types.SimpleNamespace()
+        unconfigured = attach_media_backends(
+            ctx, _backends(), env={})
+        self.assertFalse(unconfigured["ok"])
+        self.assertEqual(unconfigured["verdict"], "incomplete")
+        self.assertEqual(
+            unconfigured["build_identity_status"], "unconfigured")
+        self.assertFalse(media_backend_attachment(
+            ctx, env={})["ok"])
 
     def test_noncallable_and_raising_backend_named_unknown(self):
         ctx = types.SimpleNamespace(media_probe_backends={
