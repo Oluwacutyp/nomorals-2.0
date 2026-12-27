@@ -254,11 +254,13 @@ DAY_START, DAY_END = 6, 18
 #: (see PASS_TIERS).  One law for single shifts and batches
 #: alike — the hub is not a farm around careers.
 WORK_DAILY_CAP = 4
-#: Tax-clearance law: arrears gate promotion and land purchase
+#: Tax-clearance law: arrears gate promotion, land purchase
+#: and transport rides (Merlin seam condition)
 #: (``tax_clearance_required``) — work and paytax are never
 #: gated, so arrears can always be earned and paid down; the
 #: gate is a consequence, never a trap.
-TAX_CLEARANCE_GATES = ("promotion", "land_buy")
+TAX_CLEARANCE_GATES = ("promotion", "land_buy",
+                       "transport_ride")
 #: Rob law: one attempt per hour per attacker; heat builds per
 #: attempt and jails at 5 (server-side salt seed, never op_id).
 ROB_COOLDOWN_S = 3600.0
@@ -1101,6 +1103,9 @@ class EmpireWorld:
         if (dup := self._once(t, op_id)) is not None:
             return dup
         m = self._member(t, member)
+        if (gate := self._tax_gate(t, m, "transport",
+                                   "riding transport")) is not None:
+            return gate
         if day_phase(now, t["tz_offset"]) != "day":
             return self._result(t, op_id, False,
                                 "Transport runs by day.",

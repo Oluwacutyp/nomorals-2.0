@@ -161,6 +161,11 @@ class IntegrityTests(unittest.TestCase):
         self.assertFalse(land["ok"])
         self.assertEqual(land["reason"],
                          "tax_clearance_required")
+        ride = self.w.transport_ride(T, "ada", op_id="r1",
+                                     now=DAY)
+        self.assertFalse(ride["ok"])
+        self.assertEqual(ride["reason"],
+                         "tax_clearance_required")
         # Work and paytax are never gated: earn, pay, then
         # the same op ids still work (gate consumed nothing).
         self.assertTrue(self.w.work(T, "ada", op_id="w9",
@@ -173,6 +178,8 @@ class IntegrityTests(unittest.TestCase):
         bought = self.w.land_buy(T, "ada", "surulere", 1,
                                  op_id="l1", now=DAY)
         self.assertTrue(bought["ok"], bought)
+        self.assertTrue(self.w.transport_ride(
+            T, "ada", op_id="r1", now=DAY)["ok"])
         self.assertTrue(self.w.audit_conservation()["ok"])
 
     def test_empire_pass_raises_shift_cap(self):
