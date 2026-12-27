@@ -2727,6 +2727,34 @@ def serve(
             register_acp(api, ACPServer(context))
         except Exception:  # noqa: BLE001 - protocol endpoints are additive
             _log.warning("acp routes not mounted", exc_info=True)
+        _a2a_settings = getattr(
+            getattr(context, "settings", None), "a2a", None)
+        if getattr(_a2a_settings, "server_enabled", False):
+            try:
+                from ..agents.agent_directory import (
+                    AgentDescriptor, AgentKind, Authority, Presence)
+                from .a2a_server import A2AServer, register_a2a
+
+                _endpoint = str(getattr(
+                    _a2a_settings, "server_endpoint_url", "") or "")
+                if not _endpoint.strip():
+                    _log.warning(
+                        "a2a server enabled but server_endpoint_url "
+                        "is empty; routes not mounted")
+                else:
+                    register_a2a(api, A2AServer(
+                        endpoint_url=_endpoint,
+                        descriptor=AgentDescriptor(
+                            agent_id="devon", kind=AgentKind.INTERNAL,
+                            capabilities=frozenset(
+                                _a2a_settings.server_capabilities),
+                            transports=frozenset({"a2a_jsonrpc"}),
+                            authority=Authority.READ_ONLY,
+                            presence=Presence.READY, source="a2a_server"),
+                        name=_a2a_settings.server_name,
+                        description=_a2a_settings.server_description))
+            except Exception:  # noqa: BLE001 - protocol endpoints are additive
+                _log.warning("a2a routes not mounted", exc_info=True)
         _mcp_settings = getattr(
             getattr(context, "settings", None), "mcp", None)
         if getattr(_mcp_settings, "server_enabled", True):

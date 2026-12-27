@@ -834,8 +834,34 @@ class A2ASettings:
     max_payload_bytes: int = 1_000_000
     max_agents: int = 8
     agents: dict[str, A2AAgentEntry] = field(default_factory=dict)
+    # The A2A SERVER (peers discovering/calling Devon). Off by
+    # default; enabling needs the public endpoint URL peers will
+    # POST to (advertised on the Agent Card). Capabilities listed
+    # here are exactly the card skills. No grants/executor are
+    # provisioned from config yet, so inbound tasks are rejected
+    # by name until that wiring lands (a2a_server docstring).
+    server_enabled: bool = False
+    server_endpoint_url: str = ""
+    server_name: str = "Devon"
+    server_description: str = "Devon, a peer agent (Nomorals)."
+    server_capabilities: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
+        if not isinstance(self.server_enabled, bool):
+            from nomorals.core.errors import ConfigError
+            raise ConfigError("a2a.server_enabled must be a bool")
+        for field_name in ("server_endpoint_url", "server_name",
+                           "server_description"):
+            if not isinstance(getattr(self, field_name), str):
+                from nomorals.core.errors import ConfigError
+                raise ConfigError(f"a2a.{field_name} must be a string")
+        if not isinstance(self.server_capabilities, list) or not all(
+                isinstance(c, str) and c.strip()
+                for c in self.server_capabilities):
+            from nomorals.core.errors import ConfigError
+            raise ConfigError(
+                "a2a.server_capabilities must be a list of "
+                "non-empty strings")
         # _build passes the TOML table through as plain dicts; coerce
         # each entry to A2AAgentEntry here (unknown keys are a config
         # error, never silently dropped — a mistyped agent entry must
