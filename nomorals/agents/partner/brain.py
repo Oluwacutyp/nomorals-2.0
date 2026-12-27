@@ -1412,6 +1412,11 @@ class PartnerBrain:
             "private_audience": private_audience,
             "gate_mode": gate_mode,
             "sender_id": str(getattr(message, "sender_id", "") or ""),
+            # Host-verified person identity (gateway identity store
+            # stamp); tools bind player/owner to this + sender_id
+            # instead of trusting caller-supplied strings.
+            "person_id": str((getattr(message, "meta", None) or {})
+                             .get("person_id") or ""),
             # The replay identity for this turn's tool effects: if the
             # platform redelivers this message (or the process restarts
             # mid-turn), identical tool calls replay instead of

@@ -8936,6 +8936,48 @@ def register(registry: Any) -> None:
                       surface: str = "whatsapp",
                       scope: str = "dm",
                       ) -> dict[str, Any]:
+        # Host sender binding: when a gateway-verified turn is
+        # live, player/actor come from the host, never from the
+        # caller. Public reads stay public; everything
+        # player-bound refuses a mismatched claim by name.
+        _public = {"status", "help", "catalog", "shops", "browse",
+                   "parity", "benchmark", "market", "quote",
+                   "quotes", "cbn", "inflation", "leaderboard",
+                   "season_board", "clan_board", "wars",
+                   "war_board", "alliances", "alliance_board",
+                   "tournaments", "ranked_board", "verify"}
+        _host = registry.host_identity()
+        if _host is not None and str(action or "").strip().lower() \
+                not in _public:
+            player, _err, _host = registry.bind_host_identity(player)
+            if _err is not None:
+                return {**_err, "action": action,
+                        "real_money": False}
+            if actor:
+                _bound_actor, _err, _ = \
+                    registry.bind_host_identity(actor)
+                if _err is not None:
+                    return {**_err, "action": action,
+                            "real_money": False}
+            actor = _host["actor"]
+            if _host["chat_kind"] == "group":
+                scope = "group"
+            if _host["platform"] in ("whatsapp", "telegram"):
+                surface = _host["platform"]
+            if not op_id and _host["message_id"] and \
+                    septorch_is_write(action):
+                # Redelivery replay: op_id binds host message +
+                # exact payload, so an identical retry dedupes
+                # and a different call in the same turn does not
+                # collide.
+                _fp = json.dumps(
+                    [action, target, symbol, amount, qty, leverage,
+                     item, country, clan, hours, setting,
+                     str(value), fill_slots, query, kind],
+                    sort_keys=True, default=str)
+                op_id = "host:" + hashlib.sha256(
+                    (_host["actor"] + "|" + _host["message_id"]
+                     + "|" + _fp).encode()).hexdigest()[:32]
         return septorch_query(
                         action=action, player=player, target=target,
                         symbol=symbol, amount=amount, qty=qty,

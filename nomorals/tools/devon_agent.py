@@ -1643,6 +1643,30 @@ def register(registry: Any) -> None:
                          account: str = "",
                          present: bool | None = None,
                          ) -> dict[str, Any]:
+        # Host sender binding (see registry.bind_host_identity):
+        # owner namespace is the host-verified sender when a
+        # turn is live; a mismatched claim refuses by name.
+        _public = {"status", "help", "tools", "sprite",
+                   "heartbeat", "verify"}
+        _host = registry.host_identity()
+        if _host is not None and str(action or "").strip().lower() \
+                not in _public:
+            owner, _err, _host = registry.bind_host_identity(owner)
+            if _err is not None:
+                return {**_err, "action": action}
+            if _host["chat_kind"] == "group":
+                scope = "group"
+            if not op_id and _host["message_id"]:
+                import hashlib as _hashlib
+                import json as _json
+                _fp = _json.dumps(
+                    [action, text, query, repo, title, body,
+                     number, field, connector, account,
+                     str(present), supersedes],
+                    sort_keys=True, default=str)
+                op_id = "host:" + _hashlib.sha256(
+                    (_host["actor"] + "|" + _host["message_id"]
+                     + "|" + _fp).encode()).hexdigest()[:32]
         return devon_agent(
             action=action, owner=owner, text=text, query=query,
             scope=scope, repo=repo, title=title, body=body,

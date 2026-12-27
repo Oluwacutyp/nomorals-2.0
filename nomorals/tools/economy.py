@@ -226,7 +226,6 @@ def _find_member(surface: Any, group_key: str, target: str) -> str | None:
 
 def register(registry: Any) -> None:
     """Attach the ``economy`` tool."""
-    context = registry.context
 
     @registry.register(
         "economy",
@@ -269,6 +268,30 @@ def register(registry: Any) -> None:
     ) -> dict[str, Any]:
         """Run an economy action and return the result."""
         action = (action or "").strip().lower()
+        # Host sender binding + per-call context: never the
+        # register-time captured context (stale shared copy),
+        # never a caller-claimed player when a verified turn is
+        # live. Empty player = Devon only for the owner in a
+        # private audience; a group member's empty claim binds
+        # to that member, not to Devon's wallet.
+        context = registry.context
+        _host = registry.host_identity()
+        if _host is not None and action not in (
+                "directory", "addbot", "motw"):
+            if not str(player or "").strip():
+                player = ("devon" if (_host.get("owner_identity")
+                                      and _host.get(
+                                          "private_audience"))
+                          else _host.get("actor", ""))
+            player, _err, _host = registry.bind_host_identity(
+                player, allow_devon=True)
+            if _err is not None:
+                return _err
+            if action == "wallet" and player != "devon":
+                return {"ok": False,
+                        "error": "host_sender_mismatch",
+                        "message": "Devon's wallet is owner-"
+                        "private — refused, nothing executed"}
         actor = resolve_economy_player(player, name=name)
         surface = _surface(context)
         game = _game(context, registry)

@@ -3324,6 +3324,98 @@ class ToolRegistry:
     def context(self, value: Any) -> None:
         self._context = value
 
+    def host_identity(self) -> dict[str, Any] | None:
+        """The host-verified sender for this call, or None.
+
+        Reads the per-call ``loop_ctx`` the brain stamps from the
+        gateway-verified message (platform + sender_id + person_id
+        + chat_kind + owner flags). Returns None only when no host
+        turn is live (operator HTTP / CLI / fixture paths keep
+        their explicit caller identity). A live host turn whose
+        sender is missing or non-canonical returns
+        ``{"invalid": True}`` — fail closed, never fall back to a
+        caller-supplied identity string.
+        """
+        ctx = self.context
+        loop: Any = None
+        if isinstance(ctx, dict):
+            loop = ctx.get("loop_ctx")
+            if not isinstance(loop, dict) and ctx.get("sender_id"):
+                loop = ctx
+        else:
+            loop = getattr(ctx, "loop_ctx", None)
+        if not isinstance(loop, dict) or not loop:
+            return None
+        platform = str(loop.get("platform") or "").strip().lower()
+        sender = str(loop.get("sender_id") or "").strip()
+        bad = (not platform or not sender
+               or any(ord(c) < 33 or ord(c) == 127
+                      for c in platform + sender)
+               or ":" in platform)
+        if bad:
+            return {"invalid": True, "platform": platform}
+        return {
+            "platform": platform,
+            "sender_id": sender,
+            "person_id": str(loop.get("person_id") or "").strip(),
+            "actor": f"{platform}:{sender}",
+            "chat_kind": str(loop.get("chat_kind") or "").strip()
+            .lower(),
+            "chat_key": str(loop.get("chat_key") or ""),
+            "owner_identity": loop.get("owner_identity") is True,
+            "private_audience": loop.get("private_audience") is True,
+            "message_id": str(loop.get("message_id") or "").strip(),
+        }
+
+    def bind_host_identity(
+            self, claimed: Any = "", *,
+            allow_devon: bool = False,
+    ) -> tuple[str, dict[str, Any] | None, dict[str, Any] | None]:
+        """Bind a caller-claimed identity to the host sender.
+
+        Returns ``(bound, error, host)``. No host turn: the claim
+        passes through unchanged (operator path, explicit).
+        Host turn live: absent claim fills from the host; a claim
+        matching the host actor / bare sender / person_id
+        canonicalises to ``platform:sender``; anything else is
+        refused by name with the claim never echoed — a confused
+        or prompt-injected brain cannot act as another player,
+        owner, or (unless ``allow_devon`` + owner + private
+        audience) as Devon herself.
+        """
+        host = self.host_identity()
+        claim = str(claimed or "").strip()
+        if host is None:
+            return claim, None, None
+        if host.get("invalid"):
+            return "", {"ok": False,
+                        "error": "host_sender_unverified",
+                        "message": "host turn has no verified "
+                        "sender — identity-bound action refused, "
+                        "nothing executed"}, host
+        if not claim:
+            return host["actor"], None, host
+        if claim.casefold() == "devon":
+            if (allow_devon and host["owner_identity"]
+                    and host["private_audience"]):
+                return "devon", None, host
+            return "", {"ok": False,
+                        "error": "host_sender_mismatch",
+                        "message": "acting as Devon requires the "
+                        "owner in a private audience — refused, "
+                        "nothing executed"}, host
+        aliases = {host["actor"].casefold(),
+                   host["sender_id"].casefold()}
+        if host["person_id"]:
+            aliases.add(host["person_id"].casefold())
+        if claim.casefold() in aliases:
+            return host["actor"], None, host
+        return "", {"ok": False,
+                    "error": "host_sender_mismatch",
+                    "message": "claimed identity does not match "
+                    "the host-verified sender — impersonation "
+                    "refused, nothing executed"}, host
+
     def __init__(self, context: Any = None, *, enforce: bool = True,
                  needs_brain_cache: str | Path | bool | None = None,
                  default_grant_mode: str | None = None,
