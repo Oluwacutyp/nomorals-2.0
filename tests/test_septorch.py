@@ -5,8 +5,9 @@ import unittest
 from pathlib import Path
 
 from nomorals.tools.septorch import (
-    CATALOG_COUNTS, bulk_quotes, format_septorch_query, quote,
-    septorch, septorch_is_write)
+    CATALOG_COUNTS, bulk_quotes, format_septorch_query,
+    instant_feedback, quote, septorch, septorch_is_write,
+    septorch_query, ux_card)
 
 
 def fake_fetch(url):
@@ -845,6 +846,145 @@ class LivingEconomyBenchmarkTests(unittest.TestCase):
         text = format_septorch_query(self.run_("parity"))
         self.assertIn("Devon Living Atlas", text)
         self.assertIn("Devon Lagos Board", text)
+
+
+    # ---- UX priority: cards, buttons, feedback, quote context
+    def test_ux_envelope_ack_first_buttons_capped(self):
+        self.assertTrue(self.run_('join', player='Anu')['ok'])
+        out = septorch_query("balance", player="Anu",
+                             store_path=self.store,
+                             fetcher=fake_fetch)
+        ux = out["ux"]
+        self.assertEqual(ux["feedback"]["state"], "in_flight")
+        self.assertFalse(ux["feedback"]["fake_success"])
+        self.assertEqual(ux["state"], "confirmed")
+        self.assertLessEqual(len(ux["buttons"]), 3)  # whatsapp
+        self.assertTrue(all(b["actor_bound"]
+                            for b in ux["buttons"]))
+        self.assertFalse(ux["live"])
+        self.assertIn("host_wiring_owed", ux)
+        tg = ux_card(out, surface="telegram", actor="Anu")
+        self.assertLessEqual(len(tg["buttons"]), 8)
+        plain = ux_card(out, surface="plain", actor="Anu")
+        self.assertEqual(plain["buttons"], [])
+        self.assertTrue(plain["numbered_fallback"])
+        self.assertEqual(instant_feedback("buy")["state"],
+                         "in_flight")
+
+    def test_ux_tap_write_exactly_once_double_tap(self):
+        self.assertTrue(self.run_('join', player='Anu')['ok'])
+        shop = septorch_query("shop", player="Anu",
+                              store_path=self.store,
+                              fetcher=fake_fetch)
+        buy = [b for b in shop["ux"]["buttons"]
+               if b["action"] == "quick_buy"][0]
+        self.assertTrue(buy["requires_confirm"])
+        self.assertIsNotNone(buy["expires_at"])
+        payload = json.dumps(buy["payload"])
+        first = self.run_("tap", player="Anu", actor="Anu",
+                          query=payload)
+        second = self.run_("tap", player="Anu", actor="Anu",
+                           query=payload)
+        self.assertTrue(first["executed"], first)
+        self.assertEqual(second["state"], "already_done")
+        self.assertFalse(second["executed"])
+        self.assertEqual(first["result"]["receipt_hash"],
+                         second["result"]["receipt_hash"])
+        self.assertTrue(septorch_is_write("tap"))
+
+    def test_ux_tap_expired_and_cross_actor_and_injection(self):
+        self.assertTrue(self.run_('join', player='Anu')['ok'])
+        shop = septorch_query("shop", player="Anu",
+                              store_path=self.store,
+                              fetcher=fake_fetch)
+        buy = [b for b in shop["ux"]["buttons"]
+               if b["action"] == "quick_buy"][0]
+        stale = dict(buy["payload"], expires_at=1)
+        out = self.run_("tap", player="Anu", actor="Anu",
+                        query=json.dumps(stale))
+        self.assertEqual(out["state"], "expired")
+        self.assertFalse(out["executed"])
+        self.assertEqual(self.run_("balance", player="Anu")
+                         ["wallet_ngn"], 1_000_000)
+        other = self.run_("tap", player="Bee", actor="Bee",
+                          query=json.dumps(buy["payload"]))
+        self.assertFalse(other["ok"])
+        evil = dict(buy["payload"], admin=True)
+        self.assertFalse(self.run_(
+            "tap", player="Anu", actor="Anu",
+            query=json.dumps(evil))["ok"])
+        evil2 = json.loads(json.dumps(buy["payload"]))
+        evil2["params"]["amount"] = 0
+        evil2["params"]["secret"] = "x"
+        self.assertFalse(self.run_(
+            "tap", player="Anu", actor="Anu",
+            query=json.dumps(evil2))["ok"])
+
+    def test_ux_quote_context_scoped_no_leak(self):
+        self.assertTrue(self.run_('join', player='Anu')['ok'])
+        bal = self.run_("balance", player="Anu")
+        shown = ux_card(bal, actor="Anu", scope="dm", quote={
+            "actor": "Anu", "scope": "dm",
+            "text": "buy the bunker please"})
+        self.assertEqual(shown["quote_context"]["state"], "shown")
+        cross = ux_card(bal, actor="Bee", scope="dm", quote={
+            "actor": "Anu", "scope": "dm",
+            "text": "private wallet talk"})
+        self.assertEqual(cross["quote_context"]["state"],
+                         "redacted")
+        self.assertNotIn("private wallet",
+                         cross["quote_context"]["text"])
+        group = ux_card(bal, actor="Anu", scope="group", quote={
+            "actor": "Anu", "scope": "dm", "text": "dm secret talk"})
+        self.assertEqual(group["quote_context"]["state"],
+                         "redacted")
+        self.assertNotIn("1,000,000", "\n".join(group["lines"]))
+        secret = ux_card(bal, actor="Anu", scope="dm", quote={
+            "actor": "Anu", "scope": "dm",
+            "text": "api_key=should-not-echo"})
+        self.assertEqual(secret["quote_context"]["state"],
+                         "refused")
+        self.assertNotIn("should-not-echo",
+                         secret["quote_context"]["text"])
+
+    def test_ux_group_private_dm_only_and_error_recovery(self):
+        self.assertTrue(self.run_('join', player='Anu')['ok'])
+        out = self.run_("tap", player="Anu", actor="Anu",
+                        kind="whatsapp:group",
+                        query=json.dumps({
+                            "id": "uxb_x", "action": "balance",
+                            "params": {"player": "Anu"},
+                            "actor": "Anu", "scope": "group",
+                            "issued_at": 1, "expires_at": None}))
+        self.assertEqual(out["state"], "dm_only")
+        self.assertFalse(out["executed"])
+        err = self.run_("balance", player="Ghost")
+        card = ux_card(err, actor="Ghost")
+        self.assertEqual(card["state"], "failed")
+        self.assertEqual(card["buttons"][0]["action"], "join")
+        self.assertIn("Join", format_septorch_query(err))
+
+    def test_ux_cards_no_raw_dict_no_fake_zero(self):
+        self.assertTrue(self.run_('join', player='Anu')['ok'])
+        for action, kw in (("quote", {"symbol": "BTC"}),
+                           ("positions", {"player": "Anu"}),
+                           ("history", {"player": "Anu"}),
+                           ("portfolio", {"player": "Anu"}),
+                           ("status", {}), ("help", {})):
+            text = format_septorch_query(self.run_(action, **kw))
+            self.assertNotIn("{'", text, action)
+            self.assertNotIn("Septorch " + action + ":", text)
+        self.run_("deposit", player="Anu", amount=1000,
+                  op_id="ux-1")
+        again = self.run_("deposit", player="Anu", amount=1000,
+                          op_id="ux-1")
+        text = format_septorch_query(again)
+        self.assertIn("Already done", text)
+        self.assertNotIn("Wallet ₦0", text)
+        parity = ux_card(self.run_("parity"), actor="Anu")
+        self.assertLessEqual(len(parity["lines"]), 13)
+        self.assertTrue(any("more lines" in ln
+                            for ln in parity["lines"]))
 
 
 if __name__ == "__main__":

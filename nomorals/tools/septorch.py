@@ -47,7 +47,8 @@ from typing import Any
 __all__ = ["register", "septorch", "septorch_query",
            "format_septorch_query", "SEPTORCH_ACTIONS",
            "septorch_is_write", "bulk_quotes", "CATALOG_COUNTS",
-           "PARITY_ROWS", "parity_matrix", "living_benchmark"]
+           "PARITY_ROWS", "parity_matrix", "living_benchmark",
+           "ux_card", "instant_feedback", "UX_SURFACES"]
 
 _LOCK = threading.RLock()
 _UA = "nomorals-devon-septorch/1.0"
@@ -235,6 +236,7 @@ SEPTORCH_ACTIONS = (
     "ranked_challenge", "ranked_accept", "ranked_decline",
     "ranked_strike", "ranked_surrender", "ranked_settle",
     "ranked_queue", "ranked_queue_leave", "parity", "benchmark",
+    "tap",
 )
 _WRITE_ACTIONS = frozenset({
     "join", "deposit", "withdraw", "safe_deposit", "safe_withdraw",
@@ -252,7 +254,7 @@ _WRITE_ACTIONS = frozenset({
     "tourney_strike", "tourney_settle", "tourney_cancel",
     "ranked_challenge", "ranked_accept", "ranked_decline",
     "ranked_strike", "ranked_surrender", "ranked_settle",
-    "ranked_queue", "ranked_queue_leave",
+    "ranked_queue", "ranked_queue_leave", "tap",
 })
 
 _SECRET = re.compile(
@@ -523,6 +525,265 @@ def living_benchmark() -> dict[str, Any]:
             "gating_authorized": False, "real_money": False,
             "ms": round((time.time() - t0) * 1000, 3)}
 
+
+
+
+# ------------------------------------------------------------------
+# UX priority (death: not a Septorch copy — Devon-native feel).
+# Every result carries a card: instant ack first (never fake
+# success), material lines first and capped (truncation named,
+# never silent), surface-capped buttons, scoped quote context.
+# A button is an untrusted request, not authority: tap revalidates
+# actor/scope/expiry/allowlist server-side; writes execute with
+# op_id=button id so a double-tap dedupes to the same receipt.
+# Host wiring (sending ack/buttons on WhatsApp/Telegram) is owed
+# and named; this organ proves the card/tap contract, not live UX.
+UX_SURFACES = {"whatsapp": 3, "telegram": 8, "plain": 0}
+UX_BUTTON_TTL_S = 120
+UX_CARD_MAX_LINES = 12
+_UX_PARAM_KEYS = frozenset({
+    "player", "target", "symbol", "amount", "qty", "leverage",
+    "item", "country", "query", "page", "limit", "kind",
+    "symbols", "clan", "hours"})
+_UX_PRIVATE_ACTIONS = frozenset({
+    "balance", "state", "history", "portfolio", "positions",
+    "tickets", "ranked"})
+_UX_NEXT = {
+    "balance": [("Shop", "shop", {}), ("Market", "market", {}),
+                ("History", "history", {})],
+    "state": [("Shop", "shop", {}), ("Market", "market", {}),
+              ("Portfolio", "portfolio", {})],
+    "join": [("Balance", "balance", {}), ("Shop", "shop", {}),
+             ("Market", "market", {})],
+    "shop": [("Balance", "balance", {}),
+             ("Catalog", "catalog", {})],
+    "market": [("Balance", "balance", {}),
+               ("Shop", "shop", {})],
+    "quote": [("Market", "market", {}),
+              ("Balance", "balance", {})],
+    "catalog": [("Shop", "shop", {}), ("Market", "market", {})],
+    "history": [("Balance", "balance", {}),
+                ("Portfolio", "portfolio", {})],
+    "portfolio": [("Positions", "positions", {}),
+                  ("Market", "market", {})],
+    "positions": [("Portfolio", "portfolio", {}),
+                  ("Balance", "balance", {})],
+    "help": [("Balance", "balance", {}), ("Shop", "shop", {}),
+             ("Market", "market", {})],
+    "status": [("Help", "help", {}), ("Balance", "balance", {})],
+}
+_UX_RECOVERY = {
+    "not_joined": [("Join", "join", {}), ("Help", "help", {})],
+    "insufficient": [("Balance", "balance", {}),
+                     ("Shop", "shop", {})],
+    "conflict": [("History", "history", {}),
+                 ("Balance", "balance", {})],
+    "not_found": [("Catalog", "catalog", {}),
+                  ("Help", "help", {})],
+}
+
+
+def instant_feedback(action: str = "") -> dict[str, Any]:
+    """Ack the host sends BEFORE work: in-flight, never success."""
+    verb = str(action or "").strip().lower()
+    return {"ack_text": "\u23f3 Working on it\u2026",
+            "state": "in_flight", "action": verb,
+            "fake_success": False,
+            "host_must_send_ack_first": True}
+
+
+def _ux_button(label, action, params, *, actor, scope, now):
+    clean = {k: v for k, v in dict(params or {}).items()
+             if k in _UX_PARAM_KEYS
+             and isinstance(v, (str, int, float))
+             and not isinstance(v, bool)}
+    if actor and "player" not in clean:
+        clean["player"] = actor
+    write = action in _WRITE_ACTIONS
+    body = {"action": action, "params": clean,
+            "actor": actor or "", "scope": scope,
+            "issued_at": int(now)}
+    bid = "uxb_" + hashlib.sha256(json.dumps(
+        body, sort_keys=True).encode()).hexdigest()[:16]
+    return {"id": bid, "label": label, "action": action,
+            "params": clean, "kind": "write" if write else "read",
+            "requires_confirm": write,
+            "actor_bound": bool(actor), "actor": actor or "",
+            "scope": scope, "issued_at": int(now),
+            "expires_at": int(now + UX_BUTTON_TTL_S)
+            if write else None,
+            "payload": {**body, "id": bid,
+                        "expires_at": int(now + UX_BUTTON_TTL_S)
+                        if write else None}}
+
+
+def _ux_quote(quote, *, actor, scope):
+    if not quote:
+        return None
+    if not isinstance(quote, dict):
+        return {"state": "unavailable",
+                "text": "Quoted message unavailable here."}
+    q_actor = str(quote.get("actor") or "")
+    q_scope = str(quote.get("scope") or "dm")
+    text = str(quote.get("text") or "")
+    # Cross-user / cross-scope quote: redacted, no snippet leak.
+    if (q_actor and actor and _canon(q_actor) != _canon(actor)) \
+            or (q_scope == "dm" and scope == "group"):
+        return {"state": "redacted",
+                "text": "Quoted message unavailable here."}
+    if _SECRET.search(text):
+        return {"state": "refused",
+                "text": "Quoted secret-shaped text not echoed."}
+    clean = " ".join(text.split())
+    truncated = len(clean) > 140
+    return {"state": "shown", "text": clean[:140],
+            "truncated": truncated,
+            "scope": q_scope}
+
+
+def ux_card(out: dict[str, Any], *, surface: str = "whatsapp",
+            actor: str = "", scope: str = "dm",
+            quote: Any = None,
+            now: float | None = None) -> dict[str, Any]:
+    """Result card for any septorch result. Material first."""
+    now = _now() if now is None else now
+    surface = surface if surface in UX_SURFACES else "plain"
+    scope = "group" if str(scope).lower() == "group" else "dm"
+    action = str(out.get("action") or "")
+    ok = bool(out.get("ok"))
+    who = actor or str(out.get("player") or "")
+    # Group surface: private detail never renders; DM pointer only.
+    if scope == "group" and action in _UX_PRIVATE_ACTIONS and ok:
+        lines = ["\U0001f512 Private \u2014 sent to your DM, "
+                 "not shown in the group."]
+        state = "confirmed"
+        specs = []
+    else:
+        text = format_septorch_query(out)
+        all_lines = text.splitlines()
+        lines = all_lines[:UX_CARD_MAX_LINES]
+        if len(all_lines) > UX_CARD_MAX_LINES:
+            lines.append(
+                f"\u2026 +{len(all_lines) - UX_CARD_MAX_LINES} "
+                "more lines \u2014 ask for a page/search, "
+                "nothing silently dropped")
+        state = ("confirmed" if ok else "failed")
+        if out.get("deduped"):
+            state = "already_done"
+        if ok:
+            specs = list(_UX_NEXT.get(action, [
+                ("Balance", "balance", {}),
+                ("Help", "help", {})]))
+            if action == "shop":
+                cheap = sorted(out.get("items", []),
+                               key=lambda i: i.get("price_ngn", 0))
+                specs = [(f"Buy {i['slug']} "
+                          f"₦{i['price_ngn']:,}", "quick_buy",
+                          {"item": i["slug"]})
+                         for i in cheap[:3]] + specs
+            if action in ("catalog", "market", "history") \
+                    and out.get("has_more"):
+                specs = [("Next page", action,
+                          {"page": int(out.get("page", 1)) + 1,
+                           "query": out.get("query", "")})] + specs
+            if action == "quote" and out.get("symbol"):
+                specs = [(f"Buy {out['symbol']}", "buy",
+                          {"symbol": out["symbol"]})] + specs
+        else:
+            specs = list(_UX_RECOVERY.get(
+                str(out.get("error_kind") or ""),
+                [("Help", "help", {}),
+                 ("Balance", "balance", {})]))
+    cap = UX_SURFACES[surface]
+    buttons = [_ux_button(label, act, params, actor=who,
+                          scope=scope, now=now)
+               for label, act, params in specs[:cap]]
+    return {
+        "surface": surface, "scope": scope, "action": action,
+        "state": state,
+        "feedback": {**instant_feedback(action),
+                     "final_state": state},
+        "title": lines[0] if lines else "",
+        "lines": lines,
+        "buttons": buttons,
+        "numbered_fallback": [
+            f"{i + 1}. {label}" for i, (label, _a, _p)
+            in enumerate(specs[:max(cap, 3)])] if cap == 0 else [],
+        "quote_context": _ux_quote(quote, actor=who, scope=scope),
+        "receipt_hash": out.get("receipt_hash"),
+        "real_money": False,
+        "live": False,
+        "host_wiring_owed": "ack/buttons/quote send on "
+                            "WhatsApp/Telegram host",
+    }
+
+
+def _ux_tap(player, actor, query, kind, op_id, store_path,
+            fetcher):
+    """Button tap: untrusted payload, revalidated server-side."""
+    try:
+        payload = json.loads(str(query or ""))
+    except (TypeError, ValueError):
+        return _err("bad_input", "button payload unreadable \u2014 "
+                    "tap a fresh card")
+    if not isinstance(payload, dict) or set(payload) - {
+            "id", "action", "params", "actor", "scope",
+            "issued_at", "expires_at"}:
+        return _err("bad_input", "button payload refused \u2014 "
+                    "unknown fields, tap a fresh card")
+    action = str(payload.get("action") or "").strip().lower()
+    params = payload.get("params")
+    if action not in SEPTORCH_ACTIONS or action == "tap" \
+            or not isinstance(params, dict) \
+            or set(params) - _UX_PARAM_KEYS \
+            or any(not isinstance(v, (str, int, float))
+                   or isinstance(v, bool)
+                   for v in params.values()):
+        return _err("bad_input", "button payload refused \u2014 "
+                    "tap a fresh card")
+    if _SECRET.search(json.dumps(payload)):
+        return _err("refused",
+                    "secret-shaped button refused, not echoed")
+    bound = str(payload.get("actor") or "")
+    tapper = actor or player
+    if bound and tapper and _canon(bound) != _canon(tapper):
+        return _err("refused", "this button is for the person "
+                    "who started it")
+    scope = "group" if "group" in str(kind or "").lower() \
+        or payload.get("scope") == "group" else "dm"
+    if scope == "group" and action in _UX_PRIVATE_ACTIONS:
+        return {"ok": True, "action": "tap", "state": "dm_only",
+                "executed": False,
+                "note": "private result goes to DM, "
+                        "never the group card",
+                "real_money": False}
+    expires = payload.get("expires_at")
+    if action in _WRITE_ACTIONS and isinstance(expires, (int, float)) \
+            and _now() > float(expires):
+        fresh = septorch("shop" if action == "quick_buy"
+                         else "balance",
+                         player=player or bound,
+                         store_path=store_path, fetcher=fetcher)
+        return {"ok": True, "action": "tap", "state": "expired",
+                "executed": False,
+                "note": "this card expired \u2014 nothing was "
+                        "charged; here is the current version",
+                "fresh": fresh, "real_money": False}
+    call = dict(params)
+    call.setdefault("player", player or bound)
+    if action in _WRITE_ACTIONS:
+        # Exactly-once: same button, same op_id, same receipt.
+        call["op_id"] = op_id or str(payload.get("id") or "")
+        call["actor"] = tapper or call.get("player", "")
+    out = septorch(action, store_path=store_path,
+                   fetcher=fetcher, **call)
+    return {"ok": bool(out.get("ok")), "action": "tap",
+            "state": ("already_done" if out.get("deduped")
+                      else "confirmed" if out.get("ok")
+                      else "failed"),
+            "executed": bool(out.get("ok"))
+            and not out.get("deduped"),
+            "result": out, "real_money": False}
 
 
 def septorch_is_write(action: str) -> bool:
@@ -1483,7 +1744,7 @@ def septorch(action: str = "status", *, player: str = "",
                 "currency": "NGN (play)", "real_money": False,
                 "plain_words": ["my septorch balance", "shop",
                                 "quick buy bunker", "long btc 50000 5x",
-                                "buy land in ghana", "nuke <player>", "septorch benchmark", "septorch parity"]}
+                                "buy land in ghana", "nuke <player>", "septorch benchmark", "septorch parity", "tap a card button"]}
     if action == "help":
         reads = [a for a in SEPTORCH_ACTIONS
                  if a not in _WRITE_ACTIONS]
@@ -1783,6 +2044,9 @@ def septorch(action: str = "status", *, player: str = "",
             rows, meta = _page(rows, query, page, limit)
             return {"ok": True, "action": action, "countries": rows,
                     **meta}
+    if action == "tap":
+        return _ux_tap(player, actor, query, kind, op_id,
+                       store_path, fetcher)
     name = _player(player)
     if isinstance(name, dict):
         return name
@@ -3239,14 +3503,43 @@ def septorch(action: str = "status", *, player: str = "",
 
 
 def septorch_query(action: str = "status", **kw: Any) -> dict[str, Any]:
-    return septorch(action, **kw)
+    surface = str(kw.pop("surface", "whatsapp") or "whatsapp")
+    scope = str(kw.pop("scope", "dm") or "dm")
+    quote_ctx = kw.pop("quote", None)
+    out = septorch(action, **kw)
+    if isinstance(out, dict) and "ux" not in out:
+        out = {**out, "ux": ux_card(
+            out, surface=surface,
+            actor=str(kw.get("actor") or kw.get("player") or ""),
+            scope=scope, quote=quote_ctx)}
+    return out
 
 
 def format_septorch_query(out: dict[str, Any]) -> str:
     """WhatsApp/Telegram plain words, same rendering both surfaces."""
     if not out.get("ok"):
-        return f"❌ {out.get('error') or 'that did not work'}"
+        nxt = {"not_joined": "Tap Join, or say 'join septorch'.",
+               "insufficient": "Check balance, or pick a smaller "
+                               "amount.",
+               "conflict": "That already went through once — "
+                           "check history for the receipt.",
+               "not_found": "Search the catalog for the right "
+                            "name."}.get(
+                   str(out.get("error_kind") or ""),
+                   "Say 'septorch help' for what works.")
+        return (f"❌ {out.get('error') or 'that did not work'}"
+                f"\n↪ {nxt}")
     action = out.get("action")
+    if out.get("receipt_hash") and (out.get("deduped")
+                                    or not out.get("player")):
+        head = ("✅ Already done — same receipt, not charged "
+                "twice." if out.get("deduped")
+                else f"✅ {action} done.")
+        bits = [head]
+        if out.get("wallet_ngn") is not None:
+            bits.append(f"Wallet ₦{out['wallet_ngn']:,.2f}")
+        bits.append(f"receipt {out['receipt_hash'][:12]}")
+        return " · ".join(bits) + "\n↪ 'balance' or 'history'"
     if action in ("state", "balance", "join", "deposit", "withdraw",
                   "safe_deposit", "safe_withdraw", "transfer"):
         return (f"🏦 {out['player']}\n"
@@ -3294,11 +3587,13 @@ def format_septorch_query(out: dict[str, Any]) -> str:
                   f"[{r['status']}]" for r in out["rows"]]
         return "\n".join(lines)
     if action == "help":
-        return ("🆘 Septorch help\nReads: "
-                + ", ".join(out["reads"])
-                + "\nWrites (POST): "
-                + ", ".join(out["writes_post_only"])
-                + f"\nCatalog: {out['catalog_counts']}")
+        return ("🆘 Devon Living Economy — just say it plain:\n"
+                "• 'my balance' · 'shop' · 'market' · 'catalog btc'\n"
+                "• 'quick buy bunker' · 'long btc 50000 5x'\n"
+                "• 'buy land in ghana' · 'my portfolio' · "
+                "'history'\n"
+                f"Catalog: {out['catalog_counts']['total']} entries "
+                "(play ₦, not real money)")
     if action == "catalog":
         return "\n".join(
             [f"📚 Catalog {out['total']} (page {out['page']})"]
@@ -3408,13 +3703,70 @@ def format_septorch_query(out: dict[str, Any]) -> str:
             f"• {r['challenger']} vs {r['opponent']}: "
             f"{r['status']} {r['scores']}"
             for r in out["rows"]])
-    if action in ("quote", "positions", "history", "portfolio"):
-        return f"Septorch {action}: {out}"
+    if action == "quote":
+        return (f"💱 {out.get('symbol')}: {out.get('price'):,} "
+                f"{out.get('unit')} ({out.get('provider')}, "
+                f"as of {out.get('as_of')})"
+                if out.get("price") is not None else
+                f"💱 {out.get('symbol')}: rung down — no price "
+                "invented, try again shortly")
+    if action == "positions":
+        rows = out.get("positions") or []
+        if not rows:
+            return "📍 No open positions. Say 'long btc 50000 5x'."
+        return "\n".join(["📍 Open positions"] + [
+            f"• {r['symbol']} {r['direction']} {r['leverage']}x "
+            f"entry {r['entry']:,} {r['unit']}, margin "
+            f"₦{r['margin_ngn']:,.0f}, liquidation "
+            f"{r['liquidation']:,}" for r in rows[:10]])
+    if action == "history":
+        rows = out.get("rows") or []
+        if not rows:
+            return "🧾 No history yet — your first move lands here."
+        lines = ["🧾 History (newest first)"] + [
+            f"• {r['action']} · {r['at'][:10]} · receipt "
+            f"{r['hash'][:12]}" for r in rows[:10]]
+        if out.get("has_more"):
+            lines.append("↪ More: 'history page "
+                         f"{int(out.get('page', 1)) + 1}'")
+        return "\n".join(lines)
+    if action == "portfolio":
+        held = out.get("holdings") or {}
+        lines = [f"🎒 Portfolio — cash ₦{out.get('cash_ngn', 0):,.2f}"]
+        lines += [f"• {sym}: {v.get('units')} units"
+                  for sym, v in sorted(held.items())[:10]] \
+            or ["• No holdings yet — say 'market' to browse."]
+        lines.append(f"Positions: {len(out.get('positions') or [])}"
+                     f" · Land: {len(out.get('land') or [])} plots")
+        return "\n".join(lines)
+    if action == "tap":
+        if out.get("state") == "expired":
+            return ("⌛ That card expired — nothing was charged. "
+                    "Here is the current version; tap fresh.")
+        if out.get("state") == "dm_only":
+            return "🔒 Private — that result goes to your DM."
+        inner = out.get("result") or {}
+        return format_septorch_query(inner) if inner else \
+            "✅ Done."
+    if action == "status":
+        return ("🌍 Devon Living Economy is live (play ₦).\n"
+                "Say 'my balance', 'shop', 'market' or "
+                "'septorch help'.")
     if out.get("receipt_hash"):
-        return (f"✅ {action} done. Wallet "
-                f"₦{out.get('wallet_ngn', 0):,.2f} · receipt "
-                f"{out['receipt_hash'][:12]}")
-    return f"Septorch: {', '.join(out.get('actions', []))}"
+        head = ("✅ Already done — same receipt, not charged "
+                "twice." if out.get("deduped")
+                else f"✅ {action} done.")
+        bits = [head]
+        if out.get("wallet_ngn") is not None:
+            bits.append(f"Wallet ₦{out['wallet_ngn']:,.2f}")
+        if out.get("item"):
+            bits.append(str(out["item"]))
+        if out.get("price_ngn") is not None:
+            bits.append(f"₦{out['price_ngn']:,.0f}")
+        bits.append(f"receipt {out['receipt_hash'][:12]}")
+        return " · ".join(bits) + "\n↪ 'balance' or 'history'"
+    return ("🌍 Devon Living Economy — say 'my balance', "
+            "'shop', 'market' or 'septorch help'.")
 
 
 def register(registry: Any) -> None:
@@ -3447,7 +3799,11 @@ def register(registry: Any) -> None:
             "hash-pinned) + fixture benchmark proving exactly-once "
             "replay/conflict/concurrency, conservation and ledger "
             "tamper detection (fixture, not live, gating not "
-            "authorized); op_id payload fingerprint, conflict "
+            "authorized); UX cards on every result (ack-first "
+            "feedback, surface-capped actor-bound expiring "
+            "buttons, scoped quote context, tap revalidates "
+            "server-side exactly-once, group-private DM-only); "
+            "op_id payload fingerprint, conflict "
             "refused, interprocess flock. Actions: " + ", ".join(SEPTORCH_ACTIONS)),
         capability=Capability.SOCIAL_PLAY,
         action_capabilities={
