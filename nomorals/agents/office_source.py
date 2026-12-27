@@ -54,6 +54,7 @@ _SECRET_RE = re.compile(
 
 
 _EMAIL_RE = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+_BUILD_RE = re.compile(r"[0-9a-f]{40}")
 
 
 def _strip_actor_email(rows):
@@ -66,6 +67,21 @@ def _strip_actor_email(rows):
 
 def _bad(field: str, why: str) -> OfficeTruthError:
     return OfficeTruthError("bad_input", f"{field}: {why}")
+
+
+def _full_build(value: Any, field: str) -> str | None:
+    """Exact full-40 build demand; prefix/garbage refused.
+
+    ``None`` means no demand/stamp.  A secret-shaped or prefix
+    value is ``bad_input`` naming the field, never echoed, so a
+    short stamp can never pass an exact-head live tap.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, str) \
+            or not _BUILD_RE.fullmatch(value):
+        raise _bad(field, "must be a full 40-char hex build sha")
+    return value
 
 
 def classify_fetch_error(exc: BaseException, mode: str) -> str:
@@ -140,7 +156,8 @@ def fetch_github_source(connector: Any, repo: Any, *,
 
 def load_board_snapshot(path: Any = None, *,
                         now_s: Any = None,
-                        stale_after_s: Any = 900) -> dict:
+                        stale_after_s: Any = 900,
+                        expected_build_sha: Any = None) -> dict:
     """Load the operator-dropped board snapshot, named findings.
 
     ``path`` defaults to the server env var.  Returns
@@ -160,12 +177,17 @@ def load_board_snapshot(path: Any = None, *,
             or stale_after_s in (float("inf"), float("-inf")) \
             or stale_after_s <= 0:
         raise _bad("stale_after_s", "must be a positive number")
+    expected_build_sha = _full_build(
+        expected_build_sha, "expected_build_sha")
     if path is None:
         path = os.environ.get(BOARD_SNAPSHOT_ENV, "")
     provenance = {"source": "board_snapshot",
                   "configured": bool(path), "log_rows": 0,
                   "claim_rows": 0, "exported_at": None,
-                  "max_log_id": None}
+                  "max_log_id": None, "build_sha": None,
+                  "build_identity_status": "unconfigured",
+                  "build_sha_match": False,
+                  "live_allowed": False, "green": False}
     empty = {"board_log": [], "board_claims": [],
              "provenance": provenance}
     if not path:
@@ -262,6 +284,23 @@ def load_board_snapshot(path: Any = None, *,
             provenance["max_log_id"]:
         findings.append(
             {"finding": "board_snapshot_max_log_mismatch"})
+    stamped = data.get("build_sha")
+    if isinstance(stamped, str) and _BUILD_RE.fullmatch(stamped):
+        provenance["build_sha"] = stamped
+        provenance["build_identity_status"] = "configured"
+    elif stamped is not None:
+        provenance["build_identity_status"] = "invalid"
+        findings.append(
+            {"finding": "board_snapshot_build_invalid"})
+    if expected_build_sha is not None:
+        if provenance["build_sha"] is None:
+            findings.append(
+                {"finding": "board_snapshot_build_unconfigured"})
+        elif provenance["build_sha"] != expected_build_sha:
+            findings.append(
+                {"finding": "board_snapshot_build_mismatch"})
+        else:
+            provenance["build_sha_match"] = True
     tmp = os.path.join(
         os.path.dirname(os.path.abspath(path)),
         ".board-snapshot.tmp")
@@ -274,7 +313,9 @@ def load_board_snapshot(path: Any = None, *,
 
 
 def write_board_snapshot(payload: Any, path: Any = None, *,
-                         now_s: Any = None) -> dict:
+                         now_s: Any = None,
+                         build_sha: Any = None,
+                         expected_build_sha: Any = None) -> dict:
     """Atomically write an operator board snapshot, stamped.
 
     The operator path slice 4 lacked: a getboard payload is
@@ -286,6 +327,13 @@ def write_board_snapshot(payload: Any, path: Any = None, *,
     half-written drop.  ``path`` defaults to the server env
     var; garbage payload/path/clock is ``bad_input``.
     """
+    build_sha = _full_build(build_sha, "build_sha")
+    expected_build_sha = _full_build(
+        expected_build_sha, "expected_build_sha")
+    if expected_build_sha is not None \
+            and build_sha != expected_build_sha:
+        raise _bad("build_sha",
+                   "must equal expected_build_sha exactly")
     if path is None:
         path = os.environ.get(BOARD_SNAPSHOT_ENV, "")
     if not isinstance(path, str) or not path or "\x00" in path:
@@ -329,7 +377,8 @@ def write_board_snapshot(payload: Any, path: Any = None, *,
            and not isinstance(row.get("id"), bool)]
     doc = {"log": log_rows, "claims": claim_rows,
            "exported_at": float(now_s),
-           "max_log_id": max(ids) if ids else None}
+           "max_log_id": max(ids) if ids else None,
+           "build_sha": build_sha}
     raw = json.dumps(doc, sort_keys=True)
     if len(raw.encode("utf-8")) > _MAX_SNAPSHOT_BYTES:
         raise _bad("board_snapshot", "snapshot exceeds size cap")
@@ -352,12 +401,21 @@ def write_board_snapshot(payload: Any, path: Any = None, *,
         "log_rows": len(log_rows),
         "claim_rows": len(claim_rows),
         "exported_at": float(now_s),
-        "max_log_id": doc["max_log_id"]}}
+        "max_log_id": doc["max_log_id"],
+        "build_sha": build_sha,
+        "build_identity_status": (
+            "configured" if build_sha else "unconfigured"),
+        "build_sha_match": bool(
+            expected_build_sha is not None
+            and build_sha == expected_build_sha),
+        "live_allowed": False, "green": False}}
 
 
 def operator_drop_board_snapshot(source_path: Any,
                                  path: Any = None, *,
-                                 now_s: Any = None) -> dict:
+                                 now_s: Any = None,
+                                 build_sha: Any = None,
+                                 expected_build_sha: Any = None) -> dict:
     """Operator drop: exported getboard file -> snapshot dest.
 
     No Muse-artifact fetch: the operator exports getboard
@@ -400,7 +458,9 @@ def operator_drop_board_snapshot(source_path: Any,
     except (ValueError, RecursionError):
         raise _bad("board_snapshot_source",
                    "source is not valid JSON")
-    return write_board_snapshot(payload, dest, now_s=now_s)
+    return write_board_snapshot(
+        payload, dest, now_s=now_s, build_sha=build_sha,
+        expected_build_sha=expected_build_sha)
 
 
 def bind_live_sources(roster: Any, *, board_log: Any = (),

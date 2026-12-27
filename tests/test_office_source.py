@@ -250,3 +250,57 @@ def test_operator_drop_garbage_refused_no_echo(tmp_path):
             assert exc.code == "bad_input"
         else:
             raise AssertionError("garbage clock accepted")
+
+
+def test_operator_drop_exact_build_live_tap(tmp_path):
+    from nomorals.agents.office_source import (
+        operator_drop_board_snapshot)
+    build = "b4a99ecd" + "0" * 32
+    src = tmp_path / "export.json"
+    src.write_text(json.dumps({"log": LOG, "claims": []}))
+    dest = tmp_path / "board.json"
+    written = operator_drop_board_snapshot(
+        str(src), str(dest), now_s=NOW, build_sha=build,
+        expected_build_sha=build)
+    assert written["provenance"]["build_sha"] == build
+    assert written["provenance"]["build_sha_match"] is True
+    assert written["provenance"]["live_allowed"] is False
+    assert written["provenance"]["green"] is False
+    out = load_board_snapshot(
+        str(dest), now_s=NOW, expected_build_sha=build)
+    assert out["findings"] == []
+    assert out["provenance"]["build_sha_match"] is True
+    # Wrong exact head named mismatch, never a match.
+    out = load_board_snapshot(
+        str(dest), now_s=NOW,
+        expected_build_sha="a" * 40)
+    assert "board_snapshot_build_mismatch" in [
+        f["finding"] for f in out["findings"]]
+    assert out["provenance"]["build_sha_match"] is False
+    # Prefix/garbage/secret demand refused, never echoed.
+    for kw in ({"build_sha": build[:8]},
+               {"expected_build_sha": build[:8]},
+               {"build_sha": "token=supersecretvalue"},
+               {"expected_build_sha": "junk"}):
+        try:
+            operator_drop_board_snapshot(
+                str(src), str(dest), now_s=NOW, **kw)
+        except OfficeTruthError as exc:
+            assert exc.code == "bad_input"
+            assert "supersecretvalue" not in exc.message
+            assert build[:8] not in exc.message
+        else:
+            raise AssertionError("prefix/garbage build accepted")
+    try:
+        load_board_snapshot(str(dest),
+                            expected_build_sha=build[:8])
+    except OfficeTruthError as exc:
+        assert exc.code == "bad_input"
+    else:
+        raise AssertionError("prefix expected accepted")
+    # Unstamped drop cannot pass an exact demand.
+    operator_drop_board_snapshot(str(src), str(dest), now_s=NOW)
+    out = load_board_snapshot(
+        str(dest), now_s=NOW, expected_build_sha=build)
+    assert "board_snapshot_build_unconfigured" in [
+        f["finding"] for f in out["findings"]]
