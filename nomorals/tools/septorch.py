@@ -2642,7 +2642,9 @@ def _ux_tap_heartbeat(store_path, bid, nonce, stop,
         except Exception:
             pass
 
-def _ux_tap_claim(store_path, bid, payload):
+def _ux_tap_claim(store_path, bid, payload, *, bound="",
+                  tapper="", params_player="",
+                  chat_key=None):
     """Atomically claim an ACTIVE button for one tap.
 
     Linearization point vs ux_deactivate: both take _LOCK +
@@ -2673,6 +2675,27 @@ def _ux_tap_claim(store_path, bid, payload):
             # Empty-chat legacy registration: retired on
             # every door, direct payload tap included.
             return None, "not_active"
+        # Authoritative bound checks, revalidated HERE under
+        # both locks on the same snapshot that claims: the
+        # tap/plan pre-checks read a snapshot that a link or
+        # unlink in another process can invalidate before the
+        # claim lands (alias pre-flock race). Once claimed,
+        # link/unlink refuse while any tapping entry exists,
+        # so identity cannot change under the execution.
+        if chat_key is not None and entry.get(
+                "host_chat") != _ux_chat_key(chat_key):
+            return None, "wrong_chat"
+        if bound or tapper or params_player:
+            if not bound or not tapper or _alias_resolved(
+                    store_path, bound, state) \
+                    != _alias_resolved(
+                        store_path, tapper, state):
+                return None, "actor_mismatch"
+            if params_player and _alias_resolved(
+                    store_path, params_player, state) \
+                    != _alias_resolved(
+                        store_path, bound, state):
+                return None, "actor_mismatch"
         if entry.get("state") == "tapping":
             if _ux_claim_fresh(entry, now):
                 return None, "in_progress"
@@ -2715,7 +2738,7 @@ def _ux_tap_release_inner(store_path, bid, nonce):
 
 
 def _ux_tap(player, actor, query, kind, op_id, store_path,
-            fetcher):
+            fetcher, chat_key=None):
     """Button tap: untrusted payload, revalidated server-side."""
     try:
         payload = json.loads(str(query or ""))
@@ -2752,7 +2775,9 @@ def _ux_tap(player, actor, query, kind, op_id, store_path,
     # deactivate TOCTOU: a deactivate that lands first
     # refuses this tap; a claim that lands first makes the
     # deactivate refuse this id until release.
-    _reg_state = _load(_store_path(store_path))
+    _reg_state = _locked_snapshot(store_path)
+    if _reg_state.get("_corrupt"):
+        return _err("store_corrupt", "septorch store corrupt")
     _entry = (_reg_state.get("ux_buttons", {}) or {}).get(
         str(payload.get("id") or ""))
     if not isinstance(_entry, dict) or _entry.get(
@@ -2761,24 +2786,35 @@ def _ux_tap(player, actor, query, kind, op_id, store_path,
         return _err("refused", "this card was not delivered — "
                     "tap a fresh card, nothing charged")
     return _ux_tap_execute(player, actor, payload, action,
-                           params, kind, store_path, fetcher)
+                           params, kind, store_path, fetcher,
+                           chat_key=chat_key)
 
 
 def _ux_tap_execute(player, actor, payload, action, params,
-                    kind, store_path, fetcher):
+                    kind, store_path, fetcher,
+                    chat_key=None):
     """Tap body; claim taken only after all validation, so
     cross-actor/dm_only/expired/tampered taps never claim
     (and never wedge) the owner's button."""
     bound = str(payload.get("actor") or "")
     tapper = actor or player
+    # One locked snapshot for every bound name: separate
+    # unlocked loads could resolve bound/tapper across a
+    # link change in another process (torn alias read).
+    # Fast path only; _ux_tap_claim revalidates authoritatively
+    # under both locks at the linearization point.
+    _snap = _locked_snapshot(store_path) if ":" in (
+        bound + tapper + str(params.get("player") or ""))         else None
+    if _snap is not None and _snap.get("_corrupt"):
+        return _err("store_corrupt", "septorch store corrupt")
     if not bound or not tapper or \
-            _alias_resolved(store_path, bound) \
-            != _alias_resolved(store_path, tapper):
+            _alias_resolved(store_path, bound, _snap) \
+            != _alias_resolved(store_path, tapper, _snap):
         return _err("refused", "this button is for the person "
                     "who started it")
     _pp = str(params.get("player") or "")
-    if _pp and _alias_resolved(store_path, _pp) \
-            != _alias_resolved(store_path, bound):
+    if _pp and _alias_resolved(store_path, _pp, _snap) \
+            != _alias_resolved(store_path, bound, _snap):
         return _err("refused", "button player does not match "
                     "the person it was issued to")
     # Privacy scope is the CURRENT host scope only: a group-issued
@@ -2865,7 +2901,9 @@ def _ux_tap_execute(player, actor, payload, action, params,
         # op_id can never mint a second execution.
         call["op_id"] = str(payload.get("id") or "")
     _bid = str(payload.get("id") or "")
-    _nonce, _why = _ux_tap_claim(store_path, _bid, payload)
+    _nonce, _why = _ux_tap_claim(
+        store_path, _bid, payload, bound=bound,
+        tapper=tapper, params_player=_pp, chat_key=chat_key)
     if _nonce is None:
         if _why == "in_progress":
             return {"ok": True, "action": "tap",
@@ -2874,6 +2912,13 @@ def _ux_tap_execute(player, actor, payload, action, params,
                             "handled — wait for it, do not "
                             "tap a fresh card",
                     "real_money": False}
+        if _why == "actor_mismatch":
+            return _err("refused", "this button is for the "
+                        "person who started it")
+        if _why == "wrong_chat":
+            return _err("refused", "this button belongs to "
+                        "another chat — tap the card where "
+                        "it was sent")
         if _why == "corrupt":
             return _err("store_corrupt", "septorch store "
                         "corrupt — named, not reset")
@@ -2927,12 +2972,77 @@ _LINK_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 
 def _resolve_alias(state, name):
     links = state.get("identity_links", {}) or {}
+    if not isinstance(links, dict):
+        return _canon(str(name or ""))
     key = _canon(str(name or ""))
     seen = set()
     while key in links and key not in seen:
         seen.add(key)
-        key = str(links[key].get("canonical", key))
+        link = links[key]
+        if not isinstance(link, dict) or not isinstance(
+                link.get("canonical"), str)                 or not link["canonical"]:
+            break  # malformed link: fail closed, never crash
+        key = link["canonical"]
     return key
+
+
+def _locked_snapshot(store_path):
+    """State read under _LOCK + the interprocess flock.
+
+    Pre-checks (tap registry gate, tap-host entry, plan bound
+    names, stateless alias resolution) must not read torn
+    state across another process's link/unlink/save: an
+    unlocked _load can observe a half-replaced store or
+    resolve two names across an identity change. The snapshot
+    is still only a fast path where a later linearization
+    point exists (tap claim, plan registration); those
+    revalidate on their own in-flock snapshot. If this thread
+    already holds the store flock, load directly — flock on a
+    second fd would self-deadlock.
+    """
+    path = _store_path(store_path)
+    held = getattr(_HELD_LOCKS, "stack", [])
+    for lp, dev, ino in held:
+        if lp == str(path) + ".lock":
+            try:
+                st = Path(lp).stat()
+            except OSError:
+                st = None
+            if st is not None and (st.st_dev, st.st_ino)                     == (dev, ino):
+                return _load(path)
+            # Held lock was unlinked/replaced mid-hold: our
+            # flock sits on an orphan inode and a new holder
+            # may own the live lock — queue on it below
+            # instead of reading unlocked.
+            break
+    # Flock only, never _LOCK: writers hold the flock for
+    # every RMW, and holding the global thread lock while
+    # queued on flock wedged every other door in-process
+    # (even other stores) behind one hung holder.
+    with _store_lock(path):
+        return _load(path)
+
+
+def _store_err(exc):
+    """Named store refusal as an err dict, never a raise.
+
+    Host doors (ux_host_plan/ux_activation) and the septorch
+    dispatch wrapper map _StorePathError here: direct host
+    callers previously got raises from lock/save (planted lock
+    symlink, hardlinked store, lock lost mid-hold) instead of
+    the err-dict contract every other door returns, and
+    send_ux_card crashed instead of plain-fallback sending.
+    Kind is closed-vocab; anything unrecognised collapses to
+    store_refused, message preserved.
+    """
+    msg = str(exc)
+    kind = msg.split(":", 1)[0].strip()
+    if kind not in ("store_path_unresolvable",
+                    "store_lock_unavailable",
+                    "store_lock_refused", "store_lock_lost",
+                    "store_hardlinked", "store_refused"):
+        kind = "store_refused"
+    return {**_err(kind, msg), "live": False}
 
 
 def _alias_resolved(store_path, name, state=None):
@@ -2942,12 +3052,19 @@ def _alias_resolved(store_path, name, state=None):
     they resolve here: a linked ``platform:sender`` actor taps a
     card issued to the legacy record (and vice versa) instead of
     refusing as cross-actor. Unlinked names pass through canon.
+    Stateless calls read a locked snapshot; callers checking
+    several names pass one snapshot so they resolve together.
     """
     if not name:
         return ""
     if state is None:
+        if ":" not in str(name):
+            # Links are keyed by host actor (platform:sender);
+            # a legacy name never resolves elsewhere, so no
+            # store read (and no flock) is needed.
+            return _canon(str(name))
         try:
-            state = _load(_store_path(store_path))
+            state = _locked_snapshot(store_path)
         except Exception:
             return _canon(str(name))
     if state.get("_corrupt"):
@@ -3400,6 +3517,19 @@ def _ux_plan(player, actor, query, surface, scope,
     if not isinstance(buttons, list) or len(buttons) > 8:
         return _err("bad_input", "buttons must be a list of <=8")
     _seen_ids = set()
+    # Snapshot only when alias resolution can actually move a
+    # name (a colon host actor among bound/who/params): a
+    # plain/no-colon dry plan must not flock or create the
+    # lock file on a read.
+    _needs_alias = bool(buttons) and any(
+        ":" in str(who or "") or ":" in str(
+            (b.get("payload") or {}).get("actor") or "")
+        or ":" in str(((b.get("payload") or {}).get(
+            "params") or {}).get("player") or "")
+        for b in buttons if isinstance(b, dict))
+    _snap = _locked_snapshot(store_path)         if _needs_alias else None
+    if _snap is not None and _snap.get("_corrupt"):
+        return _err("store_corrupt", "septorch store corrupt")
     for b in buttons:
         if not isinstance(b, dict) or not isinstance(
                 b.get("payload"), dict) or not b.get("id"):
@@ -3409,8 +3539,8 @@ def _ux_plan(player, actor, query, surface, scope,
         _act = str(_pl.get("action") or "").strip().lower()
         _params = _pl.get("params")
         if not bound or not who or _alias_resolved(
-                store_path, bound) != _alias_resolved(
-                    store_path, who):
+                store_path, bound, _snap) != _alias_resolved(
+                    store_path, who, _snap):
             return _err("refused", "button actor does not match "
                         "the person this plan is for")
         if _act not in SEPTORCH_ACTIONS or _act in \
@@ -3419,8 +3549,8 @@ def _ux_plan(player, actor, query, surface, scope,
             return _err("bad_input", "button action/params "
                         "refused — tap a fresh card")
         _pp = str(_params.get("player") or "")
-        if _pp and _alias_resolved(store_path, _pp) \
-                != _alias_resolved(store_path, bound):
+        if _pp and _alias_resolved(store_path, _pp, _snap) \
+                != _alias_resolved(store_path, bound, _snap):
             return _err("refused", "button player does not match "
                         "the person it was issued to")
         _body = {"action": _act, "params": _params,
@@ -3479,6 +3609,29 @@ def _ux_plan(player, actor, query, surface, scope,
             state = _load(path)
             if state.get("_corrupt"):
                 return _err("store_corrupt", "septorch store corrupt")
+            # Authoritative bound recheck on THIS snapshot,
+            # before any sweep/quota/registration mutation:
+            # the pre-check snapshot can be invalidated by a
+            # link/unlink landing before this flock (alias
+            # pre-flock race) — registering then would bind
+            # buttons to a person the plan is no longer for.
+            for _b in _reg_buttons:
+                _pl2 = _b["payload"]
+                _bound2 = str(_pl2.get("actor") or "")
+                _pp2 = str((_pl2.get("params") or {}).get(
+                    "player") or "")
+                if not _bound2 or not who or _alias_resolved(
+                        store_path, _bound2, state) \
+                        != _alias_resolved(
+                            store_path, who, state) or (
+                        _pp2 and _alias_resolved(
+                            store_path, _pp2, state)
+                        != _alias_resolved(
+                            store_path, _bound2, state)):
+                    return _err(
+                        "refused", "button actor does not "
+                        "match the person this plan is for — "
+                        "nothing registered")
             reg = state.setdefault("ux_buttons", {})
             if not isinstance(reg, dict):
                 reg = {}
@@ -3518,7 +3671,7 @@ def _ux_plan(player, actor, query, surface, scope,
                                   if isinstance(
                                       v.get("payload"), dict)
                                   else {}).get(
-                                     "actor") or ""))
+                                     "actor") or ""), state)
                          == _alias_resolved(store_path, who, state)]
                 if len(_mine) + len(_new_ids) \
                         > UX_PENDING_PER_ACTOR:
@@ -3537,9 +3690,10 @@ def _ux_plan(player, actor, query, surface, scope,
                                         if isinstance(
                                             v.get("payload"),
                                             dict) else {}
-                                        ).get("actor") or ""))
+                                        ).get("actor") or ""),
+                                   state)
                                == _alias_resolved(
-                                   store_path, who)]
+                                   store_path, who, state)]
                 if len(_mine_total) + len(_new_ids) > UX_TOTAL_PER_ACTOR:
                     return _err(
                         "refused", "card quota for this person "
@@ -3728,7 +3882,7 @@ def _ux_tap_host(player, actor, query, kind, scope, op_id,
     bid = str(query or "").strip()
     if not bid or len(bid) > 128 or _SECRET.search(bid):
         return _err("bad_input", "button id required")
-    state = _load(_store_path(store_path))
+    state = _locked_snapshot(store_path)
     if state.get("_corrupt"):
         return _err("store_corrupt", "septorch store corrupt")
     entry = (state.get("ux_buttons", {}) or {}).get(bid)
@@ -3762,7 +3916,8 @@ def _ux_tap_host(player, actor, query, kind, scope, op_id,
     # is the linearization point (in_progress / stale reclaim).
     out = _ux_tap(player, actor, json.dumps(entry["payload"]),
                   scope or entry.get("scope") or kind,
-                  op_id, store_path, fetcher)
+                  op_id, store_path, fetcher,
+                  chat_key=chat_key)
     return {**out, "action": "ux_tap_host", "button_id": bid,
             "consumer": "registered-id lookup, payload never "
                         "rode the callback",
@@ -3878,19 +4033,39 @@ def ux_activation(player, actor, query, store_path="",
                   chat_key="", *, activate):
     """Host-internal phase-two door. NOT a septorch action:
     absent from SEPTORCH_ACTIONS/dispatch/tool schema, callable
-    only by host code (ux_host) holding the plan token."""
-    return _ux_activation(player, actor, query, store_path,
-                          chat_key=chat_key, activate=activate)
+    only by host code (ux_host) holding the plan token.
+    Direct host callers get the same preflight + err-dict
+    contract as dispatch: unsafe store shapes refuse by name
+    here instead of raising from lock/save."""
+    _pinned, _pre_err = _store_preflight(store_path)
+    if _pre_err is not None:
+        return {**_pre_err, "live": False}
+    try:
+        return _ux_activation(player, actor, query, _pinned,
+                              chat_key=chat_key,
+                              activate=activate)
+    except _StorePathError as exc:
+        return _store_err(exc)
 
 
 def ux_host_plan(player, actor, query, surface, scope,
                  store_path, chat_key=""):
     """Host-internal plan door: the ONLY caller that receives
     activation_token. NOT a septorch action; absent from
-    SEPTORCH_ACTIONS/dispatch/tool schema."""
-    return _ux_plan(player, actor, query, surface, scope,
-                    _host_token=True, store_path=store_path,
-                    chat_key=chat_key)
+    SEPTORCH_ACTIONS/dispatch/tool schema. Direct host
+    callers get dispatch preflight + err dicts: unsafe
+    store shapes refuse by name, never raise into
+    send_ux_card (which plain-fallback sends on refusal)."""
+    _pinned, _pre_err = _store_preflight(store_path)
+    if _pre_err is not None:
+        return {**_pre_err, "live": False}
+    try:
+        return _ux_plan(player, actor, query, surface, scope,
+                        _host_token=True,
+                        store_path=_pinned,
+                        chat_key=chat_key)
+    except _StorePathError as exc:
+        return _store_err(exc)
 
 
 def septorch_is_write(action: str) -> bool:
@@ -3966,6 +4141,9 @@ def _store_preflight(store_path):
     exclude across hosts; multi-host shared store unsupported),
     absent fcntl. FUSE named residual: flock semantics vary.
     """
+    if store_path and not isinstance(store_path, str):
+        return None, _err("bad_input",
+                          "store_path must be text")
     try:
         import fcntl  # noqa: F401
     except ImportError:
@@ -5698,7 +5876,8 @@ def _shop_price(state: dict[str, Any], slug: str) -> int:
 
 # ---------------------------------------------------------------- core
 
-def septorch(action: str = "status", *, player: str = "",
+def _septorch_dispatch(action: str = "status", *,
+                       player: str = "",
              target: str = "", symbol: str = "", amount: Any = 0,
              qty: Any = 0, leverage: Any = 1, item: str = "",
              country: str = "", op_id: str = "", actor: str = "",
@@ -5803,7 +5982,7 @@ def septorch(action: str = "status", *, player: str = "",
                       "cbn"):
         _pinned_store, _pre_err = _store_preflight(store_path)
         if _pre_err is not None:
-            return _pre_err
+            return {**_pre_err, "live": False}
         store_path = _pinned_store
     if action == "next_actions":
         with _LOCK:
@@ -5854,17 +6033,31 @@ def septorch(action: str = "status", *, player: str = "",
                     "rows": rows[:8],
                     "next": rows[0]["action"] if rows else "help",
                     "real_money": False}
+    _orig_identity = (player, actor, target)
     if not action.startswith("link_") and action not in (
-            "ux_plan", "ux_tap_host", "tap"):
+            "ux_plan", "ux_tap_host", "tap",
+            # Store-independent reads: a colon name must not
+            # flock (or create the lock file) for catalog/
+            # market/quote data that never touches the store.
+            "catalog", "market", "quotes", "quote", "cbn"):
         # Linked host actor acts as the canonical record on EVERY
         # door (shop_quote/units/unit_quote return before the
         # main alias block below).
-        if ":" in str(player or ""):
-            player = _alias_resolved(store_path, player)
-        if ":" in str(actor or ""):
-            actor = _alias_resolved(store_path, actor)
-        if ":" in str(target or ""):
-            target = _alias_resolved(store_path, target)
+        if ":" in str(player or "") or ":" in str(
+                actor or "") or ":" in str(target or ""):
+            # One locked snapshot: player/actor/target must
+            # resolve against the same identity state, not
+            # three loads torn across a link/unlink.
+            _asnap = _locked_snapshot(store_path)
+            if ":" in str(player or ""):
+                player = _alias_resolved(
+                    store_path, player, _asnap)
+            if ":" in str(actor or ""):
+                actor = _alias_resolved(
+                    store_path, actor, _asnap)
+            if ":" in str(target or ""):
+                target = _alias_resolved(
+                    store_path, target, _asnap)
     if action in ("shops", "browse"):
         with _LOCK:
             state = _load(_store_path(store_path))
@@ -6341,14 +6534,23 @@ def septorch(action: str = "status", *, player: str = "",
         return _link_restamp(player, actor, _scope, op_id,
                              store_path)
     if action == "tap":
-        return _ux_tap(player, actor, query, kind, op_id,
-                       store_path, fetcher)
+        # Payload door: actor-bound + exactly-once, chat
+        # binding enforced when the caller supplies chat_key
+        # (explicit empty refuses at claim); chat binding as
+        # a host property lives on ux_tap_host, which always
+        # supplies it. Absent chat_key = caller asserts the
+        # chat context (named design, not a silent bypass).
+        return _ux_tap(
+            player, actor, query, kind, op_id, store_path,
+            fetcher,
+            chat_key=(str(_kw.get("chat_key") or "")
+                      if "chat_key" in _kw else None))
     # Identity bridge alias resolution: a linked host actor acts
     # as the canonical legacy record; target aliases resolve too
     # so predation lands on the same record. No store rewrite.
     if player or actor or target:
         try:
-            _st = _load(_store_path(store_path))
+            _st = _locked_snapshot(store_path)
             if not _st.get("_corrupt") and _st.get("identity_links"):
                 if player:
                     player = _resolve_alias(_st, player)
@@ -6377,6 +6579,19 @@ def septorch(action: str = "status", *, player: str = "",
         if state.get("_corrupt"):
             return _err("store_corrupt",
                         "Devon economy store corrupt — named, not reset")
+        # Identity linearization: player/actor/target were
+        # alias-resolved on a snapshot before this flock; a
+        # link/unlink landing in between must not let a
+        # now-unlinked host actor write as the canonical
+        # record (or a newly linked one write as itself).
+        # Recheck on THIS state, refuse retryable by name.
+        for _orig, _cur in zip(_orig_identity,
+                               (player, actor, target)):
+            if ":" in str(_orig or "") and _resolve_alias(
+                    state, _orig) != _canon(str(_cur or "")):
+                return _err(
+                    "refused", "identity link changed while "
+                    "this was queued — retry, nothing charged")
         _rolled = _roll_season(state)
         if _rolled or _lazy_all(state):
             _save(path, state)
@@ -9948,6 +10163,39 @@ def septorch(action: str = "status", *, player: str = "",
             return finish({"target": tkey, **outcome},
                           {"outcome": outcome})
     return _err("bad_input", f"unhandled action {action}")
+
+
+def septorch(action: str = "status", *, player: str = "",
+             target: str = "", symbol: str = "", amount: Any = 0,
+             qty: Any = 0, leverage: Any = 1, item: str = "",
+             country: str = "", op_id: str = "", actor: str = "",
+             query: str = "", page: Any = 1, limit: Any = 20,
+             kind: str = "", symbols: Any = "", clan: str = "",
+             hours: Any = 24, setting: str = "",
+             fill_slots: Any = 0,
+             value: Any = None, sort: str = "name",
+             store_path: str = "", fetcher: Any = None,
+             **_kw: Any) -> dict[str, Any]:
+    """Dispatch door: named store refusals are err dicts.
+
+    Preflight maps unsafe shapes up front, but a lock planted
+    or a store hardlinked between preflight and save, or a
+    lock replaced mid-hold, raised _StorePathError out of
+    dispatch into callers expecting the err-dict contract.
+    Only that named class maps; real bugs still raise.
+    """
+    try:
+        return _septorch_dispatch(
+            action, player=player, target=target,
+            symbol=symbol, amount=amount, qty=qty,
+            leverage=leverage, item=item, country=country,
+            op_id=op_id, actor=actor, query=query, page=page,
+            limit=limit, kind=kind, symbols=symbols, clan=clan,
+            hours=hours, setting=setting,
+            fill_slots=fill_slots, value=value, sort=sort,
+            store_path=store_path, fetcher=fetcher, **_kw)
+    except _StorePathError as exc:
+        return _store_err(exc)
 
 
 def septorch_query(action: str = "status", **kw: Any) -> dict[str, Any]:
