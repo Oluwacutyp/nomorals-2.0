@@ -43,7 +43,8 @@ WEBNAV_VERBS = (
     "observe", "tree", "extract", "find", "click", "fill", "select",
     "check", "uncheck", "submit", "press", "hover", "scroll", "wait",
     "eval", "js", "back", "forward", "reload", "box", "point", "clicky",
-    "ground", "snap", "clicky-a11y",
+    "ground", "snap", "clicky-a11y", "point-as", "points",
+    "handoff", "release-point",
 )
 
 #: Roles ``find`` / ``click`` / ``fill`` recognise as a leading word,
@@ -136,6 +137,10 @@ def parse_webnav_steps(words: list[str]) -> list[dict[str, Any]]:
         ground [role] <name...>     (exact a11y name, point only)
         clicky-a11y [role] <name...> (exact grounding + gated click)
         snap <x> <y>                (raw point -> a11y box, point only)
+        point-as <agent> <ref>      (per-agent point + claim, no actuation)
+        points                      (list live per-agent points/claims)
+        handoff <from> <to> <ref>   (holder-only claim transfer)
+        release-point <agent> <ref> (holder-only claim release)
 
     A bare word that is not a verb ends parsing with an ``unknown``
     step (the runner reports it instead of guessing).
@@ -221,6 +226,27 @@ def parse_webnav_steps(words: list[str]) -> list[dict[str, Any]]:
             role, name = _split_role_name(rest)
             action = "ground" if verb == "ground" else "clicky_a11y"
             steps.append({"action": action, "role": role, "name": name})
+        elif verb == "point-as":
+            agent = words[i] if i < len(words) else ""
+            ref = words[i + 1] if i + 1 < len(words) else ""
+            i += min(2, len(words) - i)
+            steps.append({"action": "point_as", "agent": agent,
+                          "target": ref})
+        elif verb == "points":
+            steps.append({"action": "points"})
+        elif verb in ("handoff", "release-point"):
+            rest = words[i:i + 3]
+            i += len(rest)
+            if verb == "handoff":
+                steps.append({"action": "handoff",
+                              "agent": rest[0] if rest else "",
+                              "to_agent": rest[1] if len(rest) > 1 else "",
+                              "target": rest[2] if len(rest) > 2 else ""})
+            else:
+                steps.append({"action": "release_point",
+                              "agent": rest[0] if rest else "",
+                              "target": rest[1] if len(rest) > 1 else ""})
+                i -= 1 if len(rest) == 3 else 0
         elif verb == "snap":
             coords = words[i:i + 2]
             i += len(coords)
@@ -290,6 +316,7 @@ def webnav_run(url: str, steps: list[dict[str, Any]] | None = None, *,
 
     steps = list(steps or [{"action": "observe"}])
     done: list[dict[str, Any]] = []
+    point_claims: Any = None
     driver: Any = None
     try:
         driver = DomDriver(
@@ -358,16 +385,37 @@ def webnav_run(url: str, steps: list[dict[str, Any]] | None = None, *,
                 elif action == "box":
                     out = {"ok": True,
                            **driver.box_for_ref(str(step.get("target") or ""))}
-                elif action in ("point", "clicky_click", "ground",
-                                "snap", "clicky_a11y"):
+                elif action in ("points", "handoff", "release_point"):
+                    from ..browser.dom_clicky import PointClaims
+                    if point_claims is None:
+                        point_claims = PointClaims()
+                    if action == "points":
+                        out = point_claims.list()
+                    elif action == "handoff":
+                        out = point_claims.handoff(
+                            step.get("agent"), step.get("to_agent"),
+                            step.get("target"))
+                    else:
+                        out = point_claims.release(
+                            step.get("agent"), step.get("target"))
+                elif action in ("point", "point_as", "clicky_click",
+                                "ground", "snap", "clicky_a11y"):
                     from ..browser.dom_clicky import (
-                        click_a11y_gated, click_ref_gated,
-                        point_at_a11y, point_at_ref, snap_point_to_a11y)
+                        PointClaims, click_a11y_gated, click_ref_gated,
+                        point_at_a11y, point_at_ref, point_at_ref_as,
+                        snap_point_to_a11y)
                     page = driver._raw_page()
                     vp = getattr(page, "viewport_size", None)
                     if action == "point":
                         out = point_at_ref(
                             driver, str(step.get("target") or ""),
+                            viewport=vp)
+                    elif action == "point_as":
+                        if point_claims is None:
+                            point_claims = PointClaims()
+                        out = point_at_ref_as(
+                            driver, str(step.get("target") or ""),
+                            step.get("agent"), point_claims,
                             viewport=vp)
                     elif action == "ground":
                         out = point_at_a11y(
@@ -472,9 +520,18 @@ def _step_text(entry: dict[str, Any]) -> str:
                     f"'{step.get('name')}' on this page")
         return (f"  ✓ find: {found.get('role')} "
                 f"'{found.get('name')}' [{found.get('ref')}]")
-    if action in ("point", "ground", "snap"):
-        return (f"  ✓ {action} {entry.get('point_tag', '')} "
+    if action in ("point", "point_as", "ground", "snap"):
+        who = f" {entry['agent']}" if entry.get("agent") else ""
+        return (f"  ✓ {action}{who} {entry.get('point_tag', '')} "
                 f"{entry.get('rect_tag', '')}").rstrip()
+    if action == "points":
+        pts = entry.get("points") or []
+        listing = ", ".join(f"{pt.get('agent')}->{pt.get('ref')}"
+                            for pt in pts) or "none"
+        return f"  ✓ points: {listing}"
+    if action in ("handoff", "release_point"):
+        return (f"  ✓ {action} {entry.get('agent', '')} "
+                f"{entry.get('ref') or entry.get('released', '')}").rstrip()
     if action in ("clicky_click", "clicky_a11y"):
         return (f"  ✓ clicky {entry.get('x')},{entry.get('y')} "
                 f"verified={entry.get('verified')} "

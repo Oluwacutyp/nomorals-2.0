@@ -16,12 +16,13 @@ from __future__ import annotations
 
 import hashlib
 import math
+import time
 import re
 from typing import Any, Callable
 
 __all__ = ["point_at_ref", "click_ref_gated", "DomClickyError",
            "ground_a11y", "point_at_a11y", "click_a11y_gated",
-           "snap_point_to_a11y"]
+           "snap_point_to_a11y", "PointClaims", "point_at_ref_as"]
 
 
 class DomClickyError(ValueError):
@@ -433,3 +434,163 @@ def snap_point_to_a11y(driver: Any, x: Any, y: Any, *,
             **_overlay(summary["ref"], box, _label(label),
                        _viewport(driver, viewport))}
 
+
+
+_AGENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+
+
+def _agent(raw: Any, field: str = "agent") -> str:
+    if not isinstance(raw, str) or not _AGENT_RE.match(raw.strip()):
+        raise DomClickyError(field)
+    return raw.strip()
+
+
+class PointClaims:
+    """Per-agent pointing namespace: identity, claim, handoff, expiry.
+
+    Pointing used to be single-agent last-write-wins: a second agent's
+    point silently replaced the first, unnamed. Here each agent owns
+    its own point slot (slots coexist), a ref is claimed by one agent
+    at a time, handoff is holder-only, and a claim past its TTL is
+    expired by name -- never silently reused or stolen. Pointing
+    still actuates nothing; the gated click verbs are unchanged.
+    """
+
+    def __init__(self, ttl_s: Any = 120.0) -> None:
+        if (isinstance(ttl_s, bool)
+                or not isinstance(ttl_s, (int, float))
+                or not math.isfinite(ttl_s)
+                or not 1 <= ttl_s <= 3600):
+            raise DomClickyError("ttl_s")
+        self.ttl_s = float(ttl_s)
+        self._slots: dict[str, dict[str, Any]] = {}
+        self._claims: dict[str, dict[str, Any]] = {}
+
+    def _now(self, now: Any) -> float:
+        if now is None:
+            return time.monotonic()
+        if (isinstance(now, bool)
+                or not isinstance(now, (int, float))
+                or not math.isfinite(now)):
+            raise DomClickyError("now")
+        return float(now)
+
+    def _prune(self, now: float) -> list[dict[str, Any]]:
+        expired = []
+        for ref, claim in list(self._claims.items()):
+            if claim["expires_at"] <= now:
+                expired.append({"ref": ref, "agent": claim["agent"],
+                                "code": "claim_expired"})
+                del self._claims[ref]
+                slot = self._slots.get(claim["agent"])
+                if slot is not None and slot.get("ref") == ref:
+                    del self._slots[claim["agent"]]
+        return expired
+
+    def point(self, agent: Any, overlay: Any, *,
+              now: Any = None) -> dict[str, Any]:
+        """Register an overlay as ``agent``'s point + claim its ref."""
+        agent = _agent(agent)
+        if not isinstance(overlay, dict):
+            raise DomClickyError("overlay")
+        ref = _ref(overlay.get("ref"))
+        moment = self._now(now)
+        expired = self._prune(moment)
+        holder = self._claims.get(ref)
+        if holder is not None and holder["agent"] != agent:
+            return {"ok": False, "refused": True,
+                    "code": "point_claimed", "ref": ref,
+                    "holder": holder["agent"], "actuated": False,
+                    "error": "ref is claimed by another agent; "
+                             "handoff or expiry first, never stolen"}
+        record = {"agent": agent, "ref": ref,
+                  "label": _label(overlay.get("label")),
+                  "point_tag": str(overlay.get("point_tag") or ""),
+                  "rect_tag": str(overlay.get("rect_tag") or ""),
+                  "box": overlay.get("box"),
+                  "claimed_at": moment,
+                  "expires_at": moment + self.ttl_s,
+                  "actuated": False}
+        self._slots[agent] = record
+        self._claims[ref] = {"agent": agent,
+                             "expires_at": record["expires_at"]}
+        out = {"ok": True, **record, "expired": expired}
+        return out
+
+    def handoff(self, agent: Any, to_agent: Any, ref: Any, *,
+                now: Any = None) -> dict[str, Any]:
+        """Transfer a claim; holder-only, stale claims refused named."""
+        agent = _agent(agent)
+        to_agent = _agent(to_agent, "to_agent")
+        ref = _ref(ref)
+        moment = self._now(now)
+        expired = self._prune(moment)
+        claim = self._claims.get(ref)
+        if claim is None:
+            code = ("stale_claim" if any(e["ref"] == ref
+                                         for e in expired)
+                    else "no_claim")
+            return {"ok": False, "refused": True, "code": code,
+                    "ref": ref, "actuated": False,
+                    "error": "no live claim to hand off; re-point first"}
+        if claim["agent"] != agent:
+            return {"ok": False, "refused": True, "code": "not_holder",
+                    "ref": ref, "holder": claim["agent"],
+                    "actuated": False,
+                    "error": "only the claim holder can hand off"}
+        record = dict(self._slots.get(agent) or {"ref": ref})
+        record.update({"agent": to_agent,
+                       "claimed_at": moment,
+                       "expires_at": moment + self.ttl_s,
+                       "handed_off_from": agent, "actuated": False})
+        if (self._slots.get(agent) or {}).get("ref") == ref:
+            del self._slots[agent]
+        self._slots[to_agent] = record
+        self._claims[ref] = {"agent": to_agent,
+                             "expires_at": record["expires_at"]}
+        return {"ok": True, **record, "expired": expired}
+
+    def release(self, agent: Any, ref: Any, *,
+                now: Any = None) -> dict[str, Any]:
+        agent = _agent(agent)
+        ref = _ref(ref)
+        expired = self._prune(self._now(now))
+        claim = self._claims.get(ref)
+        if claim is None:
+            return {"ok": False, "refused": True, "code": "no_claim",
+                    "ref": ref, "actuated": False, "expired": expired,
+                    "error": "no live claim to release"}
+        if claim["agent"] != agent:
+            return {"ok": False, "refused": True, "code": "not_holder",
+                    "ref": ref, "holder": claim["agent"],
+                    "actuated": False,
+                    "error": "only the claim holder can release"}
+        del self._claims[ref]
+        if (self._slots.get(agent) or {}).get("ref") == ref:
+            del self._slots[agent]
+        return {"ok": True, "released": ref, "agent": agent,
+                "actuated": False, "expired": expired}
+
+    def list(self, *, now: Any = None) -> dict[str, Any]:
+        moment = self._now(now)
+        expired = self._prune(moment)
+        points = []
+        for agent in sorted(self._slots):
+            record = dict(self._slots[agent])
+            record["expires_in_s"] = round(
+                record["expires_at"] - moment, 3)
+            points.append(record)
+        return {"ok": True, "points": points, "expired": expired,
+                "actuated": False}
+
+
+def point_at_ref_as(driver: Any, ref: str, agent: Any,
+                    claims: PointClaims, *, label: str = "",
+                    viewport: Any = None,
+                    now: Any = None) -> dict[str, Any]:
+    """Point at a ref as a named agent; claims it, actuates nothing."""
+    if not isinstance(claims, PointClaims):
+        raise DomClickyError("claims")
+    _agent(agent)
+    overlay = point_at_ref(driver, ref, label=label, viewport=viewport)
+    return claims.point(agent, overlay, now=now)

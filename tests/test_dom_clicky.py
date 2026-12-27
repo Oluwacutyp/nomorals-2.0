@@ -230,3 +230,70 @@ def test_webnav_ground_snap_clicky_a11y_parse():
                       "name": "Buy now"}]
     bad = parse_webnav_steps(["snap", "left", "100"])
     assert bad[0]["action"] == "unknown"
+
+
+def test_multi_agent_points_coexist_and_claim_refused():
+    from nomorals.browser.dom_clicky import PointClaims, point_at_ref_as
+    d, claims = FakeDriver(), PointClaims(ttl_s=60)
+    a = point_at_ref_as(d, "ref:e3", "merlin", claims, now=100.0)
+    assert a["ok"] and a["agent"] == "merlin" and d.clicks == []
+    b = point_at_ref_as(d, "ref:e3", "vrede", claims, now=101.0)
+    assert b["code"] == "point_claimed" and b["holder"] == "merlin"
+    assert b["actuated"] is False and d.clicks == []
+    # a different ref coexists in vrede's own slot, merlin's stands
+    claims.point("vrede", {"ref": "ref:e9", "point_tag": "[POINT:0,0]"},
+                 now=102.0)
+    listing = claims.list(now=103.0)
+    assert [(p["agent"], p["ref"]) for p in listing["points"]] == [
+        ("merlin", "ref:e3"), ("vrede", "ref:e9")]
+
+
+def test_handoff_holder_only_and_release():
+    from nomorals.browser.dom_clicky import PointClaims
+    claims = PointClaims(ttl_s=60)
+    claims.point("merlin", {"ref": "ref:e3"}, now=0.0)
+    assert claims.handoff("vrede", "anu", "ref:e3",
+                          now=1.0)["code"] == "not_holder"
+    out = claims.handoff("merlin", "anu", "ref:e3", now=2.0)
+    assert out["ok"] and out["agent"] == "anu"
+    assert out["handed_off_from"] == "merlin"
+    assert claims.release("merlin", "ref:e3",
+                          now=3.0)["code"] == "not_holder"
+    assert claims.release("anu", "ref:e3", now=3.0)["ok"]
+    assert claims.list(now=3.0)["points"] == []
+
+
+def test_stale_claim_expires_named_never_stolen_silently():
+    from nomorals.browser.dom_clicky import PointClaims
+    claims = PointClaims(ttl_s=10)
+    claims.point("merlin", {"ref": "ref:e3"}, now=0.0)
+    stale = claims.handoff("merlin", "anu", "ref:e3", now=11.0)
+    assert stale["code"] == "stale_claim"
+    out = claims.point("vrede", {"ref": "ref:e3"}, now=12.0)
+    assert out["ok"] and out["agent"] == "vrede"
+
+
+def test_point_claims_garbage_bad_input_no_echo():
+    from nomorals.browser.dom_clicky import PointClaims
+    for call in (lambda: PointClaims(ttl_s=0),
+                 lambda: PointClaims().point("bad agent!", {"ref": "r"}),
+                 lambda: PointClaims().point("merlin", "nope"),
+                 lambda: PointClaims().handoff("merlin", "", "ref:e3")):
+        with pytest.raises(DomClickyError) as exc:
+            call()
+        assert exc.value.code == "bad_input"
+        assert "bad agent" not in str(exc.value)
+
+
+def test_webnav_multi_agent_parse():
+    steps = parse_webnav_steps(
+        ["point-as", "merlin", "ref:e3", "points",
+         "handoff", "merlin", "anu", "ref:e3",
+         "release-point", "anu", "ref:e3"])
+    assert steps == [
+        {"action": "point_as", "agent": "merlin", "target": "ref:e3"},
+        {"action": "points"},
+        {"action": "handoff", "agent": "merlin", "to_agent": "anu",
+         "target": "ref:e3"},
+        {"action": "release_point", "agent": "anu",
+         "target": "ref:e3"}]
