@@ -36,6 +36,23 @@ Honesty rules, load-bearing:
   owner-only and require ``confirm=True``; no token => refused by
   name, never a fixture success. Test transports are labelled
   ``transport="fixture"`` on every receipt.
+* Each user is learned, never hardcoded: no name, timezone,
+  pronoun, preference, or connector is assumed for anyone.
+  ``onboard`` asks what is missing and learns answers as
+  identity facts in that user's own namespace
+  (``u_<sha256(owner)[:16]>`` — store/ops/receipts keyed by
+  namespace, not raw owner string); ``learn`` supersedes the
+  current fact for a field (graph, not timestamp; history on
+  ask), so contradictory facts for two users — or a correction
+  for one — never bleed across namespaces. Identity is
+  DM-private by default; group scope sees only facts explicitly
+  shared to group, and connector account labels never leave DM.
+  Connectors are per-user records (name, present boolean,
+  account label, scopes — credential value never accepted,
+  never stored, stays off-Sprite); a GitHub write needs THIS
+  user's github connector present plus confirm plus the
+  injected credential, so one user's connector never
+  authorizes another user's write.
 * Daily life is hers: tasks, reminders with due state, and a brief
   that assembles due/overdue, recent memory, and GitHub state —
   each leg named present or down, never silently skipped.
@@ -108,11 +125,12 @@ DEVON_AGENT_ACTIONS = (
     "profile", "task_add", "task_done", "tasks", "remind",
     "daily", "tools", "github_issues", "github_issue_create",
     "github_comment", "sprite", "heartbeat", "verify",
+    "onboard", "learn", "connectors", "connector_set",
 )
 _WRITE_ACTIONS = frozenset({
     "chat", "remember", "forget", "task_add", "task_done",
     "remind", "github_issue_create", "github_comment",
-    "heartbeat",
+    "heartbeat", "onboard", "learn", "connector_set",
 })
 _SECRET_RE = re.compile(
     r"(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
@@ -138,6 +156,13 @@ _CAPABILITIES = {
     "sprite": "living-on-Sprite status: runtime, persistence, "
               "connector presence (booleans only)",
     "verify": "hash-chained receipt verification over every write",
+    "onboarding": "each user learned, never hardcoded: onboard "
+                  "asks what is missing, learn supersedes the "
+                  "current identity fact per field, per-user "
+                  "namespace isolation, DM-private by default",
+    "connectors": "per-user connector records (present boolean, "
+                  "account label, scopes; credential never "
+                  "accepted/stored, stays off-Sprite)",
 }
 
 
@@ -184,10 +209,92 @@ def _save(path: Path, data: dict[str, Any]) -> None:
     os.replace(tmp, path)
 
 
+def _namespace(owner: str) -> str:
+    """Per-user isolation namespace: store/ops/receipts key by
+    this hash, never the raw owner string, so owner strings with
+    separators cannot collide and receipts do not carry names."""
+    return "u_" + _sha(str(owner).encode())[:16]
+
+
+_IDENTITY_FIELDS = (
+    "display_name", "call_me", "pronouns", "timezone",
+    "language", "location", "occupation")
+_FIELD_RE = re.compile(r"^[a-z][a-z0-9_.-]{0,63}$")
+_CONNECTOR_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+_SECRET_FIELD_RE = re.compile(
+    r"(password|secret|token|api[_-]?key|credential|private[_-]?key)")
+
+
 def _owner(data: dict[str, Any], owner: str) -> dict[str, Any]:
-    return data["owners"].setdefault(owner, {
+    ns = _namespace(owner)
+    owners = data["owners"]
+    if ns not in owners and owner in owners:
+        owners[ns] = owners.pop(owner)  # legacy raw-key migration
+    rec = owners.setdefault(ns, {
         "memories": [], "tasks": [], "reminders": [],
         "turns": [], "counter": 0})
+    rec.setdefault("namespace", ns)
+    rec.setdefault("identity", [])
+    rec.setdefault("connectors", {})
+    rec.setdefault("onboarded_at", None)
+    for key in ("memories", "tasks", "reminders", "turns"):
+        rec.setdefault(key, [])
+    rec.setdefault("counter", 0)
+    return rec
+
+
+def _identity_current(rec: dict[str, Any],
+                      scope: str) -> dict[str, Any]:
+    """Current learned facts visible in scope. DM sees all;
+    group sees only facts explicitly shared to group."""
+    out: dict[str, Any] = {}
+    # Group-shared first, DM-private overrides in DM view.
+    facts = sorted(rec.get("identity", []),
+                   key=lambda f: f.get("scope") == "dm")
+    for fact in facts:
+        if fact.get("superseded_by") or fact.get("tombstone"):
+            continue
+        if scope == "group" and fact.get("scope") != "group":
+            continue
+        out[fact["field"]] = fact["value"]
+    return out
+
+
+def _learn_fact(rec: dict[str, Any], field: str, value: str,
+                scope: str, source: str,
+                now: float) -> tuple[dict[str, Any], bool]:
+    """Learn one identity fact, superseding the current fact for
+    the same field+scope (graph edge, history retained).
+    Returns (fact, created). Same value again = no new fact."""
+    field = str(field or "").strip().lower()
+    current = next(
+        (f for f in rec["identity"]
+         if f.get("field") == field and f.get("scope") == scope
+         and not f.get("superseded_by")
+         and not f.get("tombstone")), None)
+    if current is not None and current.get("value") == value:
+        return current, False
+    rec["counter"] += 1
+    fact = {"id": rec["counter"], "field": field, "value": value,
+            "scope": scope, "at": round(now, 3), "source": source,
+            "supersedes": current["id"] if current else None,
+            "superseded_by": None}
+    if current is not None:
+        current["superseded_by"] = fact["id"]
+        current["superseded_at"] = round(now, 3)
+    rec["identity"].append(fact)
+    return fact, True
+
+
+def _validate_field(field: str) -> str | dict[str, Any]:
+    field = str(field or "").strip().lower()
+    if not _FIELD_RE.match(field) or _SECRET_FIELD_RE.search(field):
+        return _err("bad_input",
+                    "field must be a plain identity field name "
+                    "(display_name/call_me/pronouns/timezone/"
+                    "language/location/occupation/preference.*/"
+                    "goal.*); secret-shaped fields refused")
+    return field
 
 
 def _receipt(data: dict[str, Any], stage: str,
@@ -381,7 +488,7 @@ def _measure_supersession(owner_rec: dict[str, Any],
               == a["memory"]["id"])
         # Graph, not timestamp: make the stale record newer on disk.
         data = json.loads(Path(store).read_text())
-        for m in data["owners"]["canary-owner"]["memories"]:
+        for m in data["owners"][_namespace("canary-owner")]["memories"]:
             m["at"] = 9999999999.0 if m["id"] == a["memory"]["id"] \
                 else 1.0
         Path(store).write_text(json.dumps(data))
@@ -427,6 +534,49 @@ def _measure_supersession(owner_rec: dict[str, Any],
         check("cross_owner_not_found",
               not other["ok"]
               and other["error_kind"] == "not_found")
+        # Contradictory users: same fields, opposite values,
+        # per-user namespace + connectors; correction for one
+        # never touches the other; group learns no private fact.
+        call(action="learn", owner="user-a", field="call_me",
+             text="Ada")
+        call(action="learn", owner="user-a", field="timezone",
+             text="Africa/Lagos")
+        call(action="learn", owner="user-b", field="call_me",
+             text="Bello")
+        call(action="learn", owner="user-b", field="timezone",
+             text="America/Denver")
+        call(action="connector_set", owner="user-a",
+             connector="github", account="ada-gh",
+             present=True, confirm=True)
+        call(action="learn", owner="user-a", field="call_me",
+             text="Adaeze")
+        pa = call(action="profile", owner="user-a")
+        pb = call(action="profile", owner="user-b")
+        check("contradictory_users_isolated",
+              pa["identity"] == {"call_me": "Adaeze",
+                                 "timezone": "Africa/Lagos"}
+              and pb["identity"] == {"call_me": "Bello",
+                                     "timezone":
+                                     "America/Denver"}
+              and pa["namespace"] != pb["namespace"]
+              and "Ada" not in json.dumps(pb)
+              and "Bello" not in json.dumps(pa))
+        check("connectors_per_user_no_bleed",
+              pa["connectors"]["github"]["present"] is True
+              and "github" not in pb["connectors"])
+        ga = call(action="profile", owner="user-a",
+                  scope="group")
+        check("group_learns_no_private_identity",
+              ga["identity"] == {}
+              and "ada-gh" not in json.dumps(ga)
+              and "Adaeze" not in json.dumps(ga))
+        oa = call(action="remember", owner="user-a",
+                  text="same op", op_id="shared-op")
+        ob = call(action="remember", owner="user-b",
+                  text="same op", op_id="shared-op")
+        check("same_op_id_both_users_write",
+              oa["ok"] and ob["ok"]
+              and not ob.get("deduped"))
     # Named residuals, never averaged away: cross-scope stale (DM
     # correction cannot supersede a group fact), unlinked duplicate
     # stale, paraphrase/substring miss. Caller-asserted supersedes
@@ -451,7 +601,7 @@ def _measure_supersession(owner_rec: dict[str, Any],
                          "fp": len(stale_filtered - stale_labelled),
                          "fn": len(stale_labelled - stale_filtered)},
         "residuals": residuals,
-        "corpus": "devon-memory-supersession-canary-v1",
+        "corpus": "devon-per-user-supersession-canary-v2",
         "corpus_sha256": _sha(_canon(
             [c["name"] for c in checks] + residuals)),
         "latency_ms": round((time.time() - started) * 1000, 3),
@@ -472,20 +622,26 @@ def _measure_supersession(owner_rec: dict[str, Any],
                 "any gating"}
 
 
-def _brief(owner_rec: dict[str, Any], now: float) -> dict[str, Any]:
+def _brief(owner_rec: dict[str, Any], now: float,
+           scope: str = "dm") -> dict[str, Any]:
     due = [r for r in owner_rec["reminders"]
-           if not r.get("done") and r.get("due_at", 0) <= now]
+           if scope == "dm" and not r.get("done")
+           and r.get("due_at", 0) <= now]
     upcoming = [r for r in owner_rec["reminders"]
-                if not r.get("done") and r.get("due_at", 0) > now]
-    open_tasks = [t for t in owner_rec["tasks"] if not t.get("done")]
+                if scope == "dm" and not r.get("done")
+                and r.get("due_at", 0) > now]
+    open_tasks = [t for t in owner_rec["tasks"]
+                  if scope == "dm" and not t.get("done")]
+    memories = [m for m in owner_rec["memories"]
+                if scope == "dm" or m.get("scope") == "group"]
     return {
         "due_reminders": due, "upcoming_reminders": upcoming[:10],
         "open_tasks": open_tasks[:20],
         "open_task_count": len(open_tasks),
-        "recent_memories": _current(owner_rec["memories"])[-5:],
-        "memory_count": len(_current(owner_rec["memories"])),
-        "superseded_count": len(owner_rec["memories"])
-        - len(_current(owner_rec["memories"])),
+        "recent_memories": _current(memories)[-5:],
+        "memory_count": len(_current(memories)),
+        "superseded_count": len(memories)
+        - len(_current(memories)),
     }
 
 
@@ -496,6 +652,8 @@ def devon_agent(action: str = "status", owner: str = "",
                 due_in_hours: float = 0, op_id: str = "",
                 supersedes: int = 0,
                 include_superseded: bool = False,
+                field: str = "", connector: str = "",
+                account: str = "", present: bool | None = None,
                 store_path: str = "",
                 transport: Callable[..., Any] | None = None,
                 brain: Callable[[str], str] | None = None,
@@ -533,7 +691,8 @@ def devon_agent(action: str = "status", owner: str = "",
                     "remind me to call mum in 2 hours",
                     "my day",
                     "github issues Oluwacutyp/nomorals-2.0",
-                    "your tools"]}
+                    "your tools", "call me Ada",
+                    "who am I", "onboard me"]}
     if action == "tools":
         return {"ok": True, "action": "tools",
                 "capabilities": _CAPABILITIES,
@@ -570,6 +729,19 @@ def devon_agent(action: str = "status", owner: str = "",
             return _err("refused",
                         "github write needs confirm=True; "
                         "nothing sent")
+        # Per-user connector: THIS user's github record must be
+        # present; another user's connector (or a bare env token
+        # with no per-user record) never authorizes this write.
+        with _LOCK, _store_lock(_store_path(store_path)):
+            _rec = _owner(_load(_store_path(store_path)), owner)
+            _conn = _rec["connectors"].get("github") or {}
+        if _conn.get("present") is not True:
+            return _err("not_connected",
+                        "this user's github connector is not "
+                        "connected; connector_set it first "
+                        "(credential stays off-Sprite, never "
+                        "sent here). Another user's connector "
+                        "does not authorize this write.")
         if transport is None and not _github_token():
             return _err("not_connected",
                         "no GitHub connector token in env; write "
@@ -601,7 +773,8 @@ def devon_agent(action: str = "status", owner: str = "",
             path = _store_path(store_path)
             store = _load(path)
             rec = _receipt(store, action,
-                           {"repo": repo, "owner": owner,
+                           {"repo": repo,
+                            "namespace": _namespace(owner),
                             "url": data.get("html_url"),
                             "transport": label}, op_id)
             _save(path, store)
@@ -631,10 +804,12 @@ def devon_agent(action: str = "status", owner: str = "",
             "action": action, "text": text, "query": query,
             "scope": scope, "supersedes": supersedes,
             "title": title, "body": body, "number": number,
-            "due_in_hours": due_in_hours}))
+            "due_in_hours": due_in_hours, "field": field,
+            "connector": connector, "account": account,
+            "present": present}))
         if op_id and devon_agent_is_write(action) \
                 and action != "chat":
-            seen = store["ops"].get(f"{owner}:{op_id}")
+            seen = store["ops"].get(f"{_namespace(owner)}:{op_id}")
             if seen:
                 seen_hash = seen.get("receipt_hash") \
                     if isinstance(seen, dict) else seen
@@ -653,9 +828,12 @@ def devon_agent(action: str = "status", owner: str = "",
 
         def commit(stage: str, detail: dict[str, Any],
                    out: dict[str, Any]) -> dict[str, Any]:
+            detail = {k: v for k, v in detail.items()
+                      if k != "owner"}
+            detail["namespace"] = _namespace(owner)
             rec = _receipt(store, stage, detail, op_id)
             if op_id:
-                store["ops"][f"{owner}:{op_id}"] = {
+                store["ops"][f"{_namespace(owner)}:{op_id}"] = {
                     "receipt_hash": rec["receipt_hash"],
                     "fingerprint": fingerprint,
                     "memory_id": detail.get("id")}
@@ -744,7 +922,11 @@ def devon_agent(action: str = "status", owner: str = "",
                 (r.get("detail") or {}).get("id"):
                 (r.get("detail") or {}).get("supersedes")
                 for r in store["receipts"]
-                if r.get("stage") == "remember"}
+                if r.get("stage") == "remember"
+                and (r.get("detail") or {}).get("namespace")
+                in (None, _namespace(owner))
+                and (r.get("detail") or {}).get("owner")
+                in (None, owner)}
             mismatch = [m.get("id") for m in rec_owner["memories"]
                         if m.get("id") in receipt_edges
                         and receipt_edges[m.get("id")]
@@ -783,16 +965,37 @@ def devon_agent(action: str = "status", owner: str = "",
                            "removed": removed,
                            "tombstoned": removed})
         if action == "profile":
+            visible = [m for m in rec_owner["memories"]
+                       if scope == "dm"
+                       or m.get("scope") == "group"]
+            identity = _identity_current(rec_owner, scope)
             return {"ok": True, "action": action, "owner": owner,
-                    "memory_count": len(
-                        _current(rec_owner["memories"])),
-                    "superseded_count": len(rec_owner["memories"])
-                    - len(_current(rec_owner["memories"])),
+                    "namespace": _namespace(owner),
+                    "onboarded": bool(rec_owner.get("onboarded_at")),
+                    "identity": identity,
+                    "missing_fields": [
+                        f for f in _IDENTITY_FIELDS
+                        if f not in identity] if scope == "dm"
+                    else [],
+                    "connectors": {
+                        name: ({"present": bool(c.get("present"))}
+                               if scope == "group" else
+                               {"present": bool(c.get("present")),
+                                "account": c.get("account"),
+                                "scopes": c.get("scopes", [])})
+                        for name, c in
+                        rec_owner["connectors"].items()},
+                    "memory_count": len(_current(visible)),
+                    "superseded_count": len(visible)
+                    - len(_current(visible)),
                     "open_tasks": sum(
                         1 for t in rec_owner["tasks"]
-                        if not t.get("done")),
-                    "reminders": len(rec_owner["reminders"]),
-                    "turns": len(rec_owner["turns"])}
+                        if not t.get("done"))
+                    if scope == "dm" else 0,
+                    "reminders": len(rec_owner["reminders"])
+                    if scope == "dm" else 0,
+                    "turns": len(rec_owner["turns"])
+                    if scope == "dm" else 0}
         if action == "task_add":
             clean = _clean_text(text, "task")
             if isinstance(clean, dict):
@@ -822,7 +1025,8 @@ def devon_agent(action: str = "status", owner: str = "",
             return _err("not_found", "no open task matches")
         if action == "tasks":
             return {"ok": True, "action": action,
-                    "tasks": rec_owner["tasks"][-50:]}
+                    "tasks": rec_owner["tasks"][-50:]
+                    if scope == "dm" else []}
         if action == "remind":
             clean = _clean_text(text, "reminder")
             if isinstance(clean, dict):
@@ -841,13 +1045,19 @@ def devon_agent(action: str = "status", owner: str = "",
                           {"ok": True, "action": action,
                            "reminder": rem})
         if action == "daily":
-            brief = _brief(rec_owner, now)
+            brief = _brief(rec_owner, now, scope)
+            _gh = (rec_owner["connectors"].get("github")
+                   or {}).get("present") is True
             brief.update({"ok": True, "action": "daily",
                           "owner": owner,
+                          "namespace": _namespace(owner),
+                          "identity": _identity_current(
+                              rec_owner, scope),
                           "github_leg": (
-                              "connector present"
-                              if _github_token() else
-                              "not connected (named, not skipped)"),
+                              "this user's connector present"
+                              if _gh else
+                              "this user not connected "
+                              "(named, not skipped)"),
                           "sprite_leg": _sprite_status()["runtime"]})
             return brief
         if action == "heartbeat":
@@ -869,9 +1079,118 @@ def devon_agent(action: str = "status", owner: str = "",
                             "verified": False, "broken_at": i}
                 prev = rec["receipt_hash"]
             return {"ok": True, "action": action, "verified": True,
-                    "receipts": len(ledger),
+                    "namespace": _namespace(owner),
+                    "receipts": sum(
+                        1 for r in ledger
+                        if (r.get("detail") or {}).get("namespace")
+                        == _namespace(owner)
+                        or (r.get("detail") or {}).get("owner")
+                        == owner),
                     "note": "unkeyed SHA-256: tamper-evidence, "
                             "not authenticity"}
+        if action in ("onboard", "learn"):
+            identity = _identity_current(rec_owner, "dm")
+            if action == "onboard" and not field and not text:
+                return {"ok": True, "action": action,
+                        "owner": owner,
+                        "namespace": _namespace(owner),
+                        "onboarded": bool(
+                            rec_owner.get("onboarded_at")),
+                        "identity": identity,
+                        "missing_fields": [
+                            f for f in _IDENTITY_FIELDS
+                            if f not in identity],
+                        "questions": [
+                            "What should I call you? "
+                            "(learn field=call_me)",
+                            "What is your timezone? "
+                            "(learn field=timezone)",
+                            "What language do you prefer? "
+                            "(learn field=language)",
+                            "Where are you based? "
+                            "(learn field=location)"],
+                        "note": "nothing about you is hardcoded "
+                                "or assumed; missing is named, "
+                                "answers are learned per user"}
+            valid = _validate_field(field)
+            if isinstance(valid, dict):
+                return valid
+            clean = _clean_text(text, "identity value")
+            if isinstance(clean, dict):
+                return clean
+            fact, created = _learn_fact(
+                rec_owner, valid, clean, scope, action, now)
+            if not rec_owner.get("onboarded_at"):
+                rec_owner["onboarded_at"] = round(now, 3)
+            identity = _identity_current(rec_owner, "dm")
+            return commit(action,
+                          {"owner": owner, "id": fact["id"],
+                           "field": valid, "scope": scope,
+                           "supersedes": fact["supersedes"]},
+                          {"ok": True, "action": action,
+                           "namespace": _namespace(owner),
+                           "fact": fact, "created": created,
+                           "identity": identity,
+                           "missing_fields": [
+                               f for f in _IDENTITY_FIELDS
+                               if f not in identity]})
+        if action == "connectors":
+            return {"ok": True, "action": action, "owner": owner,
+                    "namespace": _namespace(owner),
+                    "connectors": {
+                        name: ({"present": bool(c.get("present"))}
+                               if scope == "group" else
+                               {"present": bool(c.get("present")),
+                                "account": c.get("account"),
+                                "scopes": c.get("scopes", []),
+                                "updated_at": c.get("updated_at")})
+                        for name, c in
+                        rec_owner["connectors"].items()},
+                    "credential": "never accepted or stored "
+                                  "here; stays off-Sprite in "
+                                  "the per-user connector"}
+        if action == "connector_set":
+            name = str(connector or query or "").strip().lower()
+            if not _CONNECTOR_RE.match(name):
+                return _err("bad_input",
+                            "connector name required "
+                            "(plain name, e.g. github)")
+            if present is not True and present is not False:
+                return _err("bad_input",
+                            "present must be boolean true/false")
+            if confirm is not True:
+                return _err("refused",
+                            "connector_set needs confirm=True; "
+                            "nothing changed")
+            acct = str(account or "").strip()
+            if acct:
+                checked = _clean_text(acct, "account label")
+                if isinstance(checked, dict):
+                    return checked
+                acct = checked
+            scopes = [x.strip() for x in
+                      str(text or "").split(",") if x.strip()]
+            for sc in scopes:
+                if _SECRET_RE.search(sc) or len(sc) > 64:
+                    return _err("refused",
+                                "scope label refused, not "
+                                "stored, not echoed")
+            rec_owner["connectors"][name] = {
+                "present": present, "account": acct or None,
+                "scopes": scopes[:20],
+                "updated_at": round(now, 3)}
+            if not rec_owner.get("onboarded_at"):
+                rec_owner["onboarded_at"] = round(now, 3)
+            return commit(action,
+                          {"owner": owner, "connector": name,
+                           "present": present},
+                          {"ok": True, "action": action,
+                           "namespace": _namespace(owner),
+                           "connector": name, "present": present,
+                           "account": acct or None,
+                           "scopes": scopes[:20],
+                           "credential": "not accepted, not "
+                                         "stored; off-Sprite"})
         if action == "chat":
             clean = _clean_text(text, "message")
             if isinstance(clean, dict):
@@ -912,6 +1231,35 @@ def _chat_route(text: str, owner: str, scope: str,
                              transport=transport, **kw)
         return {"routed_action": routed, "reply": reply,
                 "result": result, "router": "deterministic"}
+    for pat, fld in (
+            (r"(?:my name is|call me) (.+)", "call_me"),
+            (r"my timezone is (.+)", "timezone"),
+            (r"i live in (.+)", "location"),
+            (r"my language is (.+)", "language"),
+            (r"my pronouns are (.+)", "pronouns")):
+        m = re.match(pat, low)
+        if m:
+            out = run("learn", f"Learned your {fld}.",
+                      field=fld,
+                      text=text[m.start(1):].strip(" ."))
+            if not out["result"].get("ok"):
+                out["reply"] = ("Refused: "
+                                + str(out["result"].get("error")))
+            return out
+    if low in ("who am i", "what do you know about me",
+               "onboard", "onboard me"):
+        out = run("onboard" if "onboard" in low else "profile", "")
+        r = out["result"]
+        ident = r.get("identity", {})
+        known = "; ".join(f"{k}={v}" for k, v in ident.items())
+        missing = ", ".join(r.get("missing_fields", []))
+        out["reply"] = (
+            (f"I know: {known}. " if known else
+             "I have not learned anything about you yet — "
+             "nothing is hardcoded. ")
+            + (f"Still missing: {missing}." if missing else
+               "Onboarding fields complete."))
+        return out
     m = re.match(r"(?:supersede|update memory) (\d+)[: ]+(.+)", low)
     if m:
         return run("remember", "Updated — old memory superseded.",
@@ -1034,7 +1382,11 @@ def register(registry: Any) -> None:
             "GitHub work through the Sprites connector (public reads "
             "named, writes owner+confirm+connector or refused by "
             "name, never faked), living-on-Sprite status, "
-            "hash-chained receipts + op-id dedupe. Deterministic "
+            "hash-chained receipts + op-id dedupe. Each user "
+            "learned, never hardcoded: onboard asks missing, "
+            "learn supersedes identity facts per field, "
+            "per-user namespace isolation, connectors per user "
+            "(credential never accepted/stored). Deterministic "
             "router labelled, host brain injectable. Plain words: "
             "'remember ...', 'my day', 'github issues owner/repo', "
             "'your tools'. Actions: "
@@ -1052,6 +1404,10 @@ def register(registry: Any) -> None:
             "daily": Capability.DB_READ,
             "tasks": Capability.DB_READ,
             "profile": Capability.DB_READ,
+            "onboard": Capability.MEM_WRITE,
+            "learn": Capability.MEM_WRITE,
+            "connectors": Capability.DB_READ,
+            "connector_set": Capability.MEM_WRITE,
         },
         needs_brain=False,
         annotations={"idempotent": False, "open_world": True},
@@ -1082,6 +1438,15 @@ def register(registry: Any) -> None:
             "include_superseded": "bool — recall history incl. "
                                   "superseded (default current "
                                   "only)",
+            "field": "str — identity field to learn "
+                     "(call_me/timezone/language/location/"
+                     "pronouns/display_name/occupation/"
+                     "preference.*/goal.*)",
+            "connector": "str — per-user connector name "
+                         "(e.g. github)",
+            "account": "str — connector account label only, "
+                       "never a credential",
+            "present": "bool — connector present for THIS user",
         },
         examples=["remember my dentist is Dr Ada", "my day",
                   "github issues Oluwacutyp/nomorals-2.0",
@@ -1095,6 +1460,9 @@ def register(registry: Any) -> None:
                          due_in_hours: float = 0,
                          op_id: str = "", supersedes: int = 0,
                          include_superseded: bool = False,
+                         field: str = "", connector: str = "",
+                         account: str = "",
+                         present: bool | None = None,
                          ) -> dict[str, Any]:
         return devon_agent(
             action=action, owner=owner, text=text, query=query,
@@ -1102,4 +1470,6 @@ def register(registry: Any) -> None:
             number=number, confirm=confirm,
             due_in_hours=due_in_hours, op_id=op_id,
             supersedes=supersedes,
-            include_superseded=include_superseded)
+            include_superseded=include_superseded, field=field,
+            connector=connector, account=account,
+            present=present)

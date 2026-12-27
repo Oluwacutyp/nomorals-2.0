@@ -139,6 +139,9 @@ class DevonAgentTest(unittest.TestCase):
         self.assertEqual(out["count"], 1)
         self.assertEqual(out["transport"], "fixture")
         self.assertFalse(out["real"])
+        self.call(action="connector_set", owner="anu",
+                  connector="github", account="anu-gh",
+                  present=True, confirm=True)
         out = self.call(action="github_issue_create", owner="anu",
                         repo="o/r", title="hi", confirm=True,
                         transport=transport)
@@ -264,7 +267,7 @@ class DevonAgentTest(unittest.TestCase):
         self.call(action="remember", owner="anu", text="v2",
                   supersedes=a["memory"]["id"])
         data = json.loads(pathlib.Path(self.store).read_text())
-        data["owners"]["anu"]["memories"][1]["supersedes"] = 777
+        data["owners"][DA._namespace("anu")]["memories"][1]["supersedes"] = 777
         pathlib.Path(self.store).write_text(json.dumps(data))
         out = self.call(action="measure", owner="anu")
         self.assertFalse(out["owner_store"]["integrity"]["intact"])
@@ -358,6 +361,104 @@ class DevonAgentTest(unittest.TestCase):
         self.assertEqual(out["owner_store"]["store_health"],
                          "corrupt_named_not_pristine")
         self.assertFalse(out["owner_store"]["integrity"]["intact"])
+
+    def test_onboard_learns_never_hardcoded(self):
+        out = self.call(action="onboard", owner="new-user")
+        self.assertEqual(out["identity"], {})
+        self.assertIn("call_me", out["missing_fields"])
+        self.assertIn("hardcoded", out["note"])
+        out = self.call(action="chat", owner="new-user",
+                        text="call me Ada")
+        self.assertEqual(out["routed_action"], "learn")
+        out = self.call(action="chat", owner="new-user",
+                        text="who am I")
+        self.assertIn("call_me=Ada", out["reply"])
+        self.assertIn("timezone", out["reply"])  # missing named
+
+    def test_contradictory_users_isolated_supersession(self):
+        for owner, name, tz in (("user-a", "Ada", "Africa/Lagos"),
+                                ("user-b", "Bello",
+                                 "America/Denver")):
+            self.call(action="learn", owner=owner,
+                      field="call_me", text=name)
+            self.call(action="learn", owner=owner,
+                      field="timezone", text=tz)
+        self.call(action="learn", owner="user-a",
+                  field="call_me", text="Adaeze")
+        pa = self.call(action="profile", owner="user-a")
+        pb = self.call(action="profile", owner="user-b")
+        self.assertEqual(pa["identity"]["call_me"], "Adaeze")
+        self.assertEqual(pb["identity"],
+                         {"call_me": "Bello",
+                          "timezone": "America/Denver"})
+        self.assertNotEqual(pa["namespace"], pb["namespace"])
+        self.assertNotIn("Bello", json.dumps(pa))
+        self.assertNotIn("Ada", json.dumps(pb))
+        # Same op_id, both users write (namespace-keyed ops).
+        a = self.call(action="remember", owner="user-a",
+                      text="mine", op_id="op1")
+        b = self.call(action="remember", owner="user-b",
+                      text="mine", op_id="op1")
+        self.assertTrue(a["ok"] and b["ok"])
+        self.assertFalse(b.get("deduped"))
+
+    def test_group_learns_no_private_identity_or_account(self):
+        self.call(action="learn", owner="user-a",
+                  field="call_me", text="Ada")
+        self.call(action="learn", owner="user-a",
+                  field="display_name", text="Ada Public",
+                  scope="group")
+        self.call(action="connector_set", owner="user-a",
+                  connector="github", account="ada-gh",
+                  present=True, confirm=True)
+        group = self.call(action="profile", owner="user-a",
+                          scope="group")
+        self.assertEqual(group["identity"],
+                         {"display_name": "Ada Public"})
+        self.assertNotIn("ada-gh", json.dumps(group))
+        conns = self.call(action="connectors", owner="user-a",
+                          scope="group")
+        self.assertEqual(conns["connectors"],
+                         {"github": {"present": True}})
+        self.assertEqual(group["open_tasks"], 0)
+        self.assertEqual(group["turns"], 0)
+
+    def test_connector_per_user_gates_github_write(self):
+        self.call(action="connector_set", owner="user-a",
+                  connector="github", present=True, confirm=True)
+        out = self.call(action="github_issue_create",
+                        owner="user-b", repo="o/r", title="hi",
+                        confirm=True,
+                        transport=lambda m, p, b: (201, {}))
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["error_kind"], "not_connected")
+        self.assertIn("this user", out["error"])
+        bad = self.call(action="connector_set", owner="user-b",
+                        connector="github",
+                        account="token: ghp_" + "a" * 30,
+                        present=True, confirm=True)
+        self.assertFalse(bad["ok"])
+        self.assertNotIn("ghp_", json.dumps(bad))
+
+    def test_learn_secret_field_and_value_refused(self):
+        for kw in ({"field": "api_key", "text": "x"},
+                   {"field": "call_me",
+                    "text": "token: ghp_" + "a" * 30}):
+            out = self.call(action="learn", owner="user-a", **kw)
+            self.assertFalse(out["ok"])
+            self.assertNotIn("ghp_", json.dumps(out))
+        prof = self.call(action="profile", owner="user-a")
+        self.assertEqual(prof["identity"], {})
+
+    def test_measure_canary_contradictory_no_leak(self):
+        out = self.call(action="measure", owner="anu")
+        names = {c["name"]: c["passed"] for c in out["checks"]}
+        for name in ("contradictory_users_isolated",
+                     "connectors_per_user_no_bleed",
+                     "group_learns_no_private_identity",
+                     "same_op_id_both_users_write"):
+            self.assertTrue(names[name], name)
+        self.assertFalse(out["gating_authorized"])
 
 
 
