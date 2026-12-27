@@ -75,6 +75,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import secrets
 import re
 import time
 from datetime import datetime, timezone
@@ -91,7 +92,8 @@ __all__ = [
     "PURSE_LABEL", "SAFE_PROTECTION", "VAULT_PROTECTION",
     "resolve_safe_amount", "resolve_vault_amount",
     "catalog_entries", "control_entries", "parity_cells",
-    "WORK_DAILY_CAP", "HUB_CONTRACTS",
+    "WORK_DAILY_CAP", "HUB_CONTRACTS", "ROB_COOLDOWN_S",
+    "INDEX_MAX_LEVERAGE", "INDEX_STALE_S",
     "empire_integrator_bundle", "audit_empire",
 ]
 
@@ -161,6 +163,16 @@ DAY_START, DAY_END = 6, 18
 #: (``max_shifts_per_day`` 4).  One law for single shifts and
 #: batches alike — the hub is not a farm around careers.
 WORK_DAILY_CAP = 4
+#: Rob law: one attempt per hour per attacker; heat builds per
+#: attempt and jails at 5 (server-side salt seed, never op_id).
+ROB_COOLDOWN_S = 3600.0
+ROB_HEAT_JAIL = 5
+#: Devon Index (paper sparks only): leveraged long/short on an
+#: injectable live oracle; stale/unverified quotes refuse by
+#: name, seeded prices are never labelled live.
+INDEX_MAX_LEVERAGE = 10
+INDEX_STALE_S = 120.0
+INDEX_MAINTENANCE_BPS = 1000  # liquidate at <=10% equity left
 #: One vault, one name: the bank balance IS the Personal
 #: Vault.  The old Ìpamọ Safe duplicated it beside the bank;
 #: it folded in (see EmpireWorld._fold_safe) and "safe" is
@@ -308,7 +320,11 @@ def _seeded(*parts: Any) -> int:
 class EmpireWorld:
     """One world, many tenants, conserved money, exactly-once."""
 
-    def __init__(self, state: dict[str, Any] | None = None):
+    def __init__(self, state: dict[str, Any] | None = None,
+                 price_fn: Any = None):
+        # Injectable oracle: price_fn("BTC") -> {price, quote_ts,
+        # freshness}; None = lazy market_data.quote (real feed).
+        self.price_fn = price_fn
         self.state: dict[str, Any] = state or {}
         self.state.setdefault("tenants", {})
         self.state.setdefault("global_land", {})
@@ -347,10 +363,14 @@ class EmpireWorld:
             "pass": "free", "plots": [], "quest": None,
             "work_day": -1, "shifts_today": 0,
             "counters": {}, "materials": {},
-            "mercenaries": [], "vest": None, "mine_at": 0.0})
+            "mercenaries": [], "vest": None, "mine_at": 0.0,
+            "rob_at": 0.0, "rob_heat": 0, "index_positions": []})
         m.setdefault("mercenaries", [])
         m.setdefault("vest", None)
         m.setdefault("mine_at", 0.0)
+        m.setdefault("rob_at", 0.0)
+        m.setdefault("rob_heat", 0)
+        m.setdefault("index_positions", [])
         if name:
             m["name"] = safe_name(name, m["name"])
         self._fold_safe(m)
@@ -481,7 +501,9 @@ class EmpireWorld:
                 ("empire_vest", "Buy vest",
                  "arena_empire_vest", ("1",)),
                 ("empire_mine", "Mine diamonds",
-                 "arena_empire_mine")]),
+                 "arena_empire_mine"),
+                ("empire_index", "Devon Index (paper)",
+                 "arena_empire_index")]),
             "pass": ("🎟 Pass", [
                 ("empire_pass", "Pass tiers", "arena_empire_pass"),
                 ("empire_checkout", "Checkout (fake)", "arena_empire_checkout"),
@@ -887,6 +909,15 @@ class EmpireWorld:
             return self._result(t, op_id, False,
                                 "Garage is daytime only.",
                                 self._hub_menu("transport"))
+        cur_v = m.get("vehicle") or ""
+        if cur_v in VEHICLES and VEHICLES[vehicle]["price"] \
+                <= VEHICLES[cur_v]["price"]:
+            return self._result(t, op_id, False,
+                f"Downgrade refused: {VEHICLES[cur_v]['label']} "
+                f"already owned; {VEHICLES[vehicle]['label']} "
+                f"would replace it and reset its level.",
+                self._hub_menu("transport"),
+                reason="downgrade_refused")
         price = VEHICLES[vehicle]["price"]
         if m["wallet"] + m["bank"] < price:
             return self._result(t, op_id, False,
@@ -907,9 +938,19 @@ class EmpireWorld:
                             self._hub_menu("transport"),
                             vehicle=vehicle)
 
+    def _exam(self, tenant, member, rank):
+        seed = _seeded(tenant, canonical_member_key(member), rank,
+                       "promotion-exam")
+        a, b = seed % 40 + 11, (seed // 40) % 30 + 7
+        return a, b, a + b
+
     def promotion(self, tenant: str, member: str, *,
+                  answer: Any = None,
                   op_id: str = "", now: float | None = None,
                   ) -> dict[str, Any]:
+        """XP gate + real exam: no answer presents the question
+        (op_id not consumed); wrong answer refuses by name;
+        only a correct answer ranks up and pays the bonus."""
         t = self._tenant(tenant)
         if (dup := self._once(t, op_id)) is not None:
             return dup
@@ -922,17 +963,31 @@ class EmpireWorld:
                                 self._hub_menu("work"),
                                 xp=m["xp"], need=need,
                                 shortfall=need - m["xp"])
-        # Generated exam: deterministic question, auto-graded pass
-        # when XP gate is met (exam flavour, gate is the law).
-        seed = _seeded(tenant, canonical_member_key(member), m["rank"])
+        a, b, expected = self._exam(tenant, member, m["rank"])
+        if answer is None or str(answer).strip() == "":
+            return self._result(t, "", False,
+                f"Promotion exam: what is {a} + {b}? Answer with "
+                f"/arena empire_promotion <answer>. XP gate met "
+                f"({m['xp']}/{need}); no rank yet.",
+                self._hub_menu("work"), reason="exam_required",
+                question=f"{a} + {b}", xp=m["xp"], need=need)
+        try:
+            given = int(str(answer).strip())
+        except ValueError:
+            given = None
+        if given != expected:
+            return self._result(t, "", False,
+                f"Exam answer wrong — promotion held at rank "
+                f"{m['rank']}. Question: what is {a} + {b}?",
+                self._hub_menu("work"), reason="exam_wrong",
+                question=f"{a} + {b}")
         m["rank"] += 1
         bonus = 2_000 * m["rank"]
         m["wallet"] += bonus
         self._mint(bonus)
         return self._result(t, op_id, True,
-                            f"Exam #{seed % 900 + 100} passed — "
-                            f"rank {m['rank']}! Bonus "
-                            f"{format_big(bonus)}.",
+                            f"Exam passed — rank {m['rank']}! "
+                            f"Bonus {format_big(bonus)}.",
                             self._hub_menu("work"), rank=m["rank"],
                             bonus=bonus)
 
@@ -1252,10 +1307,18 @@ class EmpireWorld:
         t = self._tenant(tenant)
         if (dup := self._once(t, op_id)) is not None:
             return dup
+        try:
+            amount_i = int(amount)
+        except (TypeError, ValueError):
+            amount_i = 0
+        if amount_i <= 0:
+            return self._result(t, op_id, False,
+                "Diamond grant must be positive.",
+                self._hub_menu("vault"), reason="bad_amount")
         m = self._member(t, member)
-        m["diamonds"] += int(amount)
+        m["diamonds"] += amount_i
         return self._result(t, op_id, True,
-                            f"+{amount} diamonds.",
+                            f"+{amount_i} diamonds.",
                             self._hub_menu("vault"),
                             diamonds=m["diamonds"])
 
@@ -1267,6 +1330,14 @@ class EmpireWorld:
         if gun not in GUNS:
             raise EmpireError(f"unknown gun {gun!r}")
         m = self._member(t, member)
+        cur_g = m.get("gun") or ""
+        if cur_g in GUNS and GUNS[gun]["power"] \
+                <= GUNS[cur_g]["power"]:
+            return self._result(t, op_id, False,
+                f"Downgrade refused: {GUNS[cur_g]['label']} "
+                f"already owned.",
+                self._hub_menu("vault"),
+                reason="downgrade_refused")
         price = GUNS[gun]["price"]
         if m["wallet"] < price:
             return self._result(t, op_id, False,
@@ -1417,6 +1488,187 @@ class EmpireWorld:
             mined=MINE_DIAMONDS)
 
 
+    # -- Devon Index: leveraged paper on a live oracle ----------
+    def _index_quote(self, now):
+        """(price, age_s) or (None, reason): fresh oracle quote
+        only; stale/unverified/bare quotes refuse by name and
+        no seeded price is ever labelled live."""
+        try:
+            if self.price_fn is not None:
+                raw = self.price_fn("BTC")
+            else:
+                from ..integrations import market_data
+                raw = market_data.quote("BTC/USDT")
+        except Exception:
+            return None, "oracle_unavailable"
+        if not isinstance(raw, dict):
+            return None, "oracle_unverified"
+        try:
+            price = float(raw.get("price"))
+            ts = float(raw.get("quote_ts"))
+        except (TypeError, ValueError):
+            return None, "oracle_unverified"
+        if price <= 0:
+            return None, "oracle_unverified"
+        age = now - ts
+        if age > INDEX_STALE_S or age < -30:
+            return None, "oracle_stale"
+        return (price, age), None
+
+    def _index_settle(self, t, m, pos, price):
+        direction = 1 if pos["side"] == "long" else -1
+        pnl = int(pos["margin"] * pos["leverage"]
+                  * (price / pos["entry_price"] - 1) * direction)
+        payout = max(0, pos["margin"] + pnl)
+        t["escrow"] -= pos["margin"]
+        if payout <= pos["margin"]:
+            t["treasury"] += pos["margin"] - payout
+        else:
+            profit = payout - pos["margin"]
+            from_t = min(t["treasury"], profit)
+            t["treasury"] -= from_t
+            if profit > from_t:
+                self._mint(profit - from_t)
+        m["wallet"] += payout
+        return pnl, payout
+
+    def index_board(self, tenant, member, *, now=None):
+        now = time.time() if now is None else now
+        t = self._tenant(tenant); m = self._member(t, member)
+        quote, reason = self._index_quote(now)
+        positions = [dict(x) for x in m["index_positions"]]
+        if quote is None:
+            body = (f"📈 Devon Index (paper sparks): oracle "
+                    f"{reason} — no trade on an unverified "
+                    f"price. Open positions {len(positions)}.")
+            return self._result(t, "", False, body,
+                self._hub_menu("hub"), reason=reason,
+                positions=positions, paper=True)
+        price, age = quote
+        lines = [f"📈 Devon Index (paper): BTC {price:,.2f} "
+                 f"(feed age {int(age)}s, live oracle)"]
+        for x in positions:
+            lines.append(
+                f"#{x['id']} {x['side']} margin {x['margin']} "
+                f"x{x['leverage']} @ {x['entry_price']:,.2f} "
+                f"liq {x['liquidation_price']:,.2f}")
+        lines.append("Open: /arena empire_index "
+                     "long|short <margin> <leverage> · close <id>")
+        return self._result(t, "", True, "\n".join(lines),
+            self._hub_menu("hub"), price=price, feed_age_s=age,
+            positions=positions, paper=True)
+
+    def index_open(self, tenant, member, side, margin, leverage,
+                   *, op_id="", now=None):
+        now = time.time() if now is None else now
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        side = str(side or "").strip().lower()
+        try:
+            margin_i, lev_i = int(margin), int(leverage)
+        except (TypeError, ValueError):
+            margin_i = lev_i = 0
+        if side not in ("long", "short") or margin_i <= 0 \
+                or not 1 <= lev_i <= INDEX_MAX_LEVERAGE:
+            return self._result(t, op_id, False,
+                f"Index: long|short, margin > 0, leverage "
+                f"1-{INDEX_MAX_LEVERAGE}.",
+                self._hub_menu("hub"), reason="bad_index_order")
+        quote, reason = self._index_quote(now)
+        if quote is None:
+            return self._result(t, op_id, False,
+                f"Devon Index refused: oracle {reason}; "
+                f"nothing moved.", self._hub_menu("hub"),
+                reason=reason, paper=True)
+        price, age = quote
+        m = self._member(t, member)
+        if m["wallet"] < margin_i:
+            return self._result(t, op_id, False,
+                f"Margin {margin_i}; shortfall "
+                f"{margin_i - m['wallet']}.",
+                self._hub_menu("hub"),
+                shortfall=margin_i - m["wallet"])
+        m["wallet"] -= margin_i
+        t["escrow"] += margin_i
+        t["seq"] = int(t.get("seq") or 0) + 1
+        move = (1 - INDEX_MAINTENANCE_BPS / 10000) / lev_i
+        liq = price * (1 - move) if side == "long" \
+            else price * (1 + move)
+        pos = {"id": t["seq"], "side": side, "margin": margin_i,
+               "leverage": lev_i, "entry_price": price,
+               "liquidation_price": liq, "opened_at": now}
+        m["index_positions"].append(pos)
+        return self._result(t, op_id, True,
+            f"📈 Paper {side} #{pos['id']}: margin {margin_i} "
+            f"x{lev_i} @ {price:,.2f} (feed age {int(age)}s), "
+            f"liquidation {liq:,.2f}. Sparks only, no real money.",
+            self._hub_menu("hub"), position=dict(pos),
+            price=price, feed_age_s=age, paper=True)
+
+    def index_close(self, tenant, member, position_id=None, *,
+                    op_id="", now=None):
+        now = time.time() if now is None else now
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        m = self._member(t, member)
+        pos = None
+        for x in m["index_positions"]:
+            if position_id is None or str(x["id"]) == str(position_id):
+                pos = x; break
+        if pos is None:
+            return self._result(t, op_id, False,
+                "No such open index position.",
+                self._hub_menu("hub"), reason="no_position")
+        quote, reason = self._index_quote(now)
+        if quote is None:
+            return self._result(t, op_id, False,
+                f"Close refused: oracle {reason}; position "
+                f"#{pos['id']} stays open.",
+                self._hub_menu("hub"), reason=reason, paper=True)
+        price, age = quote
+        m["index_positions"].remove(pos)
+        pnl, payout = self._index_settle(t, m, pos, price)
+        return self._result(t, op_id, True,
+            f"📈 Closed #{pos['id']} {pos['side']} @ "
+            f"{price:,.2f}: PnL {pnl:+}, payout {payout} sparks.",
+            self._hub_menu("hub"), pnl=pnl, payout=payout,
+            price=price, paper=True)
+
+    def index_check(self, tenant, member, *, op_id="", now=None):
+        """Liquidation sweep: equity <=10% margin settles
+        exactly once (position removed before settle)."""
+        now = time.time() if now is None else now
+        t = self._tenant(tenant)
+        if (dup := self._once(t, op_id)) is not None:
+            return dup
+        m = self._member(t, member)
+        quote, reason = self._index_quote(now)
+        if quote is None:
+            return self._result(t, op_id, False,
+                f"Liquidation check refused: oracle {reason}.",
+                self._hub_menu("hub"), reason=reason, paper=True)
+        price, age = quote
+        liquidated = []
+        for pos in list(m["index_positions"]):
+            direction = 1 if pos["side"] == "long" else -1
+            equity = pos["margin"] + pos["margin"] \
+                * pos["leverage"] \
+                * (price / pos["entry_price"] - 1) * direction
+            if equity <= pos["margin"] \
+                    * INDEX_MAINTENANCE_BPS / 10000:
+                m["index_positions"].remove(pos)
+                pnl, payout = self._index_settle(t, m, pos, price)
+                liquidated.append({"id": pos["id"], "pnl": pnl,
+                                   "payout": payout})
+        return self._result(t, op_id, True,
+            f"📈 Liquidation check @ {price:,.2f}: "
+            f"{len(liquidated)} liquidated, "
+            f"{len(m['index_positions'])} open.",
+            self._hub_menu("hub"), liquidated=liquidated,
+            price=price, paper=True)
+
     def rob(self, tenant: str, member: str, target: str, *,
             op_id: str = "", now: float | None = None,
             ) -> dict[str, Any]:
@@ -1430,6 +1682,14 @@ class EmpireWorld:
             return self._result(t, op_id, False,
                                 "You cannot rob yourself.",
                                 self._hub_menu("vault"))
+        left = ROB_COOLDOWN_S - (now - float(atk["rob_at"] or 0)) \
+            if atk["rob_at"] else 0.0
+        if left > 0:
+            return self._result(t, op_id, False,
+                f"Rob cooling down: {int(left)}s left "
+                f"(heat {atk['rob_heat']}).",
+                self._hub_menu("vault"), reason="rob_cooldown",
+                cooldown_left_s=left, heat=atk["rob_heat"])
         if day_phase(now, t["tz_offset"]) == "day":
             return self._result(t, op_id, False,
                                 "Robbery is a night game.",
@@ -1442,7 +1702,21 @@ class EmpireWorld:
         # Bunker diamonds are untouchable; wallet + loose
         # diamonds are exposed, the Personal Vault (bank,
         # legacy safe folded in by _member) is not.
-        seed = _seeded(tenant, op_id or now, atk["name"], vic["name"])
+        # Server-side salt (persisted, never caller-chosen):
+        # grinding op_id cannot precompute a win.
+        salt = t.setdefault("rob_salt", secrets.token_hex(16))
+        t["seq"] = int(t.get("seq") or 0) + 1
+        atk["rob_at"] = now
+        atk["rob_heat"] = int(atk["rob_heat"]) + 1
+        jailed = atk["rob_heat"] >= ROB_HEAT_JAIL
+        if jailed:
+            t["jail"][canonical_member_key(member)] = {
+                "until": now + 3600.0, "released": False,
+                "reason": "rob_heat"}
+            atk["rob_heat"] = 0
+        seed = _seeded(tenant, salt, t["seq"],
+                       canonical_member_key(member),
+                       canonical_member_key(target))
         success = (seed % 10) + atk_power > 4 + def_power
         if not success:
             if vic_st["vest_charges"]:
@@ -1455,7 +1729,8 @@ class EmpireWorld:
             return self._result(t, op_id, False,
                                 f"Robbery failed — {vic['name']}'s "
                                 f"defence held. Fine {fine}.",
-                                self._hub_menu("vault"), fine=fine)
+                                self._hub_menu("vault"), fine=fine,
+                                heat=atk["rob_heat"], jailed=jailed)
         loot = vic["wallet"] // 4
         dia = vic["diamonds"] // 3
         vic["wallet"] -= loot
@@ -1468,7 +1743,8 @@ class EmpireWorld:
                             "diamonds. (Bunker/Personal Vault "
                             "untouched.)",
                             self._hub_menu("vault"), loot=loot,
-                            diamonds=dia, vault_untouched=True,
+                            diamonds=dia, heat=atk["rob_heat"],
+                            jailed=jailed, vault_untouched=True,
                             bank_untouched=True)
 
     # -- global land: sold-out / restock / auction ----------------
@@ -2127,7 +2403,8 @@ class EmpireWorld:
                 tenant, member, args.get("vehicle", "okada"),
                 op_id=op_id, now=now),
             "promotion": lambda: self.promotion(
-                tenant, member, op_id=op_id, now=now),
+                tenant, member, answer=args.get("answer"),
+                op_id=op_id, now=now),
             "quest": lambda: self.quest(tenant, member,
                                         op_id=op_id, now=now),
             "quest_claim": lambda: self.quest_claim(
@@ -2212,6 +2489,17 @@ class EmpireWorld:
                 op_id=op_id, now=now),
             "mine": lambda: self.mine(
                 tenant, member, op_id=op_id, now=now),
+            "index": lambda: self.index_board(
+                tenant, member, now=now),
+            "index_open": lambda: self.index_open(
+                tenant, member, args.get("side", "long"),
+                args.get("margin", 0), args.get("leverage", 1),
+                op_id=op_id, now=now),
+            "index_close": lambda: self.index_close(
+                tenant, member, args.get("position_id"),
+                op_id=op_id, now=now),
+            "index_check": lambda: self.index_check(
+                tenant, member, op_id=op_id, now=now),
             "home": lambda: self._result(
                 self._tenant(tenant), "", True,
                 "🌍 Empire — work, land, council, pass.",
@@ -2260,6 +2548,9 @@ _COMMANDS = [
     ("arena_empire_mercenary", "Hire mercenary [tier] [days]"),
     ("arena_empire_vest", "Buy vest [tier]"),
     ("arena_empire_mine", "Mine diamonds (cooldown)"),
+    ("arena_empire_index",
+     "Devon Index paper leverage [long|short <margin> "
+     "<leverage>|close <id>|check]"),
 ]
 
 
@@ -2338,7 +2629,7 @@ def audit_empire(world: EmpireWorld | None = None,
                          "promotion", "quest", "land", "auction",
                          "bulk", "collect", "paytax", "deposit",
                          "hidden", "pass", "bunker", "rob", "gun",
-                         "diamonds", "council", "jail", "decree",
+                         "diamonds", "council", "jail", "decree", "index",
                          "bail", "pardon", "hub", "mercenary",
                          "vest", "mine", "vault", "vault_withdraw",
                          "safe_alias", "rentinfo",

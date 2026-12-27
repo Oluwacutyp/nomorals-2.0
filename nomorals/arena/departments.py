@@ -446,6 +446,11 @@ EMPIRE_INTENTS: tuple[dict[str, Any], ...] = (
                      "Buy vest from Empire wallet"),
     _empire_intent("arena_empire_mine", "",
                      "Mine diamonds (cooldown)"),
+    _empire_intent("arena_empire_index",
+                     "[long|short <margin> <leverage>"
+                     "|close <id>|check]",
+                     "Devon Index paper leverage (live oracle, "
+                     "stale refusal)"),
     _empire_intent(
         "arena_empire_bail",
         "[<member>|pardon <member>|jail <member> [hours]]",
@@ -457,8 +462,8 @@ EMPIRE_VERBS: tuple[str, ...] = tuple(
     e["verb"] for e in EMPIRE_INTENTS)
 EMPIRE_MENU_KINDS: frozenset[str] = frozenset(
     e["name"] for e in EMPIRE_INTENTS if e["menu_opening"])
-assert len(EMPIRE_KINDS) == 23
-assert len(set(EMPIRE_KINDS)) == 23
+assert len(EMPIRE_KINDS) == 24
+assert len(set(EMPIRE_KINDS)) == 24
 assert not (set(EMPIRE_KINDS) & set(DEPARTMENT_KINDS)), \
     "empire primary collides with a department primary"
 assert not (set(EMPIRE_KINDS) & set(LIFE_KINDS)), \
@@ -1912,7 +1917,8 @@ class DepartmentHub:
         try:
             return EmpireWorld(
                 state if isinstance(state, dict) and state
-                else None)
+                else None,
+                price_fn=getattr(self.arena, "price_fn", None))
         except Exception:  # noqa: BLE001 - fresh world, named
             return EmpireWorld()
 
@@ -4921,7 +4927,9 @@ class DepartmentHub:
                         tenant, member, sub, op_id=op, now=now))
             elif verb == "promotion":
                 result = dict(world.promotion(
-                    tenant, member, op_id=op, now=now))
+                    tenant, member,
+                    answer=args[0] if args else None,
+                    op_id=op, now=now))
             elif verb == "quest":
                 if sub == "claim":
                     result = dict(world.quest_claim(
@@ -5029,6 +5037,24 @@ class DepartmentHub:
             elif verb == "mine":
                 result = dict(world.mine(
                     tenant, member, op_id=op, now=now))
+            elif verb == "index":
+                if sub in ("long", "short") and len(args) >= 3:
+                    result = dict(world.index_open(
+                        tenant, member, sub, args[1], args[2],
+                        op_id=op, now=now))
+                elif sub == "close":
+                    result = dict(world.index_close(
+                        tenant, member,
+                        args[1] if len(args) > 1 else None,
+                        op_id=op, now=now))
+                elif sub == "check":
+                    result = dict(world.index_check(
+                        tenant, member, op_id=op, now=now))
+                elif sub in ("", "board", "status"):
+                    result = dict(world.index_board(
+                        tenant, member, now=now))
+                else:
+                    result = usage()
             elif verb == "rentinfo":
                 result = dict(world.rentinfo(
                     tenant, member, now=now))
