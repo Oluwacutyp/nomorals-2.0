@@ -2194,10 +2194,10 @@ class Wave15ArmouryTests(unittest.TestCase):
         self.assertTrue(rel["ok"], rel)
         self.assertFalse(
             self.run_("captives", player="Bee")["captive"])
-        # Parity 53 distinct, benchmark includes wave15 checks.
+        # Parity 55 distinct, benchmark includes wave15 checks.
         pm = self.run_("parity")
-        self.assertEqual(pm["reference_total"], 53)
-        self.assertEqual(pm["distinct_canonical_ids"], 53)
+        self.assertEqual(pm["reference_total"], 55)
+        self.assertEqual(pm["distinct_canonical_ids"], 55)
         self.assertEqual(pm["problems"], [])
         bench = self.run_("benchmark")
         self.assertTrue(bench["ok"], bench["scenarios"])
@@ -2411,8 +2411,8 @@ class TicketsBatchTests(unittest.TestCase):
     def test_parity53_benchmark_tickets_plain_format(self):
         self.join()
         pm = self.run_("parity")
-        self.assertEqual(pm["reference_total"], 53)
-        self.assertEqual(pm["distinct_canonical_ids"], 53)
+        self.assertEqual(pm["reference_total"], 55)
+        self.assertEqual(pm["distinct_canonical_ids"], 55)
         self.assertEqual(pm["problems"], [])
         bench = self.run_("benchmark")
         self.assertTrue(bench["ok"], bench["scenarios"])
@@ -2442,3 +2442,110 @@ class TicketsBatchTests(unittest.TestCase):
                        "decoration_claim", "suggest",
                        "rebalance_apply", "reward_claim"):
             self.assertTrue(septorch_is_write(action), action)
+
+
+class JointClashNextActionTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.store = str(Path(self.dir) / "s.json")
+
+    def run_(self, action, **kw):
+        kw.setdefault("store_path", self.store)
+        kw.setdefault("fetcher", fake_fetch)
+        return septorch(action, **kw)
+
+    def test_joint_clash_rally_ally_fire_exactly_once(self):
+        for name in ("Anu", "Bee", "Cee", "Dee", "Efe"):
+            self.assertTrue(self.run_("join", player=name)["ok"])
+        self.run_("clan_create", player="Anu", clan="Owls")
+        self.run_("clan_join", player="Bee", clan="Owls")
+        self.run_("clan_create", player="Cee", clan="Wolves")
+        self.run_("clan_join", player="Dee", clan="Wolves")
+        self.run_("clan_create", player="Efe", clan="Foxes")
+        for leader in ("Anu", "Cee"):
+            self.run_("clan_deposit", player=leader,
+                      amount=300_000)
+        self.assertTrue(self.run_(
+            "alliance_create", player="Anu",
+            clan="Sky Pact")["ok"])
+        self.run_("alliance_invite", player="Anu", clan="Foxes")
+        acc = self.run_("alliance_accept", player="Efe",
+                        clan="Sky Pact")
+        self.assertTrue(acc["ok"], acc)
+        self.run_("clan_deposit", player="Anu", amount=300_000)
+        self.assertTrue(self.run_(
+            "war_declare", player="Anu", clan="Wolves",
+            amount=200_000, hours=24)["ok"])
+        self.assertTrue(self.run_("war_accept",
+                                  player="Cee")["ok"])
+        rally = self.run_("war_joint_open", player="Anu",
+                          target="Dee")
+        self.assertTrue(rally["ok"], rally)
+        rid = rally["rally"]["rally_id"]
+        # alone cannot fire, nothing charged
+        solo = self.run_("war_joint_fire", player="Anu",
+                         item=rid)
+        self.assertFalse(solo["ok"])
+        self.assertEqual(self.run_("balance", player="Anu")
+                         ["wallet_ngn"], 300_000)
+        # clanmate + federation ally join; enemy cannot
+        self.assertTrue(self.run_("war_joint_join",
+                                  player="Bee", item=rid)["ok"])
+        self.assertTrue(self.run_("war_joint_join",
+                                  player="Efe", item=rid)["ok"])
+        self.assertFalse(self.run_("war_joint_join",
+                                   player="Cee", item=rid)["ok"])
+        listed = self.run_("war_joint_list", player="Efe")
+        self.assertEqual(listed["total"], 1)
+        # only leader fires; pooled power, each pays once
+        self.assertFalse(self.run_("war_joint_fire",
+                                   player="Bee", item=rid)["ok"])
+        fired = self.run_("war_joint_fire", player="Anu",
+                          item=rid, op_id="joint-1")
+        self.assertTrue(fired["ok"], fired)
+        self.assertGreaterEqual(fired["outcome"]["points"], 30)
+        self.assertEqual(len(fired["outcome"]["participants"]), 3)
+        for name, wallet in (("Anu", 290_000), ("Bee", 990_000),
+                             ("Efe", 890_000)):
+            self.assertEqual(self.run_("balance", player=name)
+                             ["wallet_ngn"], wallet)
+        again = self.run_("war_joint_fire", player="Anu",
+                          item=rid, op_id="joint-1")
+        self.assertTrue(again.get("deduped"), again)
+        self.assertEqual(self.run_("balance", player="Anu")
+                         ["wallet_ngn"], 290_000)
+        self.assertTrue(septorch_is_write("war_joint_fire"))
+        self.assertFalse(septorch_is_write("war_joint_list"))
+
+    def test_next_actions_and_universal_ux_next(self):
+        from nomorals.tools.septorch import (
+            SEPTORCH_ACTIONS, _UX_NEXT)
+        self.assertEqual(
+            [a for a in SEPTORCH_ACTIONS if a not in _UX_NEXT],
+            [])
+        out = self.run_("next_actions", player="Ghost")
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["next"], "join")
+        self.run_("join", player="Anu")
+        out = septorch_query("next_actions", player="Anu",
+                             store_path=self.store,
+                             fetcher=fake_fetch)
+        self.assertTrue(out["ok"], out)
+        self.assertIn("ux", out)
+        actions = [r["action"] for r in out["rows"]]
+        self.assertIn("armoury", actions)
+        self.assertIn("shops", actions)
+
+    def test_rewards_board_net_of_fees(self):
+        self.run_("join", player="Anu")
+        board = self.run_("rewards", player="Anu")
+        self.assertTrue(board["ok"], board)
+        for row in board["rows"]:
+            if row["kind"] in ("business", "petroleum"):
+                self.assertIn("gross_ngn", row)
+                self.assertLessEqual(row["amount_ngn"],
+                                     row["gross_ngn"])
+        self.assertEqual(
+            board["claimable_total_ngn"],
+            sum(r["amount_ngn"] for r in board["rows"]
+                if r["claimable"]))

@@ -801,6 +801,8 @@ SEPTORCH_ACTIONS = (
     "clan_disband", "wars", "war", "war_board",
     "war_declare", "war_accept", "war_decline", "war_cancel",
     "war_strike", "war_surrender", "war_settle",
+    "war_joint_open", "war_joint_join", "war_joint_fire",
+    "war_joint_list", "next_actions",
     "alliances", "alliance", "alliance_board",
     "alliance_create", "alliance_invite", "alliance_accept",
     "alliance_decline", "alliance_leave", "alliance_kick",
@@ -834,6 +836,7 @@ _WRITE_ACTIONS = frozenset({
     "clan_transfer", "clan_deposit", "clan_withdraw",
     "clan_disband", "war_declare", "war_accept", "war_decline",
     "war_cancel", "war_strike", "war_surrender", "war_settle",
+    "war_joint_open", "war_joint_join", "war_joint_fire",
     "alliance_create", "alliance_invite", "alliance_accept",
     "alliance_decline", "alliance_leave", "alliance_kick",
     "alliance_deposit", "alliance_withdraw", "alliance_disband",
@@ -930,6 +933,11 @@ PARITY_ROWS = (
  ("seasons", "Devon Season Wheel", "seasons", ("season", "season_board", "season_claim"), "parity"),
  ("clans", "Devon Houses", "clans", ("clans", "clan_create", "clan_join"), "parity"),
  ("clan wars", "Devon House Wars", "clan_wars", ("wars", "war_declare", "war_strike"), "parity"),
+ ("joint clash", "Devon Joint Clash", "joint_clash",
+  ("war_joint_open", "war_joint_join", "war_joint_fire",
+   "war_joint_list"), "surpass"),
+ ("next actions", "Devon Next Moves", "next_actions",
+  ("next_actions", "rewards", "daily"), "surpass"),
  ("alliances", "Devon Federations", "alliances", ("alliances", "alliance_create"), "parity"),
  ("tournaments", "Devon Bracket Arena", "tournaments", ("tournaments", "tourney_create", "tourney_join"), "parity"),
  ("ranked ladder", "Devon Elo Ladder", "ranked", ("ranked", "ranked_queue", "ranked_challenge"), "parity"),
@@ -1575,6 +1583,39 @@ _UX_NEXT = {
     "upgrades": [("Business", "business", {}),
                  ("Balance", "balance", {})],
 }
+# Universal next-action coverage: every action offers a real
+# next step, never a generic dead end. Family defaults fill
+# the long tail; contextual entries above win.
+_UX_FAMILY_NEXT = (
+    ("war_joint", [("Wars", "wars", {}),
+                   ("Armoury", "armoury", {})]),
+    ("war_", [("Wars", "wars", {}), ("Units", "units", {})]),
+    ("clan_", [("Clans", "clans", {}),
+               ("Balance", "balance", {})]),
+    ("alliance_", [("Alliances", "alliances", {}),
+                   ("Balance", "balance", {})]),
+    ("tourney_", [("Tournaments", "tournaments", {}),
+                  ("Units", "units", {})]),
+    ("ranked_", [("Ranked", "ranked_board", {}),
+                 ("Units", "units", {})]),
+    ("depot", [("Depot", "depot", {}),
+               ("Balance", "balance", {})]),
+    ("settings", [("Settings", "settings", {}),
+                  ("Help", "help", {})]),
+    ("assassin", [("Assassins", "assassins", {}),
+                  ("Depot", "depot", {})]),
+    ("season", [("Season", "season", {}),
+                ("Rewards", "rewards", {})]),
+    ("next_actions", [("Rewards", "rewards", {}),
+                      ("Daily", "daily", {})]),
+)
+for _a in SEPTORCH_ACTIONS:
+    if _a not in _UX_NEXT:
+        _UX_NEXT[_a] = next(
+            (v for pre, v in _UX_FAMILY_NEXT
+             if _a.startswith(pre)),
+            [("Balance", "balance", {}),
+             ("Help", "help", {})])
 _UX_RECOVERY = {
     "not_joined": [("Join", "join", {}), ("Help", "help", {})],
     "insufficient": [("Balance", "balance", {}),
@@ -3746,16 +3787,20 @@ def _rewards_board(state, p, key):
                  "reason": f"{len(unclaimed)} retroactive "
                  "decorations unclaimed (bound, zero cash)"})
     biz = _business_accrued(p, now)
-    rows.append({"kind": "business", "amount_ngn": biz,
+    rows.append({"kind": "business",
+                 "amount_ngn": biz * 90 // 100,
+                 "gross_ngn": biz, "fee_pct": 10,
                  "claimable": biz >= 100,
                  "action": "business_collect", "params": {},
-                 "reason": "accrued business income (10% tax sink)"})
+                 "reason": "accrued business income net of 10% tax sink"})
     pet = _petroleum_accrued(p, now)
-    rows.append({"kind": "petroleum", "amount_ngn": pet,
+    rows.append({"kind": "petroleum",
+                 "amount_ngn": pet * 95 // 100,
+                 "gross_ngn": pet, "fee_pct": 5,
                  "claimable": pet >= 100,
                  "action": "petroleum_collect", "params": {},
-                 "reason": "accrued oil (seeded play price, "
-                 "5% env fee sink)"})
+                 "reason": "accrued oil net of 5% env fee sink "
+                 "(seeded play price)"})
     pending = int(p.get("pending_faucet_ngn", 0) or 0)
     rows.append({"kind": "pending_faucet", "amount_ngn": pending,
                  "claimable": pending > 0 and _faucet_room(p, now) > 0,
@@ -3913,7 +3958,8 @@ def septorch(action: str = "status", *, player: str = "",
                                 "awakening", "captives", "rewards", "daily",
                                 "hunt", "business", "decorations",
                                 "tools", "petroleum",
-                                "suggestions", "rebalance"]}
+                                "suggestions", "rebalance", "joint clash",
+                                "next actions"]}
     if action == "help":
         reads = [a for a in SEPTORCH_ACTIONS
                  if a not in _WRITE_ACTIONS]
@@ -3971,6 +4017,55 @@ def septorch(action: str = "status", *, player: str = "",
                 "real_money": False}
     if action == "benchmark":
         return living_benchmark()
+    if action == "next_actions":
+        with _LOCK:
+            state = _load(_store_path(store_path))
+            if state.get("_corrupt"):
+                return _err("store_corrupt",
+                            "septorch store corrupt — named")
+            rows = []
+            pk = _canon(str(player or actor or ""))
+            rec = (state.get("players", {}) or {}).get(pk)
+            if rec is None:
+                rows = [
+                    {"action": "join", "params": {},
+                     "reason": "join the living economy"},
+                    {"action": "shops", "params": {},
+                     "reason": "browse Devon shops"},
+                    {"action": "help", "params": {},
+                     "reason": "what works, plain words"}]
+            else:
+                board = _rewards_board(state, rec, pk)
+                for r in board["rows"]:
+                    if r["claimable"]:
+                        rows.append({
+                            "action": r["action"],
+                            "params": r.get("params", {}),
+                            "reason": r["reason"],
+                            "amount_ngn": r["amount_ngn"]})
+                if pk in (state.get("captives", {}) or {}):
+                    rows.insert(0, {
+                        "action": "captives", "params": {},
+                        "reason": "you are captive — ransom "
+                                  "or escape first"})
+                war = _open_war(state, rec.get("clan", ""))
+                if war and war.get("status") == "active":
+                    rows.append({
+                        "action": "war_joint_list",
+                        "params": {},
+                        "reason": "active house war — rally "
+                                  "a joint clash"})
+                rows += [
+                    {"action": "armoury", "params": {},
+                     "reason": "mech, vehicles, awakening"},
+                    {"action": "shops", "params": {},
+                     "reason": "browse Devon shops"},
+                    {"action": "balance", "params": {},
+                     "reason": "wallet, bank, vault"}]
+            return {"ok": True, "action": action,
+                    "rows": rows[:8],
+                    "next": rows[0]["action"] if rows else "help",
+                    "real_money": False}
     if action in ("shops", "browse"):
         with _LOCK:
             state = _load(_store_path(store_path))
@@ -6860,6 +6955,59 @@ def septorch(action: str = "status", *, player: str = "",
                     {"war_id": wid, "defender": dkey,
                      "stake_ngn": _ngn(kobo), "hours": hrs},
                     {"war": _war_public(state, wars[wid])})
+            # ── Devon Joint Clash: clan + federation allies
+            # rally, then fire one pooled strike. Consent is
+            # explicit (open/join), every participant pays,
+            # counterplay (shield/bunker/immunity) applies.
+            rallies = state.setdefault("joint_rallies", {})
+            def _rally_public(r):
+                return {"rally_id": r["id"], "war_id": r["war_id"],
+                        "clan": r["clan"], "target": r["target"],
+                        "leader": r["leader"],
+                        "participants": list(r["participants"]),
+                        "status": r["status"],
+                        "expires_at": _iso(r["expires_at"])}
+            if action == "war_joint_list":
+                rows = [_rally_public(r)
+                        for r in rallies.values()
+                        if r["status"] == "open"
+                        and (r["clan"] == mine or (
+                            c.get("alliance") and
+                            clans.get(r["clan"], {}).get(
+                                "alliance") == c["alliance"]))]
+                return {"ok": True, "action": action,
+                        "rows": rows, "total": len(rows),
+                        **_public(p, state)}
+            if action == "war_joint_join":
+                r = rallies.get(str(item or query or "").strip())
+                if r is None or r["status"] != "open":
+                    return _err("not_found",
+                                "no open joint rally — "
+                                "war_joint_list shows them")
+                if _now() > r["expires_at"]:
+                    r["status"] = "expired"
+                    return _err("refused",
+                                "rally expired — open a fresh one")
+                rally_clan = clans.get(r["clan"], {})
+                allied = bool(c.get("alliance")) and \
+                    rally_clan.get("alliance") == c["alliance"]
+                if mine != r["clan"] and not allied:
+                    return _err("refused",
+                                "only the rally clan or its "
+                                "federation allies can join")
+                if key in r["participants"]:
+                    return {"ok": True, "action": action,
+                            "already_joined": True,
+                            "rally": _rally_public(r),
+                            **_public(p, state)}
+                if key in (state.get("captives", {}) or {}):
+                    return _err("refused",
+                                "captive cannot joint clash")
+                r["participants"].append(key)
+                return finish(
+                    {"rally_id": r["id"],
+                     "participants": len(r["participants"])},
+                    {"rally": _rally_public(r)})
             wid = str(item or query or "").strip()
             war = wars.get(wid) or _open_war(state, mine)
             if war is None:
@@ -6869,6 +7017,139 @@ def septorch(action: str = "status", *, player: str = "",
                 return _err("refused", "not your clan's war")
             enemy = (war["defender"] if mine == war["attacker"]
                      else war["attacker"])
+            if action == "war_joint_open":
+                if war["status"] != "active":
+                    return _err("refused", f"war is "
+                                f"{war['status']}, not active")
+                tname = _player(target)
+                if isinstance(tname, dict):
+                    return tname
+                tkey = _canon(tname)
+                if enemy not in clans or tkey not in \
+                        clans[enemy]["members"]:
+                    return _err("refused", "target is not in "
+                                "the enemy clan")
+                if key in (state.get("captives", {}) or {}):
+                    return _err("refused",
+                                "captive cannot joint clash")
+                state["joint_counter"] = \
+                    state.get("joint_counter", 0) + 1
+                rid = f"joint-{state['joint_counter']}"
+                rallies[rid] = {
+                    "id": rid, "war_id": war["id"],
+                    "clan": mine, "target": tkey,
+                    "leader": key, "participants": [key],
+                    "status": "open",
+                    "expires_at": _now() + 3600}
+                return finish(
+                    {"rally_id": rid, "target": tkey,
+                     "next": "allies war_joint_join, then "
+                             "leader war_joint_fire"},
+                    {"rally": _rally_public(rallies[rid]),
+                     "war": _war_public(state, war)})
+            if action == "war_joint_fire":
+                r = rallies.get(str(item or query or "").strip())
+                if r is None or r["status"] != "open":
+                    return _err("not_found",
+                                "no open joint rally to fire")
+                if r["leader"] != key:
+                    return _err("refused",
+                                "rally leader fires the clash")
+                if war["status"] != "active" or \
+                        r["war_id"] != war["id"]:
+                    return _err("refused",
+                                "rally war is not active")
+                if _now() > r["expires_at"]:
+                    r["status"] = "expired"
+                    return _err("refused", "rally expired")
+                parts = list(r["participants"])
+                if len(parts) < 2:
+                    return _err("refused",
+                                "joint clash needs at least "
+                                "2 participants — allies join "
+                                "first, nothing charged")
+                t = players.get(r["target"])
+                if t is None:
+                    return _err("not_joined", "target gone")
+                if t["icu"]:
+                    return _err("refused",
+                                "target in ICU — no farming")
+                now = _now()
+                if now - t.get("last_struck_at", 0) < \
+                        WAR_TARGET_IMMUNITY_S:
+                    return _err("refused",
+                                "target immunity 1h — "
+                                "nothing charged")
+                cost = WAR_BASIC_STRIKE_NGN * 100
+                for pk in parts:
+                    rec = players.get(pk)
+                    if rec is None:
+                        return _err("not_joined",
+                                    "a participant is gone")
+                    if pk in (state.get("captives", {}) or {}):
+                        return _err("refused",
+                                    "a participant is captive")
+                    if now - rec.get("last_war_strike_at",
+                                     0) < WAR_STRIKE_COOLDOWN_S:
+                        return _err("refused",
+                                    "a participant is on "
+                                    "strike cooldown")
+                    if war["strikes_by"].get(pk, 0) >= \
+                            WAR_MAX_STRIKES_PER_PLAYER:
+                        return _err("refused",
+                                    "a participant hit the "
+                                    "strike cap")
+                    if rec["wallet_kobo"] < cost:
+                        return _err("insufficient",
+                                    "a participant cannot "
+                                    "cover the clash cost — "
+                                    "nothing charged")
+                power = 0
+                for pk in parts:
+                    rec = players[pk]
+                    rec["wallet_kobo"] -= cost
+                    rec["last_war_strike_at"] = now
+                    war["strikes_by"][pk] = \
+                        war["strikes_by"].get(pk, 0) + 1
+                    bonus = min(15, int(
+                        _army_power(rec) // 50
+                        * _awakening_of(rec)["war_mult"]))
+                    power += 10 + bonus
+                power = min(power, 60)
+                war["strike_count"] += 1
+                t["last_struck_at"] = now
+                r["status"] = "fired"
+                if t["shield_until"] > now or \
+                        t["bunker_level"] >= 2:
+                    outcome = {"blocked": True,
+                        "by": "shield" if
+                        t["shield_until"] > now else "bunker2",
+                        "points": 0, "power": power,
+                        "participants": parts,
+                        "cost_each_ngn": WAR_BASIC_STRIKE_NGN}
+                    return finish(
+                        {"rally_id": r["id"], **outcome},
+                        {"outcome": outcome,
+                         "rally": _rally_public(r),
+                         "war": _war_public(state, war)})
+                points = power // 2 if t["bunker_level"] == 1 \
+                    else power
+                war["scores"][mine] = \
+                    war["scores"].get(mine, 0) + points
+                t["hp"] = max(0, t["hp"] - points)
+                if t["hp"] <= 0:
+                    t["icu"], t["hp"] = True, 10
+                outcome = {"blocked": False, "points": points,
+                    "power": power, "participants": parts,
+                    "cost_each_ngn": WAR_BASIC_STRIKE_NGN,
+                    "target": r["target"],
+                    "target_hp": t["hp"],
+                    "target_icu": t["icu"]}
+                return finish(
+                    {"rally_id": r["id"], **outcome},
+                    {"outcome": outcome,
+                     "rally": _rally_public(r),
+                     "war": _war_public(state, war)})
             if action in ("war_accept", "war_decline"):
                 if mine != war["defender"]:
                     return _err("refused", "defender only")
@@ -8626,6 +8907,11 @@ def register(registry: Any) -> None:
                        "alliance_*",
             "hours": "number — war/duel duration or tourney reg "
                      "1..72, refused outside",
+            "setting": "str — unified setting key",
+            "value": "bool|str — on/off/reset for settings_set",
+            "fill_slots": "int — cap-fill confirm quantity",
+            "surface": "str — whatsapp|telegram|plain",
+            "scope": "str — dm|group",
         },
         examples=["my septorch balance", "shops", "browse war",
                   "quick buy bunker",
@@ -8645,10 +8931,17 @@ def register(registry: Any) -> None:
                       limit: int = 20, kind: str = "",
                       symbols: str = "", clan: str = "",
                       hours: float = 24, sort: str = "name",
+                      setting: str = "", value: Any = None,
+                      fill_slots: int = 0,
+                      surface: str = "whatsapp",
+                      scope: str = "dm",
                       ) -> dict[str, Any]:
-        return septorch(action=action, player=player, target=target,
+        return septorch_query(
+                        action=action, player=player, target=target,
                         symbol=symbol, amount=amount, qty=qty,
                         leverage=leverage, item=item, country=country, op_id=op_id, actor=actor,
                         query=query, page=page, limit=limit,
                         kind=kind, symbols=symbols, clan=clan, hours=hours,
-                        sort=sort)
+                        sort=sort, setting=setting, value=value,
+                        fill_slots=fill_slots, surface=surface,
+                        scope=scope)

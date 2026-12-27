@@ -7668,21 +7668,25 @@ class DevonEndpoints:
             setting=str(params.get("setting")
                         or params.get("field") or ""),
             value=raw_value,
+            fill_slots=_num_param(params.get("fill_slots"), 0),
             surface=str(params.get("surface") or "whatsapp"),
             scope=str(params.get("scope") or "dm"),
             quote=quote)
         if not out.get("ok"):
-            if str(out.get("error_kind")) in (
-                    "quote_required", "stale_quote",
-                    "already_at_max"):
-                return 409, "application/json", _json_bytes(out)
+            # Preserve the full body (ux card, fill offer,
+            # next steps) — an error the user cannot act on
+            # is a dead end, and qty_above_cap is a conflict
+            # with a one-tap fill, never a 502.
             status = {"bad_input": 400, "not_found": 404,
                       "not_joined": 404, "refused": 403,
-                      "conflict": 409,
-                      "insufficient": 402}.get(
-                          str(out.get("error_kind")), 502)
-            raise HttpError(status, str(out.get("error_kind")),
-                            str(out.get("error") or "septorch failed")[:400])
+                      "conflict": 409, "quote_required": 409,
+                      "stale_quote": 409,
+                      "already_at_max": 409,
+                      "qty_above_cap": 409,
+                      "insufficient": 402,
+                      "store_corrupt": 503}.get(
+                          str(out.get("error_kind")), 400)
+            return status, "application/json", _json_bytes(out)
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_canary(self, request: Request) -> tuple[int, str, bytes]:
