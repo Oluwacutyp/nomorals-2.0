@@ -1061,7 +1061,10 @@ def _media_build(context: Any, env: Mapping[str, str] | None,
     report can prove the exact head even with no demand.
     ``expected_build`` garbage is ``bad_input:expected_build``;
     mismatch/unconfigured/invalid are named, never a silent
-    pass.  This report never mints live/green.
+    pass.  No exact demand names ``owed`` (ready alone never
+    proves the demanded head) and a context claiming
+    live/green/ready is ``media_claimed_live_unproven``.
+    This report never mints live/green.
     """
     environ = os.environ if env is None else env
     findings: list[str] = []
@@ -1091,6 +1094,17 @@ def _media_build(context: Any, env: Mapping[str, str] | None,
                 findings.append(f"bad_input:{name}")
     status = ("configured" if build else
               "invalid" if findings else "unconfigured")
+    for attr in ("live_allowed", "live", "green", "ready"):
+        present, raw = _safe_attr(context, attr)
+        if not present:
+            continue
+        if raw is _RAISING_ATTR:
+            findings.append(f"bad_input:context.{attr}")
+        elif raw is True or raw == 1 or (
+                isinstance(raw, str)
+                and raw.strip().lower() in ("true", "yes")):
+            if "media_claimed_live_unproven" not in findings:
+                findings.append("media_claimed_live_unproven")
     expected = expected_build.strip() \
         if isinstance(expected_build, str) else ""
     match: bool | None = None
@@ -1106,9 +1120,15 @@ def _media_build(context: Any, env: Mapping[str, str] | None,
             match = False
         else:
             match = True
+    owed: list[str] = []
+    if match is not True:
+        owed.append("exact_build_sha_demand_owed")
+        if status == "unconfigured":
+            owed.append("build_sha_unconfigured_owed")
     return {"build": build, "build_source": source or "package",
             "build_identity_status": status,
             "build_match": match, "findings": findings,
+            "owed": owed,
             "live_allowed": False, "green": False}
 
 

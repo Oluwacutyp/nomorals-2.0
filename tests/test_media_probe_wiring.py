@@ -243,6 +243,43 @@ class MediaOperatorAttachTests(unittest.TestCase):
         self.assertFalse(media_backend_attachment(
             ctx, env={})["ok"])
 
+    def test_no_demand_owed_and_claimed_live_named(self):
+        from nomorals.api.probe_runners import (
+            attach_media_backends, media_backend_attachment)
+        full = "a" * 40
+        ctx = types.SimpleNamespace()
+        report = attach_media_backends(
+            ctx, _backends(), env={"NM_BUILD_SHA": full})
+        self.assertTrue(report["ok"])
+        self.assertEqual(report["verdict"], "ready")
+        self.assertIsNone(report["build_match"])
+        self.assertIn("exact_build_sha_demand_owed",
+                      report["owed"])
+        exact = media_backend_attachment(
+            ctx, expected_build=full,
+            env={"NM_BUILD_SHA": full})
+        self.assertEqual(exact["owed"], [])
+        self.assertTrue(exact["build_match"])
+        unstamped = media_backend_attachment(ctx, env={})
+        self.assertIn("exact_build_sha_demand_owed",
+                      unstamped["owed"])
+        self.assertIn("build_sha_unconfigured_owed",
+                      unstamped["owed"])
+        for claimed in ({"live_allowed": True},
+                        {"green": "true"}, {"ready": 1}):
+            ctx2 = types.SimpleNamespace(**claimed)
+            refused = attach_media_backends(
+                ctx2, _backends(),
+                env={"NM_BUILD_SHA": full})
+            self.assertFalse(refused["ok"])
+            self.assertEqual(refused["verdict"], "bad_input")
+            self.assertIn("media_claimed_live_unproven",
+                          refused["findings"])
+            self.assertFalse(
+                hasattr(ctx2, "media_probe_backends"))
+            self.assertFalse(refused["live_allowed"])
+            self.assertFalse(refused["green"])
+
     def test_noncallable_and_raising_backend_named_unknown(self):
         ctx = types.SimpleNamespace(media_probe_backends={
             **_backends(), "generation": "junk-secret"})
