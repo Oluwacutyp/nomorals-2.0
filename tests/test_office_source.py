@@ -304,3 +304,38 @@ def test_operator_drop_exact_build_live_tap(tmp_path):
         str(dest), now_s=NOW, expected_build_sha=build)
     assert "board_snapshot_build_unconfigured" in [
         f["finding"] for f in out["findings"]]
+
+def test_operator_drop_redacts_emails_claimed_live_named(tmp_path):
+    from nomorals.agents.office_source import (
+        operator_drop_board_snapshot)
+    build = "c" * 40
+    src = tmp_path / "export.json"
+    src.write_text(json.dumps({
+        "log": [{"id": 1, "actorName": "a@example.com",
+                 "text": "striker LANDED mail a@example.com",
+                 "createdAt": NOW}],
+        "claims": [{"id": 2, "title": "b@example.com",
+                    "proof": "see c@example.com",
+                    "status": "done"}]}))
+    dest = tmp_path / "board.json"
+    operator_drop_board_snapshot(
+        str(src), str(dest), now_s=NOW, build_sha=build,
+        expected_build_sha=build)
+    assert "example.com" not in dest.read_text()
+    out = load_board_snapshot(
+        str(dest), now_s=NOW, expected_build_sha=build)
+    assert out["findings"] == []
+    assert "example.com" not in json.dumps(out)
+    assert out["provenance"]["live_allowed"] is False
+    assert out["provenance"]["green"] is False
+    # A snapshot claiming its own live/green is named, never clean.
+    doc = json.loads(dest.read_text())
+    doc["live_allowed"] = True; doc["green"] = True
+    doc["live_proven"] = True
+    dest.write_text(json.dumps(doc))
+    out = load_board_snapshot(
+        str(dest), now_s=NOW, expected_build_sha=build)
+    assert "board_snapshot_claimed_live_unproven" in [
+        f["finding"] for f in out["findings"]]
+    assert out["provenance"]["live_allowed"] is False
+    assert out["provenance"]["green"] is False

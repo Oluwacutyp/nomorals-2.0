@@ -58,10 +58,20 @@ _BUILD_RE = re.compile(r"[0-9a-f]{40}")
 
 
 def _strip_actor_email(rows):
+    """Redact emails from every retained string field.
+
+    Actor names that are emails are dropped outright; emails
+    embedded in text/title/proof/etc. are replaced, so a drop
+    or load never carries an email into the office packet or
+    the snapshot file, whatever field the board put it in.
+    """
     for row in rows:
         actor = row.get("actorName")
         if isinstance(actor, str) and _EMAIL_RE.search(actor):
             row.pop("actorName", None)
+        for key, value in list(row.items()):
+            if isinstance(value, str):
+                row[key] = _EMAIL_RE.sub("[redacted-email]", value)
     return rows
 
 
@@ -242,6 +252,7 @@ def load_board_snapshot(path: Any = None, *,
                     "createdAt") if k in row}
                   for row in claims if isinstance(row, Mapping)]
     _strip_actor_email(log_rows)
+    _strip_actor_email(claim_rows)
     provenance["log_rows"] = len(log_rows)
     provenance["claim_rows"] = len(claim_rows)
     ids = [row["id"] for row in log_rows
@@ -301,6 +312,12 @@ def load_board_snapshot(path: Any = None, *,
                 {"finding": "board_snapshot_build_mismatch"})
         else:
             provenance["build_sha_match"] = True
+    if any(data.get(k) is True for k in
+           ("live_allowed", "green", "live_proven", "live")):
+        # A snapshot can never claim its own live/green proof;
+        # provenance stays false and the claim is named.
+        findings.append(
+            {"finding": "board_snapshot_claimed_live_unproven"})
     tmp = os.path.join(
         os.path.dirname(os.path.abspath(path)),
         ".board-snapshot.tmp")
@@ -372,6 +389,7 @@ def write_board_snapshot(payload: Any, path: Any = None, *,
     if len(log_rows) != len(log) or len(claim_rows) != len(claims):
         raise _bad("board_snapshot", "rows must be objects")
     _strip_actor_email(log_rows)
+    _strip_actor_email(claim_rows)
     ids = [row["id"] for row in log_rows
            if isinstance(row.get("id"), int)
            and not isinstance(row.get("id"), bool)]
