@@ -24,7 +24,6 @@ from nomorals.core.errors import ToolError
 from nomorals.tools import osint as O
 from nomorals.tools.registry import ToolRegistry
 
-
 # ── fakes ────────────────────────────────────────────────────────────────────
 
 

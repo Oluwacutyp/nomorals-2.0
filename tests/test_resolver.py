@@ -14,12 +14,11 @@ import pytest
 
 from nomorals.media import resolver
 from nomorals.media.resolver import (
+    YT_DLP_HINT,
     ResolutionError,
     ResolvedAudio,
     SourceResolver,
-    YT_DLP_HINT,
 )
-
 
 # ── doubles ───────────────────────────────────────────────────────────
 
@@ -358,6 +357,7 @@ def test_spotify_search_works_when_linked(monkeypatch, tmp_path):
 
 def _make_engine(tmpdir):
     from unittest.mock import MagicMock, patch
+
     from nomorals.media.playback import PlaybackEngine
 
     ctx = MagicMock()

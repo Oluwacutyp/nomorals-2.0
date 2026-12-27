@@ -7,16 +7,13 @@ Hard rules under test:
 - no condition-naming anywhere (banned-phrase scan)
 - disclaimer on every user-facing surface
 """
-import re
 
 import pytest
 
 from nomorals.health.previsit import (
-    BANNED_PHRASES,
     CRISIS_RESOURCES,
     NAVIGATION_DISCLAIMER,
-    PREVISIT_BANNED_PHRASES,
-    Route,
+    _check_banned,
     consultation_costs,
     format_costs,
     format_recap,
@@ -24,7 +21,6 @@ from nomorals.health.previsit import (
     prepare_visit,
     summarize_visit,
     triage_route,
-    _check_banned,
 )
 from nomorals.health.timeline import HealthTimeline
 

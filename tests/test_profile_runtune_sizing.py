@@ -9,18 +9,24 @@ parallel-fair), and big hardware scales widths up generously.
 """
 from types import SimpleNamespace
 
-import pytest
-
 from nomorals.core.lanes import (
-    PriorityLaneExecutor, default_reserve, default_workers,
+    PriorityLaneExecutor,
+    default_reserve,
+    default_workers,
 )
 from nomorals.core.profile import EnvironmentProfile, detect_live_signals
 from nomorals.core.profile_visible import (
-    profile_runtime_report, profile_summary, profile_truth,
+    profile_runtime_report,
+    profile_summary,
+    profile_truth,
 )
 from nomorals.core.runtune import (
-    CAPABILITY_INVARIANTS, FAIRNESS_FLOORS, KNOWN_KINDS, SIZING_KNOBS,
-    build_tune, profile_department_gap,
+    CAPABILITY_INVARIANTS,
+    FAIRNESS_FLOORS,
+    KNOWN_KINDS,
+    SIZING_KNOBS,
+    build_tune,
+    profile_department_gap,
 )
 
 CANONICAL = {  # kind -> (cpu, ram_mb, vcpu envelope)

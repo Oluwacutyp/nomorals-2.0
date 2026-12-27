@@ -16,7 +16,6 @@ from nomorals.integrations.routines import (
     validate,
 )
 
-
 DEVICES = [
     {"entity_id": "light.kitchen", "friendly_name": "Kitchen Lights"},
     {"entity_id": "light.bedroom", "friendly_name": "Bedroom Light"},

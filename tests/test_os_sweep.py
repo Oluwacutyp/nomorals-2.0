@@ -11,7 +11,6 @@ session adapter.
 
 from __future__ import annotations
 
-import json
 import sqlite3
 import tempfile
 import time
@@ -24,12 +23,10 @@ from nomorals.os import adapters as os_adapters
 from nomorals.os.health import (
     HealthMonitor,
     HealthStatus,
-    as_health_check,
 )
 from nomorals.os.kernel import OSKernel
 from nomorals.os.mission_state import (
     COMPLETED,
-    FAILED,
     PLANNED,
     RUNNING,
     VERIFYING,
@@ -38,7 +35,6 @@ from nomorals.os.mission_state import (
     clear_callbacks,
     clear_guards,
     current_state,
-    describe as describe_machine,
     guard,
     on_enter,
     on_exit,
@@ -46,6 +42,9 @@ from nomorals.os.mission_state import (
     to_mermaid,
     transition,
     transition_log,
+)
+from nomorals.os.mission_state import (
+    describe as describe_machine,
 )
 from nomorals.os.project import ProjectStore
 from nomorals.os.replay import (

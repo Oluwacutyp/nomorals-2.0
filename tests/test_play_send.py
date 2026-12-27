@@ -236,6 +236,7 @@ class ChatSendTests(unittest.TestCase):
 class SignatureTests(unittest.TestCase):
     def test_control_play_accepts_chat_key(self):
         import inspect
+
         import nomorals.agents.partner.runtime_media as rm_mod
         cls = next(obj for name in dir(rm_mod)
                    if isinstance(obj := getattr(rm_mod, name), type)

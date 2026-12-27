@@ -33,13 +33,11 @@ import urllib.error
 import pytest
 
 from nomorals.agents.pumpdesk import chain, firehose, outcomes, sources
-from nomorals.agents.pumpdesk.chain import RPCError, RoutedRPC, SolanaRPC
+from nomorals.agents.pumpdesk.chain import RoutedRPC, RPCError, SolanaRPC
 from nomorals.agents.pumpdesk.desk import PumpDesk
 from nomorals.agents.pumpdesk.firehose import Firehose
-from nomorals.agents.pumpdesk.wsclient import (
-    TRANSPORT_DENIED_CLASS, TransportDeniedError)
+from nomorals.agents.pumpdesk.wsclient import TRANSPORT_DENIED_CLASS, TransportDeniedError
 from nomorals.media.source_registry import SourceRegistry
-
 
 # ── helpers ───────────────────────────────────────────────────────
 
@@ -486,8 +484,10 @@ def test_partial_outage_is_degraded_not_stand_down(tmp_path):
 def test_pumpportal_provisioning_registration_and_bridge(
         tmp_path, monkeypatch):
     from nomorals.accounts.provisioning import (
-        bridge_vault_credentials, get_provision_service,
-        validate_service_token)
+        bridge_vault_credentials,
+        get_provision_service,
+        validate_service_token,
+    )
     ids = sources.ensure_provisioning()
     assert "pumpportal" in ids and "helius" in ids
     svc = get_provision_service("pumpportal")

@@ -251,8 +251,7 @@ def test_launch_argv_carries_resolved_absolute_node(tmp_path):
 # ── the /pair surface renders guidance, not a digest ──────────────
 
 def bare_runtime(sup):
-    from nomorals.agents.partner.runtime_provision import \
-        RuntimeProvisionMixin
+    from nomorals.agents.partner.runtime_provision import RuntimeProvisionMixin
 
     rt = object.__new__(RuntimeProvisionMixin)
     rt._pair_supervisor = sup
@@ -353,8 +352,7 @@ def test_sweep_records_blocked_reason_when_node_missing(tmp_path):
 
 # ── the Go rung: the default engine needs no node at all ───────────
 
-from nomorals.social.pairing import (  # noqa: E402
-    bridge_binary_name, bridge_binary_path)
+from nomorals.social.pairing import bridge_binary_name, bridge_binary_path  # noqa: E402
 
 
 def test_bridge_binary_name_per_platform():

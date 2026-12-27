@@ -12,7 +12,6 @@ import re
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest import mock
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -146,6 +145,7 @@ class TestConfirmGateExactBound(unittest.TestCase):
 
     def test_expired_confirm_refused(self):
         import time
+
         from nomorals.social.chat.control import CONFIRM_TTL_S
         rt = self._runtime()
         rt._confirm_gate("forget", "abc", "chat1")

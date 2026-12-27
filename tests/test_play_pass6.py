@@ -15,8 +15,6 @@
 from types import SimpleNamespace
 from unittest import mock
 
-import pytest
-
 
 def _handler():
     from nomorals.agents.partner.runtime_media import RuntimeMediaMixin

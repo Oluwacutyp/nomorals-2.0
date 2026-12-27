@@ -10,7 +10,7 @@ from __future__ import annotations
 import time
 import unittest
 
-from nomorals.llm.base import LLMResponse, Message, SamplingParams
+from nomorals.llm.base import LLMResponse, SamplingParams
 from nomorals.partner.mood import MoodEngine
 from nomorals.partner.persona import default_persona
 from nomorals.partner.relationship import Relationship

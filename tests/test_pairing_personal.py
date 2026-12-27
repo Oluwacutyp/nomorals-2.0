@@ -41,7 +41,6 @@ from nomorals.social.telegram_pairing import (
     TwoFactorRequired,
 )
 
-
 # ── fakes ───────────────────────────────────────────────────────────
 
 class FakeProc:
@@ -567,8 +566,7 @@ def test_adapter_revoke_still_flows():
 # ── the runtime hook (mixin, bare instance) ─────────────────────────
 
 def _bare_runtime(tmp_path):
-    from nomorals.agents.partner.runtime_provision import \
-        RuntimeProvisionMixin
+    from nomorals.agents.partner.runtime_provision import RuntimeProvisionMixin
 
     rt = RuntimeProvisionMixin.__new__(RuntimeProvisionMixin)
     rt.context = SimpleNamespace(settings=SimpleNamespace(

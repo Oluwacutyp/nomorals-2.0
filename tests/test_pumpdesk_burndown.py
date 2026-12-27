@@ -25,9 +25,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from nomorals.agents.pumpdesk import attention, chain, graph, outcomes
+from nomorals.agents.pumpdesk import attention, graph, outcomes
 from nomorals.agents.pumpdesk.chain import (
-    BondingCurveState, MintInfo, RPCError, RoutedRPC, SolanaRPC)
+    BondingCurveState,
+    MintInfo,
+    RoutedRPC,
+    RPCError,
+    SolanaRPC,
+)
 from nomorals.agents.pumpdesk.dossier import build_dossier
 from nomorals.agents.pumpdesk.shelf import shelve_dossier, shelve_notable
 from nomorals.agents.pumpdesk.sources import rpc_routes

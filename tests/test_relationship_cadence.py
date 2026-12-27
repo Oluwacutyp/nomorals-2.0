@@ -8,11 +8,11 @@ from types import SimpleNamespace
 
 import pytest
 
+from nomorals.agents.morning_briefing import PeopleProvider
 from nomorals.agents.proactive import (
     RelationshipCadence,
     control_memory,
 )
-from nomorals.agents.morning_briefing import PeopleProvider
 from nomorals.social.chat.control import parse_control
 
 NOW = datetime(2026, 10, 8, 12, 0, 0).timestamp()  # Thursday

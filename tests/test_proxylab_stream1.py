@@ -12,7 +12,6 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import socket
 import socketserver
 import tempfile
 import threading
@@ -22,9 +21,8 @@ import unittest
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import urlparse
 
-from nomorals.tools import proxylab as PL
 from nomorals.core import http as core_http
-
+from nomorals.tools import proxylab as PL
 
 # ── fake proxy fixtures (in-process, hermetic) ────────────────────────────────
 

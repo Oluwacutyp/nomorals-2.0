@@ -17,12 +17,10 @@ user-visible ``note`` whenever frames went unstyled. The two v2v pins
 below assert the ledger trace AND the honest return.
 """
 
-import shutil
 import subprocess
 import sys
 import types
 from pathlib import Path
-from unittest import mock
 
 import pytest
 

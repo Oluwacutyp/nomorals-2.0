@@ -11,11 +11,14 @@ from PIL import Image
 
 from nomorals.api.devon_endpoints import DevonEndpoints, HttpError
 from nomorals.media.imggen import ImgGenError
-from nomorals.media.imggen.optimize import (
-    encode_pixels, optimize_image, save_optimized)
+from nomorals.media.imggen.optimize import encode_pixels, optimize_image, save_optimized
 from nomorals.tools.optimize import (
-    OPTIMIZE_QUERY_ACTIONS, format_optimize_query,
-    optimize_is_write, optimize_query, register)
+    OPTIMIZE_QUERY_ACTIONS,
+    format_optimize_query,
+    optimize_is_write,
+    optimize_query,
+    register,
+)
 
 
 def _ctx(tmp_path):
@@ -311,7 +314,7 @@ def test_endpoint_and_brain_tool_parity(tmp_path, monkeypatch):
                                      command=command))
         assert exc.value.status == code, (query, body)
 
-    from nomorals.api.devon_endpoints import ROUTES, ROUTE_DOCS
+    from nomorals.api.devon_endpoints import ROUTE_DOCS, ROUTES
     assert ("GET", "/v1/devon/optimize",
             "devon_optimize") in ROUTES
     assert ("POST", "/v1/devon/optimize",

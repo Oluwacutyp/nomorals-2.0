@@ -6,8 +6,13 @@ import tempfile
 import pytest
 
 from nomorals.social.profiles import (
-    PROMPTS, ELEMENT_TYPES, SURFACES,
-    ProfileStore, control_uprofile, format_profile, suggested_prompts,
+    ELEMENT_TYPES,
+    PROMPTS,
+    SURFACES,
+    ProfileStore,
+    control_uprofile,
+    format_profile,
+    suggested_prompts,
 )
 
 

@@ -53,12 +53,10 @@ All fetches are stubbed — no network.
 from __future__ import annotations
 
 import json
-from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
 import pytest
-
 
 # ── helpers ───────────────────────────────────────────────────────────
 
@@ -96,8 +94,12 @@ def _dead_fetcher(url):
 
 from nomorals.books import sources as book_sources  # noqa: E402
 from nomorals.books.sources import (  # noqa: E402
-    FreeWebNovelAdapter, NovelFullAdapter, RoyalRoadAdapter,
-    SourceBlocked, SourceError)
+    FreeWebNovelAdapter,
+    NovelFullAdapter,
+    RoyalRoadAdapter,
+    SourceBlocked,
+    SourceError,
+)
 from nomorals.tools.browser import parse_html  # noqa: E402
 
 
@@ -169,8 +171,7 @@ def _search_adapters():
 
 
 def test_every_book_source_is_a_registered_seed():
-    from nomorals.books.sources import (
-        BOOK_SOURCE_BY_DOMAIN, BOOK_SOURCE_DOMAINS)
+    from nomorals.books.sources import BOOK_SOURCE_BY_DOMAIN, BOOK_SOURCE_DOMAINS
 
     reg = _seeded()
     origins = {s["domain"]: s["origin"] for s in reg.status()["sources"]}

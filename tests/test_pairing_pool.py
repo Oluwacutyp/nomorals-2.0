@@ -8,7 +8,6 @@ WhatsApp adapter capturing real pairing codes from the bridge.
 """
 from __future__ import annotations
 
-import json
 import socket
 import threading
 import time
@@ -100,9 +99,10 @@ def test_pairing_spawn_carries_number_and_captures_code(tmp_path):
 
 
 def test_bad_number_rejected():
-    from nomorals.social.pairing import PairingRegistry as PR
     import tempfile
     from pathlib import Path
+
+    from nomorals.social.pairing import PairingRegistry as PR
 
     registry = PR(Path(tempfile.mkdtemp()) / "p.json")
     sup = BridgeSupervisor(registry, bridge_path="/x.mjs",

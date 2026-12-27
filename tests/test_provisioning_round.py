@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import inspect
-import os
 from pathlib import Path
 
 import pytest
@@ -116,7 +115,7 @@ def test_lifecycle_download_list_shape(nm_home, monkeypatch):
 
 
 def test_checksum_mismatch_is_failure(nm_home, monkeypatch):
-    from nomorals.llm.download import DownloadError, HuggingFaceDownloader
+    from nomorals.llm.download import HuggingFaceDownloader
     dl = HuggingFaceDownloader(cache_dir=str(nm_home))
     target = nm_home / "f.bin"
     target.write_bytes(b"bad")
@@ -127,7 +126,10 @@ def test_checksum_mismatch_is_failure(nm_home, monkeypatch):
 
 def test_key_services_and_validators():
     from nomorals.accounts.provisioning import (
-        LOOKUP_KEY_SERVICE_IDS, get_provision_service, validate_service_token)
+        LOOKUP_KEY_SERVICE_IDS,
+        get_provision_service,
+        validate_service_token,
+    )
     for sid in ("anthropic", "deepseek", "gemini", "openai",
                 "hf_serverless", "groq", "venice"):
         assert sid in LOOKUP_KEY_SERVICE_IDS
@@ -153,8 +155,8 @@ def test_config_providers_and_provisioning(nm_home, monkeypatch):
 
 def test_house_pull_path_mocked(nm_home, monkeypatch):
     """Mocked: nothing answering -> Ollama pull attempted -> retry assigns."""
-    from nomorals.tools import models_provision as mp
     import nomorals.agents.partner.runtime_meta as rm
+    from nomorals.tools import models_provision as mp
     state = {"pulled": False}
     monkeypatch.setattr(rm, "_literary_house", lambda context=None: object())
     class FakeAdapter:
@@ -215,6 +217,7 @@ def test_installer_writes_nm_home():
 def test_ensure_resource_resume_and_corrupt(nm_home):
     """Real probe: local file artifact via file://, corrupt repair."""
     import hashlib
+
     from nomorals.core.provision import ResourceSpec, ensure_resource
     src = nm_home / "src.bin"
     data = b"hello-provisioning" * 100

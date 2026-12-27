@@ -1,6 +1,5 @@
 """Wave 104: removebg_query composition over bgremove ladder."""
-from nomorals.tools.removebg import (format_removebg_query,
-                                     removebg_query)
+from nomorals.tools.removebg import format_removebg_query, removebg_query
 
 
 def _fn(data, *, tier, margin, feather):

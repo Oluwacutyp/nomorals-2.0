@@ -8,11 +8,8 @@ composition honest when the #15 layer is unmerged.
 """
 
 import argparse
-import json
-import os
 import sys
 import types
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -46,7 +43,6 @@ from nomorals.tools.commitments_standalone import commitments_tool
 from nomorals.tools.decisions_standalone import decisions_tool
 from nomorals.tools.focus_standalone import focus_tool
 from nomorals.tools.planning_standalone import planning_tool
-
 
 # ── fixtures ─────────────────────────────────────────────────────
 
@@ -441,7 +437,6 @@ def test_planning_logistics_fallback_is_labelled(psvc, monkeypatch):
     # Commerce unavailable -> the planning fallback, honestly labelled.
     stub = types.ModuleType("nomorals.commerce.logistics")
     monkeypatch.setitem(sys.modules, "nomorals.commerce.logistics", stub)
-    import nomorals.planning.service as _svc_mod
 
     real_import = __import__
 

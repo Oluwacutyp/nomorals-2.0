@@ -3,14 +3,12 @@ ensure idempotency, scheduler policies."""
 
 from __future__ import annotations
 
-import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from nomorals.agents import morning_pulse as pulse_mod
 from nomorals.agents.morning_pulse import (
-    PULSE_JOB_NAME,
     PULSE_POLICIES,
     _pulse_spec_matches,
     _run_stage,

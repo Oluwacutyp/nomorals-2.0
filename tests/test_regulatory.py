@@ -7,8 +7,8 @@ import tempfile
 
 from nomorals.legal.regulatory import (
     DISCLAIMER,
-    REGULATORS,
     OBLIGATION_CONTROLS,
+    REGULATORS,
     RegulatoryItem,
     RegulatoryWatch,
     alert_text,

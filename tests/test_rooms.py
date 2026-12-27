@@ -21,7 +21,9 @@ from types import SimpleNamespace
 
 from nomorals.storage.db import Database
 from nomorals.workspace.rooms import (
-    RoomManager, RoomContext, RoomEscapeError, slugify,
+    RoomEscapeError,
+    RoomManager,
+    slugify,
 )
 
 

@@ -29,7 +29,6 @@ from __future__ import annotations
 
 import shutil
 import tempfile
-import time
 import types
 import unittest
 from unittest import mock

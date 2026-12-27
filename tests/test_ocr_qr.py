@@ -39,7 +39,6 @@ from nomorals.social.chat.makers import (
 )
 from nomorals.vision.native import NativeUnavailable
 
-
 # ── availability probes (import-time, no side effects) ────────
 
 def _importable(name: str) -> bool:

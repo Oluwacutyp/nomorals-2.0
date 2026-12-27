@@ -189,6 +189,10 @@ def test_apply_stamp_idempotent_and_empty_safe():
 
 
 def test_job_report_docs_carry_the_stamp():
+    # The doc footer carries the styled stamp; its NFKC fold is
+    # the plain stamp text.
+    import unicodedata
+
     from nomorals.agents.job_reports import (
         command_report_doc,
         job_report_doc,
@@ -198,9 +202,6 @@ def test_job_report_docs_carry_the_stamp():
         DEFAULT_STAMP_TEXT,
         STAMP_TEXT_STYLED,
     )
-    # The doc footer carries the styled stamp; its NFKC fold is
-    # the plain stamp text.
-    import unicodedata
 
     for doc in (job_report_doc("greeter", "hello"),
                 tool_result_doc("w", {"count": 2}),

@@ -9,13 +9,11 @@ from pathlib import Path
 
 from nomorals.plugins import (
     AlreadyInstalled,
-    KNOWN_PERMISSIONS,
     LoadedPlugin,
     ManifestError,
     NotInstalled,
     PermissionDenied,
     PluginCapabilities,
-    PluginManifest,
     PluginRegistry,
     load_manifest,
     load_manifest_file,
@@ -308,6 +306,7 @@ class UnloadTests(unittest.TestCase):
 
     def test_unload_purges_modules(self):
         import sys
+
         from nomorals.plugins import unload_plugin
         src = _plugin_dir(Path(self.tmp.name))
         manifest = load_manifest_file(src)
@@ -373,6 +372,7 @@ class WiringTests(unittest.TestCase):
     def _wired_caps(self, permissions=("llm.chat",), router=None):
         """wire_capabilities with fake context/plugin for chat tests."""
         from types import SimpleNamespace
+
         from nomorals.plugins.wiring import wire_capabilities
         ctx = SimpleNamespace(
             db=self.db,
@@ -395,6 +395,7 @@ class WiringTests(unittest.TestCase):
 
     def test_chat_serves_via_mock_chain(self):
         from unittest.mock import patch
+
         from nomorals.plugins import wiring
         router = self._mock_router()
         with patch.object(wiring, "build_chain", return_value=router):
@@ -414,6 +415,7 @@ class WiringTests(unittest.TestCase):
         # When the context carries its own router (the agent's configured
         # chain), plugins use it — no parallel env chain is built.
         from unittest.mock import patch
+
         from nomorals.plugins import wiring
         router = self._mock_router()
         with patch.object(wiring, "build_chain",
@@ -434,6 +436,7 @@ class WiringTests(unittest.TestCase):
 
     def test_chat_failure_surfaces_plugin_error(self):
         from unittest.mock import patch
+
         from nomorals.plugins import wiring
         router = self._mock_router(failure_rate=1.0)
         with patch.object(wiring, "build_chain", return_value=router):
@@ -444,6 +447,7 @@ class WiringTests(unittest.TestCase):
 
     def test_chat_unwired_without_specs(self):
         from unittest.mock import patch
+
         from nomorals.plugins import wiring
         from nomorals.plugins.errors import PermissionDenied
         with patch.object(wiring, "specs_from_env", return_value=[]):

@@ -11,8 +11,8 @@ from __future__ import annotations
 import pytest
 
 from nomorals.preferences import (
-    PreferenceStore,
     PreferencesService,
+    PreferenceStore,
     ensure_domain_adapters,
     get_adapter,
     rank_candidates,

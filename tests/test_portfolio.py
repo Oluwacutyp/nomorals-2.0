@@ -6,15 +6,14 @@ import tempfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+from nomorals.legal.contracts import review_contract
 from nomorals.legal.portfolio import (
     DISCLAIMER,
-    PORTFOLIO_CHECK_ACTION,
     ContractPortfolio,
     check_all,
     control_contracts,
     ensure_schedule,
 )
-from nomorals.legal.contracts import review_contract
 from tests.frozen_clock import MIDDAY_TS
 
 TENANCY = """TENANCY AGREEMENT

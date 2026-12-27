@@ -5,14 +5,11 @@ All offline: mock script_fn / voice_fn / llm_fn. No real TTS, no real LLM.
 import os
 import tempfile
 
-import pytest
-
 from nomorals.audio.overview import (
     FORMATS,
     AudioOverview,
     Chapter,
     InteractiveSession,
-    OverviewScript,
     OverviewStore,
     ScriptLine,
     _ground_script,

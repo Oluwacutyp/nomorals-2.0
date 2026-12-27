@@ -126,8 +126,8 @@ def _chain_ctx(monkeypatch):
     cell today, but it is the same unmocked hole — the day it
     answers, it would win the chain the same way.
     """
-    from nomorals.media import sources as _src
     from nomorals.media import playback as _pb
+    from nomorals.media import sources as _src
     for name in ("NetNaijaSource", "NotJustOkSource", "TooXclusiveSource",
                  "LoadedHitzSource", "MP3PMSource", "MP3JuiceSource",
                  "MdundoSource", "AudiomackSource",

@@ -28,8 +28,7 @@ from unittest import mock
 
 import pytest
 
-from nomorals.media.picklist import (
-    PickCache, is_confident_match, match_confidence)
+from nomorals.media.picklist import PickCache, is_confident_match, match_confidence
 from nomorals.media.resolver import ResolvedAudio
 
 # The delivered caption since the one-card fix (2026-12-01): the
