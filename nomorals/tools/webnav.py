@@ -42,7 +42,7 @@ __all__ = [
 WEBNAV_VERBS = (
     "observe", "tree", "extract", "find", "click", "fill", "select",
     "check", "uncheck", "submit", "press", "hover", "scroll", "wait",
-    "eval", "js", "back", "forward", "reload", "box",
+    "eval", "js", "back", "forward", "reload", "box", "point", "clicky",
 )
 
 #: Roles ``find`` / ``click`` / ``fill`` recognise as a leading word,
@@ -206,10 +206,11 @@ def parse_webnav_steps(words: list[str]) -> list[dict[str, Any]]:
             steps.append({"action": "evaluate", "js": " ".join(rest)})
         elif verb in ("back", "forward", "reload"):
             steps.append({"action": verb})
-        elif verb == "box":
+        elif verb in ("box", "point", "clicky"):
             ref = words[i] if i < len(words) else ""
             i += 1 if i < len(words) else 0
-            steps.append({"action": "box", "target": ref})
+            action = "clicky_click" if verb == "clicky" else verb
+            steps.append({"action": action, "target": ref})
         else:
             steps.append({"action": "unknown", "verb": verb,
                           "error": f"unknown webnav step {verb!r} "
@@ -337,6 +338,19 @@ def webnav_run(url: str, steps: list[dict[str, Any]] | None = None, *,
                 elif action == "box":
                     out = {"ok": True,
                            **driver.box_for_ref(str(step.get("target") or ""))}
+                elif action in ("point", "clicky_click"):
+                    from ..browser.dom_clicky import (
+                        click_ref_gated, point_at_ref)
+                    page = driver._raw_page()
+                    vp = getattr(page, "viewport_size", None)
+                    if action == "point":
+                        out = point_at_ref(
+                            driver, str(step.get("target") or ""),
+                            viewport=vp)
+                    else:
+                        out = click_ref_gated(
+                            driver, str(step.get("target") or ""),
+                            viewport=vp)
                 else:
                     out = {"ok": False, "code": "unsupported",
                            "error": str(step.get("error") or
@@ -350,7 +364,7 @@ def webnav_run(url: str, steps: list[dict[str, Any]] | None = None, *,
                 # submit whose POST is still committing otherwise
                 # leaves the header on the old URL (seen live on
                 # httpbin: submit ok, header still /forms/post).
-                if action in ("click", "submit") and out.get("ok"):
+                if action in ("click", "submit", "clicky_click") and out.get("ok"):
                     with contextlib.suppress(Exception):
                         driver.wait_for_network_idle(timeout_ms=10000)
                     with contextlib.suppress(Exception):
@@ -424,6 +438,13 @@ def _step_text(entry: dict[str, Any]) -> str:
                     f"'{step.get('name')}' on this page")
         return (f"  ✓ find: {found.get('role')} "
                 f"'{found.get('name')}' [{found.get('ref')}]")
+    if action == "point":
+        return (f"  ✓ point {entry.get('point_tag', '')} "
+                f"{entry.get('rect_tag', '')}").rstrip()
+    if action == "clicky_click":
+        return (f"  ✓ clicky {entry.get('x')},{entry.get('y')} "
+                f"verified={entry.get('verified')} "
+                f"{entry.get('verification', '')}").rstrip()
     if action in ("click", "hover", "check", "uncheck", "fill", "select",
                   "submit", "press", "scroll", "wait_for", "back",
                   "forward", "reload", "evaluate", "box"):
@@ -470,7 +491,7 @@ def register(registry: Any) -> None:
             "hover / scroll by stable ref, selector or text, wait for "
             "a selector / text / URL, run JS, extract structured "
             "tables / headings / links / forms / text, and read a "
-            "control's viewport box (the Clicky-join bridge). One "
+            "control's viewport box, point at it ([POINT]/[RECT] overlay, no actuation), or gated pixel-click it (clicky_click: fresh box, bounds/wall refusals, re-observe verification). One "
             "call = one fresh browser session, so refs from one call "
             "are dead in the next — use `nm browse webnav` or "
             "`/webnav` for multi-step flows in one session. No login "
@@ -480,7 +501,7 @@ def register(registry: Any) -> None:
         ),
         capability=Capability.NET_BROWSER,
         parameters={
-            "action": "str — observe|navigate|goto|click|fill|select|check|uncheck|submit|press|hover|scroll|wait_for|evaluate|back|forward|reload|box|extract|find|save_state|load_state|seed_estate (default observe)",
+            "action": "str — observe|navigate|goto|click|fill|select|check|uncheck|submit|press|hover|scroll|wait_for|evaluate|back|forward|reload|box|point|clicky_click|extract|find|save_state|load_state|seed_estate (default observe)",
             "url": "str — the page for navigate/goto/observe",
             "target": "str — ref (ref:…), CSS selector, link text or field name",
             "value": "str — fill / select value",

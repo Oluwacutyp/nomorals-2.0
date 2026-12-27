@@ -2265,6 +2265,8 @@ SYNC_ACTIONS = frozenset(
         "forward",
         "reload",
         "box",
+        "point",
+        "clicky_click",
         "extract",
         "find",
         "save_state",
@@ -2374,6 +2376,23 @@ def dom_driver_sync(
         elif kind == "box":
             out = driver.box_for_ref(target)
             out = {"ok": True, **out}
+        elif kind in {"point", "clicky_click"}:
+            from .dom_clicky import click_ref_gated, point_at_ref
+
+            if url:
+                driver.goto(url)
+                driver.observe()
+            page = driver._raw_page()
+            vp = getattr(page, "viewport_size", None)
+            if kind == "point":
+                out = point_at_ref(driver, target, viewport=vp,
+                                   label=str(kwargs.get("label", "") or ""))
+            else:
+                out = click_ref_gated(
+                    driver, target, viewport=vp,
+                    label=str(kwargs.get("label", "") or ""),
+                    degraded=bool(kwargs.get("degraded", False)),
+                    owner_stop=bool(kwargs.get("owner_stop", False)))
         elif kind == "extract":
             out = driver.extract(str(kwargs.get("kind", "tables")), target=target)
         elif kind == "find":
