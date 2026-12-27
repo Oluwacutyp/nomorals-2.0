@@ -134,7 +134,14 @@ _log = get_logger(__name__)
 # the path itself is operator trust config, like the salt
 # env.  Fingerprints are 64-bit truncations.
 _WITNESS_SCHEMA = "nomorals-purge-witness/1"
+_WITNESS_SCHEMA_V2 = "nomorals-purge-witness/2"
 _WITNESS_ENV = "NM_MEMBER_REGISTRY_PURGE_WITNESS_PATH"
+
+
+def _store_id_ok(v) -> bool:
+    return isinstance(v, str) and len(v) == 36 and \
+        v.startswith("mrs_") and all(
+            c in "0123456789abcdef" for c in v[4:])
 
 
 def _fp_ok(v) -> bool:
@@ -142,37 +149,69 @@ def _fp_ok(v) -> bool:
         c in "0123456789abcdef" for c in v)
 
 
-def _witness_hash(purged_fps, primary_fp, at) -> str:
+def _witness_hash(purged_fps, primary_fp, at,
+                  store_id="", schema=_WITNESS_SCHEMA) -> str:
+    body_dict = {"schema": schema,
+                 "purged_fps": sorted(purged_fps),
+                 "primary_fp": primary_fp or "", "at": at}
+    if schema == _WITNESS_SCHEMA_V2:
+        # /2 binds the witness to ONE store: a witness
+        # minted for store A presented to store B must
+        # alarm as foreign, never merge its fps into B's
+        # tombstone (cross-store laundering / false alarm).
+        body_dict["store_id"] = store_id or ""
     body = json.dumps(
-        {"schema": _WITNESS_SCHEMA,
-         "purged_fps": sorted(purged_fps),
-         "primary_fp": primary_fp or "", "at": at},
-        sort_keys=True, separators=(",", ":"))
+        body_dict, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(body.encode()).hexdigest()
 
 
 def _parse_witness(raw):
     """Strict witness parse; None when malformed.  Closed
-    keys, fp shapes/cap, primary never purged, hash binds
-    every field (a tampered fps list refuses)."""
+    keys per schema, fp shapes/cap, primary never purged,
+    hash binds every field (a tampered fps list refuses).
+    /1 is legacy UNBOUND (store_id ''); /2 requires a
+    well-formed store_id bound into the hash."""
+    def _no_dupes(pairs):
+        obj = {}
+        for k, v in pairs:
+            if k in obj:
+                raise ValueError("duplicate key")
+            obj[k] = v
+        return obj
     try:
-        rec = json.loads(raw)
+        rec = json.loads(
+            raw, object_pairs_hook=_no_dupes)
     except (TypeError, ValueError):
         return None
-    if not isinstance(rec, dict) or set(rec) != {
-            "schema", "purged_fps", "primary_fp", "at",
-            "witness_hash"}:
+    if not isinstance(rec, dict):
+        return None
+    schema = rec.get("schema")
+    if schema == _WITNESS_SCHEMA:
+        if set(rec) != {"schema", "purged_fps",
+                        "primary_fp", "at",
+                        "witness_hash"}:
+            return None
+        store_id = ""
+    elif schema == _WITNESS_SCHEMA_V2:
+        if set(rec) != {"schema", "purged_fps",
+                        "primary_fp", "at", "store_id",
+                        "witness_hash"}:
+            return None
+        store_id = rec.get("store_id")
+        if not _store_id_ok(store_id):
+            return None
+    else:
         return None
     fps = rec.get("purged_fps")
-    if rec.get("schema") != _WITNESS_SCHEMA \
-            or not isinstance(fps, list) or not fps \
+    if not isinstance(fps, list) or not fps \
             or len(fps) > 64 \
             or not all(_fp_ok(v) for v in fps) \
             or len(set(fps)) != len(fps):
         return None
-    primary = rec.get("primary_fp") or ""
-    if primary and (not _fp_ok(primary)
-                    or primary in fps):
+    primary = rec.get("primary_fp")
+    if not isinstance(primary, str) or (
+            primary and (not _fp_ok(primary)
+                         or primary in fps)):
         return None
     at = rec.get("at")
     if isinstance(at, bool) or not isinstance(
@@ -180,11 +219,12 @@ def _parse_witness(raw):
             or not 0 <= at <= 253402300799:
         return None
     if rec.get("witness_hash") != _witness_hash(
-            fps, primary, at):
+            fps, primary, at, store_id, schema):
         return None
-    return {"schema": _WITNESS_SCHEMA,
+    return {"schema": schema,
             "purged_fps": sorted(fps),
             "primary_fp": primary, "at": at,
+            "store_id": store_id,
             "witness_hash": rec["witness_hash"]}
 
 
@@ -395,6 +435,49 @@ CREATE INDEX IF NOT EXISTS idx_conflicts_canonical
 CREATE INDEX IF NOT EXISTS idx_conflicts_conflict
     ON surface_migration_conflicts(
         conflict_canonical_id, resolved);
+CREATE TABLE IF NOT EXISTS dormant_candidate_cache (
+    to_fp TEXT NOT NULL,
+    canonical_id TEXT NOT NULL,
+    PRIMARY KEY (to_fp, canonical_id));
+CREATE TABLE IF NOT EXISTS dormant_counter (
+    to_fp TEXT PRIMARY KEY,
+    total INTEGER NOT NULL DEFAULT 0,
+    dirty INTEGER NOT NULL DEFAULT 1,
+    rebuilt_at REAL);
+-- Insert triggers unconditional: REPLACE of a phone row
+-- with an empty-phone row fires no DELETE trigger
+-- (recursive_triggers off) and would miss a narrowed
+-- insert trigger, leaving a clean stale counter.
+CREATE TRIGGER IF NOT EXISTS trg_dormant_dirty_id_ins
+    AFTER INSERT ON identities BEGIN
+    UPDATE dormant_counter SET dirty=1 WHERE dirty=0; END;
+CREATE TRIGGER IF NOT EXISTS trg_dormant_dirty_id_upd
+    AFTER UPDATE OF canonical_id, phone_hmac, phone_salt_fp
+    ON identities
+    WHEN (OLD.phone_hmac <> '' OR NEW.phone_hmac <> '')
+      AND (OLD.canonical_id IS NOT NEW.canonical_id
+      OR OLD.phone_hmac IS NOT NEW.phone_hmac
+      OR OLD.phone_salt_fp IS NOT NEW.phone_salt_fp) BEGIN
+    UPDATE dormant_counter SET dirty=1 WHERE dirty=0; END;
+CREATE TRIGGER IF NOT EXISTS trg_dormant_dirty_id_del
+    AFTER DELETE ON identities
+    WHEN OLD.phone_hmac <> '' BEGIN
+    UPDATE dormant_counter SET dirty=1 WHERE dirty=0; END;
+CREATE TRIGGER IF NOT EXISTS trg_dormant_dirty_sf_ins
+    AFTER INSERT ON identity_surfaces BEGIN
+    UPDATE dormant_counter SET dirty=1 WHERE dirty=0; END;
+CREATE TRIGGER IF NOT EXISTS trg_dormant_dirty_sf_upd
+    AFTER UPDATE OF canonical_id, phone_hmac, phone_salt_fp
+    ON identity_surfaces
+    WHEN (OLD.phone_hmac <> '' OR NEW.phone_hmac <> '')
+      AND (OLD.canonical_id IS NOT NEW.canonical_id
+      OR OLD.phone_hmac IS NOT NEW.phone_hmac
+      OR OLD.phone_salt_fp IS NOT NEW.phone_salt_fp) BEGIN
+    UPDATE dormant_counter SET dirty=1 WHERE dirty=0; END;
+CREATE TRIGGER IF NOT EXISTS trg_dormant_dirty_sf_del
+    AFTER DELETE ON identity_surfaces
+    WHEN OLD.phone_hmac <> '' BEGIN
+    UPDATE dormant_counter SET dirty=1 WHERE dirty=0; END;
 """
 
 
@@ -1077,6 +1160,42 @@ class MemberRegistry:
             self._db.execute("PRAGMA busy_timeout=5000")
             self._db.execute("PRAGMA synchronous=NORMAL")
             self._db.executescript(_SCHEMA)
+            # Trigger integrity: CREATE IF NOT EXISTS will
+            # not repair an altered/dropped/renamed-table
+            # trigger, and a clean counter behind missing
+            # triggers lies.  Verify name+table+body; any
+            # mismatch drops/recreates all six and
+            # invalidates the counter.
+            _expected_trg = {
+                "trg_dormant_dirty_id_ins": "identities",
+                "trg_dormant_dirty_id_upd": "identities",
+                "trg_dormant_dirty_id_del": "identities",
+                "trg_dormant_dirty_sf_ins":
+                    "identity_surfaces",
+                "trg_dormant_dirty_sf_upd":
+                    "identity_surfaces",
+                "trg_dormant_dirty_sf_del":
+                    "identity_surfaces"}
+            _live_trg = {
+                str(r[0]): (str(r[1]), str(r[2] or ""))
+                for r in self._db.execute(
+                    "SELECT name, tbl_name, sql FROM"
+                    " sqlite_master WHERE type='trigger'"
+                    " AND name LIKE 'trg_dormant_dirty_%'")}
+            if set(_live_trg) != set(_expected_trg) or \
+                    any(_live_trg[k][0] != v or
+                        "dormant_counter" not in
+                        _live_trg[k][1]
+                        for k, v in
+                        _expected_trg.items()):
+                for _name in _expected_trg:
+                    self._db.execute(
+                        f"DROP TRIGGER IF EXISTS {_name}")
+                self._db.executescript(_SCHEMA)
+                self._db.execute(
+                    "DELETE FROM dormant_counter")
+                self._db.execute(
+                    "DELETE FROM dormant_candidate_cache")
             # Additive migration: phone provenance columns on
             # stores created before they existed.  Existing
             # HMACs keep source '' = legacy_unlabelled.
@@ -1233,6 +1352,56 @@ class MemberRegistry:
             elif _sidecar_raw or _tomb_row:
                 self._purge_tombstone = {
                     "purged_fps": [], "_malformed": True}
+            # Store identity for witness binding: minted
+            # once, persisted in meta, survives ordinary
+            # rollback with the DB it names.  A malformed
+            # stored id is evidence, never silently
+            # overwritten: store_id stays '' and any /2
+            # witness then alarms store_mismatch.
+            _sid_row = self._db.execute(
+                "SELECT value FROM meta WHERE"
+                " key='registry_store_id'").fetchone()
+            self._store_id = ""
+            self._store_id_malformed = False
+            if _sid_row is None:
+                self._store_id = "mrs_" + \
+                    secrets.token_hex(16)
+                self._db.execute(
+                    "INSERT INTO meta(key, value) VALUES"
+                    "('registry_store_id', ?)"
+                    " ON CONFLICT(key) DO NOTHING",
+                    (self._store_id,))
+                _sid_row = self._db.execute(
+                    "SELECT value FROM meta WHERE"
+                    " key='registry_store_id'").fetchone()
+                # Another opener may have minted first
+                # (flock should prevent it; adopt winner).
+                if _sid_row and _store_id_ok(
+                        str(_sid_row[0])):
+                    self._store_id = str(_sid_row[0])
+            elif _store_id_ok(str(_sid_row[0])):
+                self._store_id = str(_sid_row[0])
+            else:
+                self._store_id_malformed = True
+            # Commit the mint now: an uncommitted id churns
+            # across a crashed/failed boot.
+            self._db.commit()
+            # Witness schema floor: once this store has
+            # emitted/seen a bound /2 witness, a /1 record
+            # is a downgrade (strip store_id, recompute the
+            # unkeyed hash) and must merge nothing.
+            _floor_row = self._db.execute(
+                "SELECT value FROM meta WHERE"
+                " key='witness_min_schema'").fetchone()
+            self._witness_floor = 2 if (
+                _floor_row and str(_floor_row[0]) == "2"
+            ) or int((self._purge_tombstone or {}).get(
+                "witness_min_schema") or 0) >= 2 else 1
+            _owed_row = self._db.execute(
+                "SELECT value FROM meta WHERE"
+                " key='witness_refresh_owed'").fetchone()
+            self._witness_refresh_owed_persisted = bool(
+                _owed_row and str(_owed_row[0]))
             # External witness probe (pre-resolve, like the
             # tombstone): a witness kept outside this
             # directory survives full-directory rollback.
@@ -1243,6 +1412,7 @@ class MemberRegistry:
             # tombstone) or removes the witness env.
             self._purge_witness = None
             self._purge_witness_alarm = ""
+            self._purge_witness_owed = ""
             _witness_path = (os.environ.get(_WITNESS_ENV)
                              or "").strip()
             self._purge_witness_path = _witness_path
@@ -1261,9 +1431,13 @@ class MemberRegistry:
                 _wrec, _wpresent = _read_witness_file(
                     _witness_path)
                 if _wpresent and not _w_external:
+                    # Not external = dies in the rollback
+                    # it exists to detect: alarm, merge
+                    # nothing.
+                    self._purge_witness = _wrec
                     self._purge_witness_alarm = \
                         "purge_witness_not_external"
-                if not _wpresent:
+                elif not _wpresent:
                     self._purge_witness_alarm = \
                         self._purge_witness_alarm or \
                         "purge_witness_missing"
@@ -1271,8 +1445,44 @@ class MemberRegistry:
                     self._purge_witness_alarm = \
                         self._purge_witness_alarm or \
                         "purge_witness_malformed"
-                else:
+                elif _wrec["store_id"] and \
+                        _wrec["store_id"] != \
+                        self._store_id:
+                    # Foreign-store witness: alarm by name,
+                    # merge NOTHING.  Its fps belong to
+                    # another store's purge history; merging
+                    # them here would false-alarm this store
+                    # and could launder the foreign record
+                    # into this tombstone via ack/import.
                     self._purge_witness = _wrec
+                    self._purge_witness_alarm = \
+                        "purge_witness_store_mismatch"
+                elif not _wrec["store_id"] and \
+                        self._witness_floor >= 2:
+                    # Downgrade: /1 after this store went
+                    # bound.  Alarm, merge nothing (the
+                    # unkeyed hash lets anyone strip
+                    # store_id and recompute).
+                    self._purge_witness = _wrec
+                    self._purge_witness_alarm = \
+                        "purge_witness_downgrade"
+                else:
+                    if _wrec["store_id"]:
+                        self._witness_floor = 2
+                        self._db.execute(
+                            "INSERT INTO meta(key, value)"
+                            " VALUES('witness_min_schema',"
+                            " '2') ON CONFLICT(key) DO"
+                            " UPDATE SET value='2'")
+                    self._purge_witness = _wrec
+                    if not _wrec["store_id"]:
+                        # Legacy /1: unbound, still honoured
+                        # (refusing it would drop rollback
+                        # evidence); re-mint /2 owed, named
+                        # in status — not a blocking alarm
+                        # when everything else is consistent.
+                        self._purge_witness_owed = \
+                            "purge_witness_unbound_legacy"
                     _local_fps = set(
                         self._purge_tombstone.get(
                             "purged_fps", []) or [])
@@ -1297,8 +1507,38 @@ class MemberRegistry:
                             _tomb["primary_fp"] = \
                                 _wrec["primary_fp"]
                         self._purge_tombstone = _tomb
-                if self._purge_witness_alarm and not \
+                _wit_same = self._purge_witness and \
+                    self._purge_witness.get(
+                        "store_id") == self._store_id
+                if _wit_same and not \
+                        self._purge_witness_owed and (
+                        self._witness_refresh_owed_persisted
+                        or set(self._purge_witness.get(
+                            "purged_fps", [])) != set(
+                                self._purge_tombstone.get(
+                                    "purged_fps", [])
+                                or [])
+                        or self._purge_witness.get(
+                            "primary_fp") !=
+                        self._purge_tombstone.get(
+                            "primary_fp")):
+                    # Witness lags tombstone (rotation /
+                    # purge since mint, or persisted owed
+                    # from a crash window): refresh owed.
+                    self._purge_witness_owed = \
+                        "purge_witness_primary_stale"
+                if self._purge_witness_alarm and \
+                        self._purge_witness_alarm not in (
+                            "purge_witness_store_"
+                            "mismatch",
+                            "purge_witness_downgrade") \
+                        and not \
                         self._purge_tombstone_alarm:
+                    # Foreign/downgrade witness is
+                    # quarantined evidence: named alarm,
+                    # but it must not block this store's
+                    # resolver/phone writes (wrong-env DoS)
+                    # or pick its salt era.
                     self._purge_tombstone_alarm = \
                         self._purge_witness_alarm
             _purged_fps = set(self._purge_tombstone.get(
@@ -2933,6 +3173,58 @@ class MemberRegistry:
         elif persisted.get("status") == "pending":
             self._rotation = persisted
 
+    def _refresh_witness_locked(self) -> None:
+        """Caller holds lock.  After rotation completion
+        the witness primary_fp lags the tombstone: rewrite
+        the configured witness (bound supersede of the
+        record this process loaded) so external evidence
+        names the current primary and /2 store binding.
+        Failure never rolls back the completed rotation;
+        it is named owed in status instead of silent.
+        A foreign-store witness is never overwritten."""
+        path = (os.environ.get(_WITNESS_ENV)
+                or "").strip() or getattr(
+                    self, "_purge_witness_path", "")
+        if not path:
+            return
+        wit = getattr(self, "_purge_witness", None)
+        if wit and wit.get("store_id") and \
+                wit["store_id"] != getattr(
+                    self, "_store_id", ""):
+            self._purge_witness_owed = \
+                "purge_witness_store_mismatch"
+            return
+        tomb = getattr(self, "_purge_tombstone", {}) or {}
+        if not (tomb.get("purged_fps")):
+            return
+        if wit and wit.get("store_id") == getattr(
+                self, "_store_id", "") and \
+                wit.get("primary_fp") == \
+                tomb.get("primary_fp") and \
+                set(wit.get("purged_fps", [])) == set(
+                    tomb.get("purged_fps", [])):
+            self._purge_witness_owed = ""
+            return
+        # Persist owed BEFORE the write: a crash between
+        # rotation commit and witness write must not
+        # lose the refresh obligation.
+        self._db.execute(
+            "INSERT INTO meta(key, value) VALUES"
+            "('witness_refresh_owed', ?)"
+            " ON CONFLICT(key) DO UPDATE SET"
+            " value=excluded.value",
+            (str(self._now()),))
+        self._witness_refresh_owed_persisted = True
+        out = self._write_witness_locked(path)
+        if out.get("ok"):
+            self._purge_witness_owed = ""
+        else:
+            self._purge_witness_owed = \
+                "purge_witness_primary_refresh_owed"
+            _log.error(
+                "registry: witness refresh after rotation"
+                " failed: %s", out.get("error"))
+
     def _maybe_complete_rotation(self) -> None:
         rot = getattr(self, "_rotation", {}) or {}
         if rot.get("status") != "pending" \
@@ -3011,6 +3303,7 @@ class MemberRegistry:
                 " value=excluded.value",
                 (json.dumps(_tomb),))
             self._write_tombstone_sidecar()
+        self._refresh_witness_locked()
         _log.warning(
             "registry: phone salt rotation complete; "
             "env/file salt is primary")
@@ -3075,6 +3368,27 @@ class MemberRegistry:
                                     None) or {}).get(
                                         "witness_hash",
                                         ""),
+                        "store_bound": bool((
+                            getattr(self,
+                                    "_purge_witness",
+                                    None) or {}).get(
+                                        "store_id"))
+                        and (getattr(
+                            self, "_purge_witness",
+                            None) or {}).get(
+                                "store_id") == getattr(
+                                    self, "_store_id", ""),
+                        "owed": getattr(
+                            self, "_purge_witness_owed",
+                            ""),
+                        "schema": (getattr(
+                            self, "_purge_witness",
+                            None) or {}).get("schema", ""),
+                        "store_id_malformed": bool(
+                            getattr(
+                                self,
+                                "_store_id_malformed",
+                                False)),
                     },
                 },
                 "started_at": rot.get("started_at"),
@@ -3102,6 +3416,110 @@ class MemberRegistry:
                 if rot.get("status") == "pending" else {},
             }
 
+    def _dormant_total_locked(
+            self, target_fp: str) -> tuple[int, str]:
+        """Maintained dormant total + candidate cache.
+
+        Clean counter (dirty=0, this to_fp): total and
+        page ids come from dormant_counter /
+        dormant_candidate_cache — O(page), no candidate
+        enumeration.  Any phone/canonical write to
+        identities/identity_surfaces fires a trigger
+        setting dirty=1 (DB-level, so old/raw writers
+        invalidate too); the next read rebuilds the
+        cache in one BEGIN IMMEDIATE transaction —
+        O(candidates), named, and only after writes.
+        Cache/counter are DB-internal derived state:
+        a writer who can tamper them directly can
+        already tamper identities; rebuild is the
+        remedy and dirty triggers bound staleness to
+        writes through the tables themselves."""
+        row = self._db.execute(
+            "SELECT total, dirty FROM dormant_counter"
+            " WHERE to_fp=?", (target_fp,)).fetchone()
+        if row is not None and row[1] == 0 and \
+                isinstance(row[0], int) and row[0] >= 0:
+            # Validate counter vs cache (index-only
+            # count): partial restore/tamper must rebuild,
+            # never page from a lying total.
+            _cached = int(self._db.execute(
+                "SELECT COUNT(*) FROM"
+                " dormant_candidate_cache WHERE to_fp=?",
+                (target_fp,)).fetchone()[0])
+            if _cached == int(row[0]):
+                return int(row[0]), "maintained_counter"
+        # Rebuild atomically: BEGIN IMMEDIATE when no
+        # transaction is open (raw writer cannot
+        # interleave a phone write between enumeration
+        # and dirty=0); SAVEPOINT inside a caller's
+        # transaction — a read door must never commit
+        # or roll back the caller's partial writes.
+        _savepoint = self._db.in_transaction
+        self._db.execute(
+            "SAVEPOINT dormant_rebuild"
+            if _savepoint else "BEGIN IMMEDIATE")
+        try:
+            # Re-check inside the write transaction: a
+            # concurrent rebuild may have cleaned it.
+            row = self._db.execute(
+                "SELECT total, dirty FROM"
+                " dormant_counter WHERE to_fp=?",
+                (target_fp,)).fetchone()
+            if row is not None and row[1] == 0 and \
+                    isinstance(row[0], int) \
+                    and row[0] >= 0:
+                if _savepoint:
+                    self._db.execute(
+                        "RELEASE dormant_rebuild")
+                else:
+                    self._db.commit()
+                return int(row[0]), \
+                    "maintained_counter"
+            self._db.execute(
+                "DELETE FROM dormant_candidate_cache")
+            self._db.execute(
+                "DELETE FROM dormant_counter"
+                " WHERE to_fp<>?", (target_fp,))
+            self._db.execute(
+                "INSERT INTO dormant_candidate_cache"
+                "(to_fp, canonical_id)"
+                " SELECT ?, canonical_id FROM"
+                " (SELECT canonical_id FROM identities"
+                "  WHERE phone_hmac<>'' AND"
+                "  phone_salt_fp<>?"
+                "  UNION SELECT canonical_id FROM"
+                "  identity_surfaces WHERE"
+                "  phone_hmac<>'' AND"
+                "  phone_salt_fp<>?)",
+                (target_fp, target_fp, target_fp))
+            total = int(self._db.execute(
+                "SELECT COUNT(*) FROM"
+                " dormant_candidate_cache WHERE to_fp=?",
+                (target_fp,)).fetchone()[0])
+            self._db.execute(
+                "INSERT INTO dormant_counter"
+                "(to_fp, total, dirty, rebuilt_at)"
+                " VALUES(?,?,0,?)"
+                " ON CONFLICT(to_fp) DO UPDATE SET"
+                " total=excluded.total, dirty=0,"
+                " rebuilt_at=excluded.rebuilt_at",
+                (target_fp, total, self._now()))
+            if _savepoint:
+                self._db.execute(
+                    "RELEASE dormant_rebuild")
+            else:
+                self._db.commit()
+        except BaseException:
+            if _savepoint:
+                self._db.execute(
+                    "ROLLBACK TO dormant_rebuild")
+                self._db.execute(
+                    "RELEASE dormant_rebuild")
+            else:
+                self._db.rollback()
+            raise
+        return total, "rebuilt"
+
     def dormant_phone_candidates(
             self, *, limit: int | None = None,
             offset: int = 0, cursor: str = "") -> dict:
@@ -3114,9 +3532,12 @@ class MemberRegistry:
         retire/re-attest between pages, unlike offset);
         cursor+offset refuse.  ``total`` counts all
         current candidates regardless of cursor.
-        Enrichment is page-only (batched); exact total +
-        candidate enumeration remain O(candidates) —
-        named, not hidden.  ``shared_rep`` counts owners
+        Enrichment is page-only (batched); total/page
+        come from a trigger-invalidated maintained
+        counter/cache (clean O(page); rebuild after
+        phone writes scans phone rows (fp unindexed),
+        named via
+        ``total_source``).  ``shared_rep`` counts owners
         at ANY salt era (matching retire_dormant_phone):
         a rotated co-owner still shares the rep value.
         """
@@ -3157,28 +3578,22 @@ class MemberRegistry:
                 # refuse instead of silently skipping.
                 return {"ok": False,
                         "error": "invalid_cursor"}
-            # Enrich-page-only: page canonical ids in SQL
-            # first (keyset/offset), total via COUNT, then
-            # rows/sources/shared/enrichment queries touch
-            # ONLY the page — never every candidate.  The
-            # old shape enriched all candidates (4 queries
-            # each) before slicing one page.
-            _cand = (
-                "SELECT canonical_id FROM identities WHERE"
-                " phone_hmac<>'' AND phone_salt_fp<>?"
-                " UNION SELECT canonical_id FROM"
-                " identity_surfaces WHERE phone_hmac<>''"
-                " AND phone_salt_fp<>?")
-            total = int(self._db.execute(
-                f"SELECT COUNT(*) FROM ({_cand})",
-                (target_fp, target_fp)).fetchone()[0])
+            # Maintained counter/cache: clean reads page
+            # from dormant_candidate_cache (O(page));
+            # dirty reads rebuild once (O(candidates),
+            # named via total_source).  Enrichment below
+            # touches ONLY the page either way.
+            total, total_source = \
+                self._dormant_total_locked(target_fp)
             if cur is not None:
                 page_ids = [str(r[0]) for r in
                     self._db.execute(
-                        f"SELECT canonical_id FROM ({_cand})"
-                        " WHERE canonical_id > ?"
+                        "SELECT canonical_id FROM"
+                        " dormant_candidate_cache"
+                        " WHERE to_fp=?"
+                        " AND canonical_id > ?"
                         " ORDER BY canonical_id LIMIT ?",
-                        (target_fp, target_fp,
+                        (target_fp,
                          cur["canonical_id"],
                          limit + 1))]
                 has_more = len(page_ids) > limit
@@ -3187,11 +3602,12 @@ class MemberRegistry:
             else:
                 page_ids = [str(r[0]) for r in
                     self._db.execute(
-                        f"SELECT canonical_id FROM ({_cand})"
+                        "SELECT canonical_id FROM"
+                        " dormant_candidate_cache"
+                        " WHERE to_fp=?"
                         " ORDER BY canonical_id"
                         " LIMIT ? OFFSET ?",
-                        (target_fp, target_fp, limit,
-                         offset))]
+                        (target_fp, limit, offset))]
                 has_more = offset + len(page_ids) < total
                 nxt = offset + len(page_ids)
             page_items = []
@@ -3294,7 +3710,9 @@ class MemberRegistry:
                 "canonical_id": page_ids[-1]}) \
                 if has_more and page_ids else None
             return {"ok": True, "items": page_items,
-                    "total": total, "limit": limit,
+                    "total": total,
+                    "total_source": total_source,
+                    "limit": limit,
                     "offset": offset,
                     "next_offset":
                         nxt if nxt is not None
@@ -3735,15 +4153,33 @@ class MemberRegistry:
                     _fp_ok(v) for v in _raw_fps):
                 return {"ok": False,
                         "error": "tombstone_malformed"}
-            fps = sorted(set(_raw_fps))
+            # Union live + in-memory + same-store loaded
+            # witness: a partial rollback shrinking the
+            # live tombstone must never let a refresh/
+            # supersede drop witness-only fps from the
+            # external evidence.
+            _fps_set = set(_raw_fps)
+            _mem = getattr(self, "_purge_tombstone",
+                           {}) or {}
+            _fps_set |= {v for v in
+                         _mem.get("purged_fps", []) or []
+                         if _fp_ok(v)}
+            _wit = getattr(self, "_purge_witness",
+                           None) or {}
+            if _wit.get("store_id") == getattr(
+                    self, "_store_id", ""):
+                _fps_set |= set(
+                    _wit.get("purged_fps", []))
+            fps = sorted(_fps_set)
             if not fps:
                 return {"ok": False,
                         "error": "no_purge_tombstone"}
             if len(fps) > 64:
                 return {"ok": False,
                         "error": "tombstone_fps_over_cap"}
-            primary = str(tomb.get("primary_fp")
-                          or _salt_fp(self._salt))
+            # Primary is the CURRENT salt, never a stale
+            # tombstone primary from before a rotation.
+            primary = _salt_fp(self._salt)
             if primary in fps or not _fp_ok(primary):
                 return {"ok": False,
                         "error":
@@ -3753,11 +4189,17 @@ class MemberRegistry:
                     at, (int, float)) or at != at \
                     or not 0 <= at <= 253402300799:
                 at = self._now()
-            rec = {"schema": _WITNESS_SCHEMA,
+            store_id = getattr(self, "_store_id", "")
+            if not _store_id_ok(store_id):
+                return {"ok": False,
+                        "error": "store_id_invalid"}
+            rec = {"schema": _WITNESS_SCHEMA_V2,
                    "purged_fps": fps,
-                   "primary_fp": primary, "at": at}
+                   "primary_fp": primary, "at": at,
+                   "store_id": store_id}
             rec["witness_hash"] = _witness_hash(
-                fps, primary, at)
+                fps, primary, at, store_id,
+                _WITNESS_SCHEMA_V2)
             return {"ok": True, "witness": rec,
                     "keep_outside_registry_dir": True}
 
@@ -3786,6 +4228,14 @@ class MemberRegistry:
             return {"ok": False,
                     "error": "purge_witness_malformed"}
         if present:
+            if rec.get("store_id") and \
+                    rec["store_id"] != getattr(
+                        self, "_store_id", ""):
+                return {"ok": False,
+                        "error":
+                            "purge_witness_store_mismatch",
+                        "existing_witness_hash":
+                            rec["witness_hash"]}
             loaded = (getattr(self, "_purge_witness",
                               None) or {}).get(
                                   "witness_hash", "")
@@ -3796,6 +4246,39 @@ class MemberRegistry:
                         "existing_witness_hash":
                             rec["witness_hash"]}
         return {"ok": True}
+
+    def _witness_written_locked(self, rec, target):
+        """Bookkeeping after a verified store-bound
+        witness write: floor, owed/alarm clear."""
+        self._purge_witness = rec
+        self._purge_witness_path = str(target)
+        self._witness_floor = 2
+        self._db.execute(
+            "INSERT INTO meta(key, value) VALUES"
+            "('witness_min_schema', '2')"
+            " ON CONFLICT(key) DO UPDATE SET value='2'")
+        self._db.execute(
+            "DELETE FROM meta WHERE"
+            " key='witness_refresh_owed'")
+        self._witness_refresh_owed_persisted = False
+        self._purge_witness_owed = ""
+        # Floor/owed-clear must survive close/crash.
+        self._db.commit()
+        if getattr(self, "_purge_witness_alarm", "") in (
+                "purge_witness_missing",
+                "purge_witness_store_mismatch",
+                "purge_witness_downgrade",
+                "purge_witness_tombstone_missing"):
+            self._purge_witness_alarm = ""
+            if getattr(self, "_purge_tombstone_alarm",
+                       "") in (
+                    "purge_witness_missing",
+                    "purge_witness_tombstone_missing"):
+                self._purge_tombstone_alarm = ""
+            if getattr(self, "_rotation_blocked", "") in (
+                    "purge_witness_missing",
+                    "purge_witness_tombstone_missing"):
+                self._rotation_blocked = ""
 
     def _write_witness_locked(
             self, path: str,
@@ -3840,25 +4323,36 @@ class MemberRegistry:
                     os.chmod(target, 0o600)
                 except OSError:
                     pass
-                self._purge_witness = rec
-                self._purge_witness_path = str(target)
-                if getattr(self,
-                           "_purge_witness_alarm", "") \
-                        == "purge_witness_missing":
-                    self._purge_witness_alarm = ""
-                    if getattr(
-                            self,
-                            "_purge_tombstone_alarm",
-                            "") == "purge_witness_missing":
-                        self._purge_tombstone_alarm = ""
-                    if getattr(self,
-                               "_rotation_blocked", "") \
-                            == "purge_witness_missing":
-                        self._rotation_blocked = ""
+                self._witness_written_locked(rec, target)
                 return {"ok": True, "written": False,
                         "already_present": True,
                         "witness_hash":
                             rec["witness_hash"]}
+            if existing_rec is not None and \
+                    existing_rec.get("store_id") and \
+                    existing_rec["store_id"] != getattr(
+                        self, "_store_id", "") and \
+                    expected_existing_witness_hash != \
+                    existing_rec["witness_hash"]:
+                # Never overwrite another store's witness
+                # on loaded-hash binding alone; operator
+                # must name its exact hash (attested).
+                return {"ok": False,
+                        "error":
+                            "purge_witness_store_mismatch",
+                        "existing_witness_hash":
+                            existing_rec["witness_hash"]}
+            if existing_rec is not None and \
+                    existing_rec.get("store_id") == \
+                    getattr(self, "_store_id", "") and \
+                    not set(existing_rec.get(
+                        "purged_fps", [])) <= set(
+                            rec["purged_fps"]):
+                return {"ok": False,
+                        "error":
+                            "witness_fps_would_drop",
+                        "existing_witness_hash":
+                            existing_rec["witness_hash"]}
             _loaded_hash = (getattr(
                 self, "_purge_witness", None) or {}).get(
                     "witness_hash", "")
@@ -3910,18 +4404,7 @@ class MemberRegistry:
         except OSError:
             return {"ok": False,
                     "error": "witness_write_failed"}
-        self._purge_witness = rec
-        self._purge_witness_path = str(target)
-        if getattr(self, "_purge_witness_alarm", "") \
-                == "purge_witness_missing":
-            self._purge_witness_alarm = ""
-            if getattr(self,
-                       "_purge_tombstone_alarm", "") \
-                    == "purge_witness_missing":
-                self._purge_tombstone_alarm = ""
-            if getattr(self, "_rotation_blocked", "") \
-                    == "purge_witness_missing":
-                self._rotation_blocked = ""
+        self._witness_written_locked(rec, target)
         return {"ok": True, "written": True,
                 "superseded": _supersede,
                 "witness_hash": rec["witness_hash"]}
@@ -3945,7 +4428,9 @@ class MemberRegistry:
     def import_purge_witness(
             self, record=None, *, path: str = "",
             attestor: str,
-            confirm: bool = False) -> dict:
+            confirm: bool = False,
+            allow_store_mismatch: bool = False,
+            expected_witness_hash: str = "") -> dict:
         """Restore the local tombstone from an external
         witness (the full-rollback recovery door): unions
         witness purged_fps into meta + sidecar tombstone.
@@ -3966,6 +4451,34 @@ class MemberRegistry:
         if rec is None:
             return {"ok": False,
                     "error": "purge_witness_malformed"}
+        _foreign = bool(rec.get("store_id")) and \
+            rec["store_id"] != getattr(
+                self, "_store_id", "")
+        _downgrade = not rec.get("store_id") and \
+            getattr(self, "_witness_floor", 1) >= 2
+        if _downgrade and not allow_store_mismatch:
+            return {"ok": False,
+                    "error": "purge_witness_downgrade",
+                    "store_bound": False}
+        if _foreign and not allow_store_mismatch:
+            # A /2 witness for another store is not this
+            # store's rollback evidence.  The attested
+            # override exists for the pre-store-id
+            # rollback (DB restored to before minting,
+            # fresh id minted) — operator names it.
+            return {"ok": False,
+                    "error":
+                        "purge_witness_store_mismatch",
+                    "store_bound": False}
+        if (_foreign or _downgrade) and confirm and \
+                expected_witness_hash != \
+                rec["witness_hash"]:
+            # Attestation binds to the exact record
+            # previewed; a swapped file cannot ride it.
+            return {"ok": False,
+                    "error":
+                        "witness_hash_mismatch",
+                    "witness_hash": rec["witness_hash"]}
         with self._lock:
             tomb = self._live_tombstone() or {}
             local = {v for v in tomb.get("purged_fps", [])
@@ -4032,6 +4545,11 @@ class MemberRegistry:
             preview = {
                 "ok": True, "dry_run": not confirm,
                 "witness_hash": rec["witness_hash"],
+                "store_bound": bool(
+                    rec.get("store_id"))
+                and not _foreign,
+                "store_mismatch_attested": bool(
+                    _foreign or _downgrade),
                 "purged_salt_count": len(merged),
                 "added_fps": sorted(
                     set(merged) - local),
@@ -4046,7 +4564,11 @@ class MemberRegistry:
                 "primary_fp": primary,
                 "witness_imported_at": self._now(),
                 "witness_hash": rec["witness_hash"],
-                "witness_imported_by": attestor})
+                "witness_imported_by": attestor,
+                "witness_imported_from_store_id":
+                    rec.get("store_id", ""),
+                "witness_min_schema":
+                    getattr(self, "_witness_floor", 1)})
             if not new_tomb.get("at"):
                 new_tomb["at"] = rec["at"]
             self._db.execute(
@@ -4075,21 +4597,31 @@ class MemberRegistry:
                         in ("purge_witness_tombstone_"
                             "missing",
                             "purge_witness_missing",
-                            "purge_witness_malformed"):
+                            "purge_witness_malformed",
+                            "purge_witness_store_"
+                            "mismatch"):
                     self._purge_witness_alarm = ""
                 if getattr(self,
                            "_purge_tombstone_alarm", "") \
                         in ("purge_witness_tombstone_"
                             "missing",
                             "purge_witness_missing",
-                            "purge_witness_malformed"):
+                            "purge_witness_malformed",
+                            "purge_witness_store_"
+                            "mismatch"):
                     self._purge_tombstone_alarm = ""
                 if getattr(self, "_rotation_blocked", "") \
                         in ("purge_witness_tombstone_"
                             "missing",
                             "purge_witness_missing",
-                            "purge_witness_malformed"):
+                            "purge_witness_malformed",
+                            "purge_witness_store_"
+                            "mismatch"):
                     self._rotation_blocked = ""
+            if _foreign or _downgrade or \
+                    not rec.get("store_id"):
+                self._purge_witness_owed = \
+                    "purge_witness_remint_owed"
             preview.update({"dry_run": False,
                             "imported": True,
                             "alarm": getattr(
@@ -4136,7 +4668,12 @@ class MemberRegistry:
             # forgetting them in-process would re-admit a
             # witness-purged salt until reboot.
             _wit = getattr(self, "_purge_witness", None)
-            if _wit:
+            if _wit and not (
+                    _wit.get("store_id") and
+                    _wit["store_id"] != getattr(
+                        self, "_store_id", "")):
+                # Foreign-store witness fps never union
+                # into this tombstone via ack.
                 purged |= set(_wit.get("purged_fps", []))
             tomb_primary = str(
                 tomb.get("primary_fp") or "")
@@ -4304,8 +4841,12 @@ class MemberRegistry:
                             "reintroduced_set_mismatch",
                         **preview, "ok": False}
             _wit = getattr(self, "_purge_witness", None)
-            if _wit and set(reintroduced) & set(
-                    _wit.get("purged_fps", [])):
+            if _wit and not (
+                    _wit.get("store_id") and
+                    _wit["store_id"] != getattr(
+                        self, "_store_id", "")) and \
+                    set(reintroduced) & set(
+                        _wit.get("purged_fps", [])):
                 # Rotate-back cannot converge while the
                 # external witness still names these fps:
                 # supersede/remove the witness first.

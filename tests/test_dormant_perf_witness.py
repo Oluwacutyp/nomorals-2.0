@@ -36,11 +36,18 @@ def test_dormant_page_only_enrichment(tmp_path):
         reg, cids = _pending(tmp_path, 30)
         assert reg.salt_rotation_status()[
             "status"] == "pending"
+        # First read rebuilds the maintained counter
+        # (O(candidates), named); traced read is the
+        # clean maintained-counter path.
+        warm = reg.dormant_phone_candidates(limit=5)
+        assert warm["total_source"] == "rebuilt"
         queries = []
         reg._db.set_trace_callback(queries.append)
         page = reg.dormant_phone_candidates(limit=5)
         reg._db.set_trace_callback(None)
         assert page["ok"] and page["total"] == 30
+        assert page["total_source"] == \
+            "maintained_counter"
         assert [e["canonical_id"]
                 for e in page["items"]] == cids[:5]
         assert page["next_cursor"]
