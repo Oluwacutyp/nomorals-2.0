@@ -2562,12 +2562,14 @@ class MediaDownloader:
         return self._attempt_swarm(
             report, file_url, dest, budget, swarm_min_bytes,
             title=str((resolved or {}).get("title") or ""),
+            headers=(resolved or {}).get("http_headers") or None,
             **_cap_kwargs(max_bytes))
 
     def _attempt_swarm(self, report: DownloadReport, url: str,
                        dest: Path, budget: dict[str, float],
                        swarm_min_bytes: int | None, *,
                        title: str = "",
+                       headers: dict[str, str] | None = None,
                        max_bytes: int | None = None) -> bool:
         """Try the parallel segmented fetch for a direct file URL.
 
@@ -2591,7 +2593,9 @@ class MediaDownloader:
                 min_swarm_bytes=(swarm_min_bytes
                                  if swarm_min_bytes is not None
                                  else DEFAULT_MIN_SWARM_BYTES),
-                tracker=tracker, **_cap_kwargs(max_bytes))
+                tracker=tracker,
+                **({"headers": headers} if headers else {}),
+                **_cap_kwargs(max_bytes))
         except Exception as exc:  # noqa: BLE001 — a stage reports
             lat = time.perf_counter() - t0
             kind = classify_failure(exc)

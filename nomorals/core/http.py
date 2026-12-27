@@ -854,7 +854,10 @@ class HttpClient:
         direct connections dialing the checked IP (no DNS-rebinding
         window), and the proxy chain honoured (proxied hops keep the
         per-hop SSRF re-check; the proxy itself resolves).  Caller
-        headers — Range included — are re-sent on every redirect hop;
+        headers — Range included — are re-sent on redirect hops,
+        except Cookie/Authorization, which are dropped when the hop
+        crosses to a different host (yt-dlp phase 2: extractor
+        http_headers must never leak to a redirect target);
         the status/headers yielded are the final hop's, which is
         what the caller judges.  Transport failures map onto the
         framework errors exactly as request() always mapped them,
@@ -937,7 +940,11 @@ class HttpClient:
                                 raw.read(65536)
                             except Exception:  # noqa: BLE001 - drain is best-effort
                                 pass
-                            target = urllib.parse.urljoin(target, location)
+                            _next = urllib.parse.urljoin(target, location)
+                            if (urllib.parse.urlparse(_next).hostname or "").lower() != (urllib.parse.urlparse(target).hostname or "").lower():
+                                for _k in [k for k in merged if k.lower() in ("cookie", "authorization")]:
+                                    del merged[_k]
+                            target = _next
                             _check_dead_endpoint(target)
                             if raw.status == 303 or (raw.status in (301, 302) and _method == "POST"):
                                 _method, _data = "GET", None

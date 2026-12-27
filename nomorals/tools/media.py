@@ -295,8 +295,12 @@ def _pick_file_url(info: dict[str, Any]) -> dict[str, Any]:
     """
     if isinstance(info.get("entries"), list):
         raise MediaError(
-            "that link is a playlist, not a single file — the swarm "
-            "fetches one file at a time")
+            "shape_playlist: that link is a playlist, not a single "
+            "file — the swarm fetches one file at a time")
+    if info.get("is_live"):
+        raise MediaError(
+            "shape_live: a live stream has no finite file — cap and "
+            "resume semantics do not apply")
     title = str(info.get("title") or "")
     extractor = str(info.get("extractor_key")
                     or info.get("extractor") or "")
@@ -309,11 +313,13 @@ def _pick_file_url(info: dict[str, Any]) -> dict[str, Any]:
     elif isinstance(info.get("url"), str) and info.get("url"):
         candidates = [info]
     if not candidates:
-        raise MediaError("the extractor returned no file URL")
+        raise MediaError(
+            "shape_no_url: the extractor returned no file URL")
     if len(candidates) > 1:
         raise MediaError(
-            "separate video and audio streams need merging — yt-dlp "
-            "downloads those itself, the swarm cannot merge them")
+            "shape_merged_streams: separate video and audio streams "
+            "need merging — yt-dlp downloads those itself, the swarm "
+            "cannot merge them")
     chosen = candidates[0]
     file_url = str(chosen.get("url") or "")
     protocol = str(chosen.get("protocol")
@@ -321,11 +327,55 @@ def _pick_file_url(info: dict[str, Any]) -> dict[str, Any]:
     if protocol.startswith("m3u8") \
             or file_url.lower().endswith((".m3u8", ".mpd")):
         raise MediaError(
-            "a segmented playlist (HLS/DASH), not a single file — "
-            "yt-dlp speaks those natively")
+            "shape_segmented: a segmented playlist (HLS/DASH), not "
+            "a single file — yt-dlp speaks those natively")
+    headers = chosen.get("http_headers") or info.get("http_headers")
+    clean_headers = ({str(k): str(v) for k, v in headers.items()
+                      if k and v} if isinstance(headers, dict) else {})
+    def _size(key: str) -> int | None:
+        try:
+            value = int(chosen.get(key) or info.get(key) or 0)
+        except (TypeError, ValueError):
+            return None
+        return value if value > 0 else None
     return {"url": file_url, "title": title,
             "ext": str(chosen.get("ext") or ext),
-            "extractor": extractor}
+            "extractor": extractor,
+            # Phase 2: everything the guarded fetcher needs.
+            # http_headers may carry Cookie/Authorization — secret:
+            # never logged, never in a result/error/report.
+            "http_headers": clean_headers,
+            "filesize": _size("filesize"),
+            "filesize_approx": _size("filesize_approx"),
+            "protocol": protocol,
+            "format_id": str(chosen.get("format_id") or "")}
+
+
+def _guard_resolved(resolved: dict[str, Any]) -> dict[str, Any]:
+    """SSRF-check the extractor-discovered file URL (phase 2).
+
+    A private/loopback resolved URL refuses named
+    ``ssrf_block: resolved_url`` with zero bytes fetched — the
+    guarded fetcher would also refuse, earlier + named is the
+    point, and the refusal is terminal (never an unguarded
+    fallback)."""
+    try:
+        validate_public_url(str(resolved.get("url") or ""))
+    except Exception as exc:  # noqa: BLE001 - named refusal
+        raise MediaError(f"ssrf_block: resolved_url: {exc}") from exc
+    return resolved
+
+
+_SHAPE_CODES = ("shape_playlist", "shape_live", "shape_no_url",
+                "shape_merged_streams", "shape_segmented")
+
+
+def _shape_code(exc: Exception) -> str:
+    text = str(exc)
+    for code in _SHAPE_CODES:
+        if text.startswith(code + ":"):
+            return code
+    return ""
 
 
 def resolve_file_url(
@@ -369,8 +419,8 @@ def resolve_file_url(
                 opts["proxy"] = proxy
             with module.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(url, download=False)
-            return _pick_file_url(
-                info if isinstance(info, dict) else {})
+            return _guard_resolved(_pick_file_url(
+                info if isinstance(info, dict) else {}))
         except MediaError:
             raise
         except Exception as exc:  # noqa: BLE001 - fall through to CLI
@@ -390,7 +440,8 @@ def resolve_file_url(
                 errors="replace", timeout=120.0, check=False,
             )
             if completed.returncode == 0:
-                return _pick_file_url(json.loads(completed.stdout))
+                return _guard_resolved(
+                    _pick_file_url(json.loads(completed.stdout)))
             last_error = RuntimeError(
                 f"yt-dlp exited {completed.returncode}: "
                 f"{(completed.stderr or '').strip()[:200]}")
@@ -405,6 +456,69 @@ def resolve_file_url(
     raise MediaError(
         f"could not resolve a file URL for {url}: install yt-dlp "
         "for site extraction")
+
+
+def _download_guarded_extract(
+    url: str, target_dir: Path, resolved: dict[str, Any], *,
+    cap: int | None, proxy: str, started: float,
+    progress_event: Callable[[int, int | None], None] | None,
+    reresolve: Callable[[], dict[str, Any]],
+) -> dict[str, Any]:
+    """Fetch the resolved single file through the guarded kit.
+
+    Phase 2 default route: yt-dlp resolved only; file bytes ride
+    ResumeDownloader (SSRF per hop, cap during transfer, extractor
+    headers/proxy threaded, header values never logged or
+    returned).  Guarded refusals (ssrf_block / size_cap) are
+    terminal — falling back to yt-dlp's unguarded downloader after
+    one would defeat the claim.  A 403/410 (expired signed URL)
+    re-resolves once and retries once, never loops."""
+    exact = resolved.get("filesize")
+    if cap and isinstance(exact, int) and exact > cap:
+        raise MediaError(
+            f"size_cap: resolved file is {exact} bytes, over the "
+            f"named cap {cap} — refused before fetch")
+    from ..media.download_kit import ResumeDownloader
+    ext = re.sub(r"[^A-Za-z0-9]", "", str(resolved.get("ext") or ""))[:8]
+    dest = target_dir / (_clean(str(resolved.get("title") or "media"))
+                         + ("." + ext if ext else ""))
+    current = resolved
+    for attempt in (1, 2):
+        report = ResumeDownloader().download(
+            str(current.get("url") or ""), dest,
+            headers=current.get("http_headers") or None,
+            proxy=proxy, max_bytes=cap,
+            progress=(lambda done, total: progress_event(
+                done, total if total else None))
+            if progress_event else None)
+        if report.ok and dest.is_file() and dest.stat().st_size:
+            return {
+                "url": url, "path": str(dest), "paths": [str(dest)],
+                "bytes": dest.stat().st_size,
+                "title": str(current.get("title") or ""),
+                "extractor": str(current.get("extractor") or "yt_dlp"),
+                "seconds": round(time.perf_counter() - started, 2),
+                "fetch_route": "guarded_extract",
+                "format_id": str(current.get("format_id") or ""),
+                "reresolved": attempt == 2,
+                "restarted": bool(getattr(report, "restarted", False)),
+            }
+        code = str(getattr(report, "error_code", "") or "")
+        error = str(getattr(report, "error", "") or "guarded fetch failed")
+        if code in ("ssrf_block", "size_cap", "invalid_cap"):
+            raise MediaError(f"{code}: {error}")
+        if attempt == 1 and ("403" in error or "410" in error):
+            current = reresolve()  # fresh signed URL, once
+            exact = current.get("filesize")
+            if cap and isinstance(exact, int) and exact > cap:
+                raise MediaError(
+                    f"size_cap: re-resolved file is {exact} bytes, "
+                    f"over the named cap {cap} — refused before fetch")
+            continue
+        raise MediaError(
+            f"guarded_extract_failed: {error} — no unguarded "
+            "fallback after a guarded fetch failure")
+    raise MediaError("guarded_extract_failed: unreachable")  # pragma: no cover
 
 
 def download(
@@ -464,11 +578,47 @@ def download(
         format_spec = "bestaudio/best"
 
     module = load_optional("yt_dlp")
+    residual = ""
+    if playlist != "all" and not audio_only and (module is not None
+                                                  or which("yt-dlp")):
+        # Phase 2: extract-only first.  Named non-single-file
+        # shapes keep yt-dlp's own downloader with the residual
+        # named in provenance; a guarded refusal never falls back.
+        try:
+            resolved = resolve_file_url(
+                url, format_spec=format_spec, audio_only=audio_only,
+                cookies_file=cookies_file, proxy=proxy)
+        except MediaError as exc:
+            if str(exc).startswith("ssrf_block"):
+                raise
+            residual = _shape_code(exc) or "extract_failed"
+            _log.info("yt-dlp extract-first unavailable (%s) — "
+                      "internal route, residual named", residual)
+        else:
+            return _download_guarded_extract(
+                url, target_dir, resolved, cap=cap, proxy=proxy,
+                started=started, progress_event=progress_event,
+                reresolve=lambda: resolve_file_url(
+                    url, format_spec=format_spec,
+                    audio_only=audio_only, cookies_file=cookies_file,
+                    proxy=proxy))
+    elif playlist == "all":
+        residual = "shape_playlist"
+    elif audio_only:
+        residual = "audio_postprocess"
     if module is not None:
-        return _download_python_api(module, url, target_dir, format_spec, audio_only, progress, started, cookies_file, progress_event, progress_segments, proxy=proxy, playlist=playlist, playlist_cap=playlist_cap, max_bytes=cap)
-    if which("yt-dlp"):
-        return _download_cli(url, target_dir, format_spec, audio_only, timeout, started, cookies_file, proxy=proxy, playlist=playlist, playlist_cap=playlist_cap, max_bytes=cap)
-    return _download_direct(url, target_dir, progress, started, progress_event, proxy=proxy, max_bytes=cap)
+        result = _download_python_api(module, url, target_dir, format_spec, audio_only, progress, started, cookies_file, progress_event, progress_segments, proxy=proxy, playlist=playlist, playlist_cap=playlist_cap, max_bytes=cap)
+    elif which("yt-dlp"):
+        result = _download_cli(url, target_dir, format_spec, audio_only, timeout, started, cookies_file, proxy=proxy, playlist=playlist, playlist_cap=playlist_cap, max_bytes=cap)
+    else:
+        result = _download_direct(url, target_dir, progress, started, progress_event, proxy=proxy, max_bytes=cap)
+        result["fetch_route"] = "guarded_direct"
+        return result
+    result["fetch_route"] = "ytdlp_internal"
+    result["ssrf_residual"] = "extractor_internal"
+    if residual:
+        result["residual_reason"] = residual
+    return result
 
 
 def _download_python_api(

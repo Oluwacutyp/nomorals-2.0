@@ -313,6 +313,8 @@ class SwarmDownloader:
         self._open_range_injected = open_range
         self._http_client = http_client
         self._allow_private_ips = allow_private_ips
+        self._req_headers: dict[str, str] = {}
+        self._req_proxy: str = ""
 
     # ── default transports (guarded core HttpClient) ──────────────
     # Slice 5: never bare urllib — SSRF per hop, manual redirects,
@@ -324,11 +326,13 @@ class SwarmDownloader:
         if self._http_client is not None:
             return self._http_client
         return HttpClient(timeout=timeout, user_agent="DevonBot/1.0",
+                          proxy_url=self._req_proxy,
                           allow_private_ips=self._allow_private_ips)
 
     def _default_head(self, url: str) -> dict[str, Any]:
         resp = self._client(20.0).head(
-            url, headers={"Accept-Encoding": "identity"}, timeout=20.0)
+            url, headers={**self._req_headers,
+                          "Accept-Encoding": "identity"}, timeout=20.0)
         headers = {str(k).lower(): str(v)
                    for k, v in (resp.headers or {}).items()}
         return {"status": resp.status,
@@ -348,7 +352,7 @@ class SwarmDownloader:
         ``max_bytes`` is the segment size: core aborts during
         transfer the chunk that overruns it (named size_cap, which
         the worker reads as a range refusal)."""
-        hdrs: dict[str, str] = {}
+        hdrs: dict[str, str] = dict(self._req_headers)
         if start or end is not None:
             hdrs["Range"] = (f"bytes={start}-" if end is None
                              else f"bytes={start}-{end}")
@@ -574,7 +578,9 @@ class SwarmDownloader:
                  tracker: Any | None = None,
                  executor: ThreadPoolExecutor | None = None,
                  should_stop: Callable[[], bool] | None = None,
-                 max_bytes: int | None = None
+                 max_bytes: int | None = None,
+                 headers: dict[str, str] | None = None,
+                 proxy: str = ""
                  ) -> SwarmReport:
         """Fetch *url* to *dest* with parallel range workers.
 
@@ -590,6 +596,9 @@ class SwarmDownloader:
         """
         dest_p = Path(dest)
         report = SwarmReport()
+        self._req_headers = {str(k): str(v) for k, v in
+                             (headers or {}).items() if v}
+        self._req_proxy = str(proxy or "")
         if max_bytes is not None:
             try:
                 max_bytes = int(max_bytes)

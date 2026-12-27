@@ -587,17 +587,24 @@ class ResumeDownloader:
         self._allow_private_ips = allow_private_ips
         self._legacy_range_only = get_range is not None \
             and get_range_stream is None and open_range is None
+        # yt-dlp phase 2: per-download extractor headers / explicit
+        # proxy, set by download(); values are secrets, never logged
+        # and never written to resume meta (names only).
+        self._req_headers: dict[str, str] = {}
+        self._req_proxy: str = ""
 
     # ── default transports (guarded core HttpClient) ──
     def _client(self, timeout: float) -> Any:
         if self._http_client is not None:
             return self._http_client
         return HttpClient(timeout=timeout, user_agent="DevonBot/1.0",
+                          proxy_url=self._req_proxy,
                           allow_private_ips=self._allow_private_ips)
 
     def _default_head(self, url: str) -> dict[str, Any]:
         resp = self._client(20.0).head(
-            url, headers={"Accept-Encoding": "identity"}, timeout=20.0)
+            url, headers={**self._req_headers,
+                          "Accept-Encoding": "identity"}, timeout=20.0)
         headers = {str(k).lower(): str(v)
                    for k, v in (resp.headers or {}).items()}
         return {"status": resp.status,
@@ -615,7 +622,7 @@ class ResumeDownloader:
                             chunk_size: int = 1 << 18):
         """Guarded range stream: yields (status, headers, chunks)
         with the status visible BEFORE any body byte is written."""
-        hdrs: dict[str, str] = {}
+        hdrs: dict[str, str] = dict(self._req_headers)
         if start or end is not None:
             hdrs["Range"] = (f"bytes={start}-" if end is None
                              else f"bytes={start}-{end}")
@@ -706,7 +713,9 @@ class ResumeDownloader:
                  *, chunk_size: int = 1 << 20,
                  progress: Callable[[int, int | None], None] | None = None,
                  max_bytes: int | None = None,
-                 orphan_max_age_s: float | None = ORPHAN_PART_MAX_AGE_S
+                 orphan_max_age_s: float | None = ORPHAN_PART_MAX_AGE_S,
+                 headers: dict[str, str] | None = None,
+                 proxy: str = ""
                  ) -> ResumeReport:
         """Fetch *url* to *dest*, resuming a validated partial.
 
@@ -720,6 +729,9 @@ class ResumeDownloader:
         with a raised cap can resume.  Dest appears only complete:
         bytes land in ``<dest>.part`` beside dest and rename
         atomically after the total checks out."""
+        self._req_headers = {str(k): str(v) for k, v in
+                             (headers or {}).items() if v}
+        self._req_proxy = str(proxy or "")
         try:
             return self._download(url, Path(dest), chunk_size=chunk_size,
                                   progress=progress, max_bytes=max_bytes,
@@ -888,7 +900,8 @@ class ResumeDownloader:
         meta_obj = {"url": url, "total": total,
                     "etag": validators["etag"],
                     "last_modified": validators["last_modified"],
-                    "part": part_p.name, "updated_ts": time.time()}
+                    "part": part_p.name, "updated_ts": time.time(),
+                    "header_names": sorted(self._req_headers)}
         try:
             meta_p.write_bytes(json.dumps(meta_obj).encode("utf-8"))
         except OSError as e:
