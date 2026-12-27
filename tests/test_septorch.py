@@ -2194,10 +2194,10 @@ class Wave15ArmouryTests(unittest.TestCase):
         self.assertTrue(rel["ok"], rel)
         self.assertFalse(
             self.run_("captives", player="Bee")["captive"])
-        # Parity 44 distinct, benchmark includes wave15 checks.
+        # Parity 53 distinct, benchmark includes wave15 checks.
         pm = self.run_("parity")
-        self.assertEqual(pm["reference_total"], 44)
-        self.assertEqual(pm["distinct_canonical_ids"], 44)
+        self.assertEqual(pm["reference_total"], 53)
+        self.assertEqual(pm["distinct_canonical_ids"], 53)
         self.assertEqual(pm["problems"], [])
         bench = self.run_("benchmark")
         self.assertTrue(bench["ok"], bench["scenarios"])
@@ -2206,3 +2206,239 @@ class Wave15ArmouryTests(unittest.TestCase):
                       names)
         self.assertIn(
             "kidnap_ransom_below_cost_captive_restricted", names)
+
+
+class TicketsBatchTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.store = str(Path(self.dir) / "s.json")
+
+    def run_(self, action, **kw):
+        kw.setdefault("store_path", self.store)
+        kw.setdefault("fetcher", fake_fetch)
+        return septorch(action, **kw)
+
+    def join(self, name="Anu"):
+        out = self.run_("join", player=name)
+        self.assertTrue(out["ok"], out)
+        return out
+
+    def state(self):
+        return json.loads(Path(self.store).read_text())
+
+    def save(self, st):
+        Path(self.store).write_text(json.dumps(st))
+
+    def test_daily_lagos_once_streak_and_rewards_board(self):
+        self.join()
+        board = self.run_("rewards", player="Anu")
+        self.assertTrue(board["ok"], board)
+        self.assertEqual(board["faucet_cap_ngn_day"], 75_000)
+        daily_row = next(r for r in board["rows"]
+                         if r["kind"] == "daily")
+        self.assertTrue(daily_row["claimable"])
+        card = ux_card(self.run_("daily", player="Anu"),
+                       actor="Anu")
+        self.assertIn("Claim daily", card["buttons"][0]["label"])
+        out = self.run_("daily_claim", player="Anu", op_id="d1")
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["amount_ngn"], 5_000)
+        self.assertEqual(out["timezone"], "Africa/Lagos")
+        again = self.run_("daily_claim", player="Anu", op_id="d2")
+        self.assertFalse(again["ok"])
+        replay = self.run_("daily_claim", player="Anu", op_id="d1")
+        self.assertTrue(replay["deduped"])
+        grp = ux_card(self.run_("daily", player="Anu"),
+                      actor="Anu", scope="group")
+        self.assertNotIn("5,000", " ".join(grp["lines"]))
+
+    def test_retroactive_decoration_bound_zero_cash_once(self):
+        self.join()
+        before = self.run_("balance", player="Anu")["net_worth_ngn"]
+        rows = self.run_("decorations", player="Anu")["rows"]
+        self.assertTrue(any(r["item"] == "first-steps"
+                            and r["eligible"] for r in rows))
+        out = self.run_("decoration_claim", player="Anu",
+                        item="all", op_id="dec1")
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["cash_ngn"], 0)
+        self.assertIn("first-steps", out["claimed"])
+        after = self.run_("balance", player="Anu")["net_worth_ngn"]
+        self.assertEqual(before, after)
+        again = self.run_("decoration_claim", player="Anu",
+                          item="first-steps", op_id="dec2")
+        self.assertFalse(again["ok"])
+
+    def test_hunt_seeded_cooldown_tools_stacking_cap(self):
+        self.join()
+        hunt = self.run_("hunt", player="Anu")
+        self.assertTrue(hunt["ok"], hunt)
+        sav = next(r for r in hunt["rows"]
+                   if r["item"] == "savanna")
+        self.assertLess(sav["gross_ev_ngn"], sav["cost_ngn"])
+        out = self.run_("hunt_go", player="Anu", item="savanna",
+                        op_id="h1")
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["ordinal"], 1)
+        self.assertLessEqual(out["loot_ngn"], 25_000)
+        again = self.run_("hunt_go", player="Anu", item="savanna",
+                          op_id="h2")
+        self.assertFalse(again["ok"])
+        self.assertIn("cooldown", again["error"])
+        # Tools stacking: many duplicates, diminishing + capped.
+        st = self.state()
+        st["players"]["anu"]["inventory"].update(
+            {"toolbox": 100, "drill": 100, "excavator": 100})
+        self.save(st)
+        tools = self.run_("tools", player="Anu")
+        self.assertLessEqual(tools["stacking_bonus_pct"], 40)
+        for r in tools["rows"]:
+            self.assertLessEqual(r["bonus_pct"], 15)
+
+    def test_business_buy_income_collect_upgrade(self):
+        self.join()
+        biz = self.run_("business", player="Anu")
+        stall = next(r for r in biz["rows"]
+                     if r["item"] == "shop-stall")
+        noq = self.run_("business_buy", player="Anu",
+                        item="shop-stall", qty=1, op_id="b0")
+        self.assertEqual(noq["error_kind"], "quote_required")
+        out = self.run_("business_buy", player="Anu",
+                        item="shop-stall", qty=1,
+                        amount=stall["price_ngn"], op_id="b1")
+        self.assertTrue(out["ok"], out)
+        self.assertLessEqual(out["income_ngn_day"], 25_000)
+        # Simulate 2 days accrual.
+        st = self.state()
+        st["players"]["anu"]["business_last_collect"] -= 2 * 86400
+        self.save(st)
+        accrued = self.run_("business", player="Anu")["accrued_ngn"]
+        self.assertGreater(accrued, 100)
+        col = self.run_("business_collect", player="Anu",
+                        op_id="b2")
+        self.assertTrue(col["ok"], col)
+        self.assertEqual(col["tax_sink_ngn"],
+                         col["accrued_ngn"] * 10 // 100)
+        up_noq = self.run_("upgrade", player="Anu",
+                           kind="business", item="shop-stall",
+                           op_id="u0")
+        self.assertEqual(up_noq["error_kind"], "quote_required")
+        cost = up_noq["fresh_quote"]["total_ngn"]
+        up = self.run_("upgrade", player="Anu", kind="business",
+                       item="shop-stall", amount=cost, op_id="u1")
+        self.assertTrue(up["ok"], up)
+        self.assertEqual(up["level"], 2)
+
+    def test_petroleum_drill_collect_ecosystem(self):
+        self.join()
+        pet = self.run_("petroleum", player="Anu")
+        self.assertIn("seeded", pet["price_basis"])
+        no_land = self.run_("petroleum_drill", player="Anu",
+                            country="nigeria", amount=100_000,
+                            op_id="p0")
+        self.assertFalse(no_land["ok"])
+        land = self.run_("land_buy", player="Anu",
+                         country="nigeria", op_id="l1")
+        self.assertTrue(land["ok"], land)
+        out = self.run_("petroleum_drill", player="Anu",
+                        country="nigeria", amount=100_000,
+                        op_id="p1")
+        self.assertTrue(out["ok"], out)
+        self.assertIn(out["wet"], (True, False))
+        if out["wet"]:
+            self.assertEqual(out["reserve_ngn"], 115_000)
+            st = self.state()
+            st["players"]["anu"]["petroleum"][
+                "last_collect"] -= 86400
+            self.save(st)
+            col = self.run_("petroleum_collect", player="Anu",
+                            op_id="p2")
+            self.assertTrue(col["ok"], col)
+            self.assertGreater(col["accrued_ngn"], 0)
+            self.assertLessEqual(col["paid_ngn"], 30_000)
+        grp = ux_card(self.run_("petroleum", player="Anu"),
+                      actor="Anu", scope="group")
+        self.assertNotIn("barrel", " ".join(grp["lines"]))
+
+    def test_suggestions_private_vote_adoption_bounty(self):
+        self.join()
+        for n in ("Bee", "Cee", "Dee", "Ee", "Fee"):
+            self.join(n)
+        out = self.run_("suggest", player="Anu",
+                        query="add a weekly fishing contest",
+                        op_id="s1")
+        self.assertTrue(out["ok"], out)
+        sid = out["item"]
+        dup = self.run_("suggest", player="Bee",
+                        query="add a weekly fishing contest",
+                        op_id="s2")
+        self.assertFalse(dup["ok"])
+        self_vote = self.run_("suggestion_vote", player="Anu",
+                               item=sid, op_id="v0")
+        self.assertFalse(self_vote["ok"])
+        rows = self.run_("suggestions", player="Bee")["rows"]
+        self.assertNotIn("Anu", json.dumps(rows))
+        last = None
+        for i, n in enumerate(("Bee", "Cee", "Dee", "Ee", "Fee")):
+            last = self.run_("suggestion_vote", player=n,
+                             item=sid, op_id=f"v{i + 1}")
+            self.assertTrue(last["ok"], last)
+        self.assertTrue(last["adopted"])
+        bal = self.run_("balance", player="Anu")["wallet_ngn"]
+        self.assertEqual(bal, 1_005_000)
+
+    def test_rebalance_bounded_no_confiscation_cooldown(self):
+        self.join()
+        st = self.state()
+        st["inflation_index"] = 1.4
+        self.save(st)
+        before = self.run_("balance", player="Anu")["wallet_ngn"]
+        rb = self.run_("rebalance", player="Anu")
+        self.assertTrue(rb["ready"])
+        self.assertEqual(rb["confirm_amount"], 1400)
+        out = self.run_("rebalance_apply", player="Anu",
+                        amount=1400, op_id="r1")
+        self.assertTrue(out["ok"], out)
+        self.assertAlmostEqual(out["index_after"], 1.3)
+        self.assertEqual(out["confiscation_ngn"], 0)
+        after = self.run_("balance", player="Anu")["wallet_ngn"]
+        self.assertEqual(before, after)
+        again = self.run_("rebalance_apply", player="Anu",
+                          amount=1300, op_id="r2")
+        self.assertFalse(again["ok"])
+        self.assertIn("cooldown", again["error"])
+
+    def test_parity53_benchmark_tickets_plain_format(self):
+        self.join()
+        pm = self.run_("parity")
+        self.assertEqual(pm["reference_total"], 53)
+        self.assertEqual(pm["distinct_canonical_ids"], 53)
+        self.assertEqual(pm["problems"], [])
+        bench = self.run_("benchmark")
+        self.assertTrue(bench["ok"], bench["scenarios"])
+        names = {s["scenario"] for s in bench["scenarios"]}
+        for name in ("daily_once_per_lagos_period_streak_capped",
+                     "retroactive_decoration_bound_zero_cash_once",
+                     "hunt_seeded_ordinal_cooldown_no_reroll",
+                     "business_quote_confirm_aggregate_cap",
+                     "tools_stacking_additive_category_cap",
+                     "suggestion_author_private_no_self_vote",
+                     "rebalance_measured_no_confiscation",
+                     "petroleum_seeded_price_ecosystem_named",
+                     "rewards_suggestions_ranked_faucet_capped"):
+            self.assertIn(name, names)
+        for action in ("rewards", "daily", "hunt", "business",
+                       "decorations", "tools", "petroleum",
+                       "suggestions", "rebalance"):
+            out = septorch_query(action, player="Anu",
+                                 store_path=self.store,
+                                 fetcher=fake_fetch)
+            self.assertTrue(out["ok"], (action, out))
+            self.assertIn("ux", out)
+            text = format_septorch_query(out)
+            self.assertTrue(text.strip(), action)
+        for action in ("daily_claim", "hunt_go", "business_buy",
+                       "upgrade", "petroleum_drill",
+                       "decoration_claim", "suggest",
+                       "rebalance_apply", "reward_claim"):
+            self.assertTrue(septorch_is_write(action), action)

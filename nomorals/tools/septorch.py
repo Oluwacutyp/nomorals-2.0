@@ -258,6 +258,72 @@ _ASSASSIN_DEFENSE = {"bunker1": 35, "guard-dog": 15,
 DEPOT_CASH_CAP_NGN = 2_000_000
 DEPOT_WITHDRAW_FEE_PCT = 2
 DEPOT_ITEM_CAP = 200
+#: Tickets batch (reward suggestions / retroactive decoration /
+#: hunt / business / daily / upgrade / rebalance / tools
+#: stacking / random petroleum ecosystem), breaker-measured:
+#: every repeatable mint is a named faucet inside ONE combined
+#: cap; multipliers help reach a cap, never raise it. Random
+#: outcomes are seeded by (player, action, attempt ordinal) —
+#: never op_id — so replay returns the original outcome and a
+#: new op_id cannot reroll a consumed entitlement.
+FAUCET_CAP_NGN_DAY = 75_000      # combined, rolling 24h
+DAILY_BASE_NGN = 5_000
+DAILY_STREAK_STEP_NGN = 500
+DAILY_MAX_NGN = 10_000
+HUNT_ZONES = {
+    "savanna": {"name": "Savanna", "cost_ngn": 2_000,
+                "loot_cap_ngn": 25_000},
+    "forest": {"name": "Forest", "cost_ngn": 10_000,
+               "loot_cap_ngn": 25_000},
+    "deep": {"name": "Deep Wilds", "cost_ngn": 50_000,
+             "loot_cap_ngn": 50_000},
+}
+#: Published loot table: (roll_below_of_10000, loot x cost).
+#: Gross EV = 0.86x cost before tools bonus (cap +40% loot).
+HUNT_LOOT_TABLE = ((4000, 0.2), (7500, 0.8), (9500, 1.5),
+                   (10000, 4.0))
+HUNT_COOLDOWN_S = 2 * 3600
+HUNT_MAX_PER_DAY = 6
+HUNT_NET_CAP_NGN_DAY = 20_000
+BUSINESS_INCOME_PCT_DAY = 2      # of effective invested capital
+BUSINESS_CAP_NGN_DAY = 25_000    # aggregate, never per business
+BUSINESS_TAX_PCT = 10            # named sink on gross
+BUSINESS_ACCRUAL_CAP_DAYS = 3
+BUSINESS_MAX_PER_SLUG = 20
+UPGRADE_MAX_LEVEL = 5
+UPGRADE_COST_GROWTH = 1.8        # geometric sink
+TOOLS_BONUS_CAP_PCT = 40         # category cap, additive
+TOOLS_PER_SLUG_CAP_PCT = 15
+PETROLEUM_DRILL_NGN = 100_000
+PETROLEUM_WET_PCT = 65           # published dry-hole odds
+PETROLEUM_RESERVE_MULT = 1.15    # lifetime gross <=115% cost
+PETROLEUM_CAP_NGN_DAY = 30_000
+PETROLEUM_RIG_CAP_PER_COUNTRY = 5
+PETROLEUM_ENV_FEE_PCT = 5        # named sink on gross
+SUGGEST_BOUNTY_NGN = 5_000
+SUGGEST_VOTES_TO_ADOPT = 5
+SUGGEST_MAX_PER_DAY = 3
+REBALANCE_COOLDOWN_S = 7 * 86400
+DECORATIONS = (
+    ("first-steps", "First Steps", "joined the living economy"),
+    ("millionaire", "Millionaire", "net worth >= NGN2,000,000"),
+    ("tycoon", "Tycoon", "net worth >= NGN10,000,000"),
+    ("landlord", "Landlord", "owns land"),
+    ("estate", "Estate", "owns 5+ plots"),
+    ("commander", "Commander", "army power >= 100"),
+    ("warlord", "Warlord", "army power >= 1000"),
+    ("house-member", "House Member", "in a gang/clan"),
+    ("season-star", "Season Star", "season points >= 100"),
+    ("ranked-ace", "Ranked Ace", "rating >= 1400"),
+    ("fleet-owner", "Fleet Owner", "owns a vehicle"),
+    ("awakened", "Awakened", "awakening level >= 1"),
+    ("collector", "Collector", "inventory units >= 50"),
+    ("ticket-holder", "Ticket Holder", "tickets >= 5"),
+    ("entrepreneur", "Entrepreneur", "owns a business"),
+    ("oil-baron", "Oil Baron", "owns a wet petroleum rig"),
+    ("hunter", "Hunter", "hunts >= 10"),
+    ("streak-keeper", "Streak Keeper", "daily streak >= 7"),
+)
 _SEASON_POINTS = {"buy": 10, "sell": 10, "long": 15, "short": 15,
     "close": 15, "quick_buy": 5, "ticket_buy": 5, "land_buy": 25,
     "train": 5, "hire": 5, "trainall": 10, "hireall": 10,
@@ -267,7 +333,9 @@ _SEASON_POINTS = {"buy": 10, "sell": 10, "long": 15, "short": 15,
     "alliance_deposit": 5, "tourney_join": 10,
     "tourney_strike": 10, "ranked_strike": 10, "assassinate": 25,
     "depot_deposit": 2, "depot_store": 2,
-    "vehicle_buy": 5, "awaken": 25, "move": 5}
+    "vehicle_buy": 5, "awaken": 25, "move": 5,
+    "hunt_go": 5, "business_buy": 10, "daily_claim": 2,
+    "upgrade": 10, "petroleum_drill": 10, "suggest": 2}
 
 #: V4 catalog hundreds: admission is quote-rung truth at trade
 #: time (delisted/down named rung_down, never invented price).
@@ -750,6 +818,12 @@ SEPTORCH_ACTIONS = (
     "hireall", "armoury", "vehicles", "vehicle_buy",
     "awakening", "awaken", "movement", "move", "captives",
     "kidnap", "ransom_pay", "escape", "release",
+    "rewards", "reward_claim", "suggestions", "suggest",
+    "suggestion_vote", "decorations", "decoration_claim",
+    "hunt", "hunt_go", "business", "business_buy",
+    "business_collect", "daily", "daily_claim", "upgrades",
+    "upgrade", "rebalance", "rebalance_apply", "tools",
+    "petroleum", "petroleum_drill", "petroleum_collect",
 )
 _WRITE_ACTIONS = frozenset({
     "join", "deposit", "withdraw", "safe_deposit", "safe_withdraw",
@@ -772,6 +846,11 @@ _WRITE_ACTIONS = frozenset({
     "depot_take", "settings_set", "train", "hire",
     "trainall", "hireall", "vehicle_buy", "awaken", "move",
     "kidnap", "ransom_pay", "escape", "release",
+    "reward_claim", "suggest", "suggestion_vote",
+    "decoration_claim", "hunt_go", "business_buy",
+    "business_collect", "daily_claim", "upgrade",
+    "rebalance_apply", "petroleum_drill",
+    "petroleum_collect",
 })
 #: Unified settings — same keys/defaults as devon_agent, have-all
 #: ON by default for every player (commands/economy/gang/
@@ -883,6 +962,29 @@ PARITY_ROWS = (
   "parity"),
  ("movement", "Devon World Movement", "movement",
   ("movement", "move"), "parity"),
+ ("reward suggestions", "Devon Reward Compass",
+  "reward_suggestions",
+  ("rewards", "reward_claim", "suggestions", "suggest",
+   "suggestion_vote"), "surpass"),
+ ("retroactive decoration", "Devon Honour Wall",
+  "retroactive_decoration",
+  ("decorations", "decoration_claim"), "parity"),
+ ("hunt", "Devon Wild Hunt", "hunt",
+  ("hunt", "hunt_go"), "parity"),
+ ("business", "Devon Enterprise Engine", "business",
+  ("business", "business_buy", "business_collect"), "parity"),
+ ("daily", "Devon Daily Dawn", "daily",
+  ("daily", "daily_claim"), "parity"),
+ ("upgrade", "Devon Forge Ladder", "upgrade",
+  ("upgrades", "upgrade"), "parity"),
+ ("rebalance", "Devon Fair Scales", "rebalance",
+  ("rebalance", "rebalance_apply"), "surpass"),
+ ("tools stacking", "Devon Tool Stack", "tools_stacking",
+  ("tools",), "parity"),
+ ("random petroleum ecosystem", "Devon Living Oilfield",
+  "petroleum_ecosystem",
+  ("petroleum", "petroleum_drill", "petroleum_collect"),
+  "parity"),
 )
 #: Reference catalog floor (Septorch V4 rendered entries).
 REFERENCE_CATALOG_FLOOR = 289
@@ -1265,6 +1367,75 @@ def living_benchmark() -> dict[str, Any]:
           pm["catalog_surpass"],
           f"{pm['catalog_counts']['total']} > "
           f"{pm['reference_catalog_floor']}")
+    # Tickets batch fixture scenarios (isolated store).
+    run("join", player="BenchF")
+    d1 = run("daily_claim", player="BenchF", op_id="bench-daily-1")
+    d2 = run("daily_claim", player="BenchF", op_id="bench-daily-2")
+    check("daily_once_per_lagos_period_streak_capped",
+          d1.get("ok") and d1.get("amount_ngn") == DAILY_BASE_NGN
+          and not d2.get("ok"), (d1.get("amount_ngn"),
+                                  d2.get("error_kind")))
+    dec1 = run("decoration_claim", player="BenchF", item="all",
+               op_id="bench-dec-1")
+    dec2 = run("decoration_claim", player="BenchF", item="all",
+               op_id="bench-dec-2")
+    check("retroactive_decoration_bound_zero_cash_once",
+          dec1.get("ok") and dec1.get("cash_ngn") == 0
+          and "first-steps" in dec1.get("claimed", [])
+          and not dec2.get("ok"), dec1.get("claimed"))
+    hunt1 = run("hunt_go", player="BenchF", item="savanna",
+                op_id="bench-hunt-1")
+    hunt2 = run("hunt_go", player="BenchF", item="savanna",
+                op_id="bench-hunt-2")
+    check("hunt_seeded_ordinal_cooldown_no_reroll",
+          hunt1.get("ok") and hunt1.get("ordinal") == 1
+          and hunt1.get("loot_ngn", 10**9)
+          <= HUNT_ZONES["savanna"]["loot_cap_ngn"]
+          and not hunt2.get("ok"), hunt1.get("roll"))
+    biz_q = run("business_buy", player="BenchF",
+                item="shop-stall", qty=1, op_id="bench-biz-q")
+    fq_b = biz_q.get("fresh_quote") or {}
+    biz = run("business_buy", player="BenchF", item="shop-stall",
+              qty=1, amount=fq_b.get("total_ngn"),
+              op_id="bench-biz-1")
+    check("business_quote_confirm_aggregate_cap",
+          biz_q.get("error_kind") == "quote_required"
+          and biz.get("ok")
+          and biz.get("income_ngn_day", 10**9)
+          <= BUSINESS_CAP_NGN_DAY, biz.get("income_ngn_day"))
+    tools_out = run("tools", player="BenchF")
+    check("tools_stacking_additive_category_cap",
+          tools_out.get("ok")
+          and tools_out.get("stacking_bonus_pct", 10**9)
+          <= TOOLS_BONUS_CAP_PCT, tools_out.get(
+              "stacking_bonus_pct"))
+    sug = run("suggest", player="BenchF",
+              query="add a weekly fishing contest please",
+              op_id="bench-sug-1")
+    self_vote = run("suggestion_vote", player="BenchF",
+                    item=sug.get("item"), op_id="bench-sug-v0")
+    check("suggestion_author_private_no_self_vote",
+          sug.get("ok") and not self_vote.get("ok")
+          and "BenchF" not in json.dumps(
+              run("suggestions", player="BenchF")["rows"]),
+          sug.get("item"))
+    rb = run("rebalance", player="BenchF")
+    check("rebalance_measured_no_confiscation",
+          rb.get("ok") and "no confiscation" in rb.get("note", "")
+          and rb.get("confirm_amount")
+          == int(round(rb["inflation_index"] * 1000)),
+          rb.get("inflation_index"))
+    pet = run("petroleum", player="BenchF")
+    check("petroleum_seeded_price_ecosystem_named",
+          pet.get("ok") and pet.get("price_basis", "").startswith(
+              "seeded") and 0 <= pet.get("ecosystem_health", -1)
+          <= 100, pet.get("price_ngn_barrel"))
+    rew = run("rewards", player="BenchF")
+    check("rewards_suggestions_ranked_faucet_capped",
+          rew.get("ok") and rew.get("faucet_cap_ngn_day")
+          == FAUCET_CAP_NGN_DAY
+          and rew.get("faucet_used_ngn_24h", 10**9)
+          <= FAUCET_CAP_NGN_DAY, rew.get("faucet_used_ngn_24h"))
     passed = sum(1 for s in scenarios if s["pass"])
     return {"ok": passed == len(scenarios), "action": "benchmark",
             "scenarios": scenarios, "passed": passed,
@@ -1303,13 +1474,19 @@ UX_CARD_MAX_LINES = 12
 _UX_PARAM_KEYS = frozenset({
     "player", "target", "symbol", "amount", "qty", "leverage",
     "item", "country", "query", "page", "limit", "kind",
-    "symbols", "clan", "hours", "sort", "fill_slots"})
+    "symbols", "clan", "hours", "sort", "fill_slots",
+    "setting"})
 _UX_PRIVATE_ACTIONS = frozenset({
     "balance", "state", "history", "portfolio", "positions",
     "tickets", "ranked", "depot", "assassinate", "settings",
     "settings_set", "units", "armoury", "vehicles",
     "vehicle_buy", "awakening", "awaken", "movement", "move",
-    "captives", "kidnap", "ransom_pay", "escape", "release"})
+    "captives", "kidnap", "ransom_pay", "escape", "release",
+    "rewards", "reward_claim", "decorations",
+    "decoration_claim", "hunt", "hunt_go", "business",
+    "business_buy", "business_collect", "daily",
+    "daily_claim", "upgrades", "upgrade", "tools",
+    "petroleum", "petroleum_drill", "petroleum_collect"})
 _UX_NEXT = {
     "balance": [("Shop", "shop", {}), ("Market", "market", {}),
                 ("History", "history", {})],
@@ -1378,6 +1555,25 @@ _UX_NEXT = {
                ("Movement", "movement", {})],
     "release": [("Captives", "captives", {}),
                 ("Armoury", "armoury", {})],
+    "rewards": [("Daily", "daily", {}),
+                ("Balance", "balance", {})],
+    "daily": [("Rewards", "rewards", {}),
+              ("Balance", "balance", {})],
+    "hunt": [("Tools", "tools", {}),
+             ("Balance", "balance", {})],
+    "business": [("Upgrades", "upgrades", {}),
+                 ("Balance", "balance", {})],
+    "petroleum": [("Business", "business", {}),
+                  ("Balance", "balance", {})],
+    "decorations": [("Rewards", "rewards", {}),
+                    ("Balance", "balance", {})],
+    "suggestions": [("Rewards", "rewards", {}),
+                    ("Help", "help", {})],
+    "rebalance": [("Rewards", "rewards", {}),
+                  ("Balance", "balance", {})],
+    "tools": [("Hunt", "hunt", {}), ("Shop", "shop", {})],
+    "upgrades": [("Business", "business", {}),
+                 ("Balance", "balance", {})],
 }
 _UX_RECOVERY = {
     "not_joined": [("Join", "join", {}), ("Help", "help", {})],
@@ -1747,6 +1943,68 @@ def ux_card(out: dict[str, Any], *, surface: str = "whatsapp",
                                   "release", {}))
                 specs += [("Armoury", "armoury", {}),
                           ("Balance", "balance", {})]
+            if action == "rewards" and out.get("rows"):
+                live_r = [r for r in out["rows"] if r["claimable"]]
+                specs = [(
+                    f"{r['kind']} ₦{int(r['amount_ngn']):,}"
+                    if r["amount_ngn"] else
+                    f"Claim {r['kind']}",
+                    r["action"], dict(r["params"]))
+                    for r in live_r] + specs
+            if action == "daily" and out.get("claimable"):
+                specs = [(f"Claim daily "
+                          f"₦{int(out['amount_ngn']):,} "
+                          f"(streak {out['next_streak']})",
+                          "daily_claim", {})] + specs
+            if action == "hunt" and out.get("rows"):
+                z0 = out["rows"][0]
+                specs = [(f"Hunt {z0['item']} "
+                          f"₦{int(z0['cost_ngn']):,}",
+                          "hunt_go", {"item": z0["item"]})] + specs
+            if action == "business":
+                specs = []
+                if int(out.get("accrued_ngn") or 0) >= 100:
+                    specs.append((
+                        f"Collect ₦{int(out['accrued_ngn']):,}",
+                        "business_collect", {}))
+                cheap_b = min(out.get("rows") or [{}],
+                              key=lambda r: r.get("price_ngn", 0))
+                if cheap_b:
+                    specs.append((
+                        f"Buy {cheap_b['item']} "
+                        f"₦{int(cheap_b['price_ngn']):,}",
+                        "business_buy",
+                        {"item": cheap_b["item"], "qty": 1,
+                         "amount": int(cheap_b["price_ngn"])}))
+                specs += list(_UX_NEXT.get("business", []))
+            if action == "decorations" and out.get(
+                    "unclaimed_eligible"):
+                specs = [(f"Claim {out['unclaimed_eligible']} "
+                          "decorations", "decoration_claim",
+                          {"item": "all"})] + specs
+            if action == "petroleum":
+                specs = []
+                if int(out.get("accrued_ngn") or 0) >= 100:
+                    specs.append((
+                        f"Collect oil "
+                        f"₦{int(out['accrued_ngn']):,}",
+                        "petroleum_collect", {}))
+                owned_land = out.get("owned_land") or []
+                if owned_land:
+                    specs.append((
+                        f"Drill {owned_land[0]} "
+                        f"₦{int(out['drill_cost_ngn']):,} "
+                        f"({out['wet_pct']}% wet)",
+                        "petroleum_drill",
+                        {"country": owned_land[0],
+                         "amount": int(out["drill_cost_ngn"])}))
+                specs += list(_UX_NEXT.get("petroleum", []))
+            if action == "rebalance" and out.get("ready"):
+                specs = [(f"Rebalance index "
+                          f"{out['inflation_index']}",
+                          "rebalance_apply",
+                          {"amount": int(out["confirm_amount"])})] \
+                    + specs
             if action in ("catalog", "market", "history") \
                     and out.get("has_more"):
                 specs = [("Next page", action,
@@ -1788,12 +2046,17 @@ def ux_card(out: dict[str, Any], *, surface: str = "whatsapp",
             fq2 = out.get("fresh_quote") or {}
             if not ok and fq2.get("total_ngn") and \
                     action in ("vehicle_buy", "awaken", "move",
-                               "ransom_pay"):
+                               "ransom_pay", "business_buy", "upgrade",
+                    "petroleum_drill", "rebalance_apply"):
                 label2 = {
                     "vehicle_buy": "Confirm vehicle",
                     "awaken": "Confirm awaken",
                     "move": "Confirm move",
-                    "ransom_pay": "Pay ransom"}[action]
+                    "ransom_pay": "Pay ransom",
+                    "business_buy": "Confirm business",
+                    "upgrade": "Confirm upgrade",
+                    "petroleum_drill": "Confirm drill",
+                    "rebalance_apply": "Confirm rebalance"}[action]
                 params2 = {"amount": int(fq2["total_ngn"])}
                 if action == "vehicle_buy":
                     params2["item"] = out.get("item") or \
@@ -1805,6 +2068,13 @@ def ux_card(out: dict[str, Any], *, surface: str = "whatsapp",
                     params2["item"] = fq2.get("tier", "")
                 if action == "ransom_pay" and fq2.get("captive"):
                     params2["target"] = fq2["captive"]
+                if action in ("business_buy", "upgrade"):
+                    params2["item"] = fq2.get("item", "")
+                    params2["qty"] = int(fq2.get("qty") or 1)
+                    if fq2.get("kind"):
+                        params2["kind"] = fq2["kind"]
+                if action == "petroleum_drill":
+                    params2["country"] = fq2.get("item", "")
                 specs = [(f"{label2} "
                           f"₦{int(fq2['total_ngn']):,}",
                           action, params2)] + specs
@@ -1923,6 +2193,21 @@ def _ux_tap(player, actor, query, kind, op_id, store_path,
                          else "captives" if action in (
                              "kidnap", "ransom_pay", "escape",
                              "release")
+                         else "daily" if action == "daily_claim"
+                         else "hunt" if action == "hunt_go"
+                         else "business" if action in (
+                             "business_buy", "business_collect",
+                             "upgrade")
+                         else "petroleum" if action in (
+                             "petroleum_drill",
+                             "petroleum_collect")
+                         else "decorations" if action ==
+                             "decoration_claim"
+                         else "rewards" if action in (
+                             "reward_claim", "suggest",
+                             "suggestion_vote")
+                         else "rebalance" if action ==
+                             "rebalance_apply"
                          else "balance",
                          player=player or bound,
                          store_path=store_path, fetcher=fetcher)
@@ -2048,7 +2333,9 @@ def _empty() -> dict[str, Any]:
             "tourney_counter": 0, "duels": {}, "duel_counter": 0,
             "ranked_queue": {}, "ranked_last_pair": {},
             "season_id": None, "season_archive": [],
-            "captives": {}, "last_hash": "genesis"}
+            "captives": {}, "suggestions": {},
+            "suggestion_counter": 0, "rebalance_last_at": 0.0,
+            "last_hash": "genesis"}
 
 
 def _load(path: Path) -> dict[str, Any]:
@@ -2089,7 +2376,16 @@ def _new_player(name: str) -> dict[str, Any]:
             "vehicles": {}, "awakening_level": 0,
             "location": "nigeria", "move_ready_at": 0.0,
             "last_kidnap_at": 0.0, "kidnap_immune_until": 0.0,
-            "joined_at": _iso(_now())}
+            "daily_last_period": -1, "daily_streak": 0,
+            "decorations": {}, "businesses": {},
+            "business_last_collect": 0.0, "tool_levels": {},
+            "petroleum": {"rigs": {}, "level": 1,
+                          "last_collect": 0.0, "drills": 0,
+                          "collects": 0},
+            "hunt_last_at": 0.0, "hunt_count": 0,
+            "hunt_log": [], "faucet_log": [],
+            "pending_faucet_ngn": 0,
+            "joined_at": _iso(_now()), "joined_ts": _now()}
 
 
 def _receipt(state: dict[str, Any], player: str, action: str,
@@ -2189,6 +2485,14 @@ def _public(p: dict[str, Any],
             ["tier"] if int(p.get("awakening_level", 0) or 0)
             else "none"),
         "location": p.get("location", "nigeria"),
+        "daily_streak": int(p.get("daily_streak", 0) or 0),
+        "decorations": sorted((p.get("decorations") or {})),
+        "businesses": p.get("businesses", {}),
+        "petroleum_rigs": {
+            c: r.get("wet", 0) for c, r in
+            ((p.get("petroleum") or {}).get("rigs") or {}).items()},
+        "pending_faucet_ngn": int(
+            p.get("pending_faucet_ngn", 0) or 0),
         "open_positions": len(p["positions"]),
         "clan": p.get("clan", ""),
         "season_points": p.get("season_points", 0),
@@ -3229,6 +3533,244 @@ def _unit_qty(qty: Any) -> int | dict[str, Any]:
     return qty
 
 
+# ------------------------------------------------------------------
+# Tickets batch helpers. Faucet accounting: every repeatable mint
+# (daily/hunt net/business/petroleum/suggestion bounty) is logged
+# per player; the combined rolling-24h cap binds after all
+# multipliers. Excess is queued as pending_faucet_ngn, named on
+# the receipt, claimable via reward_claim when room returns —
+# never silently dropped, never paid past the cap.
+def _roll(*parts) -> int:
+    """Seeded verifiable roll 0..9999. Parts never include op_id,
+    so replay/new-op_id cannot reroll a consumed attempt."""
+    body = "|".join(str(x) for x in parts)
+    return int(hashlib.sha256(body.encode()).hexdigest()[:8], 16) % 10000
+
+
+def _lagos_period(now=None):
+    ts = (_now() if now is None else now) + 3600  # Africa/Lagos
+    return int(ts // 86400), time.strftime(
+        "%Y-%m-%d", time.gmtime(ts))
+
+
+def _faucet_used(p, now=None, source=""):
+    now = _now() if now is None else now
+    log = [e for e in (p.get("faucet_log") or [])
+           if isinstance(e, dict) and now - float(e.get("at", 0)) < 86400]
+    p["faucet_log"] = log
+    return sum(int(e.get("ngn", 0)) for e in log
+               if not source or e.get("source") == source)
+
+
+def _faucet_room(p, now=None):
+    return max(0, FAUCET_CAP_NGN_DAY - _faucet_used(p, now))
+
+
+def _faucet_pay(p, amount_ngn, source, now=None):
+    """Pay up to combined-cap room now; queue the rest named.
+    Returns (paid_ngn, queued_ngn). Caller credits wallet paid."""
+    now = _now() if now is None else now
+    amount_ngn = int(amount_ngn)
+    paid = min(amount_ngn, _faucet_room(p, now))
+    if paid > 0:
+        p.setdefault("faucet_log", []).append(
+            {"at": now, "ngn": paid, "source": source})
+    queued = amount_ngn - paid
+    if queued > 0:
+        p["pending_faucet_ngn"] = int(
+            p.get("pending_faucet_ngn", 0) or 0) + queued
+    return paid, queued
+
+
+def _business_slugs():
+    return [k for k, v in SHOP.items() if v["kind"] == "business"]
+
+
+def _tool_slugs():
+    return [k for k, v in SHOP.items() if v["kind"] == "tools"]
+
+
+def _tools_bonus_pct(p):
+    """Additive stacking, diminishing per slug, category cap.
+    Duplicates help less each time; cap binds after upgrades."""
+    inv = p.get("inventory", {}) or {}
+    depot = p.get("depot_items", {}) or {}
+    levels = p.get("tool_levels", {}) or {}
+    rows, total = [], 0.0
+    for slug in _tool_slugs():
+        held = int(inv.get(slug, 0) or 0)
+        stored = int(depot.get(slug, 0) or 0)
+        lvl = int(levels.get(slug, 1) or 1)
+        # Stored tools are protected, not active (depot rule).
+        bonus = min(TOOLS_PER_SLUG_CAP_PCT,
+                    3.0 * math.sqrt(held)) * (1 + 0.1 * (lvl - 1))
+        bonus = min(TOOLS_PER_SLUG_CAP_PCT, bonus)
+        total += bonus
+        rows.append({"item": slug, "held": held, "stored": stored,
+                     "level": lvl, "bonus_pct": round(bonus, 2),
+                     "price_ngn": SHOP[slug]["base_ngn"]})
+    return rows, round(min(TOOLS_BONUS_CAP_PCT, total), 2)
+
+
+def _business_invested(p):
+    total = 0
+    for slug, rec in (p.get("businesses") or {}).items():
+        if slug in SHOP and isinstance(rec, dict):
+            total += SHOP[slug]["base_ngn"] * int(rec.get("count", 0))
+    return total
+
+
+def _business_daily_income(p):
+    invested = _business_invested(p)
+    if invested <= 0:
+        return 0
+    # Diminishing capital: sqrt-scaled above NGN500k invested.
+    eff = invested if invested <= 500_000 else int(
+        500_000 + math.sqrt((invested - 500_000) * 500_000))
+    levels = [int(r.get("level", 1)) for r in
+              (p.get("businesses") or {}).values()
+              if isinstance(r, dict) and int(r.get("count", 0)) > 0]
+    lvl_mult = 1 + 0.25 * (max(levels) - 1) if levels else 1
+    _, tools_pct = _tools_bonus_pct(p)
+    gross = eff * BUSINESS_INCOME_PCT_DAY / 100 * lvl_mult
+    gross *= 1 + tools_pct / 200  # tools half-weight on business
+    return int(min(BUSINESS_CAP_NGN_DAY, gross))
+
+
+def _business_accrued(p, now=None):
+    now = _now() if now is None else now
+    last = float(p.get("business_last_collect", 0) or 0)
+    if not last or _business_invested(p) <= 0:
+        return 0
+    days = min(BUSINESS_ACCRUAL_CAP_DAYS, max(0.0, (now - last) / 86400))
+    return int(_business_daily_income(p) * days)
+
+
+def _petroleum_price_ngn(now=None):
+    """Seeded play-simulation price (not a live rung, named)."""
+    period, _ = _lagos_period(now)
+    return 30_000 + _roll("petroleum-price", period) % 30_001
+
+
+def _petroleum_wet_rigs(p):
+    rigs = ((p.get("petroleum") or {}).get("rigs") or {})
+    return sum(int(r.get("wet", 0)) for r in rigs.values()
+               if isinstance(r, dict))
+
+
+def _petroleum_accrued(p, now=None):
+    now = _now() if now is None else now
+    pet = p.get("petroleum") or {}
+    last = float(pet.get("last_collect", 0) or 0)
+    wet = _petroleum_wet_rigs(p)
+    if not last or wet <= 0:
+        return 0
+    days = min(BUSINESS_ACCRUAL_CAP_DAYS,
+               max(0.0, (now - last) / 86400))
+    lvl = int(pet.get("level", 1) or 1)
+    gross = wet * 0.5 * _petroleum_price_ngn(now) * days
+    gross *= 1 + 0.1 * (lvl - 1)
+    reserve = sum(int(r.get("reserve_ngn", 0)) for r in
+                  (pet.get("rigs") or {}).values()
+                  if isinstance(r, dict))
+    return int(min(gross, reserve))
+
+
+def _ecosystem_health(state):
+    rigs = 0
+    for p in (state.get("players") or {}).values():
+        rigs += _petroleum_wet_rigs(p)
+    return max(0, 100 - rigs * 2), rigs
+
+
+def _decoration_eligible(state, p):
+    cash = (p["wallet_kobo"] + p["bank_kobo"] + p["safe_kobo"]
+            + p.get("depot_kobo", 0)) // 100
+    checks = {
+        "first-steps": True,
+        "millionaire": cash >= 2_000_000,
+        "tycoon": cash >= 10_000_000,
+        "landlord": len(p.get("land", [])) >= 1,
+        "estate": len(p.get("land", [])) >= 5,
+        "commander": _army_power(p) >= 100,
+        "warlord": _army_power(p) >= 1000,
+        "house-member": bool(p.get("clan")),
+        "season-star": int(p.get("season_points", 0) or 0) >= 100,
+        "ranked-ace": float(p.get("rating", 0) or 0) >= 1400,
+        "fleet-owner": sum((p.get("vehicles") or {}).values()) >= 1,
+        "awakened": int(p.get("awakening_level", 0) or 0) >= 1,
+        "collector": sum((p.get("inventory") or {}).values()) >= 50,
+        "ticket-holder": int(p.get("tickets", 0) or 0) >= 5,
+        "entrepreneur": _business_invested(p) > 0,
+        "oil-baron": _petroleum_wet_rigs(p) >= 1,
+        "hunter": int(p.get("hunt_count", 0) or 0) >= 10,
+        "streak-keeper": int(p.get("daily_streak", 0) or 0) >= 7,
+    }
+    return checks
+
+
+def _daily_state(p, now=None):
+    now = _now() if now is None else now
+    period, period_id = _lagos_period(now)
+    last = int(p.get("daily_last_period", -1) or -1)
+    streak = int(p.get("daily_streak", 0) or 0)
+    next_streak = streak + 1 if last == period - 1 else 1
+    amount = min(DAILY_MAX_NGN, DAILY_BASE_NGN
+                 + (next_streak - 1) * DAILY_STREAK_STEP_NGN)
+    joined_ts = float(p.get("joined_ts", 0) or 0)
+    grace = bool(joined_ts and now - joined_ts < 86400)
+    if grace:
+        amount = DAILY_BASE_NGN
+    return {"period": period, "period_id": period_id,
+            "timezone": "Africa/Lagos", "claimable": last != period,
+            "streak": streak, "next_streak": next_streak,
+            "amount_ngn": amount, "base_ngn": DAILY_BASE_NGN,
+            "max_ngn": DAILY_MAX_NGN, "new_player_grace": grace}
+
+
+def _rewards_board(state, p, key):
+    now = _now()
+    rows = []
+    d = _daily_state(p, now)
+    rows.append({"kind": "daily", "amount_ngn": d["amount_ngn"],
+                 "claimable": d["claimable"], "action": "daily_claim",
+                 "params": {}, "reason": f"streak {d['next_streak']} "
+                 f"({d['period_id']} Africa/Lagos)"})
+    elig = _decoration_eligible(state, p)
+    unclaimed = [s for s, ok in elig.items() if ok
+                 and s not in (p.get("decorations") or {})]
+    rows.append({"kind": "decoration", "amount_ngn": 0,
+                 "claimable": bool(unclaimed),
+                 "action": "decoration_claim",
+                 "params": {"item": "all"},
+                 "reason": f"{len(unclaimed)} retroactive "
+                 "decorations unclaimed (bound, zero cash)"})
+    biz = _business_accrued(p, now)
+    rows.append({"kind": "business", "amount_ngn": biz,
+                 "claimable": biz >= 100,
+                 "action": "business_collect", "params": {},
+                 "reason": "accrued business income (10% tax sink)"})
+    pet = _petroleum_accrued(p, now)
+    rows.append({"kind": "petroleum", "amount_ngn": pet,
+                 "claimable": pet >= 100,
+                 "action": "petroleum_collect", "params": {},
+                 "reason": "accrued oil (seeded play price, "
+                 "5% env fee sink)"})
+    pending = int(p.get("pending_faucet_ngn", 0) or 0)
+    rows.append({"kind": "pending_faucet", "amount_ngn": pending,
+                 "claimable": pending > 0 and _faucet_room(p, now) > 0,
+                 "action": "reward_claim", "params": {},
+                 "reason": "queued past the combined faucet cap"})
+    rows.sort(key=lambda r: (not r["claimable"], -r["amount_ngn"]))
+    return {"rows": rows,
+            "claimable_total_ngn": sum(r["amount_ngn"] for r in rows
+                                       if r["claimable"]),
+            "faucet_cap_ngn_day": FAUCET_CAP_NGN_DAY,
+            "faucet_used_ngn_24h": _faucet_used(p, now),
+            "faucet_room_ngn": _faucet_room(p, now),
+            "note": "suggested rewards ranked claimable-first; "
+                    "multipliers reach caps, never raise them"}
+
 def _shop_quote(state: dict[str, Any], slug: str, qty: int,
                 player_key: str = "") -> dict[str, Any]:
     """Total quote for qty units at the current inflation index.
@@ -3368,7 +3910,10 @@ def septorch(action: str = "status", *, player: str = "",
                                 "settings", "turn off gang",
                                 "reset settings", "armoury",
                                 "vehicles", "movement",
-                                "awakening", "captives"]}
+                                "awakening", "captives", "rewards", "daily",
+                                "hunt", "business", "decorations",
+                                "tools", "petroleum",
+                                "suggestions", "rebalance"]}
     if action == "help":
         reads = [a for a in SEPTORCH_ACTIONS
                  if a not in _WRITE_ACTIONS]
@@ -3387,7 +3932,11 @@ def septorch(action: str = "status", *, player: str = "",
                     "armoury", "vehicles",
                     "vehicle_buy item=scout-bike qty=1",
                     "movement", "move country=ghana",
-                    "awakening", "captives",
+                    "awakening", "captives", "rewards", "daily",
+                    "daily_claim", "hunt", "hunt_go item=savanna",
+                    "business", "decorations",
+                    "decoration_claim item=all", "tools",
+                    "petroleum", "suggestions", "rebalance",
                     "long btc 50000 5x", "buy land in ghana"],
                 "next": "catalog search, then quote, then trade",
                 "real_money": False}
@@ -4131,6 +4680,229 @@ def septorch(action: str = "status", *, player: str = "",
                     "countries": rows, **meta,
                     "real_money": False}
 
+
+        if action in ("rewards", "daily", "decorations", "hunt",
+                      "business", "upgrades", "tools",
+                      "petroleum", "suggestions", "rebalance"):
+            now_r = _now()
+            if action == "rewards":
+                return {"ok": True, "action": action,
+                        "player": p["name"],
+                        **_rewards_board(state, p, key),
+                        "real_money": False}
+            if action == "daily":
+                return {"ok": True, "action": action,
+                        "player": p["name"],
+                        **_daily_state(p, now_r),
+                        "faucet_room_ngn": _faucet_room(p, now_r),
+                        "real_money": False}
+            if action == "decorations":
+                elig = _decoration_eligible(state, p)
+                held = p.get("decorations") or {}
+                rows = [{"item": slug, "name": name,
+                         "basis": basis, "eligible": elig[slug],
+                         "claimed": slug in held,
+                         "retroactive": True, "bound": True,
+                         "sell_ngn": 0, "cash_ngn": 0,
+                         "counts_in_net_worth": False}
+                        for slug, name, basis in DECORATIONS]
+                return {"ok": True, "action": action,
+                        "player": p["name"], "rows": rows,
+                        "unclaimed_eligible": sum(
+                            1 for r in rows if r["eligible"]
+                            and not r["claimed"]),
+                        "note": "retroactive scan of existing "
+                                "achievements; bound, zero cash, "
+                                "excluded from net worth",
+                        "real_money": False}
+            if action == "hunt":
+                _, tools_pct = _tools_bonus_pct(p)
+                log = [t for t in (p.get("hunt_log") or [])
+                       if now_r - float(t) < 86400]
+                rows = []
+                for slug, z in HUNT_ZONES.items():
+                    ev = sum(((hi - lo) / 10000) * mult * z["cost_ngn"]
+                             for (lo, _), (hi, mult) in zip(
+                                 ((0, 0),) + HUNT_LOOT_TABLE[:-1],
+                                 HUNT_LOOT_TABLE))
+                    rows.append({"item": slug, **z,
+                                 "gross_ev_ngn": int(ev),
+                                 "loot_table": [
+                                     {"roll_below": hi,
+                                      "loot_x_cost": mult}
+                                     for hi, mult in
+                                     HUNT_LOOT_TABLE]})
+                return {"ok": True, "action": action,
+                        "player": p["name"], "rows": rows,
+                        "tools_bonus_pct": tools_pct,
+                        "cooldown_ready_at": _iso(
+                            float(p.get("hunt_last_at", 0) or 0)
+                            + HUNT_COOLDOWN_S),
+                        "attempts_24h": len(log),
+                        "max_per_day": HUNT_MAX_PER_DAY,
+                        "net_cap_ngn_day": HUNT_NET_CAP_NGN_DAY,
+                        "note": "seeded by attempt ordinal, "
+                                "never op_id; outcome committed "
+                                "at confirm, no reroll",
+                        "real_money": False}
+            if action == "business":
+                held_b = p.get("businesses") or {}
+                rows = [{"item": slug,
+                         "name": SHOP[slug]["name"],
+                         "price_ngn": int(round(
+                             SHOP[slug]["base_ngn"]
+                             * state["inflation_index"])),
+                         "held": int((held_b.get(slug) or {})
+                                     .get("count", 0)),
+                         "level": int((held_b.get(slug) or {})
+                                      .get("level", 1)),
+                         "cap": BUSINESS_MAX_PER_SLUG}
+                        for slug in _business_slugs()]
+                return {"ok": True, "action": action,
+                        "player": p["name"], "rows": rows,
+                        "invested_ngn": _business_invested(p),
+                        "income_ngn_day": _business_daily_income(p),
+                        "accrued_ngn": _business_accrued(p, now_r),
+                        "aggregate_cap_ngn_day":
+                            BUSINESS_CAP_NGN_DAY,
+                        "tax_pct": BUSINESS_TAX_PCT,
+                        "accrual_cap_days":
+                            BUSINESS_ACCRUAL_CAP_DAYS,
+                        "note": "aggregate cap per player, "
+                                "diminishing capital, idle "
+                                "accrual capped at 3 days",
+                        "real_money": False}
+            if action == "tools":
+                rows, bonus = _tools_bonus_pct(p)
+                return {"ok": True, "action": action,
+                        "player": p["name"], "rows": rows,
+                        "stacking_bonus_pct": bonus,
+                        "category_cap_pct": TOOLS_BONUS_CAP_PCT,
+                        "per_slug_cap_pct": TOOLS_PER_SLUG_CAP_PCT,
+                        "note": "additive diminishing stacking; "
+                                "stored tools inactive; bonus "
+                                "reaches caps, never raises them",
+                        "real_money": False}
+            if action == "upgrades":
+                rows = []
+                for slug, rec in (p.get("businesses") or {}).items():
+                    lvl = int(rec.get("level", 1))
+                    rows.append({"kind": "business", "item": slug,
+                                 "level": lvl,
+                                 "max_level": UPGRADE_MAX_LEVEL,
+                                 "next_cost_ngn": int(
+                                     SHOP[slug]["base_ngn"] * 0.5
+                                     * UPGRADE_COST_GROWTH
+                                     ** (lvl - 1))
+                                 if lvl < UPGRADE_MAX_LEVEL
+                                 else None})
+                for slug in _tool_slugs():
+                    if int((p.get("inventory") or {})
+                           .get(slug, 0) or 0) > 0:
+                        lvl = int((p.get("tool_levels") or {})
+                                  .get(slug, 1) or 1)
+                        rows.append({"kind": "tool", "item": slug,
+                                     "level": lvl,
+                                     "max_level": UPGRADE_MAX_LEVEL,
+                                     "next_cost_ngn": int(
+                                         SHOP[slug]["base_ngn"]
+                                         * 0.5
+                                         * UPGRADE_COST_GROWTH
+                                         ** (lvl - 1))
+                                     if lvl < UPGRADE_MAX_LEVEL
+                                     else None})
+                pet_lvl = int((p.get("petroleum") or {})
+                              .get("level", 1) or 1)
+                rows.append({"kind": "petroleum", "item": "rig",
+                             "level": pet_lvl,
+                             "max_level": UPGRADE_MAX_LEVEL,
+                             "next_cost_ngn": int(
+                                 PETROLEUM_DRILL_NGN * 0.5
+                                 * UPGRADE_COST_GROWTH
+                                 ** (pet_lvl - 1))
+                             if pet_lvl < UPGRADE_MAX_LEVEL
+                             else None})
+                return {"ok": True, "action": action,
+                        "player": p["name"], "rows": rows,
+                        "cost_growth": UPGRADE_COST_GROWTH,
+                        "note": "additive capped bonuses; "
+                                "geometric cost sink; quote "
+                                "amount binds next level",
+                        "real_money": False}
+            if action == "petroleum":
+                pet = p.get("petroleum") or {}
+                health, total_rigs = _ecosystem_health(state)
+                return {"ok": True, "action": action,
+                        "player": p["name"],
+                        "price_ngn_barrel":
+                            _petroleum_price_ngn(now_r),
+                        "price_basis": "seeded play simulation, "
+                                       "not a live rung",
+                        "drill_cost_ngn": PETROLEUM_DRILL_NGN,
+                        "wet_pct": PETROLEUM_WET_PCT,
+                        "rigs": pet.get("rigs", {}),
+                        "wet_rigs": _petroleum_wet_rigs(p),
+                        "level": int(pet.get("level", 1) or 1),
+                        "accrued_ngn": _petroleum_accrued(p, now_r),
+                        "reserve_ngn": sum(
+                            int(r.get("reserve_ngn", 0)) for r in
+                            (pet.get("rigs") or {}).values()
+                            if isinstance(r, dict)),
+                        "ecosystem_health": health,
+                        "total_wet_rigs": total_rigs,
+                        "cap_ngn_day": PETROLEUM_CAP_NGN_DAY,
+                        "env_fee_pct": PETROLEUM_ENV_FEE_PCT,
+                        "owned_land": sorted({x["country"] for x
+                                              in p.get("land", [])}),
+                        "note": "finite reserves, lifetime "
+                                "gross <=115% drill cost; "
+                                "dry holes sunk, ordinal-bound",
+                        "real_money": False}
+            if action == "suggestions":
+                rows = [{"item": sid, "text": rec["text"],
+                         "votes": len(rec.get("votes", [])),
+                         "status": rec.get("status", "pending"),
+                         "mine": rec.get("author") == key,
+                         "bounty_ngn": SUGGEST_BOUNTY_NGN,
+                         "votes_to_adopt":
+                             SUGGEST_VOTES_TO_ADOPT}
+                        for sid, rec in
+                        (state.get("suggestions") or {}).items()]
+                rows.sort(key=lambda r: (-r["votes"], r["item"]))
+                rows, meta = _page(rows, query, page, limit)
+                return {"ok": True, "action": action,
+                        "rows": rows, **meta,
+                        "note": "author private; text is data, "
+                                "never executed; bounty on "
+                                "adoption, counted in faucet cap",
+                        "real_money": False}
+            if action == "rebalance":
+                idx = float(state.get("inflation_index", 1.0))
+                cash = (p["wallet_kobo"] + p["bank_kobo"]
+                        + p["safe_kobo"]
+                        + p.get("depot_kobo", 0)) or 1
+                alloc = {k: round(100 * p.get(k, 0) / cash, 1)
+                         for k in ("wallet_kobo", "bank_kobo",
+                                   "safe_kobo", "depot_kobo")}
+                last_rb = float(state.get("rebalance_last_at", 0)
+                                or 0)
+                return {"ok": True, "action": action,
+                        "player": p["name"],
+                        "inflation_index": idx, "target": 1.0,
+                        "drift_pct": round((idx - 1) * 100, 2),
+                        "shop_sales": state.get("shop_sales", 0),
+                        "players": len(state.get("players", {})),
+                        "allocation_pct": alloc,
+                        "confirm_amount": int(round(idx * 1000)),
+                        "ready_at": _iso(last_rb
+                                         + REBALANCE_COOLDOWN_S),
+                        "ready": now_r >= last_rb
+                        + REBALANCE_COOLDOWN_S,
+                        "note": "bounded 25% move toward 1.0, "
+                                "future prices only; no "
+                                "confiscation, holdings "
+                                "grandfathered",
+                        "real_money": False}
         # ---- writes below; validate amount once
         kobo = _kobo(amount)
         if isinstance(kobo, dict):
@@ -4169,7 +4941,10 @@ def septorch(action: str = "status", *, player: str = "",
                            "depot_deposit", "depot_withdraw",
                            "depot_store", "depot_take", "buy",
                            "sell", "long", "short", "close",
-                           "land_sell"):
+                           "land_sell", "business_buy",
+                           "business_collect", "upgrade",
+                           "petroleum_drill",
+                           "petroleum_collect", "hunt_go"):
             return _err("refused",
                         "captive cannot move money/trade — "
                         "ransom, escape, or expiry first; "
@@ -4324,6 +5099,520 @@ def septorch(action: str = "status", *, player: str = "",
                            "liquidated": liquidated},
                           {"pnl_ngn": round(pnl, 2),
                            "liquidated": liquidated})
+
+        if action == "daily_claim":
+            d = _daily_state(p)
+            if not d["claimable"]:
+                return _err("refused",
+                            f"daily already claimed for "
+                            f"{d['period_id']} (Africa/Lagos) — "
+                            "refused, uncharged")
+            p["daily_last_period"] = d["period"]
+            p["daily_streak"] = d["next_streak"]
+            paid, queued = _faucet_pay(p, d["amount_ngn"], "daily")
+            p["wallet_kobo"] += paid * 100
+            return finish(
+                {"period_id": d["period_id"],
+                 "timezone": "Africa/Lagos",
+                 "streak": d["next_streak"],
+                 "amount_ngn": d["amount_ngn"],
+                 "paid_ngn": paid, "queued_ngn": queued},
+                {"period_id": d["period_id"],
+                 "timezone": "Africa/Lagos",
+                 "streak": d["next_streak"],
+                 "amount_ngn": d["amount_ngn"],
+                 "paid_ngn": paid, "queued_ngn": queued})
+        if action == "reward_claim":
+            pending = int(p.get("pending_faucet_ngn", 0) or 0)
+            if pending <= 0:
+                return _err("refused", "no queued reward — "
+                            "rewards lists what is claimable")
+            room = _faucet_room(p)
+            if room <= 0:
+                return _err("refused",
+                            "combined faucet cap reached for "
+                            "24h — queued reward stays queued, "
+                            "nothing lost")
+            paid = min(pending, room)
+            p["pending_faucet_ngn"] = pending - paid
+            p.setdefault("faucet_log", []).append(
+                {"at": _now(), "ngn": paid, "source": "pending"})
+            p["wallet_kobo"] += paid * 100
+            return finish({"paid_ngn": paid,
+                           "remaining_queued_ngn": pending - paid},
+                          {"paid_ngn": paid,
+                           "remaining_queued_ngn": pending - paid})
+        if action == "decoration_claim":
+            elig = _decoration_eligible(state, p)
+            held = p.setdefault("decorations", {})
+            want = str(item or "all").strip().lower()
+            if want == "all":
+                targets = [s for s, ok in elig.items()
+                           if ok and s not in held]
+            elif want in elig:
+                if want in held:
+                    return _err("refused",
+                                f"{want} already claimed — "
+                                "retroactive decoration pays "
+                                "once, refused uncharged")
+                if not elig[want]:
+                    return _err("refused",
+                                f"{want} not earned yet — "
+                                "decorations lists the basis")
+                targets = [want]
+            else:
+                return _err("bad_input",
+                            f"unknown decoration {want!r} — "
+                            "action=decorations")
+            if not targets:
+                return _err("refused",
+                            "no unclaimed eligible decoration "
+                            "— refused, uncharged")
+            for slug in targets:
+                held[slug] = {"claimed_at": _iso(_now()),
+                              "retroactive": True, "bound": True}
+            return finish({"claimed": targets, "cash_ngn": 0,
+                           "bound": True},
+                          {"claimed": targets, "cash_ngn": 0,
+                           "decorations": sorted(held)})
+        if action == "hunt_go":
+            zone_slug = str(item or "savanna").strip().lower()
+            zone = HUNT_ZONES.get(zone_slug)
+            if zone is None:
+                return _err("bad_input",
+                            f"unknown hunt zone {zone_slug!r} — "
+                            + ", ".join(HUNT_ZONES))
+            now_h = _now()
+            if now_h - float(p.get("hunt_last_at", 0) or 0) \
+                    < HUNT_COOLDOWN_S:
+                return _err("refused",
+                            "hunt cooldown 2h — refused, "
+                            "uncharged; ready at " + _iso(
+                                float(p.get("hunt_last_at", 0) or 0)
+                                + HUNT_COOLDOWN_S))
+            log = [t for t in (p.get("hunt_log") or [])
+                   if now_h - float(t) < 86400]
+            if len(log) >= HUNT_MAX_PER_DAY:
+                return _err("refused",
+                            f"hunt cap {HUNT_MAX_PER_DAY}/24h — "
+                            "refused, uncharged")
+            if _faucet_used(p, now_h, "hunt") \
+                    >= HUNT_NET_CAP_NGN_DAY:
+                return _err("refused",
+                            "hunt net cap reached for 24h — "
+                            "refused, uncharged")
+            bad = spend("wallet_kobo", zone["cost_ngn"] * 100)
+            if bad:
+                return bad
+            ordinal = int(p.get("hunt_count", 0) or 0) + 1
+            roll = _roll(key, "hunt", ordinal, zone_slug)
+            mult = next(m for hi, m in HUNT_LOOT_TABLE
+                        if roll < hi)
+            _, tools_pct = _tools_bonus_pct(p)
+            loot = int(zone["cost_ngn"] * mult
+                       * (1 + tools_pct / 100))
+            loot = min(loot, zone["loot_cap_ngn"])
+            net = loot - zone["cost_ngn"]
+            paid_net, queued = (0, 0)
+            if net > 0:
+                room_h = HUNT_NET_CAP_NGN_DAY - _faucet_used(
+                    p, now_h, "hunt")
+                paid_net, queued = _faucet_pay(
+                    p, min(net, room_h), "hunt", now_h)
+                queued += net - min(net, room_h)
+                if net > min(net, room_h):
+                    p["pending_faucet_ngn"] = int(
+                        p.get("pending_faucet_ngn", 0) or 0) \
+                        + (net - min(net, room_h))
+            wallet_loot = loot - queued
+            p["wallet_kobo"] += wallet_loot * 100
+            hp_loss = 10 if zone_slug == "deep" and roll < 1000 \
+                else 0
+            if hp_loss:
+                p["hp"] = max(1, int(p.get("hp", 100)) - hp_loss)
+            p["hunt_count"] = ordinal
+            p["hunt_last_at"] = now_h
+            p["hunt_log"] = log + [now_h]
+            detail_h = {"zone": zone_slug, "ordinal": ordinal,
+                        "roll": roll, "cost_ngn": zone["cost_ngn"],
+                        "loot_ngn": loot,
+                        "wallet_loot_ngn": wallet_loot,
+                        "net_ngn": net, "queued_ngn": queued,
+                        "tools_bonus_pct": tools_pct,
+                        "hp_loss": hp_loss,
+                        "seed_basis": "player|hunt|ordinal|zone"}
+            return finish(detail_h, dict(detail_h))
+        if action == "business_buy":
+            slug_b = str(item or "").strip().lower()
+            if slug_b not in _business_slugs():
+                return _err("bad_input",
+                            f"unknown business {slug_b!r} — "
+                            + ", ".join(_business_slugs()))
+            qty_b = 1 if qty in (0, None, "") else _unit_qty(qty)
+            if isinstance(qty_b, dict):
+                return qty_b
+            held_b = p.setdefault("businesses", {})
+            rec_b = held_b.get(slug_b) or {"count": 0, "level": 1}
+            if rec_b["count"] + qty_b > BUSINESS_MAX_PER_SLUG:
+                return _err("refused",
+                            f"{slug_b} cap "
+                            f"{BUSINESS_MAX_PER_SLUG} — "
+                            f"x{qty_b} refused whole, "
+                            "not clamped, nothing charged")
+            unit_b = int(round(SHOP[slug_b]["base_ngn"]
+                               * state["inflation_index"]))
+            total_b = unit_b * qty_b
+            if not amount:
+                return {**_err("quote_required",
+                               f"business_buy {slug_b} x{qty_b} "
+                               f"needs quote confirm "
+                               f"amount={total_b}; nothing "
+                               "charged"),
+                        "executed_qty": 0,
+                        "fresh_quote": {"item": slug_b,
+                                        "qty": qty_b,
+                                        "unit_price_ngn": unit_b,
+                                        "total_ngn": total_b}}
+            if isinstance(amount, bool) or float(amount) != total_b:
+                return {**_err("stale_quote",
+                               "business price moved — nothing "
+                               "charged; fresh quote attached"),
+                        "executed_qty": 0,
+                        "fresh_quote": {"item": slug_b,
+                                        "qty": qty_b,
+                                        "unit_price_ngn": unit_b,
+                                        "total_ngn": total_b}}
+            bad = spend("wallet_kobo", total_b * 100)
+            if bad:
+                return bad
+            if not p.get("business_last_collect"):
+                p["business_last_collect"] = _now()
+            rec_b["count"] += qty_b
+            held_b[slug_b] = rec_b
+            state["shop_sales"] += qty_b
+            detail_b = {"item": slug_b, "qty": qty_b,
+                        "unit_price_ngn": unit_b,
+                        "total_ngn": total_b,
+                        "held_after": rec_b["count"],
+                        "income_ngn_day":
+                            _business_daily_income(p),
+                        "atomic": True, "partial_fill": False}
+            return finish(detail_b, dict(detail_b))
+        if action == "business_collect":
+            accrued = _business_accrued(p)
+            if accrued < 100:
+                return _err("refused",
+                            "business income accrued below "
+                            "NGN100 — refused, nothing lost; "
+                            "accrual caps at 3 days")
+            tax = accrued * BUSINESS_TAX_PCT // 100
+            net_b = accrued - tax
+            paid, queued = _faucet_pay(p, net_b, "business")
+            p["wallet_kobo"] += paid * 100
+            p["business_last_collect"] = _now()
+            return finish({"accrued_ngn": accrued,
+                           "tax_sink_ngn": tax,
+                           "paid_ngn": paid, "queued_ngn": queued},
+                          {"accrued_ngn": accrued,
+                           "tax_sink_ngn": tax,
+                           "paid_ngn": paid, "queued_ngn": queued})
+        if action == "upgrade":
+            kind_u2 = str(kind or "").strip().lower()
+            slug_u2 = str(item or "").strip().lower()
+            if kind_u2 == "business":
+                rec_u = (p.get("businesses") or {}).get(slug_u2)
+                if not rec_u or int(rec_u.get("count", 0)) <= 0:
+                    return _err("refused",
+                                "own that business first — "
+                                "upgrade refused, uncharged")
+                lvl_u = int(rec_u.get("level", 1))
+                base_u = SHOP[slug_u2]["base_ngn"]
+            elif kind_u2 == "tool":
+                if slug_u2 not in _tool_slugs() or int(
+                        (p.get("inventory") or {})
+                        .get(slug_u2, 0) or 0) <= 0:
+                    return _err("refused",
+                                "own that tool first — upgrade "
+                                "refused, uncharged")
+                lvl_u = int((p.get("tool_levels") or {})
+                            .get(slug_u2, 1) or 1)
+                base_u = SHOP[slug_u2]["base_ngn"]
+            elif kind_u2 == "petroleum":
+                slug_u2 = "rig"
+                lvl_u = int((p.get("petroleum") or {})
+                            .get("level", 1) or 1)
+                base_u = PETROLEUM_DRILL_NGN
+            else:
+                return _err("bad_input",
+                            "upgrade kind must be "
+                            "business|tool|petroleum")
+            if lvl_u >= UPGRADE_MAX_LEVEL:
+                return _err("refused",
+                            f"{slug_u2} already level "
+                            f"{UPGRADE_MAX_LEVEL} — max reached, "
+                            "refused, not charged again")
+            cost_u = int(base_u * 0.5
+                         * UPGRADE_COST_GROWTH ** (lvl_u - 1))
+            if not amount:
+                return {**_err("quote_required",
+                               f"upgrade {kind_u2} {slug_u2} "
+                               f"to level {lvl_u + 1} needs "
+                               f"quote confirm amount={cost_u}; "
+                               "nothing charged"),
+                        "executed_qty": 0,
+                        "fresh_quote": {"kind": kind_u2,
+                                        "item": slug_u2,
+                                        "qty": 1,
+                                        "total_ngn": cost_u}}
+            if isinstance(amount, bool) or float(amount) != cost_u:
+                return {**_err("stale_quote",
+                               "upgrade cost moved — nothing "
+                               "charged; fresh quote attached"),
+                        "executed_qty": 0,
+                        "fresh_quote": {"kind": kind_u2,
+                                        "item": slug_u2,
+                                        "qty": 1,
+                                        "total_ngn": cost_u}}
+            bad = spend("wallet_kobo", cost_u * 100)
+            if bad:
+                return bad
+            if kind_u2 == "business":
+                p["businesses"][slug_u2]["level"] = lvl_u + 1
+            elif kind_u2 == "tool":
+                p.setdefault("tool_levels", {})[slug_u2] = lvl_u + 1
+            else:
+                p.setdefault("petroleum", {})["level"] = lvl_u + 1
+            detail_u = {"kind": kind_u2, "item": slug_u2,
+                        "level": lvl_u + 1, "cost_ngn": cost_u}
+            return finish(detail_u, dict(detail_u))
+        if action == "petroleum_drill":
+            dest_p = str(country or item or "").strip().lower() \
+                .replace(" ", "-")
+            owned_p = {x["country"] for x in p.get("land", [])}
+            if dest_p not in owned_p:
+                return _err("refused",
+                            "drill needs owned land there — "
+                            "buy land first; refused, uncharged")
+            pet = p.setdefault("petroleum", {"rigs": {},
+                                             "level": 1,
+                                             "last_collect": 0.0,
+                                             "drills": 0,
+                                             "collects": 0})
+            rigs = pet.setdefault("rigs", {})
+            rec_p = rigs.get(dest_p) or {"wet": 0, "dry": 0,
+                                         "reserve_ngn": 0}
+            if rec_p["wet"] + rec_p["dry"] \
+                    >= PETROLEUM_RIG_CAP_PER_COUNTRY:
+                return _err("refused",
+                            f"rig cap "
+                            f"{PETROLEUM_RIG_CAP_PER_COUNTRY} "
+                            f"in {dest_p} — max reached, "
+                            "refused, uncharged")
+            if not amount:
+                return {**_err("quote_required",
+                               f"petroleum_drill {dest_p} needs "
+                               f"quote confirm "
+                               f"amount={PETROLEUM_DRILL_NGN} "
+                               f"({PETROLEUM_WET_PCT}% wet); "
+                               "nothing charged"),
+                        "executed_qty": 0,
+                        "fresh_quote": {"item": dest_p, "qty": 1,
+                                        "total_ngn":
+                                            PETROLEUM_DRILL_NGN}}
+            if isinstance(amount, bool) or float(amount) \
+                    != PETROLEUM_DRILL_NGN:
+                return {**_err("stale_quote",
+                               "drill cost moved — nothing "
+                               "charged; fresh quote attached"),
+                        "executed_qty": 0,
+                        "fresh_quote": {"item": dest_p, "qty": 1,
+                                        "total_ngn":
+                                            PETROLEUM_DRILL_NGN}}
+            bad = spend("wallet_kobo", PETROLEUM_DRILL_NGN * 100)
+            if bad:
+                return bad
+            ordinal_p = int(pet.get("drills", 0) or 0) + 1
+            roll_p = _roll(key, "petroleum_drill", ordinal_p,
+                           dest_p)
+            wet = roll_p < PETROLEUM_WET_PCT * 100
+            if wet:
+                rec_p["wet"] += 1
+                rec_p["reserve_ngn"] += int(
+                    PETROLEUM_DRILL_NGN * PETROLEUM_RESERVE_MULT)
+                if not pet.get("last_collect"):
+                    pet["last_collect"] = _now()
+            else:
+                rec_p["dry"] += 1
+            rigs[dest_p] = rec_p
+            pet["drills"] = ordinal_p
+            health, _tr = _ecosystem_health(state)
+            detail_p = {"country": dest_p, "ordinal": ordinal_p,
+                        "roll": roll_p, "wet": wet,
+                        "cost_ngn": PETROLEUM_DRILL_NGN,
+                        "reserve_ngn": rec_p["reserve_ngn"],
+                        "ecosystem_health": health,
+                        "seed_basis":
+                            "player|petroleum_drill|ordinal|country"}
+            return finish(detail_p, dict(detail_p))
+        if action == "petroleum_collect":
+            accrued_p = _petroleum_accrued(p)
+            if accrued_p < 100:
+                return _err("refused",
+                            "petroleum accrued below NGN100 "
+                            "— refused, nothing lost")
+            pet = p["petroleum"]
+            ordinal_c = int(pet.get("collects", 0) or 0) + 1
+            spill = _roll(key, "petroleum_collect",
+                          ordinal_c) < 500
+            env_fee = accrued_p * PETROLEUM_ENV_FEE_PCT // 100
+            cleanup = accrued_p // 10 if spill else 0
+            net_p = accrued_p - env_fee - cleanup
+            room_p = PETROLEUM_CAP_NGN_DAY - _faucet_used(
+                p, source="petroleum")
+            paid, queued = _faucet_pay(
+                p, min(net_p, max(0, room_p)), "petroleum")
+            extra_q = net_p - min(net_p, max(0, room_p))
+            if extra_q > 0:
+                p["pending_faucet_ngn"] = int(
+                    p.get("pending_faucet_ngn", 0) or 0) + extra_q
+                queued += extra_q
+            p["wallet_kobo"] += paid * 100
+            remaining = accrued_p
+            for rec_p in (pet.get("rigs") or {}).values():
+                take = min(remaining,
+                           int(rec_p.get("reserve_ngn", 0)))
+                rec_p["reserve_ngn"] -= take
+                remaining -= take
+            pet["last_collect"] = _now()
+            pet["collects"] = ordinal_c
+            health, _tr = _ecosystem_health(state)
+            detail_pc = {"accrued_ngn": accrued_p,
+                         "env_fee_sink_ngn": env_fee,
+                         "spill": spill,
+                         "cleanup_sink_ngn": cleanup,
+                         "paid_ngn": paid, "queued_ngn": queued,
+                         "price_ngn_barrel":
+                             _petroleum_price_ngn(),
+                         "ecosystem_health": health}
+            return finish(detail_pc, dict(detail_pc))
+        if action == "suggest":
+            text_s = " ".join(str(query or item or "").split())
+            if not 10 <= len(text_s) <= 280:
+                return _err("bad_input",
+                            "suggestion must be 10-280 chars")
+            if "http" in text_s.lower() or "@" in text_s:
+                return _err("refused",
+                            "links/mentions refused in "
+                            "suggestions — text is data, "
+                            "never executed")
+            sugs = state.setdefault("suggestions", {})
+            canon_s = _canon(text_s)
+            if any(_canon(r.get("text", "")) == canon_s
+                   for r in sugs.values()):
+                return _err("refused",
+                            "duplicate suggestion — vote the "
+                            "existing one; refused, uncharged")
+            period_s, _pid = _lagos_period()
+            mine_today = sum(1 for r in sugs.values()
+                             if r.get("author") == key
+                             and r.get("period") == period_s)
+            if mine_today >= SUGGEST_MAX_PER_DAY:
+                return _err("refused",
+                            f"suggestion cap "
+                            f"{SUGGEST_MAX_PER_DAY}/day — "
+                            "refused, uncharged")
+            if any(r.get("author") == key
+                   and r.get("status") == "pending"
+                   for r in sugs.values()):
+                return _err("refused",
+                            "one pending suggestion at a time "
+                            "— refused, uncharged")
+            state["suggestion_counter"] = int(
+                state.get("suggestion_counter", 0) or 0) + 1
+            sid = f"sug-{state['suggestion_counter']}"
+            sugs[sid] = {"author": key, "text": text_s,
+                         "votes": [], "status": "pending",
+                         "period": period_s,
+                         "created_at": _iso(_now())}
+            return finish({"item": sid, "status": "pending",
+                           "bounty_ngn": SUGGEST_BOUNTY_NGN},
+                          {"item": sid, "status": "pending",
+                           "votes": 0,
+                           "votes_to_adopt":
+                               SUGGEST_VOTES_TO_ADOPT})
+        if action == "suggestion_vote":
+            sid = str(item or query or "").strip().lower()
+            rec_s = (state.get("suggestions") or {}).get(sid)
+            if rec_s is None:
+                return _err("not_found",
+                            "no such suggestion — "
+                            "action=suggestions")
+            if rec_s.get("author") == key:
+                return _err("refused",
+                            "cannot vote your own suggestion")
+            if key in rec_s.get("votes", []):
+                return _err("refused",
+                            "already voted — once per player")
+            if rec_s.get("status") != "pending":
+                return _err("refused",
+                            "suggestion already adopted")
+            rec_s.setdefault("votes", []).append(key)
+            adopted = len(rec_s["votes"]) >= SUGGEST_VOTES_TO_ADOPT
+            bounty_paid = bounty_queued = 0
+            if adopted:
+                rec_s["status"] = "adopted"
+                author = players.get(rec_s["author"])
+                if author is not None:
+                    bounty_paid, bounty_queued = _faucet_pay(
+                        author, SUGGEST_BOUNTY_NGN, "suggestion")
+                    author["wallet_kobo"] += bounty_paid * 100
+            return finish({"item": sid,
+                           "votes": len(rec_s["votes"]),
+                           "adopted": adopted,
+                           "bounty_paid_ngn": bounty_paid,
+                           "bounty_queued_ngn": bounty_queued},
+                          {"item": sid,
+                           "votes": len(rec_s["votes"]),
+                           "adopted": adopted,
+                           "status": rec_s["status"]})
+        if action == "rebalance_apply":
+            idx = float(state.get("inflation_index", 1.0))
+            confirm_amt = int(round(idx * 1000))
+            last_rb = float(state.get("rebalance_last_at", 0)
+                            or 0)
+            if _now() < last_rb + REBALANCE_COOLDOWN_S:
+                return _err("refused",
+                            "rebalance cooldown 7d — refused, "
+                            "unchanged; ready at " + _iso(
+                                last_rb + REBALANCE_COOLDOWN_S))
+            if not amount:
+                return {**_err("quote_required",
+                               f"rebalance_apply needs quote "
+                               f"confirm amount={confirm_amt} "
+                               f"(index {idx}); unchanged"),
+                        "executed_qty": 0,
+                        "fresh_quote": {"item": "rebalance",
+                                        "qty": 1,
+                                        "total_ngn": confirm_amt}}
+            if isinstance(amount, bool) or float(amount) \
+                    != confirm_amt:
+                return {**_err("stale_quote",
+                               "index moved — unchanged; "
+                               "fresh quote attached"),
+                        "executed_qty": 0,
+                        "fresh_quote": {"item": "rebalance",
+                                        "qty": 1,
+                                        "total_ngn": confirm_amt}}
+            new_idx = round(idx + (1.0 - idx) * 0.25, 6)
+            state["inflation_index"] = new_idx
+            state["rebalance_last_at"] = _now()
+            return finish({"index_before": idx,
+                           "index_after": new_idx,
+                           "confiscation_ngn": 0,
+                           "grandfathered": True},
+                          {"index_before": idx,
+                           "index_after": new_idx,
+                           "confiscation_ngn": 0})
         if action in ("train", "hire", "trainall", "hireall"):
             kind_u = "train" if action.startswith("train") \
                 else "hire"
@@ -6845,6 +8134,120 @@ def format_septorch_query(out: dict[str, Any]) -> str:
                     f"HP {o.get('hp')}, immune 72h (DM only)")
         return ("✅ Captive released — no refund, immune 72h "
                 "(DM only)")
+    if action == "rewards":
+        lines = [f"🎁 Rewards — claimable "
+                 f"₦{out['claimable_total_ngn']:,} · faucet "
+                 f"{out['faucet_used_ngn_24h']:,}/"
+                 f"{out['faucet_cap_ngn_day']:,} (24h)"]
+        lines += [f"{'✅' if r['claimable'] else '⏳'} "
+                  f"{r['kind']}: ₦{r['amount_ngn']:,} — "
+                  f"{r['reason']}" for r in out["rows"]]
+        return "\n".join(lines)
+    if action in ("daily", "daily_claim"):
+        if action == "daily_claim":
+            return (f"🌅 Daily ₦{out['amount_ngn']:,} claimed "
+                    f"(streak {out['streak']}, "
+                    f"{out['period_id']} Africa/Lagos)"
+                    + (f" · ₦{out['queued_ngn']:,} queued past "
+                       "faucet cap" if out.get("queued_ngn")
+                       else "")
+                    + f"\nreceipt {out['receipt_hash'][:12]}")
+        return (f"🌅 Daily {'claimable' if out['claimable'] else 'claimed'}"
+                f" — ₦{out['amount_ngn']:,} streak "
+                f"{out['next_streak']} ({out['period_id']} "
+                "Africa/Lagos, max ₦10,000)")
+    if action == "decorations":
+        lines = [f"🏅 Honour Wall — "
+                 f"{out['unclaimed_eligible']} retroactive "
+                 "unclaimed (bound, zero cash)"]
+        lines += [f"{'✅' if r['claimed'] else '🎖' if r['eligible'] else '🔒'} "
+                  f"{r['name']} — {r['basis']}"
+                  for r in out["rows"]]
+        return "\n".join(lines)
+    if action == "decoration_claim":
+        return ("🏅 Decorations claimed: "
+                + ", ".join(out["claimed"])
+                + " (retroactive, bound, zero cash)\n"
+                f"receipt {out['receipt_hash'][:12]}")
+    if action == "hunt":
+        lines = [f"🏹 Wild Hunt — tools +"
+                 f"{out['tools_bonus_pct']}% loot · "
+                 f"{out['attempts_24h']}/{out['max_per_day']} "
+                 "today"]
+        lines += [f"• {r['item']}: ₦{r['cost_ngn']:,} · "
+                  f"EV ₦{r['gross_ev_ngn']:,} · cap "
+                  f"₦{r['loot_cap_ngn']:,}" for r in out["rows"]]
+        lines.append("Seeded by attempt ordinal — no reroll")
+        return "\n".join(lines)
+    if action == "hunt_go":
+        return (f"🏹 Hunt {out['zone']} — loot "
+                f"₦{out['loot_ngn']:,} vs cost "
+                f"₦{out['cost_ngn']:,} (net "
+                f"₦{out['net_ngn']:,}, roll {out['roll']})\n"
+                f"receipt {out['receipt_hash'][:12]}")
+    if action == "business":
+        lines = [f"🏭 Enterprise — invested "
+                 f"₦{out['invested_ngn']:,} · income "
+                 f"₦{out['income_ngn_day']:,}/day · accrued "
+                 f"₦{out['accrued_ngn']:,}"]
+        lines += [f"• {r['item']}: ₦{r['price_ngn']:,} "
+                  f"held {r['held']} lvl {r['level']}"
+                  for r in out["rows"]]
+        return "\n".join(lines)
+    if action in ("business_buy", "business_collect",
+                  "upgrade", "petroleum_drill",
+                  "petroleum_collect", "reward_claim",
+                  "suggest", "suggestion_vote",
+                  "rebalance_apply"):
+        bits = [f"✅ {action} done."]
+        for k in ("item", "qty", "total_ngn", "paid_ngn",
+                  "accrued_ngn", "level", "cost_ngn", "wet",
+                  "country", "votes", "adopted",
+                  "index_after"):
+            if out.get(k) is not None:
+                bits.append(f"{k}={out[k]}")
+        if out.get("receipt_hash"):
+            bits.append(f"receipt {out['receipt_hash'][:12]}")
+        return " · ".join(bits)
+    if action == "tools":
+        lines = [f"🧰 Tool Stack — +"
+                 f"{out['stacking_bonus_pct']}% "
+                 f"(cap {out['category_cap_pct']}%)"]
+        lines += [f"• {r['item']}: held {r['held']} lvl "
+                  f"{r['level']} +{r['bonus_pct']}%"
+                  for r in out["rows"] if r["held"] or r["stored"]]
+        return "\n".join(lines)
+    if action == "upgrades":
+        lines = ["🔨 Forge Ladder — geometric cost, capped "
+                 "additive bonuses"]
+        lines += [f"• {r['kind']} {r['item']}: lvl {r['level']}"
+                  + (f" → ₦{r['next_cost_ngn']:,}"
+                     if r["next_cost_ngn"] else " (max)")
+                  for r in out["rows"]]
+        return "\n".join(lines)
+    if action == "petroleum":
+        return (f"🛢 Living Oilfield — ₦"
+                f"{out['price_ngn_barrel']:,}/barrel (seeded "
+                f"play price) · wet rigs {out['wet_rigs']} · "
+                f"accrued ₦{out['accrued_ngn']:,} · reserve "
+                f"₦{out['reserve_ngn']:,} · ecosystem "
+                f"{out['ecosystem_health']}/100\n"
+                f"Drill ₦{out['drill_cost_ngn']:,} "
+                f"({out['wet_pct']}% wet, owned land only)")
+    if action == "suggestions":
+        lines = ["💡 Suggestions — author private, bounty "
+                 "₦5,000 on adoption (5 votes)"]
+        lines += [f"• {r['item']} [{r['status']}] "
+                  f"{r['votes']} votes: {r['text']}"
+                  for r in out["rows"]]
+        return "\n".join(lines)
+    if action == "rebalance":
+        return (f"⚖️ Fair Scales — inflation index "
+                 f"{out['inflation_index']} (target 1.0, drift "
+                 f"{out['drift_pct']}%) · allocation "
+                 f"{out['allocation_pct']}\n"
+                 "Bounded move, future prices only, no "
+                 "confiscation")
     if action == "depot":
         return (f"\U0001f3ed Depot \u20a6{out['depot_ngn']:,.2f} "
                 f"· {out['item_units']} item units · cap "
@@ -6883,6 +8286,8 @@ def format_septorch_query(out: dict[str, Any]) -> str:
                 "'hireall bodyguard'\n"
                 "• 'armoury' · 'vehicles' · 'movement' · "
                 "'awakening' · 'captives'\n"
+                "• 'rewards' · 'daily' · 'hunt' · 'business' · "
+                "'decorations' · 'tools' · 'petroleum'\n"
                 "• 'buy land in ghana' · 'my portfolio' · "
                 "'history'\n"
                 f"Catalog: {out['catalog_counts']['total']} entries "
@@ -7118,6 +8523,21 @@ def register(registry: Any) -> None:
             "received-below-cost silent DM, connected "
             "discovery buttons armoury/vehicles/movement/"
             "awakening/captives); "
+            "tickets batch: reward suggestions compass + "
+            "player suggestions (author private, bounty on "
+            "adoption), retroactive decoration honour wall "
+            "(bound zero-cash once), seeded hunt zones "
+            "(ordinal-bound no reroll, cooldown+net cap), "
+            "business enterprise (aggregate income cap, tax "
+            "sink, 3-day accrual), daily dawn (Africa/Lagos "
+            "period, streak capped), forge upgrade ladder "
+            "(geometric cost, additive capped bonuses), fair "
+            "scales rebalance (bounded index move, no "
+            "confiscation), tools stacking (diminishing "
+            "additive category cap), living oilfield "
+            "petroleum ecosystem (seeded play price named, "
+            "finite reserves, env fee, ecosystem health); "
+            "combined faucet cap 75k/24h queues excess named; "
             "op_id payload fingerprint, conflict "
             "refused, interprocess flock. Actions: " + ", ".join(SEPTORCH_ACTIONS)),
         capability=Capability.SOCIAL_PLAY,
@@ -7163,6 +8583,16 @@ def register(registry: Any) -> None:
             "awakening": Capability.DB_READ,
             "movement": Capability.DB_READ,
             "captives": Capability.DB_READ,
+            "rewards": Capability.DB_READ,
+            "suggestions": Capability.DB_READ,
+            "decorations": Capability.DB_READ,
+            "hunt": Capability.DB_READ,
+            "business": Capability.DB_READ,
+            "daily": Capability.DB_READ,
+            "upgrades": Capability.DB_READ,
+            "tools": Capability.DB_READ,
+            "petroleum": Capability.DB_READ,
+            "rebalance": Capability.DB_READ,
         },
         needs_brain=False,
         annotations={"idempotent": False, "open_world": True},
@@ -7202,7 +8632,9 @@ def register(registry: Any) -> None:
                   "long btc 50000 5x", "buy land in ghana",
                   "trainall soldier", "hireall bodyguard",
                   "armoury", "vehicles", "movement",
-                  "septorch benchmark", "septorch parity"],
+                  "septorch benchmark", "septorch parity",
+                  "rewards", "daily", "hunt", "business",
+                  "decorations", "tools", "petroleum"],
     )
     def septorch_tool(action: str = "status", player: str = "",
                       target: str = "", symbol: str = "",
