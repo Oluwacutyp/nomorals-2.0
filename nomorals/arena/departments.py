@@ -5348,8 +5348,8 @@ class DepartmentHub:
                                          "can confirm it."}
                         else:
                             result = dict(world.pass_confirm(
-                                tenant, ref, reply=reply,
-                                op_id=op, now=now))
+                                tenant, ref, member=member,
+                                reply=reply, op_id=op, now=now))
                 elif sub in PASS_TIERS and sub != "free":
                     result = do_checkout(sub)
                 elif sub in ("", "tiers"):

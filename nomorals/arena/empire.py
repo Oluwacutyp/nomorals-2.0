@@ -112,20 +112,27 @@ __all__ = [
     "SHOOT_COOLDOWN_S", "AMMO_CAP_PER_TYPE",
     "INDEX_MAX_LEVERAGE", "INDEX_STALE_S",
     "EXAM_MAX_WRONG", "EXAM_LOCK_S", "RIDE_COOLDOWN_S",
+    "TAX_CLEARANCE_GATES",
     "empire_integrator_bundle", "audit_empire",
 ]
 
 _PHONE_RE = re.compile(r"\+?\d[\d\s\-()]{6,}\d")
 _JID_RE = re.compile(r"\S+@(?:s\.whatsapp\.net|c\.us|lid|g\.us)\b", re.I)
 
+#: Empire pass law: a pass is not rent-boost only — each tier
+#: also raises the empire daily shift cap (free 4 = careers
+#: parity, silver 8, gold 12, diamond 20).  Bounded on purpose:
+#: the world/careers 35-700+ limits belong to those doors, the
+#: empire hub is not an unbounded farm.
 PASS_TIERS: dict[str, dict[str, Any]] = {
-    "free": {"price_kobo": 0, "rent_boost_bps": 0, "label": "Free"},
+    "free": {"price_kobo": 0, "rent_boost_bps": 0,
+             "shift_limit": 4, "label": "Free"},
     "silver": {"price_kobo": 150_000, "rent_boost_bps": 500,
-               "label": "Silver Pass"},
+               "shift_limit": 8, "label": "Silver Pass"},
     "gold": {"price_kobo": 400_000, "rent_boost_bps": 1200,
-             "label": "Gold Pass"},
+             "shift_limit": 12, "label": "Gold Pass"},
     "diamond": {"price_kobo": 1_000_000, "rent_boost_bps": 2500,
-                "label": "Diamond Pass"},
+                "shift_limit": 20, "label": "Diamond Pass"},
 }
 VEHICLES: dict[str, dict[str, Any]] = {
     "okada": {"price": 8_000, "fare_bps": 300, "label": "Okada"},
@@ -242,10 +249,16 @@ _QUESTS = ("deliver {n} parcels", "collect rent {n} times",
 _HIDDEN = ("work_shifts", "collects", "deposits", "auctions_won",
            "quests_done", "rent_collects")
 DAY_START, DAY_END = 6, 18
-#: Empire shift cap: parity with the careers default
-#: (``max_shifts_per_day`` 4).  One law for single shifts and
-#: batches alike — the hub is not a farm around careers.
+#: Empire base shift cap: parity with the careers default
+#: (``max_shifts_per_day`` 4); empire pass tiers raise it
+#: (see PASS_TIERS).  One law for single shifts and batches
+#: alike — the hub is not a farm around careers.
 WORK_DAILY_CAP = 4
+#: Tax-clearance law: arrears gate promotion and land purchase
+#: (``tax_clearance_required``) — work and paytax are never
+#: gated, so arrears can always be earned and paid down; the
+#: gate is a consequence, never a trap.
+TAX_CLEARANCE_GATES = ("promotion", "land_buy")
 #: Rob law: one attempt per hour per attacker; heat builds per
 #: attempt and jails at 5 (server-side salt seed, never op_id).
 ROB_COOLDOWN_S = 3600.0
@@ -844,6 +857,27 @@ class EmpireWorld:
                 "net": wage - tax, "xp_gain": xp_gain,
                 "world_first": wf}
 
+    @staticmethod
+    def _shift_cap(m: dict) -> int:
+        """Daily empire shift cap for this member's pass tier."""
+        tier = PASS_TIERS.get(str(m.get("pass") or "free")) or {}
+        return int(tier.get("shift_limit") or WORK_DAILY_CAP)
+
+    def _tax_gate(self, t: dict, m: dict, menu: str,
+                  what: str) -> dict[str, Any] | None:
+        """Tax-clearance refusal, or None when clear.  Op is
+        never consumed; work/paytax stay open to clear it."""
+        due = int(m.get("tax_due") or 0)
+        if due <= 0:
+            return None
+        return self._result(
+            t, "", False,
+            f"Tax clearance required before {what} — "
+            f"{format_big(due)} tax due. Pay it with "
+            f"empire_paytax (work stays open to earn it).",
+            self._hub_menu(menu),
+            reason="tax_clearance_required", tax_due=due)
+
     def _work_refusal(self, t: dict, op_id: str, m: dict,
                       reason: str, reply: str,
                       **extra: Any) -> dict[str, Any]:
@@ -851,9 +885,9 @@ class EmpireWorld:
             t, op_id, False, reply, self._hub_menu("work"),
             reason=reason, worked=0,
             shifts_today=int(m.get("shifts_today") or 0),
-            daily_shift_limit=WORK_DAILY_CAP,
+            daily_shift_limit=self._shift_cap(m),
             shifts_remaining=max(
-                0, WORK_DAILY_CAP
+                0, self._shift_cap(m)
                 - int(m.get("shifts_today") or 0)),
             **extra)
 
@@ -878,11 +912,12 @@ class EmpireWorld:
                 t, op_id, m, "closed",
                 "Work is daytime only. Rest, then return at dawn.",
                 phase="night")
-        if int(m["shifts_today"]) >= WORK_DAILY_CAP:
+        cap = self._shift_cap(m)
+        if int(m["shifts_today"]) >= cap:
             return self._work_refusal(
                 t, op_id, m, "daily_shift_limit",
                 f"Daily shift limit reached "
-                f"({WORK_DAILY_CAP}/{WORK_DAILY_CAP} today) — "
+                f"({cap}/{cap} today, {m['pass']} pass) — "
                 f"return tomorrow, or tap Promotion.")
         row = self._apply_shift(t, m, tenant, member, now)
         return self._result(
@@ -890,14 +925,13 @@ class EmpireWorld:
             f"Shift done as {row['job']}: "
             f"+{format_big(row['net'])} sparks "
             f"(tax due {format_big(m['tax_due'])}; "
-            f"{m['shifts_today']}/{WORK_DAILY_CAP} shifts today).",
+            f"{m['shifts_today']}/{cap} shifts today).",
             self._hub_menu("work"), job=row["job"],
             wage=row["wage"], tax=row["tax"], net=row["net"],
             xp_gain=row["xp_gain"], worked=1, requested=1,
             shifts_today=int(m["shifts_today"]),
-            daily_shift_limit=WORK_DAILY_CAP,
-            shifts_remaining=WORK_DAILY_CAP
-            - int(m["shifts_today"]),
+            daily_shift_limit=cap,
+            shifts_remaining=cap - int(m["shifts_today"]),
             wallet=m["wallet"], xp=m["xp"],
             world_first=row["world_first"])
 
@@ -949,13 +983,13 @@ class EmpireWorld:
                 t, op_id, m, "closed",
                 "Work is daytime only. Rest, then return at dawn.",
                 phase="night", requested=requested)
-        remaining = max(0, WORK_DAILY_CAP
-                        - int(m["shifts_today"]))
+        cap = self._shift_cap(m)
+        remaining = max(0, cap - int(m["shifts_today"]))
         if remaining == 0:
             return self._work_refusal(
                 t, op_id, m, "daily_shift_limit",
                 f"Daily shift limit reached "
-                f"({WORK_DAILY_CAP}/{WORK_DAILY_CAP} today) — "
+                f"({cap}/{cap} today, {m['pass']} pass) — "
                 f"return tomorrow, or tap Promotion.",
                 requested=requested)
         target = remaining if requested == "all" else min(
@@ -980,23 +1014,22 @@ class EmpireWorld:
             f"{r['job']} +{format_big(r['net'])}"
             for r in lines)
         asked = worked if requested == "all" else requested
-        cap_note = (f" — daily cap {WORK_DAILY_CAP} reached"
+        cap_note = (f" — daily cap {cap} reached"
                     if stopped else "")
         return self._result(
             t, op_id, True,
             f"Worked {worked} of {asked} shifts{cap_note}: "
             f"+{format_big(net)} sparks "
             f"(tax due {format_big(m['tax_due'])}; "
-            f"{m['shifts_today']}/{WORK_DAILY_CAP} today). "
+            f"{m['shifts_today']}/{cap} today). "
             f"Payslip: {payslip}.",
             self._hub_menu("work"), worked=worked,
             requested=requested, stopped_reason=stopped,
             wage=wage, tax=tax, net=net, xp_gain=xp_gain,
             lines=lines,
             shifts_today=int(m["shifts_today"]),
-            daily_shift_limit=WORK_DAILY_CAP,
-            shifts_remaining=WORK_DAILY_CAP
-            - int(m["shifts_today"]),
+            daily_shift_limit=cap,
+            shifts_remaining=cap - int(m["shifts_today"]),
             wallet=m["wallet"], xp=m["xp"],
             world_first=world_first)
 
@@ -1356,6 +1389,9 @@ class EmpireWorld:
         if (dup := self._once(t, op_id)) is not None:
             return dup
         m = self._member(t, member)
+        if (gate := self._tax_gate(t, m, "work",
+                                   "promotion")) is not None:
+            return gate
         if int(m.get("exam_rank", -1)) != m["rank"]:
             m["exam_rank"] = m["rank"]
             m["exam_wrong"] = 0
@@ -2606,6 +2642,9 @@ class EmpireWorld:
         pool = self.state["global_land"][district]
         spec = DISTRICTS[district]
         m = self._member(t, member)
+        if (gate := self._tax_gate(t, m, "land",
+                                   "buying land")) is not None:
+            return gate
         if pool["available"] <= 0:
             if not pool["restock_at"]:
                 pool["restock_at"] = now + 3600 * (
@@ -2930,11 +2969,16 @@ class EmpireWorld:
                             tier=tier, status="pending")
 
     def pass_confirm(self, tenant: str, ref: str, *,
-                     reply: str = "", op_id: str = "",
+                     member: str = "", reply: str = "",
+                     op_id: str = "",
                      now: float | None = None) -> dict[str, Any]:
-        """Confirm fake checkout.  ``reply`` accepts the numbered
-        fallback (\"1\" = pay fake, \"2\" = cancel) or button ids.
-        Webhook-style replays are idempotent."""
+        """Confirm fake checkout, member-bound at the world
+        door: ``member`` is required and must own the checkout
+        (empty -> ``member_required``, another member ->
+        ``not_your_checkout``; nothing charged, op not
+        consumed).  ``reply`` accepts the numbered fallback
+        (\"1\" = pay fake, \"2\" = cancel) or button ids.
+        Owner replays are idempotent."""
         now = time.time() if now is None else now
         t = self._tenant(tenant)
         if (dup := self._once(t, op_id)) is not None:
@@ -2942,6 +2986,25 @@ class EmpireWorld:
         co = t["checkouts"].get(ref)
         if not co:
             raise EmpireError("unknown checkout ref")
+        if not str(member or "").strip():
+            return self._result(
+                t, "", False,
+                "Checkout confirm needs the owning member — "
+                "nothing charged (fake).",
+                self._hub_menu("pass"),
+                reason="member_required",
+                status=co["status"], tier=co["tier"],
+                mode="fake")
+        if canonical_member_key(member) != co["member"]:
+            return self._result(
+                t, "", False,
+                "That fake checkout belongs to another "
+                "member — only they can confirm it. "
+                "Nothing charged.",
+                self._hub_menu("pass"),
+                reason="not_your_checkout",
+                status=co["status"], tier=co["tier"],
+                mode="fake")
         action = {"1": "pay", "empire_pay_fake": "pay",
                   "arena:empire_pay_fake": "pay", "pay": "pay",
                   "2": "cancel", "empire_pay_cancel": "cancel",

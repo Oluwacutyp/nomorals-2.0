@@ -97,13 +97,13 @@ class IntegrityTests(unittest.TestCase):
     def test_pass_garbage_reply_never_pays(self):
         co = self.w.pass_checkout(T, "ada", "gold",
                                   op_id="c1", now=DAY)
-        r = self.w.pass_confirm(T, co["ref"], reply="banana",
+        r = self.w.pass_confirm(T, co["ref"], member="ada", reply="banana",
                                 op_id="f1", now=DAY)
         self.assertFalse(r["ok"])
         self.assertEqual(r["reason"], "bad_reply")
         self.assertEqual(self.w.balance(T, "ada")["pass"],
                          "free")
-        paid = self.w.pass_confirm(T, co["ref"], reply="1",
+        paid = self.w.pass_confirm(T, co["ref"], member="ada", reply="1",
                                    op_id="f1", now=DAY)
         self.assertTrue(paid["ok"])
         self.assertEqual(self.w.balance(T, "ada")["pass"],
@@ -112,7 +112,7 @@ class IntegrityTests(unittest.TestCase):
     def test_pass_cancelled_never_revives_or_downgrades(self):
         co = self.w.pass_checkout(T, "ada", "diamond",
                                   op_id="c1", now=DAY)
-        self.w.pass_confirm(T, co["ref"], reply="1",
+        self.w.pass_confirm(T, co["ref"], member="ada", reply="1",
                             op_id="f1", now=DAY)
         self.assertEqual(self.w.balance(T, "ada")["pass"],
                          "diamond")
@@ -125,10 +125,12 @@ class IntegrityTests(unittest.TestCase):
         co2 = self.w.pass_checkout(T, "bola", "silver",
                                    op_id="c3", now=DAY)
         cancelled = self.w.pass_confirm(
-            T, co2["ref"], reply="2", op_id="f2", now=DAY)
+            T, co2["ref"], member="bola", reply="2",
+            op_id="f2", now=DAY)
         self.assertEqual(cancelled["status"], "cancelled")
         revive = self.w.pass_confirm(
-            T, co2["ref"], reply="1", op_id="f3", now=DAY)
+            T, co2["ref"], member="bola", reply="1",
+            op_id="f3", now=DAY)
         self.assertFalse(revive["ok"])
         self.assertEqual(revive["reason"],
                          "checkout_cancelled")
@@ -138,12 +140,82 @@ class IntegrityTests(unittest.TestCase):
     def test_pass_checkout_expires(self):
         co = self.w.pass_checkout(T, "ada", "silver",
                                   op_id="c1", now=DAY)
-        r = self.w.pass_confirm(T, co["ref"], reply="1",
+        r = self.w.pass_confirm(T, co["ref"], member="ada", reply="1",
                                 op_id="f1", now=DAY + 3601)
         self.assertFalse(r["ok"])
         self.assertEqual(r["reason"], "checkout_expired")
         self.assertEqual(self.w.balance(T, "ada")["pass"],
                          "free")
+
+
+    def test_tax_clearance_gates_promotion_and_land(self):
+        m = self.w._member(self.w._tenant(T), "ada")
+        m["tax_due"] = 10**9
+        m["xp"] = 500
+        r = self.w.promotion(T, "ada", op_id="p1", now=DAY)
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["reason"], "tax_clearance_required")
+        self.assertEqual(self.w.balance(T, "ada")["rank"], 0)
+        land = self.w.land_buy(T, "ada", "surulere", 1,
+                               op_id="l1", now=DAY)
+        self.assertFalse(land["ok"])
+        self.assertEqual(land["reason"],
+                         "tax_clearance_required")
+        # Work and paytax are never gated: earn, pay, then
+        # the same op ids still work (gate consumed nothing).
+        self.assertTrue(self.w.work(T, "ada", op_id="w9",
+                                    now=DAY)["ok"])
+        m["tax_due"] = 100
+        self.assertTrue(self.w.paytax(T, "ada", 0,
+                                      op_id="t9", now=DAY)["ok"])
+        q = self.w.promotion(T, "ada", op_id="p1", now=DAY)
+        self.assertEqual(q["reason"], "exam_required")
+        bought = self.w.land_buy(T, "ada", "surulere", 1,
+                                 op_id="l1", now=DAY)
+        self.assertTrue(bought["ok"], bought)
+        self.assertTrue(self.w.audit_conservation()["ok"])
+
+    def test_empire_pass_raises_shift_cap(self):
+        free = self.w.work_batch(T, "ada", "all", op_id="b1",
+                                 now=DAY)
+        self.assertEqual(free["worked"], 4)
+        self.assertEqual(free["daily_shift_limit"], 4)
+        co = self.w.pass_checkout(T, "ada", "silver",
+                                  op_id="c1", now=DAY)
+        self.w.pass_confirm(T, co["ref"], member="ada",
+                            reply="1", op_id="f1", now=DAY)
+        more = self.w.work_batch(T, "ada", "all", op_id="b2",
+                                 now=DAY)
+        self.assertEqual(more["worked"], 4)
+        self.assertEqual(more["daily_shift_limit"], 8)
+        ninth = self.w.work(T, "ada", op_id="w9", now=DAY)
+        self.assertFalse(ninth["ok"])
+        self.assertEqual(ninth["reason"], "daily_shift_limit")
+        self.assertEqual(ninth["daily_shift_limit"], 8)
+        self.assertTrue(self.w.audit_conservation()["ok"])
+
+    def test_pass_confirm_member_bound_at_world_door(self):
+        co = self.w.pass_checkout(T, "ada", "gold",
+                                  op_id="c1", now=DAY)
+        empty = self.w.pass_confirm(T, co["ref"], reply="1",
+                                    op_id="f1", now=DAY)
+        self.assertFalse(empty["ok"])
+        self.assertEqual(empty["reason"], "member_required")
+        other = self.w.pass_confirm(T, co["ref"],
+                                    member="bola", reply="1",
+                                    op_id="f1", now=DAY)
+        self.assertFalse(other["ok"])
+        self.assertEqual(other["reason"], "not_your_checkout")
+        self.assertEqual(self.w.balance(T, "ada")["pass"],
+                         "free")
+        # Owner with the same op id still pays: refusals
+        # consumed nothing.
+        paid = self.w.pass_confirm(T, co["ref"], member="ada",
+                                   reply="1", op_id="f1",
+                                   now=DAY)
+        self.assertTrue(paid["ok"])
+        self.assertEqual(self.w.balance(T, "ada")["pass"],
+                         "gold")
 
 
 if __name__ == "__main__":

@@ -177,17 +177,17 @@ def test_pass_fake_paystack_numbered_fallback(world):
     assert "FAKE" in co["reply"] and "1." in co["numbered"]
     assert_buttons(co)
     # Numbered fallback "1" pays (fake); replay is idempotent.
-    paid = world.pass_confirm(T, co["ref"], reply="1", op_id="pf1",
+    paid = world.pass_confirm(T, co["ref"], member="ada", reply="1", op_id="pf1",
                               now=DAY)
     assert paid["ok"] and paid["status"] == "paid"
     assert world.balance(T, "ada")["pass"] == "gold"
-    replay = world.pass_confirm(T, co["ref"], reply="1", op_id="pf2",
+    replay = world.pass_confirm(T, co["ref"], member="ada", reply="1", op_id="pf2",
                                 now=DAY)
     assert replay["duplicate_confirm"] is True
     # Numbered "2" cancels a fresh checkout.
     co2 = world.pass_checkout(T, "bola", "silver", op_id="pc2",
                               now=DAY)
-    cancelled = world.pass_confirm(T, co2["ref"], reply="2",
+    cancelled = world.pass_confirm(T, co2["ref"], member="bola", reply="2",
                                    op_id="pf3", now=DAY)
     assert cancelled["status"] == "cancelled"
     assert world.balance(T, "bola")["pass"] == "free"
@@ -269,7 +269,7 @@ def test_rentinfo_district_hold_pass_daytime(world):
                    op_id="lb9", now=DAY)
     co = world.pass_checkout(T, "ada", "diamond", op_id="pc9",
                              now=DAY)
-    world.pass_confirm(T, co["ref"], reply="1", op_id="pf9", now=DAY)
+    world.pass_confirm(T, co["ref"], member="ada", reply="1", op_id="pf9", now=DAY)
     info = world.rentinfo(T, "ada", now=DAY + 2 * 86400)
     assert info["rows"] and info["total_net"] > 0
     row = info["rows"][0]
