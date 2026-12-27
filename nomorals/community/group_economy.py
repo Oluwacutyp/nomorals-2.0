@@ -1578,6 +1578,46 @@ class GroupEconomy:
                           amount, "bank_withdraw",
                           "withdrew from bank vault", now, op_id=op_id)
 
+    def paired_move(self, group_id: str, src: str, dst: str,
+                    amount: int, kind: str, reason: str,
+                    now: float | None = None,
+                    op_id: str = "") -> bool:
+        """Public paired-leg move (treasury ``""``, wallet, or
+        ``bank:<member>`` on either side), receipt-idempotent
+        under ``op_id``.  A credit into ``bank:<member>`` is a
+        bank deposit and raises :class:`BankBlacklistedError`
+        while that member's blacklist stands — the vault law
+        binds every route, including migrations and wires."""
+        return self._move(group_id, src, dst, amount, kind,
+                          reason, now, op_id=op_id)
+
+    def receipt_exists(self, group_id: str, op_id: str,
+                       expected_legs: int = 2) -> bool:
+        """True when ``op_id`` already committed in full — the
+        exactly-once replay check a caller runs BEFORE hold
+        checks, so a crash-retry is never re-judged against a
+        treasury/blacklist state that changed after the leg
+        landed.  A partial set raises, as everywhere."""
+        return bool(self._receipt(group_id, op_id,
+                                  expected_legs))
+
+    def treasury_to_bank_vault(self, group_id: str, member: str,
+                               amount: int,
+                               now: float | None = None,
+                               op_id: str = "") -> bool:
+        """Treasury -> ``bank:<member>`` (the Personal Vault).
+
+        The migration leg for treasury-backed legacy claims:
+        no fee, exactly-once under the caller's deterministic
+        ``op_id``, ``False`` (nothing moved) when the treasury
+        cannot cover it, and :class:`BankBlacklistedError`
+        while the member's deposit blacklist stands."""
+        return self._move(group_id, "", self.bank_member(member),
+                          amount, "safe_migration",
+                          "legacy safe claim migrated to "
+                          "Personal Vault bank vault",
+                          now, op_id=op_id)
+
     # ── heist case book + the bank-deposit blacklist ──────────
     # Doc 4 §A/§C/§E: a resolved bank-heist bust opens ONE
     # durable case in the bank's own book (cases.json, beside

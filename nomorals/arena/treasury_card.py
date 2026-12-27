@@ -11,7 +11,8 @@ rich list / quest).  Devon surpasses it on Devon's terms:
 
 * **One honest net worth** — every section is a real ledger
   read (core wallet/bank, market holdings at live prices,
-  rent property, land plots, vault safe/offshore, empire
+  rent property, land plots, offshore/held legacy claim,
+  empire
   pending/garage), liabilities (tax due, upkeep due) subtract,
   and a section that cannot be read is *named unavailable*,
   never silently zeroed; a present-but-corrupt section raises
@@ -116,9 +117,9 @@ DEEP_DOORS: tuple[dict[str, Any], ...] = (
     {"id": "heist_door", "label": "🦹 Heist crew",
      "command": "arena_heist", "args": (),
      "hint": "Night crew, shared loot", "plain": "heist"},
-    {"id": "vault_door", "label": "🔐 Vaults",
+    {"id": "vault_door", "label": "🏦 Personal Vault",
      "command": "arena_safe", "args": (),
-     "hint": "Safe and offshore vaults", "plain": "safe"},
+     "hint": "Personal Vault bank and offshore", "plain": "safe"},
     {"id": "empire_door", "label": "🌍 Empire",
      "command": "arena_empire", "args": (),
      "hint": "Business, garage, tax desk", "plain": "empire"},
@@ -304,7 +305,8 @@ def aggregate_snapshot(tenant: str, member: str, *,
                        display_name: str = "",
                        ) -> dict[str, Any]:
     """Wave-282 living-economy aggregation over the core
-    snapshot: land plots, vault safe/offshore, empire
+    snapshot: land plots, offshore/held legacy claim
+    (Personal Vault bank counted once in core), empire
     pending/safe/garage/tax-due.  A reader that raises or
     answers for another member is named in ``unavailable``
     with its reason — its balance is never guessed or zeroed
@@ -365,8 +367,23 @@ def aggregate_snapshot(tenant: str, member: str, *,
 
     vaults = read("vaults")
     if vaults is not None:
-        sections.append(_section(
-            "vault_safe", "Vault safe", vaults.get("safe")))
+        # Personal Vault money is the core bank_vault section
+        # already — counted once, never again as a vault safe.
+        # Only an unmigrated legacy claim (held: shortfall /
+        # frozen / blacklist) is a separate asset, named.
+        held_claim = vaults.get("legacy_safe_claim")
+        if held_claim:
+            migration = vaults.get("migration") or {}
+            sections.append(_section(
+                "legacy_safe_claim",
+                "Legacy safe claim (held)",
+                held_claim,
+                detail="held: "
+                       f"{migration.get('reason') or 'pending'}"
+                       "; lands in Personal Vault bank, "
+                       "no fee"))
+            facts["legacy_safe_claim"] = _amount(
+                "legacy_safe_claim", held_claim)
         sections.append(_section(
             "vault_offshore", "Offshore vaults",
             vaults.get("offshore_total"),
@@ -379,8 +396,16 @@ def aggregate_snapshot(tenant: str, member: str, *,
         sections.append(_section(
             "empire_pending", "Business till (pending)",
             empire.get("pending")))
+        # Empire Personal Vault = its bank balance (legacy
+        # safe folded in); counted once here, never bank+safe.
+        vault_amount = empire.get("vault")
+        if vault_amount is None:
+            vault_amount = empire.get("bank")
+        if vault_amount is None:
+            vault_amount = empire.get("safe")
         sections.append(_section(
-            "empire_safe", "Empire safe", empire.get("safe")))
+            "empire_vault", "Empire Personal Vault",
+            vault_amount))
         garage_value = empire.get("garage_value")
         if garage_value is not None:
             sections.append(_section(

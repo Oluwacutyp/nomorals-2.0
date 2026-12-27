@@ -468,6 +468,9 @@ _EMPIRE_VERBS: dict[str, str] = {
     'empire_checkout': 'arena_empire_checkout',
     'empire_bunker': 'arena_empire_bunker',
     'empire_safe': 'arena_empire_safe',
+    # Personal Vault plain alias for the same primary;
+    # safe folded into the bank vault, no second door.
+    'empire_vault': 'arena_empire_safe',
     'empire_council': 'arena_empire_council',
     'empire_decree': 'arena_empire_decree',
     'empire_bail': 'arena_empire_bail',

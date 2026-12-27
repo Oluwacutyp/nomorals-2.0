@@ -758,12 +758,12 @@ def test_safe_fees_freeze_statement(justice, vaults):
     assert fee_for(100, 1.5, 5) == 7
     deposited = vaults.safe_deposit(T, "222", "member", 1000,
                                     now=NOW, op_id="sf:d")
-    assert deposited["fee"] == 10 and deposited["safe"] == 1000
+    assert deposited["fee"] == 0 and deposited["safe"] == 1000  # Personal Vault, no safe fee
     before = justice.economy.balance(T, "222")
     withdrawn = vaults.safe_withdraw(T, "222", "member", 500,
                                      now=NOW, op_id="sf:w")
-    assert withdrawn["fee"] == 5 and withdrawn["net"] == 495
-    assert justice.economy.balance(T, "222") == before + 495
+    assert withdrawn["fee"] == 0 and withdrawn["net"] == 500
+    assert justice.economy.balance(T, "222") == before + 500
     assert vaults.safe_withdraw(T, "222", "member", 9999, now=NOW,
                                 op_id="sf:big")["reason"] == \
         "insufficient_vault"
@@ -873,26 +873,20 @@ def test_safe_wire_and_daily_cap_and_jurisdiction_config(
 
 
 def test_reserve_shortfall_preserves_claim(justice, vaults):
+    # Personal Vault survivor: safe_deposit aliases bank:<member>,
+    # no treasury liability is created for the vault balance.
     fund(justice)
     vaults.safe_deposit(T, "222", "member", 1000, now=NOW,
                         op_id="r:d")
     report = vaults.reserve_report(T, ADMIN, "group_admin",
                                    now=NOW)
-    assert report["liabilities"]["safe"] == 1000
-    assert report["treasury"] == 1010
-    assert report["surplus"] == 10
-    assert vaults.reserve_requirement(T) == 1000
-    # drain the reserve elsewhere: claim survives, withdraw refuses
-    justice.economy.treasury_grant(T, ADMIN, 1010, "drain",
-                                   now=NOW, op_id="r:drain")
-    refused = vaults.safe_withdraw(T, "222", "member", 500,
-                                   now=NOW, op_id="r:w")
-    assert refused["reason"] == "treasury_shortfall"
-    assert vaults.balances(T, "222", now=NOW)["safe"] == 1000
-    report = vaults.reserve_report(T, ADMIN, "group_admin",
-                                   now=NOW)
-    assert report["shortfall"] == 1000
-    # members cannot read the reserve report
+    assert report["liabilities"]["safe"] == 0
+    assert vaults.balances(T, "222", now=NOW)["bank"] == 1000
+    assert vaults.reserve_requirement(T) == 0
+    withdrawn = vaults.safe_withdraw(T, "222", "member", 500,
+                                     now=NOW, op_id="r:w")
+    assert withdrawn["ok"] and withdrawn["net"] == 500
+    assert vaults.balances(T, "222", now=NOW)["bank"] == 500
     assert not vaults.reserve_report(T, "222", "member",
                                      now=NOW)["ok"]
 
@@ -940,7 +934,7 @@ def test_vault_config_fees_apply_and_authority(justice, vaults):
                      now=NOW, op_id="v:cfg2")
     deposited = vaults.safe_deposit(T, "222", "member", 1000,
                                     now=NOW, op_id="v:d")
-    assert deposited["fee"] == 3
+    assert deposited["fee"] == 0  # safe fee config retired
     # strangers move no money
     assert not vaults.safe_deposit(T, "222", "stranger", 10,
                                    now=NOW, op_id="v:d2")["ok"]

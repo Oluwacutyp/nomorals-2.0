@@ -1,8 +1,10 @@
-"""Safe benchmark slice A: Ìpamọ Safe vs Àpò Purse pocket.
+"""Personal Vault benchmark: bank vault vs Àpò Purse pocket.
 
-Locked safe vs pocket, deposit/withdraw amount|all|half|%,
-protected line, safe_home menu (WA/TG/numbered), exactly-once
-share resolution, tenant isolation.  Isolated tmp stores only.
+There is no safe: ``arena_safe``/plain ``safe``/``safe_*``
+button ids alias the core Personal Vault ``bank:<member>``.
+Deposit/withdraw amount|all|half|% with no fee, protected
+line, safe_home menu (WA/TG/numbered), exactly-once share
+resolution, tenant isolation.  Isolated tmp stores only.
 """
 from __future__ import annotations
 
@@ -11,7 +13,6 @@ import pytest
 from nomorals.arena import departments
 from nomorals.arena.departments import DEPARTMENT_ACTIONS, _MENUS
 from nomorals.arena.engine import Arena
-from nomorals.arena.vaults import fee_for
 
 NOW = 1767225600.0  # 2026-01-01 00:00 UTC
 T = "whatsapp:120363000000000001@g.us"
@@ -46,9 +47,12 @@ def test_status_locked_pocket_protected_and_menu(hub):
     fund(hub, 1000)
     out = safe(hub, op_id="status-1")
     assert out["ok"], out
-    for needle in ("Ìpamọ Safe", "locked: 0", "Àpò Purse pocket: 1,000",
-                   "can't be robbed, inflated away, or spent by accident",
+    for needle in ("Personal Vault", "bank: 0",
+                   "Àpò Purse pocket: 1,000",
+                   "can't be robbed, inflated away, or spent "
+                   "by accident", "No fee",
                    "safe deposit all", "🎨"):
+        assert "Ìpamọ" not in out["reply"]
         assert needle in out["reply"], needle
     result = out["result"]
     assert result["menu"] == "safe_home"
@@ -73,26 +77,30 @@ def test_status_locked_pocket_protected_and_menu(hub):
         assert DEPARTMENT_ACTIONS[aid] == (cmd, preset)
 
 
-def test_deposit_all_max_after_fee_disclosed(hub):
+def test_deposit_all_exact_no_fee(hub):
     fund(hub, 1000)
     out = safe(hub, "deposit all", op_id="dep-all-1")
     assert out["ok"], out
     result = out["result"]
-    # 1% fee: 990 + 10 fee = the whole 1,000 pocket
-    assert result["deposited"] == 990
-    assert result["fee"] == fee_for(990, 1.0, 0) == 10
-    assert result["locked"] == 990
+    # Personal Vault bank deposit: whole pocket, no fee, and
+    # the money is bank:<member> on the core ledger
+    assert result["deposited"] == 1000
+    assert result["fee"] == 0
+    assert result["bank"] == result["locked"] == 1000
+    assert result["legacy_safe_claim"] == 0
+    assert hub.arena.economy.bank_balance(T, MEMBER) == 1000
+    assert hub.arena.economy.treasury_balance(T) == 0
     assert result["pocket_left"] == 0
-    assert "fee 10" in out["reply"]
+    assert "fee 0" in out["reply"]
     assert "Àpò pocket left 0" in out["reply"]
     assert balances(hub)["pocket"] == 0
 
 
 @pytest.mark.parametrize("word,deposited,fee,pocket_left", [
-    ("half", 500, 5, 495),
-    ("25%", 250, 3, 747),
-    ("50%", 500, 5, 495),
-    ("75%", 750, 8, 242),
+    ("half", 500, 0, 500),
+    ("25%", 250, 0, 750),
+    ("50%", 500, 0, 500),
+    ("75%", 750, 0, 250),
 ])
 def test_deposit_shares(hub, word, deposited, fee, pocket_left):
     fund(hub, 1000)
@@ -109,15 +117,15 @@ def test_withdraw_all_exact_and_shares(hub):
     assert safe(hub, "deposit 1000", op_id="dep-amt")["ok"]
     half = safe(hub, "withdraw half", op_id="wd-half")
     assert half["result"]["withdrawn"] == 500
-    assert half["result"]["fee"] == 5
-    assert half["result"]["net"] == 495
+    assert half["result"]["fee"] == 0
+    assert half["result"]["net"] == 500
     assert half["result"]["locked"] == 500
     rest = safe(hub, "withdraw all", op_id="wd-all")
     assert rest["result"]["withdrawn"] == 500  # exact remainder
     assert rest["result"]["locked"] == 0
-    assert "locked left 0" in rest["reply"]
-    # pocket: 2000 -1010 deposit leg +495 +495 back
-    assert balances(hub)["pocket"] == 1980
+    assert "bank left 0" in rest["reply"]
+    # pocket: 2000 -1000 deposit leg +500 +500 back, no fees
+    assert balances(hub)["pocket"] == 2000
 
 
 @pytest.mark.parametrize("word,withdrawn", [
@@ -134,14 +142,14 @@ def test_share_replay_dedupes_in_vault_not_reresolved(hub):
     fund(hub, 1000)
     first = hub.vaults.safe_deposit_share(
         T, MEMBER, "member", "all", now=NOW, op_id="share-1")
-    assert first["ok"] and first["deposited"] == 990
+    assert first["ok"] and first["deposited"] == 1000
     # pocket is now empty: a re-resolve would move 0 / refuse,
     # the stored receipt must replay instead
     replay = hub.vaults.safe_deposit_share(
         T, MEMBER, "member", "all", now=NOW, op_id="share-1")
     assert replay["duplicate"] is True
-    assert replay["deposited"] == 990
-    assert balances(hub)["locked"] == 990
+    assert replay["deposited"] == 1000
+    assert balances(hub)["locked"] == 1000
     conflict = hub.vaults.safe_deposit_share(
         T, MEMBER, "member", "half", now=NOW, op_id="share-1")
     assert conflict["reason"] == "op_id_conflict"
@@ -158,7 +166,7 @@ def test_empty_pocket_and_locked_refuse_honestly(hub):
     assert "nothing in the Àpò pocket" in out["reply"]
     out = safe(hub, "withdraw all", op_id="wd-empty")
     assert not out["ok"]
-    assert "nothing locked in Ìpamọ Safe" in out["reply"]
+    assert "nothing in the Personal Vault" in out["reply"]
     assert safe(hub, "deposit banana", op_id="dep-bad")["ok"] is False
 
 
@@ -168,18 +176,21 @@ def test_menu_numbered_and_payload_taps_move_money(hub):
     picked = hub.handle_menu_text(
         "1", T, MEMBER, role="member", op_id="tap-1", now=NOW)
     assert picked["ok"], picked
-    assert balances(hub)["locked"] == 990
+    assert balances(hub)["locked"] == 1000
     tapped = hub.handle_menu_text(
         "arena:safe_withdraw_half", T, MEMBER, role="member",
         op_id="tap-2", now=NOW)
     assert tapped["ok"], tapped
-    assert balances(hub)["locked"] == 495
+    assert balances(hub)["locked"] == 500
     # vaults-home leaf returns to the generic vault menu
     home = hub.handle_menu_text(
         "arena:safe_vaults_home", T, MEMBER, role="member",
         op_id="tap-3", now=NOW)
     assert home["result"]["menu"] == "vault_home"
     assert "safe" in [a["id"] for a in home["result"]["menu_actions"]]
+    labels = [a["label"] for a in home["result"]["menu_actions"]]
+    assert any("Personal Vault" in label for label in labels)
+    assert not any("Ìpamọ" in label for label in labels)
 
 
 def test_statement_and_tenant_isolation(hub):
@@ -192,7 +203,7 @@ def test_statement_and_tenant_isolation(hub):
     out = safe(hub, "statement", op_id="stmt-1")
     assert out["ok"], out
     assert "safe_deposit +500" in out["reply"]
-    assert "locked: 500" in out["reply"]
+    assert "bank: 500" in out["reply"]
     assert out["result"]["menu"] == "safe_home"
 
 
@@ -202,4 +213,4 @@ def test_quest_events_use_resolved_deposit_amount(hub):
     events, _ = departments.department_quest_events(
         "arena_safe", ["deposit", "all"], out["result"])
     assert [(e["event"], e["amount"]) for e in events
-            if e["event"] == "deposit"] == [("deposit", 990)]
+            if e["event"] == "deposit"] == [("deposit", 1000)]

@@ -289,7 +289,7 @@ def test_season_leave_scamhunt_register(tmp_path):
                       op_id="sh1")
     assert not hunt["ok"]
     assert "₦1,000" in hunt["reply"] and "₦0" in hunt["reply"]
-    assert ".bank" in hunt["reply"] and ".work" in hunt["reply"]
+    assert ".vault" in hunt["reply"] and ".work" in hunt["reply"]
     leave = f.dispatch("g", "ada", "leave", [], now=1002.0,
                        op_id="lv1")
     assert leave["ok"] and leave["result"]["dormant"] is True

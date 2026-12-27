@@ -42,13 +42,13 @@ def test_hub_aggregates_all_departments(arena):
     snap = out["treasury_card"]["snapshot"]
     ids = {s["id"] for s in snap["sections"]}
     assert {"wallet_clean", "bank_vault", "markets",
-            "land_plots", "vault_safe", "vault_offshore",
-            "empire_pending", "empire_safe", "garage"} <= ids
+            "land_plots", "vault_offshore",
+            "empire_pending", "empire_vault", "garage"} <= ids
     assert snap["complete"] is True
     assert snap["unavailable"] == []
     assert snap["net_worth"] == snap["assets"] \
         - snap["liabilities"]
-    for needle in ("Real estate (land plots)", "Vault safe",
+    for needle in ("Real estate (land plots)", "Bank vault",
                    "Offshore vaults", "Business till",
                    "Luxury garage", "Net worth"):
         assert needle in out["reply_text"], needle
@@ -97,7 +97,7 @@ def test_tax_due_and_garage_subtract_and_show(arena):
     assert snap["liabilities"] == 700
     assert snap["facts"]["tax_due"] == 700
     assert snap["facts"]["garage_upkeep_per_day"] == 25
-    expected = core["net_worth"] + 10000 + 4000 + 1000 \
+    expected = core["net_worth"] + 10000 + 1000 \
         + 2000 + 500 + 25000 - 700
     assert snap["net_worth"] == expected
 

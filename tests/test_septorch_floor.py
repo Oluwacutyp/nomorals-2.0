@@ -136,7 +136,7 @@ def test_land_rent_rob_shoot_defence_tools(tmp_path):
     shot = floor.dispatch("g", "ada", "shoot", ["@bola"],
                           now=1003.0, op_id="s1")
     assert shot["ok"] and shot["result"]["blocked_by"] == "vest"
-    for item in ("rod", "pickaxe", "safe", "drone", "bodyguard"):
+    for item in ("rod", "pickaxe", "drone", "bodyguard"):
         out = floor.dispatch("g", "ada", "buy", [item],
                              now=1004.0, op_id=f"b:{item}")
         assert out["ok"], out
@@ -168,23 +168,30 @@ def test_nl_and_dot_commands_and_idempotency(tmp_path):
     assert len(pf["result"]["positions"]) == 1
 
 
-def test_wallet_bank_safe(tmp_path):
+def test_wallet_bank_vault(tmp_path):
     floor, _ = make(tmp_path)
     fund(floor, "g", "ada", 200_000)
-    floor.dispatch("g", "ada", "buy", ["safe"], now=1000.0,
-                   op_id="safe")
+    # No safe to buy: .safe/.vault is the ungated Personal
+    # Vault, one balance with .deposit/.withdraw/.bank.
+    refused = floor.dispatch("g", "ada", "buy", ["safe"],
+                             now=1000.0, op_id="safe")
+    assert not refused["ok"]
+    assert "Personal Vault" in refused["reply"]
     floor.dispatch("g", "ada", "deposit", ["40000"], now=1001.0,
                    op_id="d1")
     floor.dispatch("g", "ada", "safe", ["deposit", "30000"],
                    now=1002.0, op_id="d2")
     w = floor.dispatch("g", "ada", "wallet", [], now=1003.0)
-    assert w["result"]["wallet"] == 200_000 - 86_250 - 70_000 \
-        or w["result"]["bank"] == 40_000
-    assert w["result"]["bank"] == 40_000
-    assert w["result"]["safe"] == 30_000
+    assert w["result"]["wallet"] == 130_000
+    assert w["result"]["bank"] == 70_000
+    assert w["result"]["vault"] == 70_000
+    assert w["result"]["locked"] == 70_000
+    assert w["result"]["safe"] == 0
+    assert "Personal Vault" in w["reply"]
     out = floor.dispatch("g", "ada", "withdraw", ["all"],
                          now=1004.0, op_id="w1")
     assert out["ok"] and out["result"]["bank"] == 0
+    assert out["result"]["vault"] == 0
 
 
 def test_binding_routes_floor_verbs(tmp_path):

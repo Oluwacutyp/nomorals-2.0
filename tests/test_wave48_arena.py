@@ -246,18 +246,19 @@ def test_council_jail_decree_bail_pardon(world):
 
 
 def test_safe_billions_exact(world):
+    # Vault fold: safe is a plain alias for the uncapped
+    # Personal Vault (bank); upgrade explains, charges nothing.
     assert format_big(2_500_000_000) == "2.50B (2,500,000,000)"
     world.grant(T, "ada", 3_000_000_000, op_id="big1", now=DAY)
-    cap = world.deposit(T, "ada", 2_000_000, to="safe", op_id="sd1",
-                        now=DAY)
-    assert not cap["ok"] and cap["cap"] == 1_000_000
-    world.safe_upgrade(T, "ada", op_id="su1")
-    world.safe_upgrade(T, "ada", op_id="su2")
+    up = world.safe_upgrade(T, "ada", op_id="su1")
+    assert up["ok"] and up["charged"] == 0
     d = world.deposit(T, "ada", 2_500_000_000, to="safe", op_id="sd2",
                       now=DAY)
     assert d["ok"] and d["balance"] == 2_500_000_000
+    assert d["bank"] == d["vault"] == 2_500_000_000
+    assert d["safe"] == 0 and d["locked"] == 0
     assert isinstance(d["balance"], int)
-    assert world.balance(T, "ada")["safe_fmt"].startswith("2.50B")
+    assert world.balance(T, "ada")["vault_fmt"].startswith("2.50B")
     assert world.audit_conservation()["ok"]
 
 
@@ -301,7 +302,7 @@ def test_tenant_isolation_privacy_dispatch(world):
 
 
 def test_integrator_surface(world):
-    assert len(catalog_entries()) == len(control_entries()) == 19
+    assert len(catalog_entries()) == len(control_entries()) == 23
     cells = parity_cells()
     assert {c["surface"] for c in cells} == {
         "wa-whatsmeow", "wa-cloud", "telegram", "numbered"}

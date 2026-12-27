@@ -1,4 +1,4 @@
-"""Arena vaults department: bunker, safe, offshore wires.
+"""Arena vaults department: bunker, Personal Vault, offshore.
 
 Wave 29 (builder D).  Standalone beside the arena engine and
 the justice department (:mod:`.justice`, whose tenant store,
@@ -14,10 +14,18 @@ through the canonical group-economy ledger.
   admin/council, shelter expiry, and protection effects
   (``offline_shelter`` / ``raid_immune`` / ``heat_frozen``)
   the integrator enforces while a member is inside.
-* **Safe** — instant in-tenant vault: deposit/withdraw/wire
-  with tenant-configured flat + percentage fees, insured-cap
-  reporting, council/admin freeze (outbound only; deposits
-  always land).
+* **Personal Vault** — there is no safe.  The one personal
+  vault is the core bank vault ``bank:<member>`` on the
+  canonical ledger; ``arena_safe`` / plain ``safe`` / the old
+  ``safe_*`` button ids are aliases onto bank deposit/withdraw
+  (``amount|all|half|%``, no fee) and statement.  A legacy
+  treasury-backed claim in ``accounts[].safe`` migrates lazily
+  and deterministically into ``bank:<member>`` on first touch
+  (no fee, exactly-once); a treasury shortfall, a council/admin
+  freeze, or an active bank-deposit blacklist holds the claim
+  intact and named until it can land.  Council/admin freeze
+  (rail ``safe``) stops Personal Vault outbound moves and the
+  migration; deposits still land.
 * **Offshore** — tenant-configured jurisdictions (fictional
   defaults, admins replace them; nothing is hardcoded to a
   real country), deposit/withdraw/wire fees plus a
@@ -25,18 +33,24 @@ through the canonical group-economy ledger.
   cancellable pending wires, daily wire cap (0 = unlimited),
   and daily yield paid only from genuine treasury surplus.
 
-Accounting law: safe/offshore balances are *liabilities*
-backed by the group treasury.  A deposit pays ``amount + fee``
-into the treasury and books ``amount`` of liability (the fee
-is treasury surplus); a withdrawal grants ``amount - fee``
-and releases ``amount`` of liability.  ``reserve_report``
-shows liabilities vs treasury and the surplus/shortfall, and
-``reserve_requirement`` is the number an integrator must gate
-other treasury grants on.  If the treasury has been drained
-elsewhere, withdrawals/wires refuse with
+Accounting law: offshore balances and any not-yet-migrated
+legacy safe claim are *liabilities* backed by the group
+treasury; Personal Vault money is a real ``bank:<member>``
+ledger balance, counted once, never also as a vault liability.
+An offshore deposit pays ``amount + fee`` into the treasury
+and books ``amount`` of liability (the fee is treasury
+surplus); an offshore withdrawal grants ``amount - fee`` and
+releases ``amount`` of liability.  ``reserve_report`` shows
+liabilities (offshore + held legacy claims) vs treasury and
+the surplus/shortfall, and ``reserve_requirement`` is the
+number an integrator must gate other treasury grants on.  If
+the treasury has been drained elsewhere, offshore
+withdrawals/wires and the legacy migration refuse/hold with
 ``treasury_shortfall`` and the member's claim is preserved in
-full — a vault balance never evaporates because someone else
-spent the reserve.
+full — a claim never evaporates because someone else spent
+the reserve.  The legacy ``safe`` config section now only
+carries the wire-fee schedule and the insured-cap figure for
+held claims; Personal Vault deposit/withdraw charge no fee.
 
 Authority is the justice/tenancy law: group owner/admins
 configure and freeze; seated council members (read from the
@@ -54,6 +68,7 @@ model.  No network; fake transport only in tests.
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import math
 import re
@@ -61,7 +76,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from ..community.group_economy import GroupEconomy
+from ..community.group_economy import (
+    BankBlacklistedError, GroupEconomy)
 from .justice import (
     _a,
     _authority,
@@ -78,7 +94,11 @@ from .justice import (
 )
 
 __all__ = ["Vaults", "VAULT_MENUS", "DEFAULT_VAULT_CONFIG",
-           "fee_for", "SAFE_SHARES", "normalize_safe_share"]
+           "fee_for", "SAFE_SHARES", "normalize_safe_share",
+           "PERSONAL_VAULT_LABEL"]
+
+#: The one personal vault: core ``bank:<member>``.  No safe.
+PERSONAL_VAULT_LABEL = "Personal Vault"
 
 _MEMBER_ROLES = ("group_owner", "group_admin", "moderator",
                  "member")
@@ -142,7 +162,7 @@ _CONFIG_BOUNDS: dict[str, dict[str, tuple[float, float]]] = {
 VAULT_MENUS: dict[str, dict[str, Any]] = {
     "home": {"title": "🏦 Vaults & bunker", "actions": [
         _a("bunker", "🛡 Bunker / shelter"),
-        _a("safe", "🔐 Safe"),
+        _a("safe", "🏦 Personal Vault"),
         _a("offshore", "🌍 Offshore"),
         _a("wire_quote", "💸 Wire quote"),
         _a("statement", "🧾 Statement"),
@@ -165,9 +185,9 @@ def fee_for(amount: int, pct: float, flat: int) -> int:
                                      float(pct) / 100))
 
 
-#: Ìpamọ Safe share specs: a plain word moves a share of the
-#: Àpò Purse pocket (deposit) or of the locked balance
-#: (withdraw) without the member doing arithmetic.
+#: Personal Vault share specs (``safe`` alias): a plain word
+#: moves a share of the Àpò Purse pocket (deposit) or of the
+#: bank vault balance (withdraw) without arithmetic.
 SAFE_SHARES: dict[str, float] = {
     "all": 1.0, "half": 0.5,
     "25%": 0.25, "50%": 0.5, "75%": 0.75,
@@ -182,26 +202,14 @@ def normalize_safe_share(spec: Any) -> str:
     return text if text in SAFE_SHARES else ""
 
 
-def _max_affordable_deposit(wallet: int, pct: float,
-                            flat: int) -> int:
-    """Largest deposit whose amount + fee fits the pocket —
-    ``deposit all`` locks the maximum, never a guess that the
-    fee then refuses."""
-    wallet = int(wallet)
-    if wallet <= 0:
-        return 0
-    lo, hi = 0, wallet
-    while lo < hi:
-        mid = (lo + hi + 1) // 2
-        if mid + fee_for(mid, pct, flat) <= wallet:
-            lo = mid
-        else:
-            hi = mid - 1
-    return lo
 
 
 def _account() -> dict[str, Any]:
-    return {"safe": 0, "offshore": {}, "yield_owed": 0,
+    # "safe" is ONLY a legacy treasury-backed claim awaiting
+    # migration into bank:<member>; new money never lands here.
+    return {"safe": 0, "safe_migrated_total": 0,
+            "safe_migration": {},
+            "offshore": {}, "yield_owed": 0,
             "yield_at": 0.0,
             "frozen": {"safe": False, "offshore": False,
                        "reason": "", "by": ""},
@@ -213,7 +221,7 @@ def _account() -> dict[str, Any]:
 
 
 class Vaults(_TenantStore):
-    """Bunker + safe + offshore, per tenant."""
+    """Bunker + Personal Vault (bank) + offshore, per tenant."""
 
     _filename = "vaults.json"
     _defaults = DEFAULT_VAULT_CONFIG
@@ -352,11 +360,14 @@ class Vaults(_TenantStore):
                    (acct.get("offshore") or {}).values())
 
     def _book(self, acct: dict[str, Any], kind: str, amount: int,
-              fee: int, now: float, detail: str = "") -> None:
+              fee: int, now: float, detail: str = "",
+              bank_after: int | None = None) -> None:
         acct.setdefault("ledger", []).append({
             "seq": len(acct["ledger"]) + 1, "kind": kind,
             "amount": int(amount), "fee": int(fee), "at": now,
             "safe_after": int(acct["safe"]),
+            "legacy_claim_after": int(acct["safe"]),
+            "bank_after": bank_after,
             "offshore_after": self._offshore_total(acct),
             "detail": _clean_text(detail, 200)})
 
@@ -370,9 +381,164 @@ class Vaults(_TenantStore):
                       if w["status"] == "pending")
         owed = sum(int(a.get("yield_owed") or 0) for a in
                    state["accounts"].values())
-        return {"safe": safe, "offshore": offshore,
+        return {"safe": safe, "legacy_safe_claim": safe,
+                "offshore": offshore,
                 "pending_wires": pending, "yield_owed": owed,
                 "total": safe + offshore + pending + owed}
+
+    # ── legacy safe claim -> Personal Vault migration ────────
+    def _migration_hold(self, tenant: str, member: str,
+                        acct: dict[str, Any], claim: int,
+                        moment: float) -> dict[str, Any] | None:
+        """Named hold for a legacy claim, or None if it can land.
+        Frozen / shortfall / blacklist: claim intact, never a
+        partial or fee-shaved migration."""
+        if acct["frozen"].get("safe"):
+            return {"status": "held", "reason": "account_frozen",
+                    "amount": claim, "claim_held": claim,
+                    "fee": 0,
+                    "detail": "Personal Vault frozen by "
+                              "council/admin; legacy claim held "
+                              "intact until unfreeze",
+                    "freeze_reason": acct["frozen"].get("reason")}
+        active = self.economy.bank_blacklist(
+            tenant, member, now=moment)
+        if active is not None:
+            return {"status": "held",
+                    "reason": "bank_blacklisted",
+                    "amount": claim, "claim_held": claim,
+                    "fee": 0, "case_id": active["case_id"],
+                    "until": active["until"],
+                    "detail": "bank-deposit blacklist stands; "
+                              "legacy claim held intact until "
+                              "it lifts"}
+        treasury = self.economy.treasury_balance(tenant)
+        if treasury < claim:
+            return {"status": "held",
+                    "reason": "treasury_shortfall",
+                    "amount": claim, "claim_held": claim,
+                    "fee": 0, "treasury": treasury,
+                    "shortfall": claim - treasury,
+                    "detail": "reserve drained elsewhere; "
+                              "legacy claim held intact in "
+                              "full"}
+        return None
+
+    def _migrate_claim(self, tenant: str, member: str,
+                       acct: dict[str, Any],
+                       moment: float) -> dict[str, Any]:
+        """Lazy deterministic migration inside a vault
+        transaction: treasury -> bank:<member>, no fee,
+        exactly-once.  The economy op_id derives from the
+        claim identity (amount + ledger length + already
+        migrated total), so a crash between the ledger leg and
+        the vaults.json save replays the receipt instead of
+        paying twice, and a later new claim never collides
+        with an old receipt."""
+        claim = int(acct.get("safe") or 0)
+        if claim <= 0:
+            return {"status": "none", "amount": 0,
+                    "claim_held": 0, "fee": 0}
+        digest = hashlib.sha256(
+            f"{tenant}\x00{member}\x00{claim}\x00"
+            f"{len(acct.get('ledger') or [])}\x00"
+            f"{int(acct.get('safe_migrated_total') or 0)}"
+            .encode()).hexdigest()[:24]
+        op_id = f"vault-safe-migrate:{digest}"
+        # Receipt first: a crash after the ledger leg but
+        # before the vaults.json save must replay, never be
+        # re-held by a treasury/blacklist/freeze state that
+        # changed after the money already landed in bank.
+        already = self.economy.receipt_exists(
+            tenant, op_id, 2)
+        if not already:
+            hold = self._migration_hold(tenant, member, acct,
+                                        claim, moment)
+            if hold is not None:
+                acct["safe_migration"] = {
+                    "status": "held", "reason": hold["reason"],
+                    "amount": claim, "at": moment}
+                return hold
+        try:
+            moved = already or \
+                self.economy.treasury_to_bank_vault(
+                    tenant, member, claim, now=moment,
+                    op_id=op_id)
+        except BankBlacklistedError as exc:
+            hold = {"status": "held",
+                    "reason": "bank_blacklisted",
+                    "amount": claim, "claim_held": claim,
+                    "fee": 0, "case_id": exc.case_id,
+                    "until": exc.until,
+                    "detail": "bank-deposit blacklist stands; "
+                              "legacy claim held intact"}
+            acct["safe_migration"] = {
+                "status": "held", "reason": hold["reason"],
+                "amount": claim, "at": moment}
+            return hold
+        if not moved:
+            hold = self._migration_hold(tenant, member, acct,
+                                        claim, moment) or {
+                "status": "held", "reason": "treasury_shortfall",
+                "amount": claim, "claim_held": claim, "fee": 0,
+                "detail": "reserve cannot cover the legacy "
+                          "claim; held intact in full"}
+            acct["safe_migration"] = {
+                "status": "held", "reason": hold["reason"],
+                "amount": claim, "at": moment}
+            return hold
+        acct["safe"] = 0
+        acct["safe_migrated_total"] = int(
+            acct.get("safe_migrated_total") or 0) + claim
+        acct["safe_migration"] = {
+            "status": "migrated", "amount": claim,
+            "at": moment, "op_id": op_id}
+        bank = self.economy.bank_balance(tenant, member)
+        self._book(acct, "safe_migration", claim, 0, moment,
+                   "legacy safe claim -> Personal Vault "
+                   "bank vault (no fee)", bank_after=bank)
+        return {"status": "migrated", "amount": claim,
+                "claim_held": 0, "fee": 0, "op_id": op_id,
+                "bank": bank}
+
+    def migrate_legacy_safe(self, tenant: str, member: str, *,
+                            now: float | None = None
+                            ) -> dict[str, Any]:
+        """Public lazy migration touch: migrate this member's
+        legacy claim if one exists; a held claim is returned
+        named, intact.  No claim = no write."""
+        key = _member_key(member)
+        if not key:
+            return {"ok": False, "reason": "bad_member",
+                    "migration": {"status": "none", "amount": 0,
+                                  "claim_held": 0, "fee": 0}}
+        peek = self._read(tenant, now, lambda st, c, n: {
+            "claim": int((st["accounts"].get(key) or {})
+                         .get("safe") or 0)})
+        if not peek.get("claim"):
+            return {"ok": True, "member": key,
+                    "bank": self.economy.bank_balance(tenant, key),
+                    "legacy_safe_claim": 0,
+                    "migration": {"status": "none", "amount": 0,
+                                  "claim_held": 0, "fee": 0}}
+
+        def fn(state, cfg, moment, base_op):
+            acct = self._acct(state, key)
+            migration = self._migrate_claim(
+                tenant, key, acct, moment)
+            return {"member": key, "migration": migration,
+                    "bank": self.economy.bank_balance(
+                        tenant, key),
+                    "legacy_safe_claim": int(acct["safe"]),
+                    "_audit": ("safe_migration",
+                               f"member={key} "
+                               f"status={migration['status']} "
+                               f"amount={migration['amount']} "
+                               f"reason="
+                               f"{migration.get('reason', '')}")
+                    if migration["status"] != "none" else None}
+        return self._run(tenant, "safe_migration", key, "", now,
+                         _fp("safe_migration", key), fn)
 
     def reserve_requirement(self, tenant: str) -> int:
         """Treasury sparks that must stay reserved for vault
@@ -410,14 +576,27 @@ class Vaults(_TenantStore):
 
     def balances(self, tenant: str, member: str, *,
                  now: float | None = None) -> dict[str, Any]:
+        """Personal Vault (bank) + offshore + bunker balances.
+
+        Lazy touch: a legacy safe claim migrates into
+        ``bank:<member>`` first (or is returned held, named).
+        ``safe``/``locked`` are alias reads of the bank vault
+        balance — the same money, counted once; the unmigrated
+        claim rides separately as ``legacy_safe_claim``."""
         key = _member_key(member)
+        migration = self.migrate_legacy_safe(
+            tenant, key, now=now).get("migration") or {}
 
         def fn(state, cfg, moment):
             _require_key(key)
             acct = self._acct(state, key)
             pocket = self.economy.balance(tenant, key)
-            return {"member": key, "safe": int(acct["safe"]),
-                    "locked": int(acct["safe"]),
+            bank = self.economy.bank_balance(tenant, key)
+            return {"member": key, "bank": bank,
+                    "personal_vault": bank,
+                    "safe": bank, "locked": bank,
+                    "legacy_safe_claim": int(acct["safe"]),
+                    "migration": migration,
                     "offshore": dict(acct["offshore"]),
                     "offshore_total": self._offshore_total(acct),
                     "yield_owed": int(acct["yield_owed"]),
@@ -428,11 +607,45 @@ class Vaults(_TenantStore):
                     ["jurisdictions"]}
         return self._read(tenant, now, fn)
 
+    def balance_snapshot(self, tenant: str, member: str, *,
+                         now: float | None = None
+                         ) -> dict[str, Any]:
+        """ONE canonical balance read for every bank door.
+
+        ``bank`` / ``personal_vault`` / ``safe`` / ``locked``
+        are alias reads of the single ``bank:<member>``
+        balance, counted ONCE in ``total``; ``wallet`` /
+        ``pocket`` are the single pocket balance.  Every
+        surface (vault, safe alias, deposit, treasury card)
+        reads this snapshot instead of re-deriving its own
+        view, so no door can double-count the vault or
+        disagree with another.  A held legacy claim rides
+        separately, never folded into the total silently."""
+        bal = self.balances(tenant, member, now=now)
+        if not bal.get("ok", True):
+            return bal
+        pocket = int(bal.get("pocket") or 0)
+        bank = int(bal.get("bank") or 0)
+        offshore = int(bal.get("offshore_total") or 0)
+        return {"ok": True, "member": bal.get("member"),
+                "pocket": pocket, "wallet": pocket,
+                "bank": bank, "personal_vault": bank,
+                "safe": bank, "locked": bank,
+                "offshore_total": offshore,
+                "legacy_safe_claim": int(
+                    bal.get("legacy_safe_claim") or 0),
+                "migration": bal.get("migration"),
+                "total": pocket + bank + offshore}
+
     def statement(self, tenant: str, actor: str, role: str, *,
                   member: str = "", limit: int = 50,
                   now: float | None = None) -> dict[str, Any]:
         actor_key = _member_key(actor)
         member_key = _member_key(member) if member else ""
+        # lazy migration touch for the scoped member
+        migration = self.migrate_legacy_safe(
+            tenant, member_key or actor_key, now=now
+        ).get("migration") or {}
 
         def fn(state, cfg, moment):
             _require_key(actor_key, "actor")
@@ -451,14 +664,17 @@ class Vaults(_TenantStore):
             acct = self._acct(state, scope)
             rows = acct["ledger"][-max(1, int(limit)):]
             pocket = self.economy.balance(tenant, scope)
+            bank = self.economy.bank_balance(tenant, scope)
             return {"member": scope, "entries": copy.deepcopy(rows),
-                    "safe": int(acct["safe"]),
-                    "locked": int(acct["safe"]),
+                    "bank": bank, "personal_vault": bank,
+                    "safe": bank, "locked": bank,
+                    "legacy_safe_claim": int(acct["safe"]),
+                    "migration": migration,
                     "wallet": pocket, "pocket": pocket,
                     "offshore_total": self._offshore_total(acct)}
         return self._read(tenant, now, fn)
 
-    # ── safe / offshore deposit & withdraw ───────────────────
+    # ── Personal Vault (bank) / offshore deposit & withdraw ───────────────────
     def _jurisdiction(self, cfg: dict[str, Any],
                       jurisdiction: str) -> dict[str, Any]:
         for entry in cfg["offshore"]["jurisdictions"]:
@@ -469,70 +685,141 @@ class Vaults(_TenantStore):
                       known=[e["id"] for e in cfg["offshore"]
                              ["jurisdictions"]])
 
-    def _deposit(self, tenant: str, member: str, role: str,
-                 amount: int, rail: str, jurisdiction: str,
-                 now: float | None, op_id: str,
-                 spec: str = "") -> dict[str, Any]:
+    def _bank_deposit(self, tenant: str, member: str, role: str,
+                      amount: int, now: float | None,
+                      op_id: str, spec: str = ""
+                      ) -> dict[str, Any]:
+        """Pocket -> Personal Vault ``bank:<member>``, no fee.
+
+        ``safe`` alias entry point.  Share words resolve inside
+        the transaction (receipt replay never re-resolves
+        ``all`` against an emptied pocket); ``all`` is the
+        whole pocket, exact.  A bank-deposit blacklist refuses
+        named and moves nothing."""
         member_key = _member_key(member)
-        op = f"{rail}_deposit"
         share = normalize_safe_share(spec) if spec else ""
 
         def fn(state, cfg, moment, base_op):
             _require_key(member_key)
             _require_role(role, _MEMBER_ROLES, "depositing")
-            conf = cfg[rail]
+            acct = self._acct(state, member_key)
+            migration = self._migrate_claim(
+                tenant, member_key, acct, moment)
             pocket_before = self.economy.balance(
                 tenant, member_key)
             if share:
-                # Resolve INSIDE the vault transaction, after
-                # the op_id receipt check in _run: a redelivery
-                # replays the stored receipt (fingerprint is
-                # the share word), it never re-resolves "all"
-                # against the already-emptied pocket.
-                cap = _max_affordable_deposit(
-                    pocket_before, conf["deposit_fee_pct"],
-                    conf["deposit_flat"])
-                amount_i = cap if share == "all" else min(
-                    int(pocket_before * SAFE_SHARES[share]), cap)
+                amount_i = pocket_before if share == "all" \
+                    else int(pocket_before * SAFE_SHARES[share])
                 if amount_i <= 0:
                     raise _Refuse(
                         "funds", spec=share, amount=0,
                         wallet=pocket_before, pocket=pocket_before,
+                        migration=migration,
+                        legacy_safe_claim=int(acct["safe"]),
                         detail="nothing in the Àpò pocket to "
-                               "lock away yet")
+                               "deposit yet")
             else:
                 amount_i = int(amount)
                 if amount_i <= 0:
                     raise _Refuse("bad_amount", amount=amount_i)
+            try:
+                moved = self.economy.bank_deposit(
+                    tenant, member_key, amount_i, now=moment,
+                    op_id=base_op + ":deposit")
+            except BankBlacklistedError as exc:
+                raise _Refuse(
+                    "bank_blacklisted", amount=amount_i,
+                    case_id=exc.case_id, until=exc.until,
+                    migration=migration,
+                    legacy_safe_claim=int(acct["safe"]),
+                    detail="bank deposits are blacklisted "
+                           f"under case {exc.case_id} until "
+                           f"{exc.until}; nothing moved, any "
+                           "legacy claim held intact") from exc
+            if not moved:
+                raise _Refuse(
+                    "funds", amount=amount_i, fee=0,
+                    wallet=self.economy.balance(
+                        tenant, member_key),
+                    migration=migration,
+                    legacy_safe_claim=int(acct["safe"]))
+            bank = self.economy.bank_balance(tenant, member_key)
+            self._book(acct, "safe_deposit", amount_i, 0, moment,
+                       "personal_vault bank deposit",
+                       bank_after=bank)
+            pocket_left = pocket_before - amount_i
+            return {"member": member_key, "rail": "bank",
+                    "rail_alias": "safe", "jurisdiction": None,
+                    "spec": share or None,
+                    "deposited": amount_i, "fee": 0,
+                    "bank": bank, "personal_vault": bank,
+                    "safe": bank, "locked": bank,
+                    "legacy_safe_claim": int(acct["safe"]),
+                    "migration": migration,
+                    "pocket_before": pocket_before,
+                    "pocket": pocket_left,
+                    "pocket_left": pocket_left,
+                    "wallet": pocket_left,
+                    "offshore_total": self._offshore_total(acct),
+                    "_audit": ("safe_deposit",
+                               f"member={member_key} "
+                               f"amount={amount_i} fee=0 "
+                               f"dest=bank:{member_key}")}
+        return self._run(
+            tenant, "safe_deposit", member_key, op_id, now,
+            _fp("safe_deposit", member_key,
+                f"share:{share}" if share else amount, ""),
+            fn)
+
+    def _deposit(self, tenant: str, member: str, role: str,
+                 amount: int, rail: str, jurisdiction: str,
+                 now: float | None, op_id: str,
+                 spec: str = "") -> dict[str, Any]:
+        if rail in ("safe", "bank"):
+            return self._bank_deposit(tenant, member, role,
+                                      amount, now, op_id,
+                                      spec=spec)
+        member_key = _member_key(member)
+        op = f"{rail}_deposit"
+
+        def fn(state, cfg, moment, base_op):
+            _require_key(member_key)
+            _require_role(role, _MEMBER_ROLES, "depositing")
+            acct = self._acct(state, member_key)
+            migration = self._migrate_claim(
+                tenant, member_key, acct, moment)
+            conf = cfg[rail]
+            pocket_before = self.economy.balance(
+                tenant, member_key)
+            amount_i = int(amount)
+            if amount_i <= 0:
+                raise _Refuse("bad_amount", amount=amount_i)
             fee = fee_for(amount_i, conf["deposit_fee_pct"],
                           conf["deposit_flat"])
-            jur = None
-            if rail == "offshore":
-                jur = self._jurisdiction(cfg, jurisdiction)
-                fee += fee_for(amount_i, jur["surcharge_pct"], 0)
+            jur = self._jurisdiction(cfg, jurisdiction)
+            fee += fee_for(amount_i, jur["surcharge_pct"], 0)
             if not self._pay_treasury(tenant, member_key,
                                       amount_i + fee, moment,
                                       base_op + ":deposit"):
                 raise _Refuse("funds", amount=amount_i, fee=fee,
                               wallet=self.economy.balance(
                                   tenant, member_key))
-            acct = self._acct(state, member_key)
-            if rail == "safe":
-                acct["safe"] = int(acct["safe"]) + amount_i
-            else:
-                acct["offshore"][jur["id"]] = int(
-                    acct["offshore"].get(jur["id"]) or 0) + amount_i
-                if not acct["yield_at"]:
-                    acct["yield_at"] = moment
+            acct["offshore"][jur["id"]] = int(
+                acct["offshore"].get(jur["id"]) or 0) + amount_i
+            if not acct["yield_at"]:
+                acct["yield_at"] = moment
+            bank = self.economy.bank_balance(tenant, member_key)
             self._book(acct, op, amount_i, fee, moment,
-                       jurisdiction)
+                       jurisdiction, bank_after=bank)
             pocket_left = pocket_before - amount_i - fee
             return {"member": member_key, "rail": rail,
                     "jurisdiction": jurisdiction or None,
-                    "spec": share or None,
+                    "spec": None,
                     "deposited": amount_i, "fee": fee,
-                    "safe": int(acct["safe"]),
-                    "locked": int(acct["safe"]),
+                    "bank": bank, "personal_vault": bank,
+                    "safe": bank, "locked": bank,
+                    "legacy_safe_claim": int(acct["safe"]),
+                    "migration": migration,
                     "pocket_before": pocket_before,
                     "pocket": pocket_left,
                     "pocket_left": pocket_left,
@@ -542,29 +829,35 @@ class Vaults(_TenantStore):
                                    f"amount={amount_i} fee={fee}")}
         return self._run(
             tenant, op, member_key, op_id, now,
-            _fp(op, member_key,
-                f"share:{share}" if share else amount,
-                jurisdiction),
-            fn)
+            _fp(op, member_key, amount, jurisdiction), fn)
+
+    # Personal Vault names; safe_* are kept aliases (ids and
+    # callers working), all landing in bank:<member>, no fee.
+    def personal_vault_deposit(self, tenant: str, member: str,
+                               role: str, amount: int, *,
+                               now: float | None = None,
+                               op_id: str = "") -> dict[str, Any]:
+        return self._bank_deposit(tenant, member, role, amount,
+                                  now, op_id)
 
     def safe_deposit(self, tenant: str, member: str, role: str,
                      amount: int, *, now: float | None = None,
                      op_id: str = "") -> dict[str, Any]:
-        return self._deposit(tenant, member, role, amount, "safe",
-                             "", now, op_id)
+        return self._bank_deposit(tenant, member, role, amount,
+                                  now, op_id)
 
     def safe_deposit_share(self, tenant: str, member: str,
                            role: str, spec: str, *,
                            now: float | None = None,
                            op_id: str = "") -> dict[str, Any]:
-        """Deposit ``all|half|25%|50%|75%`` of the Àpò pocket.
-        ``all`` locks the maximum left after the deposit fee."""
+        """Deposit ``all|half|25%|50%|75%`` of the Àpò pocket
+        into the Personal Vault; ``all`` is exact, no fee."""
         share = normalize_safe_share(spec)
         if not share:
             return {"ok": False, "reason": "bad_amount",
                     "spec": str(spec or "")}
-        return self._deposit(tenant, member, role, 0, "safe",
-                             "", now, op_id, spec=share)
+        return self._bank_deposit(tenant, member, role, 0, now,
+                                  op_id, spec=share)
 
     def offshore_deposit(self, tenant: str, member: str,
                          role: str, amount: int,
@@ -574,13 +867,111 @@ class Vaults(_TenantStore):
         return self._deposit(tenant, member, role, amount,
                              "offshore", jurisdiction, now, op_id)
 
+    def _bank_withdraw(self, tenant: str, member: str, role: str,
+                       amount: int, now: float | None,
+                       op_id: str, spec: str = ""
+                       ) -> dict[str, Any]:
+        """Personal Vault ``bank:<member>`` -> pocket, no fee.
+        Frozen (rail ``safe``) stops outbound; a held legacy
+        claim is not withdrawable until it migrates — named,
+        intact, never silently netted."""
+        member_key = _member_key(member)
+        share = normalize_safe_share(spec) if spec else ""
+
+        def fn(state, cfg, moment, base_op):
+            _require_key(member_key)
+            _require_role(role, _MEMBER_ROLES, "withdrawing")
+            acct = self._acct(state, member_key)
+            if acct["frozen"].get("safe"):
+                claim = int(acct["safe"])
+                raise _Refuse(
+                    "account_frozen", rail="safe",
+                    freeze_reason=acct["frozen"].get("reason"),
+                    legacy_safe_claim=claim,
+                    migration={"status": "held",
+                               "reason": "account_frozen",
+                               "amount": claim,
+                               "claim_held": claim, "fee": 0}
+                    if claim else {"status": "none",
+                                   "amount": 0,
+                                   "claim_held": 0, "fee": 0},
+                    detail="Personal Vault frozen by "
+                           "council/admin; balance and any "
+                           "legacy claim held intact")
+            migration = self._migrate_claim(
+                tenant, member_key, acct, moment)
+            available = self.economy.bank_balance(
+                tenant, member_key)
+            if share:
+                amount_i = available if share == "all" else int(
+                    available * SAFE_SHARES[share])
+                if amount_i <= 0:
+                    held = int(acct["safe"])
+                    raise _Refuse(
+                        "migration_held" if held
+                        else "insufficient_vault",
+                        spec=share, available=available,
+                        rail="bank", migration=migration,
+                        legacy_safe_claim=held,
+                        detail=("legacy claim held intact "
+                                f"({migration.get('reason')}); "
+                                "nothing in the Personal "
+                                "Vault to withdraw yet")
+                        if held else
+                        "nothing in the Personal Vault "
+                        "to withdraw yet")
+            else:
+                amount_i = int(amount)
+                if amount_i <= 0:
+                    raise _Refuse("bad_amount", amount=amount_i)
+            if amount_i > available:
+                raise _Refuse(
+                    "insufficient_vault", available=available,
+                    rail="bank", migration=migration,
+                    legacy_safe_claim=int(acct["safe"]))
+            if not self.economy.bank_withdraw(
+                    tenant, member_key, amount_i, now=moment,
+                    op_id=base_op + ":withdraw"):
+                raise _Refuse(
+                    "insufficient_vault", available=available,
+                    rail="bank", migration=migration,
+                    legacy_safe_claim=int(acct["safe"]))
+            bank = self.economy.bank_balance(tenant, member_key)
+            self._book(acct, "safe_withdraw", -amount_i, 0,
+                       moment, "personal_vault bank withdraw",
+                       bank_after=bank)
+            pocket = self.economy.balance(tenant, member_key)
+            return {"member": member_key, "rail": "bank",
+                    "rail_alias": "safe", "jurisdiction": None,
+                    "spec": share or None,
+                    "withdrawn": amount_i, "fee": 0,
+                    "net": amount_i,
+                    "bank": bank, "personal_vault": bank,
+                    "safe": bank, "locked": bank,
+                    "legacy_safe_claim": int(acct["safe"]),
+                    "migration": migration,
+                    "pocket": pocket, "wallet": pocket,
+                    "offshore_total": self._offshore_total(acct),
+                    "_audit": ("safe_withdraw",
+                               f"member={member_key} "
+                               f"amount={amount_i} fee=0 "
+                               f"src=bank:{member_key}")}
+        return self._run(
+            tenant, "safe_withdraw", member_key, op_id, now,
+            _fp("safe_withdraw", member_key,
+                f"share:{share}" if share else amount, ""),
+            fn)
+
     def _withdraw(self, tenant: str, member: str, role: str,
                   amount: int, rail: str, jurisdiction: str,
                   now: float | None, op_id: str,
                   spec: str = "") -> dict[str, Any]:
+        if rail in ("safe", "bank"):
+            return self._bank_withdraw(tenant, member, role,
+                                       amount, now, op_id,
+                                       spec=spec)
         member_key = _member_key(member)
         op = f"{rail}_withdraw"
-        share = normalize_safe_share(spec) if spec else ""
 
         def fn(state, cfg, moment, base_op):
             _require_key(member_key)
@@ -590,51 +981,33 @@ class Vaults(_TenantStore):
                 raise _Refuse("account_frozen", rail=rail,
                               freeze_reason=acct["frozen"].get(
                                   "reason"))
-            jur = None
-            if rail == "safe":
-                available = int(acct["safe"])
+            migration = self._migrate_claim(
+                tenant, member_key, acct, moment)
+            if jurisdiction:
+                jur = self._jurisdiction(cfg, jurisdiction)
+            elif acct["offshore"]:
+                jid = max(acct["offshore"],
+                          key=lambda j: acct["offshore"][j])
+                jur = self._jurisdiction(cfg, jid)
             else:
-                if jurisdiction:
-                    jur = self._jurisdiction(cfg, jurisdiction)
-                elif acct["offshore"]:
-                    jid = max(acct["offshore"],
-                              key=lambda j: acct["offshore"][j])
-                    jur = self._jurisdiction(cfg, jid)
-                else:
-                    raise _Refuse("insufficient_vault",
-                                  available=0)
-                available = int(acct["offshore"].get(jur["id"])
-                                or 0)
-            if share:
-                # Resolved inside the transaction (see
-                # _deposit): replay dedupes on the share word,
-                # ``all`` is the exact locked balance.
-                amount_i = available if share == "all" else int(
-                    available * SAFE_SHARES[share])
-                if amount_i <= 0:
-                    raise _Refuse(
-                        "insufficient_vault", spec=share,
-                        available=available, rail=rail,
-                        detail="nothing locked in Ìpamọ Safe "
-                               "to withdraw yet")
-            else:
-                amount_i = int(amount)
-                if amount_i <= 0:
-                    raise _Refuse("bad_amount", amount=amount_i)
+                raise _Refuse("insufficient_vault",
+                              available=0)
+            available = int(acct["offshore"].get(jur["id"])
+                            or 0)
+            amount_i = int(amount)
+            if amount_i <= 0:
+                raise _Refuse("bad_amount", amount=amount_i)
             if amount_i > available:
                 raise _Refuse("insufficient_vault",
                               available=available, rail=rail)
             conf = cfg[rail]
             fee = fee_for(amount_i, conf["withdraw_fee_pct"],
                           conf["withdraw_flat"])
-            if jur is not None:
-                fee += fee_for(amount_i, jur["surcharge_pct"], 0)
+            fee += fee_for(amount_i, jur["surcharge_pct"], 0)
             if fee >= amount_i:
                 raise _Refuse("fee_exceeds_amount", fee=fee,
                               amount=amount_i)
             net = amount_i - fee
-            # money leg first: a drained reserve refuses here
-            # and the liability below is never touched.
             if not self._grant_treasury(tenant, member_key, net,
                                         f"{rail} withdrawal",
                                         moment,
@@ -642,49 +1015,54 @@ class Vaults(_TenantStore):
                 raise _Refuse(
                     "treasury_shortfall", net=net,
                     detail="reserve drained elsewhere; your "
-                           "vault claim is preserved in full")
-            if rail == "safe":
-                acct["safe"] = int(acct["safe"]) - amount_i
-            else:
-                acct["offshore"][jur["id"]] = available - amount_i
+                           "offshore claim is preserved in "
+                           "full")
+            acct["offshore"][jur["id"]] = available - amount_i
+            bank = self.economy.bank_balance(tenant, member_key)
             self._book(acct, op, -amount_i, fee, moment,
-                       jurisdiction)
+                       jurisdiction, bank_after=bank)
             pocket = self.economy.balance(tenant, member_key)
             return {"member": member_key, "rail": rail,
-                    "jurisdiction": (jur or {}).get("id"),
-                    "spec": share or None,
+                    "jurisdiction": jur.get("id"),
+                    "spec": None,
                     "withdrawn": amount_i, "fee": fee, "net": net,
-                    "safe": int(acct["safe"]),
-                    "locked": int(acct["safe"]),
+                    "bank": bank, "personal_vault": bank,
+                    "safe": bank, "locked": bank,
+                    "legacy_safe_claim": int(acct["safe"]),
+                    "migration": migration,
                     "pocket": pocket, "wallet": pocket,
                     "offshore_total": self._offshore_total(acct),
                     "_audit": (op, f"member={member_key} "
                                    f"amount={amount_i} fee={fee}")}
         return self._run(
             tenant, op, member_key, op_id, now,
-            _fp(op, member_key,
-                f"share:{share}" if share else amount,
-                jurisdiction),
-            fn)
+            _fp(op, member_key, amount, jurisdiction), fn)
+
+    def personal_vault_withdraw(self, tenant: str, member: str,
+                                role: str, amount: int, *,
+                                now: float | None = None,
+                                op_id: str = "") -> dict[str, Any]:
+        return self._bank_withdraw(tenant, member, role, amount,
+                                   now, op_id)
 
     def safe_withdraw(self, tenant: str, member: str, role: str,
                       amount: int, *, now: float | None = None,
                       op_id: str = "") -> dict[str, Any]:
-        return self._withdraw(tenant, member, role, amount, "safe",
-                              "", now, op_id)
+        return self._bank_withdraw(tenant, member, role, amount,
+                                   now, op_id)
 
     def safe_withdraw_share(self, tenant: str, member: str,
                             role: str, spec: str, *,
                             now: float | None = None,
                             op_id: str = "") -> dict[str, Any]:
-        """Withdraw ``all|half|25%|50%|75%`` of the locked
-        balance; ``all`` is exact, fee disclosed in the reply."""
+        """Withdraw ``all|half|25%|50%|75%`` of the Personal
+        Vault bank balance; ``all`` is exact, no fee."""
         share = normalize_safe_share(spec)
         if not share:
             return {"ok": False, "reason": "bad_amount",
                     "spec": str(spec or "")}
-        return self._withdraw(tenant, member, role, 0, "safe",
-                              "", now, op_id, spec=share)
+        return self._bank_withdraw(tenant, member, role, 0, now,
+                                   op_id, spec=share)
 
     def offshore_withdraw(self, tenant: str, member: str,
                           role: str, amount: int,
@@ -717,6 +1095,8 @@ class Vaults(_TenantStore):
                     op_id: str) -> dict[str, Any]:
         actor_key, target_key = _member_key(actor), \
             _member_key(target)
+        if rail == "bank":
+            rail = "safe"  # Personal Vault outbound freeze
         op = "freeze" if frozen else "unfreeze"
 
         def fn(state, cfg, moment, base_op):
@@ -738,7 +1118,8 @@ class Vaults(_TenantStore):
                     "frozen": copy.deepcopy(acct["frozen"]),
                     "notify": [_notify(
                         target_key, f"arena_vault_{op}",
-                        f"🏦 Your vault ({rail}) was "
+                        f"🏦 Your "
+                        f"{'Personal Vault' if rail in ('safe', 'all') else rail} was "
                         f"{'frozen' if frozen else 'unfrozen'}"
                         + (f": {reason}" if reason else "."),
                         f"vault:{op}:{target_key}:{base_op}")],
@@ -747,32 +1128,56 @@ class Vaults(_TenantStore):
         return self._run(tenant, op, actor_key, op_id, now,
                          _fp(op, actor_key, target_key, rail), fn)
 
-    # ── wires (safe instant, offshore delayed) ───────────────
+    # ── wires (Personal Vault instant, offshore delayed) ─────
+    @staticmethod
+    def _norm_rail(rail: str) -> str:
+        return "bank" if str(rail or "").lower() in (
+            "safe", "bank", "vault", "personal_vault") \
+            else str(rail or "").lower()
+
+    @staticmethod
+    def _norm_dest(dest: str) -> str:
+        # dest "safe" reroutes to the recipient's Personal
+        # Vault bank:<member>; no safe liability is ever booked.
+        return "bank" if str(dest or "").lower() in (
+            "safe", "bank", "vault", "personal_vault") \
+            else str(dest or "").lower()
+
     def _wire_quote(self, cfg: dict[str, Any], amount: int,
                     rail: str, jurisdiction: str,
                     dest: str) -> dict[str, Any]:
-        if rail not in ("safe", "offshore"):
+        rail_n = self._norm_rail(rail)
+        dest_n = self._norm_dest(dest)
+        if rail_n not in ("bank", "offshore"):
             raise _Refuse("bad_rail", rail=rail)
-        if dest not in ("wallet", "safe", "offshore"):
+        if dest_n not in ("wallet", "bank", "offshore"):
             raise _Refuse("bad_dest", dest=dest)
         amount_i = int(amount)
         if amount_i <= 0:
             raise _Refuse("bad_amount", amount=amount_i)
-        conf = cfg[rail]
+        # bank rail keeps the legacy "safe" wire-fee schedule
+        conf = cfg["safe" if rail_n == "bank" else rail_n]
         fee = fee_for(amount_i, conf["wire_fee_pct"],
                       conf["wire_flat"])
         jur = None
         delay_h = 0.0
-        if rail == "offshore":
+        if rail_n == "offshore":
             jur = self._jurisdiction(cfg, jurisdiction)
             fee += fee_for(amount_i, jur["surcharge_pct"], 0)
             delay_h = float(jur["delay_hours"])
-        if dest == "offshore" and rail == "safe":
+        if dest_n == "offshore" and rail_n == "bank":
             raise _Refuse("bad_dest",
-                          detail="safe wires settle to wallet/"
-                                 "safe; use the offshore rail "
-                                 "for offshore destinations")
-        return {"rail": rail, "dest": dest, "amount": amount_i,
+                          detail="Personal Vault wires settle "
+                                 "to wallet/bank; use the "
+                                 "offshore rail for offshore "
+                                 "destinations")
+        return {"rail": rail_n,
+                "rail_alias": "safe" if rail_n == "bank"
+                else None,
+                "dest": dest_n,
+                "dest_alias": "safe" if dest_n == "bank"
+                and str(dest).lower() == "safe" else None,
+                "amount": amount_i,
                 "fee": fee, "total_debit": amount_i + fee,
                 "net": amount_i,
                 "jurisdiction": (jur or {}).get("id"),
@@ -789,6 +1194,8 @@ class Vaults(_TenantStore):
                    now: float | None = None) -> dict[str, Any]:
         sender_key, recipient_key = _member_key(sender), \
             _member_key(recipient)
+        migration = self.migrate_legacy_safe(
+            tenant, sender_key, now=now).get("migration") or {}
 
         def fn(state, cfg, moment):
             _require_key(sender_key, "sender")
@@ -796,14 +1203,20 @@ class Vaults(_TenantStore):
             quote = self._wire_quote(cfg, amount, rail,
                                      jurisdiction, dest)
             acct = self._acct(state, sender_key)
-            available = int(acct["safe"]) if rail == "safe" \
+            available = self.economy.bank_balance(
+                tenant, sender_key) \
+                if quote["rail"] == "bank" \
                 else int(acct["offshore"].get(
                     quote["jurisdiction"]) or 0)
             quote.update({
                 "sender": sender_key, "recipient": recipient_key,
                 "available": available,
                 "sufficient": available >= quote["total_debit"],
-                "frozen": bool(acct["frozen"].get(rail)),
+                "frozen": bool(acct["frozen"].get(
+                    "safe" if quote["rail"] == "bank"
+                    else quote["rail"])),
+                "legacy_safe_claim": int(acct["safe"]),
+                "migration": migration,
                 "settle_at": moment + quote["delay_hours"] * 3600})
             return {"quote": quote}
         return self._read(tenant, now, fn)
@@ -814,16 +1227,19 @@ class Vaults(_TenantStore):
              expected_fee: int | None = None,
              now: float | None = None,
              op_id: str = "") -> dict[str, Any]:
-        """Wire vault money to another member.
+        """Wire money to another member.
 
         ``amount`` is what the recipient receives; the fee is
-        debited on top.  Safe wires settle instantly (wallet
-        grant or safe credit).  Offshore wires book a pending
-        wire that ``advance`` settles after the jurisdiction
-        delay — cancellable until then, fee refunded on cancel.
-        ``expected_fee`` pins a prior quote: if fees changed
-        since the quote, the wire refuses instead of silently
-        charging the new schedule."""
+        debited on top.  Rail ``safe``/``bank`` is the sender's
+        Personal Vault ``bank:<sender>`` and settles instantly
+        (recipient wallet, or recipient Personal Vault when
+        dest is ``safe``/``bank`` — dest ``safe`` reroutes to
+        bank, never a safe liability).  Offshore wires book a
+        pending wire that ``advance`` settles after the
+        jurisdiction delay — cancellable until then, fee
+        refunded on cancel.  ``expected_fee`` pins a prior
+        quote: if fees changed since the quote, the wire
+        refuses instead of silently charging the new schedule."""
         sender_key, recipient_key = _member_key(sender), \
             _member_key(recipient)
 
@@ -841,11 +1257,18 @@ class Vaults(_TenantStore):
                               expected_fee=int(expected_fee),
                               fee=quote["fee"])
             acct = self._acct(state, sender_key)
-            if acct["frozen"].get(rail):
-                raise _Refuse("account_frozen", rail=rail)
+            freeze_rail = "safe" if quote["rail"] == "bank" \
+                else quote["rail"]
+            if acct["frozen"].get(freeze_rail):
+                raise _Refuse("account_frozen",
+                              rail=freeze_rail,
+                              legacy_safe_claim=int(acct["safe"]))
+            migration = self._migrate_claim(
+                tenant, sender_key, acct, moment)
             total = quote["total_debit"]
-            if rail == "safe":
-                available = int(acct["safe"])
+            if quote["rail"] == "bank":
+                available = self.economy.bank_balance(
+                    tenant, sender_key)
             else:
                 available = int(acct["offshore"].get(
                     quote["jurisdiction"]) or 0)
@@ -867,24 +1290,62 @@ class Vaults(_TenantStore):
             if total > available:
                 raise _Refuse("insufficient_vault",
                               available=available,
-                              total_debit=total)
+                              total_debit=total,
+                              migration=migration,
+                              legacy_safe_claim=int(acct["safe"]))
+            if quote["dest"] == "bank":
+                # recipient Personal Vault credit is a bank
+                # deposit: blacklist refuses before any leg
+                active = self.economy.bank_blacklist(
+                    tenant, recipient_key, now=moment)
+                if active is not None:
+                    raise _Refuse(
+                        "bank_blacklisted",
+                        case_id=active["case_id"],
+                        until=active["until"],
+                        detail="recipient bank deposits are "
+                               "blacklisted; wire refused, "
+                               "nothing moved")
             wire_id = self._next_id(state, "wire", "wire")
-            if rail == "safe":
-                # money leg first (wallet dest), then debit.
-                if dest == "wallet" and not self._grant_treasury(
-                        tenant, recipient_key, quote["amount"],
-                        "safe wire", moment, base_op + ":wire"):
-                    raise _Refuse("treasury_shortfall",
-                                  amount=quote["amount"])
-                acct["safe"] = int(acct["safe"]) - total
+            if quote["rail"] == "bank":
+                src = self.economy.bank_member(sender_key)
+                dst = self.economy.bank_member(recipient_key) \
+                    if quote["dest"] == "bank" else recipient_key
+                try:
+                    moved = self.economy.paired_move(
+                        tenant, src, dst, quote["amount"],
+                        "wire", f"Personal Vault wire {wire_id}",
+                        now=moment, op_id=base_op + ":wire")
+                    fee_moved = quote["fee"] <= 0 or \
+                        self.economy.paired_move(
+                            tenant, src, "", quote["fee"],
+                            "wire_fee",
+                            f"wire fee {wire_id}",
+                            now=moment,
+                            op_id=base_op + ":wire-fee")
+                except BankBlacklistedError as exc:
+                    raise _Refuse(
+                        "bank_blacklisted",
+                        case_id=exc.case_id, until=exc.until,
+                        detail="recipient bank deposits are "
+                               "blacklisted; wire refused"
+                    ) from exc
+                if not moved or not fee_moved:
+                    raise _Refuse("insufficient_vault",
+                                  available=available,
+                                  total_debit=total)
+                bank = self.economy.bank_balance(
+                    tenant, sender_key)
                 self._book(acct, "wire_out", -total, quote["fee"],
-                           moment, f"to {recipient_key}")
-                if dest == "safe":
+                           moment, f"to {recipient_key}",
+                           bank_after=bank)
+                if quote["dest"] == "bank":
                     recip = self._acct(state, recipient_key)
-                    recip["safe"] = int(recip["safe"]) + \
-                        quote["amount"]
-                    self._book(recip, "wire_in", quote["amount"],
-                               0, moment, f"from {sender_key}")
+                    self._book(
+                        recip, "wire_in", quote["amount"], 0,
+                        moment, f"from {sender_key}",
+                        bank_after=self.economy.bank_balance(
+                            tenant, recipient_key))
                 record = {"id": wire_id, "sender": sender_key,
                           "recipient": recipient_key, **quote,
                           "status": "settled",
@@ -919,9 +1380,11 @@ class Vaults(_TenantStore):
                     f"Cancel anytime before settlement.",
                     f"vault:wire_pending:{wire_id}")]
             return {"wire": copy.deepcopy(record), "quote": quote,
-                    "notify": notify,
+                    "notify": notify, "migration": migration,
                     "_audit": ("wire",
-                               f"id={wire_id} rail={rail} "
+                               f"id={wire_id} "
+                               f"rail={quote['rail']} "
+                               f"dest={quote['dest']} "
                                f"amount={quote['amount']} "
                                f"fee={quote['fee']} "
                                f"status={record['status']}")}
@@ -1465,16 +1928,54 @@ class Vaults(_TenantStore):
                                 f"vault:settle_failed:"
                                 f"{record['id']}"))
                         continue
-                else:  # dest offshore/safe liability credit
+                elif record["dest"] in ("safe", "bank"):
+                    # dest safe reroutes to the recipient's
+                    # Personal Vault bank:<member> (incl. legacy
+                    # pending records); shortfall/blacklist
+                    # holds the wire pending, claim intact.
                     recip = self._acct(state, record["recipient"])
-                    if record["dest"] == "safe":
-                        recip["safe"] = int(recip["safe"]) + \
-                            int(record["amount"])
-                    else:
-                        jid = record["jurisdiction"]
-                        recip["offshore"][jid] = int(
-                            recip["offshore"].get(jid) or 0) + \
-                            int(record["amount"])
+                    try:
+                        settled_leg = \
+                            self.economy.treasury_to_bank_vault(
+                                tenant, record["recipient"],
+                                int(record["amount"]),
+                                now=moment,
+                                op_id=f"vault:settle:"
+                                      f"{record['id']}")
+                        hold_reason = "treasury_shortfall"
+                    except BankBlacklistedError:
+                        settled_leg = False
+                        hold_reason = "bank_blacklisted"
+                    if not settled_leg:
+                        if not record.get(
+                                "settle_failed_warned"):
+                            record["settle_failed_warned"] = True
+                            events.append(
+                                {"kind": "wire_settle_failed",
+                                 "id": record["id"],
+                                 "reason": hold_reason})
+                            notify.append(_notify(
+                                "group",
+                                "arena_wire_settle_failed",
+                                f"💸 Wire {record['id']} cannot "
+                                f"settle into the Personal "
+                                f"Vault: {hold_reason}. Claim "
+                                f"preserved.",
+                                f"vault:settle_failed:"
+                                f"{record['id']}"))
+                        continue
+                    record["dest"] = "bank"
+                    self._book(
+                        recip, "wire_in", int(record["amount"]),
+                        0, moment, f"from {record['sender']}",
+                        bank_after=self.economy.bank_balance(
+                            tenant, record["recipient"]))
+                else:  # dest offshore liability credit
+                    recip = self._acct(state, record["recipient"])
+                    jid = record["jurisdiction"]
+                    recip["offshore"][jid] = int(
+                        recip["offshore"].get(jid) or 0) + \
+                        int(record["amount"])
                     self._book(recip, "wire_in",
                                int(record["amount"]), 0, moment,
                                f"from {record['sender']}")
@@ -1560,11 +2061,16 @@ class Vaults(_TenantStore):
                               actions, prefix="vault")
 
     def account_menu(self, rail: str = "safe") -> dict[str, Any]:
-        actions = [_a(f"{rail}_deposit", "⬇ Deposit"),
-                   _a(f"{rail}_withdraw", "⬆ Withdraw"),
-                   _a(f"{rail}_wire", "💸 Wire"),
+        # safe/bank rail = Personal Vault; safe_* ids kept.
+        bank_rail = self._norm_rail(rail) == "bank"
+        prefix = "safe" if bank_rail else rail
+        title = PERSONAL_VAULT_LABEL if bank_rail \
+            else rail.title()
+        actions = [_a(f"{prefix}_deposit", "⬇ Deposit"),
+                   _a(f"{prefix}_withdraw", "⬆ Withdraw"),
+                   _a(f"{prefix}_wire", "💸 Wire"),
                    _a("statement", "🧾 Statement")]
-        return render_buttons(f"🏦 {rail.title()}", "", actions,
+        return render_buttons(f"🏦 {title}", "", actions,
                               prefix="vault")
 
     @staticmethod

@@ -74,7 +74,7 @@ def test_clash_sequence_defense_insurance_bunker_safecracker(tmp_path):
     f = make(tmp_path)
     fund(f, "atk", 100_000_000)
     fund(f, "def", 20_000_000)
-    f.dispatch("g", "def", "buy", ["safe"], now=1000.0, op_id="safe")
+    # Personal Vault is ungated; .safe deposits into it.
     f.dispatch("g", "def", "safe", ["deposit", "5000000"],
                now=1001.0, op_id="sd")
     f.dispatch("g", "def", "buy", ["insurance"], now=1002.0, op_id="ins")

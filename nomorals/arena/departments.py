@@ -213,8 +213,9 @@ _JUSTICE_INTENTS = (
     _intent("arena_safe", ["safe"],
             "[deposit <amount|all|half|25%|50%|75%>|"
             "withdraw <amount|all|half|25%|50%|75%>|statement]",
-            "Ìpamọ Safe: locked vs Àpò pocket — deposit/"
-            "withdraw amount|all|half|%, protected from rob, "
+            "Personal Vault (bank vault; safe alias): bank "
+            "vs Àpò pocket — deposit/withdraw "
+            "amount|all|half|%, no fee, protected from rob, "
             "inflation and accidental spend",
             "arena-vaults", menu="safe_home",
             menu_opening=True),
@@ -402,8 +403,9 @@ EMPIRE_INTENTS: tuple[dict[str, Any], ...] = (
     _empire_intent("arena_empire_collect", "",
                      "Collect pending + rent", phase="day"),
     _empire_intent("arena_empire_deposit",
-                     "<amount|all|half|percent> [bank|safe]",
-                     "Deposit pocket to bank/Ìpamọ Safe"),
+                     "<amount|all|half|percent> [bank|vault|safe]",
+                     "Deposit pocket to Personal Vault (bank); "
+                     "safe is a plain alias"),
     _empire_intent("arena_empire_land",
                      "[buy <district> [qty] [bulk]]",
                      "Global land board / sold-out"),
@@ -425,8 +427,9 @@ EMPIRE_INTENTS: tuple[dict[str, Any], ...] = (
                      "Bunker diamonds"),
     _empire_intent("arena_empire_safe",
                      "[deposit|withdraw <amount|all|half|percent>"
-                     "|statement|upgrade]",
-                     "Ìpamọ Safe locked vs Àpò Purse pocket"),
+                     "|statement]",
+                     "Personal Vault (bank) vs Àpò Purse pocket; "
+                     "safe is a plain alias, upgrade retired"),
     _empire_intent("arena_empire_council",
                      "[appoint [member]]", "Council of Six"),
     _empire_intent(
@@ -1019,15 +1022,15 @@ _MENUS: dict[str, tuple[str, tuple[tuple[str, str, str, str],
     )),
     "vault_home": ("🏦 Vaults & bunker", (
         ("bunker", "🛡 Bunker", "arena_bunker", ""),
-        ("safe", "🔐 Ìpamọ Safe", "arena_safe", ""),
+        ("safe", "🏦 Personal Vault", "arena_safe", ""),
         ("offshore", "🌍 Offshore", "arena_offshore", ""),
         ("wire", "💸 Wire", "arena_wire", ""),
         ("dept_home", "⬅ Arena home", "arena_home", ""),
     )),
-    "safe_home": ("🔐 Ìpamọ Safe", (
-        ("safe_deposit_all", "🔐 Deposit all",
+    "safe_home": ("🏦 Personal Vault", (
+        ("safe_deposit_all", "🏦 Deposit all",
          "arena_safe", "deposit all"),
-        ("safe_deposit_half", "🔐 Deposit half",
+        ("safe_deposit_half", "🏦 Deposit half",
          "arena_safe", "deposit half"),
         ("safe_withdraw_all", "👛 Withdraw all",
          "arena_safe", "withdraw all"),
@@ -1318,27 +1321,44 @@ def _member(raw: Any) -> str:
     return str(raw or "").strip().lstrip("@")
 
 
-#: Ìpamọ Safe share words (vaults.SAFE_SHARES is the law;
+#: Personal Vault share words (vaults.SAFE_SHARES is the law;
 #: mirrored here only to route plain words vs amounts).
 _SAFE_SHARE_WORDS = ("all", "half", "25%", "50%", "75%",
                      "100%")
 _SAFE_PROTECTED = (
-    "🛡 Protected: locked sparks can't be robbed, inflated "
-    "away, or spent by accident — only you move them out.")
+    "🛡 Protected: Personal Vault sparks can't be robbed, "
+    "inflated away, or spent by accident — only you move "
+    "them out. No fee.")
 _SAFE_PLAIN = (
     "Plain words: safe deposit all · safe deposit half · "
     "safe withdraw 25% · safe statement "
-    "(or /arena_safe deposit <amount>)")
+    "(safe = Personal Vault bank alias; or "
+    "/arena_safe deposit <amount>)")
+
+
+def _held_claim_line(result: dict) -> str:
+    held = int(result.get("legacy_safe_claim") or 0)
+    if not held:
+        return ""
+    migration = result.get("migration") or {}
+    reason = migration.get("reason") or "held"
+    return (f"\n⏳ Legacy safe claim held intact: {held:,} "
+            f"sparks ({reason}) — it lands in your Personal "
+            f"Vault automatically once that clears; no fee.")
 
 
 def _safe_status_body(result: dict, theme_line: str = "") -> str:
-    locked = int(result.get("locked", result.get("safe") or 0))
+    locked = int(result.get(
+        "bank", result.get("locked", result.get("safe") or 0)))
     pocket = int(result.get("pocket", result.get("wallet") or 0))
     lines = [
-        f"🔐 Ìpamọ Safe — locked: {locked:,} sparks",
+        f"🏦 Personal Vault — bank: {locked:,} sparks",
         f"👛 Àpò Purse pocket: {pocket:,} sparks",
         _SAFE_PROTECTED,
     ]
+    held = _held_claim_line(result)
+    if held:
+        lines.append(held.strip())
     if theme_line:
         lines.append(theme_line)
     lines.append(_SAFE_PLAIN)
@@ -2908,7 +2928,7 @@ class DepartmentHub:
     # ── Treasury Card aggregation (wave 282) ───────────────────
     def treasury_readers(self, *, now=None):
         """Department readers for the Treasury Card net-worth
-        aggregation: land plots, vault safe/offshore, empire
+        aggregation: land plots, offshore/held claim, empire
         till/safe/garage/tax-due.  Each read is tenant+member
         bound by its own department; failures are named
         unavailable by the aggregator, never zeroed."""
@@ -4855,8 +4875,8 @@ class DepartmentHub:
                         "🌍 Empire — work, land, council, pass "
                         "(fake Paystack).\n"
                         f"👛 {format_big(bal['wallet'])} sparks · "
-                        f"bank {format_big(bal['bank'])} · "
-                        f"safe {bal['safe_fmt']} · "
+                        f"Personal Vault (bank) "
+                        f"{format_big(bal['bank'])} · "
                         f"pending {format_big(bal['pending'])} · "
                         f"tax due {format_big(bal['tax_due'])} · "
                         f"pass {bal['pass']} · rank {bal['rank']}"
@@ -4922,10 +4942,14 @@ class DepartmentHub:
                     bal = world.balance(tenant, member)
                     result = usage(
                         f"👛 wallet {format_big(bal['wallet'])}"
-                        f" · bank {format_big(bal['bank'])}"
-                        f" · safe {bal['safe_fmt']}")
-                elif dest not in ("bank", "safe"):
-                    result = usage("Deposit to bank or safe.")
+                        f" · Personal Vault (bank) "
+                        f"{format_big(bal['bank'])}")
+                elif dest not in ("bank", "vault", "safe",
+                                  "locked", "ipamo"):
+                    result = usage(
+                        "Deposit to your Personal Vault "
+                        "(bank) — bank, vault or safe all "
+                        "land there.")
                 else:
                     result = dict(world.deposit(
                         tenant, member, amount, to=dest,
@@ -5100,25 +5124,28 @@ class DepartmentHub:
                 else:
                     result = usage()
             elif verb == "safe":
+                # Personal Vault (bank) doors; the safe word
+                # is a plain alias, upgrade retired uncharged.
                 if sub == "upgrade":
-                    result = dict(world.safe_upgrade(
+                    result = dict(world.vault_upgrade(
                         tenant, member, op_id=op))
                 elif sub == "deposit" and len(args) > 1:
                     result = dict(world.deposit(
-                        tenant, member, args[1],
-                        to="safe", op_id=op, now=now))
+                        tenant, member, " ".join(args[1:]),
+                        to="vault", op_id=op, now=now))
                 elif sub == "withdraw" and len(args) > 1:
-                    result = dict(world.safe_withdraw(
-                        tenant, member, args[1],
+                    result = dict(world.vault_withdraw(
+                        tenant, member, " ".join(args[1:]),
                         op_id=op, now=now))
                 elif sub in ("", "status", "statement"):
-                    result = dict(world.safe_statement(
+                    result = dict(world.vault_statement(
                         tenant, member))
                 else:
                     result = usage(
-                        "safe deposit|withdraw "
+                        "vault deposit|withdraw "
                         "<amount|all|half|percent> · "
-                        "safe statement")
+                        "vault statement "
+                        "(safe is a plain alias)")
             elif verb == "council":
                 tenant_state = world._tenant(tenant)  # noqa: SLF001
                 if sub == "appoint":
@@ -5889,8 +5916,8 @@ class DepartmentHub:
             body = _safe_status_body(
                 result, self._safe_theme_line(tenant, now)) \
                 if result.get("ok", True) else _humanize(
-                    "🔐 Ìpamọ Safe", result)
-            return self._wrap("🔐 Ìpamọ Safe", result,
+                    "🏦 Personal Vault", result)
+            return self._wrap("🏦 Personal Vault", result,
                               tenant=tenant, member=member,
                               now=now, menu_id="safe_home",
                               reply=body)
@@ -5905,14 +5932,14 @@ class DepartmentHub:
                     f"• {row.get('kind')} "
                     f"{int(row.get('amount') or 0):+,} "
                     f"(fee {int(row.get('fee') or 0):,}) → "
-                    f"locked {int(row.get('safe_after') or 0):,}"
+                    f"bank {int(row.get('bank_after') if row.get('bank_after') is not None else row.get('safe_after') or 0):,}"
                     for row in rows[-10:]] or [
-                    "• No safe moves yet — deposit all or "
-                    "deposit half to start."]
+                    "• No Personal Vault moves yet — deposit "
+                    "all or deposit half to start."]
                 body = "\n".join(lines)
             else:
-                body = _humanize("🔐 Ìpamọ Safe", result)
-            return self._wrap("🔐 Ìpamọ Safe", result,
+                body = _humanize("🏦 Personal Vault", result)
+            return self._wrap("🏦 Personal Vault", result,
                               tenant=tenant, member=member,
                               now=now, menu_id="safe_home",
                               reply=body)
@@ -5936,33 +5963,34 @@ class DepartmentHub:
             if result.get("ok", True) and sub == "deposit":
                 spec = result.get("spec")
                 body = (
-                    f"🔐 Ìpamọ Safe: deposited "
+                    f"🏦 Personal Vault: deposited "
                     f"{int(result.get('deposited') or 0):,} sparks"
                     + (f" ({spec} of your Àpò pocket)"
                        if spec else "")
                     + f" · fee {int(result.get('fee') or 0):,}"
-                    f" · locked now "
+                    f" · bank now "
                     f"{int(result.get('locked', result.get('safe') or 0)):,}"
                     f" · Àpò pocket left "
                     f"{int(result.get('pocket_left', result.get('pocket') or 0)):,}"
-                    f"\n{_SAFE_PROTECTED}")
+                    f"\n{_SAFE_PROTECTED}"
+                    f"{_held_claim_line(result)}")
             elif result.get("ok", True):
                 spec = result.get("spec")
                 body = (
-                    f"👛 Ìpamọ Safe: withdrew "
+                    f"👛 Personal Vault: withdrew "
                     f"{int(result.get('withdrawn') or 0):,} sparks"
-                    + (f" ({spec} of locked)" if spec else "")
+                    + (f" ({spec} of bank vault)" if spec else "")
                     + f" · fee {int(result.get('fee') or 0):,}"
                     f" · {int(result.get('net') or 0):,} back to "
                     f"your Àpò pocket"
-                    f" · locked left "
+                    f" · bank left "
                     f"{int(result.get('locked', result.get('safe') or 0)):,}"
                     f" · pocket now "
                     f"{int(result.get('pocket') or 0):,}")
             else:
-                body = (_humanize("🔐 Ìpamọ Safe", result)
+                body = (_humanize("🏦 Personal Vault", result)
                         + f"\n{_SAFE_PLAIN}")
-            return self._wrap("🔐 Ìpamọ Safe", result,
+            return self._wrap("🏦 Personal Vault", result,
                               tenant=tenant, member=member,
                               now=now, menu_id="safe_home",
                               reply=body)

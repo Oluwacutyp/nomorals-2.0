@@ -3,7 +3,7 @@
 Owner law (2026-12-26): beating Septorch in every way is a
 floor, not a ceiling.  Audit against the live Septorch Season 3
 surface found Devon already strong in simulated markets,
-combat contracts, bunker/safe vaults, land, rent and support
+combat contracts, bunker/Personal Vault, land, rent and support
 tickets — but missing the composed Septorch shape:
 
 * live real-world exchange (crypto/forex/stocks) synced to
@@ -17,11 +17,16 @@ tickets — but missing the composed Septorch shape:
   (WhatsApp list / Telegram inline / numbered text from one
   model);
 * state-aware support: the reply carries the player's real
-  wallet/bank/safe/land/insurance/ICU state, wipe/reset
+  wallet/Personal Vault/land/insurance/ICU state, wipe/reset
   requests answered from that state, never canned;
 * land by country (``buyland monaco all``), rent estates,
   rob/shoot with vest/drone/bodyguard defence, mine/fish
-  tools, wallet/bank/safe — one ledger, one state file.
+  tools, wallet/Personal Vault — one ledger, one state file.
+  The old Ìpamọ Safe was a duplicate locked balance beside
+  the bank: legacy safe money lazy-folds into the bank
+  Personal Vault exactly once on first touch, .safe is an
+  alias for the vault, and the vault carries the safe's
+  hostile protection (only disclosed safecrackers crack it).
 
 Money is integer coins in this organ's ledger, persisted per
 tenant beside arena state (``floor.json``).  Prices come from
@@ -51,7 +56,8 @@ __all__ = ["Floor", "parse_floor_text", "FLOOR_COMMANDS",
            "SHOP", "COUNTRIES", "ASSETS", "UNITS", "ARSENAL",
            "STRUCTURES", "DISTRICTS", "CATALOG_COUNTS",
            "catalog_rows", "dynamic_help",
-           "SAFE_LABEL", "PURSE_LABEL", "SAFE_PROTECTION"]
+           "SAFE_LABEL", "PURSE_LABEL", "SAFE_PROTECTION",
+           "VAULT_LABEL", "VAULT_PROTECTION"]
 
 ASSETS: dict[str, dict[str, Any]] = {
     "BTC": {"name": "Bitcoin", "market": "crypto", "icon": "₿"},
@@ -88,19 +94,27 @@ _ALIASES = {"bitcoin": "BTC", "ethereum": "ETH", "ether": "ETH",
             "amazon": "AMZN", "mtn": "MTNN", "zenith": "ZENITH",
             "dangote": "DANGCEM"}
 
-#: Devon names for the benchmark pair: locked vs pocket money.
-SAFE_LABEL = "Ìpamọ Safe"
+#: Devon names: pocket money vs the bank Personal Vault.
+#: The Ìpamọ Safe duplicate folded into the vault; SAFE_* stay
+#: as compat aliases for the one vault balance.
+VAULT_LABEL = "Personal Vault"
+SAFE_LABEL = VAULT_LABEL
 PURSE_LABEL = "Àpò Purse"
-#: Honest protection line.  Locked money is proof against
-#: ordinary rob, inflation surges and accidental pocket spend;
-#: hired safecrackers (rob vault / clash) are the disclosed
-#: military counterplay — never claim absolute immunity.
-SAFE_PROTECTION = (
-    "Ordinary rob, inflation surges and accidental Àpò Purse "
-    "pocket spend cannot touch locked Ìpamọ money. "
-    "Counterplay, disclosed: hired safecrackers can attempt "
-    "a vault crack (rob vault / clash) — that, or your own "
-    "withdraw, is the only way in.")
+#: Honest protection line.  Vault money carries the old
+#: safe's hostile protection: ordinary rob, clash loot, hack
+#: and inflation surges cannot touch it; hired safecrackers
+#: (rob vault / clash) are the disclosed military
+#: counterplay — never claim absolute immunity.  Your own
+#: withdraw/spend and an FBI bust after your own bank heist
+#: still draw the vault, named in those receipts.
+VAULT_PROTECTION = (
+    "Ordinary rob, clash loot, hack and inflation surges "
+    "cannot touch Personal Vault money. Counterplay, "
+    "disclosed: hired safecrackers can attempt a vault "
+    "crack (rob vault / clash) — that, your own "
+    "withdraw/spend, or FBI bust forfeiture after your own "
+    "bank heist, is the only way in.")
+SAFE_PROTECTION = VAULT_PROTECTION
 
 # base prices in coins; inflation surge multiplies live
 SHOP: dict[str, dict[str, Any]] = {
@@ -124,12 +138,6 @@ SHOP: dict[str, dict[str, Any]] = {
     "insurance": {"name": "Vault Fallout Insurance", "icon": "📑",
                   "price": 35000,
                   "blurb": "80% nuke reimbursement, 3 claims."},
-    "safe": {"name": "Ìpamọ Safe", "icon": "🔐",
-             "price": 75000,
-             "blurb": "Locks Àpò Purse pocket money away from "
-                      "ordinary rob, inflation surges + "
-                      "accidental spend. Safecrackers are "
-                      "the disclosed counterplay."},
     "penthouse": {"name": "Syndicate Penthouse", "icon": "🏙️",
                   "price": 450000, "rent_day": 18000,
                   "blurb": "+₦18,000/day rent."},
@@ -292,7 +300,7 @@ FLOOR_ALIASES = {
     "buypass": "buypassport", "president": "pres",
     "election": "pres", "elections": "pres",
     "governor": "gov", "governors": "gov",
-    "recall": "impeach",
+    "recall": "impeach", "vault": "safe",
 }
 LOGO_STYLES = ("blackpink", "devil", "fire", "glitch", "hacker",
                "ice", "impressive", "leaves", "light", "matrix",
@@ -697,11 +705,14 @@ _HELP_DESC = {
     "hangar": "Jets/yachts/islands", "crate": "Mystery crates",
     "lore": "Six Flames storyline", "map": "City map",
     "shards": "Torch shards",
-    "safe": "Ìpamọ Safe: locked vs Àpò Purse pocket, "
-            "statement/deposit/withdraw amount|all|half|percent",
-    "deposit": "Àpò Purse pocket -> bank, amount|all|half|percent",
-    "withdraw": "Bank -> Àpò Purse pocket, amount|all|half|percent",
-    "wallet": "Àpò Purse pocket, bank + Ìpamọ Safe locked",
+    "safe": "Personal Vault (alias .vault): locked vs Àpò "
+            "Purse pocket, statement/deposit/withdraw "
+            "amount|all|half|percent",
+    "deposit": "Àpò Purse pocket -> Personal Vault, "
+               "amount|all|half|percent",
+    "withdraw": "Personal Vault -> Àpò Purse pocket, "
+                "amount|all|half|percent",
+    "wallet": "Àpò Purse pocket + Personal Vault locked",
 }
 
 _HELP_CATS["fun"] = ("🎭 Fun & Reactions", tuple(
@@ -843,6 +854,16 @@ _HELP_USAGE.update({
 _HELP_DESC.update({'slots': 'Slots, one edited message, jackpot pool',
     'slotodds': 'Slots odds + payout table disclosed'})
 _HELP_DESC.update({'notes': 'Personal notes vault', 'antibadword': 'Bad-word sensor + scan', 'addbadword': 'Ban a word (admin)', 'delbadword': 'Unban a word (admin)', 'listbannedwords': 'List banned words', 'threads': 'Threads post download', 'docai': 'Summarize a document', 'emojimix': 'Mix two emoji', 'logo': 'Logo maker, 18 styles', 'define': 'Dictionary definition', 'country': 'Country facts + plot price', 'movieinfo': 'Movie info lookup', 'asawo': 'Nightlife club tiers', 'club': 'Nightlife club tiers', 'beg': 'Beg the group for cash', 'clanshield': 'Clan shield vs clash', 'clanheat': 'Clan heat / EFCC watch', 'rr': 'Russian roulette bet', 'scamraid': 'Raid a scammer', 'rumour': 'Plant a market rumour', 'lowkey': 'Hide from leaderboards', 'bank': 'Bank statement', 'cars': 'Garage, buy + race cars', 'cashout': 'Cash out bank to wallet', 'cf': 'Coinflip bet, 5% edge named', 'cityheist': 'Heist the city vault', 'dare': 'Truth-or-dare: dare', 'devjoke': 'Developer joke', 'dice': 'Roll a die', 'eightball': 'Magic 8-ball', 'exit': 'Leave bunker', 'flip': 'Coin flip', 'forcesurrender': 'Force surrender (admin)', 'gameshop': 'Game shop menu', 'guess': 'Guess the number 1-100', 'hack': "Hack a rival's bank", 'hospital': 'ICU status', 'img': 'Image search', 'insurance': 'Insurance status/buy', 'jail': 'Jail status', 'leaderboard': 'Net-worth leaderboard', 'livescore': 'Live score (feed seam)', 'loveserver': 'Love match, ungated', 'mathgame': 'Math challenge, instant-close table', 'mathboard': 'Math leaderboard + streaks', 'move': 'Move city/country', 'nextmatch': 'Next fixture', 'pardon': 'Pardon a member (admin)', 'quoteofday': 'Quote of the day', 'rank': 'Your rank + title', 'roll': 'Roll dice', 'roseday': 'Send a rose', 'run': 'Escape jail', 'scamhunt': 'Hunt scammers, ₦1,000 bait', 'secrets': 'Secret vault', 'sell': 'Sell an item back', 'shayari': 'Shayari verse', 'ship': 'Ship two members %', 'spray': 'Spray cash on the group', 'surrender': 'Surrender, tribute + heat down', 'tictactoe': 'Tic-tac-toe vs Devon', 'topgamers': 'Top gamers by XP', 'transfer': 'Send cash to a member', 'truth': 'Truth-or-dare: truth', 'tweet': 'Tweet card', 'urban': 'Urban slang definition', 'settlematch': 'Settle match bets on real result', 'animechar': 'Anime character card', 'youtubemedia': 'YouTube media', 'acertijo': 'Spanish riddle', 'addcash': 'Admin cash grant', 'givecash': 'Give cash to a member', 'adv': 'Money advice', 'alive': 'Devon alive + census', 'animuquote': 'Anime quote', 'answer': 'Answer pending game', 'antidisrespect': 'Respect guard', 'antigames': 'Lock games (admin)', 'blur': 'Blur text', 'boooooooot': 'Bot alive check', 'bountydrop': 'Drop a bounty pool', 'claimbounty': 'Claim bounty pool', 'buyvip': 'Buy VIP with coins', 'cap': 'Daily earn cap status', 'claimjackpot': 'Enter mega jackpot', 'megajackpot': 'Mega jackpot pool', 'clean': 'Clean bot messages', 'coffee': 'Brew coffee', 'confirm': 'Confirm pending action', 'cancel': 'Cancel pending action', 'dailycap': 'Set daily cap (admin)', 'del': 'Delete quoted message', 'delvoice': 'Delete voice profile', 'forbeslist': 'Richest citizens', 'globallb': 'Global leaderboard', 'groupstatus': 'Group status line', 'invitebonus': 'Claim invite bonus', 'iplookup': 'IP lookup', 'kingmaker': 'Back a kingmaker candidate', 'kingmakers': 'Kingmaker standings', 'livematch': 'Live match score', 'mathfact': 'Maths fact', 'sciencefact': 'Science fact', 'pelicula': 'Movie info (ES)', 'ref': 'Your invite code', 'remove': 'Remove member (admin)', 'respectwatch': 'Respect watch', 'reward': 'Admin reward', 'rvo': 'Reveal view-once, then burn', 'savestatus': 'Save a status', 'score': 'Match score', 'scores': 'All live scores', 'speed': 'Dispatch speed', 'stackoverflow': 'StackOverflow search', 'stsexclude': 'Exclude from STS (admin)', 'stsinclude': 'Re-include in STS (admin)', 'switchfake': 'Toggle fake mode', 'tier': 'Your tier by net worth', 'vo': 'Seal view-once secret', 'waste': 'Waste cash to council', 'fakemode': 'Fake mode toggle (owner)', 'myschedules': 'Your schedules', 'schedule': 'Schedule a reminder', 'unschedule': 'Remove a schedule', 'setchannel': 'Set channel (owner)', 'sniff': 'Group activity sniff', 'stealthsend': 'Stealth send (owner)', 'targetregion': 'Target region (owner)', 'torchvoice': 'Voice profiles', 'sora': 'Video generation seam', 'purge4h': 'Purge last 4 hours (admin)', 'tagnotadmin': 'Tag non-admin members', 'warnings': 'Warning count', 'septorchai': 'Devon brain, ungated', 'play': 'Play a song (MP3 doc)', 'leave': 'Go dormant — data persists', 'season': 'Season status / archive restart', 'hug': 'Hug reaction (+bond/xp)', 'kiss': 'Kiss reaction (+bond/xp)', 'slap': 'Slap reaction (+bond/xp)', 'bite': 'Bite reaction (+bond/xp)', 'pat': 'Pat reaction (+bond/xp)', 'poke': 'Poke reaction (+bond/xp)', 'cuddle': 'Cuddle reaction (+bond/xp)', 'dance': 'Dance reaction (+bond/xp)', 'wave': 'Wave reaction (+bond/xp)', 'wink': 'Wink reaction (+bond/xp)', 'blush': 'Blush reaction (+bond/xp)', 'cry': 'Cry reaction (+bond/xp)', 'happy': 'Happy reaction (+bond/xp)', 'sleep': 'Sleep reaction (+bond/xp)', 'smile': 'Smile reaction (+bond/xp)', 'smug': 'Smug reaction (+bond/xp)', 'stare': 'Stare reaction (+bond/xp)', 'tickle': 'Tickle reaction (+bond/xp)', 'punch': 'Punch reaction (+bond/xp)', 'smack': 'Smack reaction (+bond/xp)', 'compliment': 'Compliment reaction (+bond/xp)', 'flirt': 'Flirt reaction (+bond/xp)', 'glance': 'Glance reaction (+bond/xp)', 'goodnight': 'Goodnight reaction (+bond/xp)', 'insult': 'Insult reaction (+bond/xp)', 'roast': 'Roast reaction (+bond/xp)', 'simp': 'Simp reaction (+bond/xp)', 'stupid': 'Stupid reaction (+bond/xp)', 'cheers': 'Cheers reaction (+bond/xp)', 'bonk': 'Bonk reaction (+bond/xp)', 'bully': 'Bully reaction (+bond/xp)', 'cringe': 'Cringe reaction (+bond/xp)', 'facepalm': 'Facepalm reaction (+bond/xp)', 'feed': 'Feed reaction (+bond/xp)', 'handhold': 'Handhold reaction (+bond/xp)', 'highfive': 'Highfive reaction (+bond/xp)', 'kill': 'Kill reaction (+bond/xp)', 'lick': 'Lick reaction (+bond/xp)', 'nom': 'Nom reaction (+bond/xp)', 'pout': 'Pout reaction (+bond/xp)', 'yeet': 'Yeet reaction (+bond/xp)', 'awoo': 'Awoo reaction (+bond/xp)', 'baka': 'Baka reaction (+bond/xp)', 'wasted': 'Wasted reaction (+bond/xp)'})
+_HELP_DESC.update({
+    "bank": "Personal Vault statement",
+    "cashout": "Cash out Personal Vault to wallet",
+    "hack": "Hack a rival's Àpò Purse pocket "
+            "(Personal Vault protected)"})
+_HELP_USAGE.update({
+    "bank": ".bank (Personal Vault statement)",
+    "vault": ".vault [statement|deposit "
+             "<amount|all|half|percent>|withdraw "
+             "<amount|all|half|percent>]"})
 _HELP_PAGE = 8
 
 
@@ -1230,7 +1251,7 @@ def parse_floor_text(text: Any) -> tuple[str, list[str]] | None:
     if raw.lower().startswith("floor:vote:"):
         parts = raw.split(":")[2:]
         return "vote", [p for p in parts if p]
-    if raw.lower().startswith("floor:safe"):
+    if raw.lower().startswith(("floor:safe", "floor:vault")):
         parts = raw.split(":")[2:]
         return "safe", [p for p in parts if p]
     if raw.startswith("."):
@@ -1623,7 +1644,42 @@ class Floor:
                 ("stamps", []), ("travel_history", []),
                 ("dual_citizenship", [])):
             player.setdefault(key, default)
+        for key in ("wallet", "bank", "safe"):
+            player.setdefault(key, 0)
+        player.setdefault("items", {})
+        Floor._fold_safe(player)
         return player
+
+    @staticmethod
+    def _fold_safe(player: dict) -> int:
+        """Lazy-fold the legacy Ìpamọ Safe duplicate into the
+        bank Personal Vault, exactly once per naira: the safe
+        bucket is zeroed as it credits the vault, the bought
+        safe item leaves inventory, and a one-time notice is
+        queued for the owner's next wallet/vault view.  Runs
+        on every _player touch (actor and targets alike), so
+        no hostile path ever sees an unfolded duplicate."""
+        amount = int(player.get("safe") or 0)
+        if amount:
+            player["bank"] = int(player.get("bank") or 0) + amount
+            player["safe"] = 0
+            player["safe_folded"] = int(
+                player.get("safe_folded") or 0) + amount
+            player["safe_fold_notice"] = int(
+                player.get("safe_fold_notice") or 0) + amount
+        if isinstance(player.get("items"), dict):
+            player["items"].pop("safe", None)
+        return amount
+
+    @staticmethod
+    def _fold_notice(player: dict) -> str:
+        amount = int(player.get("safe_fold_notice") or 0)
+        if not amount:
+            return ""
+        player["safe_fold_notice"] = 0
+        return (f"\n🔐 Legacy Ìpamọ Safe ₦{amount:,} folded "
+                "into your Personal Vault (exactly once) — "
+                ".safe now opens the vault.")
 
     def _prices(self, now: float) -> tuple[dict[str, float],
                                             float]:
@@ -1674,39 +1730,45 @@ class Floor:
         return out
 
     @staticmethod
-    def _safe_menu() -> dict[str, Any]:
-        """Ìpamọ tap menu; ids dispatch back into _cmd_safe."""
-        return _menu(f"🔐 {SAFE_LABEL}", [
-            {"id": "floor:safe:deposit:all",
+    def _vault_menu() -> dict[str, Any]:
+        """Personal Vault tap menu; ids dispatch into _cmd_safe
+        (the .safe/.vault alias).  Legacy floor:safe:* button
+        ids in old chats still dispatch the same verbs."""
+        return _menu(f"🔐 {VAULT_LABEL}", [
+            {"id": "floor:vault:deposit:all",
              "label": "Deposit All"},
-            {"id": "floor:safe:deposit:half",
+            {"id": "floor:vault:deposit:half",
              "label": "Deposit Half"},
-            {"id": "floor:safe:withdraw:all",
+            {"id": "floor:vault:withdraw:all",
              "label": "Withdraw All"},
-            {"id": "floor:safe:withdraw:half",
+            {"id": "floor:vault:withdraw:half",
              "label": "Withdraw Half"},
-            {"id": "floor:safe:statement",
+            {"id": "floor:vault:statement",
              "label": "Statement"}])
 
+    _safe_menu = _vault_menu
+
     @staticmethod
-    def _safe_reply(player, moved: int = 0,
-                    verb: str = "statement") -> str:
-        head = (f"🔐 {SAFE_LABEL} statement"
+    def _vault_reply(player, moved: int = 0,
+                     verb: str = "statement") -> str:
+        head = (f"🔐 {VAULT_LABEL} statement"
                 if verb == "statement" else
                 f"🔐 {'Locked' if verb == 'deposit' else 'Withdrew'}"
                 f" ₦{moved:,}"
-                + (" in " + SAFE_LABEL if verb == "deposit"
-                   else f" from {SAFE_LABEL} to your "
+                + (" in " + VAULT_LABEL if verb == "deposit"
+                   else f" from {VAULT_LABEL} to your "
                         f"{PURSE_LABEL} pocket"))
         return ("\n".join([
             head,
             f"👛 {PURSE_LABEL} pocket: ₦{player['wallet']:,}",
-            f"🔐 Locked in {SAFE_LABEL}: ₦{player['safe']:,}",
-            f"🏦 Bank: ₦{player['bank']:,}",
-            f"🛡️ {SAFE_PROTECTION}",
-            "Move money: .safe deposit "
-            "<amount|all|half|percent> · .safe withdraw "
-            "<amount|all|half|percent>"]))
+            f"🔐 Locked in {VAULT_LABEL}: ₦{player['bank']:,}",
+            f"🛡️ {VAULT_PROTECTION}",
+            "Move money: .vault deposit "
+            "<amount|all|half|percent> · .vault withdraw "
+            "<amount|all|half|percent> (.safe works too)"])
+            + Floor._fold_notice(player))
+
+    _safe_reply = _vault_reply
 
     # ── dispatch ─────────────────────────────────────────────
     def dispatch(self, tenant: str, member: str, command: str,
@@ -1735,10 +1797,11 @@ class Floor:
             command = "vote"
         if command in ("campaign", "endorse"):
             command, args = "pres", [command] + args
-        if command == "floor:safe" or \
-                command.startswith("floor:safe:"):
-            # Ìpamọ button taps dispatch into _cmd_safe with
-            # the verb/spec carried by the id itself.
+        if command in ("floor:safe", "floor:vault") or \
+                command.startswith(("floor:safe:", "floor:vault:")):
+            # Vault button taps (new floor:vault:* and legacy
+            # floor:safe:*) dispatch into _cmd_safe with the
+            # verb/spec carried by the id itself.
             if not args:
                 args = [p for p in command.split(":")[2:] if p]
             command = "safe"
@@ -1843,8 +1906,12 @@ class Floor:
         result = {"wallet": player["wallet"],
                   "pocket": player["wallet"],
                   "purse": player["wallet"],
-                  "bank": player["bank"], "safe": player["safe"],
-                  "locked": player["safe"],
+                  "bank": player["bank"],
+                  "vault": player["bank"],
+                  "safe": player["safe"],
+                  "locked": player["bank"],
+                  "safe_folded": int(
+                      player.get("safe_folded") or 0),
                   "land_plots": sum(player["land"].values()),
                   "insurance_claims":
                       player["insurance_claims"],
@@ -1852,15 +1919,17 @@ class Floor:
         return self._ok(
             "wallet",
             f"👛 {PURSE_LABEL} pocket (wallet) "
-            f"₦{player['wallet']:,} · 🏦 Bank "
-            f"₦{player['bank']:,} · 🔐 {SAFE_LABEL} locked "
-            f"₦{player['safe']:,} · "
-            f"🌍 Land {result['land_plots']} plots",
+            f"₦{player['wallet']:,} · 🔐 {VAULT_LABEL} locked "
+            f"₦{player['bank']:,} · "
+            f"🌍 Land {result['land_plots']} plots"
+            + self._fold_notice(player),
             result, menu=_menu("Wallet", [
-                {"id": "floor:deposit", "label": "🏦 Deposit"},
-                {"id": "floor:withdraw", "label": "💸 Withdraw"},
-                {"id": "floor:safe:statement",
-                 "label": f"🔐 {SAFE_LABEL}"},
+                {"id": "floor:vault:deposit:all",
+                 "label": "🏦 Deposit All"},
+                {"id": "floor:vault:withdraw:all",
+                 "label": "💸 Withdraw All"},
+                {"id": "floor:vault:statement",
+                 "label": f"🔐 {VAULT_LABEL}"},
                 {"id": "floor:shop", "label": "🛒 Shop"},
                 {"id": "floor:crypto", "label": "🪙 Crypto"}]))
 
@@ -1874,18 +1943,23 @@ class Floor:
                 "deposit",
                 "deposit <amount|all|half|percent> within "
                 f"{PURSE_LABEL} pocket ₦{player['wallet']:,} "
-                "(zero/unknown amounts move nothing)")
+                "(zero/unknown amounts move nothing)",
+                menu=self._vault_menu())
         player["wallet"] -= amount
         player["bank"] += amount
         return self._ok(
             "deposit",
             f"🏦 Deposited ₦{amount:,} · {PURSE_LABEL} pocket "
-            f"₦{player['wallet']:,} · bank ₦{player['bank']:,} "
-            f"· 🔐 locked ₦{player['safe']:,}",
-            {"bank": player["bank"], "amount": amount,
+            f"₦{player['wallet']:,} · 🔐 {VAULT_LABEL} locked "
+            f"₦{player['bank']:,}"
+            + self._fold_notice(player),
+            {"bank": player["bank"], "vault": player["bank"],
+             "amount": amount, "moved": amount,
              "wallet": player["wallet"],
              "pocket": player["wallet"],
-             "safe": player["safe"], "locked": player["safe"]})
+             "safe": player["safe"],
+             "locked": player["bank"]},
+            menu=self._vault_menu())
 
     def _cmd_withdraw(self, state, player, member, args, *,
                       role, now):
@@ -1896,87 +1970,104 @@ class Floor:
             return self._no(
                 "withdraw",
                 "withdraw <amount|all|half|percent> within "
-                f"bank ₦{player['bank']:,} "
-                "(zero/unknown amounts move nothing)")
+                f"{VAULT_LABEL} ₦{player['bank']:,} "
+                "(zero/unknown amounts move nothing)",
+                menu=self._vault_menu())
         player["bank"] -= amount
         player["wallet"] += amount
         return self._ok(
             "withdraw",
             f"💸 Withdrew ₦{amount:,} · {PURSE_LABEL} pocket "
-            f"₦{player['wallet']:,} · bank ₦{player['bank']:,} "
-            f"· 🔐 locked ₦{player['safe']:,}",
-            {"bank": player["bank"], "amount": amount,
+            f"₦{player['wallet']:,} · 🔐 {VAULT_LABEL} locked "
+            f"₦{player['bank']:,}"
+            + self._fold_notice(player),
+            {"bank": player["bank"], "vault": player["bank"],
+             "amount": amount, "moved": amount,
              "wallet": player["wallet"],
              "pocket": player["wallet"],
-             "safe": player["safe"], "locked": player["safe"]})
+             "safe": player["safe"],
+             "locked": player["bank"]},
+            menu=self._vault_menu())
 
     def _cmd_safe(self, state, player, member, args, *, role,
                   now):
-        """Ìpamọ Safe vs Àpò Purse pocket: statement (default),
-        deposit/withdraw <amount|all|half|percent>.  Unknown
-        verbs and zero/unknown/overdraw amounts refuse by name
-        and move nothing; every reply carries pocket + locked,
-        the honest protection line and the tap menu.  Exactly-
-        once rides dispatch op_id receipts."""
-        menu = self._safe_menu()
-        if not player["items"].get("safe"):
-            return self._no(
-                "safe",
-                f"🔐 Buy {SAFE_LABEL} first (.buy safe) — "
-                f"{SHOP['safe']['blurb']} "
-                f"{PURSE_LABEL} pocket ₦{player['wallet']:,}.",
-                menu=menu)
+        """Personal Vault alias (.safe/.vault/buttons): one
+        locked balance, no buy-a-safe gate.  statement
+        (default), deposit/withdraw <amount|all|half|percent>
+        move pocket <-> vault exactly like .deposit/.withdraw
+        (deposit blacklist included).  Unknown verbs and
+        zero/unknown/overdraw amounts refuse by name and move
+        nothing; every reply carries pocket + vault, the
+        honest protection line and the tap menu.  Exactly-once
+        rides dispatch op_id receipts; the legacy safe balance
+        already folded into the vault in _player."""
+        menu = self._vault_menu()
         verb = args[0].lower() if args else "statement"
-        result = {"safe": player["safe"],
-                  "locked": player["safe"],
+        result = {"vault": player["bank"],
+                  "bank": player["bank"],
+                  "safe": player["safe"],
+                  "locked": player["bank"],
                   "wallet": player["wallet"],
                   "pocket": player["wallet"],
                   "purse": player["wallet"],
-                  "bank": player["bank"], "verb": verb,
-                  "protection": SAFE_PROTECTION}
+                  "verb": verb,
+                  "safe_folded": int(
+                      player.get("safe_folded") or 0),
+                  "protection": VAULT_PROTECTION}
         if verb in ("statement", "status", "balance"):
             return self._ok("safe",
-                            self._safe_reply(player), result,
+                            self._vault_reply(player), result,
                             menu=menu)
         if verb not in ("deposit", "withdraw"):
             return self._no(
                 "safe",
-                f"🔐 Unknown {SAFE_LABEL} verb {verb!r}. "
-                "Usage: .safe [statement|deposit "
+                f"🔐 Unknown {VAULT_LABEL} verb {verb!r}. "
+                "Usage: .vault [statement|deposit "
                 "<amount|all|half|percent>|withdraw "
-                "<amount|all|half|percent>] · "
+                "<amount|all|half|percent>] (.safe works too) · "
                 f"{PURSE_LABEL} pocket ₦{player['wallet']:,} "
-                f"· locked ₦{player['safe']:,} — nothing moved.",
+                f"· locked ₦{player['bank']:,} — nothing moved.",
+                menu=menu)
+        if verb == "deposit" and \
+                player["deposit_blacklist_until"] > now:
+            return self._no(
+                "safe",
+                "🚫 Personal Vault deposit blacklist — FBI "
+                "sanction, "
+                f"{self._fmt_left(player['deposit_blacklist_until'] - now)}"
+                " left. Nothing moved.",
                 menu=menu)
         available = player["wallet"] if verb == "deposit" \
-            else player["safe"]
+            else player["bank"]
         amount = _amount(" ".join(args[1:]), available) \
             if len(args) > 1 else None
         if amount is None or amount <= 0 or amount > available:
             where = (f"{PURSE_LABEL} pocket" if verb == "deposit"
-                     else f"{SAFE_LABEL} locked")
+                     else f"{VAULT_LABEL} locked")
             return self._no(
                 "safe",
-                f"🔐 .safe {verb} <amount|all|half|percent> "
+                f"🔐 .vault {verb} <amount|all|half|percent> "
                 f"within {where} ₦{available:,} "
                 "(zero/unknown/overdraw amounts move nothing) "
                 f"· pocket ₦{player['wallet']:,} · locked "
-                f"₦{player['safe']:,}.",
+                f"₦{player['bank']:,}.",
                 menu=menu)
         if verb == "deposit":
             player["wallet"] -= amount
-            player["safe"] += amount
+            player["bank"] += amount
         else:
-            player["safe"] -= amount
+            player["bank"] -= amount
             player["wallet"] += amount
-        result.update({"safe": player["safe"],
-                       "locked": player["safe"],
+        result.update({"vault": player["bank"],
+                       "bank": player["bank"],
+                       "safe": player["safe"],
+                       "locked": player["bank"],
                        "wallet": player["wallet"],
                        "pocket": player["wallet"],
                        "purse": player["wallet"],
                        "amount": amount, "moved": amount})
         return self._ok(
-            "safe", self._safe_reply(player, amount, verb),
+            "safe", self._vault_reply(player, amount, verb),
             result, menu=menu)
 
     # ── exchange ─────────────────────────────────────────────
@@ -2206,7 +2297,7 @@ class Floor:
         lines = ["🛒 DEVON ARENA SHOP",
                  f"👛 {PURSE_LABEL} pocket (wallet) "
                  f"₦{player['wallet']:,}",
-                 f"🔐 {SAFE_LABEL} locked ₦{player['safe']:,} "
+                 f"🔐 {VAULT_LABEL} locked ₦{player['bank']:,} "
                  "— surges raise prices, they never debit "
                  "locked money",
                  f"🔥 INFLATION SURGE +{surge * 100:.0f}% prices"]
@@ -2224,8 +2315,10 @@ class Floor:
                         {"inflation": surge,
                          "wallet": player["wallet"],
                          "pocket": player["wallet"],
+                         "vault": player["bank"],
+                         "bank": player["bank"],
                          "safe": player["safe"],
-                         "locked": player["safe"]},
+                         "locked": player["bank"]},
                         menu=_menu("Quick Buy Gear", rows))
 
     def _cmd_buy(self, state, player, member, args, *, role,
@@ -2234,7 +2327,11 @@ class Floor:
         if item not in SHOP:
             return self._no("buy", ".buy gun|vest|drone|"
                             "bodyguard|nuke|bunker|insurance|"
-                            "safe|penthouse|mansion|rod|pickaxe")
+                            "penthouse|mansion|rod|pickaxe"
+                            + (" — no safe to buy: .vault is "
+                               "your Personal Vault, ungated"
+                               if item in ("safe", "vault")
+                               else ""))
         list_price = self._price(state, item, now)
         benefit_discount = int(
             list_price * self._benefits(player)
@@ -2242,10 +2339,10 @@ class Floor:
         price = list_price - benefit_discount
         if price > player["wallet"]:
             locked_note = (
-                f" 🔐 {SAFE_LABEL} locked ₦{player['safe']:,} "
-                "is never spent for you — .safe withdraw "
-                "<amount|all> first if you mean it."
-                if player["safe"] > 0 else "")
+                f" 🔐 {VAULT_LABEL} locked ₦{player['bank']:,} "
+                "is never spent for you by .buy — .vault "
+                "withdraw <amount|all> first if you mean it."
+                if player["bank"] > 0 else "")
             return self._no(
                 "buy", f"₦{price:,} needed, {PURSE_LABEL} "
                 f"pocket ₦{player['wallet']:,}.{locked_note}")
@@ -2277,8 +2374,10 @@ class Floor:
              "benefit_discount": benefit_discount,
              "wallet": player["wallet"],
              "pocket": player["wallet"],
+             "vault": player["bank"],
+             "bank": player["bank"],
              "safe": player["safe"],
-             "locked": player["safe"]})
+             "locked": player["bank"]})
 
     # ── land / build / rent / tax ────────────────────────────
     def _mint_plot(self, state, player, country, now):
@@ -2466,7 +2565,7 @@ class Floor:
         if affordable <= 0:
             return self._no(
                 "build", f"{struct['name']} ₦{struct['price']:,}, "
-                f"bank+wallet ₦{player['bank'] + player['wallet']:,}")
+                f"vault+wallet ₦{player['bank'] + player['wallet']:,}")
         chosen = chosen[:affordable]
         cost = struct["price"] * len(chosen)
         paid_bank = min(player["bank"], cost)
@@ -2482,7 +2581,7 @@ class Floor:
             f"CONSTRUCTION COMPLETE! {struct['icon']} "
             f"{struct['name']} on {', '.join(ids[:8])}"
             + (f" +{len(ids) - 8} more" if len(ids) > 8 else "")
-            + f" · cost ₦{cost:,} (Bank Vault ₦{paid_bank:,}"
+            + f" · cost ₦{cost:,} (Personal Vault ₦{paid_bank:,}"
             + (f" + Wallet ₦{paid_wallet:,}" if paid_wallet
                else "")
             + f") · rent multiplier {struct['mult']}x",
@@ -2564,7 +2663,7 @@ class Floor:
         if total > player["wallet"] + player["bank"]:
             return self._no(
                 "paytax", f"tax ₦{due:,} + penalty ₦{penalty:,}"
-                f" = ₦{total:,}, bank+wallet "
+                f" = ₦{total:,}, vault+wallet "
                 f"₦{player['wallet'] + player['bank']:,}")
         paid_wallet = min(player["wallet"], total)
         paid_bank = total - paid_wallet
@@ -2759,18 +2858,18 @@ class Floor:
             if not crackers:
                 vault = {"attempted": False,
                          "reason": "no safecrackers hired"}
-            elif target["safe"] <= 0:
+            elif target["bank"] <= 0:
                 vault = {"attempted": True, "cracked": False,
                          "taken": 0}
             else:
                 chance = min(0.90, crackers * 0.08 + min(
-                    0.30, (target["wallet"] + target["bank"]
-                           + target["safe"]) / 1e9))
+                    0.30, (target["wallet"] + target["bank"])
+                    / 1e9))
                 cracked = self._roll("vault", member, name, now) \
                     < chance
-                taken = min(target["safe"],
+                taken = min(target["bank"],
                             crackers * 100_000) if cracked else 0
-                target["safe"] -= taken
+                target["bank"] -= taken
                 loot += taken
                 vault = {"attempted": True, "chance": chance,
                          "cracked": cracked, "taken": taken}
@@ -2780,16 +2879,19 @@ class Floor:
             reply = (f"💸 Robbed @{name} ₦{loot:,} — "
                      f"{PURSE_LABEL} pocket loot plus a "
                      f"safecracker vault crack of ₦{taken:,} "
-                     f"from {SAFE_LABEL} (disclosed "
-                     "counterplay); bank untouched.")
+                     f"from {VAULT_LABEL} (disclosed "
+                     "counterplay).")
         else:
             reply = (f"💸 Robbed @{name} ₦{loot:,} from "
-                     f"{PURSE_LABEL} pocket (bank + 🔐 "
-                     f"{SAFE_LABEL} locked untouched).")
+                     f"{PURSE_LABEL} pocket (🔐 {VAULT_LABEL} "
+                     "locked untouched — only hired "
+                     "safecrackers can crack it, disclosed "
+                     "counterplay).")
         return self._ok("rob", reply,
                         {"loot": loot, "vault": vault,
                          "pocket_loot": loot - taken,
                          "safe_taken": taken,
+                         "vault_taken": taken,
                          "locked_untouched": not taken})
 
     def _gather(self, player, item, base, now, command):
@@ -2829,7 +2931,8 @@ class Floor:
         if command == "deposit" and \
                 player["deposit_blacklist_until"] > now:
             return self._no(
-                command, "🚫 Bank deposit blacklist — FBI sanction, "
+                command, "🚫 Personal Vault deposit blacklist "
+                "— FBI sanction, "
                 f"{self._fmt_left(player['deposit_blacklist_until'] - now)}"
                 " left.")
         if player["jailed_until"] > now and command not in (
@@ -2929,7 +3032,7 @@ class Floor:
         s = self._strength(player)
         cash = player["wallet"] + player["bank"]
         lines = ["🎖️ CITIZEN MILITARY HQ",
-                 f"💰 Available Cash (Wallet + Bank): ₦{cash:,}",
+                 f"💰 Available Cash (Wallet + Personal Vault): ₦{cash:,}",
                  "📊 DEPLOYED FORCES"]
         for unit, meta in UNITS.items():
             n = int(player["forces"].get(unit) or 0)
@@ -3109,14 +3212,16 @@ class Floor:
         loot = reimbursed = 0
         safecrack: dict[str, Any] = {"attempted": False}
         if won:
-            pool = target["wallet"] + target["bank"]
+            # Ordinary clash loot is pocket-only: the Personal
+            # Vault carries the old safe's protection, so only
+            # the disclosed safecracker crack below can touch
+            # it — folding safe->bank never downgrades it.
+            pool = target["wallet"]
             loot = min(loot_cap, pool // 4)
-            from_wallet = min(loot, target["wallet"])
-            target["wallet"] -= from_wallet
-            target["bank"] -= loot - from_wallet
+            target["wallet"] -= loot
             crackers = int(player["forces"].get("safecracker") or 0)
-            if crackers and target["safe"] > 0:
-                net_worth = pool + target["safe"]
+            if crackers and target["bank"] > 0:
+                net_worth = pool + target["bank"]
                 chance = min(0.90, crackers * 0.08
                              + min(0.30, net_worth / 1e9))
                 cracked = self._roll("crack", member, name, now) \
@@ -3124,11 +3229,15 @@ class Floor:
                 safecrack = {"attempted": True, "chance": chance,
                              "cracked": cracked, "taken": 0}
                 if cracked:
-                    taken = min(target["safe"],
+                    taken = min(target["bank"],
                                 loot_cap + crackers * 100_000)
-                    target["safe"] -= taken
+                    target["bank"] -= taken
                     loot += taken
                     safecrack["taken"] = taken
+            elif target["bank"] > 0:
+                safecrack = {"attempted": False,
+                             "reason": "no safecrackers hired",
+                             "vault_protected": True}
             if loot and target["insurance_claims"] > 0:
                 reimbursed = int(loot * 0.8)
                 target["insurance_claims"] -= 1
@@ -3153,10 +3262,16 @@ class Floor:
                  f"₦{loot:,} (cap ₦{loot_cap:,})"
                  + (f" · insurance reimbursed ₦{reimbursed:,}"
                     if reimbursed else "")
-                 + (f" · safecracker cracked {SAFE_LABEL} "
+                 + (f" · safecracker cracked {VAULT_LABEL} "
                     f"+₦{safecrack.get('taken', 0):,} "
                     "(disclosed counterplay)"
-                    if safecrack.get("cracked") else ""))
+                    if safecrack.get("cracked")
+                    else f" · 🔐 {VAULT_LABEL} untouched "
+                         "(only hired safecrackers can crack "
+                         "it, disclosed counterplay)"
+                    if won and safecrack.get("vault_protected")
+                    or won and safecrack.get("attempted")
+                    else ""))
         return self._ok("clash", reply, {
             "won": won, "win_probability": prob, "roll": roll,
             "attack": a, "defense": d, "loot": loot,
@@ -3210,6 +3325,7 @@ class Floor:
         repeat = player["busts"] > 1
         forfeited = {"wallet": player["wallet"],
                      "bank": player["bank"],
+                     "vault": player["bank"],
                      "weapons": int(player["items"].get("gun") or 0),
                      "ammo": player["ammo"],
                      "land_plots": 0, "estates": 0,
@@ -3231,7 +3347,7 @@ class Floor:
         player["icu_until"] = now + _ICU_SECONDS
         reply = ("🚨 FBI BUST — laser grid ambush at the vault!\n"
                  f"💸 Forfeited wallet ₦{forfeited['wallet']:,} + "
-                 f"bank ₦{forfeited['bank']:,} + weapons "
+                 f"{VAULT_LABEL} ₦{forfeited['bank']:,} + weapons "
                  f"{forfeited['weapons']}"
                  + (" + all properties stripped (repeat bust)"
                     if repeat else
@@ -3331,6 +3447,7 @@ class Floor:
     # ── state-aware support ──────────────────────────────────
     def _state_snapshot(self, player) -> dict[str, Any]:
         return {"wallet": player["wallet"], "bank": player["bank"],
+                "vault": player["bank"],
                 "safe": player["safe"],
                 "land_plots": sum(player["land"].values()),
                 "land": dict(player["land"]),
@@ -3365,8 +3482,8 @@ class Floor:
         low = issue.lower()
         snap = self._state_snapshot(player)
         evidence = [
-            f"wallet ₦{snap['wallet']:,} · bank "
-            f"₦{snap['bank']:,} · safe ₦{snap['safe']:,} · "
+            f"wallet ₦{snap['wallet']:,} · Personal Vault "
+            f"₦{snap['bank']:,} · "
             f"land {snap['land_plots']} plots"]
         verdict, comp = "unproven", None
         pending = player.get("pending_game") or {}
@@ -3633,9 +3750,8 @@ class Floor:
                 "support",
                 f"@{ticket['member']} ✅ {ticket['id']} "
                 f"resolved: {note}\n🔎 Proof: wallet "
-                f"₦{owner['wallet']:,} · bank "
-                f"₦{owner['bank']:,} · safe "
-                f"₦{owner['safe']:,}\n⭐ Rate: "
+                f"₦{owner['wallet']:,} · Personal Vault "
+                f"₦{owner['bank']:,}\n⭐ Rate: "
                 f".support rate {ticket['id']} <1-5>",
                 {"ticket": ticket["id"], "status": "resolved",
                  "proof": ticket["proof"], "notify": notify},
@@ -3688,7 +3804,7 @@ class Floor:
             reason = ("We cannot delete or wipe players or their "
                       "balances for being wealthy. Progress is "
                       "protected — yours included: wallet "
-                      f"₦{snap['wallet']:,}, bank "
+                      f"₦{snap['wallet']:,}, Personal Vault "
                       f"₦{snap['bank']:,}, {snap['land_plots']} "
                       "land plots, all safe.")
         elif re.search(r"restart|reset|season", low):
@@ -3696,14 +3812,13 @@ class Floor:
             reason = ("No game or season reset happened — only a "
                       "routine restart. Your progress is safe "
                       f"and intact: wallet ₦{snap['wallet']:,}, "
-                      f"bank ₦{snap['bank']:,}, "
+                      f"Personal Vault ₦{snap['bank']:,}, "
                       f"{snap['land_plots']} land plots.")
         elif re.search(r"balance|money|wallet|disappeared|gone",
                        low):
             reason = ("Checked your live state: wallet "
-                      f"₦{snap['wallet']:,}, bank "
-                      f"₦{snap['bank']:,}, safe "
-                      f"₦{snap['safe']:,}, {snap['land_plots']} "
+                      f"₦{snap['wallet']:,}, Personal Vault "
+                      f"₦{snap['bank']:,}, {snap['land_plots']} "
                       "land plots. If a leg still looks wrong, "
                       "reply with the command and time.")
         # priority by impact: amount at stake first, then
@@ -3785,8 +3900,7 @@ class Floor:
                  + "\n".join(f"• {e}" for e in diag["evidence"])
                  + f"\n💬 {reason}\n"
                  f"📊 State: wallet ₦{player['wallet']:,} · "
-                 f"bank ₦{snap['bank']:,} · safe "
-                 f"₦{snap['safe']:,} · land "
+                 f"Personal Vault ₦{snap['bank']:,} · land "
                  f"{snap['land_plots']} plots · insurance "
                  f"{snap['insurance_claims']} claims\n"
                  f"⏱️ {priority} · {category} · impact "
@@ -5122,7 +5236,7 @@ class Floor:
         bank_adj = round((ratio - 0.5) * 30)
         odds += bank_adj
         factors.append(
-            f"bank proof ₦{proof:,}/₦{target:,} "
+            f"Personal Vault proof ₦{proof:,}/₦{target:,} "
             f"{bank_adj:+d}%")
         tax = int(player.get("property_tax_due") or 0)
         if tax:
@@ -5166,7 +5280,7 @@ class Floor:
         reasons = []
         if proof < target:
             reasons.append(
-                f"bank proof low: ₦{proof:,} of "
+                f"Personal Vault proof low: ₦{proof:,} of "
                 f"₦{target:,} target")
         if tax:
             reasons.append(f"property tax due ₦{tax:,}")
@@ -5295,7 +5409,7 @@ class Floor:
                 + f"\nCooldown {_DECLINE_COOLDOWN // 3600}h "
                 "(Septorch 12h) · appeal with NEW proof "
                 f"₦{quote['appeal_fee']:,} (.appeal {dest}) "
-                "— deposit to bank / .paytax / cool heat")
+                "— deposit to Personal Vault / .paytax / cool heat")
             menu = _menu("Embassy", [
                 {"id": f"floor:appeal:{dest}",
                  "label": f"⚖️ Appeal {quote['name']} "
@@ -5465,7 +5579,7 @@ class Floor:
                 f"now ₦{quote['bank_proof']:,} (target "
                 f"₦{quote['proof_target']:,}, shortfall "
                 f"₦{quote['bank_shortfall']:,}); deposit to "
-                "bank / .paytax / cool heat to 0 — no fee "
+                "Personal Vault / .paytax / cool heat to 0 — no fee "
                 "taken")
         fee = quote["appeal_fee"]
         if player["wallet"] < fee:
@@ -6860,7 +6974,7 @@ class Floor:
                 "scamhunt",
                 f"🕵️ Scamhunt needs ₦{bait:,} pocket bait — "
                 f"your wallet is ₦{player['wallet']:,}. "
-                "Withdraw from .bank or earn via .work, "
+                "Withdraw from .vault or earn via .work, "
                 "then hunt.")
         player["wallet"] -= bait
         won = self._roll(member, now, "scamhunt") < 0.55
@@ -6910,16 +7024,24 @@ class Floor:
                   now):
         return self._ok(
             "bank",
-            f"🏦 Bank ₦{player['bank']:,} · wallet "
-            f"₦{player['wallet']:,} · safe ₦{player['safe']:,}"
-            + (" · 🚫 deposit blacklist" if float(
-                player.get("deposit_blacklist_until") or 0)
-               > now else ""),
-            {"bank": player["bank"], "wallet": player["wallet"],
-             "safe": player["safe"]},
-            menu=_menu("Bank", [
-                {"id": "floor:deposit", "label": "🏦 Deposit"},
-                {"id": "floor:withdraw", "label": "💸 Withdraw"},
+            self._vault_reply(player)
+            + ("\n🚫 Personal Vault deposit blacklist"
+               if float(player.get("deposit_blacklist_until")
+                        or 0) > now else ""),
+            {"bank": player["bank"], "vault": player["bank"],
+             "wallet": player["wallet"],
+             "pocket": player["wallet"],
+             "safe": player["safe"],
+             "locked": player["bank"],
+             "safe_folded": int(player.get("safe_folded") or 0),
+             "protection": VAULT_PROTECTION},
+            menu=_menu(f"🔐 {VAULT_LABEL}", [
+                {"id": "floor:vault:deposit:all",
+                 "label": "🏦 Deposit All"},
+                {"id": "floor:vault:withdraw:all",
+                 "label": "💸 Withdraw All"},
+                {"id": "floor:vault:statement",
+                 "label": "🔐 Statement"},
                 {"id": "floor:loan", "label": "💳 Loan"}]))
 
     def _cmd_cashout(self, state, player, member, args, *,
@@ -6928,14 +7050,16 @@ class Floor:
             else player["bank"]
         if not amount or amount > player["bank"]:
             return self._no(
-                "cashout", f"💸 cashout <amount|all> — bank "
-                f"₦{player['bank']:,}")
+                "cashout", f"💸 cashout <amount|all> — "
+                f"{VAULT_LABEL} ₦{player['bank']:,}")
         player["bank"] -= amount
         player["wallet"] += amount
         return self._ok("cashout",
                         f"💸 Cashed out ₦{amount:,} · wallet "
                         f"₦{player['wallet']:,}",
                         {"amount": amount,
+                         "bank": player["bank"],
+                         "vault": player["bank"],
                          "wallet": player["wallet"]})
 
     def _cmd_cf(self, state, player, member, args, *, role,
@@ -7083,16 +7207,23 @@ class Floor:
         won = roll < 0.5
         loot = 0
         if won:
-            loot = min(int(other["bank"]) // 20, 200000)
-            other["bank"] -= loot
+            # Pocket only: the Personal Vault carries the old
+            # safe's protection — hack can never siphon it,
+            # folded legacy safe money included.
+            loot = min(int(other["wallet"]) // 20, 200000)
+            other["wallet"] -= loot
             player["wallet"] += loot
         return self._ok(
             "hack",
             (f"💻 Hacked @{target} (firewall {firewall}) — "
-             f"siphoned ₦{loot:,}" if won else
+             f"siphoned ₦{loot:,} from their {PURSE_LABEL} "
+             f"pocket (🔐 {VAULT_LABEL} protected, untouched)"
+             if won else
              f"💻 @{target} firewall {firewall} held — traced, "
-             "heat +5"),
-            {"won": won, "loot": loot, "firewall": firewall})
+             f"heat +5 (🔐 {VAULT_LABEL} protected)"),
+            {"won": won, "loot": loot, "firewall": firewall,
+             "vault_untouched": True,
+             "vault": other["bank"]})
 
     def _cmd_guess(self, state, player, member, args, *, role,
                    now):
@@ -9074,7 +9205,7 @@ class Floor:
                 f"🧾 owed ₦{total:,} (property tax ₦{due:,}"
                 + (f" + penalty ₦{penalty:,}" if penalty else "")
                 + (f" + FBI fines ₦{fines:,}" if fines else "")
-                + f"), wallet+bank "
+                + f"), wallet+vault "
                 f"₦{player['wallet'] + player['bank']:,}")
         paid_wallet = min(player["wallet"], total)
         paid_bank = total - paid_wallet
@@ -9452,7 +9583,7 @@ class Floor:
             return self._no(
                 "upgrade",
                 f"upgrade to {STRUCTURES[nxt]['name']} "
-                f"₦{cost:,}, bank+wallet "
+                f"₦{cost:,}, vault+wallet "
                 f"₦{player['bank'] + player['wallet']:,}")
         paid_bank = min(player["bank"], cost)
         player["bank"] -= paid_bank
@@ -9680,6 +9811,7 @@ class Floor:
                           if r["status"] == "queued"])
         result = {
             "wallet": player["wallet"], "bank": player["bank"],
+            "vault": player["bank"],
             "safe": player["safe"], "networth": worth,
             "tier": benefits["tier"], "vip": benefits["vip"],
             "benefits": benefits,
@@ -9699,8 +9831,8 @@ class Floor:
         lines = [
             f"📊 @{member} dashboard — Season "
             f"{result['season']}",
-            f"💼 Wallet ₦{player['wallet']:,} · 🏦 Bank "
-            f"₦{player['bank']:,} · 🔐 Safe ₦{player['safe']:,}",
+            f"💼 Wallet ₦{player['wallet']:,} · 🔐 "
+            f"{VAULT_LABEL} ₦{player['bank']:,}",
             f"🏅 {benefits['tier']} · net worth ₦{worth:,}"
             + (" · 👑 VIP" if benefits["vip"] else ""),
             f"✨ Benefits daily +{benefits['daily_bonus_pct']}%"
@@ -9878,7 +10010,7 @@ class Floor:
                 lines.append(
                     f"• {name}: ₦{plan['price']:,} · "
                     f"{plan['days']} days · {plan['blurb']}")
-            lines.append(".buybot <plan> pays from wallet+bank "
+            lines.append(".buybot <plan> pays from wallet+vault "
                          "and issues a redeem code")
             return self._ok(
                 "buybot", "\n".join(lines),
@@ -9894,7 +10026,7 @@ class Floor:
         if player["wallet"] + player["bank"] < price:
             return self._no(
                 "buybot",
-                f"🤖 {verb} is ₦{price:,}; wallet+bank "
+                f"🤖 {verb} is ₦{price:,}; wallet+vault "
                 f"₦{player['wallet'] + player['bank']:,} — "
                 "short by "
                 f"₦{price - player['wallet'] - player['bank']:,}")

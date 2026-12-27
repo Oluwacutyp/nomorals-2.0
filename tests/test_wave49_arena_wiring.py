@@ -360,7 +360,7 @@ class AuthorityAndFakePaymentTests(_ArenaCase):
     def test_usage_and_refusals_never_silent(self):
         cases = [
             ("arena_empire_deposit", "lots", "Usage"),
-            ("arena_empire_deposit", "100 vault", "bank or safe"),
+            ("arena_empire_deposit", "100 pocket", "Personal Vault"),
             ("arena_empire_checkout", "platinum", "silver"),
             ("arena_empire_checkout", "confirm nope 1",
              "isn't live"),
@@ -395,7 +395,9 @@ class AuthorityAndFakePaymentTests(_ArenaCase):
         from nomorals.arena.departments import DepartmentHub
         hub2 = DepartmentHub(self.arena)
         bal = hub2.empire.balance(TENANT, "ada")
-        self.assertEqual(bal["safe"], 10_000)
+        self.assertEqual(bal["bank"], 10_000)
+        self.assertEqual(bal["vault"], 10_000)
+        self.assertEqual(bal["safe"], 0)
         self.assertTrue(
             hub2.empire.audit_conservation()["ok"])
         board = hub2.dispatch(

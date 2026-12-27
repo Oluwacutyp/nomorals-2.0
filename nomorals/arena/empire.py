@@ -25,16 +25,20 @@ table pretending to live), multi-tenant, exactly-once by ``op_id``:
 * **Bulk buy/build shortfall math** — tiered unit pricing, total,
   affordable quantity, exact money/material shortfall, and
   all-or-nothing or partial execution that never overdraws.
-* **Collect / paytax / deposit / safe withdraw** — pending
+* **Collect / paytax / deposit / vault withdraw** — pending
   earnings collect to the Àpò Purse pocket (wallet), accrued tax
   pays to treasury (partial allowed, exact remainder), deposits
-  move pocket -> bank/Ìpamọ Safe and safe withdrawals move
-  locked Ìpamọ money back to the pocket, each
-  ``amount|all|half|percent``, exactly-once by ``op_id``.
-  Ordinary rob, inflation surges and accidental pocket spend
-  cannot touch locked Ìpamọ money; only the owner's withdraw
-  (or a disclosed safecracker counterplay on surfaces that have
-  one) moves it.
+  move pocket -> Personal Vault (the bank balance) and vault
+  withdrawals move it back to the pocket, each
+  ``amount|all|half|percent``, exactly-once by ``op_id``.  The
+  old Ìpamọ Safe was a duplicate beside that bank vault: it
+  folds lazily into bank exactly once (``safe_folded`` marker,
+  legacy ``safe`` drained to 0, counted once), and every safe
+  door/button/plain word is now a plain alias for the Personal
+  Vault bank deposit/withdraw/statement.  No tier, no cap, no
+  upgrade charge — the upgrade alias explains that and moves
+  nothing.  Ordinary rob cannot touch the Personal Vault; only
+  the owner's withdraw moves it back to the pocket.
 * **Hidden objective, world-first** — a generated secret objective
   per tenant-season; progress is tracked silently, the first
   completer claims the world-first title exactly once, and only
@@ -51,15 +55,17 @@ table pretending to live), multi-tenant, exactly-once by ``op_id``:
 * **Council / jail / decree / bail / pardon** — council seats,
   decrees proposed/voted/enacted (tax rate, rent cap, amnesty),
   jail sentences, bail escrow to treasury, pardon by council.
-* **Safe, billions** — safe balances are exact big integers
-  (billions and beyond, no float anywhere), tiered capacity,
-  formatted compactly without losing the exact figure.
+* **Personal Vault, billions** — vault (bank) balances are
+  exact big integers (billions and beyond, no float anywhere),
+  uncapped, formatted compactly without losing the exact
+  figure.
 * **Rentinfo breakdown / district hold / pass / daytime** —
   per-plot rent decomposed (base, district-hold multiplier, pass
   boost, tax, upkeep, net), collectable by day.
 
 Money is conserved and auditable: ``minted - burned`` always
-equals wallets+banks+safes+pending+treasury+escrow across all
+equals wallets+banks (Personal Vaults, legacy safes folded
+in and counted once)+pending+treasury+escrow across all
 tenants (:meth:`EmpireWorld.audit_conservation`).  Display
 names are phone/JID-redacted; member keys never appear in
 replies.  No shared registries are edited; the integrator plugs
@@ -81,8 +87,9 @@ __all__ = [
     "EmpireError", "EmpireWorld", "PASS_TIERS", "VEHICLES",
     "GUNS", "DISTRICTS", "DECREE_KINDS", "bulk_quote",
     "format_big", "redact_phones", "safe_name", "day_phase",
-    "SAFE_LABEL", "PURSE_LABEL", "SAFE_PROTECTION",
-    "resolve_safe_amount",
+    "SAFE_LABEL", "VAULT_LABEL", "LEGACY_SAFE_LABEL",
+    "PURSE_LABEL", "SAFE_PROTECTION", "VAULT_PROTECTION",
+    "resolve_safe_amount", "resolve_vault_amount",
     "catalog_entries", "control_entries", "parity_cells",
     "WORK_DAILY_CAP", "HUB_CONTRACTS",
     "empire_integrator_bundle", "audit_empire",
@@ -149,22 +156,28 @@ _QUESTS = ("deliver {n} parcels", "collect rent {n} times",
            "deposit {n} times", "ride transport {n} times")
 _HIDDEN = ("work_shifts", "collects", "deposits", "auctions_won",
            "quests_done", "rent_collects")
-_SAFE_TIERS = ((0, 1_000_000), (1, 100_000_000),
-               (2, 10_000_000_000), (3, 10**15))
 DAY_START, DAY_END = 6, 18
 #: Empire shift cap: parity with the careers default
 #: (``max_shifts_per_day`` 4).  One law for single shifts and
 #: batches alike — the hub is not a farm around careers.
 WORK_DAILY_CAP = 4
-#: Devon names for the benchmark pair: locked vs pocket money.
-SAFE_LABEL = "Ìpamọ Safe"
+#: One vault, one name: the bank balance IS the Personal
+#: Vault.  The old Ìpamọ Safe duplicated it beside the bank;
+#: it folded in (see EmpireWorld._fold_safe) and "safe" is
+#: now only a plain alias door, never a second balance.
+VAULT_LABEL = "Personal Vault"
+SAFE_LABEL = VAULT_LABEL  # legacy import name, vault label
+LEGACY_SAFE_LABEL = "Ìpamọ Safe"
 PURSE_LABEL = "Àpò Purse"
-#: Honest protection line (Empire has no safecracker leg; the
-#: floor discloses its safecracker counterplay separately).
-SAFE_PROTECTION = (
-    "Ordinary rob, inflation surges and accidental pocket "
-    "spend cannot touch locked Ìpamọ money — only your own "
-    "withdraw moves it back to your Àpò Purse.")
+#: Honest protection line: rob loots the pocket only; the
+#: Personal Vault (bank) is untouched by robbery.
+VAULT_PROTECTION = (
+    "Ordinary rob cannot touch your Personal Vault (bank) "
+    "money — only your own withdraw moves it back to your "
+    "Àpò Purse. The old Ìpamọ Safe folded into this vault; "
+    "'safe' is now a plain alias for it, with no tier, cap "
+    "or upgrade charge.")
+SAFE_PROTECTION = VAULT_PROTECTION  # legacy import name
 
 
 def resolve_safe_amount(raw: Any, available: int) -> int | None:
@@ -203,6 +216,10 @@ def resolve_safe_amount(raw: Any, available: int) -> int | None:
         return int(text)
     except ValueError:
         return None
+
+
+#: Vault spelling of the same amount law (safe = alias).
+resolve_vault_amount = resolve_safe_amount
 
 
 class EmpireError(ValueError):
@@ -323,7 +340,8 @@ class EmpireWorld:
             raise EmpireError("member required")
         m = t["members"].setdefault(key, {
             "name": safe_name(name), "wallet": 0, "bank": 0,
-            "safe": 0, "safe_tier": 0, "pending": 0, "diamonds": 0,
+            "safe": 0, "safe_folded": True,
+            "safe_folded_amount": 0, "pending": 0, "diamonds": 0,
             "bunker_diamonds": 0, "tax_due": 0, "xp": 0, "rank": 0,
             "vehicle": "", "vehicle_level": 0, "gun": "",
             "pass": "free", "plots": [], "quest": None,
@@ -335,7 +353,31 @@ class EmpireWorld:
         m.setdefault("mine_at", 0.0)
         if name:
             m["name"] = safe_name(name, m["name"])
+        self._fold_safe(m)
         return m
+
+    @staticmethod
+    def _fold_safe(m: dict) -> int:
+        """Lazy exactly-once fold: legacy ``safe`` -> ``bank``
+        (the Personal Vault), drained to 0 under the
+        ``safe_folded`` marker.  The original balance can
+        never fold twice (it is zeroed as it moves, so a
+        second touch moves 0); a legacy balance that somehow
+        reappears after the marker still folds rather than
+        stranding money outside conservation.  Returns the
+        amount folded by this touch."""
+        m.setdefault("wallet", 0)
+        m.setdefault("bank", 0)
+        m.setdefault("pending", 0)
+        legacy = int(m.get("safe") or 0)
+        if legacy:
+            m["bank"] = int(m["bank"]) + legacy
+            m["safe"] = 0
+            m["safe_folded_amount"] = int(
+                m.get("safe_folded_amount") or 0) + legacy
+        m["safe"] = 0
+        m["safe_folded"] = True
+        return legacy
 
     def _once(self, t: dict, op_id: str) -> dict | None:
         if op_id and op_id in t["receipts"]:
@@ -373,19 +415,28 @@ class EmpireWorld:
                 "action_args": {a.id: list(a.args)
                                 for a in menu.actions if a.args}}
 
-    def _safe_menu(self) -> dict[str, Any]:
+    def _vault_menu(self) -> dict[str, Any]:
+        # Buttons say Vault, never Safe; the command primary
+        # keeps its catalog name (arena_empire_safe) so every
+        # delivered card/session still resolves, and old
+        # empire_safe_* button ids still dispatch as aliases.
         return self._menu(
-            "empire_safe", f"🔐 {SAFE_LABEL}", SAFE_PROTECTION, [
-                ("empire_safe_deposit_all", "Deposit All",
+            "empire_vault", f"🔐 {VAULT_LABEL}",
+            VAULT_PROTECTION, [
+                ("empire_vault_deposit_all", "Deposit All",
                  "arena_empire_safe", ("deposit", "all")),
-                ("empire_safe_deposit_half", "Deposit Half",
+                ("empire_vault_deposit_half", "Deposit Half",
                  "arena_empire_safe", ("deposit", "half")),
-                ("empire_safe_withdraw_all", "Withdraw All",
+                ("empire_vault_withdraw_all", "Withdraw All",
                  "arena_empire_safe", ("withdraw", "all")),
-                ("empire_safe_withdraw_half", "Withdraw Half",
+                ("empire_vault_withdraw_half", "Withdraw Half",
                  "arena_empire_safe", ("withdraw", "half")),
-                ("empire_safe_statement", "Statement",
+                ("empire_vault_statement", "Statement",
                  "arena_empire_safe", ("statement",))])
+
+    def _safe_menu(self) -> dict[str, Any]:
+        """Legacy name; mints the Personal Vault menu."""
+        return self._vault_menu()
 
     def _result(self, t: dict, op_id: str, ok: bool, reply: str,
                 menu: dict | None = None,
@@ -414,8 +465,8 @@ class EmpireWorld:
                 ("empire_land", "Districts", "arena_empire_land"),
                 ("empire_auction", "Auctions", "arena_empire_auction"),
                 ("empire_rentinfo", "Rent info", "arena_empire_rentinfo")]),
-            "vault": (f"🔐 {SAFE_LABEL} & Bunker", [
-                ("empire_safe", SAFE_LABEL, "arena_empire_safe",
+            "vault": (f"🔐 {VAULT_LABEL} & Bunker", [
+                ("empire_vault", VAULT_LABEL, "arena_empire_safe",
                  ("statement",)),
                 ("empire_bunker", "Bunker", "arena_empire_bunker"),
                 ("empire_deposit", "Deposit amount|all",
@@ -500,7 +551,11 @@ class EmpireWorld:
         for t in self.state["tenants"].values():
             held += t["treasury"] + t["escrow"]
             for m in t["members"].values():
-                held += (m["wallet"] + m["bank"] + m["safe"]
+                # Fold first, then count the vault once: the
+                # legacy safe is drained into bank, never a
+                # second holding beside it.
+                self._fold_safe(m)
+                held += (m["wallet"] + m["bank"]
                          + m["pending"])
         expected = self.state["minted"] - self.state["burned"]
         return {"ok": held == expected, "held": held,
@@ -513,9 +568,16 @@ class EmpireWorld:
         m = self._member(t, member)
         return {"name": m["name"], "wallet": m["wallet"],
                 "pocket": m["wallet"], "purse": m["wallet"],
-                "bank": m["bank"], "safe": m["safe"],
-                "locked": m["safe"],
-                "safe_fmt": format_big(m["safe"]),
+                "bank": m["bank"], "vault": m["bank"],
+                "vault_fmt": format_big(m["bank"]),
+                # Legacy duplicate, drained by the fold: kept
+                # as explicit zeros so no reader counts the
+                # vault twice (bank + safe/locked).
+                "safe": 0, "locked": 0,
+                "safe_fmt": format_big(m["bank"]),
+                "safe_folded": True,
+                "safe_folded_amount": int(
+                    m.get("safe_folded_amount") or 0),
                 "pending": m["pending"], "diamonds": m["diamonds"],
                 "bunker_diamonds": m["bunker_diamonds"],
                 "tax_due": m["tax_due"], "pass": m["pass"],
@@ -523,7 +585,7 @@ class EmpireWorld:
 
     def treasury_read(self, tenant: str, member: str
                       ) -> dict[str, Any]:
-        """Wave-282 Treasury Card read: pending till, safe,
+        """Wave-282 Treasury Card read: pending till, vault,
         tax due, diamonds and luxury-garage value/upkeep
         estimate (disclosed estimate, never a hidden charge).
         Read-only; unknown vehicle = named corrupt error."""
@@ -929,7 +991,7 @@ class EmpireWorld:
                             "paid.", self._hub_menu("quest"),
                             reward=q["reward"], world_first=wf)
 
-    # -- collect / deposit / safe / bunker ------------------------
+    # -- collect / deposit / vault / bunker -----------------------
     def collect(self, tenant: str, member: str, *,
                 op_id: str = "", now: float | None = None,
                 ) -> dict[str, Any]:
@@ -959,178 +1021,202 @@ class EmpireWorld:
                 amount: int | str, *,
                 to: str = "bank", op_id: str = "",
                 now: float | None = None) -> dict[str, Any]:
-        """Pocket -> bank/Ìpamọ Safe, ``amount|all|half|percent``
-        of the Àpò Purse pocket.  Exactly-once by ``op_id``;
-        zero/unparseable amounts refuse loudly, shortfall and
-        safe-cap refusals move nothing."""
+        """Pocket -> Personal Vault (bank),
+        ``amount|all|half|percent`` of the Àpò Purse pocket.
+        ``to`` bank|vault|safe|locked|ipamo all land in the
+        one vault — safe is a plain alias, never a second
+        balance, and there is no tier cap.  Exactly-once by
+        ``op_id``; zero/unparseable amounts refuse loudly and
+        shortfall refusals move nothing."""
         now = time.time() if now is None else now
         t = self._tenant(tenant)
         if (dup := self._once(t, op_id)) is not None:
             return dup
-        dest = {"locked": "safe", "ipamo": "safe"}.get(
-            str(to).strip().lower(), str(to).strip().lower())
-        if dest not in ("bank", "safe"):
+        dest = str(to).strip().lower()
+        if dest not in ("bank", "vault", "safe", "locked",
+                        "ipamo", "ìpamọ"):
             raise EmpireError(
-                "deposit <amount|all|half|percent> to bank|safe")
-        m = self._member(t, member)
+                "deposit <amount|all|half|percent> to "
+                "bank|vault (safe is a plain alias for the "
+                "Personal Vault)")
+        m = self._member(t, member)  # folds legacy safe in
         resolved = resolve_safe_amount(amount, m["wallet"])
         if resolved is None or resolved <= 0:
             raise EmpireError(
-                "deposit <amount|all|half|percent> to bank|safe "
-                f"(pocket {format_big(m['wallet'])}; zero or "
+                "deposit <amount|all|half|percent> to "
+                "bank|vault (safe is a plain alias; "
+                f"pocket {format_big(m['wallet'])}; zero or "
                 "unknown amounts move nothing)")
         amount = resolved
-        menu = self._safe_menu() if dest == "safe" \
-            else self._hub_menu("vault")
+        menu = self._vault_menu()
         if m["wallet"] < amount:
             return self._result(
                 t, op_id, False,
                 f"Shortfall {format_big(amount - m['wallet'])} "
                 f"— {PURSE_LABEL} pocket holds "
-                f"{format_big(m['wallet'])}.",
+                f"{format_big(m['wallet'])}. Nothing moved.",
                 menu, shortfall=amount - m["wallet"],
                 pocket=m["wallet"], wallet=m["wallet"],
-                locked=m["safe"], safe=m["safe"])
-        if dest == "safe":
-            cap = dict(_SAFE_TIERS)[m["safe_tier"]]
-            if m["safe"] + amount > cap:
-                return self._result(
-                    t, op_id, False,
-                    f"{SAFE_LABEL} tier {m['safe_tier']} caps at "
-                    f"{format_big(cap)}; upgrade the safe. "
-                    f"Locked {format_big(m['safe'])} · pocket "
-                    f"{format_big(m['wallet'])} — nothing moved.",
-                    menu, cap=cap,
-                    shortfall=m["safe"] + amount - cap,
-                    pocket=m["wallet"], wallet=m["wallet"],
-                    locked=m["safe"], safe=m["safe"])
+                bank=m["bank"], vault=m["bank"],
+                locked=0, safe=0)
         m["wallet"] -= amount
-        m[dest] += amount
+        m["bank"] += amount
         wf = self._bump(t, m, "deposits", now, tenant)
         self._quest_progress(m, "deposits")
-        if dest == "safe":
-            reply = (f"🔐 Locked {format_big(amount)} in "
-                     f"{SAFE_LABEL}. {PURSE_LABEL} pocket: "
-                     f"{format_big(m['wallet'])} · locked: "
-                     f"{format_big(m['safe'])}.\n"
-                     f"{SAFE_PROTECTION}")
-        else:
-            reply = (f"Deposited {format_big(amount)} to bank. "
-                     f"{PURSE_LABEL} pocket: "
-                     f"{format_big(m['wallet'])} · bank: "
-                     f"{format_big(m['bank'])} · locked "
-                     f"{SAFE_LABEL}: {format_big(m['safe'])}.")
+        reply = "\n".join([f"🔐 Deposited {format_big(amount)} to your "
+                 f"{VAULT_LABEL} (bank). {PURSE_LABEL} pocket: "
+                 f"{format_big(m['wallet'])} · {VAULT_LABEL}: "
+                 f"{format_big(m['bank'])}.", VAULT_PROTECTION])
         return self._result(t, op_id, True, reply, menu,
-                            to=dest, amount=amount,
-                            balance=m[dest],
+                            to="bank", dest="bank",
+                            amount=amount,
+                            balance=m["bank"],
                             pocket=m["wallet"],
                             wallet=m["wallet"], bank=m["bank"],
-                            locked=m["safe"], safe=m["safe"],
+                            vault=m["bank"],
+                            locked=0, safe=0,
                             world_first=wf)
 
-    def safe_withdraw(self, tenant: str, member: str,
-                      amount: int | str, *,
-                      op_id: str = "",
-                      now: float | None = None,
-                      ) -> dict[str, Any]:
-        """Locked Ìpamọ Safe -> Àpò Purse pocket,
-        ``amount|all|half|percent`` of the locked balance.
-        Exactly-once by ``op_id`` (a replayed tap returns the
-        recorded receipt, money moves once); conservation is
+    def vault_withdraw(self, tenant: str, member: str,
+                       amount: int | str, *,
+                       op_id: str = "",
+                       now: float | None = None,
+                       ) -> dict[str, Any]:
+        """Personal Vault (bank) -> Àpò Purse pocket,
+        ``amount|all|half|percent`` of the vault balance
+        (legacy safe money already folded in).  Exactly-once
+        by ``op_id`` (a replayed tap returns the recorded
+        receipt, money moves once); conservation is
         structural — sparks only change pocket.  Zero/unknown
         amounts raise, overdraw refuses and moves nothing."""
         now = time.time() if now is None else now
         t = self._tenant(tenant)
         if (dup := self._once(t, op_id)) is not None:
             return dup
-        m = self._member(t, member)
-        resolved = resolve_safe_amount(amount, m["safe"])
+        m = self._member(t, member)  # folds legacy safe in
+        resolved = resolve_safe_amount(amount, m["bank"])
         if resolved is None or resolved <= 0:
             raise EmpireError(
-                "safe withdraw <amount|all|half|percent> "
-                f"(locked {format_big(m['safe'])}; zero or "
-                "unknown amounts move nothing)")
-        if resolved > m["safe"]:
+                "vault withdraw <amount|all|half|percent> "
+                "(safe withdraw is a plain alias; "
+                f"{VAULT_LABEL} {format_big(m['bank'])}; zero "
+                "or unknown amounts move nothing)")
+        if resolved > m["bank"]:
             return self._result(
                 t, op_id, False,
-                f"Shortfall {format_big(resolved - m['safe'])} "
-                f"— {SAFE_LABEL} locked holds "
-                f"{format_big(m['safe'])}; {PURSE_LABEL} "
+                f"Shortfall {format_big(resolved - m['bank'])} "
+                f"— {VAULT_LABEL} (bank) holds "
+                f"{format_big(m['bank'])}; {PURSE_LABEL} "
                 f"pocket {format_big(m['wallet'])}. "
                 "Nothing moved.",
-                self._safe_menu(),
-                shortfall=resolved - m["safe"],
+                self._vault_menu(),
+                shortfall=resolved - m["bank"],
                 pocket=m["wallet"], wallet=m["wallet"],
-                locked=m["safe"], safe=m["safe"])
-        m["safe"] -= resolved
+                bank=m["bank"], vault=m["bank"],
+                locked=0, safe=0)
+        m["bank"] -= resolved
         m["wallet"] += resolved
-        wf = self._bump(t, m, "safe_withdraws", now, tenant)
+        wf = self._bump(t, m, "vault_withdraws", now, tenant)
         return self._result(
             t, op_id, True,
-            f"🔓 Withdrew {format_big(resolved)} from "
-            f"{SAFE_LABEL} to your {PURSE_LABEL} pocket. "
-            f"Pocket: {format_big(m['wallet'])} · locked: "
-            f"{format_big(m['safe'])}.",
-            self._safe_menu(), amount=resolved,
+            f"🔓 Withdrew {format_big(resolved)} from your "
+            f"{VAULT_LABEL} (bank) to your {PURSE_LABEL} "
+            f"pocket. Pocket: {format_big(m['wallet'])} · "
+            f"{VAULT_LABEL}: {format_big(m['bank'])}.",
+            self._vault_menu(), amount=resolved,
             withdrawn=resolved, balance=m["wallet"],
             pocket=m["wallet"], wallet=m["wallet"],
-            bank=m["bank"], locked=m["safe"], safe=m["safe"],
+            bank=m["bank"], vault=m["bank"],
+            locked=0, safe=0,
             world_first=wf)
+
+    def safe_withdraw(self, tenant: str, member: str,
+                      amount: int | str, *,
+                      op_id: str = "",
+                      now: float | None = None,
+                      ) -> dict[str, Any]:
+        """Plain alias: safe withdraw = Personal Vault bank
+        withdraw (the safe folded into the vault)."""
+        return self.vault_withdraw(tenant, member, amount,
+                                   op_id=op_id, now=now)
+
+    def bank_withdraw(self, tenant: str, member: str,
+                      amount: int | str, *,
+                      op_id: str = "",
+                      now: float | None = None,
+                      ) -> dict[str, Any]:
+        """Bank spelling of the same Personal Vault withdraw."""
+        return self.vault_withdraw(tenant, member, amount,
+                                   op_id=op_id, now=now)
+
+    def vault_statement(self, tenant: str, member: str,
+                        ) -> dict[str, Any]:
+        """Read-only Personal Vault statement: pocket vs
+        vault (bank), honest protection line, tappable
+        deposit/withdraw menu (Deposit All/Half, Withdraw
+        All/Half, Statement).  No tier, no cap."""
+        t = self._tenant(tenant)
+        m = self._member(t, member)  # folds legacy safe in
+        reply = "\n".join([
+            f"🔐 {VAULT_LABEL} statement",
+            f"👛 {PURSE_LABEL} pocket: "
+            f"{format_big(m['wallet'])}",
+            f"🔐 {VAULT_LABEL} (bank): "
+            f"{format_big(m['bank'])}",
+            f"🛡️ {VAULT_PROTECTION}",
+            "Move money: vault deposit "
+            "<amount|all|half|percent> · vault withdraw "
+            "<amount|all|half|percent> "
+            "(safe deposit/withdraw are plain aliases)"])
+        return self._result(
+            t, "", True, reply, self._vault_menu(),
+            pocket=m["wallet"], wallet=m["wallet"],
+            purse=m["wallet"], bank=m["bank"],
+            vault=m["bank"], locked=0, safe=0,
+            safe_folded=True,
+            safe_folded_amount=int(
+                m.get("safe_folded_amount") or 0),
+            protection=VAULT_PROTECTION)
 
     def safe_statement(self, tenant: str, member: str,
                        ) -> dict[str, Any]:
-        """Read-only Ìpamọ statement: pocket vs locked, tier
-        cap, honest protection line, tappable deposit/withdraw
-        menu (Deposit All/Half, Withdraw All/Half, Statement)."""
-        t = self._tenant(tenant)
-        m = self._member(t, member)
-        cap = dict(_SAFE_TIERS)[m["safe_tier"]]
-        reply = (
-            f"🔐 {SAFE_LABEL} statement\n"
-            f"👛 {PURSE_LABEL} pocket: "
-            f"{format_big(m['wallet'])}\n"
-            f"🔐 Locked in {SAFE_LABEL}: "
-            f"{format_big(m['safe'])} "
-            f"(tier {m['safe_tier']}, cap {format_big(cap)})\n"
-            f"🏦 Bank: {format_big(m['bank'])}\n"
-            f"🛡️ {SAFE_PROTECTION}\n"
-            "Move money: safe deposit <amount|all|half|percent>"
-            " · safe withdraw <amount|all|half|percent>")
-        return self._result(
-            t, "", True, reply, self._safe_menu(),
-            pocket=m["wallet"], wallet=m["wallet"],
-            purse=m["wallet"], bank=m["bank"],
-            locked=m["safe"], safe=m["safe"],
-            safe_tier=m["safe_tier"], cap=cap,
-            protection=SAFE_PROTECTION)
+        """Plain alias: safe statement = Personal Vault
+        bank statement."""
+        return self.vault_statement(tenant, member)
 
-    def safe_upgrade(self, tenant: str, member: str, *,
-                     op_id: str = "") -> dict[str, Any]:
+    def bank_statement(self, tenant: str, member: str,
+                       ) -> dict[str, Any]:
+        """Bank spelling of the Personal Vault statement."""
+        return self.vault_statement(tenant, member)
+
+    def vault_upgrade(self, tenant: str, member: str, *,
+                      op_id: str = "") -> dict[str, Any]:
+        """Retired: tier/cap/upgrade charge are gone.  The
+        alias explains, charges nothing, moves nothing —
+        the Personal Vault (bank) is uncapped."""
         t = self._tenant(tenant)
         if (dup := self._once(t, op_id)) is not None:
             return dup
-        m = self._member(t, member)
-        if m["safe_tier"] >= 3:
-            return self._result(t, op_id, False,
-                                "Safe already at top tier (billions+).",
-                                self._hub_menu("vault"))
-        cost = (50_000, 2_000_000, 50_000_000)[m["safe_tier"]]
-        if m["wallet"] + m["bank"] < cost:
-            return self._result(t, op_id, False,
-                                f"Upgrade costs {format_big(cost)}; "
-                                f"shortfall {format_big(cost - m['wallet'] - m['bank'])}.",
-                                self._hub_menu("vault"),
-                                shortfall=cost - m["wallet"] - m["bank"])
-        from_wallet = min(cost, m["wallet"])
-        m["wallet"] -= from_wallet
-        m["bank"] -= cost - from_wallet
-        t["treasury"] += cost
-        m["safe_tier"] += 1
-        cap = dict(_SAFE_TIERS)[m["safe_tier"]]
-        return self._result(t, op_id, True,
-                            f"Safe tier {m['safe_tier']}: holds "
-                            f"{format_big(cap)}.",
-                            self._hub_menu("vault"), cap=cap)
+        m = self._member(t, member)  # folds legacy safe in
+        return self._result(
+            t, op_id, True,
+            f"No upgrade needed — the old {LEGACY_SAFE_LABEL} "
+            f"folded into your {VAULT_LABEL} (bank), which "
+            "has no tier and no cap. Nothing was charged. "
+            f"{VAULT_LABEL}: {format_big(m['bank'])} · "
+            f"{PURSE_LABEL} pocket: "
+            f"{format_big(m['wallet'])}.",
+            self._vault_menu(), retired=True, charged=0,
+            cost=0, pocket=m["wallet"], wallet=m["wallet"],
+            bank=m["bank"], vault=m["bank"],
+            locked=0, safe=0)
+
+    def safe_upgrade(self, tenant: str, member: str, *,
+                     op_id: str = "") -> dict[str, Any]:
+        """Plain alias for the retired upgrade: explains the
+        fold, charges nothing (see :meth:`vault_upgrade`)."""
+        return self.vault_upgrade(tenant, member,
+                                  op_id=op_id)
 
     def bunker_stash(self, tenant: str, member: str, diamonds: int,
                      *, op_id: str = "") -> dict[str, Any]:
@@ -1353,8 +1439,9 @@ class EmpireWorld:
         def_power = GUNS.get(vic["gun"], {}).get("power", 0) \
             + vic_st["merc_skill"] // 10 \
             + (2 if vic_st["vest_charges"] else 0)
-        # Bunker diamonds are untouchable; wallet + loose diamonds
-        # are exposed, safe/bank are not.
+        # Bunker diamonds are untouchable; wallet + loose
+        # diamonds are exposed, the Personal Vault (bank,
+        # legacy safe folded in by _member) is not.
         seed = _seeded(tenant, op_id or now, atk["name"], vic["name"])
         success = (seed % 10) + atk_power > 4 + def_power
         if not success:
@@ -1378,9 +1465,11 @@ class EmpireWorld:
         return self._result(t, op_id, True,
                             f"Robbed {vic['name']}: "
                             f"{format_big(loot)} sparks, {dia} "
-                            "diamonds. (Bunker/safe untouched.)",
+                            "diamonds. (Bunker/Personal Vault "
+                            "untouched.)",
                             self._hub_menu("vault"), loot=loot,
-                            diamonds=dia)
+                            diamonds=dia, vault_untouched=True,
+                            bank_untouched=True)
 
     # -- global land: sold-out / restock / auction ----------------
     def land_board(self, tenant: str, *,
@@ -1956,43 +2045,57 @@ class EmpireWorld:
                 "hint": "A hidden objective is live this season. "
                         "First to complete it takes world-first."}
 
-    def _safe_dispatch(self, tenant: str, member: str,
-                       args: dict[str, Any], *,
-                       op_id: str = "",
-                       now: float | None = None,
-                       ) -> dict[str, Any]:
-        """``arena_empire_safe`` verbs for direct/button callers:
+    def _vault_dispatch(self, tenant: str, member: str,
+                        args: dict[str, Any], *,
+                        op_id: str = "",
+                        now: float | None = None,
+                        ) -> dict[str, Any]:
+        """``arena_empire_safe`` verbs for direct/button
+        callers — every one a Personal Vault (bank) door:
         statement | deposit <amount|all|half|percent> |
-        withdraw <amount|all|half|percent> | upgrade.  Unknown
-        verbs refuse by name with the usage — never silent.
-        (The departments hub still owns its own tail parsing;
-        this is the exposed method surface it can call.)"""
+        withdraw <amount|all|half|percent> | upgrade
+        (retired, explains, charges nothing).  "safe" plain
+        words land here too.  Unknown verbs refuse by name
+        with the usage — never silent."""
         tail = [str(a) for a in (args.get("args") or [])]
         verb = str(args.get("verb") or (tail[0] if tail else "")
                    ).strip().lower() or "statement"
         amount = args.get("amount")
         if amount is None and len(tail) > 1:
-            amount = tail[1]
+            amount = " ".join(tail[1:])
         if verb in ("statement", "status", "balance"):
-            return self.safe_statement(tenant, member)
+            return self.vault_statement(tenant, member)
         if verb == "deposit":
             return self.deposit(tenant, member,
                                 amount if amount is not None else 0,
-                                to="safe", op_id=op_id, now=now)
+                                to="vault", op_id=op_id, now=now)
         if verb == "withdraw":
-            return self.safe_withdraw(
+            return self.vault_withdraw(
                 tenant, member,
                 amount if amount is not None else 0,
                 op_id=op_id, now=now)
         if verb == "upgrade":
-            return self.safe_upgrade(tenant, member, op_id=op_id)
+            return self.vault_upgrade(tenant, member,
+                                      op_id=op_id)
         t = self._tenant(tenant)
         return self._result(
             t, "", False,
-            f"Unknown {SAFE_LABEL} verb {verb!r}. Usage: safe "
-            "[statement|deposit <amount|all|half|percent>|"
-            "withdraw <amount|all|half|percent>|upgrade].",
-            self._safe_menu())
+            f"Unknown {VAULT_LABEL} verb {verb!r}. Usage: "
+            "vault [statement|deposit "
+            "<amount|all|half|percent>|withdraw "
+            "<amount|all|half|percent>] "
+            "(safe is a plain alias; upgrade is retired — "
+            "no tier, cap or charge).",
+            self._vault_menu())
+
+    def _safe_dispatch(self, tenant: str, member: str,
+                       args: dict[str, Any], *,
+                       op_id: str = "",
+                       now: float | None = None,
+                       ) -> dict[str, Any]:
+        """Legacy name; same Personal Vault doors."""
+        return self._vault_dispatch(tenant, member, args,
+                                    op_id=op_id, now=now)
 
     # -- dispatch (buttons + numbered) ----------------------------
     def dispatch(self, tenant: str, member: str, action: str,
@@ -2034,26 +2137,62 @@ class EmpireWorld:
             "deposit": lambda: self.deposit(
                 tenant, member, args.get("amount", 0),
                 to=args.get("to", "bank"), op_id=op_id, now=now),
-            "safe": lambda: self._safe_dispatch(
+            # Personal Vault doors; every safe_* id/word is
+            # a plain alias for the same bank door, so
+            # delivered empire_safe_* buttons keep working
+            # beside the new empire_vault_* ones.
+            "vault": lambda: self._vault_dispatch(
                 tenant, member, args, op_id=op_id, now=now),
-            "safe_statement": lambda: self.safe_statement(
+            "safe": lambda: self._vault_dispatch(
+                tenant, member, args, op_id=op_id, now=now),
+            "vault_statement": lambda: self.vault_statement(
                 tenant, member),
+            "safe_statement": lambda: self.vault_statement(
+                tenant, member),
+            "statement": lambda: self.vault_statement(
+                tenant, member),
+            "vault_deposit": lambda: self.deposit(
+                tenant, member, args.get("amount", 0),
+                to="vault", op_id=op_id, now=now),
             "safe_deposit": lambda: self.deposit(
                 tenant, member, args.get("amount", 0),
-                to="safe", op_id=op_id, now=now),
-            "safe_withdraw": lambda: self.safe_withdraw(
+                to="vault", op_id=op_id, now=now),
+            "vault_withdraw": lambda: self.vault_withdraw(
                 tenant, member, args.get("amount", 0),
                 op_id=op_id, now=now),
+            "safe_withdraw": lambda: self.vault_withdraw(
+                tenant, member, args.get("amount", 0),
+                op_id=op_id, now=now),
+            "bank_withdraw": lambda: self.vault_withdraw(
+                tenant, member, args.get("amount", 0),
+                op_id=op_id, now=now),
+            "withdraw": lambda: self.vault_withdraw(
+                tenant, member, args.get("amount", 0),
+                op_id=op_id, now=now),
+            "vault_deposit_all": lambda: self.deposit(
+                tenant, member, "all", to="vault",
+                op_id=op_id, now=now),
             "safe_deposit_all": lambda: self.deposit(
-                tenant, member, "all", to="safe",
+                tenant, member, "all", to="vault",
+                op_id=op_id, now=now),
+            "vault_deposit_half": lambda: self.deposit(
+                tenant, member, "half", to="vault",
                 op_id=op_id, now=now),
             "safe_deposit_half": lambda: self.deposit(
-                tenant, member, "half", to="safe",
+                tenant, member, "half", to="vault",
                 op_id=op_id, now=now),
-            "safe_withdraw_all": lambda: self.safe_withdraw(
+            "vault_withdraw_all": lambda: self.vault_withdraw(
                 tenant, member, "all", op_id=op_id, now=now),
-            "safe_withdraw_half": lambda: self.safe_withdraw(
+            "safe_withdraw_all": lambda: self.vault_withdraw(
+                tenant, member, "all", op_id=op_id, now=now),
+            "vault_withdraw_half": lambda: self.vault_withdraw(
                 tenant, member, "half", op_id=op_id, now=now),
+            "safe_withdraw_half": lambda: self.vault_withdraw(
+                tenant, member, "half", op_id=op_id, now=now),
+            "vault_upgrade": lambda: self.vault_upgrade(
+                tenant, member, op_id=op_id),
+            "safe_upgrade": lambda: self.vault_upgrade(
+                tenant, member, op_id=op_id),
             "land": lambda: self.land_board(tenant, now=now),
             "rentinfo": lambda: self.rentinfo(tenant, member,
                                               now=now),
@@ -2102,14 +2241,18 @@ _COMMANDS = [
     ("arena_empire_promotion", "Promotion exam"),
     ("arena_empire_quest", "Generated quest"),
     ("arena_empire_collect", "Collect pending + rent"),
-    ("arena_empire_deposit", "Deposit pocket to bank/Ìpamọ Safe"),
+    ("arena_empire_deposit",
+     "Deposit pocket to Personal Vault (bank); "
+     "safe is a plain alias"),
     ("arena_empire_land", "Global land board / sold-out"),
     ("arena_empire_auction", "Land auctions (escrow)"),
     ("arena_empire_rentinfo", "Rent breakdown"),
     ("arena_empire_pass", "Pass tiers"),
     ("arena_empire_checkout", "Pass checkout (fake Paystack)"),
     ("arena_empire_bunker", "Bunker diamonds"),
-    ("arena_empire_safe", "Ìpamọ Safe locked vs Àpò Purse pocket"),
+    ("arena_empire_safe",
+     "Personal Vault (bank) vs Àpò Purse pocket; "
+     "safe is a plain alias, upgrade retired"),
     ("arena_empire_council", "Council of Six"),
     ("arena_empire_decree", "Decrees"),
     ("arena_empire_bail", "Bail / pardon"),
@@ -2129,13 +2272,15 @@ _USAGE = {
         "daily cap named, partial batch named)",
     "arena_empire_deposit":
         "/arena_empire_deposit "
-        "<amount|all|half|percent> [bank|safe] "
-        "(Àpò Purse pocket -> bank/Ìpamọ Safe locked)",
+        "<amount|all|half|percent> [bank|vault|safe] "
+        "(Àpò Purse pocket -> Personal Vault bank; "
+        "safe is a plain alias)",
     "arena_empire_safe":
         "/arena_empire_safe [statement|deposit "
         "<amount|all|half|percent>|withdraw "
-        "<amount|all|half|percent>|upgrade] "
-        "(Ìpamọ Safe locked vs Àpò Purse pocket)",
+        "<amount|all|half|percent>] "
+        "(Personal Vault bank vs Àpò Purse pocket; safe is "
+        "a plain alias, upgrade retired with no charge)",
 }
 
 
@@ -2194,7 +2339,9 @@ def audit_empire(world: EmpireWorld | None = None,
                          "bulk", "collect", "paytax", "deposit",
                          "hidden", "pass", "bunker", "rob", "gun",
                          "diamonds", "council", "jail", "decree",
-                         "bail", "pardon", "hub", "mercenary", "vest", "mine", "safe", "safe_withdraw", "rentinfo",
+                         "bail", "pardon", "hub", "mercenary",
+                         "vest", "mine", "vault", "vault_withdraw",
+                         "safe_alias", "rentinfo",
                          "district_hold", "daytime"]}
 
 
