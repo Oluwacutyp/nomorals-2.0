@@ -4048,6 +4048,7 @@ class ToolRegistry:
             "search_everything",  # federated search Devon plain-word surface, provenance per hit
             "scene_kernel",  # world-rendering scene kernel: entities/lighting/camera/physics/render-plan/validate receipts
             "expansion_planner",  # universal expansion planner: originate departments beyond existing, waves/primitives/coverage receipts
+            "agent_society",  # agent-society team OS: roster/claim/heartbeat/handover/debate/roles/vote/decision-log/escalate receipts (distinct from team_os)
             "septorch",  # Septorch WhatsApp economy game: NGN wallet/bank/safe, markets 5x, nuke/insurance/bunker/ICU, land
             "devon_canary",  # Hack-mas judge-sabotage canary: tamper catch, vault self-repair, reexecute, chained receipts + latency
             "devon_agent",  # Devon herself personal agent: chat, owner memory, daily life, GitHub via Sprites connector, living on Sprite

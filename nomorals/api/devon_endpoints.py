@@ -382,6 +382,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/scene-kernel", "devon_scene_kernel"),
     ("GET", "/v1/devon/expansion-planner", "devon_expansion_planner"),
     ("POST", "/v1/devon/expansion-planner", "devon_expansion_planner"),
+    ("GET", "/v1/devon/agent-society", "devon_agent_society"),
+    ("POST", "/v1/devon/agent-society", "devon_agent_society"),
     ("GET", "/v1/devon/septorch", "devon_septorch"),
     ("POST", "/v1/devon/septorch", "devon_septorch"),
     ("GET", "/v1/devon/devon-canary", "devon_canary"),
@@ -833,6 +835,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/scene-kernel": "Scene kernel (JSON {action, scene, steps, triangle_budget, receipt, policy, previous, envelope, previous_delivery, delivery, watch_policy, previous_watch, tick, watch, watch_delivery_policy, previous_watch_delivery}); fixture stays fixture, plan is not a rendered frame, audit is receipt-only sealed-policy findings with re-deriving audit_verify, audit delivery is sealed over HTTP (host-injected sender only, sender key refused; masked deduped recipients, ack is not a fix), audit watch is receipt-only longitudinal drift/escalation vs previous_watch at a caller tick (not a wall clock, ack never suppresses escalation, watch fixes/sends nothing), audit watch delivery transports a verified watch receipt sealed over HTTP (threshold/duplicate suppression and ack never clear escalation or resolve findings, fixture blocked unless allow_fixture), persists nothing",
     "GET /v1/devon/expansion-planner": "Universal expansion planner status/gap_scan/departments/primitives/waves/plan/sequence/risk/coverage/verify/audit/verify_packet/deliver_audit/verify_delivery/ack_delivery/watch_audit_delivery/verify_audit_watch/ack_audit_watch/escalate_audit_watch/verify_escalation/ack_escalation, originates departments beyond existing, silent_skips=0, plan is not bytes (?action=plan)",
     "POST /v1/devon/expansion-planner": "Universal expansion planner + audit layer (JSON {action, goal, domains, existing_departments, existing_tools, candidates, scenarios, tasks, risks, receipt, recipient, expected_sha, packet, acknowledged}; dispatch/delivery/escalation over HTTP is receipt-only sealed_not_sent_no_sender/sealed_not_delivered_no_sender/sealed_not_escalated_no_sender, ack is not a fix, delivery/escalation/watch is not a fix, fixture never live)",
+    "GET /v1/devon/agent-society": "Agent-society team OS status/roster/claim/heartbeat/handover/debate/roles/vote/decision_log/escalate/dispatch/watch/seal/verify/dispatch_audit_verify/dispatch_watch_verify/dispatch_audit_watch_delivery_verify/dispatch_delivery_audit_verify/dispatch_delivery_watch_verify/dispatch_delivery_watch_delivery_verify (?action=status | ?q=team+roster; ack/watch/audit never a fix, fixture never live, dissent preserved, breaker rotates, dispatch receipt-only over HTTP, audit/watch/delivery/delivery-audit/delivery-watch/delivery-watch-delivery POST-only, verify pure-read)",
+    "POST /v1/devon/agent-society": "Agent-society receipts (JSON {action, members, lane, claimant, files, existing_claims, positions, votes, quorum, decisions, entry, issue, severity, owner, proof, receipt, recipient, contact, message, dedupe_key, cooldown_s, prior_dispatches, prior_watches, receipts, claimed_totals, prior_audit, current_audit, watch_receipt, prior_deliveries, dry_run, acknowledged}; dispatch is receipt-only over HTTP -- sending needs a sender injected in-process, never named in input; recipients masked, dedupe/cooldown suppress repeats, strict bools, sealed unkeyed SHA-256 is consistency not authenticity; dispatch_audit/dispatch_watch re-derive receipts present-or-null, dirty advisory never gated, ack/watch/audit never a fix, fixture never live, forged claims refused rehashed; dispatch_audit_watch_delivery is receipt-only over HTTP, sends only a re-derived delivery-due (medium+) watch via a sender injected in-process, clean watch never sent, dedupe/cooldown suppress repeats, delivery never a fix; dispatch_delivery_audit/dispatch_delivery_watch re-derive delivery receipts present-or-null, due-but-unsent advisory medium, dirty never gated, ack/watch/audit/delivery never a fix, fixture never live, forged claims refused rehashed, sends nothing; dispatch_delivery_watch_delivery is receipt-only over HTTP, sends only a re-derived delivery-due (medium+) delivery watch via a sender injected in-process, clean watch never sent, dedupe/cooldown suppress repeats, due-but-unsent stays sealed medium with no escalation claimed, delivery never a fix; caps refused named, secrets refused without echo)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
     "GET /v1/devon/composition": "Deterministic composition planner over graph declarations (?action=plan&goal=media.artifact&have=text.raw | ?action=explain&tool=card_arena | ?action=graph&goal=game.card | ?action=dry_run&goal=social.post&allow_non_idempotent=true | ?action=validate&goal=media.artifact | ?action=goal_plan&goal=social.post&brain_chain=fetch_text->summarize->publish; receipt/caller_inputs/learned JSON query params; execute/execute_goal are never endpoint actions)",
     "GET /v1/devon/planetary-observatory": "Earth-systems observatory status/sources/species/sky reads (?action=species&q=red+panda | ?action=status; precise coordinates via POST so they never ride the URL/logs; provenance per row, rung-down named, caps refused not clamped)",
@@ -3324,6 +3328,103 @@ class DevonEndpoints:
             code = "bad_input" if status == 400 else "planetary_observatory_failed"
             raise HttpError(status, code,
                             str(out.get("error") or "observatory failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+
+    def h_devon_agent_society(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import agent_society as society_tool
+
+        # GET plain-word/status/roster reads; POST JSON carries
+        # members/claims/positions/votes/decisions and the
+        # dispatch/watch/seal fields. Caps and secret refusal
+        # live in the organ, never clamped here. No sender is
+        # ever injected over HTTP, so dispatch here is always
+        # receipt-only; a sender named in the body is ignored
+        # as data and never called.
+        def _society_bool(value):
+            # Boundary conversion only: exact true/false strings
+            # become real bools; anything else passes through so
+            # the organ's strict-bool check refuses it. JSON
+            # bools in the body arrive here as "True"/"False"
+            # via str(v) below and convert the same way.
+            if value in (None, ""):
+                return None
+            if isinstance(value, str) and \
+                    value.lower() in ("true", "false"):
+                return value.lower() == "true"
+            return value
+
+        params = dict(request.query)
+        body: dict = {}
+        if request.handler.command == "POST":
+            body = request.json()
+            params.update({k: str(v) for k, v in body.items()
+                           if not isinstance(v, (list, dict))})
+        if request.handler.command != "POST" and \
+                (params.get("action") or "").strip().lower() \
+                in ("dispatch_audit", "dispatch_watch",
+                    "dispatch_audit_watch_delivery",
+                    "dispatch_delivery_audit",
+                    "dispatch_delivery_watch",
+                    "dispatch_delivery_watch_delivery"):
+            raise HttpError(
+                400, "bad_input",
+                "dispatch_audit/dispatch_watch/"
+                "dispatch_audit_watch_delivery/"
+                "dispatch_delivery_audit/"
+                "dispatch_delivery_watch/"
+                "dispatch_delivery_watch_delivery are "
+                "POST-only; verify actions are pure-read")
+        out = society_tool.agent_society(
+            action=(params.get("action") or "status").strip(),
+            query=(params.get("q") or params.get("query") or "").strip(),
+            members=body.get("members") or "",
+            lane=(params.get("lane") or "").strip(),
+            claimant=(params.get("claimant") or "").strip(),
+            files=body.get("files") or "",
+            existing_claims=body.get("existing_claims") or "",
+            member=(params.get("member") or "").strip(),
+            heartbeat_age_s=params.get("heartbeat_age_s") or "",
+            from_member=(params.get("from_member") or "").strip(),
+            to_member=(params.get("to_member") or "").strip(),
+            state=(params.get("state") or "").strip(),
+            open_items=body.get("open_items") or "",
+            acknowledged=_society_bool(params.get("acknowledged")),
+            topic=(params.get("topic") or "").strip(),
+            positions=body.get("positions") or "",
+            current_breaker=(params.get("current_breaker") or "").strip(),
+            proposal=(params.get("proposal") or "").strip(),
+            votes=body.get("votes") or "",
+            quorum=params.get("quorum") or "",
+            decisions=body.get("decisions") or "",
+            entry=body.get("entry") or "",
+            issue=(params.get("issue") or "").strip(),
+            severity=(params.get("severity") or "").strip(),
+            owner=(params.get("owner") or "").strip(),
+            proof=body.get("proof") or "",
+            receipt=body.get("receipt") or "",
+            recipient=(params.get("recipient") or "").strip(),
+            contact=(params.get("contact") or "").strip(),
+            message=str(params.get("message") or ""),
+            dedupe_key=(params.get("dedupe_key") or "").strip(),
+            cooldown_s=params.get("cooldown_s") or None,
+            prior_dispatches=body.get("prior_dispatches") or "",
+            prior_watches=body.get("prior_watches") or "",
+            receipts=body.get("receipts") or "",
+            claimed_totals=body.get("claimed_totals") or "",
+            prior_audit=body.get("prior_audit") or "",
+            current_audit=body.get("current_audit") or "",
+            watch_receipt=body.get("watch_receipt") or "",
+            prior_deliveries=body.get("prior_deliveries") or "",
+            dry_run=_society_bool(params.get("dry_run")))
+        if not out.get("ok"):
+            status = {"bad_input": 400, "refused": 403}.get(
+                str(out.get("error_kind")), 502)
+            code = ("bad_input" if status == 400
+                    else "agent_society_failed")
+            raise HttpError(status, code,
+                            str(out.get("error")
+                                or "agent society failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
 

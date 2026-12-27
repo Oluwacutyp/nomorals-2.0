@@ -666,6 +666,7 @@ MODULE_PINS: dict[str, int] = {
     "nomorals.tools.team_os": 5,       # agent-society claims/roles/debate/merge-train over local store
     "nomorals.tools.scene_kernel": 5,  # world-rendering scene kernel, local deterministic simulation only
     "nomorals.tools.expansion_planner": 5,  # universal expansion planner, local planning receipts only
+    "nomorals.tools.agent_society": 5,  # society receipts surface, pure stdlib, no static importers below L5
     "nomorals.tools.card_arena": 5,    # card-game surface over AniList catalog rung + local store
     "nomorals.tools.composition": 5,   # planner surface over graph declarations + live registry
     "nomorals.tools.planetary_observatory": 5,  # Earth-systems surface over USGS/Open-Meteo/GBIF rungs

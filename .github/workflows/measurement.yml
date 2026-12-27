@@ -30,6 +30,7 @@ on:
       - tests/test_search_everything.py
       - tests/test_scene_kernel.py
       - tests/test_expansion_planner.py
+      - tests/test_agent_society.py
       - tests/test_partial_parity.py
       - tests/test_living_world.py
       - tests/test_creativity_chain.py
@@ -85,6 +86,7 @@ on:
       - tests/test_search_everything.py
       - tests/test_scene_kernel.py
       - tests/test_expansion_planner.py
+      - tests/test_agent_society.py
       - tests/test_partial_parity.py
       - tests/test_living_world.py
       - tests/test_creativity_chain.py
