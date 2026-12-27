@@ -1150,3 +1150,153 @@ class LivingEconomyBenchmarkTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Wave15AssassinDepotTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.store = str(Path(self.dir) / "s.json")
+
+    def run_(self, action, **kw):
+        kw.setdefault("store_path", self.store)
+        kw.setdefault("fetcher", fake_fetch)
+        return septorch(action, **kw)
+
+    def funded_pair(self):
+        self.run_("join", player="Anu")
+        self.run_("join", player="Bee")
+        self.run_("transfer", player="Anu", target="Bee",
+                  amount=400_000, op_id="fund-1")
+
+    def test_assassin_loot_below_cost_silent_dm(self):
+        self.funded_pair()
+        out = self.run_("assassinate", player="Anu",
+                        target="Bee", item="shadow",
+                        op_id="as-1")
+        self.assertTrue(out["ok"], out)
+        oc = out["outcome"]
+        self.assertFalse(oc["blocked"])
+        self.assertLess(oc["loot_ngn"], oc["cost_ngn"])
+        self.assertTrue(oc["loot_below_cost"])
+        self.assertTrue(oc["silent_dm"])
+        self.assertFalse(oc["group_public"])
+        self.assertFalse(oc["attacker_revealed"])
+        # replay dedupes, no second contract charged
+        replay = self.run_("assassinate", player="Anu",
+                           target="Bee", item="shadow",
+                           op_id="as-1")
+        self.assertTrue(replay["deduped"])
+
+    def test_assassin_cooldown_immunity_uncharged(self):
+        self.funded_pair()
+        self.run_("assassinate", player="Anu", target="Bee",
+                  item="shadow", op_id="as-1")
+        wallet = self.run_("balance", player="Anu")["wallet_ngn"]
+        out = self.run_("assassinate", player="Anu",
+                        target="Bee", item="viper", op_id="as-2")
+        self.assertFalse(out["ok"])
+        self.assertIn("cooldown", out["error"])
+        self.assertEqual(
+            self.run_("balance", player="Anu")["wallet_ngn"],
+            wallet)
+        # immunity follows target across attackers
+        self.run_("join", player="Cee")
+        self.run_("transfer", player="Bee", target="Cee",
+                  amount=100_000, op_id="fund-2")
+        out = self.run_("assassinate", player="Cee",
+                        target="Bee", item="shadow",
+                        op_id="as-3")
+        self.assertFalse(out["ok"])
+        self.assertIn("immunity", out["error"])
+
+    def test_assassin_new_player_grace_and_self_refused(self):
+        self.run_("join", player="Anu")
+        self.run_("join", player="New")
+        out = self.run_("assassinate", player="Anu",
+                        target="New", item="shadow",
+                        op_id="as-g")
+        self.assertFalse(out["ok"])
+        self.assertIn("grace", out["error"])
+        out = self.run_("assassinate", player="Anu",
+                        target="Anu", item="shadow",
+                        op_id="as-s")
+        self.assertFalse(out["ok"])
+
+    def test_assassin_bodyguard_counter_consumed_reveals(self):
+        self.funded_pair()
+        state = json.loads(Path(self.store).read_text())
+        state["players"]["bee"]["inventory"]["bodyguard"] = 1
+        Path(self.store).write_text(json.dumps(state))
+        out = self.run_("assassinate", player="Anu",
+                        target="Bee", item="viper",
+                        op_id="as-b")
+        oc = out["outcome"]
+        self.assertTrue(oc["blocked"])
+        self.assertEqual(oc["by"], "bodyguard")
+        self.assertEqual(oc["loot_ngn"], 0)
+        self.assertTrue(oc["attacker_revealed"])
+        bee = self.run_("balance", player="Bee")
+        self.assertEqual(bee["inventory"]["bodyguard"], 0)
+        self.assertEqual(bee["wallet_ngn"], 1_400_000)
+
+    def test_assassin_shield_blocks_defense_repel(self):
+        self.funded_pair()
+        self.run_("quick_buy", player="Bee", item="shield",
+                  op_id="buy-shield")
+        out = self.run_("assassinate", player="Anu",
+                        target="Bee", item="viper",
+                        op_id="as-sh")
+        self.assertTrue(out["outcome"]["blocked"])
+        self.assertEqual(out["outcome"]["by"], "shield")
+
+    def test_depot_cash_cap_fee_and_raid_slice(self):
+        self.funded_pair()
+        out = self.run_("depot_deposit", player="Bee",
+                        amount=900_000, op_id="dp-1")
+        self.assertTrue(out["ok"], out)
+        over = self.run_("depot_deposit", player="Bee",
+                         amount=1_200_000, op_id="dp-2")
+        self.assertFalse(over["ok"])
+        self.assertIn("cap", over["error"])
+        wd = self.run_("depot_withdraw", player="Bee",
+                       amount=100_000, op_id="dp-3")
+        self.assertTrue(wd["ok"], wd)
+        self.assertEqual(wd["fee_ngn"], 2_000)
+        dep = self.run_("depot", player="Bee")
+        self.assertEqual(dep["depot_ngn"], 800_000)
+        self.assertTrue(dep["raidable"])
+
+    def test_depot_items_store_take_unusable_cap(self):
+        self.run_("join", player="Anu")
+        self.run_("quick_buy", player="Anu", item="medkit",
+                  qty=5, amount=125_000, op_id="buy-med")
+        out = self.run_("depot_store", player="Anu",
+                        item="medkit", qty=5, op_id="ds-1")
+        self.assertTrue(out["ok"], out)
+        bal = self.run_("balance", player="Anu")
+        self.assertEqual(bal["inventory"]["medkit"], 0)
+        self.assertEqual(bal["depot_items"]["medkit"], 5)
+        over = self.run_("depot_take", player="Anu",
+                         item="medkit", qty=6, op_id="ds-2")
+        self.assertFalse(over["ok"])
+        back = self.run_("depot_take", player="Anu",
+                         item="medkit", qty=5, op_id="ds-3")
+        self.assertTrue(back["ok"], back)
+        self.assertEqual(
+            self.run_("balance", player="Anu")
+            ["inventory"]["medkit"], 5)
+
+    def test_assassins_read_balance_table_and_writes(self):
+        out = self.run_("assassins")
+        self.assertTrue(out["ok"])
+        for tier in out["tiers"].values():
+            self.assertTrue(tier["loot_below_cost"])
+            self.assertLess(tier["loot_cap_ngn"],
+                            tier["cost_ngn"])
+        self.assertFalse(septorch_is_write("assassins"))
+        self.assertFalse(septorch_is_write("depot"))
+        self.assertTrue(septorch_is_write("assassinate"))
+        self.assertTrue(septorch_is_write("depot_deposit"))
+        text = format_septorch_query(out)
+        self.assertIn("Silent Contract", text)
+        self.assertIn("below cost", text)

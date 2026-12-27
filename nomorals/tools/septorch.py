@@ -107,13 +107,44 @@ _WAR_ITEM_POWER = {"missile": 25, "emp": 20, "jammer": 15,
     "spy-satellite": 15, "mercenary": 30, "tank": 35,
     "fighter-jet": 45, "warship": 50, "drone-strike": 20,
     "nuke": 60}
+#: Wave15 assassins/depot balance, measured not vibes: every
+#: tier's max loot RECEIVED is strictly below contract cost, so
+#: assassination can never be a money farm (benchmark proves
+#: it); stolen is also capped at 10% of target net worth, target
+#: immunity follows the target across attackers, attacker
+#: cooldown follows the attacker across clans/targets.
+ASSASSIN_TIERS = {
+    "shadow": {"cost_ngn": 150_000, "power": 40,
+               "loot_cap_ngn": 60_000},
+    "viper": {"cost_ngn": 350_000, "power": 65,
+              "loot_cap_ngn": 120_000},
+    "phantom": {"cost_ngn": 700_000, "power": 90,
+                "loot_cap_ngn": 200_000},
+}
+ASSASSIN_COOLDOWN_S = 6 * 3600
+ASSASSIN_TARGET_IMMUNITY_S = 12 * 3600
+ASSASSIN_NEW_PLAYER_GRACE_S = 24 * 3600
+ASSASSIN_MAX_LOSS_PCT_NET = 10
+#: Counterplay presence scores (not consumed); bodyguard is
+#: consumed and blocks outright, shield/bunker2 block outright.
+_ASSASSIN_DEFENSE = {"bunker1": 35, "guard-dog": 15,
+    "watchtower": 15, "cctv": 10, "air-defense": 10,
+    "sandbags": 5}
+#: Depot: capped, raidable (assassin takes a slice), withdraw
+#: fee is a named sink. Safe stays safest; depot beats wallet
+#: for items/cash at a price. Stored items are unusable in war
+#: until taken out — protection trades against readiness.
+DEPOT_CASH_CAP_NGN = 2_000_000
+DEPOT_WITHDRAW_FEE_PCT = 2
+DEPOT_ITEM_CAP = 200
 _SEASON_POINTS = {"buy": 10, "sell": 10, "long": 15, "short": 15,
     "close": 15, "quick_buy": 5, "ticket_buy": 5, "land_buy": 25,
     "land_sell": 10, "rent": 5, "nuke": 50, "bunker": 10,
     "insurance": 5, "icu": 5, "transfer": 2,
     "clan_deposit": 5, "war_accept": 10, "war_strike": 10,
     "alliance_deposit": 5, "tourney_join": 10,
-    "tourney_strike": 10, "ranked_strike": 10}
+    "tourney_strike": 10, "ranked_strike": 10, "assassinate": 25,
+    "depot_deposit": 2, "depot_store": 2}
 
 #: V4 catalog hundreds: admission is quote-rung truth at trade
 #: time (delisted/down named rung_down, never invented price).
@@ -244,7 +275,9 @@ SEPTORCH_ACTIONS = (
     "ranked_challenge", "ranked_accept", "ranked_decline",
     "ranked_strike", "ranked_surrender", "ranked_settle",
     "ranked_queue", "ranked_queue_leave", "parity", "benchmark",
-    "tap", "shop_quote",
+    "tap", "shop_quote", "assassins", "assassinate", "depot",
+    "depot_deposit", "depot_withdraw", "depot_store",
+    "depot_take",
 )
 _WRITE_ACTIONS = frozenset({
     "join", "deposit", "withdraw", "safe_deposit", "safe_withdraw",
@@ -262,7 +295,9 @@ _WRITE_ACTIONS = frozenset({
     "tourney_strike", "tourney_settle", "tourney_cancel",
     "ranked_challenge", "ranked_accept", "ranked_decline",
     "ranked_strike", "ranked_surrender", "ranked_settle",
-    "ranked_queue", "ranked_queue_leave", "tap",
+    "ranked_queue", "ranked_queue_leave", "tap", "assassinate",
+    "depot_deposit", "depot_withdraw", "depot_store",
+    "depot_take",
 })
 
 _SECRET = re.compile(
@@ -311,6 +346,11 @@ PARITY_ROWS = (
  ("help/catalog", "Devon Living Atlas", "catalog", ("help", "catalog"), "parity"),
  ("hash-chained receipts", "Devon Receipt Chain", "receipts", ("verify", "history"), "surpass"),
  ("exactly-once benchmark", "Devon Surpass Bench", "benchmark", ("benchmark", "parity"), "surpass"),
+ ("assassins", "Devon Silent Contract", "assassins",
+  ("assassins", "assassinate"), "parity"),
+ ("depot", "Devon Raid-Price Depot", "depot",
+  ("depot", "depot_deposit", "depot_withdraw",
+   "depot_store", "depot_take"), "parity"),
 )
 #: Reference catalog floor (Septorch V4 rendered entries).
 REFERENCE_CATALOG_FLOOR = 289
@@ -504,6 +544,46 @@ def living_benchmark() -> dict[str, Any]:
         check("secret_shaped_refused_no_echo",
               not secret.get("ok")
               and "benchcanary" not in json.dumps(secret))
+        # Wave15 measured counterplay (fixture, isolated):
+        run("join", player="BenchD"); run("join", player="BenchE")
+        run("transfer", player="BenchD", target="BenchE",
+            amount=400_000, op_id="bench-fund-e")
+        loot_ok = all(v["loot_cap_ngn"] < v["cost_ngn"]
+                      for v in ASSASSIN_TIERS.values())
+        hit = run("assassinate", player="BenchD",
+                  target="BenchE", item="shadow",
+                  op_id="bench-assassin-1")
+        oc = hit.get("outcome") or {}
+        check("assassin_loot_below_cost_no_farm",
+              loot_ok and hit.get("ok")
+              and not oc.get("blocked")
+              and oc.get("loot_ngn", 10**9)
+              < oc.get("cost_ngn", 0)
+              and oc.get("silent_dm") is True
+              and oc.get("group_public") is False, oc)
+        again = run("assassinate", player="BenchD",
+                    target="BenchE", item="shadow",
+                    op_id="bench-assassin-2")
+        check("assassin_cooldown_and_immunity_refuse_uncharged",
+              not again.get("ok")
+              and "cooldown" in str(again.get("error")), again)
+        run("join", player="BenchF")
+        grace = run("assassinate", player="BenchE",
+                    target="BenchF", item="shadow",
+                    op_id="bench-assassin-3")
+        check("assassin_new_player_grace_refused",
+              not grace.get("ok")
+              and "grace" in str(grace.get("error")), grace)
+        dep = run("depot_deposit", player="BenchE",
+                  amount=500_000, op_id="bench-depot-1")
+        wd = run("depot_withdraw", player="BenchE",
+                 amount=100_000, op_id="bench-depot-2")
+        over = run("depot_deposit", player="BenchE",
+                   amount=2_000_000, op_id="bench-depot-3")
+        check("depot_cap_refuse_fee_sink",
+              dep.get("ok") and wd.get("ok")
+              and wd.get("fee_ngn") == 2_000
+              and not over.get("ok"), (dep, wd, over))
     pm = parity_matrix()
     check("parity_distinct_canonical_no_alias_inflation",
           not pm["problems"]
@@ -555,7 +635,7 @@ _UX_PARAM_KEYS = frozenset({
     "symbols", "clan", "hours"})
 _UX_PRIVATE_ACTIONS = frozenset({
     "balance", "state", "history", "portfolio", "positions",
-    "tickets", "ranked"})
+    "tickets", "ranked", "depot", "assassinate"})
 _UX_NEXT = {
     "balance": [("Shop", "shop", {}), ("Market", "market", {}),
                 ("History", "history", {})],
@@ -969,6 +1049,9 @@ def _new_player(name: str) -> dict[str, Any]:
             "insurance_until": 0.0, "icu": False, "hp": 100,
             "positions": [], "holdings": {}, "land": [],
             "inventory": {}, "last_nuke_at": 0.0,
+            "depot_kobo": 0, "depot_items": {},
+            "last_assassin_at": 0.0,
+            "assassin_immune_until": 0.0,
             "clan": "", "season_points": 0, "rating": RANKED_START,
             "ranked_wins": 0, "ranked_losses": 0,
             "ranked_draws": 0,
@@ -1018,8 +1101,11 @@ def _public(p: dict[str, Any]) -> dict[str, Any]:
         "wallet_ngn": _ngn(p["wallet_kobo"]),
         "bank_ngn": _ngn(p["bank_kobo"]),
         "safe_ngn": _ngn(p["safe_kobo"]),
+        "depot_ngn": _ngn(p.get("depot_kobo", 0)),
+        "depot_items": p.get("depot_items", {}),
         "net_worth_ngn": _ngn(p["wallet_kobo"] + p["bank_kobo"]
-                               + p["safe_kobo"]),
+                               + p["safe_kobo"]
+                               + p.get("depot_kobo", 0)),
         "tickets": p["tickets"], "bunker_level": p["bunker_level"],
         "shield_active": p["shield_until"] > _now(),
         "insurance_active": p["insurance_until"] > _now(),
@@ -1819,7 +1905,8 @@ def _shop_quote(state: dict[str, Any], slug: str, qty: int,
         held = (pl["tickets"] if slug == "ticket"
                 else int(max(0.0, pl["shield_until"] - _now())
                          // 86400) if slug == "shield"
-                else pl["inventory"].get(slug, 0))
+                else pl["inventory"].get(slug, 0)
+                + pl.get("depot_items", {}).get(slug, 0))
         wallet = _ngn(pl["wallet_kobo"])
     return {
         "item": slug, "name": SHOP[slug]["name"],
@@ -1899,6 +1986,33 @@ def septorch(action: str = "status", *, player: str = "",
                 "real_money": False}
     if action == "parity":
         return {"ok": True, "action": action, **parity_matrix()}
+    if action == "assassins":
+        return {"ok": True, "action": action,
+                "tiers": {k: {**v,
+                    "loot_below_cost": v["loot_cap_ngn"]
+                    < v["cost_ngn"],
+                    "max_loss_pct_target_net":
+                    ASSASSIN_MAX_LOSS_PCT_NET}
+                    for k, v in ASSASSIN_TIERS.items()},
+                "cooldown_s": ASSASSIN_COOLDOWN_S,
+                "target_immunity_s":
+                ASSASSIN_TARGET_IMMUNITY_S,
+                "new_player_grace_s":
+                ASSASSIN_NEW_PLAYER_GRACE_S,
+                "counters": {"shield": "blocks",
+                    "bunker2": "blocks",
+                    "bodyguard": "blocks, consumed",
+                    "presence_defense": _ASSASSIN_DEFENSE},
+                "depot": {"cash_cap_ngn": DEPOT_CASH_CAP_NGN,
+                    "withdraw_fee_pct":
+                    DEPOT_WITHDRAW_FEE_PCT,
+                    "item_cap": DEPOT_ITEM_CAP,
+                    "raidable": True},
+                "silent_dm": True, "group_public": False,
+                "note": "loot received always below contract "
+                        "cost — assassination is pressure, "
+                        "never a farm (play NGN)",
+                "real_money": False}
     if action == "benchmark":
         return living_benchmark()
     if action == "catalog":
@@ -2313,11 +2427,30 @@ def septorch(action: str = "status", *, player: str = "",
                     "holdings": p["holdings"],
                     "positions": p["positions"],
                     "land": p["land"], "inventory": p["inventory"],
+                    "depot_ngn": _ngn(p.get("depot_kobo", 0)),
+                    "depot_items": p.get("depot_items", {}),
                     "cash_ngn": _ngn(p["wallet_kobo"]
                                      + p["bank_kobo"]
-                                     + p["safe_kobo"]),
+                                     + p["safe_kobo"]
+                                     + p.get("depot_kobo", 0)),
                     "note": "mark-to-market via quote per symbol; "
                             "rung-down never zeroed",
+                    "real_money": False}
+        if action == "depot":
+            return {"ok": True, "action": action,
+                    "depot_ngn": _ngn(p.get("depot_kobo", 0)),
+                    "depot_items": p.get("depot_items", {}),
+                    "item_units": sum(
+                        p.get("depot_items", {}).values()),
+                    "caps": {"cash_cap_ngn":
+                             DEPOT_CASH_CAP_NGN,
+                             "item_cap": DEPOT_ITEM_CAP,
+                             "withdraw_fee_pct":
+                             DEPOT_WITHDRAW_FEE_PCT},
+                    "raidable": True,
+                    "note": "stored items unusable until "
+                            "depot_take; safe is safer, depot "
+                            "is capped + raidable + fee",
                     "real_money": False}
         if action in ("state", "balance", "tickets", "positions"):
             out = {"ok": True, "action": action, **_public(p)}
@@ -3698,6 +3831,230 @@ def septorch(action: str = "status", *, player: str = "",
                                "target": tkey, **outcome},
                     {"outcome": outcome,
                      "war": _war_public(state, war)})
+        if action in ("depot_deposit", "depot_withdraw",
+                      "depot_store", "depot_take"):
+            p.setdefault("depot_kobo", 0)
+            p.setdefault("depot_items", {})
+            if action == "depot_deposit":
+                if p["depot_kobo"] + kobo > \
+                        DEPOT_CASH_CAP_NGN * 100:
+                    return _err("refused",
+                                f"depot cash cap "
+                                f"{DEPOT_CASH_CAP_NGN:,} NGN "
+                                "— refused whole, not "
+                                "clamped; nothing moved")
+                bad = spend("wallet_kobo", kobo)
+                if bad:
+                    return bad
+                p["depot_kobo"] += kobo
+                return finish({"depot_ngn":
+                               _ngn(p["depot_kobo"]),
+                               "moved_ngn": _ngn(kobo)},
+                              {"depot_ngn":
+                               _ngn(p["depot_kobo"])})
+            if action == "depot_withdraw":
+                if kobo <= 0 or kobo > p["depot_kobo"]:
+                    return _err("insufficient",
+                                "depot withdraw exceeds "
+                                "depot balance — refused, "
+                                "nothing moved")
+                fee = int(kobo * DEPOT_WITHDRAW_FEE_PCT / 100)
+                p["depot_kobo"] -= kobo
+                p["wallet_kobo"] += kobo - fee
+                return finish({"depot_ngn":
+                               _ngn(p["depot_kobo"]),
+                               "withdrawn_ngn": _ngn(kobo),
+                               "fee_ngn": _ngn(fee),
+                               "fee_sink": True},
+                              {"depot_ngn":
+                               _ngn(p["depot_kobo"]),
+                               "fee_ngn": _ngn(fee)})
+            slug = str(item or "").strip().lower()
+            if slug not in SHOP:
+                return _err("bad_input",
+                            "unknown depot item — shop slug "
+                            "required")
+            qty_n = _bulk_qty(qty)
+            if isinstance(qty_n, dict):
+                return qty_n
+            if action == "depot_store":
+                if p["inventory"].get(slug, 0) < qty_n:
+                    return _err("insufficient",
+                                f"hold "
+                                f"{p['inventory'].get(slug,0)}"
+                                f" {slug}, cannot store "
+                                f"x{qty_n} — nothing moved")
+                if sum(p["depot_items"].values()) + qty_n > \
+                        DEPOT_ITEM_CAP:
+                    return _err("refused",
+                                f"depot item cap "
+                                f"{DEPOT_ITEM_CAP} units — "
+                                "refused whole, not clamped")
+                p["inventory"][slug] -= qty_n
+                p["depot_items"][slug] = \
+                    p["depot_items"].get(slug, 0) + qty_n
+            else:
+                if p["depot_items"].get(slug, 0) < qty_n:
+                    return _err("insufficient",
+                                f"depot holds "
+                                f"{p['depot_items'].get(slug,0)}"
+                                f" {slug}, cannot take "
+                                f"x{qty_n} — nothing moved")
+                if p["inventory"].get(slug, 0) + qty_n > \
+                        MAX_INVENTORY_PER_ITEM:
+                    return _err("refused",
+                                "inventory cap — refused "
+                                "whole, not clamped")
+                p["depot_items"][slug] -= qty_n
+                p["inventory"][slug] = \
+                    p["inventory"].get(slug, 0) + qty_n
+            return finish({"item": slug, "qty": qty_n,
+                           "depot_items": p["depot_items"]},
+                          {"item": slug, "qty": qty_n,
+                           "depot_items": p["depot_items"]})
+        if action == "assassinate":
+            tier_name = str(item or "shadow").strip().lower()
+            if tier_name not in ASSASSIN_TIERS:
+                return _err("bad_input",
+                            "assassin tier must be one of "
+                            + ", ".join(sorted(ASSASSIN_TIERS)))
+            tier = ASSASSIN_TIERS[tier_name]
+            tname = _player(target)
+            if isinstance(tname, dict):
+                return tname
+            tkey = _canon(tname)
+            if tkey == key:
+                return _err("bad_input",
+                            "cannot assassinate yourself")
+            if tkey not in players:
+                return _err("not_joined",
+                            f"{tname} has not joined")
+            t = players[tkey]
+            now = _now()
+            # Refused-not-charged gates first: probing a
+            # protected target never burns the contract.
+            if p.get("clan") and p.get("clan") == t.get("clan"):
+                return _err("refused",
+                            "same clan — assassin refused, "
+                            "not charged")
+            if t.get("icu"):
+                return _err("refused",
+                            "target in ICU — refused, "
+                            "not charged")
+            if now - p.get("last_assassin_at", 0.0) < \
+                    ASSASSIN_COOLDOWN_S:
+                return _err("refused",
+                            "assassin cooldown 6h — refused, "
+                            "not charged")
+            if t.get("assassin_immune_until", 0.0) > now:
+                return _err("refused",
+                            "target under assassin immunity "
+                            "12h — refused, not charged")
+            t_net = (t["wallet_kobo"] + t["bank_kobo"]
+                     + t["safe_kobo"]
+                     + t.get("depot_kobo", 0))
+            p_net = (p["wallet_kobo"] + p["bank_kobo"]
+                     + p["safe_kobo"]
+                     + p.get("depot_kobo", 0))
+            try:
+                joined = time.mktime(time.strptime(
+                    str(t.get("joined_at", ""))[:19],
+                    "%Y-%m-%dT%H:%M:%S")) - time.timezone
+            except (ValueError, OverflowError):
+                joined = 0.0
+            if now - joined < ASSASSIN_NEW_PLAYER_GRACE_S \
+                    and t_net <= int(STARTING_NGN * 1.1) * 100:
+                return _err("refused",
+                            "new-player grace 24h — refused, "
+                            "not charged")
+            if t_net < 500_000 * 100 and p_net > 3 * t_net:
+                return _err("refused",
+                            "power bracket: rich attacker vs "
+                            "poor target — refused, "
+                            "not charged")
+            bad = spend("wallet_kobo", tier["cost_ngn"] * 100)
+            if bad:
+                return bad
+            p["last_assassin_at"] = now
+            t["assassin_immune_until"] = \
+                now + ASSASSIN_TARGET_IMMUNITY_S
+            base_out = {"tier": tier_name,
+                        "cost_ngn": tier["cost_ngn"],
+                        "silent_dm": True,
+                        "group_public": False,
+                        "target_immunity_s":
+                        ASSASSIN_TARGET_IMMUNITY_S}
+            def done(outcome):
+                return finish({"target": tkey, **outcome},
+                              {"outcome": outcome})
+            if t["shield_until"] > now or \
+                    t["bunker_level"] >= 2:
+                return done({**base_out, "blocked": True,
+                    "by": "shield" if t["shield_until"] > now
+                    else "bunker2", "loot_ngn": 0,
+                    "attacker_revealed": False})
+            if t["inventory"].get("bodyguard", 0) > 0:
+                t["inventory"]["bodyguard"] -= 1
+                return done({**base_out, "blocked": True,
+                    "by": "bodyguard", "bodyguard_consumed": 1,
+                    "loot_ngn": 0,
+                    "attacker_revealed": True})
+            defense = (_ASSASSIN_DEFENSE["bunker1"]
+                       if t["bunker_level"] == 1 else 0) + sum(
+                v for slug2, v in _ASSASSIN_DEFENSE.items()
+                if slug2 != "bunker1"
+                and t["inventory"].get(slug2, 0) > 0)
+            margin = tier["power"] - defense
+            if margin <= 0:
+                return done({**base_out, "blocked": True,
+                    "by": "defense", "defense_score": defense,
+                    "power": tier["power"], "loot_ngn": 0,
+                    "attacker_revealed": True})
+            hp_dmg = tier["power"] // 2
+            if margin < 15:
+                hp_dmg //= 2
+                t["hp"] = max(0, t["hp"] - hp_dmg)
+                if t["hp"] <= 0:
+                    t["icu"], t["hp"] = True, 10
+                return done({**base_out, "blocked": False,
+                    "partial": True, "defense_score": defense,
+                    "power": tier["power"],
+                    "hp_damage": hp_dmg, "loot_ngn": 0,
+                    "attacker_revealed": True})
+            # Success: steal wallet-first then depot slice,
+            # capped by tier and by 10% of target net worth;
+            # attacker receives half, assassin cut is sink.
+            cap_kobo = min(tier["loot_cap_ngn"] * 2 * 100,
+                           int(t_net
+                               * ASSASSIN_MAX_LOSS_PCT_NET
+                               / 100))
+            wallet_take = min(int(t["wallet_kobo"] * 0.15),
+                              cap_kobo)
+            depot_take = min(int(t.get("depot_kobo", 0)
+                                 * 0.05),
+                             cap_kobo - wallet_take)
+            stolen = wallet_take + depot_take
+            received = min(stolen // 2,
+                           tier["loot_cap_ngn"] * 100)
+            t["wallet_kobo"] -= wallet_take
+            t["depot_kobo"] = t.get("depot_kobo", 0) - depot_take
+            p["wallet_kobo"] += received
+            t["hp"] = max(0, t["hp"] - hp_dmg)
+            if t["hp"] <= 0:
+                t["icu"], t["hp"] = True, 10
+            return done({**base_out, "blocked": False,
+                "partial": False, "defense_score": defense,
+                "power": tier["power"], "hp_damage": hp_dmg,
+                "stolen_ngn": _ngn(stolen),
+                "wallet_take_ngn": _ngn(wallet_take),
+                "depot_take_ngn": _ngn(depot_take),
+                "loot_ngn": _ngn(received),
+                "assassin_cut_sink_ngn":
+                _ngn(stolen - received),
+                "loot_below_cost": received
+                < tier["cost_ngn"] * 100,
+                "safe_untouched_ngn": _ngn(t["safe_kobo"]),
+                "attacker_revealed": False})
         if action == "nuke":
             tname = _player(target)
             if isinstance(tname, dict):
@@ -3823,6 +4180,32 @@ def format_septorch_query(out: dict[str, Any]) -> str:
                 f"({q['provider']}, {q['as_of']})" if q.get("ok")
                 else f"• {q['symbol']}: rung down")
         return "\n".join(lines)
+    if action == "assassins":
+        lines = ["\U0001f977 Silent Contract (play \u20a6)"]
+        lines += [f"\u2022 {k}: \u20a6{v['cost_ngn']:,} "
+                  f"power {v['power']}, max loot "
+                  f"\u20a6{v['loot_cap_ngn']:,} (below cost)"
+                  for k, v in out["tiers"].items()]
+        lines.append("Counters: shield/bunker2/bodyguard "
+                     "block; immunity 12h; silent DM only")
+        return "\n".join(lines)
+    if action == "assassinate":
+        o = out.get("outcome", {})
+        if o.get("blocked"):
+            return (f"\U0001f6e1 Contract blocked by "
+                    f"{o.get('by')} — cost sunk, target "
+                    "immune 12h (silent DM)")
+        return (f"\U0001f977 Contract landed: loot "
+                f"\u20a6{o.get('loot_ngn', 0):,.0f} vs cost "
+                f"\u20a6{o.get('cost_ngn', 0):,} · HP "
+                f"-{o.get('hp_damage', 0)} · silent DM, "
+                "nothing in group")
+    if action == "depot":
+        return (f"\U0001f3ed Depot \u20a6{out['depot_ngn']:,.2f} "
+                f"· {out['item_units']} item units · cap "
+                f"\u20a6{out['caps']['cash_cap_ngn']:,} · "
+                "raidable, withdraw fee "
+                f"{out['caps']['withdraw_fee_pct']}%")
     if action == "nuke":
         o = out.get("outcome", {})
         return ("🛡 Nuke blocked by " + str(o.get("by"))
@@ -4064,6 +4447,10 @@ def register(registry: Any) -> None:
             "feedback, surface-capped actor-bound expiring "
             "buttons, scoped quote context, tap revalidates "
             "server-side exactly-once, group-private DM-only); "
+            "Wave15 assassins (loot below cost, shield/bunker/bodyguard "
+            "counterplay, cooldown+target immunity+new-player "
+            "grace, silent DM) + depot (capped raidable stash, "
+            "withdraw fee sink, stored items unusable); "
             "op_id payload fingerprint, conflict "
             "refused, interprocess flock. Actions: " + ", ".join(SEPTORCH_ACTIONS)),
         capability=Capability.SOCIAL_PLAY,
@@ -4096,6 +4483,8 @@ def register(registry: Any) -> None:
             "portfolio": Capability.DB_READ,
             "parity": Capability.DB_READ,
             "benchmark": Capability.VERIFY_RUN,
+            "assassins": Capability.DB_READ,
+            "depot": Capability.DB_READ,
         },
         needs_brain=False,
         annotations={"idempotent": False, "open_world": True},
