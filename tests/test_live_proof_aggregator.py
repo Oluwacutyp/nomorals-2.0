@@ -8,6 +8,7 @@ import time
 
 from nomorals.capability_ladder.live_proof import (
     aggregate_live_proof_evidence,
+    plan_exact_ci_completion,
     make_probe_record,
 )
 
@@ -164,3 +165,22 @@ def test_garbage_and_secret_bad_input_no_echo():
         assert verdict["verdict"] == "bad_input", over
         assert verdict["live_proven"] is False
         assert secret not in repr(verdict)
+
+def test_exact_ci_completion_planner_protects_exact_queued():
+    stale = "a" * 40
+    runs = _runs(status="queued", conclusion=None) + _runs(
+        status="queued", conclusion=None, head=stale, first_id=200) + _runs(
+        status="in_progress", conclusion=None, head=stale, first_id=300)
+    plan = plan_exact_ci_completion(repo=REPO, head_sha=HEAD, runs=runs)
+    assert plan["verdict"] == "incomplete"
+    assert plan["cancel_candidates"] == [200, 201]
+    assert plan["dispatch_candidates"] == []
+    assert plan["green"] is False and plan["live_allowed"] is False
+
+def test_exact_ci_completion_success_and_garbage():
+    plan = plan_exact_ci_completion(repo=REPO, head_sha=HEAD, runs=_runs())
+    assert plan["exact_ci_complete"] is True
+    assert plan["green"] is False
+    secret = "ghp_" + "x" * 30
+    bad = plan_exact_ci_completion(repo=secret, head_sha=HEAD, runs=[])
+    assert bad["verdict"] == "bad_input" and secret not in str(bad)

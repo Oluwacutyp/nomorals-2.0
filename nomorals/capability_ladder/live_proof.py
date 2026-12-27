@@ -655,3 +655,83 @@ def evaluate_live_order_sequence(
                  "the sequence; sequence_complete alone is never "
                  "live_proven"),
     }
+
+
+# Exact-head CI completion planner: aggregator binds success, but no
+# organ planned completion/cancellation; a naive queued sweep would
+# cancel exact-head queued runs.  Pure planner, never dispatches.
+CI_COMPLETION_SCHEMA = "nomorals.exact_ci_completion/v1"
+
+def plan_exact_ci_completion(*, repo: Any, head_sha: Any, runs: Any,
+        required_workflows: Any = ("ci", "Registry measurement"),
+        open_pr_heads: Any = ()) -> dict[str, Any]:
+    def bad(field):
+        return {"schema": CI_COMPLETION_SCHEMA, "verdict": "bad_input",
+                "exact_ci_complete": False, "green": False,
+                "live_proven": False, "live_allowed": False,
+                "reasons": [f"bad_input:{field}"], "missing": [],
+                "cancel_candidates": [], "dispatch_candidates": []}
+    for f, v in (("repo", repo), ("head_sha", head_sha),
+                 ("runs", runs), ("required_workflows", required_workflows),
+                 ("open_pr_heads", open_pr_heads)):
+        if _secret_scan(v, f):
+            return bad(f)
+    if not isinstance(repo, str) or not _REPO_RE.match(repo):
+        return bad("repo")
+    if not isinstance(head_sha, str) or not _FULL_SHA_RE.match(head_sha.lower()):
+        return bad("head_sha")
+    head = head_sha.lower()
+    if not isinstance(required_workflows, (list, tuple)) or not required_workflows \
+            or len(set(required_workflows)) != len(required_workflows) or any(
+                not isinstance(w, str) or not w.strip() for w in required_workflows):
+        return bad("required_workflows")
+    if not isinstance(open_pr_heads, (list, tuple)) or any(
+            not isinstance(h, str) or not _FULL_SHA_RE.match(h.lower())
+            for h in open_pr_heads):
+        return bad("open_pr_heads")
+    protected = {h.lower() for h in open_pr_heads} | {head}
+    if not isinstance(runs, (list, tuple)):
+        return bad("runs")
+    for r in runs:
+        if not isinstance(r, Mapping) or r.get("live_allowed") is True:
+            return bad("runs")
+        rid = r.get("id")
+        if rid is not None and (isinstance(rid, bool) or not isinstance(rid, int) or rid <= 0):
+            return bad("runs")
+        for f in ("repo", "head_branch", "event", "status", "conclusion",
+                  "name", "workflow", "head_sha"):
+            if r.get(f) is not None and not isinstance(r.get(f), str):
+                return bad("runs")
+    states, missing = {}, []
+    for wf in required_workflows:
+        named = [r for r in runs if str(r.get("name") or r.get("workflow") or "") == wf]
+        exact = [r for r in named if str(r.get("head_sha") or "").lower() == head]
+        bound = [r for r in exact if r.get("repo") == repo
+                 and r.get("head_branch") == "main" and r.get("event") == "push"
+                 and isinstance(r.get("id"), int) and r["id"] > 0]
+        if not named: state = "missing"
+        elif not exact: state = "stale_head"
+        elif not bound: state = "cross_repo" if any(r.get("repo") not in (None, repo) for r in exact) else "unbound"
+        else:
+            latest_id = max(r["id"] for r in bound)
+            latest = [r for r in bound if r["id"] == latest_id]
+            outcomes = {(r.get("status"), r.get("conclusion")) for r in latest}
+            if len(outcomes) > 1: state = "ambiguous"
+            elif latest[0].get("status") == "completed" and latest[0].get("conclusion") == "success": state = "success"
+            elif latest[0].get("status") in ("queued", "pending", "in_progress", "waiting", "requested"): state = "pending"
+            else: state = "not_success"
+        states[wf] = state
+        if state != "success": missing.append(f"ci_{state}:{wf}")
+    cancel = sorted({r["id"] for r in runs
+        if r.get("status") == "queued" and r.get("repo") == repo
+        and isinstance(r.get("id"), int) and r["id"] > 0
+        and str(r.get("head_sha") or "").lower() not in protected})
+    complete = not missing
+    return {"schema": CI_COMPLETION_SCHEMA,
+            "verdict": "exact_ci_complete" if complete else "incomplete",
+            "exact_ci_complete": complete, "green": False,
+            "live_proven": False, "live_allowed": False,
+            "repo": repo, "head_sha": head, "workflows": states,
+            "missing": missing, "cancel_candidates": cancel,
+            "dispatch_candidates": [], "debt444": "superseded_never_redispatch",
+            "note": "queued/pending/cancelled never green; cancel only queued superseded, never exact/open-PR/pending/in-progress"}
