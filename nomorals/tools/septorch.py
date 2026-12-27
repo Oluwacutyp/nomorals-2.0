@@ -4559,6 +4559,10 @@ def _save(path: Path, state: dict[str, Any],
             os.chmod(tmp, path.stat().st_mode & 0o777)
         except OSError:
             pass  # new store keeps mkstemp 0600
+        if _COMMIT_GUARD.get():
+            _cerr, _cages = _commit_quote_verdict()
+            if _cerr is not None:
+                raise _StaleQuoteCommit(_cerr)
         os.replace(tmp, path)
         try:
             dfd = os.open(str(path.parent), os.O_RDONLY)
@@ -5359,6 +5363,73 @@ def _as_of_verdict(kind, sym, as_of):
     return age, None
 
 
+#: Quotes served from the prefetch cache inside the flock
+#: for THIS dispatch, revalidated at commit. Serve-time
+#: checks alone let the hold between quote() and the
+#: os.replace commit (FX serve, mutation, receipt,
+#: whole-state dumps/write/fsync, GIL/CPU starvation)
+#: cross MAX_PREFETCH_AGE_S / the as_of bound and still
+#: execute, with receipts understating the age. Each
+#: cache serve registers (symbol, kind, as_of,
+#: fetch-start monotonic); finish() revalidates before
+#: receipt and _save revalidates again immediately
+#: before os.replace (guard armed only by finish, so
+#: season/lazy/other saves are untouched). Fetch-age
+#: crossing carries _prefetch_stale: a fresh prefetch
+#: retry can fix it, and nothing was saved, so the door
+#: retry is exactly-once safe (op_id unrecorded).
+#: as_of crossing carries NO retry marker: refetching
+#: the same rung returns the same/older as_of.
+_COMMIT_QUOTES = contextvars.ContextVar(
+    "septorch_commit_quotes", default=None)
+_COMMIT_GUARD = contextvars.ContextVar(
+    "septorch_commit_guard", default=False)
+
+
+class _StaleQuoteCommit(Exception):
+    """Commit-time stale quote; carries the err dict."""
+
+    def __init__(self, err):
+        super().__init__(err.get("error", "stale_quote"))
+        self.err = err
+
+
+def _commit_quote_verdict():
+    """(err|None, [(quote_age_s, as_of_age_s), ...]) now."""
+    ages = []
+    # as_of first across all entries: an unfixable
+    # as_of crossing must not hide behind a retryable
+    # fetch-age crossing and burn a door retry.
+    _entries = _COMMIT_QUOTES.get() or []
+    _as_of_ages = []
+    for _sym, _kind, _as_of, _start in _entries:
+        _as_of_age, _as_of_err = _as_of_verdict(
+            _kind, _sym, _as_of)
+        if _as_of_err is not None:
+            return {**_as_of_err,
+                    "error": _as_of_err["error"]
+                    + " (crossed at commit, nothing "
+                    "charged)"}, ages
+        _as_of_ages.append(_as_of_age)
+    for (_sym, _kind, _as_of, _start), _as_of_age in zip(
+            _entries, _as_of_ages):
+        _age = time.monotonic() - _start
+        if not 0 <= _age <= MAX_PREFETCH_AGE_S:
+            return {**_err(
+                "stale_quote",
+                f"prefetched price for {_sym} is "
+                f"{_age:.1f}s old at commit (bound "
+                f"{MAX_PREFETCH_AGE_S:.0f}s) — retry "
+                "with a fresh quote, nothing charged"),
+                "retryable": True, "_prefetch_stale": True,
+                "live": False,
+                "quote_age_s": round(_age, 3),
+                "as_of_age_s": round(_as_of_age, 3)}, ages
+        ages.append((round(_age, 3),
+                     round(_as_of_age, 3)))
+    return None, ages
+
+
 def _fetch_deadline_s() -> float:
     """Per-fetch deadline: _TIMEOUT, capped by the door
     budget remaining so a fetch inside the main flock can
@@ -5514,6 +5585,11 @@ def quote(symbol: str, *, fetcher: Any = None,
                 "charged"), "retryable": True,
                 "_prefetch_stale": True,
                 "live": False}
+        _reg = _COMMIT_QUOTES.get()
+        if _reg is not None:
+            _reg.append((sym, _entry[1].get("kind"),
+                         _entry[1].get("as_of"),
+                         _entry[0]))
         return {**_entry[1],
                 "prefetched_outside_flock": True,
                 "quote_age_s": round(_age, 3),
@@ -7791,13 +7867,46 @@ def _septorch_dispatch_inner(action: str = "status", *,
 
         def finish(detail: dict[str, Any],
                    extra: dict[str, Any] | None = None):
+            # Commit revalidation: ages were checked at
+            # quote serve; the hold since then must not
+            # have crossed either bound. Refusal here
+            # saves nothing (mutations/receipt/op_id are
+            # in-memory only), so a fetch-age retry with
+            # a fresh prefetch is exactly-once safe.
+            _cerr, _cages = _commit_quote_verdict()
+            if _cerr is not None:
+                return _cerr
+            if _cages:
+                detail = {**detail,
+                          "quote_age_s": _cages[0][0],
+                          "as_of_age_s": _cages[0][1]}
+                if len(_cages) > 1:
+                    detail = {
+                        **detail,
+                        "fx_quote_age_s": _cages[1][0],
+                        "fx_as_of_age_s": _cages[1][1]}
+                if extra is not None and (
+                        "quote_age_s" in extra
+                        or "as_of_age_s" in extra):
+                    extra = {**extra,
+                             "quote_age_s": _cages[0][0],
+                             "as_of_age_s": _cages[0][1]}
             pts = _SEASON_POINTS.get(action, 0)
             if pts:
                 p["season_points"] = p.get("season_points", 0) + pts
                 detail = {**detail, "season_points_awarded": pts,
                           "season_id": state["season_id"]}
             rec = _receipt(state, key, action, detail, op_id, fp)
-            _save(path, state)
+            _gtok = _COMMIT_GUARD.set(True)
+            try:
+                _save(path, state)
+            except _StaleQuoteCommit as _exc:
+                # Crossed during dumps/write/fsync:
+                # _save aborted before os.replace and
+                # cleaned its temp; nothing committed.
+                return _exc.err
+            finally:
+                _COMMIT_GUARD.reset(_gtok)
             return {"ok": True, "action": action, **rec,
                     **(extra or {}), **_public(p, state)}
 
@@ -10929,10 +11038,13 @@ def _septorch_dispatch(*args: Any, **kw: Any) -> dict[str, Any]:
     found, nested dispatch included.
     """
     _prior = _PREFETCHED_QUOTES.get()
+    _prior_reg = _COMMIT_QUOTES.get()
+    _COMMIT_QUOTES.set([])
     try:
         return _septorch_dispatch_inner(*args, **kw)
     finally:
         _PREFETCHED_QUOTES.set(_prior)
+        _COMMIT_QUOTES.set(_prior_reg)
 
 
 def septorch(action: str = "status", *, player: str = "",
