@@ -302,5 +302,52 @@ class TestDocNumbersDerived(unittest.TestCase):
             self.assertIn(f"| {title} | {len(kinds)} |", doc, title)
 
 
+_CENSUS_HEAD = re.compile(
+    r"exact[- ]tree (?:recount )?main `?([0-9a-f]{8,40})`?")
+_CENSUS_TREE = re.compile(r"full recursive tree ([\d,]+) entries")
+
+
+def _census_provenance(name: str, text: str):
+    """(heads, trees) a doc claims for its census, or bad_input.
+
+    Counts alone cannot see provenance drift: README/SUITE quoted
+    exact counts for main b56e7535 while still labelling the
+    measurement head 68f51274 / tree 10,729. Missing or garbage
+    provenance raises bad_input naming the doc, never echoes text
+    and never counts as empty/agreeing.
+    """
+    if not isinstance(text, str) or not text.strip():
+        raise AssertionError(f"bad_input:census_provenance:{name}")
+    heads = set(_CENSUS_HEAD.findall(text))
+    trees = {int(x.replace(",", ""))
+             for x in _CENSUS_TREE.findall(text)}
+    if len(heads) != 1 or len(trees) != 1:
+        raise AssertionError(f"bad_input:census_provenance:{name}")
+    return heads, trees
+
+
+class TestCensusProvenance(unittest.TestCase):
+    def test_readme_and_suite_provenance_agree(self):
+        readme = _census_provenance("README.md", _read("README.md"))
+        suite = _census_provenance(
+            "docs/SUITE_RUNTIME.md", _read("docs/SUITE_RUNTIME.md"))
+        self.assertEqual(readme, suite)
+
+    def test_garbage_provenance_bad_input_no_echo(self):
+        for bad in ("", "exact tree main NOTHEX full recursive "
+                    "tree many entries", "no census here"):
+            with self.assertRaises(AssertionError) as cm:
+                _census_provenance("README.md", bad)
+            self.assertEqual(
+                str(cm.exception),
+                "bad_input:census_provenance:README.md")
+
+    def test_split_provenance_bad_input(self):
+        split = ("exact tree main aaaaaaaa full recursive tree "
+                 "10,000 entries exact-tree recount main bbbbbbbb")
+        with self.assertRaises(AssertionError):
+            _census_provenance("README.md", split)
+
+
 if __name__ == "__main__":
     unittest.main()
