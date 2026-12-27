@@ -71,6 +71,20 @@ def bind_registry(registry: Any) -> bool:
     return True
 
 
+def _bind_shared_registry() -> bool:
+    """Runtime wiring: bind the env-configured shared
+    member registry (NM_MEMBER_REGISTRY_DB /
+    NM_BIND_MEMBER_REGISTRY=1) if one is configured.
+    Unconfigured is honestly unbound; a configured store
+    that cannot open raises rather than degrading."""
+    if _REGISTRY is not None:
+        return True
+    from ..community.member_registry import (
+        shared_member_registry)
+    reg = shared_member_registry()
+    return bind_registry(reg) if reg is not None else False
+
+
 def _host_stamp(host: str) -> dict:
     plat, _, sender = str(host or "").partition(":")
     if not sender:
@@ -869,7 +883,7 @@ SEPTORCH_ACTIONS = (
     "upgrade", "rebalance", "rebalance_apply", "tools",
     "petroleum", "petroleum_drill", "petroleum_collect",
     "ux_plan", "ux_tap_host", "link_begin", "link_redeem",
-    "link_status", "link_unlink",
+    "link_status", "link_unlink", "link_restamp",
 )
 _WRITE_ACTIONS = frozenset({
     "join", "deposit", "withdraw", "safe_deposit", "safe_withdraw",
@@ -899,6 +913,7 @@ _WRITE_ACTIONS = frozenset({
     "rebalance_apply", "petroleum_drill",
     "petroleum_collect", "ux_plan", "ux_tap_host",
     "link_begin", "link_redeem", "link_unlink",
+    "link_restamp",
 })
 #: Unified settings — same keys/defaults as devon_agent, have-all
 #: ON by default for every player (commands/economy/gang/
@@ -1541,7 +1556,8 @@ _UX_PRIVATE_ACTIONS = frozenset({
     "daily_claim", "upgrades", "upgrade", "tools",
     "petroleum", "petroleum_drill", "petroleum_collect",
     "link_begin", "link_redeem", "link_status",
-    "link_unlink", "ux_plan", "ux_tap_host"})
+    "link_unlink", "link_restamp", "ux_plan",
+    "ux_tap_host"})
 _UX_NEXT = {
     "balance": [("Shop", "shop", {}), ("Market", "market", {}),
                 ("History", "history", {})],
@@ -2534,14 +2550,18 @@ def _link_redeem(player, actor, target, query, scope, op_id,
                         "surface spellings resolve to two "
                         "registry persons; nothing linked")
         _m = _stamp.get("registry_canonical") or ""
-        _tomb = (state.get("stamp_tombstones") or {}).get(_m)
+        _tomb = next((_tlk for _tm, _tlk in
+                      (state.get("stamp_tombstones")
+                       or {}).items()
+                      if _live_registry_canonical(
+                          _REGISTRY, _tm) == _m), "")
         if _m and _tomb and _tomb != lk:
             return _err("conflict",
                         "registry_identity_conflict — this "
                         "registry person was unlinked from "
                         "another legacy record; stamp "
                         "transplant refused")
-        if _m and any(v.get("registry_canonical") == _m
+        if _m and any(_live_stamp(v) == _m
                       for v in links.values()
                       if isinstance(v, dict)):
             return _err("conflict",
@@ -2581,6 +2601,92 @@ def _link_redeem(player, actor, target, query, scope, op_id,
             "note": "host actor now resolves to the legacy "
                     "record (clan/ledger/balances untouched, "
                     "nothing merged or minted)",
+            "real_money": False}
+
+
+def _link_restamp(player, actor, scope, op_id, store_path):
+    """Stamp a link redeemed while the host surface was
+    unknown to the registry (or whose stamp died), now
+    that the surface is registered.  DM-only, host actor
+    itself — the same proof-of-control as redeem; the
+    stamp comes only from the registered surface row,
+    never caller assertion.  One m_ per legacy record;
+    tombstones and ambiguity refuse by name."""
+    if scope == "group":
+        return _err("refused", "link restamp is DM-only")
+    host = _player(player)
+    if isinstance(host, dict) or ":" not in str(host):
+        return _err("bad_input", "player must be the host actor "
+                    "platform:sender")
+    if not actor or _canon(actor) != _canon(host):
+        return _err("refused", "restamp must act as the host "
+                    "actor itself — proof of control")
+    hk = _canon(host)
+    path = _store_path(store_path)
+    with _LOCK, _store_lock(path):
+        state = _load(path)
+        if state.get("_corrupt"):
+            return _err("store_corrupt", "septorch store corrupt")
+        links = state.setdefault("identity_links", {})
+        link = links.get(hk)
+        if not isinstance(link, dict):
+            return _err("not_found", "no link for this host "
+                        "actor — redeem first")
+        lk = link.get("canonical") or ""
+        if _REGISTRY is None:
+            _bind_shared_registry()
+        stamp = _host_stamp(host)
+        if stamp.get("ambiguous"):
+            return _err("conflict",
+                        "registry_identity_conflict — host "
+                        "surface spellings resolve to two "
+                        "registry persons; nothing stamped")
+        m = stamp.get("registry_canonical") or ""
+        if not m:
+            return _err("refused", "host surface is not "
+                        "registered yet — nothing to stamp "
+                        "(registry unbound or surface unknown)")
+        live = _live_stamp(link)
+        if live == m:
+            return {"ok": True, "action": "link_restamp",
+                    "deduped": True, "canonical": lk,
+                    "registry_canonical": m,
+                    "real_money": False}
+        if live:
+            return _err("conflict",
+                        "registry_identity_conflict — link "
+                        "already carries a different live "
+                        "registry person; restamp refused")
+        # Compare LIVE canonicals: a merged-away stamp
+        # live-resolves to its successor, raw-string scans
+        # would miss the same person holding m via m_old.
+        for _tm, _tlk in (state.get("stamp_tombstones")
+                          or {}).items():
+            if _tlk != lk and _live_registry_canonical(
+                    _REGISTRY, _tm) == m:
+                return _err("conflict",
+                            "registry_identity_conflict — "
+                            "stamp transplant refused "
+                            "(tombstone)")
+        if any(_live_stamp(v) == m
+               for k, v in links.items()
+               if k != hk and isinstance(v, dict)):
+            return _err("conflict",
+                        "registry_identity_conflict — this "
+                        "registry person is already linked to "
+                        "another legacy record")
+        link["registry_canonical"] = m
+        link["registry_basis"] = stamp["registry_basis"]
+        link["registry_surface_platform"] = \
+            stamp["registry_surface_platform"]
+        link["restamped_at"] = _iso(_now())
+        rec = _receipt(state, lk, "link_restamp",
+                       {"alias_platform": hk.split(":", 1)[0]},
+                       op_id)
+        _save(path, state)
+    return {"ok": True, "action": "link_restamp",
+            "canonical": lk, "registry_canonical": m,
+            "bridge_basis": "registry_m", **rec,
             "real_money": False}
 
 
@@ -5042,6 +5148,9 @@ def septorch(action: str = "status", *, player: str = "",
     if action == "link_unlink":
         return _link_unlink(player, actor, target, _scope, op_id,
                             store_path)
+    if action == "link_restamp":
+        return _link_restamp(player, actor, _scope, op_id,
+                             store_path)
     if action == "tap":
         return _ux_tap(player, actor, query, kind, op_id,
                        store_path, fetcher)
@@ -8644,7 +8753,10 @@ def septorch_query(action: str = "status", **kw: Any) -> dict[str, Any]:
     surface = str(kw.pop("surface", "whatsapp") or "whatsapp")
     scope = str(kw.pop("scope", "dm") or "dm")
     quote_ctx = kw.pop("quote", None)
-    out = septorch(action, **kw)
+    # Forward scope/surface: DM-only link actions must
+    # see group scope through the query door too.
+    out = septorch(action, scope=scope, surface=surface,
+                   **kw)
     if isinstance(out, dict) and "ux" not in out:
         # Honour this player's unified settings on the card:
         # buttons/feedback/quote off means off, commands stay.
@@ -9321,6 +9433,7 @@ def format_septorch_query(out: dict[str, Any]) -> str:
 
 
 def register(registry: Any) -> None:
+    _bind_shared_registry()
     from ..core.policy import Capability
 
     @registry.register(

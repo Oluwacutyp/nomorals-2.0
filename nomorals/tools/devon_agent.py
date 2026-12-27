@@ -110,6 +110,20 @@ def bind_registry(registry: Any) -> bool:
     return True
 
 
+def _bind_shared_registry() -> bool:
+    """Runtime wiring: bind the env-configured shared
+    member registry (NM_MEMBER_REGISTRY_DB /
+    NM_BIND_MEMBER_REGISTRY=1) if one is configured.
+    Unconfigured is honestly unbound; a configured store
+    that cannot open raises rather than degrading."""
+    if _REGISTRY is not None:
+        return True
+    from ..community.member_registry import (
+        shared_member_registry)
+    reg = shared_member_registry()
+    return bind_registry(reg) if reg is not None else False
+
+
 def _host_stamp(host: str) -> dict:
     plat, _, sender = str(host or "").partition(":")
     if not sender:
@@ -173,13 +187,14 @@ DEVON_AGENT_ACTIONS = (
     "onboard", "learn", "connectors", "connector_set",
     "settings", "settings_set",
     "link_begin", "link_redeem", "link_status", "link_unlink",
+    "link_restamp",
 )
 _WRITE_ACTIONS = frozenset({
     "chat", "remember", "forget", "task_add", "task_done",
     "remind", "github_issue_create", "github_comment",
     "heartbeat", "onboard", "learn", "connector_set",
     "settings_set", "link_begin", "link_redeem",
-    "link_unlink",
+    "link_unlink", "link_restamp",
 })
 #: Unified settings, have-all by default: every surface is ON for
 #: a new user — commands, economy, gang (clan), federation
@@ -1053,8 +1068,12 @@ def devon_agent(action: str = "status", owner: str = "",
                         "surface spellings resolve to two "
                         "registry persons; nothing linked")
                 _m = _stamp.get("registry_canonical") or ""
-                _tomb = (store.get("stamp_tombstones")
-                         or {}).get(_m)
+                _tomb = next(
+                    (_tlk for _tm, _tlk in
+                     (store.get("stamp_tombstones")
+                      or {}).items()
+                     if _live_registry_canonical(
+                         _REGISTRY, _tm) == _m), "")
                 if _m and _tomb and _tomb != lns:
                     return _err(
                         "conflict",
@@ -1063,7 +1082,7 @@ def devon_agent(action: str = "status", owner: str = "",
                         "another legacy owner; stamp "
                         "transplant refused")
                 if _m and any(
-                        v.get("registry_canonical") == _m
+                        _live_stamp(v) == _m
                         for v in links.values()
                         if isinstance(v, dict)):
                     return _err(
@@ -1096,6 +1115,85 @@ def devon_agent(action: str = "status", owner: str = "",
                         "note": "host actor now resolves to "
                                 "the legacy record; nothing "
                                 "merged or minted"}
+            if action == "link_restamp":
+                # Stamp a link redeemed while the host
+                # surface was unknown to the registry.
+                # Owner IS the host actor (proof of
+                # control, DM-only above); stamp only from
+                # the registered surface row.
+                if ":" not in owner:
+                    return _err(
+                        "bad_input",
+                        "owner must be the host actor "
+                        "platform:sender")
+                link = links.get(ons)
+                if not isinstance(link, dict):
+                    return _err("not_found",
+                                "no link for this host "
+                                "actor — redeem first")
+                lns = link.get("canonical") or ""
+                if _REGISTRY is None:
+                    _bind_shared_registry()
+                stamp = _host_stamp(owner)
+                if stamp.get("ambiguous"):
+                    return _err(
+                        "conflict",
+                        "registry_identity_conflict — host "
+                        "surface spellings resolve to two "
+                        "registry persons; nothing stamped")
+                m = stamp.get("registry_canonical") or ""
+                if not m:
+                    return _err(
+                        "refused",
+                        "host surface is not registered yet "
+                        "— nothing to stamp (registry "
+                        "unbound or surface unknown)")
+                live = _live_stamp(link)
+                if live == m:
+                    return {"ok": True, "action": action,
+                            "deduped": True,
+                            "canonical_namespace": lns,
+                            "registry_canonical": m}
+                if live:
+                    return _err(
+                        "conflict",
+                        "registry_identity_conflict — link "
+                        "already carries a different live "
+                        "registry person; restamp refused")
+                tomb = next(
+                    (_tlk for _tm, _tlk in
+                     (store.get("stamp_tombstones")
+                      or {}).items()
+                     if _live_registry_canonical(
+                         _REGISTRY, _tm) == m), "")
+                if tomb and tomb != lns:
+                    return _err(
+                        "conflict",
+                        "registry_identity_conflict — stamp "
+                        "transplant refused (tombstone)")
+                if any(_live_stamp(v) == m
+                       for k, v in links.items()
+                       if k != ons
+                       and isinstance(v, dict)):
+                    return _err(
+                        "conflict",
+                        "registry_identity_conflict — this "
+                        "registry person is already linked "
+                        "to another legacy owner")
+                link["registry_canonical"] = m
+                link["registry_basis"] = \
+                    stamp["registry_basis"]
+                link["registry_surface_platform"] = \
+                    stamp["registry_surface_platform"]
+                link["restamped_at"] = round(time.time(), 3)
+                rec = _receipt(store, action,
+                               {"namespace": lns}, op_id)
+                _save(path, store)
+                return {"ok": True, "action": action,
+                        "canonical_namespace": lns,
+                        "registry_canonical": m,
+                        "bridge_basis": "registry_m",
+                        "receipt_hash": rec["receipt_hash"]}
             # link_unlink
             alias = ons if ons in links else next(
                 (a for a, v in links.items()
@@ -1883,6 +1981,7 @@ def format_devon_agent_query(out: dict[str, Any]) -> str:
 
 
 def register(registry: Any) -> None:
+    _bind_shared_registry()
     from ..core.policy import Capability
 
     @registry.register(

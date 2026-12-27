@@ -157,6 +157,13 @@ class GangRegistry:
                  registry: Any = None) -> None:
         self.conflict = conflict
         self.path = Path(path)
+        if registry is False:
+            registry = None  # explicit unbound sentinel
+        elif registry is None:
+            # Runtime wiring: env-configured shared registry
+            # (unconfigured stays honestly unbound).
+            from .member_registry import shared_member_registry
+            registry = shared_member_registry()
         self._registry = registry
 
     def bind_registry(self, registry: Any) -> "GangRegistry":
@@ -1641,6 +1648,66 @@ class GangRegistry:
         return {"ok": True, "bound": True, "joined": True,
                 "person": person, "gang": record,
                 "chapter": out["gang"]}
+
+    def restamp_person(self, person: str, *,
+                       now: float) -> dict[str, Any]:
+        """Stamp a roster entry bound while its surfaces
+        were unknown to the registry (or whose stamp
+        died).  Stamp derives only from the entry's bound
+        surfaces resolving to one registered canonical;
+        ambiguity / another person holding the m_ refuse
+        by name, nothing stamped."""
+        person = self.resolve_person(person)
+        data = self._load()
+        record = entry = None
+        for rec in data["gangs"].values():
+            e = (rec.get("roster") or {}).get(person)
+            if e is not None:
+                record, entry = rec, e
+                break
+        if entry is None:
+            return {"ok": False, "reason": "gone"}
+        if self._registry is None:
+            from .member_registry import shared_member_registry
+            self._registry = shared_member_registry()
+        stamp = self._stamp_for(entry.get("platforms") or {})
+        if stamp.get("ambiguous"):
+            return {"ok": False,
+                    "reason": "registry_identity_conflict"}
+        m = stamp.get("registry_canonical") or ""
+        if not m:
+            return {"ok": False,
+                    "reason": "surface_not_registered"}
+        live = _live_registry_canonical(
+            self._registry, entry.get("registry_canonical"))
+        if live == m:
+            return {"ok": True, "deduped": True,
+                    "person": person,
+                    "registry_canonical": m}
+        if live:
+            return {"ok": False,
+                    "reason": "registry_identity_conflict"}
+        for rec in data["gangs"].values():
+            for key, e in (rec.get("roster") or {}).items():
+                if key != person and \
+                        _live_registry_canonical(
+                            self._registry,
+                            e.get("registry_canonical")) == m:
+                    return {"ok": False, "reason":
+                            "registry_identity_conflict"}
+        # Stamp EVERY roster entry for this person, not
+        # just the first found.
+        for rec in data["gangs"].values():
+            e = (rec.get("roster") or {}).get(person)
+            if e is not None:
+                e["registry_canonical"] = m
+                e["registry_basis"] = stamp["registry_basis"]
+                e["restamped_at"] = now
+        self._journal(data, "registry_restamped", now,
+                      gang=record["id"], person=person)
+        self._save(data)
+        return {"ok": True, "person": person,
+                "registry_canonical": m}
 
     # ── the owner's police override (§36) ────────────────
 

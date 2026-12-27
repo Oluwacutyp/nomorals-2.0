@@ -120,6 +120,7 @@ __all__ = [
     "DAILY_RECONCILE_INTERVAL_S",
     "declared_actions",
     "default_registry_path",
+    "shared_member_registry",
     "is_phone_shaped",
     "redact_phone_shaped",
     "scrub_phone_text",
@@ -722,6 +723,36 @@ def phone_provenance_label(source: Any, *, present: bool) -> str:
         return "none"
     return _PHONE_SOURCE_LABELS.get(str(source or ""),
                                     "legacy_unlabelled")
+
+
+_SHARED_REGISTRY: Any = None
+_SHARED_LOCK = threading.Lock()
+
+
+def shared_member_registry() -> Any:
+    """Env-configured process-wide registry, or None.
+
+    Runtime wiring door: when ``NM_MEMBER_REGISTRY_DB``
+    names a store path (or ``NM_BIND_MEMBER_REGISTRY=1``
+    selects the default path), every stack binds THIS one
+    instance at register/construction, so septorch /
+    devon_agent / gang / guild stamp and verify against
+    the same live registry.  Unconfigured returns None —
+    stacks stay honestly unbound, never a surprise DB.
+    A configured-but-unopenable store raises: wiring that
+    silently degrades to unbound would lie."""
+    global _SHARED_REGISTRY
+    with _SHARED_LOCK:
+        if _SHARED_REGISTRY is not None:
+            return _SHARED_REGISTRY
+        db = (os.environ.get("NM_MEMBER_REGISTRY_DB")
+              or "").strip()
+        if db:
+            _SHARED_REGISTRY = MemberRegistry(path=db)
+        elif (os.environ.get("NM_BIND_MEMBER_REGISTRY")
+              or "").strip() == "1":
+            _SHARED_REGISTRY = MemberRegistry()
+        return _SHARED_REGISTRY
 
 
 class MemberRegistry:

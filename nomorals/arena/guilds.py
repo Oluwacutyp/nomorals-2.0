@@ -448,6 +448,14 @@ class GuildHall:
         self.state.setdefault("minted", 0)
         self.state.setdefault("burned", 0)
         self._economy = economy
+        if registry is False:
+            registry = None  # explicit unbound sentinel
+        elif registry is None:
+            # Runtime wiring: env-configured shared registry
+            # (unconfigured stays honestly unbound).
+            from ..community.member_registry import (
+                shared_member_registry)
+            registry = shared_member_registry()
         self._registry = registry
 
     def bind_economy(self, economy: Any) -> "GuildHall":
@@ -701,6 +709,81 @@ class GuildHall:
                 "rewritten": sorted(set(rewritten)),
                 "reply": "Identities linked; the alias now acts "
                          "as the canonical member."}
+
+    def restamp_member(self, tenant: str,
+                       member: str) -> dict[str, Any]:
+        """Upgrade a tenant link's proof to a verified
+        registry:m_ now that both surfaces are registered
+        (link made under operator_attested, or stored
+        stamp died).  Proof is minted from the registry's
+        own surface rows and verified fail-closed; a
+        different live canonical already on the link, or
+        another canonical holding this m_, refuses."""
+        t = self._tenant(tenant)
+        ck = self._resolve_key(t, member)
+        if not ck:
+            return {"ok": False, "reason": "member_required"}
+        alias = link = None
+        for ak, v in (t.get("identity_links") or {}).items():
+            if isinstance(v, dict) and \
+                    v.get("canonical") == ck:
+                alias, link = ak, v
+                break
+        if link is None:
+            return {"ok": False, "reason": "not_linked"}
+        if self._registry is None:
+            from ..community.member_registry import (
+                shared_member_registry)
+            self._registry = shared_member_registry()
+        if self._registry is None:
+            return {"ok": False,
+                    "reason": "proof_unverifiable"}
+        from ..core.cross_stack_bridge import (
+            registry_stamp_for_surface as _stamp_of)
+        stamps = {}
+        for key in (ck, alias):
+            plat, local = self._surface_of(key)
+            st = _stamp_of(self._registry, plat, local)
+            if st.get("ambiguous"):
+                return {"ok": False, "reason":
+                        "registry_identity_conflict"}
+            if st.get("registry_canonical"):
+                stamps[key] = st["registry_canonical"]
+        if len(set(stamps.values())) != 1 or \
+                len(stamps) != 2:
+            return {"ok": False,
+                    "reason": "surface_not_registered"}
+        m = next(iter(stamps.values()))
+        proof = "registry:" + m
+        verdict = self._registry.verify_canonical_proof(
+            proof, [self._surface_of(ck),
+                    self._surface_of(alias)])
+        if not verdict.get("ok"):
+            return {"ok": False, "reason": verdict.get(
+                "reason", "proof_mismatch")}
+        old = str(link.get("proof") or "")
+        if old == proof:
+            return {"ok": True, "deduped": True,
+                    "canonical": ck,
+                    "registry_canonical": m}
+        if old.startswith("registry:m_"):
+            live = _live_registry_canonical(
+                self._registry, old[len("registry:"):])
+            if live and live != m:
+                return {"ok": False, "reason":
+                        "registry_identity_conflict"}
+        for ak, v in (t.get("identity_links")
+                      or {}).items():
+            if ak != alias and isinstance(v, dict) and \
+                    str(v.get("proof") or "") == proof:
+                return {"ok": False, "reason":
+                        "registry_identity_conflict"}
+        if old and not old.startswith("registry:"):
+            link["prior_proof"] = old
+        link["proof"] = proof
+        link["restamped"] = True
+        return {"ok": True, "canonical": ck,
+                "registry_canonical": m}
 
     def bridge_identity(self, tenant: str, member: str
                         ) -> dict[str, Any]:
