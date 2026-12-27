@@ -111,6 +111,7 @@ __all__ = [
     "ORES", "ORE_ALIASES", "AMMO_PACKS", "DEFENCE_STANCES",
     "SHOOT_COOLDOWN_S", "AMMO_CAP_PER_TYPE",
     "INDEX_MAX_LEVERAGE", "INDEX_STALE_S",
+    "EXAM_MAX_WRONG", "EXAM_LOCK_S", "RIDE_COOLDOWN_S",
     "empire_integrator_bundle", "audit_empire",
 ]
 
@@ -255,6 +256,20 @@ ROB_HEAT_JAIL = 5
 INDEX_MAX_LEVERAGE = 10
 INDEX_STALE_S = 120.0
 INDEX_MAINTENANCE_BPS = 1000  # liquidate at <=10% equity left
+#: Promotion exam law: three wrong answers lock the exam for
+#: a day — the question is seeded per rank, so unlimited
+#: guesses brute-force it (proven: won on guess 60).
+EXAM_MAX_WRONG = 3
+EXAM_LOCK_S = 86400.0
+#: Transport law: one ride per five minutes per rider, and a
+#: rider never earns their own fare share (same-instant ride
+#: spam farmed quest progress + pending, proven).
+RIDE_COOLDOWN_S = 300.0
+#: Pass checkout law: a checkout lives one hour; garbage
+#: replies never default to pay, cancelled never revives,
+#: and a lower tier never overwrites a higher pass.
+PASS_CHECKOUT_TTL_S = 3600.0
+_PASS_RANK = {"free": 0, "silver": 1, "gold": 2, "diamond": 3}
 #: One vault, one name: the bank balance IS the Personal
 #: Vault.  The old Ìpamọ Safe duplicated it beside the bank;
 #: it folded in (see EmpireWorld._fold_safe) and "safe" is
@@ -985,13 +1000,43 @@ class EmpireWorld:
             wallet=m["wallet"], xp=m["xp"],
             world_first=world_first)
 
-    def paytax(self, tenant: str, member: str, amount: int = 0, *,
+    def paytax(self, tenant: str, member: str, amount: Any = 0, *,
                op_id: str = "", now: float | None = None,
                ) -> dict[str, Any]:
+        """Pay accrued tax: ``amount=0`` pays all due, a
+        positive int pays that much (capped at due, remainder
+        named).  Garbage, bool, float and negative amounts
+        refuse ``bad_amount`` and move nothing — a negative
+        amount used to silently pay everything, a string
+        crashed the door."""
         t = self._tenant(tenant)
         if (dup := self._once(t, op_id)) is not None:
             return dup
         m = self._member(t, member)
+        if isinstance(amount, bool) or not isinstance(
+                amount, (int, str)):
+            return self._result(
+                t, "", False,
+                "Tax amount must be a whole number of sparks "
+                "(0 pays all due).",
+                self._hub_menu("work"), reason="bad_amount",
+                tax_due=m["tax_due"])
+        try:
+            amount = int(str(amount).strip())
+        except ValueError:
+            return self._result(
+                t, "", False,
+                "Tax amount must be a whole number of sparks "
+                "(0 pays all due).",
+                self._hub_menu("work"), reason="bad_amount",
+                tax_due=m["tax_due"])
+        if amount < 0:
+            return self._result(
+                t, "", False,
+                "Tax amount cannot be negative — say 0 to pay "
+                "all due, or a positive amount for part.",
+                self._hub_menu("work"), reason="bad_amount",
+                tax_due=m["tax_due"])
         due = m["tax_due"]
         if due <= 0:
             return self._result(t, op_id, True, "No tax due. 🎉",
@@ -1027,7 +1072,18 @@ class EmpireWorld:
             return self._result(t, op_id, False,
                                 "Transport runs by day.",
                                 self._hub_menu("transport"),
-                                phase="night")
+                                phase="night",
+                                reason="closed")
+        last_ride = float(m.get("last_ride_at") or 0)
+        if last_ride and now - last_ride < RIDE_COOLDOWN_S:
+            retry = int(RIDE_COOLDOWN_S - (now - last_ride))
+            return self._result(
+                t, "", False,
+                f"Transport cooldown — next ride in "
+                f"{retry}s. One ride per "
+                f"{int(RIDE_COOLDOWN_S // 60)} minutes.",
+                self._hub_menu("transport"),
+                reason="ride_cooldown", retry_in_s=retry)
         fare = 120 + _seeded(tenant, now // 3600) % 380
         if m["wallet"] < fare:
             return self._result(t, op_id, False,
@@ -1046,11 +1102,11 @@ class EmpireWorld:
         paid_owners = 0
         licence_paused = False
         for other in t["members"].values():
+            if other is m:
+                continue  # a rider never earns own fare share
             if other.get("vehicle") in VEHICLES \
                     and remaining > 0:
                 if not self._licence_valid(other, now):
-                    licence_paused = licence_paused or \
-                        other is m
                     continue
                 bps = vehicle_fare_bps(
                     other["vehicle"],
@@ -1061,11 +1117,14 @@ class EmpireWorld:
                     t["treasury"] -= share
                     remaining -= share
                     paid_owners += 1
+        m["last_ride_at"] = now
         self._bump(t, m, "rides", now, tenant)
         self._quest_progress(m, "rides")
-        note = (" Your licence is expired — your fare share "
-                "is paused until you renew (empire garage "
-                "renew)." if licence_paused else "")
+        note = (" Your licence is expired — fare share from "
+                "other riders is paused until you renew "
+                "(empire garage renew)."
+                if m.get("vehicle") in VEHICLES
+                and not self._licence_valid(m, now) else "")
         return self._result(t, op_id, True,
                             f"Ride done, fare {fare} sparks."
                             + note,
@@ -1292,10 +1351,28 @@ class EmpireWorld:
         """XP gate + real exam: no answer presents the question
         (op_id not consumed); wrong answer refuses by name;
         only a correct answer ranks up and pays the bonus."""
+        now = time.time() if now is None else now
         t = self._tenant(tenant)
         if (dup := self._once(t, op_id)) is not None:
             return dup
         m = self._member(t, member)
+        if int(m.get("exam_rank", -1)) != m["rank"]:
+            m["exam_rank"] = m["rank"]
+            m["exam_wrong"] = 0
+            m["exam_locked_until"] = 0.0
+        locked_until = float(m.get("exam_locked_until") or 0)
+        if locked_until > now:
+            retry = int(locked_until - now)
+            return self._result(
+                t, "", False,
+                f"Promotion exam locked after "
+                f"{EXAM_MAX_WRONG} wrong answers — retry in "
+                f"{retry}s. Rank held at {m['rank']}.",
+                self._hub_menu("work"), reason="exam_locked",
+                retry_in_s=retry, rank=m["rank"])
+        if locked_until:
+            m["exam_locked_until"] = 0.0
+            m["exam_wrong"] = 0
         need = (m["rank"] + 1) * 100
         if m["xp"] < need:
             return self._result(t, op_id, False,
@@ -1317,12 +1394,29 @@ class EmpireWorld:
         except ValueError:
             given = None
         if given != expected:
+            m["exam_wrong"] = int(m.get("exam_wrong") or 0) + 1
+            left = EXAM_MAX_WRONG - m["exam_wrong"]
+            if left <= 0:
+                m["exam_locked_until"] = now + EXAM_LOCK_S
+                return self._result(
+                    t, "", False,
+                    f"Exam answer wrong — {EXAM_MAX_WRONG} "
+                    f"wrong answers, exam locked for a day. "
+                    f"Promotion held at rank {m['rank']}.",
+                    self._hub_menu("work"),
+                    reason="exam_locked",
+                    retry_in_s=int(EXAM_LOCK_S),
+                    rank=m["rank"])
             return self._result(t, "", False,
                 f"Exam answer wrong — promotion held at rank "
-                f"{m['rank']}. Question: what is {a} + {b}?",
+                f"{m['rank']} ({left} tries left before a "
+                f"day lock). Question: what is {a} + {b}?",
                 self._hub_menu("work"), reason="exam_wrong",
-                question=f"{a} + {b}")
+                question=f"{a} + {b}", tries_left=left)
         m["rank"] += 1
+        m["exam_wrong"] = 0
+        m["exam_locked_until"] = 0.0
+        m["exam_rank"] = m["rank"]
         bonus = 2_000 * m["rank"]
         m["wallet"] += bonus
         self._mint(bonus)
@@ -2802,6 +2896,17 @@ class EmpireWorld:
         if tier not in PASS_TIERS or tier == "free":
             raise EmpireError("choose silver|gold|diamond")
         m = self._member(t, member)
+        if _PASS_RANK[tier] <= _PASS_RANK.get(m["pass"], 0):
+            return self._result(
+                t, "", False,
+                f"{PASS_TIERS[m['pass']]['label']} already "
+                f"active — {PASS_TIERS[tier]['label']} would "
+                f"not upgrade it. Downgrade refused, nothing "
+                f"charged (fake).",
+                self._hub_menu("pass"),
+                reason="pass_downgrade_refused",
+                **{"pass": m["pass"], "tier": tier,
+                   "mode": "fake"})
         t["seq"] += 1
         ref = f"fake-paystack-{_seeded(tenant, member, t['seq']):x}"[:32]
         t["checkouts"][ref] = {
@@ -2841,7 +2946,36 @@ class EmpireWorld:
                   "arena:empire_pay_fake": "pay", "pay": "pay",
                   "2": "cancel", "empire_pay_cancel": "cancel",
                   "arena:empire_pay_cancel": "cancel",
-                  "cancel": "cancel"}.get(str(reply).strip(), "pay")
+                  "cancel": "cancel"}.get(
+                      str(reply).strip().lower())
+        if action is None:
+            return self._result(
+                t, "", False,
+                "Checkout reply not understood — reply 1 to "
+                "pay (fake) or 2 to cancel. Nothing charged.",
+                self._hub_menu("pass"), reason="bad_reply",
+                status=co["status"], tier=co["tier"],
+                mode="fake")
+        if co["status"] == "cancelled":
+            return self._result(
+                t, "", False,
+                "That checkout was cancelled — it cannot be "
+                "paid. Open a fresh tier checkout (fake).",
+                self._hub_menu("pass"),
+                reason="checkout_cancelled",
+                status="cancelled", tier=co["tier"],
+                mode="fake")
+        if co["status"] == "pending" and now - float(
+                co.get("created_at") or now) \
+                > PASS_CHECKOUT_TTL_S:
+            co["status"] = "expired"
+            return self._result(
+                t, "", False,
+                "That checkout expired — open a fresh tier "
+                "checkout (fake). Nothing charged.",
+                self._hub_menu("pass"),
+                reason="checkout_expired", status="expired",
+                tier=co["tier"], mode="fake")
         if co["status"] == "paid":
             return self._result(t, op_id, True,
                                 "Already paid (fake) — pass active, "
@@ -2855,9 +2989,21 @@ class EmpireWorld:
                                 "Checkout cancelled. No charge "
                                 "(fake).", self._hub_menu("pass"),
                                 status="cancelled", mode="fake")
+        m = self._member(t, co["member"])
+        if _PASS_RANK[co["tier"]] <= _PASS_RANK.get(
+                m["pass"], 0):
+            return self._result(
+                t, "", False,
+                f"{PASS_TIERS[m['pass']]['label']} already "
+                f"active — this checkout would not upgrade "
+                f"it. Downgrade refused, nothing charged "
+                f"(fake).",
+                self._hub_menu("pass"),
+                reason="pass_downgrade_refused",
+                status=co["status"], tier=co["tier"],
+                mode="fake")
         co["status"] = "paid"
         co["paid_at"] = now
-        m = self._member(t, co["member"])
         m["pass"] = co["tier"]
         return self._result(t, op_id, True,
                             f"{PASS_TIERS[co['tier']]['label']} "
@@ -3160,7 +3306,7 @@ class EmpireWorld:
                 self.work(tenant, member, name=name,
                           op_id=op_id, now=now)),
             "paytax": lambda: self.paytax(
-                tenant, member, int(args.get("amount", 0)),
+                tenant, member, args.get("amount", 0),
                 op_id=op_id, now=now),
             "transport": lambda: self.transport_ride(
                 tenant, member, op_id=op_id, now=now),

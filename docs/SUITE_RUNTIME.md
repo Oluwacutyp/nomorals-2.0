@@ -12,13 +12,13 @@ shard records its executed-vs-collected counts.
 
 - **Date:** 2026-12-24, wave-76 working tree
 - **Census re-measured** at main `c3deb4b61` + economy-gaps ore/arms garage/licence/board FX/BTC-tick/council.
-- **Test files:** 3,532 (`tests/test_*.py`)
-- **Test functions:** 71,670 test functions (`def test_` in
+- **Test files:** 3,533 (`tests/test_*.py`)
+- **Test functions:** 71,676 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo :** 3,530,620 non-blank, non-comment lines across 7,956 files (2,364,370 lines in `nomorals/` across 4,386 files)
+- **Python in repo :** 3,530,890 non-blank, non-comment lines across 7,957 files (2,364,507 lines in `nomorals/` across 4,386 files)
 - **Tool census:** 1221 tools (measured live 2026-12-23 wave-29
   integrator, isolated venv): 1210 names, 0 failed
   modules, 84 needs-brain; 258 `nm` CLI
@@ -318,5 +318,5 @@ executed 66,656, passed 66,656, failed 0, errors 0,
 skipped 1,091.** Recorded green at wave-80 tree; live proof
 with Stephanie still owed (WA buttons tap, sparks, arena).
 
-Census 71,670 test functions / 3,532 test files; commands 1324
+Census 71,676 test functions / 3,533 test files; commands 1324
 (868 public), parity missing 0.
