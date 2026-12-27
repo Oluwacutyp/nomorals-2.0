@@ -124,8 +124,8 @@ MENUS: dict[str, dict[str, Any]] = {
     "wallet": {"title": "👛 Treasury Card", "actions": [
         _a("deposit_all", "🏦 Deposit all", "arena_deposit",
            "24/7", "Clean money into the bank vault", ("all",)),
-        _a("crypto_desk", "🪙 Crypto desk", "arena_markets",
-           "24/7", "Crypto prices, 24/7", ("crypto",)),
+        _a("crypto_desk", "🪙 Crypto desk · BTC", "arena_markets",
+           "24/7", "Leveraged BTC long/short, 24/7", ("crypto",)),
         _a("stocks_desk", "📈 Stocks", "arena_markets",
            "24/7", "Stock prices, 24/7", ("stocks",)),
         _a("board_door", "🎲 Board", "arena_board", "24/7",
@@ -166,10 +166,41 @@ MENUS: dict[str, dict[str, Any]] = {
     ]},
     "markets_menu": {"title": "📈 Markets (24/7)", "actions": [
         _a("prices", "Prices", "arena_markets", "24/7"),
+        _a("crypto_desk", "🪙 Crypto desk · BTC", "arena_markets",
+           "24/7", "Leveraged BTC long/short", ("crypto",)),
         _a("buy_asset", "Buy", "arena_buy", "24/7"),
         _a("sell_asset", "Sell", "arena_sell", "24/7"),
         _a("portfolio", "Portfolio", "arena_portfolio", "24/7"),
         _a("properties", "Rent property", "arena_property", "24/7"),
+        _a("home", "⬅ Back", "arena_home"),
+    ]},
+    # Leveraged BTC desk: one action model, same ids on
+    # WhatsApp buttons/list, Telegram inline keyboard and the
+    # numbered fallback.  Starter tickets carry their margin
+    # and leverage in the label (a tap is an informed trade);
+    # plain forms size any ticket: long BTC 500 10x.  Buttons
+    # ride the declared arena_markets intent with desk args
+    # (btc long/short/close/positions), so every existing
+    # route/binding carries the desk with no new primary.
+    "crypto_desk": {"title": "🪙 Crypto desk · BTC long/short",
+                    "actions": [
+        _a("btc_long", "📈 Long BTC 100·5x", "arena_markets",
+           "24/7", "or say: long BTC 500 10x",
+           ("btc", "long", "100", "5x")),
+        _a("btc_short", "📉 Short BTC 100·5x", "arena_markets",
+           "24/7", "or say: short BTC 500 10x",
+           ("btc", "short", "100", "5x")),
+        _a("btc_positions", "🧾 BTC positions", "arena_markets",
+           "24/7", "Margin, PnL, liquidation price",
+           ("btc", "positions")),
+        _a("btc_close_all", "⏹ Close all BTC", "arena_markets",
+           "24/7", "or say: close BTC 50%",
+           ("btc", "close", "all")),
+        _a("crypto_prices", "🪙 Crypto prices", "arena_markets",
+           "24/7", "Spot crypto desk", ("crypto",)),
+        _a("portfolio", "🧾 Portfolio", "arena_portfolio",
+           "24/7", "Holdings and profit/loss"),
+        _a("markets_menu", "⬅ Markets", "arena_markets", "24/7"),
         _a("home", "⬅ Back", "arena_home"),
     ]},
     "gov_menu": {"title": "🏛 Government", "actions": [

@@ -143,7 +143,7 @@ ARENA_VERBS: tuple[str, ...] = tuple(
     e["verb"] for e in catalog_entries())
 assert len(ARENA_KINDS) == 61, ARENA_KINDS
 
-#: Wave-30: the 58 wave-29 department primaries (quests/
+#: Wave-30: the 60 department primaries (quests/
 #: careers, land, combat, justice/vaults, markets/casino,
 #: world), pinned against departments.DEPARTMENT_KINDS by
 #: tests.  Literal here so binding stays import-light; the
@@ -156,7 +156,7 @@ DEPARTMENT_KINDS: tuple[str, ...] = (
     'arena_myplots', 'arena_collectrent', 'arena_blackmarket',
     'arena_landbarons', 'arena_landconfig', 'arena_combat', 'arena_boss',
     'arena_boss_join', 'arena_boss_strike', 'arena_contracts',
-    'arena_troops', 'arena_clash', 'arena_ring', 'arena_ring_join',
+    'arena_armoury', 'arena_hire', 'arena_troops', 'arena_clash', 'arena_ring', 'arena_ring_join',
     'arena_ring_bust', 'arena_defense', 'arena_jail', 'arena_bail',
     'arena_appeal', 'arena_pardon', 'arena_council', 'arena_decree',
     'arena_ticket', 'arena_bunker', 'arena_safe', 'arena_offshore',
@@ -167,7 +167,8 @@ DEPARTMENT_KINDS: tuple[str, ...] = (
 )
 DEPARTMENT_MENU_KINDS: frozenset[str] = frozenset({
     'arena_boss', 'arena_bunker', 'arena_casino', 'arena_combat',
-    'arena_contracts', 'arena_council', 'arena_defense', 'arena_districts',
+    'arena_contracts', 'arena_armoury', 'arena_hire',
+    'arena_council', 'arena_defense', 'arena_districts',
     'arena_jail', 'arena_land', 'arena_odds', 'arena_pass', 'arena_quest',
     'arena_quickstart', 'arena_ring', 'arena_safe', 'arena_ticket',
     'arena_world', 'arena_rich_list',
@@ -374,6 +375,10 @@ _DEPARTMENT_VERBS: dict[str, str] = {
     'boss_strike': 'arena_boss_strike',
     'strike': 'arena_boss_strike',
     'contracts': 'arena_contracts',
+    'armoury': 'arena_armoury',
+    'armory': 'arena_armoury',
+    'hire': 'arena_hire',
+    'militant': 'arena_hire',
     'troops': 'arena_troops',
     'clash': 'arena_clash',
     'ring': 'arena_ring',
@@ -1248,7 +1253,7 @@ def handle_arena_command(
         rng: Any = None) -> ArenaResult | None:
     """Dispatch one arena command.  ``None`` = not ours.
 
-    Accepts the 43 core primaries, the 58 wave-29 department
+    Accepts the 43 core primaries, the 60 department
     primaries, and the ``arena`` kind with a living/department
     verb or alias tail (``/arena checkin``, ``/arena quest``,
     ``/arena menu``).  ``/arena`` with a preserved PvP/content

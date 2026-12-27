@@ -32,7 +32,9 @@ terms, multi-tenant and public-first:
   cooldown and tenant daily limits (shifts/day, optional gross
   cap from ``cfg["daily_caps"]["work"]``).  Wages accrue to a
   pending paycheck with tax withheld on the payslip; claiming
-  the paycheck credits the net exactly once.  Payslips are
+  the paycheck credits the net exactly once; withheld tax is
+  credited to the tenant council pool ledger at accrual.
+  ``work_batch`` works all/count shifts under one receipt.  Payslips are
   kept (bounded) as the member's wage history.
 * **Departure data handling.**  Leaving is archive + grace by
   default: status flips, perks freeze, data is retained, and
@@ -75,7 +77,8 @@ __all__ = [
     "CAREER_LADDER", "SHIFT_ROLES", "CAREER_COMMAND_INTENTS",
     "level_for_xp", "xp_for_level",
     "register_member", "change_region", "registration_status",
-    "work_shift", "claim_paycheck", "career_status",
+    "work_shift", "work_batch", "claim_paycheck", "career_status",
+    "council_pool_status",
     "promotion_status", "grant_cap_pass", "use_cap_pass",
     "start_promotion_exam", "submit_promotion_exam",
     "depart_member", "return_member", "departure_sweep",
@@ -116,8 +119,10 @@ CAREER_COMMAND_INTENTS: tuple[dict[str, Any], ...] = (
      "blurb": "One-tap onboarding: register + welcome bonus + "
               "starter quest + menu"},
     {"name": "arena_paycheck", "aliases": ["paycheck"],
-     "args": "[claim]", "phase": "any", "menu": "career_menu",
-     "blurb": "Pending paycheck, payslips, claim wages"},
+     "args": "[claim|work [all|<n>] [role]]", "phase": "any",
+     "menu": "career_menu",
+     "blurb": "Pending paycheck, work all/count shifts in one "
+              "batch, payslips, claim wages"},
     {"name": "arena_promotion", "aliases": ["promotion", "exam"],
      "args": "[exam|pass]", "phase": "any", "menu": "career_menu",
      "blurb": "Promotion ladder, level cap, cap pass / exam"},
@@ -501,110 +506,334 @@ def registration_status(state: dict[str, Any], tenant: str,
 
 # ── shifts / paycheck ───────────────────────────────────────────
 
+#: Sentinel: no integrator-supplied shift limit, so the tenant
+#: career policy decides.  An explicit ``shift_limit`` (the pass
+#: consumer: world pass tiers grant 35 free / up to 700+ shifts)
+#: is authoritative — ``None`` means that consumer grants
+#: unlimited shifts today, an int caps today at that many.
+SHIFT_LIMIT_UNSET: Any = object()
+
+
+def _effective_shift_limit(pol, shift_limit):
+    if shift_limit is SHIFT_LIMIT_UNSET:
+        return pol["max_shifts_per_day"]
+    if shift_limit is None:
+        return None
+    if isinstance(shift_limit, bool) or \
+            not isinstance(shift_limit, int) or shift_limit < 1:
+        raise Refuse("bad_shift_limit", shift_limit=shift_limit)
+    return shift_limit
+
+
+def _council_pool(state) -> int:
+    return int(state.get("council_pool") or 0)
+
+
+def council_pool_status(state: dict[str, Any], tenant: str
+                        ) -> dict[str, Any]:
+    """Named reader door for the tenant council pool: the
+    authoritative pooled balance (paycheck tax withheld at
+    accrual) plus how many ledger rows back it.  Read-only,
+    tenant-isolated, and member ids stay out of the view —
+    the council surface shows the pool, not who paid what."""
+    ensure_state(state, tenant)
+    rows = [e for e in state.get("ledger") or []
+            if isinstance(e, dict)
+            and e.get("account") == "council_pool"]
+    return {"ok": True, "tenant": tenant_id_of(tenant),
+            "council_pool": _council_pool(state),
+            "council_pool_ledger_entries": len(rows),
+            "council_pool_source": "paycheck_tax"}
+
+
+def _credit_council_tax(state, tenant, key, tax, moment, source):
+    """Withheld paycheck tax lands in the tenant's council pool
+    with a ledger row naming the taxpayer — tax is pooled at
+    accrual (shift/batch), never minted to the member and never
+    moved again at claim, so one receipt moves it exactly once.
+    The pool lives on this tenant's careers slice
+    (``state["council_pool"]``); tenant slices never share it."""
+    tax = int(tax)
+    if tax <= 0:
+        return _council_pool(state)
+    pool = _council_pool(state) + tax
+    state["council_pool"] = pool
+    state.setdefault("ledger", []).append({
+        "op_id": f"council_tax:{tenant_id_of(tenant)}:{key}:"
+                 f"{moment}:{pool}",
+        "tenant": tenant_id_of(tenant), "member": key,
+        "account": "council_pool", "amount": tax,
+        "reason": f"paycheck tax ({source})",
+        "ref": "arena:council_pool", "at": moment,
+        "external": False})
+    state["ledger"] = state["ledger"][-5000:]
+    return pool
+
+
+def _prepare_work(state, tenant, member, role, cfg, pol,
+                  shift_limit, moment):
+    """Shared gates for one shift and a batch: registration,
+    role, day window, daily reset + effective shift limit,
+    per-job cooldown (checked once, at the door — shifts inside
+    one batch are back-to-back work, not cooldown violations)."""
+    key, record = _member(state, member, pol)
+    reg = _require_active(record)
+    role_spec = SHIFT_ROLES.get(str(role).strip().lower())
+    if role_spec is None:
+        raise Refuse("unknown_role", role=role,
+                     roles=sorted(SHIFT_ROLES))
+    job = _rank(record)
+    if int(job["rank"]) < int(role_spec["min_rank"]):
+        raise Refuse("role_locked", role=role,
+                     need_rank=int(role_spec["min_rank"]),
+                     rank=int(job["rank"]))
+    if cfg.get("enforce_windows", True):
+        facts = phase_at(cfg, moment)
+        if not facts["is_day"]:
+            raise Refuse(
+                "closed", phase="day",
+                window=window_label(cfg, "day"),
+                local_time=facts["local_time"],
+                timezone=facts["timezone"],
+                detail="shifts run in the day window")
+    career = record["career"]
+    today = local_date(cfg.get("timezone") or "UTC", moment)
+    if career["daily"].get("date") != today:
+        career["daily"] = {"date": today, "shifts": 0, "gross": 0}
+    limit = _effective_shift_limit(pol, shift_limit)
+    if limit is not None \
+            and int(career["daily"]["shifts"]) >= int(limit):
+        raise Refuse("daily_shift_limit", limit=int(limit),
+                     day=today)
+    last = float(career.get("last_shift_at") or 0)
+    wait = float(job["cooldown_h"]) * 3600 - (moment - last)
+    if last and wait > 0:
+        raise Refuse("cooldown", action="work", wait_s=int(wait))
+    return key, record, reg, role_spec, limit, today
+
+
+def _apply_shift(state, key, record, reg, role, role_spec, cfg,
+                 region_tax, moment):
+    """Apply one shift at the member's *current* rank (so a
+    promotion mid-batch re-prices every later shift), accruing
+    gross/tax/net to the pending paycheck.  Returns the shift
+    row, or None when the tenant daily gross cap is exhausted."""
+    career = record["career"]
+    job = _rank(record)
+    gross = int(round(
+        int(job["pay"])
+        * float((cfg.get("work") or {}).get("pay_mult", 1.0))
+        * float(role_spec["pay_mult"])))
+    cap = (cfg.get("daily_caps") or {}).get("work")
+    capped = False
+    if cap is not None:
+        room = int(cap) - int(career["daily"]["gross"])
+        if room <= 0:
+            return None
+        if gross > room:
+            gross, capped = room, True
+    gov = cfg.get("governance") or {}
+    rate = float(gov.get("tax_rate_pct", 5))
+    if region_tax:
+        rate += float(region_tax.get(reg["region"], 0) or 0)
+    rate = max(float(gov.get("tax_min_pct", 0)),
+               min(float(gov.get("tax_max_pct", 30)), rate))
+    tax = int(gross * rate // 100)
+    xp_gain = int(round(
+        int((cfg.get("work") or {}).get("xp_per_shift", 10))
+        * float(role_spec["xp_mult"])))
+    career["shifts"] = int(career["shifts"]) + 1
+    career["xp"] = int(career["xp"]) + xp_gain
+    career["last_shift_at"] = moment
+    career["daily"]["shifts"] = int(career["daily"]["shifts"]) + 1
+    career["daily"]["gross"] = int(career["daily"]["gross"]) + gross
+    pending = career["pending_paycheck"]
+    pending["gross"] = int(pending["gross"]) + gross
+    pending["tax"] = int(pending["tax"]) + tax
+    pending["net"] = int(pending["net"]) + gross - tax
+    pending["shifts"] = int(pending["shifts"]) + 1
+    promoted = _apply_promotions(state, key, record, moment)
+    return {"job": dict(job), "gross": gross, "tax": tax,
+            "net": gross - tax, "tax_rate_pct": rate,
+            "capped": capped, "xp_gain": xp_gain,
+            "promoted": promoted}
+
+
 def work_shift(state: dict[str, Any], tenant: str, member: str,
                role: str = "solo", *,
                cfg: dict[str, Any] | None = None,
                policy: dict[str, Any] | None = None,
                region_tax: dict[str, Any] | None = None,
+               shift_limit: Any = SHIFT_LIMIT_UNSET,
                now: float | None = None, op_id: str = "",
                credit: CreditFn | None = None) -> dict[str, Any]:
     """Work one shift in a role: day-window gate, per-job
     cooldown, daily shift/gross limits, XP (banked past the
     level cap), promotion check.  Wages accrue to the pending
-    paycheck (tax on the payslip); claim pays the net."""
+    paycheck; withheld tax is credited to the tenant council
+    pool ledger at accrual; claim pays the net."""
     cfg = cfg or resolve_config(None)
     pol = resolve_career_policy(cfg, policy)
 
     def fn(moment, leg):
-        key, record = _member(state, member, pol)
-        reg = _require_active(record)
-        role_spec = SHIFT_ROLES.get(str(role).strip().lower())
-        if role_spec is None:
-            raise Refuse("unknown_role", role=role,
-                         roles=sorted(SHIFT_ROLES))
-        job = _rank(record)
-        if int(job["rank"]) < int(role_spec["min_rank"]):
-            raise Refuse("role_locked", role=role,
-                         need_rank=int(role_spec["min_rank"]),
-                         rank=int(job["rank"]))
-        if cfg.get("enforce_windows", True):
-            facts = phase_at(cfg, moment)
-            if not facts["is_day"]:
-                raise Refuse(
-                    "closed", phase="day",
-                    window=window_label(cfg, "day"),
-                    local_time=facts["local_time"],
-                    timezone=facts["timezone"],
-                    detail="shifts run in the day window")
+        key, record, reg, role_spec, limit, today = _prepare_work(
+            state, tenant, member, role, cfg, pol, shift_limit,
+            moment)
+        row = _apply_shift(state, key, record, reg, role,
+                           role_spec, cfg, region_tax, moment)
+        if row is None:
+            raise Refuse(
+                "daily_cap", category="work",
+                cap=int((cfg.get("daily_caps") or {})["work"]),
+                day=today)
+        pool = _credit_council_tax(state, tenant, key, row["tax"],
+                                   moment, "shift")
         career = record["career"]
-        today = local_date(cfg.get("timezone") or "UTC", moment)
-        if career["daily"].get("date") != today:
-            career["daily"] = {"date": today, "shifts": 0,
-                               "gross": 0}
-        limit = pol["max_shifts_per_day"]
-        if limit is not None \
-                and int(career["daily"]["shifts"]) >= int(limit):
-            raise Refuse("daily_shift_limit", limit=int(limit),
-                         day=today)
-        last = float(career.get("last_shift_at") or 0)
-        wait = float(job["cooldown_h"]) * 3600 - (moment - last)
-        if last and wait > 0:
-            raise Refuse("cooldown", action="work",
-                         wait_s=int(wait))
-        gross = int(round(
-            int(job["pay"])
-            * float((cfg.get("work") or {}).get("pay_mult", 1.0))
-            * float(role_spec["pay_mult"])))
-        cap = (cfg.get("daily_caps") or {}).get("work")
-        capped = False
-        if cap is not None:
-            room = int(cap) - int(career["daily"]["gross"])
-            if room <= 0:
-                raise Refuse("daily_cap", category="work",
-                             cap=int(cap), day=today)
-            if gross > room:
-                gross, capped = room, True
-        gov = cfg.get("governance") or {}
-        rate = float(gov.get("tax_rate_pct", 5))
-        if region_tax:
-            rate += float(region_tax.get(reg["region"], 0) or 0)
-        rate = max(float(gov.get("tax_min_pct", 0)),
-                   min(float(gov.get("tax_max_pct", 30)), rate))
-        tax = int(gross * rate // 100)
-        xp_gain = int(round(
-            int((cfg.get("work") or {}).get("xp_per_shift", 10))
-            * float(role_spec["xp_mult"])))
-        career["shifts"] = int(career["shifts"]) + 1
-        career["xp"] = int(career["xp"]) + xp_gain
-        career["last_shift_at"] = moment
-        career["daily"]["shifts"] = \
-            int(career["daily"]["shifts"]) + 1
-        career["daily"]["gross"] = \
-            int(career["daily"]["gross"]) + gross
-        pending = career["pending_paycheck"]
-        pending["gross"] = int(pending["gross"]) + gross
-        pending["tax"] = int(pending["tax"]) + tax
-        pending["net"] = int(pending["net"]) + gross - tax
-        pending["shifts"] = int(pending["shifts"]) + 1
-        promoted = _apply_promotions(state, key, record, moment)
         state["audit"].append({
             "kind": "shift", "actor": key,
-            "detail": f"job={job['id']} role={role} "
-                      f"gross={gross} tax={tax}", "at": moment})
+            "detail": f"job={row['job']['id']} role={role} "
+                      f"gross={row['gross']} tax={row['tax']}",
+            "at": moment})
         state["audit"] = state["audit"][-1000:]
-        return {"ok": True, "job": dict(job), "role": role,
-                "gross": gross, "tax": tax, "net": gross - tax,
-                "tax_rate_pct": rate, "capped": capped,
-                "xp_gain": xp_gain, **_level(record),
+        return {"ok": True, "job": row["job"], "role": role,
+                "gross": row["gross"], "tax": row["tax"],
+                "net": row["net"],
+                "tax_rate_pct": row["tax_rate_pct"],
+                "capped": row["capped"], "xp_gain": row["xp_gain"],
+                **_level(record),
                 "shifts": int(career["shifts"]),
                 "shifts_today": int(career["daily"]["shifts"]),
-                "daily_shift_limit": limit, "day": today,
-                "pending_paycheck": dict(pending),
-                "promoted": promoted,
+                "daily_shift_limit": limit,
+                "shifts_remaining": (
+                    None if limit is None else max(
+                        0, int(limit)
+                        - int(career["daily"]["shifts"]))),
+                "day": today, "council_pool": pool,
+                "pending_paycheck": dict(career["pending_paycheck"]),
+                "promoted": row["promoted"],
                 "promotion": _promotion_facts(record),
                 "menu": menu_payloads(career_menu(record))}
     return run_receipt_op(state, tenant, member, op_id, now, fn,
                           credit=credit, action="work_shift")
+
+
+def work_batch(state: dict[str, Any], tenant: str, member: str,
+               count: Any = "all", role: str = "solo", *,
+               cfg: dict[str, Any] | None = None,
+               policy: dict[str, Any] | None = None,
+               region_tax: dict[str, Any] | None = None,
+               shift_limit: Any = SHIFT_LIMIT_UNSET,
+               now: float | None = None, op_id: str = "",
+               credit: CreditFn | None = None) -> dict[str, Any]:
+    """Work many shifts as ONE receipt: ``count="all"`` works
+    every shift left today under the effective limit (tenant
+    policy, or the pass consumer's ``shift_limit``); an int
+    works up to that many.  Partial batches are honest, never
+    silent: hitting the daily shift limit or gross cap stops
+    the batch and names ``stopped_reason``.  A promotion
+    mid-batch re-prices later shifts at the new rank.  Total
+    withheld tax is credited to the council pool ledger once,
+    wages accrue to the pending paycheck, and replaying
+    ``op_id`` returns the stored receipt — exactly once.
+    ``"all"`` under an unlimited limit is refused as unbounded
+    (name a count); no other ceiling is invented."""
+    cfg = cfg or resolve_config(None)
+    pol = resolve_career_policy(cfg, policy)
+    if isinstance(count, str) and count.strip().lower() == "all":
+        requested: Any = "all"
+    else:
+        try:
+            requested = int(str(count).strip())
+        except (TypeError, ValueError):
+            return {"ok": False, "reason": "bad_count",
+                    "detail": "work all or work <n>"}
+        if isinstance(count, bool) or requested < 1:
+            return {"ok": False, "reason": "bad_count",
+                    "detail": "work all or work <n> with n >= 1"}
+
+    def fn(moment, leg):
+        key, record, reg, role_spec, limit, today = _prepare_work(
+            state, tenant, member, role, cfg, pol, shift_limit,
+            moment)
+        career = record["career"]
+        remaining = None if limit is None else max(
+            0, int(limit) - int(career["daily"]["shifts"]))
+        if requested == "all":
+            if remaining is None:
+                raise Refuse(
+                    "batch_unbounded",
+                    detail="shifts are unlimited today; "
+                           "name a count, e.g. work 10")
+            target = remaining
+        else:
+            target = requested if remaining is None else min(
+                requested, remaining)
+        totals = {"gross": 0, "tax": 0, "net": 0, "xp_gain": 0}
+        segments: list[dict[str, Any]] = []
+        promoted: list[dict[str, Any]] = []
+        capped = False
+        stopped = ""
+        worked = 0
+        for _ in range(target):
+            row = _apply_shift(state, key, record, reg, role,
+                               role_spec, cfg, region_tax, moment)
+            if row is None:
+                stopped = "daily_cap"
+                break
+            worked += 1
+            capped = capped or row["capped"]
+            promoted.extend(row["promoted"])
+            for field in totals:
+                totals[field] += int(row[field])
+            if segments and segments[-1]["job"] == row["job"]["id"]:
+                seg = segments[-1]
+                seg["shifts"] += 1
+                for field in ("gross", "tax", "net", "xp_gain"):
+                    seg[field] += int(row[field])
+            else:
+                segments.append({
+                    "job": row["job"]["id"],
+                    "title": row["job"]["title"], "shifts": 1,
+                    "gross": row["gross"], "tax": row["tax"],
+                    "net": row["net"], "xp_gain": row["xp_gain"]})
+        if worked == 0:
+            raise Refuse(
+                "daily_cap", category="work",
+                cap=int((cfg.get("daily_caps") or {})["work"]),
+                day=today)
+        if not stopped and requested != "all" \
+                and worked < requested:
+            stopped = "daily_shift_limit"
+        pool = _credit_council_tax(state, tenant, key,
+                                   totals["tax"], moment, "batch")
+        state["audit"].append({
+            "kind": "work_batch", "actor": key,
+            "detail": f"worked={worked} role={role} "
+                      f"gross={totals['gross']} "
+                      f"tax={totals['tax']} "
+                      f"promoted={[p['id'] for p in promoted]}",
+            "at": moment})
+        state["audit"] = state["audit"][-1000:]
+        return {"ok": True, "worked": worked,
+                "requested": requested, "role": role,
+                "gross": totals["gross"], "tax": totals["tax"],
+                "net": totals["net"], "xp_gain": totals["xp_gain"],
+                "capped": capped, "stopped_reason": stopped,
+                "segments": segments, "promoted": promoted,
+                "job": dict(_rank(record)), **_level(record),
+                "shifts": int(career["shifts"]),
+                "shifts_today": int(career["daily"]["shifts"]),
+                "daily_shift_limit": limit,
+                "shifts_remaining": (
+                    None if limit is None else max(
+                        0, int(limit)
+                        - int(career["daily"]["shifts"]))),
+                "day": today, "council_pool": pool,
+                "pending_paycheck": dict(career["pending_paycheck"]),
+                "promotion": _promotion_facts(record),
+                "menu": menu_payloads(career_menu(record))}
+    return run_receipt_op(state, tenant, member, op_id, now, fn,
+                          credit=credit, action="work_batch")
 
 
 def claim_paycheck(state: dict[str, Any], tenant: str, member: str,
@@ -651,6 +880,7 @@ def claim_paycheck(state: dict[str, Any], tenant: str, member: str,
             "detail": f"net={payslip['net']} "
                       f"shifts={payslip['shifts']}", "at": moment})
         return {"ok": True, "payslip": payslip,
+                "council_pool": _council_pool(state),
                 "pending_paycheck": dict(
                     career["pending_paycheck"]),
                 "menu": menu_payloads(career_menu(record))}
@@ -677,6 +907,8 @@ def career_status(state: dict[str, Any], tenant: str, member: str,
                         >= int(j["min_shifts"])}
                        for j in CAREER_LADDER],
             "shifts": int(career["shifts"]),
+            "daily": dict(career["daily"]),
+            "council_pool": _council_pool(state),
             "pending_paycheck": dict(career["pending_paycheck"]),
             "payslips": copy.deepcopy(career["payslips"]),
             "promotion": _promotion_facts(record),
@@ -1191,6 +1423,9 @@ def career_menu(record: dict[str, Any] | None,
     actions = [
         MenuAction("work", "💼 Work a shift", "arena_work",
                    phase="day"),
+        MenuAction("work_all", "💼 Work all shifts",
+                   "arena_paycheck", phase="day",
+                   args=("work", "all")),
         MenuAction("paycheck", "🧾 Paycheck", "arena_paycheck"),
         MenuAction("promotion", "📈 Promotion", "arena_promotion"),
         MenuAction("quest", "🎯 Quests", "arena_quest"),
@@ -1239,6 +1474,12 @@ class CareerBook:
         return work_shift(self.state(tenant), tenant, member,
                           role, **kw)
 
+    def work_batch(self, tenant, member, count="all",
+                   role="solo", **kw):
+        kw.setdefault("credit", self.credit)
+        return work_batch(self.state(tenant), tenant, member,
+                          count, role, **kw)
+
     def claim_paycheck(self, tenant, member, **kw):
         kw.setdefault("credit", self.credit)
         return claim_paycheck(self.state(tenant), tenant, member,
@@ -1247,6 +1488,11 @@ class CareerBook:
     def status(self, tenant, member, **kw):
         return career_status(self.state(tenant), tenant, member,
                              **kw)
+
+    def council_pool(self, tenant):
+        """Reader door: this tenant's council pool (see
+        :func:`council_pool_status`)."""
+        return council_pool_status(self.state(tenant), tenant)
 
     def promotion_status(self, tenant, member, **kw):
         return promotion_status(self.state(tenant), tenant,

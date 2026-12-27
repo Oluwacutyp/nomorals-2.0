@@ -137,13 +137,13 @@ class SagaIntegrationTests(_Case):
                          kinds)
         self.assertEqual(
             list(wa_routes.ARENA_WA_SAGA_COMMANDS), kinds)
-        self.assertEqual(len(binding.ALL_ARENA_KINDS), 203)  # +9 seasonal w56, +7 deep w57
-        self.assertEqual(len(control.ARENA_ALL_COMMANDS), 203)  # +9 seasonal w56, +7 deep w57
-        self.assertEqual(len(parity.ARENA_ALL_KINDS), 203)  # +9 seasonal w56, +7 deep w57
+        self.assertEqual(len(binding.ALL_ARENA_KINDS), 494)  # +289 floor, +2 armoury/hire
+        self.assertEqual(len(control.ARENA_ALL_COMMANDS), 494)  # +289 floor, +2 armoury/hire
+        self.assertEqual(len(parity.ARENA_ALL_KINDS), 494)  # +289 floor, +2 armoury/hire
         self.assertEqual(
-            len(wa_routes.ARENA_WA_ALL_COMMANDS), 203)  # +9 seasonal w56, +7 deep w57
+            len(wa_routes.ARENA_WA_ALL_COMMANDS), 494)  # +289 floor, +2 armoury/hire
         self.assertEqual(
-            len(departments.all_catalog_entries()), 203)  # +9 seasonal w56, +7 deep w57
+            len(departments.all_catalog_entries()), 205)  # +2 armoury/hire
         for kind in kinds:
             self.assertIn(kind, control.PUBLIC_COMMANDS)
             self.assertIn(kind, control.ARENA_MENU_COMMANDS)

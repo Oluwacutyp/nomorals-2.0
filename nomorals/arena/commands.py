@@ -64,7 +64,8 @@ from .menus import COMMAND_INTENTS, MENUS
 
 #: Wave 36/37/38/39 fun intents join the catalog (integrator
 #: wiring): 43 living-world + 6 fun + 4 deeper + 4 festival
-#: + 4 living-day = 61 dispatched intents.
+#: + 4 living-day = 61 dispatched intents (the leveraged
+#: BTC desk rides arena_markets desk args, no new primary).
 ALL_INTENTS = tuple(COMMAND_INTENTS) + tuple(FUN_COMMAND_INTENTS) \
     + tuple(DEEPER_COMMAND_INTENTS) \
     + tuple(FESTIVAL_COMMAND_INTENTS) \
@@ -181,6 +182,35 @@ def resolve_command(token: Any) -> dict[str, Any] | None:
     return dict(_BY_NAME[name]) if name else None
 
 
+def _plain_btc(head: str, rest: list[str]
+               ) -> tuple[str, list[str]] | None:
+    """Plain leveraged-BTC forms, as members actually say
+    them: ``long BTC 500 10x``, ``short 500 BTC 10x``,
+    ``close BTC 50%``, ``close long BTC``, ``btc positions``.
+    Hidden resolution onto the declared desk intents."""
+    tokens = [str(t) for t in rest]
+    low = [t.lower() for t in tokens]
+    stripped = [t for t, l in zip(tokens, low)
+                if l not in ("btc", "bitcoin")]
+    if head in ("long", "short"):
+        return ("arena_markets", ["btc", head] + stripped)
+    if head == "close" and (
+            any(l in ("btc", "bitcoin", "long", "short", "all")
+                or l.startswith("btc-") or l.endswith("%")
+                for l in low)):
+        return ("arena_markets", ["btc", "close"] + stripped)
+    if head == "btc":
+        if low and low[0] in ("long", "short"):
+            return ("arena_markets",
+                    ["btc", low[0]] +
+                    [t for t, l in zip(tokens[1:], low[1:])
+                     if l not in ("btc", "bitcoin")])
+        if low and low[0] == "close":
+            return ("arena_markets", ["btc", "close"] + tokens[1:])
+        return ("arena_markets", ["btc"] + tokens)
+    return None
+
+
 def parse_command_text(text: Any) -> dict[str, Any] | None:
     """Parse ``/arena checkin``, ``/arena_checkin``, ``checkin``
     style text into ``{command, args}``; None if not arena."""
@@ -194,6 +224,12 @@ def parse_command_text(text: Any) -> dict[str, Any] | None:
     if not parts:
         return None
     head = parts[0].lower().lstrip("/").split("@")[0]
+    plain_btc = _plain_btc(head, parts[1:])
+    if plain_btc is not None:
+        entry = resolve_command(plain_btc[0])
+        if entry:
+            return {"command": entry["name"],
+                    "args": plain_btc[1], "entry": entry}
     if head == "arena" and len(parts) > 1:
         entry = resolve_command(parts[1])
         if entry:
@@ -264,7 +300,7 @@ def dispatch(arena: Any, tenant: str, member: str,
              command: str, args: Iterable[Any] = (), *,
              role: str = "member", now: float | None = None,
              op_id: str = "", rng: Any = None) -> dict[str, Any]:
-    """Execute one of the 53 arena commands against the engine."""
+    """Execute one of the 61 arena commands against the engine."""
     entry = resolve_command(command)
     if entry is None:
         return {"ok": False, "command": str(command),
@@ -307,6 +343,18 @@ def dispatch_menu_reply(arena: Any, tenant: str, member: str,
         # Submenu open, or a pagination nav walk re-rendering
         # the same menu's next/previous page (menu_page set):
         # either way the render is the reply, no leaf runs.
+        if opened["opened_menu"] == "crypto_desk":
+            # Wallet/markets crypto tap now opens the desk menu
+            # (buttons); keep the spot desk's filtered assets in
+            # the result too, so existing consumers of the old
+            # leaf reply keep working beside the buttons.
+            desk = arena.markets(tenant, "crypto", now=now)
+            if desk.get("ok"):
+                opened = {**opened,
+                          "assets": desk.get("assets") or [],
+                          "market": desk.get("market")
+                          or "crypto",
+                          "btc_desk": desk.get("btc_desk")}
         return {"ok": True, "command": None,
                 "opened_menu": opened["opened_menu"],
                 "menu_page": opened.get("menu_page"),
@@ -1362,6 +1410,8 @@ def _wallet_card(arena, tenant, member, argv, **kw):
 
 
 def _markets(arena, tenant, member, argv, **kw):
+    if argv and argv[0].lower() in ("btc", "bitcoin"):
+        return _btc_desk(arena, tenant, member, argv[1:], **kw)
     desk = argv[0] if argv else ""
     out = arena.markets(tenant, desk, now=kw["now"])
     if out.get("ok") and out.get("assets"):
@@ -1372,8 +1422,190 @@ def _markets(arena, tenant, member, argv, **kw):
         out = dict(out)
         out["reply_text"] = label + "\n" + "\n".join(
             f"· {a.get('id')} {a.get('name', '')}: {a.get('price')}"
-            for a in out["assets"]) + \
+            for a in out["assets"]) + (
             "\nSay: buy <asset> <units> · portfolio · wallet"
+            + ("\n🪙 BTC desk: long BTC <margin> "
+               "<leverage>x · short BTC <margin> "
+               "<leverage>x · close BTC [50%|all] · "
+               "btc positions"
+               if out.get("market") == "crypto" else ""))
+    return out
+
+
+# ── leveraged BTC desk handlers ────────────────────────────────
+# Replies name positions and money, never the member key.
+
+_BTC_FORMS = ("Say: long BTC <margin> <leverage>x · "
+              "short BTC <margin> <leverage>x · "
+              "close BTC [50%|all] · btc positions")
+
+
+def _btc_leverage(raw: str) -> float | None:
+    text = str(raw or "").strip().lower().rstrip("x")
+    try:
+        value = float(text)
+    except ValueError:
+        return None
+    return value if value > 0 else None
+
+
+def _btc_open(side: str):
+    def handler(arena, tenant, member, argv, **kw):
+        tokens = [a for a in argv
+                  if a.lower() not in ("btc", "bitcoin")]
+        if not tokens:
+            return _usage_error(
+                kw["entry"],
+                f"{side} BTC <margin> [leverage]x required")
+        margin = parse_amount(tokens[0])
+        if margin is None:
+            return _usage_error(kw["entry"],
+                                f"bad margin: {tokens[0]}")
+        leverage = None
+        if len(tokens) > 1:
+            leverage = _btc_leverage(tokens[1])
+            if leverage is None:
+                return _usage_error(
+                    kw["entry"],
+                    f"bad leverage: {tokens[1]} (say 10x)")
+        out = arena.open_btc_position(
+            tenant, member, side, margin, leverage,
+            now=kw["now"], op_id=kw["op_id"])
+        if out.get("ok"):
+            arrow = "📈" if side == "long" else "📉"
+            out = dict(out)
+            out["reply_text"] = (
+                f"{arrow} {side.title()} BTC opened "
+                f"({out['position']['id']})\n"
+                f"Margin {out['margin']} · leverage "
+                f"{out['leverage']:g}x · exposure "
+                f"{out['exposure']:g} · units "
+                f"{out['units']:g}\n"
+                f"Entry {out['entry_price']:g} · liquidation "
+                f"{out['liquidation_price']:g} · fee "
+                f"{out['fee']} · wallet {out['balance']}\n"
+                f"Close: close BTC [50%|all] · btc positions")
+        return out
+    return handler
+
+
+def _btc_close(arena, tenant, member, argv, **kw):
+    tokens = [a for a in argv
+              if a.lower() not in ("btc", "bitcoin")]
+    low = [t.lower() for t in tokens]
+    fraction, side, position_id = 1.0, "", ""
+    close_all = not tokens
+    for token, lowered in zip(tokens, low):
+        if lowered in ("all", "everything"):
+            close_all = True
+        elif lowered in ("long", "short"):
+            side = lowered
+        elif lowered.endswith("%"):
+            try:
+                fraction = float(lowered[:-1]) / 100
+            except ValueError:
+                return _usage_error(kw["entry"],
+                                    f"bad percent: {token}")
+            if not 0 < fraction <= 1:
+                return _usage_error(kw["entry"],
+                                    "percent is 1-100%")
+        elif lowered.startswith("btc-"):
+            position_id = lowered
+        else:
+            return _usage_error(
+                kw["entry"],
+                "close BTC [all|long|short|<id>] [50%]")
+    if close_all and not position_id and fraction == 1.0:
+        out = arena.close_all_btc_positions(
+            tenant, member, side=side, now=kw["now"],
+            op_id=kw["op_id"])
+        if out.get("ok"):
+            lines = [f"⏹ Closed {out['count']} BTC "
+                     f"position(s) · payout {out['payout']} · "
+                     f"realized PnL {out['realized_pnl']:+} · "
+                     f"fees {out['close_fees']} · tax "
+                     f"{out['tax']} · wallet {out['balance']}"]
+            lines += [
+                f"· {c['position_id']} {c['side']} "
+                f"{'liquidated' if c['liquidated'] else 'closed'}"
+                f" at {c['exit_price']:g}: payout "
+                f"{c['payout']} (PnL {c['realized_pnl']:+})"
+                for c in out["closed"]]
+            out = dict(out)
+            out["reply_text"] = "\n".join(lines)
+        return out
+    out = arena.close_btc_position(
+        tenant, member, position_id, side=side,
+        fraction=fraction, now=kw["now"], op_id=kw["op_id"])
+    if out.get("ok"):
+        verb = "liquidated" if out["liquidated"] else "closed"
+        text = (
+            f"⏹ BTC {out['side']} {verb} "
+            f"({out['position_id']}) at "
+            f"{out['exit_price']:g}\n"
+            f"Payout {out['payout']} · realized PnL "
+            f"{out['realized_pnl']:+} · fee {out['close_fee']} "
+            f"· tax {out['tax']} · wallet {out['balance']}")
+        if out.get("remaining"):
+            rem = out["remaining"]
+            text += (f"\nRemaining: margin {rem['margin']} · "
+                     f"units {rem['units']:g} · liquidation "
+                     f"{rem['liquidation_price']:g}")
+        out = dict(out)
+        out["reply_text"] = text
+    return out
+
+
+def _btc_desk(arena, tenant, member, argv, **kw):
+    verb = argv[0].lower() if argv else "positions"
+    if verb in ("long", "short"):
+        return _btc_open(verb)(arena, tenant, member,
+                               argv[1:], **kw)
+    if verb == "close":
+        return _btc_close(arena, tenant, member, argv[1:], **kw)
+    if verb in ("price", "quote"):
+        out = arena.btc_quote(tenant, now=kw["now"])
+        if out.get("ok"):
+            out = dict(out)
+            out["reply_text"] = (
+                f"🪙 BTC {out['price']:g} "
+                f"({out['freshness']}, {out['source']})\n"
+                + _BTC_FORMS)
+        return out
+    if verb not in ("positions", "position", "desk", "open"):
+        return _usage_error(kw["entry"],
+                            "[positions|price|long|short|close]")
+    out = arena.btc_positions(tenant, member, now=kw["now"],
+                              op_id=kw["op_id"])
+    if out.get("ok"):
+        lines = ["🪙 BTC desk — leveraged long/short"]
+        for pos in out.get("positions") or []:
+            lines.append(
+                f"· {pos['id']} {pos['side']} "
+                f"{pos['leverage']:g}x · margin "
+                f"{pos['margin']} · exposure "
+                f"{pos['exposure']:g} · units "
+                f"{pos['units']:g}\n"
+                f"  entry {pos['entry_price']:g} · mark "
+                f"{pos['mark_price']:g} · PnL "
+                f"{pos['unrealized_pnl']:+g} · equity "
+                f"{pos['equity']:g} · liquidation "
+                f"{pos['liquidation_price']:g}")
+        if not out.get("positions"):
+            lines.append("No open BTC position.")
+        for gone in out.get("liquidated") or []:
+            lines.append(
+                f"💥 {gone['position_id']} {gone['side']} "
+                f"liquidated at {gone['exit_price']:g}: "
+                f"payout {gone['payout']}")
+        if out.get("price_status") not in (None, "fresh",
+                                           "no_positions"):
+            lines.append(
+                f"⚠️ BTC price {out['price_status']}: showing "
+                "last known prices; nothing settled.")
+        lines.append(_BTC_FORMS)
+        out = dict(out)
+        out["reply_text"] = "\n".join(lines)
     return out
 
 

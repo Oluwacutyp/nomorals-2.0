@@ -18085,7 +18085,7 @@ class PartnerRuntime(
             return self._control_features(command.tail or arg)
 
         # ── living-world arena (wave 28) ─────────────────────────────────────
-        # The 53 core + 58 department primaries + /arena <verb>, dispatched
+        # The 53 core + 60 department primaries + /arena <verb>, dispatched
         # through arena.binding with tenant/member/role/message-id
         # (exactly-once reply + ledger notify, menu renders bound
         # ix: buttons at send).  The literal kind set is deliberate:
@@ -18124,7 +18124,7 @@ class PartnerRuntime(
                     # wave 39: living-day primaries
                     "arena_today", "arena_claim",
                     "arena_journey", "arena_poster",
-                    # wave 30: 58 department primaries
+                    # wave 30: 60 department primaries
                     "arena_quest", "arena_quickstart", "arena_register",
                     "arena_paycheck", "arena_promotion", "arena_depart",
                     "arena_return", "arena_land", "arena_districts",
@@ -18135,7 +18135,8 @@ class PartnerRuntime(
                     "arena_blackmarket", "arena_landbarons",
                     "arena_landconfig", "arena_combat", "arena_boss",
                     "arena_boss_join", "arena_boss_strike",
-                    "arena_contracts", "arena_troops", "arena_clash",
+                    "arena_contracts", "arena_armoury",
+                    "arena_hire", "arena_troops", "arena_clash",
                     "arena_ring", "arena_ring_join", "arena_ring_bust",
                     "arena_defense", "arena_jail", "arena_bail",
                     "arena_appeal", "arena_pardon", "arena_council",

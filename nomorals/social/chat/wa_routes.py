@@ -1496,7 +1496,8 @@ ARENA_WA_DEPARTMENT_COMMANDS: tuple[str, ...] = (
     'arena_buylisted', 'arena_myplots', 'arena_collectrent',
     'arena_blackmarket', 'arena_landbarons', 'arena_landconfig',
     'arena_combat', 'arena_boss', 'arena_boss_join',
-    'arena_boss_strike', 'arena_contracts', 'arena_troops',
+    'arena_boss_strike', 'arena_contracts', 'arena_armoury',
+    'arena_hire', 'arena_troops',
     'arena_clash', 'arena_ring', 'arena_ring_join', 'arena_ring_bust',
     'arena_defense', 'arena_jail', 'arena_bail', 'arena_appeal',
     'arena_pardon', 'arena_council', 'arena_decree', 'arena_ticket',
@@ -1616,7 +1617,8 @@ DESIGN_WA_MENU_COMMANDS: frozenset[str] = frozenset(
 ARENA_WA_MENU_COMMANDS: frozenset[str] = frozenset({
     "arena_home", "arena_night", "arena_heist", "arena_gov",
     'arena_boss', 'arena_bunker', 'arena_casino', 'arena_combat',
-    'arena_contracts', 'arena_council', 'arena_defense',
+    'arena_contracts', 'arena_armoury', 'arena_hire',
+    'arena_council', 'arena_defense',
     'arena_districts', 'arena_jail', 'arena_land', 'arena_odds',
     'arena_pass', 'arena_quest', 'arena_quickstart', 'arena_ring',
     'arena_safe', 'arena_ticket', 'arena_world', 'arena_life',
@@ -1759,7 +1761,7 @@ def arena_wa_cells() -> tuple[dict[str, Any], ...]:
 
 
 def arena_wa_department_cells() -> tuple[dict[str, Any], ...]:
-    """58 department commands x WA routes, same cell law."""
+    """60 department commands x WA routes, same cell law."""
     return _arena_wa_cells_for(ARENA_WA_DEPARTMENT_COMMANDS)
 
 

@@ -242,7 +242,7 @@ ARENA_COMMANDS: tuple[str, ...] = (
     "arena_today", "arena_claim", "arena_journey", "arena_poster",
 )
 
-#: Wave-30: the 58 wave-29 department primaries (quests/careers,
+#: Wave-30: the 60 department primaries (quests/careers,
 #: land, combat, justice/vaults, markets/casino, world) — same
 #: public-first multi-tenant law as the core 43; departments
 #: enforce phase/role/admin law in-room.  Bare verbs are NOT
@@ -258,7 +258,8 @@ ARENA_DEPARTMENT_COMMANDS: tuple[str, ...] = (
     'arena_buylisted', 'arena_myplots', 'arena_collectrent',
     'arena_blackmarket', 'arena_landbarons', 'arena_landconfig',
     'arena_combat', 'arena_boss', 'arena_boss_join',
-    'arena_boss_strike', 'arena_contracts', 'arena_troops',
+    'arena_boss_strike', 'arena_contracts', 'arena_armoury',
+    'arena_hire', 'arena_troops',
     'arena_clash', 'arena_ring', 'arena_ring_join', 'arena_ring_bust',
     'arena_defense', 'arena_jail', 'arena_bail', 'arena_appeal',
     'arena_pardon', 'arena_council', 'arena_decree', 'arena_ticket',
@@ -438,7 +439,8 @@ ARENA_ALL_COMMANDS: tuple[str, ...] = \
 ARENA_MENU_COMMANDS: frozenset[str] = frozenset({
     "arena_home", "arena_night", "arena_heist", "arena_gov",
     'arena_boss', 'arena_bunker', 'arena_casino', 'arena_combat',
-    'arena_contracts', 'arena_council', 'arena_defense',
+    'arena_contracts', 'arena_armoury', 'arena_hire',
+    'arena_council', 'arena_defense',
     'arena_districts', 'arena_jail', 'arena_land', 'arena_odds',
     'arena_pass', 'arena_quest', 'arena_quickstart', 'arena_ring',
     'arena_safe', 'arena_ticket', 'arena_world', 'arena_life',
@@ -1305,7 +1307,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "arena_claim": (0, None),  # /arena_claim · /arena claim
     "arena_journey": (0, None),  # /arena_journey [stops] · /arena journey [stops]
     "arena_poster": (0, None),  # /arena_poster [text] · /arena poster [text]
-    # wave 30: 58 department primaries (DepartmentHub dispatch;
+    # wave 30: 60 department primaries (DepartmentHub dispatch;
     # arity 0..n — dispatch owns usage/implicit ids)
     'arena_quest': (0, None),  # /arena_quest [claim|daily|reset] · /arena quest
     'arena_quickstart': (0, None),  # /arena_quickstart [region] · /arena quickstart
@@ -1333,6 +1335,8 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     'arena_boss_join': (0, None),  # /arena_boss_join  · /arena boss_join
     'arena_boss_strike': (0, None),  # /arena_boss_strike [standard|heavy|precise|support] [ammo] · /arena boss_strike
     'arena_contracts': (0, None),  # /arena_contracts [bodyguard|mercenary|vest|ammo|pmc|safecracker] [tier] [qty] [days] · /arena contracts
+    'arena_armoury': (0, None),  # /arena_armoury · /arena armoury
+    'arena_hire': (0, None),  # /arena_hire [bodyguard|mercenary|militant|vest|ammo|pmc|safecracker] [tier] [qty] [days] · /arena hire
     'arena_troops': (0, None),  # /arena_troops <atk|def> <count> · /arena troops
     'arena_clash': (0, None),  # /arena_clash <member> [troops] · /arena clash
     'arena_ring': (0, None),  # /arena_ring [tier] · /arena ring
@@ -4946,7 +4950,7 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
     "features": {"what": "list or toggle system features: arena, group_posts, proactive_dm, vision, search.",
                  "usage": "/features [name on|off]", "example": "/features arena on",
                  "related": "/arena /power"},
-    "arena": {"what": "three arenas, one verb namespace, routed by verb: the content arena (research a topic, stream drafts, review, export, approve builds — Devon's self-improvement arena), PvP (/arena challenge @user duel, /arena raid boss, /arena accept <code>), and the living-world arena (/arena menu|checkin|wallet|clock|work|night|heist|gov|… — seasons, tenant-local day/night, streaks, jobs, nightlife, board game, clean/dirty money, heat, governance, generative daily/seasonal events; global presets, tenant-configurable, each group its own world). The 43 core + 58 department living-world primaries also run directly as /arena_<verb>. Not to confuse: /game arena = combat arena (the arena game), a different table from /arena.",
+    "arena": {"what": "three arenas, one verb namespace, routed by verb: the content arena (research a topic, stream drafts, review, export, approve builds — Devon's self-improvement arena), PvP (/arena challenge @user duel, /arena raid boss, /arena accept <code>), and the living-world arena (/arena menu|checkin|wallet|clock|work|night|heist|gov|… — seasons, tenant-local day/night, streaks, jobs, nightlife, board game, clean/dirty money, heat, governance, generative daily/seasonal events; global presets, tenant-configurable, each group its own world). The 43 core + 60 department living-world primaries also run directly as /arena_<verb>. Not to confuse: /game arena = combat arena (the arena game), a different table from /arena.",
               "usage": "/arena [challenge @user|raid|accept <code>] · /arena [status|run [topic]|topics|stream [n]|export [n]|approve <id>|deny <id>] · /arena [menu|checkin|wallet|clock|<living-verb> …] · /arena_<verb> …",
               "example": "/arena menu · /arena checkin · /arena challenge @user · /arena run llama fine-tuning",
               "related": "/arena_home · /features /research · /game arena · /pvp"},
@@ -5683,6 +5687,14 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
     'arena_contracts': {"what": "Hire bodyguards/mercenaries/PMC/safecracker, buy vest/ammo. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
                 "usage": '/arena_contracts [bodyguard|mercenary|vest|ammo|pmc|safecracker] [tier] [qty] [days]· /arena contracts [bodyguard|mercenary|vest|ammo|pmc|safecracker] [tier] [qty] [days]',
                 "example": '/arena contracts',
+                "related": "/arena_home · /arena"},
+    'arena_armoury': {"what": "Armoury: today's prices, ATK/DEF loadout, expiry, vest/ammo stock and caps. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_armoury· /arena armoury',
+                "example": '/arena armoury',
+                "related": "/arena_home · /arena"},
+    'arena_hire': {"what": "Hire/buy a contract (militant = mercenary); no kind opens the contracts menu. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
+                "usage": '/arena_hire [bodyguard|mercenary|militant|vest|ammo|pmc|safecracker] [tier] [qty] [days]· /arena hire [bodyguard|mercenary|militant|vest|ammo|pmc|safecracker] [tier] [qty] [days]',
+                "example": '/arena hire',
                 "related": "/arena_home · /arena"},
     'arena_troops': {"what": "Recruit attack/defence troops. Living-world arena department, per-tenant (your group's own world); phase/role law enforced in-room.",
                 "usage": '/arena_troops <atk|def> <count>· /arena troops <atk|def> <count>',
@@ -8965,7 +8977,8 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       'arena_buylisted', 'arena_myplots', 'arena_collectrent',
       'arena_blackmarket', 'arena_landbarons', 'arena_landconfig',
       'arena_combat', 'arena_boss', 'arena_boss_join',
-      'arena_boss_strike', 'arena_contracts', 'arena_troops',
+      'arena_boss_strike', 'arena_contracts', 'arena_armoury',
+      'arena_hire', 'arena_troops',
       'arena_clash', 'arena_ring', 'arena_ring_join', 'arena_ring_bust',
       'arena_defense', 'arena_jail', 'arena_bail', 'arena_appeal',
       'arena_pardon', 'arena_council', 'arena_decree', 'arena_ticket',
@@ -9267,6 +9280,8 @@ LIST_ONELINERS: dict[str, str] = {
     'arena_boss_join': 'Join the boss raid team — /arena_boss_join',
     'arena_boss_strike': 'Strike the boss (ammo, team synergy, MVP) — /arena_boss_strike',
     'arena_contracts': 'Hire bodyguards/mercenaries/PMC/safecracker, buy vest/ammo — /arena_contracts',
+    'arena_armoury': "Armoury: today's prices, ATK/DEF loadout, expiry, vest/ammo stock and caps — /arena_armoury",
+    'arena_hire': 'Hire/buy a contract (militant = mercenary); no kind opens the contracts menu — /arena_hire',
     'arena_troops': 'Recruit attack/defence troops — /arena_troops',
     'arena_clash': 'Citizen clash: troops/PMC/safecracker, losses — /arena_clash',
     'arena_ring': 'Scammer ring intel: surface a generated ring — /arena_ring',

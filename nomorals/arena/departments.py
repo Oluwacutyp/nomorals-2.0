@@ -102,11 +102,11 @@ __all__ = [
     "DepartmentHub", "resolve_departments",
     "department_quest_events",
     # wave 33: Life Sim primaries (separate tuple; the wave-29
-    # DEPARTMENT_KINDS 58 stay pinned as their own surface)
+    # DEPARTMENT_KINDS 60 stay pinned as their own surface)
     "LIFE_INTENTS", "LIFE_KINDS", "LIFE_VERBS",
     "LIFE_MENU_KINDS", "life_catalog_entries",
     # wave 49: Empire primaries (separate tuple; the wave-29
-    # DEPARTMENT_KINDS 58 and wave-33 LIFE_KINDS 13 stay pinned
+    # DEPARTMENT_KINDS 60 and wave-33 LIFE_KINDS 13 stay pinned
     # as their own surfaces)
     "EMPIRE_INTENTS", "EMPIRE_KINDS", "EMPIRE_VERBS",
     "EMPIRE_MENU_KINDS", "empire_catalog_entries",
@@ -193,9 +193,11 @@ _JUSTICE_INTENTS = (
             "deny <sentence>]", "Request/grant/deny a pardon",
             "arena-justice", menu="justice_home"),
     _intent("arena_council", ["council"],
-            "[ledger|seats|appoint <member>|remove <member>|"
-            "decrees]", "Council roster + Council of Six Flames "
-            "ledger/seats", "arena-justice", menu="justice_home",
+            "[ledger|seats|pool|appoint <member>|"
+            "remove <member>|decrees]",
+            "Council roster + Council of Six Flames "
+            "ledger/seats + council pool (paycheck tax)",
+            "arena-justice", menu="justice_home",
             mutating=False, menu_opening=True),
     _intent("arena_decree", ["decree"],
             "<kind> <member> [value]|propose <kind> [title]|"
@@ -312,7 +314,8 @@ def _build_intents() -> tuple[dict[str, Any], ...]:
     for row in _from_declared(
             COMBAT_COMMAND_INTENTS, "arena-combat",
             menu_opening={"arena_combat", "arena_boss",
-                          "arena_contracts", "arena_ring",
+                          "arena_contracts", "arena_armoury",
+                          "arena_hire", "arena_ring",
                           "arena_defense"}):
         add(row)
     for row in _JUSTICE_INTENTS:
@@ -1438,6 +1441,8 @@ _DEPT_QUEST_EVENTS: dict[str, tuple[tuple[str, str, bool], ...]] = {
     "arena_boss_strike": (("combat", "combat", True),
                           ("explore", "combat", True)),
     "arena_contracts": (("explore", "combat", False),),
+    "arena_armoury": (("explore", "combat", False),),
+    "arena_hire": (("explore", "combat", False),),
     "arena_troops": (("combat", "combat", True),
                      ("explore", "combat", True)),
     "arena_clash": (("combat", "combat", True),
@@ -1534,7 +1539,7 @@ def department_quest_events(
     """(events, auto_start override) a department result proves.
 
     Pure derivation, mirror of ``engine.quest_events_for`` for
-    the 58 department primaries.  Subverb-sensitive: paycheck
+    the 60 department primaries.  Subverb-sensitive: paycheck
     status is a read, paycheck claim feeds the daily pool's
     ``paycheck_claimed``; safe/offshore deposit feeds
     ``deposit`` with the moved amount; building a gem mine
@@ -1552,6 +1557,19 @@ def department_quest_events(
             return [{"event": "paycheck_claimed", "amount": 1,
                      "source": "paycheck", "mutating": True,
                      "command": name}], None
+        if sub == "work":
+            events = [{"event": "work_shift",
+                       "amount": max(1, int(
+                           result.get("worked") or 1)),
+                       "source": "paycheck", "mutating": True,
+                       "command": name}]
+            if result.get("promoted"):
+                events.append({
+                    "event": "promotion",
+                    "amount": len(result["promoted"]),
+                    "source": "paycheck", "mutating": True,
+                    "command": name})
+            return events, None
         return [], None
     if name == "arena_promotion":
         if sub in ("pass", "use_pass", "usepass") or (
@@ -2234,6 +2252,56 @@ class DepartmentHub:
         return str((record.get("registration") or {})
                    .get("region") or "")
 
+    def _pass_shift_limit(self, tenant, member, now, cfg):
+        """(found, limit): consume the world pass tier's daily
+        shift limit (free 35, paid tiers up to 700+, sovereign
+        unlimited) for paycheck work.  A tenant that explicitly
+        set careers.max_shifts_per_day keeps the stricter of
+        the two (tenant sovereignty); the careers default does
+        not silently cap a paid pass.  World unreachable = not
+        found, and careers policy decides as before."""
+        try:
+            status = self.world.pass_status(
+                tenant, member, now=now)
+            limit = (status.get("perks") or {}).get("shift_limit")
+        except Exception:  # noqa: BLE001 - named fallback upstream
+            return False, None
+        explicit = ((cfg or {}).get("careers") or {}).get(
+            "max_shifts_per_day", "unset")
+        if explicit != "unset":
+            caps = [c for c in (limit, explicit) if c is not None]
+            limit = min(caps) if caps else None
+        return True, limit
+
+    def _work_remaining(self, tenant, member, now):
+        """Shifts left today for the dynamic work button, or
+        None when unlimited/unregistered (button then offers a
+        single shift / is omitted by the caller)."""
+        states = getattr(self.careers, "_states", None)
+        if not isinstance(states, dict):
+            return None
+        record = ((states.get(tenant) or {}).get("members")
+                  or {}).get(canonical_member_key(member)) or {}
+        reg = record.get("registration") or {}
+        if reg.get("status") != "active":
+            return -1
+        cfg = self._tenant_cfg(tenant)
+        found, limit = self._pass_shift_limit(
+            tenant, member, now, cfg)
+        if not found:
+            explicit = ((cfg or {}).get("careers") or {}).get(
+                "max_shifts_per_day", 4)
+            limit = explicit
+        if limit is None:
+            return None
+        moment = float(now if now is not None else time.time())
+        today = local_date((cfg or {}).get("timezone") or "UTC",
+                           moment)
+        daily = (record.get("career") or {}).get("daily") or {}
+        used = int(daily.get("shifts") or 0) \
+            if daily.get("date") == today else 0
+        return max(0, int(limit) - used)
+
     def _repair_starter_region(self, tenant, member):
         """A starter auto-started by a core verb before
         quickstart carries generic region flavour; once the
@@ -2320,7 +2388,8 @@ class DepartmentHub:
                 "next_step": (starter or {}).get("current_step"),
                 "lines": lines}
 
-    def _quest_actions(self, tenant, member, progress):
+    def _quest_actions(self, tenant, member, progress,
+                       now=None):
         """Dynamic quest-menu buttons: claim first when money is
         waiting, then the current starter step's OWN command
         (check-in / work / deposit-all / quickstart / explore),
@@ -2384,6 +2453,21 @@ class DepartmentHub:
             pending = int(((record.get("career") or {})
                            .get("pending_paycheck") or {})
                           .get("net") or 0)
+        remaining = self._work_remaining(tenant, member, now)
+        if remaining is None:
+            # unlimited pass: one shift door, "all" would be
+            # unbounded and careers refuses it by name
+            actions.append({
+                "id": "work_batch", "label": "💼 Work a shift",
+                "command": "arena_paycheck", "args": "work 1",
+                "handler": "command"})
+        elif remaining > 0:
+            actions.append({
+                "id": "work_batch",
+                "label": f"💼 Work all ({remaining} shift"
+                         f"{'s' if remaining != 1 else ''})",
+                "command": "arena_paycheck", "args": "work all",
+                "handler": "command"})
         actions.append({
             "id": "paycheck",
             "label": f"💵 Claim paycheck (+{pending})"
@@ -2413,7 +2497,8 @@ class DepartmentHub:
         # result text rides the chat reply beside the menu
         return self._open_menu(
             tenant, member, "quest_menu", "\n".join(lines), now,
-            actions=self._quest_actions(tenant, member, progress),
+            actions=self._quest_actions(tenant, member, progress,
+                                        now=now),
             title="🎯 Quests & career")
 
     def feed_quest_events(self, tenant, member, events, *,
@@ -5210,7 +5295,8 @@ class DepartmentHub:
             "combat": "combat_home", "boss": "combat_boss_spawn",
             "boss_join": "combat_boss_join",
             "boss_strike": "combat_boss_strike",
-            "contracts": None, "troops": None,
+            "contracts": None, "armoury": "arena_armoury",
+            "hire": "arena_hire", "troops": None,
             "clash": "combat_clash", "ring": "combat_ring_spawn",
             "ring_join": "combat_ring_join",
             "ring_bust": "combat_ring_bust",
@@ -5256,7 +5342,8 @@ class DepartmentHub:
             from .combat import build_combat_menu
             spec = build_combat_menu(str(menu["menu_id"]))
             actions = [{"id": a.id, "label": a.label,
-                        "command": a.command, "args": "",
+                        "command": a.command,
+                        "args": " ".join(a.args),
                         "handler": "combat_action"}
                        for a in spec.actions]
             opened = self._open_menu(
@@ -5270,7 +5357,8 @@ class DepartmentHub:
             from .combat import build_combat_menu
             spec = build_combat_menu(str(result["menu_id"]))
             actions = [{"id": a.id, "label": a.label,
-                        "command": a.command, "args": "",
+                        "command": a.command,
+                        "args": " ".join(a.args),
                         "handler": "combat_action"}
                        for a in spec.actions]
             opened = self._open_menu(
@@ -5393,7 +5481,21 @@ class DepartmentHub:
     def _cmd_paycheck(self, tenant, member, argv, *, role,
                       op_id, now):
         sub = argv[0].lower() if argv else ""
-        if sub == "claim":
+        if sub == "work":
+            # plain/button door: paycheck work [all|<n>] [role]
+            count = argv[1].lower() if len(argv) > 1 else "all"
+            shift_role = argv[2].lower() if len(argv) > 2 \
+                else "solo"
+            if count != "all" and not count.isdigit():
+                return self._usage("arena_paycheck")
+            cfg = self._tenant_cfg(tenant)
+            found, limit = self._pass_shift_limit(
+                tenant, member, now, cfg)
+            kw = {"shift_limit": limit} if found else {}
+            result = self.careers.work_batch(
+                tenant, member, count, shift_role, now=now,
+                op_id=op_id, cfg=cfg, **kw)
+        elif sub == "claim":
             result = self.careers.claim_paycheck(
                 tenant, member, now=now, op_id=op_id,
                 cfg=self._tenant_cfg(tenant))
@@ -5592,13 +5694,24 @@ class DepartmentHub:
                 now=now, op_id=op_id)
         elif sub == "decrees":
             result = self.justice.decrees(tenant, now=now)
-        elif sub in ("", "ledger", "seats", "roster"):
+        elif sub in ("", "ledger", "seats", "roster", "pool"):
+            # The real council surface carries the careers
+            # council pool (paycheck tax pooled at accrual)
+            # beside the seats — one council, its money
+            # visible where the council is, tenant-isolated
+            # through the careers reader door.
+            pool = self.careers.council_pool(tenant)
             result = {
                 "ok": True,
                 "justice_council": self.justice.council_roster(
                     tenant, now=now),
                 "six_flames": self.world.council(
                     tenant, now=now),
+                "council_pool": pool["council_pool"],
+                "council_pool_ledger_entries":
+                    pool["council_pool_ledger_entries"],
+                "council_pool_source":
+                    pool["council_pool_source"],
             }
         else:
             return self._usage("arena_council")
@@ -6659,7 +6772,8 @@ class DepartmentHub:
         if handler == "combat_action":
             return self._combat_action(
                 action["id"], tenant, member, op_id=op_id,
-                now=now)
+                now=now,
+                args=str(action.get("args") or "").split())
         if handler == "tournament_action":
             out = self._tournament(
                 str(action.get("command")
@@ -6764,9 +6878,9 @@ class DepartmentHub:
                 "notify": list(out.get("notify") or [])}
 
     def _combat_action(self, action_id, tenant, member, *,
-                       op_id, now):
+                       op_id, now, args=()):
         result = dict(dispatch_combat(
-            self.combat, tenant, member, action_id, [],
+            self.combat, tenant, member, action_id, list(args),
             now=now, op_id=op_id))
         menu = result.pop("menu", None)
         reply = _humanize("⚔️ Combat",
@@ -6779,7 +6893,8 @@ class DepartmentHub:
             from .combat import build_combat_menu
             spec = build_combat_menu(menu_id)
             actions = [{"id": a.id, "label": a.label,
-                        "command": a.command, "args": "",
+                        "command": a.command,
+                        "args": " ".join(a.args),
                         "handler": "combat_action"}
                        for a in spec.actions]
             opened = self._open_menu(

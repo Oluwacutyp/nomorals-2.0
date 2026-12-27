@@ -150,7 +150,20 @@ DEFAULT_CONFIG: dict[str, Any] = {
               "snitch_reward_pct": 15, "snitch_cooldown_h": 4},
     "season": {"length_days": 30, "auto_next": True,
                "rewards": [1000, 600, 300], "reward_top": 3},
-    "markets": {"fee_pct": 1.0, "require_passport_for_forex": False},
+    # Leveraged BTC desk caps are tenant-owned: None = no cap
+    # (the standing rule — no artificial limit is baked in).
+    # Maintenance margin is the share of initial margin that
+    # must remain as equity before liquidation.
+    "markets": {"fee_pct": 1.0, "require_passport_for_forex": False,
+                "btc_leverage_enabled": True,
+                "btc_default_leverage": 5.0,
+                "btc_max_leverage": None,
+                "btc_max_margin": None,
+                "btc_max_exposure": None,
+                "btc_max_positions": None,
+                "btc_fee_pct": None,
+                "btc_max_quote_age_s": 120,
+                "btc_maintenance_margin_pct": 10.0},
     "passport": {"fee": 200, "valid_days": 180, "visa_fee": 80,
                  "visa_valid_days": 30,
                  "destinations": ["Aurora Isles", "Port Meridian",
@@ -403,6 +416,14 @@ _NUMERIC_RANGES: dict[str, tuple[float, float]] = {
     "dirty.launder_fee_pct": (0, 90),
     "bank.interest_daily_pct": (0, 25),
     "markets.fee_pct": (0, 25),
+    "markets.btc_fee_pct": (0, 25),
+    "markets.btc_default_leverage": (0, 1000000),
+    "markets.btc_max_leverage": (0, 1000000),
+    "markets.btc_max_margin": (0, 10 ** 15),
+    "markets.btc_max_exposure": (0, 10 ** 15),
+    "markets.btc_max_positions": (0, 100000),
+    "markets.btc_max_quote_age_s": (0, 86400),
+    "markets.btc_maintenance_margin_pct": (0, 90),
 }
 
 

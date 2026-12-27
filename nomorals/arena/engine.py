@@ -36,6 +36,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import math
 import os
 import random
 import threading
@@ -104,7 +105,7 @@ def _member_record() -> dict[str, Any]:
         "club": {"pass_until": 0.0, "bottles": {}, "party_id": ""},
         "cooldowns": {}, "daily": {"date": "", "cats": {}},
         "interest_last_day": "", "rent_last_day": "",
-        "holdings": {}, "properties": [],
+        "holdings": {}, "leveraged_btc": [], "properties": [],
         "passport": None, "visas": {}, "citizen": None,
         "menu": None, "badges": [],
     }
@@ -274,6 +275,13 @@ def quest_events_for(command: str, member: str,
                      "dedupe_key": f"{event}:{result['day']}"}]
         return []
     spec = CORE_QUEST_EVENTS.get(name)
+    if name == "arena_markets" and len(argv) >= 2 \
+            and argv[0] in ("btc", "bitcoin") \
+            and argv[1] in ("long", "short", "close"):
+        # leveraged BTC desk trades prove trade progress,
+        # like spot buy/sell; desk reads stay explore
+        spec = (("trade", "crypto_desk", True),
+                ("markets", "crypto_desk", True))
     if not spec:
         return []
     # subverb reads hiding inside mutating primaries
@@ -314,9 +322,20 @@ class Arena:
 
     def __init__(self, economy: GroupEconomy | None = None, *,
                  data_dir: Path | str | None = None,
-                 economy_dir: Path | str | None = None) -> None:
+                 economy_dir: Path | str | None = None,
+                 price_fn: Callable[[str], Any] | None = None
+                 ) -> None:
+        """``price_fn(symbol)`` feeds the leveraged BTC desk:
+        a quote dict (``price`` plus ``quote_ts``/``freshness``
+        as :func:`nomorals.integrations.market_data.quote`
+        returns), a ``(price, quote_ts)`` pair, or a bare price
+        (an explicit injected price, fresh at call time).  The
+        default is the real ``market_data.quote`` for BTC,
+        imported lazily so arena import never touches network
+        code."""
         self.economy = economy or GroupEconomy(economy_dir)
         self.data_dir = Path(data_dir) if data_dir else _DATA_DIR
+        self.price_fn = price_fn
         self._lock = threading.RLock()
 
     # ── store ────────────────────────────────────────────────────
@@ -854,7 +873,15 @@ class Arena:
         season, market holdings at live prices, rent property
         value/rent/upkeep, tax rate and one honest net worth.
         Read-only; corrupt holdings/property rows raise named
-        through the snapshot builder, never zeroed."""
+        through the snapshot builder, never zeroed.  Open
+        leveraged BTC positions ride the same card: margin is
+        already out of the wallet, so position equity (margin
+        + unrealized PnL) is what net worth carries — at the
+        fresh quote when one serves, else at the last known
+        price with the staleness named, never silently zeroed
+        and never a network call when no position is open."""
+        btc_quote, btc_price_status = \
+            self._btc_quote_for_read(tenant, member, now)
         def fn(state, cfg, moment):
             key, record = self._member(state, member)
             wallet = self._wallet(tenant, key)
@@ -880,6 +907,11 @@ class Arena:
                              "value": round(value, 2),
                              "pnl": round(value - cost, 2)})
                 mkt_value += value; mkt_cost += cost
+            btc_rows, btc_totals = self._btc_view(
+                record, btc_quote, btc_price_status)
+            if btc_quote and btc_price_status == "fresh":
+                self._btc_mark(record, btc_quote, moment)
+                self._save(tenant, state)
             prop_value = rent_day = upkeep_day = 0
             for owned in record.get("properties") or []:
                 tier = next((t for t in PROPERTIES
@@ -910,6 +942,15 @@ class Arena:
                 "holdings": rows,
                 "markets_value": round(mkt_value, 2),
                 "markets_pnl": round(mkt_value - mkt_cost, 2),
+                "leveraged_btc": btc_rows,
+                "btc_positions": len(btc_rows),
+                "btc_margin": btc_totals["margin"],
+                "btc_exposure": btc_totals["exposure"],
+                "btc_equity": btc_totals["equity"],
+                "btc_unrealized_pnl":
+                    btc_totals["unrealized_pnl"],
+                "btc_price_status": btc_price_status
+                if btc_rows else "no_positions",
                 "properties_count": len(
                     record.get("properties") or []),
                 "properties_value": prop_value,
@@ -928,9 +969,13 @@ class Arena:
             from .treasury_card import core_snapshot
             snap = core_snapshot(
                 tenant, key, base,
-                portfolio={"holdings": rows,
-                           "value": round(mkt_value, 2),
-                           "pnl": round(mkt_value - mkt_cost, 2)},
+                portfolio={"holdings": rows + btc_rows,
+                           "value": round(
+                               mkt_value + btc_totals["equity"], 2),
+                           "pnl": round(
+                               mkt_value - mkt_cost
+                               + btc_totals["unrealized_pnl"]
+                               - btc_totals["open_fees"], 2)},
                 properties_value=prop_value,
                 properties_count=base["properties_count"],
                 rent_per_day=rent_day, upkeep_per_day=upkeep_day,
@@ -2078,11 +2123,29 @@ class Arena:
                             "known": ["crypto", "forex",
                                       "stocks"],
                             "detail": "say crypto, fx or stocks"}
-            return {"ok": True, "assets": assets,
-                    "market": desk or "all",
-                    "fee_pct": cfg["markets"]["fee_pct"],
-                    "clock": phase_at(cfg, moment),
-                    "note": "24/7 — markets never sleep"}
+            out = {"ok": True, "assets": assets,
+                   "market": desk or "all",
+                   "fee_pct": cfg["markets"]["fee_pct"],
+                   "clock": phase_at(cfg, moment),
+                   "note": "24/7 — markets never sleep"}
+            if desk in ("", "crypto"):
+                mkt = cfg["markets"]
+                out["btc_desk"] = {
+                    "asset": "BTC", "leveraged": True,
+                    "enabled": bool(mkt.get(
+                        "btc_leverage_enabled", True)),
+                    "default_leverage": mkt.get(
+                        "btc_default_leverage"),
+                    "max_leverage": mkt.get("btc_max_leverage"),
+                    "max_margin": mkt.get("btc_max_margin"),
+                    "max_exposure": mkt.get("btc_max_exposure"),
+                    "max_positions": mkt.get(
+                        "btc_max_positions"),
+                    "forms": ["long BTC <margin> <leverage>x",
+                              "short BTC <margin> <leverage>x",
+                              "close BTC [50%|all]",
+                              "btc positions"]}
+            return out
         return self._read(tenant, now, fn)
 
     def _asset(self, asset_id: str) -> dict[str, Any]:
@@ -2122,9 +2185,11 @@ class Arena:
             holding = record["holdings"].setdefault(
                 asset["id"], {"units": 0.0, "avg_cost": 0.0})
             total_units = float(holding["units"]) + units
+            # avg_cost is all-in: the buy fee is part of what
+            # the units cost, so PnL/profit never overstates.
             holding["avg_cost"] = (
                 float(holding["avg_cost"]) * float(holding["units"])
-                + price * units) / total_units
+                + cost + fee) / total_units
             holding["units"] = round(total_units, 6)
             self._audit(state, "market_buy", key,
                         f"{asset['id']} units={units} price={price}",
@@ -2153,20 +2218,19 @@ class Arena:
             fee = int(gross * float(cfg["markets"]["fee_pct"]) // 100)
             profit = max(0, int(round(
                 (price - float(holding.get("avg_cost") or price))
-                * units)))
+                * units)) - fee)
             profit, capped = self._capped(cfg, record,
                                           "market_gain", profit,
                                           moment) if profit else \
                 (0, False)
+            # The fee comes out of the proceeds exactly once:
+            # crediting gross-fee and then debiting the fee
+            # again charged it twice.
             proceeds = gross - fee
             self._credit_payout(tenant, key, proceeds,
                                 f"sell {asset['id']}",
                                 "arena:market", moment,
                                 base_op + ":sell")
-            if fee > 0:
-                self._debit_house(tenant, key, record, fee, moment,
-                                  base_op + ":sell_fee",
-                                  dirty_first=False)
             tax = 0
             if profit > 0:
                 tax = self._withhold_tax(
@@ -2194,6 +2258,8 @@ class Arena:
 
     def portfolio(self, tenant: str, member: str, *,
                   now: float | None = None) -> dict[str, Any]:
+        btc_quote, btc_price_status = \
+            self._btc_quote_for_read(tenant, member, now)
         def fn(state, cfg, moment):
             key, record = self._member(state, member)
             prices = self._advance_prices(tenant, state, cfg, moment)
@@ -2211,11 +2277,893 @@ class Arena:
                              "value": round(value, 2),
                              "pnl": round(value - cost, 2)})
                 total += value; cost_total += cost
+            btc_rows, btc_totals = self._btc_view(
+                record, btc_quote, btc_price_status)
+            if btc_quote and btc_price_status == "fresh":
+                self._btc_mark(record, btc_quote, moment)
+                self._save(tenant, state)
             return {"ok": True, "holdings": rows,
                     "value": round(total, 2),
                     "pnl": round(total - cost_total, 2),
+                    "leveraged_btc": btc_rows,
+                    "btc_positions": len(btc_rows),
+                    "btc_margin": btc_totals["margin"],
+                    "btc_exposure": btc_totals["exposure"],
+                    "btc_equity": btc_totals["equity"],
+                    "btc_unrealized_pnl":
+                        btc_totals["unrealized_pnl"],
+                    "btc_price_status": btc_price_status
+                    if btc_rows else "no_positions",
+                    "total_value": round(
+                        total + btc_totals["equity"], 2),
+                    "total_pnl": round(
+                        total - cost_total
+                        + btc_totals["unrealized_pnl"]
+                        - btc_totals["open_fees"], 2),
                     "properties": list(record["properties"])}
         return self._read(tenant, now, fn)
+
+    # ── leveraged BTC desk (crypto desk) ─────────────────────────
+    # Isolated-margin long/short BTC on the same sparks ledger:
+    # margin (+ open fee) leaves the clean wallet at open,
+    # equity (margin + PnL) rides wallet/portfolio/net worth,
+    # close returns margin + PnL - close fee - tax on net
+    # profit.  Prices come only from a fresh quote (injectable
+    # ``price_fn``, default ``market_data.quote``); a stale,
+    # unknown-freshness or unavailable quote is a named refusal
+    # and moves nothing.  Caps (leverage/margin/exposure/
+    # positions) are tenant config, None = uncapped.
+    @staticmethod
+    def _btc_num(value: Any, default: float | None,
+                 field: str) -> float | None:
+        if value is None:
+            return default
+        if isinstance(value, bool):
+            raise _Refuse("bad_btc_config", field=field)
+        try:
+            out = float(value)
+        except (TypeError, ValueError):
+            raise _Refuse("bad_btc_config", field=field)
+        if not math.isfinite(out):
+            raise _Refuse("bad_btc_config", field=field)
+        return out
+
+    def _fetch_btc_quote(self, cfg: dict[str, Any],
+                         now: float) -> dict[str, Any]:
+        """One fresh BTC quote or a named _Refuse.  Called
+        outside the arena transaction lock (network never
+        holds the flock); the caller replays receipts first so
+        a duplicate never needs a fresh price to answer."""
+        fn = self.price_fn
+        if fn is None:
+            def fn(symbol: str) -> Any:  # noqa: F811
+                from ..integrations import market_data
+                return market_data.quote("BTC/USDT",
+                                         market="crypto")
+        try:
+            raw = fn("BTC")
+        except Exception as exc:  # noqa: BLE001 - named refusal
+            raise _Refuse(
+                "btc_price_unavailable", asset="BTC",
+                detail=f"{type(exc).__name__}: {exc}"[:200])
+        price = ts = age = None
+        freshness, source = "", "injected"
+        if isinstance(raw, (int, float)) \
+                and not isinstance(raw, bool):
+            price, ts, freshness = float(raw), now, "fresh"
+        elif isinstance(raw, (tuple, list)) and len(raw) == 2:
+            price, ts = raw
+        elif isinstance(raw, dict):
+            price = next((raw[k] for k in
+                          ("price", "last", "close")
+                          if raw.get(k) is not None), None)
+            ts = next((raw[k] for k in
+                       ("quote_ts", "ts", "timestamp", "time")
+                       if raw.get(k) is not None), None)
+            age = next((raw[k] for k in
+                        ("quote_age_s", "age_s")
+                        if raw.get(k) is not None), None)
+            freshness = str(raw.get("freshness") or "").lower()
+            source = str(raw.get("source") or source)
+        try:
+            price = float(price)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            price = float("nan")
+        if not math.isfinite(price) or price <= 0:
+            raise _Refuse("btc_price_unavailable", asset="BTC",
+                          detail="quote carried no usable price")
+        if ts is not None:
+            try:
+                ts = float(ts)
+            except (TypeError, ValueError):
+                ts = None
+        if age is None and ts is not None:
+            age = now - ts
+        if age is not None:
+            try:
+                age = float(age)
+            except (TypeError, ValueError):
+                age = None
+        mkt = cfg.get("markets") or {}
+        max_age = self._btc_num(mkt.get("btc_max_quote_age_s"),
+                                120.0, "btc_max_quote_age_s")
+        if age is not None and age < -300:
+            raise _Refuse("btc_price_unknown_freshness",
+                          asset="BTC",
+                          detail="quote timestamp is in the "
+                                 "future; refusing to trade on it")
+        if max_age is not None:
+            if freshness == "stale" or (
+                    age is not None and age > max_age):
+                raise _Refuse(
+                    "btc_price_stale", asset="BTC",
+                    quote_age_s=(round(age, 3)
+                                 if age is not None else None),
+                    max_quote_age_s=max_age, source=source,
+                    detail="BTC quote is stale; no trade on a "
+                           "stale price")
+            if age is None and freshness != "fresh":
+                raise _Refuse(
+                    "btc_price_unknown_freshness", asset="BTC",
+                    source=source,
+                    detail="BTC quote carries no timestamp or "
+                           "freshness verdict; refusing to "
+                           "trade on an undated price")
+        return {"asset": "BTC", "price": price,
+                "quote_ts": ts,
+                "quote_age_s": (round(max(0.0, age), 3)
+                                if age is not None else None),
+                "freshness": freshness or "fresh",
+                "source": source}
+
+    def _btc_quote_for_read(self, tenant: str, member: str,
+                            now: float | None
+                            ) -> tuple[dict[str, Any] | None, str]:
+        """Fresh quote for a wallet/portfolio read, fetched
+        outside the read lock and only when a position is
+        actually open; (None, named_status) otherwise so the
+        read falls back to last known prices, named."""
+        tenant = tenant_id_of(tenant)
+        moment = float(now if now is not None else time.time())
+        with self._lock:
+            state = self._load(tenant)
+            record = state["members"].get(
+                canonical_member_key(member)) or {}
+            if not record.get("leveraged_btc"):
+                return None, "no_positions"
+            cfg = self._effective_cfg(state, moment)
+        try:
+            return self._fetch_btc_quote(cfg, moment), "fresh"
+        except _Refuse as refuse:
+            return None, {
+                "btc_price_stale": "stale",
+                "btc_price_unknown_freshness":
+                    "unknown_freshness",
+            }.get(refuse.reason, "unavailable")
+
+    @staticmethod
+    def _btc_positions_of(record: dict[str, Any]
+                          ) -> list[dict[str, Any]]:
+        rows = record.setdefault("leveraged_btc", [])
+        if not isinstance(rows, list):
+            raise ArenaError(
+                "arena leveraged BTC corrupt: positions not a "
+                "list; kept, refused rather than emptied")
+        for pos in rows:
+            try:
+                ok = isinstance(pos, dict) \
+                    and pos.get("side") in ("long", "short") \
+                    and float(pos["margin"]) > 0 \
+                    and float(pos["units"]) > 0 \
+                    and float(pos["entry_price"]) > 0 \
+                    and float(pos["leverage"]) > 0
+            except (KeyError, TypeError, ValueError):
+                ok = False
+            if not ok:
+                raise ArenaError(
+                    "arena leveraged BTC corrupt: bad position "
+                    f"row {pos!r:.120}; kept, refused rather "
+                    "than emptied")
+        return rows
+
+    @staticmethod
+    def _btc_liquidation_price(side: str, entry: float,
+                               leverage: float,
+                               maintenance_pct: float) -> float:
+        """Price where equity falls to the maintenance share
+        of initial margin.  Long at low leverage floors at 0
+        (equity outlives the price)."""
+        move = (1.0 - maintenance_pct / 100.0) / leverage
+        if side == "long":
+            return round(max(0.0, entry * (1.0 - move)), 4)
+        return round(entry * (1.0 + move), 4)
+
+    @staticmethod
+    def _btc_pnl(pos: dict[str, Any], price: float) -> float:
+        direction = 1.0 if pos["side"] == "long" else -1.0
+        return direction * float(pos["units"]) * (
+            price - float(pos["entry_price"]))
+
+    def _btc_view(self, record: dict[str, Any],
+                  quote: dict[str, Any] | None,
+                  price_status: str
+                  ) -> tuple[list[dict[str, Any]],
+                             dict[str, Any]]:
+        rows, totals = [], {"margin": 0, "exposure": 0.0,
+                            "equity": 0.0,
+                            "unrealized_pnl": 0.0,
+                            "open_fees": 0.0}
+        for pos in self._btc_positions_of(record):
+            price = float(quote["price"]) if quote else float(
+                pos.get("last_price") or pos["entry_price"])
+            pnl = self._btc_pnl(pos, price)
+            equity = float(pos["margin"]) + pnl
+            liq = float(pos.get("liquidation_price") or 0)
+            rows.append({
+                **copy.deepcopy(pos),
+                "mark_price": price,
+                "price_status": price_status,
+                "exposure": round(
+                    float(pos["units"])
+                    * float(pos["entry_price"]), 2),
+                "mark_exposure": round(
+                    float(pos["units"]) * price, 2),
+                "unrealized_pnl": round(pnl, 2) or 0.0,
+                "equity": round(equity, 2),
+                "distance_to_liquidation_pct": (
+                    round(abs(price - liq) / price * 100, 2)
+                    if liq > 0 and price > 0 else None),
+            })
+            totals["margin"] += int(pos["margin"])
+            totals["exposure"] += rows[-1]["exposure"]
+            totals["equity"] += equity
+            totals["unrealized_pnl"] += pnl
+            totals["open_fees"] += float(pos.get("open_fee") or 0)
+        for key in ("exposure", "equity", "unrealized_pnl",
+                    "open_fees"):
+            totals[key] = round(totals[key], 2)
+        return rows, totals
+
+    @staticmethod
+    def _btc_mark(record: dict[str, Any],
+                  quote: dict[str, Any], moment: float) -> None:
+        for pos in record.get("leveraged_btc") or []:
+            if isinstance(pos, dict):
+                pos["last_price"] = float(quote["price"])
+                pos["last_price_at"] = moment
+                pos["price_source"] = quote.get("source")
+
+    def _receipt_replay(self, tenant: str,
+                        op_id: str) -> dict[str, Any] | None:
+        if not op_id:
+            return None
+        with self._lock:
+            state = self._load(tenant_id_of(tenant))
+            if op_id in state["receipts"]:
+                replay = copy.deepcopy(state["receipts"][op_id])
+                replay["duplicate"] = True
+                return replay
+        return None
+
+    def _btc_gate(self, tenant: str, op_id: str,
+                  now: float | None
+                  ) -> tuple[float, dict[str, Any] | None,
+                             dict[str, Any] | None]:
+        """(moment, fresh_quote, early_result): receipt replay
+        and the fresh-price gate run before the transaction,
+        so duplicates answer without a quote and a refused
+        quote is never receipted (the same op_id may retry
+        when a fresh price serves; nothing moved)."""
+        moment = float(now if now is not None else time.time())
+        replay = self._receipt_replay(tenant, op_id)
+        if replay is not None:
+            return moment, None, replay
+        cfg = self.config(tenant, now=moment).get("config") or {}
+        if not cfg.get("enabled", True):
+            return moment, None, {"ok": False,
+                                  "reason": "disabled"}
+        if not (cfg.get("markets") or {}).get(
+                "btc_leverage_enabled", True):
+            return moment, None, {
+                "ok": False, "reason": "btc_desk_disabled",
+                "detail": "the tenant turned the leveraged "
+                          "BTC desk off"}
+        try:
+            quote = self._fetch_btc_quote(cfg, moment)
+        except _Refuse as refuse:
+            return moment, None, {"ok": False,
+                                  "reason": refuse.reason,
+                                  **refuse.extra}
+        return moment, quote, None
+
+    def btc_quote(self, tenant: str, *,
+                  now: float | None = None) -> dict[str, Any]:
+        """The desk's fresh BTC quote (named refusal when no
+        fresh price serves) plus the tenant's desk terms."""
+        moment = float(now if now is not None else time.time())
+        cfg = self.config(tenant, now=moment).get("config") or {}
+        mkt = cfg.get("markets") or {}
+        terms = {
+            "enabled": bool(mkt.get("btc_leverage_enabled",
+                                    True)),
+            "default_leverage": mkt.get(
+                "btc_default_leverage"),
+            "max_leverage": mkt.get("btc_max_leverage"),
+            "max_margin": mkt.get("btc_max_margin"),
+            "max_exposure": mkt.get("btc_max_exposure"),
+            "max_positions": mkt.get("btc_max_positions"),
+            "maintenance_margin_pct": mkt.get(
+                "btc_maintenance_margin_pct"),
+            "forms": ["long BTC <margin> <leverage>x",
+                      "short BTC <margin> <leverage>x",
+                      "close BTC [50%|all]", "btc positions"]}
+        if not terms["enabled"]:
+            return {"ok": False, "reason": "btc_desk_disabled",
+                    "btc_desk": terms}
+        try:
+            quote = self._fetch_btc_quote(cfg, moment)
+        except _Refuse as refuse:
+            return {"ok": False, "reason": refuse.reason,
+                    **refuse.extra, "btc_desk": terms}
+        return {"ok": True, **quote, "btc_desk": terms}
+
+    def _btc_settle_plan(self, pos: dict[str, Any],
+                         fraction: float, price: float,
+                         cfg: dict[str, Any],
+                         *, liquidated: bool = False
+                         ) -> dict[str, Any]:
+        """Pure settle math for ``fraction`` of one position:
+        payout = margin part + PnL part - close fee, floored
+        at 0 with any deficit named.  A partial close is
+        strictly proportional — the margin part is
+        ``round(margin * fraction)`` capped so a whole spark
+        of margin stays behind, never forced up to 1: a
+        fraction that rounds to 0 sparks (micro-fraction, or
+        any partial of a 1-spark margin) is a named refusal
+        before any money or position state moves, as is a
+        partial whose remaining units would round away or
+        not decrease at the stored precision."""
+        mkt = cfg["markets"]
+        fee_pct = self._btc_num(mkt.get("btc_fee_pct"),
+                                None, "btc_fee_pct")
+        if fee_pct is None:
+            fee_pct = float(mkt.get("fee_pct") or 0)
+        margin_i = int(pos["margin"])
+        units = float(pos["units"])
+        if fraction >= 1.0:
+            margin_part = margin_i
+            remaining_units = 0.0
+        else:
+            margin_part = min(
+                int(round(margin_i * fraction)), margin_i - 1)
+            remaining_units = round(
+                units - units * fraction, 10)
+            if margin_part <= 0 \
+                    or not 0 < remaining_units < units:
+                raise _Refuse(
+                    "btc_fraction_too_small",
+                    fraction=fraction, margin=margin_i,
+                    detail="that fraction rounds to 0 sparks "
+                           "of margin; close a larger "
+                           "fraction or close BTC all")
+        units_part = units * fraction
+        pnl = (1.0 if pos["side"] == "long" else -1.0) \
+            * units_part * (price - float(pos["entry_price"]))
+        close_fee = int(units_part * price * fee_pct // 100)
+        open_fee_part = float(pos.get("open_fee") or 0) * fraction
+        due = margin_part + pnl - close_fee
+        return {
+            "margin_part": margin_part,
+            "units_part": units_part,
+            "remaining_units": remaining_units,
+            "pnl": pnl, "close_fee": close_fee,
+            "open_fee_part": open_fee_part,
+            "payout": max(0, int(round(due))),
+            "deficit": max(0, int(round(-due)))
+            if due < 0 else 0,
+            "realized": int(round(
+                pnl - open_fee_part - close_fee)),
+            "liquidated": liquidated}
+
+    def _settle_btc(self, tenant: str, key: str,
+                    record: dict[str, Any],
+                    cfg: dict[str, Any],
+                    state: dict[str, Any],
+                    pos: dict[str, Any], fraction: float,
+                    price: float, moment: float, leg_op: str,
+                    *, liquidated: bool = False
+                    ) -> dict[str, Any]:
+        """Settle ``fraction`` of one position exactly once
+        under ``leg_op`` (math: :meth:`_btc_settle_plan`).
+        Tax + daily cap ride net profit like a spot sell, and
+        the cap check runs BEFORE the payout credit exactly
+        like ``sell_asset``: a ``daily_cap`` refusal leaves
+        the wallet and the position untouched, never paid
+        out and still open."""
+        plan = self._btc_settle_plan(
+            pos, fraction, price, cfg, liquidated=liquidated)
+        margin_part = plan["margin_part"]
+        units_part = plan["units_part"]
+        pnl = plan["pnl"]
+        close_fee = plan["close_fee"]
+        open_fee_part = plan["open_fee_part"]
+        payout = plan["payout"]
+        deficit = plan["deficit"]
+        realized = plan["realized"]
+        tax, capped, taxable = 0, False, 0
+        if not liquidated and realized > 0:
+            taxable, capped = self._capped(
+                cfg, record, "market_gain", realized, moment)
+        self._credit_payout(
+            tenant, key, payout,
+            f"BTC {pos['side']} "
+            f"{'liquidation' if liquidated else 'close'}",
+            "arena:btc_desk", moment, leg_op + ":payout")
+        if taxable > 0:
+            tax = self._withhold_tax(
+                tenant, key, record, taxable, cfg, state,
+                moment, leg_op)
+            self._cap_add(cfg, record, "market_gain", taxable,
+                          moment)
+        remaining = None
+        if fraction >= 1.0:
+            record["leveraged_btc"] = [
+                p for p in record["leveraged_btc"]
+                if p.get("id") != pos["id"]]
+        else:
+            pos["margin"] = int(pos["margin"]) - margin_part
+            pos["units"] = plan["remaining_units"]
+            pos["exposure"] = round(
+                float(pos["units"])
+                * float(pos["entry_price"]), 2)
+            pos["open_fee"] = round(
+                float(pos.get("open_fee") or 0)
+                - open_fee_part, 2)
+            pos["realized_pnl"] = int(
+                pos.get("realized_pnl") or 0) + realized
+            pos["last_price"] = price
+            pos["last_price_at"] = moment
+            remaining = copy.deepcopy(pos)
+        self._audit(state, "btc_liquidation" if liquidated
+                    else "btc_close", key,
+                    f"{pos['id']} {pos['side']} "
+                    f"fraction={fraction} price={price} "
+                    f"payout={payout}", moment)
+        return {"position_id": pos["id"], "side": pos["side"],
+                "asset": "BTC", "fraction": fraction,
+                "entry_price": float(pos["entry_price"]),
+                "exit_price": price,
+                "margin_returned": margin_part,
+                "units_closed": round(units_part, 10),
+                "pnl": round(pnl, 2) or 0.0,
+                "realized_pnl": realized,
+                "close_fee": close_fee,
+                "open_fee_allocated": round(open_fee_part, 2),
+                "payout": payout, "deficit": deficit,
+                "tax": tax, "capped": capped,
+                "liquidated": liquidated,
+                "remaining": remaining}
+
+    def _sweep_btc_liquidations(
+            self, tenant: str, state: dict[str, Any],
+            cfg: dict[str, Any], price: float, moment: float,
+            only_key: str = ""
+            ) -> tuple[list[dict[str, Any]],
+                       list[dict[str, Any]]]:
+        """Liquidate every crossed position at ``price``.
+        Leg op_ids derive from the position id alone, so a
+        crash/retry or a second sweep can never pay twice."""
+        liquidated, notify = [], []
+        for key, record in list(state["members"].items()):
+            if only_key and key != only_key:
+                continue
+            if not isinstance(record, dict) \
+                    or not record.get("leveraged_btc"):
+                continue
+            for pos in list(self._btc_positions_of(record)):
+                liq = float(pos.get("liquidation_price") or 0)
+                crossed = liq > 0 and (
+                    price <= liq if pos["side"] == "long"
+                    else price >= liq)
+                if not crossed:
+                    continue
+                out = self._settle_btc(
+                    tenant, key, record, cfg, state, pos, 1.0,
+                    price, moment,
+                    f"btc-liquidation:{pos['id']}",
+                    liquidated=True)
+                liquidated.append(out)
+                notify.append(self._notify(
+                    key, "arena_btc_liquidation",
+                    f"💥 BTC {pos['side']} liquidated at "
+                    f"{price:g} (liquidation price {liq:g}); "
+                    f"payout {out['payout']}.",
+                    f"arena:btc-liquidation:{pos['id']}"))
+        return liquidated, notify
+
+    def open_btc_position(self, tenant: str, member: str,
+                          side: str, margin: int,
+                          leverage: float | None = None, *,
+                          now: float | None = None,
+                          op_id: str = "") -> dict[str, Any]:
+        """Open an isolated-margin leveraged BTC long/short.
+        Margin is sparks from the clean wallet; exposure =
+        margin x leverage; units = exposure / entry."""
+        moment, quote, early = self._btc_gate(tenant, op_id, now)
+        if early is not None:
+            return early
+        side = str(side or "").strip().lower()
+
+        def fn(state, cfg, moment, base_op):
+            key, record = self._member(state, member)
+            self._require_free(record, moment)
+            if side not in ("long", "short"):
+                raise _Refuse("bad_side", side=side,
+                              detail="side is long or short")
+            if isinstance(margin, bool) \
+                    or not isinstance(margin, (int, float)) \
+                    or int(margin) != margin or int(margin) <= 0:
+                raise _Refuse("bad_margin", margin=margin,
+                              detail="margin is a positive "
+                                     "whole number of sparks")
+            margin_i = int(margin)
+            mkt = cfg["markets"]
+            lev = self._btc_num(
+                leverage if leverage is not None
+                else mkt.get("btc_default_leverage"),
+                5.0, "leverage")
+            if lev is None or lev <= 0:
+                raise _Refuse("bad_leverage", leverage=leverage)
+            liquidated, notify = self._sweep_btc_liquidations(
+                tenant, state, cfg, quote["price"], moment,
+                only_key=key)
+            open_rows = self._btc_positions_of(record)
+            exposure = margin_i * lev
+            caps = (
+                ("btc_max_leverage", lev, "btc_leverage_cap"),
+                ("btc_max_margin",
+                 sum(int(p["margin"]) for p in open_rows)
+                 + margin_i, "btc_margin_cap"),
+                ("btc_max_exposure",
+                 sum(float(p["units"])
+                     * float(p["entry_price"])
+                     for p in open_rows) + exposure,
+                 "btc_exposure_cap"),
+                ("btc_max_positions", len(open_rows) + 1,
+                 "btc_position_cap"))
+            for field, wanted, reason in caps:
+                cap = self._btc_num(mkt.get(field), None, field)
+                if cap is not None and wanted > cap:
+                    raise _Refuse(reason, cap=cap,
+                                  requested=wanted,
+                                  detail="tenant BTC desk cap; "
+                                         "a group admin can "
+                                         "raise or clear it")
+            fee_pct = self._btc_num(mkt.get("btc_fee_pct"),
+                                    None, "btc_fee_pct")
+            if fee_pct is None:
+                fee_pct = float(mkt.get("fee_pct") or 0)
+            fee = int(exposure * fee_pct // 100)
+            entry = float(quote["price"])
+            units = round(exposure / entry, 10)
+            if units <= 0:
+                # margin x leverage so tiny the position
+                # rounds to 0 units at stored precision:
+                # refuse by name BEFORE any debit, never a
+                # paid-for corrupt zero-unit row
+                raise _Refuse(
+                    "btc_units_too_small", margin=margin_i,
+                    leverage=lev, exposure=exposure,
+                    entry_price=entry,
+                    detail="margin x leverage rounds to 0 "
+                           "BTC units; raise the margin or "
+                           "the leverage")
+            self._debit_house(tenant, key, record,
+                              margin_i + fee, moment,
+                              base_op + ":btc_open",
+                              dirty_first=False, clean_only=True)
+            maint = self._btc_num(
+                mkt.get("btc_maintenance_margin_pct"), 10.0,
+                "btc_maintenance_margin_pct") or 0.0
+            pos = {
+                "id": "btc-" + hashlib.sha256(
+                    base_op.encode()).hexdigest()[:10],
+                "asset": "BTC", "side": side,
+                "margin": margin_i, "leverage": lev,
+                "exposure": round(exposure, 2),
+                "units": units,
+                "entry_price": entry,
+                "liquidation_price":
+                    self._btc_liquidation_price(
+                        side, entry, lev, maint),
+                "maintenance_margin_pct": maint,
+                "open_fee": fee, "fee_pct": fee_pct,
+                "opened_at": moment,
+                "last_price": entry, "last_price_at": moment,
+                "price_source": quote.get("source"),
+                "realized_pnl": 0}
+            record["leveraged_btc"].append(pos)
+            self._score(state, key, record, 4)
+            self._audit(state, "btc_open", key,
+                        f"{pos['id']} {side} margin={margin_i} "
+                        f"leverage={lev} entry={entry}", moment)
+            rows, _ = self._btc_view(record, quote, "fresh")
+            view = next(r for r in rows
+                        if r["id"] == pos["id"])
+            return {"ok": True, "asset": "BTC", "side": side,
+                    "position": view, "margin": margin_i,
+                    "leverage": lev,
+                    "exposure": round(exposure, 2),
+                    "units": pos["units"],
+                    "entry_price": entry,
+                    "liquidation_price":
+                        pos["liquidation_price"],
+                    "fee": fee, "quote": quote,
+                    "liquidated": liquidated, "notify": notify,
+                    "balance": self._wallet(tenant, key)}
+        return self._run(tenant, op_id, moment, fn)
+
+    def btc_long(self, tenant: str, member: str, margin: int,
+                 leverage: float | None = None, *,
+                 now: float | None = None,
+                 op_id: str = "") -> dict[str, Any]:
+        return self.open_btc_position(
+            tenant, member, "long", margin, leverage,
+            now=now, op_id=op_id)
+
+    def btc_short(self, tenant: str, member: str, margin: int,
+                  leverage: float | None = None, *,
+                  now: float | None = None,
+                  op_id: str = "") -> dict[str, Any]:
+        return self.open_btc_position(
+            tenant, member, "short", margin, leverage,
+            now=now, op_id=op_id)
+
+    def close_btc_position(self, tenant: str, member: str,
+                           position_id: str = "", *,
+                           side: str = "",
+                           fraction: float = 1.0,
+                           now: float | None = None,
+                           op_id: str = "") -> dict[str, Any]:
+        """Close one position, whole or by ``fraction``
+        (0 < fraction <= 1).  Selector: position id, else the
+        member's only position, else their only position on
+        ``side``; ambiguity is a named refusal listing ids.
+        A crossed position liquidates whole instead."""
+        moment, quote, early = self._btc_gate(tenant, op_id, now)
+        if early is not None:
+            return early
+        try:
+            fraction = float(fraction)
+        except (TypeError, ValueError):
+            fraction = float("nan")
+
+        def fn(state, cfg, moment, base_op):
+            key, record = self._member(state, member)
+            if not math.isfinite(fraction) \
+                    or not 0 < fraction <= 1:
+                raise _Refuse("bad_fraction",
+                              fraction=fraction,
+                              detail="fraction is 0-1, e.g. "
+                                     "0.5 closes half")
+            rows = self._btc_positions_of(record)
+            if not rows:
+                raise _Refuse("no_btc_positions",
+                              detail="no open BTC position; "
+                                     "say long BTC <margin> "
+                                     "<leverage>x")
+            wanted_side = str(side or "").strip().lower()
+            if position_id:
+                pos = next((p for p in rows
+                            if p["id"] == position_id), None)
+                if pos is None:
+                    raise _Refuse(
+                        "unknown_btc_position",
+                        position_id=position_id,
+                        positions=[p["id"] for p in rows])
+            else:
+                pool = [p for p in rows
+                        if not wanted_side
+                        or p["side"] == wanted_side]
+                if not pool:
+                    raise _Refuse("no_btc_positions",
+                                  side=wanted_side)
+                if len(pool) > 1:
+                    raise _Refuse(
+                        "ambiguous_btc_position",
+                        positions=[p["id"] for p in pool],
+                        detail="name a position id, a side, "
+                               "or close BTC all")
+                pos = pool[0]
+            price = float(quote["price"])
+            liq = float(pos.get("liquidation_price") or 0)
+            crossed = liq > 0 and (
+                price <= liq if pos["side"] == "long"
+                else price >= liq)
+            if crossed:
+                out = self._settle_btc(
+                    tenant, key, record, cfg, state, pos, 1.0,
+                    price, moment,
+                    f"btc-liquidation:{pos['id']}",
+                    liquidated=True)
+                notify = [self._notify(
+                    key, "arena_btc_liquidation",
+                    f"💥 BTC {pos['side']} liquidated at "
+                    f"{price:g} (liquidation price {liq:g}); "
+                    f"payout {out['payout']}.",
+                    f"arena:btc-liquidation:{pos['id']}")]
+            else:
+                out = self._settle_btc(
+                    tenant, key, record, cfg, state, pos,
+                    fraction, price, moment,
+                    base_op + ":btc_close")
+                notify = []
+                self._score(state, key, record, 4)
+            if out["remaining"] is not None:
+                view_rows, _ = self._btc_view(
+                    record, quote, "fresh")
+                out["remaining"] = next(
+                    (r for r in view_rows
+                     if r["id"] == pos["id"]), out["remaining"])
+            return {"ok": True, **out, "quote": quote,
+                    "notify": notify,
+                    "balance": self._wallet(tenant, key)}
+        return self._run(tenant, op_id, moment, fn)
+
+    def close_all_btc_positions(
+            self, tenant: str, member: str, *,
+            side: str = "", now: float | None = None,
+            op_id: str = "") -> dict[str, Any]:
+        """Close every open BTC position (or one side) at one
+        fresh quote; crossed positions liquidate."""
+        moment, quote, early = self._btc_gate(tenant, op_id, now)
+        if early is not None:
+            return early
+
+        def fn(state, cfg, moment, base_op):
+            key, record = self._member(state, member)
+            wanted_side = str(side or "").strip().lower()
+            rows = [p for p in self._btc_positions_of(record)
+                    if not wanted_side
+                    or p["side"] == wanted_side]
+            if not rows:
+                raise _Refuse("no_btc_positions",
+                              side=wanted_side or None,
+                              detail="no open BTC position")
+            price = float(quote["price"])
+            # Cap preflight over the whole batch, mirroring
+            # the per-settle check: if a later position's
+            # profit would hit an exhausted daily cap, the
+            # refusal lands before ANY payout/close, so a
+            # refused close-all leaves money and every
+            # position unchanged (no partial settle).
+            room = self._cap_room(cfg, record, "market_gain",
+                                  moment)
+            if room is not None:
+                for pos in rows:
+                    liq = float(
+                        pos.get("liquidation_price") or 0)
+                    crossed = liq > 0 and (
+                        price <= liq
+                        if pos["side"] == "long"
+                        else price >= liq)
+                    if crossed:
+                        continue  # liquidations ride no cap
+                    realized = self._btc_settle_plan(
+                        pos, 1.0, price, cfg)["realized"]
+                    if realized > 0:
+                        if room <= 0:
+                            raise _Refuse(
+                                "daily_cap",
+                                category="market_gain",
+                                cap=(cfg.get("daily_caps")
+                                     or {}).get(
+                                         "market_gain"))
+                        room -= min(realized, room)
+            closed, notify = [], []
+            for pos in list(rows):
+                liq = float(pos.get("liquidation_price") or 0)
+                crossed = liq > 0 and (
+                    price <= liq if pos["side"] == "long"
+                    else price >= liq)
+                if crossed:
+                    out = self._settle_btc(
+                        tenant, key, record, cfg, state, pos,
+                        1.0, price, moment,
+                        f"btc-liquidation:{pos['id']}",
+                        liquidated=True)
+                    notify.append(self._notify(
+                        key, "arena_btc_liquidation",
+                        f"💥 BTC {pos['side']} liquidated at "
+                        f"{price:g} (liquidation price "
+                        f"{liq:g}); payout {out['payout']}.",
+                        f"arena:btc-liquidation:{pos['id']}"))
+                else:
+                    out = self._settle_btc(
+                        tenant, key, record, cfg, state, pos,
+                        1.0, price, moment,
+                        f"{base_op}:btc_close:{pos['id']}")
+                closed.append(out)
+            self._score(state, key, record, 4)
+            return {"ok": True, "asset": "BTC",
+                    "closed": closed, "count": len(closed),
+                    "payout": sum(c["payout"] for c in closed),
+                    "realized_pnl": sum(
+                        c["realized_pnl"] for c in closed),
+                    "close_fees": sum(
+                        c["close_fee"] for c in closed),
+                    "tax": sum(c["tax"] for c in closed),
+                    "quote": quote, "notify": notify,
+                    "balance": self._wallet(tenant, key)}
+        return self._run(tenant, op_id, moment, fn)
+
+    def btc_positions(self, tenant: str, member: str, *,
+                      now: float | None = None,
+                      op_id: str = "") -> dict[str, Any]:
+        """Open positions marked at a fresh quote, liquidating
+        any that crossed; on a stale/unavailable quote the
+        rows answer at last known prices with the status
+        named and nothing settles."""
+        moment = float(now if now is not None else time.time())
+        replay = self._receipt_replay(tenant, op_id)
+        if replay is not None:
+            return replay
+        quote, status = self._btc_quote_for_read(
+            tenant, member, moment)
+        if status == "no_positions":
+            return {"ok": True, "asset": "BTC", "positions": [],
+                    "count": 0, "margin": 0, "exposure": 0.0,
+                    "equity": 0.0, "unrealized_pnl": 0.0,
+                    "price_status": status, "liquidated": []}
+        if quote is None:
+            def read_fn(state, cfg, moment):
+                key, record = self._member(state, member)
+                rows, totals = self._btc_view(
+                    record, None, status)
+                return {"ok": True, "asset": "BTC",
+                        "positions": rows, "count": len(rows),
+                        **totals, "price_status": status,
+                        "liquidation_check": "not_run_" + status,
+                        "liquidated": []}
+            return self._read(tenant, moment, read_fn)
+
+        def fn(state, cfg, moment, base_op):
+            key, record = self._member(state, member)
+            liquidated, notify = self._sweep_btc_liquidations(
+                tenant, state, cfg, quote["price"], moment,
+                only_key=key)
+            self._btc_mark(record, quote, moment)
+            rows, totals = self._btc_view(record, quote, "fresh")
+            return {"ok": True, "asset": "BTC",
+                    "positions": rows, "count": len(rows),
+                    **totals, "price_status": "fresh",
+                    "quote": quote, "liquidated": liquidated,
+                    "notify": notify,
+                    "balance": self._wallet(tenant, key)}
+        return self._run(tenant, op_id, moment, fn)
+
+    def check_btc_liquidations(
+            self, tenant: str, member: str = "", *,
+            now: float | None = None,
+            op_id: str = "") -> dict[str, Any]:
+        """Tenant-wide (or one member's) liquidation sweep at
+        a fresh quote — the tick/scheduler hook.  Fresh gate
+        applies: no liquidation on a stale price."""
+        moment, quote, early = self._btc_gate(tenant, op_id, now)
+        if early is not None:
+            return early
+
+        def fn(state, cfg, moment, base_op):
+            only_key = ""
+            if member:
+                only_key, _ = self._member(state, member)
+            liquidated, notify = self._sweep_btc_liquidations(
+                tenant, state, cfg, quote["price"], moment,
+                only_key=only_key)
+            return {"ok": True, "asset": "BTC",
+                    "quote": quote, "liquidated": liquidated,
+                    "count": len(liquidated), "notify": notify}
+        return self._run(tenant, op_id, moment, fn)
 
     def buy_property(self, tenant: str, member: str,
                      property_id: str, *,

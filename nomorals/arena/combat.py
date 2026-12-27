@@ -256,7 +256,36 @@ _DEFAULT_CFG = {
     "price_scale": 1.0, "clash_cooldown_h": 3.0,
     "clash_protection_h": 6.0, "ring_hours": 24.0,
     "threat_hours": 6.0,
+    # tenant loot ceilings per settlement (sparks); 0 = uncapped
+    "clash_loot_cap": 10000, "crack_cap": 5000,
 }
+# Gear ceilings: a vest is worn, not warehoused; ammo is carried.
+_VEST_CHARGE_CAP = 30
+_AMMO_CAP_PER_TYPE = 500
+# Plain-word / benchmark-surface aliases -> canonical contract kind.
+# Devon names stay canonical in state, receipts and audit.
+_KIND_ALIASES = {
+    "militant": "mercenary", "militants": "mercenary",
+    "mercenaries": "mercenary", "merc": "mercenary",
+    "mercs": "mercenary", "guard": "bodyguard",
+    "guards": "bodyguard", "bodyguards": "bodyguard",
+    "armour": "vest", "armor": "vest", "vests": "vest",
+    "bullets": "ammo", "rounds": "ammo",
+    "cracker": "safecracker", "safecrackers": "safecracker",
+    "pmcs": "pmc",
+}
+
+
+def _canonical_kind(kind: Any) -> str:
+    raw = str(kind or "").strip().lower().replace("-", "_")
+    return _KIND_ALIASES.get(raw, raw)
+
+
+def _capped(amount: int, cap: Any) -> int:
+    """Apply a tenant ceiling; cap <= 0 means uncapped."""
+    ceiling = int(cap or 0)
+    return min(int(amount), ceiling) if ceiling > 0 else int(amount)
+
 
 
 def _empty_combat() -> dict[str, Any]:
@@ -328,9 +357,63 @@ class CombatDepartment:
             held = profile.get(kind)
             if held and float(held.get("until") or 0) <= now:
                 profile[kind] = None
-        vest = profile.get("vest")
-        if vest and int(vest.get("charges") or 0) <= 0:
+        if profile.get("vest"):
+            self._sync_vest(profile)
+
+    @staticmethod
+    def _vest_pools(vest: dict[str, Any] | None) -> dict[int, int]:
+        """Charges by the tier they were BOUGHT at.  Legacy vests
+        (single tier/charges, no pools) migrate as that tier.
+        Pooling is what stops the upgrade exploit: cheap tier-1
+        charges never become tier-3 absorb because one tier-3
+        vest was bought on top."""
+        if not vest:
+            return {}
+        pools: dict[int, int] = {}
+        raw = vest.get("pools")
+        if isinstance(raw, dict) and raw:
+            for tier, charges in raw.items():
+                try:
+                    tier_i, charges_i = int(tier), int(charges)
+                except (TypeError, ValueError):
+                    continue
+                if tier_i in CONTRACT_CATALOG["vest"] \
+                        and charges_i > 0:
+                    pools[tier_i] = pools.get(tier_i, 0) + charges_i
+        elif int(vest.get("charges") or 0) > 0:
+            tier_i = int(vest.get("tier") or 1)
+            if tier_i not in CONTRACT_CATALOG["vest"]:
+                tier_i = 1
+            pools[tier_i] = int(vest["charges"])
+        # stacking cap also trims legacy over-stacks, cheapest
+        # (lowest-absorb) charges first
+        excess = sum(pools.values()) - _VEST_CHARGE_CAP
+        for tier_i in sorted(pools):
+            if excess <= 0:
+                break
+            cut = min(pools[tier_i], excess)
+            pools[tier_i] -= cut
+            excess -= cut
+            if pools[tier_i] <= 0:
+                del pools[tier_i]
+        return pools
+
+    def _sync_vest(self, profile: dict[str, Any]) -> None:
+        """Rewrite profile["vest"] from its pools: total charges,
+        top live tier/absorb for display, pools for settlement.
+        No charges left = no vest."""
+        pools = self._vest_pools(profile.get("vest"))
+        if not pools:
             profile["vest"] = None
+            return
+        top = max(pools)
+        profile["vest"] = {
+            "tier": top,
+            "charges": sum(pools.values()),
+            "absorb_pct": CONTRACT_CATALOG["vest"][top][
+                "absorb_pct"],
+            "pools": {str(t): pools[t] for t in sorted(pools)},
+        }
 
     def _fresh_name(self, combat, tenant, seed, locale, kind):
         """Seeded name, novel against this tenant's history."""
@@ -418,15 +501,29 @@ class CombatDepartment:
         out = {"incoming": round(damage, 1), "vest_absorbed": 0.0,
                "bodyguard_absorbed": 0.0, "bodyguard_down": "",
                "hp_lost": 0.0, "downed": False}
+        if profile.get("vest"):
+            self._sync_vest(profile)
         vest = profile.get("vest")
         if vest and damage > 0 and int(vest["charges"]) > 0:
-            absorbed = damage * float(vest["absorb_pct"]) / 100.0
-            vest["charges"] = int(vest["charges"]) - 1
+            # best plate first, at the absorb that charge was
+            # bought with — never a pooled/upgraded rate
+            pools = self._vest_pools(vest)
+            tier_used = max(pools)
+            absorb_pct = CONTRACT_CATALOG["vest"][tier_used][
+                "absorb_pct"]
+            absorbed = damage * float(absorb_pct) / 100.0
+            pools[tier_used] -= 1
+            if pools[tier_used] <= 0:
+                del pools[tier_used]
+            vest["pools"] = {str(t): pools[t]
+                             for t in sorted(pools)}
+            vest["charges"] = sum(pools.values())
+            self._sync_vest(profile)
             out["vest_absorbed"] = round(absorbed, 1)
-            out["vest_charges_left"] = vest["charges"]
+            out["vest_tier_used"] = tier_used
+            out["vest_absorb_pct"] = absorb_pct
+            out["vest_charges_left"] = sum(pools.values())
             damage -= absorbed
-            if vest["charges"] <= 0:
-                profile["vest"] = None
         guards = profile.get("bodyguards") or []
         if guards and damage > 0:
             guard = max(guards,
@@ -531,6 +628,13 @@ class CombatDepartment:
                     clean[key] = bool(value)
                 elif key == "boss_max_team":
                     clean[key] = max(1, min(50, int(value)))
+                elif key in ("clash_loot_cap", "crack_cap"):
+                    # sparks per settlement; 0 lifts the ceiling
+                    cap = int(value)
+                    if not 0 <= cap <= 10_000_000:
+                        raise _Refuse("bad_combat_config",
+                                      key=key, value=value)
+                    clean[key] = cap
                 else:
                     number = float(value)
                     if not 0 < number <= 100:
@@ -555,11 +659,128 @@ class CombatDepartment:
                      "price_today": self._price(market, kind,
                                                  tier)}
                     for tier, spec in sorted(tiers.items())]
+            world = (cfg.get("theme") or {}).get(
+                "world_name", "The Arena")
             return {"ok": True, "market": market, "offers": offers,
+                    "title": f"🛡️ {world} Armoury",
+                    "world": world,
                     "troop_price": dict(_TROOP_PRICE),
+                    "troop_price_today": {
+                        side: max(1, int(round(
+                            price * market["drift"]["mercenary"]
+                            * market["price_scale"])))
+                        for side, price in _TROOP_PRICE.items()},
+                    "caps": self._caps(ccfg),
                     "stances": sorted(_STANCES),
                     "currency": cfg["currency"]}
         return self.arena._read(tenant, now, fn)
+
+    @staticmethod
+    def _caps(ccfg: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "vest_charges": _VEST_CHARGE_CAP,
+            "ammo_per_type": _AMMO_CAP_PER_TYPE,
+            "troops_per_side": _TROOP_MAX,
+            "clash_loot_cap": int(ccfg.get("clash_loot_cap") or 0),
+            "crack_cap": int(ccfg.get("crack_cap") or 0),
+        }
+
+    def _expiry(self, profile, now):
+        """Every timed contract the member holds, soonest first,
+        with seconds/days left — the armoury/loadout expiry read.
+        Vest/ammo are charge/round stock, not timed, so they ride
+        as stock entries with their caps."""
+        entries = []
+        for kind in ("bodyguards", "mercenaries"):
+            for person in profile.get(kind) or []:
+                until = float(person.get("until") or 0)
+                entries.append({
+                    "kind": kind[:-1], "name": person.get("name"),
+                    "tier": person.get("tier"), "until": until,
+                    "seconds_left": max(0, int(until - now)),
+                    "days_left": round(
+                        max(0.0, until - now) / 86400, 2)})
+        for kind in ("pmc", "safecracker"):
+            held = profile.get(kind)
+            if held:
+                until = float(held.get("until") or 0)
+                entries.append({
+                    "kind": kind,
+                    "name": held.get("firm") or held.get("name"),
+                    "tier": held.get("tier",
+                                     held.get("level")),
+                    "until": until,
+                    "seconds_left": max(0, int(until - now)),
+                    "days_left": round(
+                        max(0.0, until - now) / 86400, 2)})
+        entries.sort(key=lambda e: e["until"])
+        return entries
+
+    def armoury(self, tenant, member, *, now=None):
+        """The armoury read: today's prices for every contract
+        tier + troops, the member's ATK/DEF and full loadout,
+        contract expiry, vest/ammo stock and every cap that
+        binds a purchase or a loot settlement.  Pure read."""
+        def fn(state, cfg, moment):
+            combat = self._combat(state)
+            ccfg = self._cfg(combat)
+            key, _record, profile = self._member(
+                state, combat, member, moment)
+            market = self._market(tenant, cfg, ccfg, moment)
+            offers = {}
+            for kind, tiers in CONTRACT_CATALOG.items():
+                unit = ("per_day" if kind in (
+                            "bodyguard", "mercenary", "pmc",
+                            "safecracker")
+                        else "per_pack" if kind == "ammo"
+                        else "per_unit")
+                offers[kind] = [
+                    {"tier": tier, **spec, "unit": unit,
+                     "price_today": self._price(market, kind,
+                                                 tier)}
+                    for tier, spec in sorted(tiers.items())]
+            world = (cfg.get("theme") or {}).get(
+                "world_name", "The Arena")
+            loadout = self._loadout(profile, moment)
+            ammo = dict(profile.get("ammo") or {})
+            return {
+                "ok": True, "member": key,
+                "title": f"🛡️ {world} Armoury", "world": world,
+                "currency": cfg["currency"], "market": market,
+                "offers": offers,
+                "troop_price": dict(_TROOP_PRICE),
+                "troop_price_today": {
+                    side: max(1, int(round(
+                        price * market["drift"]["mercenary"]
+                        * market["price_scale"])))
+                    for side, price in _TROOP_PRICE.items()},
+                "attack_power": loadout["attack_power"],
+                "defense_power": loadout["defense_power"],
+                "atk": loadout["attack_power"],
+                "def": loadout["defense_power"],
+                "loadout": loadout,
+                "expiry": self._expiry(profile, moment),
+                "vest_stock": {
+                    "vest": copy.deepcopy(profile.get("vest")),
+                    "charges": int((profile.get("vest") or {})
+                                   .get("charges") or 0),
+                    "cap": _VEST_CHARGE_CAP},
+                "ammo_stock": {
+                    "ammo": ammo, "cap_per_type":
+                    _AMMO_CAP_PER_TYPE,
+                    "room": {t: max(0, _AMMO_CAP_PER_TYPE
+                                    - int(ammo.get(t) or 0))
+                             for t in ("standard", "ap",
+                                       "incendiary")}},
+                "caps": self._caps(ccfg),
+                "combat_config": ccfg,
+                "stances": sorted(_STANCES),
+            }
+        return self.arena._read(tenant, now, fn)
+
+    #: Spelling alias; Devon surface name stays "armoury".
+    def armory(self, tenant, member, *, now=None):
+        return self.armoury(tenant, member, now=now)
 
     def _loadout(self, profile, now):
         return {
@@ -579,6 +800,7 @@ class CombatDepartment:
             "defense": dict(profile.get("defense") or {}),
             "attack_power": self.attack_power(profile),
             "defense_power": self.defense_power(profile),
+            "expiry": self._expiry(profile, now),
             "stats": dict(profile.get("stats") or {}),
         }
 
@@ -619,7 +841,7 @@ class CombatDepartment:
         """Hire/buy one contract at today's seeded market price.
         Personnel and firms are generated named individuals;
         re-hiring extends/replaces sensibly, never silently."""
-        kind = str(kind or "").strip().lower()
+        kind = _canonical_kind(kind)
         tier = int(tier)
         qty = max(1, min(20, int(qty)))
         days = max(1, min(30, int(days)))
@@ -639,8 +861,46 @@ class CombatDepartment:
                 state, combat, member, moment)
             self.arena._require_free(record, moment)
             market = self._market(tenant, cfg, ccfg, moment)
-            price = self._price(market, kind, tier, qty, days)
+            # PMC/safecracker rehire keeps the held tier/level
+            # (never downgrades), so it is PRICED at that kept
+            # tier too — asking for tier 1 while a live tier-2
+            # firm/cracker extends must not buy tier-2 cover
+            # at the tier-1 rate.  Expired contracts were
+            # pruned by _refresh, so a fresh hire prices at
+            # the requested tier.
+            price_tier = tier
+            if kind in ("pmc", "safecracker"):
+                held = profile.get(kind)
+                if held:
+                    kept = int(held.get(
+                        "tier" if kind == "pmc" else "level")
+                        or 0)
+                    price_tier = max(
+                        tier, min(kept,
+                                  max(CONTRACT_CATALOG[kind])))
+            price = self._price(market, kind, price_tier,
+                                qty, days)
             spec = CONTRACT_CATALOG[kind][tier]
+            if kind == "vest":
+                held = int((profile.get("vest") or {})
+                           .get("charges") or 0)
+                adding = int(spec["charges"]) * qty
+                if held + adding > _VEST_CHARGE_CAP:
+                    raise _Refuse(
+                        "vest_cap", held=held, adding=adding,
+                        max=_VEST_CHARGE_CAP,
+                        detail="vest charge cap; spend charges "
+                               "before stacking more")
+            if kind == "ammo":
+                held = int((profile.get("ammo") or {}).get(
+                    spec["ammo_type"]) or 0)
+                adding = int(spec["rounds"]) * qty
+                if held + adding > _AMMO_CAP_PER_TYPE:
+                    raise _Refuse(
+                        "ammo_cap", ammo_type=spec["ammo_type"],
+                        held=held, adding=adding,
+                        max=_AMMO_CAP_PER_TYPE,
+                        detail="ammo cap per type reached")
             if price > self.arena._wallet(tenant, key):
                 raise _Refuse("funds", price=price,
                               wallet=self.arena._wallet(
@@ -650,8 +910,9 @@ class CombatDepartment:
                 base_op + f":contract:{kind}", dirty_first=False,
                 clean_only=True)
             locale = cfg.get("locale", "en")
-            bought: dict[str, Any] = {"kind": kind, "tier": tier,
-                                      "price": price}
+            bought: dict[str, Any] = {
+                "kind": kind, "tier": price_tier,
+                "requested_tier": tier, "price": price}
             if kind in ("bodyguard", "mercenary"):
                 store = "bodyguards" if kind == "bodyguard" \
                     else "mercenaries"
@@ -676,18 +937,16 @@ class CombatDepartment:
                     people.append(copy.deepcopy(person))
                 bought["people"] = people
             elif kind == "vest":
-                vest = profile.get("vest") or {
-                    "tier": tier, "charges": 0,
-                    "absorb_pct": spec["absorb_pct"]}
-                vest["tier"] = max(int(vest.get("tier") or 0),
-                                   tier)
-                vest["absorb_pct"] = max(
-                    int(vest.get("absorb_pct") or 0),
-                    int(spec["absorb_pct"]))
-                vest["charges"] = int(vest.get("charges") or 0) \
+                # charges pool at the tier bought; a later tier
+                # never upgrades earlier charges (no exploit)
+                pools = self._vest_pools(profile.get("vest"))
+                pools[tier] = pools.get(tier, 0) \
                     + int(spec["charges"]) * qty
-                profile["vest"] = vest
-                bought["vest"] = copy.deepcopy(vest)
+                profile["vest"] = {
+                    "pools": {str(t): pools[t]
+                              for t in sorted(pools)}}
+                self._sync_vest(profile)
+                bought["vest"] = copy.deepcopy(profile["vest"])
             elif kind == "ammo":
                 ammo_type = spec["ammo_type"]
                 profile["ammo"][ammo_type] = int(
@@ -696,38 +955,60 @@ class CombatDepartment:
                 bought["ammo"] = dict(profile["ammo"])
                 bought["ammo_type"] = ammo_type
             elif kind == "pmc":
-                n = self._counter(combat, "pmc")
-                firm = self._fresh_name(combat, tenant,
-                                        f"pmc-{n}", locale,
-                                        "firm")
                 held = profile.get("pmc")
-                base_until = max(
-                    moment,
-                    float((held or {}).get("until") or 0)) \
-                    if held and held.get("firm") == firm \
-                    else moment
+                if held:
+                    # rehire EXTENDS the live contract: same
+                    # firm, remaining days kept, tier only ever
+                    # upgrades — never a silent reset/replace
+                    firm = held.get("firm")
+                    tier_out = max(int(held.get("tier") or 0),
+                                   tier)
+                    spec_out = CONTRACT_CATALOG["pmc"][tier_out]
+                    base_until = max(
+                        moment, float(held.get("until") or 0))
+                else:
+                    n = self._counter(combat, "pmc")
+                    firm = self._fresh_name(
+                        combat, tenant, f"pmc-{n}", locale, "firm")
+                    tier_out, spec_out = tier, spec
+                    base_until = moment
                 profile["pmc"] = {
-                    "firm": firm, "tier": tier,
-                    "mult": spec["mult"], "troops": spec["troops"],
+                    "firm": firm, "tier": tier_out,
+                    "mult": spec_out["mult"],
+                    "troops": spec_out["troops"],
                     "until": base_until + days * 86400}
                 bought["pmc"] = copy.deepcopy(profile["pmc"])
+                bought["rehired"] = bool(held)
+                bought["extended_days"] = days if held else 0
             elif kind == "safecracker":
-                n = self._counter(combat, "safecracker")
-                name = self._fresh_name(
-                    combat, tenant, f"safecracker-{n}", locale,
-                    "person")
-                held = profile.get("safecracker") or {}
+                held = profile.get("safecracker")
+                if held:
+                    # rehire extends the same cracker: name, xp
+                    # and remaining days survive; level upgrades
+                    name = held.get("name")
+                    base_until = max(
+                        moment, float(held.get("until") or 0))
+                else:
+                    n = self._counter(combat, "safecracker")
+                    name = self._fresh_name(
+                        combat, tenant, f"safecracker-{n}",
+                        locale, "person")
+                    base_until = moment
                 profile["safecracker"] = {
                     "name": name,
-                    "level": max(int(held.get("level") or 0),
-                                 int(spec["level"])),
-                    "xp": int(held.get("xp") or 0),
-                    "until": moment + days * 86400}
+                    "level": max(
+                        int((held or {}).get("level") or 0),
+                        int(spec["level"])),
+                    "xp": int((held or {}).get("xp") or 0),
+                    "until": base_until + days * 86400}
                 bought["safecracker"] = copy.deepcopy(
                     profile["safecracker"])
+                bought["rehired"] = bool(held)
+                bought["extended_days"] = days if held else 0
             self.arena._audit(
                 state, "combat_contract", key,
-                f"kind={kind} tier={tier} qty={qty} days={days} "
+                f"kind={kind} tier={price_tier} "
+                f"requested_tier={tier} qty={qty} days={days} "
                 f"price={price}", moment)
             return {"ok": True, **bought, "market_day":
                     market["day"],
@@ -1220,7 +1501,8 @@ class CombatDepartment:
                         cfg["rob"]["shield_pct"]) / 100.0
                 if (dprof.get("defense") or {}).get("armed"):
                     loot_pct *= stance["loot_mult"]
-                loot = int(wallet * loot_pct / 100)
+                loot = _capped(int(wallet * loot_pct / 100),
+                               ccfg.get("clash_loot_cap"))
                 if loot > 0:
                     self.arena._transfer(
                         tenant, dkey, drec, akey, loot, moment,
@@ -1236,8 +1518,9 @@ class CombatDepartment:
                     if dprof.get("pmc"):
                         crack_odds *= 0.55
                     if roll.random() < crack_odds:
-                        cracked = int(bank * roll.uniform(
-                            0.05, 0.10 + 0.05 * level))
+                        cracked = _capped(int(bank * roll.uniform(
+                            0.05, 0.10 + 0.05 * level)),
+                            ccfg.get("crack_cap"))
                         if cracked > 0 and \
                                 self.arena.economy.bank_withdraw(
                                     tenant, dkey, cracked,
@@ -1282,6 +1565,9 @@ class CombatDepartment:
                 "troops_committed": committed,
                 "ammo_used": ammo_used, "loot": loot,
                 "bank_cracked": cracked, "losses": losses,
+                "clash_loot_cap": int(
+                    ccfg.get("clash_loot_cap") or 0),
+                "crack_cap": int(ccfg.get("crack_cap") or 0),
                 "heat": heat, "revenge": revenge,
                 "attacker_loadout": self._loadout(aprof, moment),
                 "notify": [self.arena._notify(
@@ -1738,7 +2024,9 @@ class CombatDepartment:
             if threat.get("safecracker") and bank > 0:
                 crack_odds = 0.45 if not dprof.get("pmc") else 0.2
                 if roll.random() < crack_odds:
-                    cracked = int(bank * roll.uniform(0.04, 0.12))
+                    cracked = _capped(
+                        int(bank * roll.uniform(0.04, 0.12)),
+                        self._cfg(combat).get("crack_cap"))
             total = loot + cracked
             if cracked > 0 and not \
                     self.arena.economy.bank_withdraw(
@@ -2050,8 +2338,11 @@ ArenaCombat = CombatDepartment
 
 
 # ── buttons: declared menu model + dispatch ──────────────────────
-def _a(action_id, label, command, phase="any", hint=""):
-    return MenuAction(action_id, label, command, phase, hint)
+def _a(action_id, label, command, phase="any", hint="",
+       args=()):
+    # args ride the tap itself (e.g. the tier a hire button buys)
+    return MenuAction(action_id, label, command, phase, hint,
+                      tuple(args))
 
 
 COMBAT_MENUS: dict[str, dict[str, Any]] = {
@@ -2064,6 +2355,7 @@ COMBAT_MENUS: dict[str, dict[str, Any]] = {
         _a("combat_ring_menu", "🕵️ Scammer ring", "arena_ring"),
         _a("combat_defense_menu", "🛡️ Heist defence",
            "arena_defense"),
+        _a("combat_armoury", "🛡️ Armoury", "arena_armoury"),
         _a("combat_status", "🎖️ My loadout", "arena_combat"),
     ]},
     "combat_boss_menu": {"title": "👹 Boss raid", "actions": [
@@ -2082,18 +2374,23 @@ COMBAT_MENUS: dict[str, dict[str, Any]] = {
     "combat_contracts_menu": {"title": "📜 Contracts",
                               "actions": [
         _a("combat_hire_bodyguard", "Hire bodyguard",
-           "arena_contracts"),
+           "arena_contracts", args=("1",)),
         _a("combat_hire_mercenary", "Hire mercenary",
-           "arena_contracts"),
-        _a("combat_buy_vest", "Buy vest", "arena_contracts"),
-        _a("combat_buy_ammo", "Buy ammo", "arena_contracts"),
-        _a("combat_hire_pmc", "Hire PMC", "arena_contracts"),
+           "arena_contracts", args=("1",)),
+        _a("combat_buy_vest", "Buy vest", "arena_contracts",
+           args=("1",)),
+        _a("combat_buy_ammo", "Buy ammo", "arena_contracts",
+           args=("1",)),
+        _a("combat_hire_pmc", "Hire PMC", "arena_contracts",
+           args=("1",)),
         _a("combat_hire_safecracker", "Hire safecracker",
-           "arena_contracts"),
+           "arena_contracts", args=("1",)),
         _a("combat_recruit_atk", "Recruit attack troops",
            "arena_troops"),
         _a("combat_recruit_def", "Recruit defence troops",
            "arena_troops"),
+        _a("combat_armoury", "🛡️ Armoury prices",
+           "arena_armoury"),
         _a("combat_home", "⬅ Back", "arena_combat"),
     ]},
     "combat_clash_menu": {"title": "⚔️ Citizen clash",
@@ -2150,6 +2447,18 @@ COMBAT_COMMAND_INTENTS: tuple[dict[str, Any], ...] = (
      "phase": "any", "menu": "combat_contracts_menu",
      "blurb": "Hire bodyguards/mercenaries/PMC/safecracker, "
               "buy vest/ammo"},
+    {"name": "arena_armoury",
+     "aliases": ["armoury", "armory"],
+     "args": "", "phase": "any",
+     "menu": "combat_contracts_menu",
+     "blurb": "Armoury: today's prices, ATK/DEF loadout, "
+              "expiry, vest/ammo stock and caps"},
+    {"name": "arena_hire", "aliases": ["hire", "militant"],
+     "args": "[bodyguard|mercenary|militant|vest|ammo|pmc|"
+             "safecracker] [tier] [qty] [days]",
+     "phase": "any", "menu": "combat_contracts_menu",
+     "blurb": "Hire/buy a contract (militant = mercenary); "
+              "no kind opens the contracts menu"},
     {"name": "arena_troops", "aliases": ["troops"],
      "args": "<atk|def> <count>", "phase": "any",
      "menu": "combat_contracts_menu",
@@ -2176,11 +2485,11 @@ COMBAT_COMMAND_INTENTS: tuple[dict[str, Any], ...] = (
 
 
 def build_combat_menu(menu_id: str = "combat_home",
-                      body: str = "") -> Menu:
+                      body: str = "", title: str = "") -> Menu:
     spec = COMBAT_MENUS.get(menu_id) or COMBAT_MENUS["combat_home"]
     return Menu(id=menu_id if menu_id in COMBAT_MENUS
                 else "combat_home",
-                title=spec["title"], body=body,
+                title=title or spec["title"], body=body,
                 actions=list(spec["actions"]))
 
 
@@ -2216,9 +2525,10 @@ def combat_menu_reply(text: Any, menu: Menu) -> str | None:
     return None
 
 
-def _menu_result(menu_id: str, body: str = "") -> dict[str, Any]:
-    menu = build_combat_menu(menu_id, body)
-    return {"ok": True, "menu_id": menu.id,
+def _menu_result(menu_id: str, body: str = "",
+                 title: str = "") -> dict[str, Any]:
+    menu = build_combat_menu(menu_id, body, title=title)
+    return {"ok": True, "menu_id": menu.id, "title": menu.title,
             "text": render_numbered(menu),
             "whatsapp": render_whatsapp(menu),
             "telegram": render_telegram(menu)}
@@ -2234,10 +2544,26 @@ def dispatch_combat(dept: CombatDepartment, tenant: str,
     leaf actions run for real through the department (exactly-
     once on ``op_id``) and carry the follow-up menu."""
     args = [str(a) for a in (args or [])]
-    action = str(action or "").strip().lower()
+    action = str(action or "").strip().lower().lstrip("/")
     action = re.sub(r"^arena:", "", action)
+    # tenant theme rides the menu title (world name is the
+    # tenant's own label; combat verbs stay Devon-named)
+    world = ""
+    try:
+        cfg = dept.arena.config(tenant, now=now)["config"]
+        world = (cfg.get("theme") or {}).get("world_name", "")
+    except Exception:
+        world = ""
+
+    def themed(menu_id: str) -> dict[str, Any]:
+        spec = COMBAT_MENUS.get(menu_id) or {}
+        title = spec.get("title", "")
+        if world and world not in title:
+            title = f"{title} · {world}"
+        return _menu_result(menu_id, title=title)
+
     if action in COMBAT_MENUS:
-        return _menu_result(action)
+        return themed(action)
     def _int(idx, default):
         try:
             return int(args[idx])
@@ -2245,7 +2571,52 @@ def dispatch_combat(dept: CombatDepartment, tenant: str,
             return default
     leaf: Callable[[], dict[str, Any]] | None = None
     follow = "combat_home"
-    if action == "combat_status":
+    # plain-word aliases at dispatch level: armoury read,
+    # hire <kind> [tier] [qty] [days], militant (= mercenary),
+    # bare kind words, and tier-suffix buttons
+    # (combat_buy_vest_2 buys tier 2 when no arg overrides)
+    tier_suffix = None
+    m = re.fullmatch(
+        r"combat_(?:hire|buy)_([a-z]+)(?:_([123]))?", action)
+    if action in ("armoury", "armory", "arena_armoury",
+                  "arena_armory", "combat_armoury",
+                  "combat_armory"):
+        follow = "combat_contracts_menu"
+        leaf = lambda: dept.armoury(tenant, member, now=now)
+    elif action in ("militant", "militants", "arena_militant",
+                    "combat_militant", "hire_militant",
+                    "combat_hire_militant"):
+        follow = "combat_contracts_menu"
+        leaf = lambda: dept.buy_contract(
+            tenant, member, "mercenary", _int(0, 1),
+            qty=_int(1, 1), days=_int(2, 7), now=now,
+            op_id=op_id)
+    elif action in ("hire", "arena_hire", "contracts",
+                    "arena_contracts", "combat_contracts"):
+        follow = "combat_contracts_menu"
+        if args and _canonical_kind(args[0]) in CONTRACT_CATALOG:
+            kind = _canonical_kind(args[0])
+            leaf = lambda: dept.buy_contract(
+                tenant, member, kind,
+                _int(1, 1), qty=_int(2, 1), days=_int(3, 7),
+                now=now, op_id=op_id)
+        else:
+            return themed(follow)
+    elif _canonical_kind(action) in CONTRACT_CATALOG:
+        follow = "combat_contracts_menu"
+        kind = _canonical_kind(action)
+        leaf = lambda: dept.buy_contract(
+            tenant, member, kind, _int(0, 1), qty=_int(1, 1),
+            days=_int(2, 7), now=now, op_id=op_id)
+    elif m and _canonical_kind(m.group(1)) in CONTRACT_CATALOG:
+        follow = "combat_contracts_menu"
+        kind = _canonical_kind(m.group(1))
+        tier_suffix = int(m.group(2)) if m.group(2) else None
+        leaf = lambda: dept.buy_contract(
+            tenant, member, kind,
+            _int(0, tier_suffix or 1), qty=_int(1, 1),
+            days=_int(2, 7), now=now, op_id=op_id)
+    elif action == "combat_status":
         leaf = lambda: dept.status(tenant, member, now=now)
     elif action == "combat_boss_spawn":
         follow = "combat_boss_menu"
@@ -2268,13 +2639,6 @@ def dispatch_combat(dept: CombatDepartment, tenant: str,
         leaf = lambda: dept.strike_boss(
             tenant, member, style=style, ammo_type=ammo,
             now=now, op_id=op_id)
-    elif action.startswith("combat_hire_") or \
-            action.startswith("combat_buy_"):
-        follow = "combat_contracts_menu"
-        kind = action.rsplit("_", 1)[1]
-        leaf = lambda: dept.buy_contract(
-            tenant, member, kind, _int(0, 1), qty=_int(1, 1),
-            days=_int(2, 7), now=now, op_id=op_id)
     elif action in ("combat_recruit_atk",
                     "combat_recruit_def"):
         follow = "combat_contracts_menu"
@@ -2287,7 +2651,7 @@ def dispatch_combat(dept: CombatDepartment, tenant: str,
         if not args:
             return {"ok": False, "reason": "needs_target",
                     "detail": "clash needs a citizen member id",
-                    **_menu_result(follow)}
+                    **themed(follow)}
         target = args[0]
         troops = _int(1, -1)
         leaf = lambda: dept.clash(
@@ -2321,8 +2685,9 @@ def dispatch_combat(dept: CombatDepartment, tenant: str,
                 "action": action,
                 "actions": sorted(
                     {a.id for spec in COMBAT_MENUS.values()
-                     for a in spec["actions"]})}
+                     for a in spec["actions"]}
+                    | {"armoury", "hire", "militant"})}
     result = leaf()
     result = dict(result)
-    result.setdefault("menu", _menu_result(follow))
+    result.setdefault("menu", themed(follow))
     return result
