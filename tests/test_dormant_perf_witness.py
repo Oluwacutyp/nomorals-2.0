@@ -218,7 +218,9 @@ def test_witness_record_write_external_only(tmp_path):
         (ext / "w2.json").write_text('{"x":1}\n')
         diff = reg.write_purge_witness(
             str(ext / "w2.json"), attestor="operator")
-        assert diff["error"] == "witness_exists_different"
+        assert diff["error"] == "purge_witness_malformed"
+        assert diff["supersede_door"] == \
+            "supersede_malformed_purge_witness"
         reg.close()
     finally:
         os.environ.pop(ENV, None)

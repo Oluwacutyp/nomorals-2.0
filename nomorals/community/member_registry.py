@@ -229,29 +229,52 @@ def _parse_witness(raw):
 
 
 def _read_witness_file(path):
-    """(record_or_None, present_bool).  Bounded, nofollow."""
+    """(record_or_None, present_bool).  Bounded, nofollow,
+    read-to-EOF loop (a short read must never misclassify
+    a valid witness as malformed).  Absent only on
+    ENOENT/ENOTDIR; unreadable/non-regular/symlink is
+    present-malformed, never absent."""
     try:
         fd = os.open(path, os.O_RDONLY
+                     | getattr(os, "O_NOFOLLOW", 0)
                      | getattr(os, "O_NONBLOCK", 0))
-    except OSError:
+    except FileNotFoundError:
         return None, False
+    except NotADirectoryError:
+        return None, False
+    except OSError:
+        return None, True
     try:
         import stat as _stat
         if not _stat.S_ISREG(os.fstat(fd).st_mode):
             return None, True
-        data = os.read(fd, 65537)
+        chunks = []
+        total = 0
+        while total <= 65536:
+            chunk = os.read(fd, 65537 - total)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        data = b"".join(chunks)
     except OSError:
         return None, True
     finally:
         os.close(fd)
     if len(data) > 65536:
         return None, True
-    return _parse_witness(
-        data.decode("utf-8", "ignore")), True
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None, True
+    return _parse_witness(text), True
 
 
 _LINEAGE_KINDS = {"mint", "fork", "repair", "adopt",
-                  "origin_unknown"}
+                  "origin_unknown", "checkpoint"}
+_LINEAGE_CAP = 32
+_LINEAGE_COMPACTION_SCHEMA = \
+    "nomorals-store-lineage-compaction/1"
 
 
 def _parse_lineage(raw):
@@ -261,12 +284,22 @@ def _parse_lineage(raw):
     rotate-back) refuse.  Lineage is naming evidence,
     not authentication: a DB writer can forge it, which
     is why fork/repair are attested doors."""
+    if not isinstance(raw, str) \
+            or len(raw.encode("utf-8", "ignore")) > 65536:
+        return None
+    def _no_dupes(pairs):
+        obj = {}
+        for k, v in pairs:
+            if k in obj:
+                raise ValueError("duplicate key")
+            obj[k] = v
+        return obj
     try:
-        rec = json.loads(raw)
+        rec = json.loads(raw, object_pairs_hook=_no_dupes)
     except (TypeError, ValueError):
         return None
     if not isinstance(rec, list) or not rec \
-            or len(rec) > 32:
+            or len(rec) > _LINEAGE_CAP:
         return None
     seen = set()
     prev = None
@@ -291,8 +324,16 @@ def _parse_lineage(raw):
             return None
         if e.get("kind") not in _LINEAGE_KINDS:
             return None
-        if e["kind"] in ("mint", "origin_unknown") \
+        if e["kind"] in ("mint", "origin_unknown",
+                         "checkpoint") \
                 and parent != "":
+            return None
+        if e["kind"] == "checkpoint" and prev is not None:
+            # A checkpoint is only ever the head: it folds
+            # a prefix, it is not a mid-chain event.
+            return None
+        if e["kind"] == "checkpoint" and e.get("by") \
+                not in ("operator", "owner-confirmed"):
             return None
         if e["kind"] == "fork" and parent == "":
             return None
@@ -320,6 +361,228 @@ def _value_hash(v) -> str:
     return hashlib.sha256(
         str(v).encode("utf-8", "surrogatepass")
     ).hexdigest()
+
+
+def _store_id_fp(store_id) -> str:
+    return _value_hash(str(store_id or ""))[:16]
+
+
+def _parse_lineage_compaction(raw):
+    """Strict cumulative compaction record; None malformed.
+
+    Compaction folds a lineage prefix into one checkpoint
+    entry.  The folded ids leave the chain, so this record
+    keeps their fingerprints (duplicate/cycle refusal must
+    survive compaction) plus a hash of the exact folded
+    prefix (evidence binding, not authentication: unkeyed,
+    a DB writer can forge it — compaction is attested)."""
+    try:
+        rec = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(rec, dict) or set(rec) != {
+            "schema", "compactions", "total_folded",
+            "compacted_id_fps", "last_prefix_hash",
+            "last_through_fp", "origin_kind",
+            "prev_record_hash", "at", "by"}:
+        return None
+    if rec.get("schema") != _LINEAGE_COMPACTION_SCHEMA:
+        return None
+    for k in ("compactions", "total_folded"):
+        if isinstance(rec.get(k), bool) or not isinstance(
+                rec.get(k), int) or rec[k] < 1:
+            return None
+    fps = rec.get("compacted_id_fps")
+    if not isinstance(fps, list) or not fps \
+            or len(fps) > 8192 \
+            or not all(_fp_ok(v) for v in fps) \
+            or fps != sorted(set(fps)):
+        return None
+    for k in ("last_prefix_hash",):
+        v = rec.get(k)
+        if not isinstance(v, str) or len(v) != 64 \
+                or not all(c in "0123456789abcdef"
+                           for c in v):
+            return None
+    if not _fp_ok(rec.get("last_through_fp")):
+        return None
+    at = rec.get("at")
+    if isinstance(at, bool) or not isinstance(
+            at, (int, float)) or at != at \
+            or not 0 <= at <= 253402300799:
+        return None
+    if rec.get("by") not in ("operator",
+                             "owner-confirmed"):
+        return None
+    if rec.get("origin_kind") not in _LINEAGE_KINDS:
+        return None
+    prev = rec.get("prev_record_hash")
+    if not isinstance(prev, str) or (
+            prev and (len(prev) != 64 or not all(
+                c in "0123456789abcdef" for c in prev))):
+        return None
+    return rec
+
+
+_WITNESS_TEMP_RE = re.compile(
+    r"^\.witness-([0-9a-f]{16})"
+    r"(?:-([0-9a-f]{16}))?\.tmp$")
+
+
+def _witness_temp_residue(parent, now, target_fp=""):
+    """Name witness publish-temp residue in a directory.
+
+    A crash between temp create and link/replace leaves a
+    .witness-*.tmp behind.  Residue is NAMED, never auto-
+    deleted: a young temp may be a live writer on this or
+    a shared host, and deleting it would break the atomic
+    publish it belongs to.  Bounded scan, lstat only (a
+    symlinked residue is counted, never followed)."""
+    out = {"count": 0, "stale_count": 0,
+           "oldest_age_s": None, "scan_truncated": False,
+           "owed": ""}
+    try:
+        names = os.listdir(str(parent))
+    except OSError:
+        out["owed"] = "witness_temp_residue_unscannable"
+        return out
+    if len(names) > 4096:
+        out["scan_truncated"] = True
+        names = names[:4096]
+    ages = []
+    legacy = 0
+    for name in names:
+        m = _WITNESS_TEMP_RE.match(name)
+        if not m:
+            continue
+        if target_fp and m.group(2) is None:
+            # Legacy unattributable residue: counted
+            # separately, never scoped to this target.
+            legacy += 1
+            continue
+        if target_fp and m.group(1) != target_fp:
+            continue
+        try:
+            st = os.lstat(os.path.join(str(parent), name))
+        except OSError:
+            continue
+        ages.append(max(0.0, now - st.st_mtime))
+    out["count"] = len(ages)
+    out["legacy_unattributed_count"] = legacy
+    if ages:
+        out["oldest_age_s"] = round(max(ages), 3)
+        out["stale_count"] = sum(
+            1 for a in ages if a > 3600)
+        out["owed"] = (
+            "witness_temp_residue_stale"
+            if out["stale_count"] else
+            "witness_temp_residue_recent")
+    return out
+
+
+def _malformed_witness_info(path):
+    """(info_or_None, present).  Hash/size of a witness
+    file that does NOT parse, bounded and nofollow; a
+    parseable file returns info=None with present=True so
+    the malformed-supersede door can refuse it by name
+    (valid evidence goes through the bound supersede)."""
+    rec, present = _read_witness_file(path)
+    if not present or rec is not None:
+        return None, present
+    try:
+        fd = os.open(path, os.O_RDONLY
+                     | getattr(os, "O_NOFOLLOW", 0)
+                     | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        return None, True
+    try:
+        import stat as _stat
+        st = os.fstat(fd)
+        if not _stat.S_ISREG(st.st_mode):
+            return {"error": "witness_not_regular_file",
+                    "size": int(st.st_size)}, True
+        if st.st_size > 1048576:
+            return {"error": "witness_malformed_too_large",
+                    "size": int(st.st_size)}, True
+        h = hashlib.sha256()
+        size = 0
+        retained = bytearray()
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            size += len(chunk)
+            if len(retained) <= 65536:
+                retained += chunk[:65537
+                                   - len(retained)]
+            if size > 1048576:
+                return {"error":
+                        "witness_malformed_too_large",
+                        "size": size}, True
+            h.update(chunk)
+    except OSError:
+        return None, True
+    finally:
+        os.close(fd)
+    info = {"malformed_hash": h.hexdigest(),
+            "size": size, "classification": "invalid",
+            "salvaged_fps": [], "salvaged_store_fp": "",
+            "salvaged_at": None}
+    # Lenient salvage for preview only: fps/store/at a
+    # torn record still names, so supersede can refuse
+    # destroying fps the new record does not carry.
+    raw = bytes(retained) if size <= 65536 else b""
+    if size == 0:
+        info["classification"] = "empty"
+    elif size > 65536:
+        info["classification"] = "oversize"
+    else:
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            text = ""
+            info["classification"] = "non_utf8"
+        if text:
+            def _dupes(pairs):
+                obj = {}
+                for k, v in pairs:
+                    if k in obj:
+                        raise ValueError("dup")
+                    obj[k] = v
+                return obj
+            try:
+                rec = json.loads(
+                    text, object_pairs_hook=_dupes)
+            except ValueError as exc:
+                info["classification"] = (
+                    "duplicate_keys"
+                    if str(exc) == "dup"
+                    else "truncated_or_invalid_json")
+                rec = None
+            if isinstance(rec, dict):
+                fps = rec.get("purged_fps")
+                if isinstance(fps, list):
+                    info["salvaged_fps"] = sorted({
+                        v for v in fps if _fp_ok(v)})
+                if _store_id_ok(rec.get("store_id")):
+                    info["salvaged_store_fp"] = \
+                        _store_id_fp(rec["store_id"])
+                at = rec.get("at")
+                if isinstance(at, (int, float)) \
+                        and not isinstance(at, bool):
+                    info["salvaged_at"] = at
+                schema = rec.get("schema")
+                if schema not in (_WITNESS_SCHEMA,
+                                  _WITNESS_SCHEMA_V2):
+                    info["classification"] = \
+                        "unknown_schema"
+                elif set(rec) <= {
+                        "schema", "purged_fps",
+                        "primary_fp", "at", "store_id",
+                        "witness_hash"}:
+                    info["classification"] = \
+                        "hash_mismatch_or_invalid_shape"
+    return info, True
 
 
 __all__ = [
@@ -1499,6 +1762,24 @@ class MemberRegistry:
                 # owed (not an alarm; fork/repair seeds it).
                 self._store_lineage_owed = \
                     "store_lineage_origin_unknown"
+            _comp_row = self._db.execute(
+                "SELECT value FROM meta WHERE key="
+                "'registry_store_lineage_compaction'"
+            ).fetchone()
+            self._lineage_compaction = None
+            self._lineage_compaction_malformed = False
+            if _comp_row is not None:
+                _comp = _parse_lineage_compaction(
+                    str(_comp_row[0]))
+                if _comp is None:
+                    self._lineage_compaction_malformed = \
+                        True
+                    if not self._store_lineage_owed:
+                        self._store_lineage_owed = \
+                            "store_lineage_compaction_" \
+                            "malformed"
+                else:
+                    self._lineage_compaction = _comp
             # Commit the mint now: an uncommitted id churns
             # across a crashed/failed boot.
             self._db.commit()
@@ -3552,6 +3833,88 @@ class MemberRegistry:
                         "lineage_owed": getattr(
                             self,
                             "_store_lineage_owed", ""),
+                        "lineage_compacted_count": len((
+                            getattr(
+                                self,
+                                "_lineage_compaction",
+                                None) or {}).get(
+                                    "compacted_id_fps",
+                                    [])),
+                        "lineage_compactions": int((
+                            getattr(
+                                self,
+                                "_lineage_compaction",
+                                None) or {}).get(
+                                    "compactions", 0)),
+                        "lineage_compaction_malformed":
+                            bool(getattr(
+                                self,
+                                "_lineage_compaction_"
+                                "malformed", False)),
+                        "lineage_total_depth": (
+                            len(getattr(
+                                self, "_store_lineage",
+                                []) or [])
+                            + len((getattr(
+                                self,
+                                "_lineage_compaction",
+                                None) or {}).get(
+                                    "compacted_id_fps",
+                                    []))
+                            - (1 if (getattr(
+                                self,
+                                "_lineage_compaction",
+                                None) or {}).get(
+                                    "compacted_id_fps")
+                               else 0)),
+                        "lineage_origin_kind": (
+                            (getattr(
+                                self,
+                                "_lineage_compaction",
+                                None) or {}).get(
+                                    "origin_kind", "")
+                            or ((getattr(
+                                self, "_store_lineage",
+                                []) or [{}])[0].get(
+                                    "kind", ""))),
+                        "lineage_at_cap": len(getattr(
+                            self, "_store_lineage", [])
+                            or []) >= _LINEAGE_CAP,
+                        "temp_residue": (
+                            _witness_temp_residue(
+                                Path(getattr(
+                                    self,
+                                    "_purge_witness_path",
+                                    "")).expanduser()
+                                .parent,
+                                self._now(),
+                                _value_hash(str(Path(
+                                    getattr(
+                                        self,
+                                        "_purge_witness_"
+                                        "path", ""))
+                                    .expanduser()
+                                    .parent.resolve()
+                                    / Path(getattr(
+                                        self,
+                                        "_purge_witness_"
+                                        "path", ""))
+                                    .expanduser().name)
+                                    )[:16]
+                                if getattr(
+                                    self,
+                                    "_purge_witness_path",
+                                    "") else "")
+                            if getattr(
+                                self,
+                                "_purge_witness_path", "")
+                            else {"count": 0,
+                                  "legacy_unattributed_"
+                                  "count": 0,
+                                  "stale_count": 0,
+                                  "oldest_age_s": None,
+                                  "scan_truncated": False,
+                                  "owed": ""}),
                     },
                 },
                 "started_at": rot.get("started_at"),
@@ -4388,8 +4751,17 @@ class MemberRegistry:
                     "error": "witness_path_symlink"}
         rec, present = _read_witness_file(str(target))
         if present and rec is None:
+            _minfo, _ = _malformed_witness_info(
+                str(target))
             return {"ok": False,
-                    "error": "purge_witness_malformed"}
+                    "error": "purge_witness_malformed",
+                    "malformed_hash": (_minfo or {}).get(
+                        "malformed_hash", ""),
+                    "malformed_size": (_minfo or {}).get(
+                        "size"),
+                    "supersede_door":
+                        "supersede_malformed_purge_"
+                        "witness"}
         if present:
             if rec.get("store_id") and \
                     rec["store_id"] != getattr(
@@ -4415,7 +4787,9 @@ class MemberRegistry:
         """Bookkeeping after a verified store-bound
         witness write: floor, owed/alarm clear."""
         self._purge_witness = rec
-        self._purge_witness_path = str(target)
+        if clear_alarms or not getattr(
+                self, "_purge_witness_path", ""):
+            self._purge_witness_path = str(target)
         self._witness_floor = 2
         self._db.execute(
             "INSERT INTO meta(key, value) VALUES"
@@ -4435,6 +4809,7 @@ class MemberRegistry:
         if clear_alarms and getattr(
                 self, "_purge_witness_alarm", "") in (
                 "purge_witness_missing",
+                "purge_witness_malformed",
                 "purge_witness_store_mismatch",
                 "purge_witness_downgrade",
                 "purge_witness_tombstone_missing"):
@@ -4442,16 +4817,19 @@ class MemberRegistry:
             if getattr(self, "_purge_tombstone_alarm",
                        "") in (
                     "purge_witness_missing",
+                    "purge_witness_malformed",
                     "purge_witness_tombstone_missing"):
                 self._purge_tombstone_alarm = ""
             if getattr(self, "_rotation_blocked", "") in (
                     "purge_witness_missing",
+                    "purge_witness_malformed",
                     "purge_witness_tombstone_missing"):
                 self._rotation_blocked = ""
 
     def _write_witness_locked(
             self, path: str,
-            expected_existing_witness_hash: str = ""
+            expected_existing_witness_hash: str = "",
+            expected_malformed_witness_hash: str = ""
             ) -> dict:
         """Caller holds lock.  Witness must live outside the
         registry directory (same-dir dies in the rollback
@@ -4487,6 +4865,8 @@ class MemberRegistry:
         data = (json.dumps(rec, sort_keys=True)
                 + "\n").encode()
         _supersede = False
+        _malformed_hash = ""
+        _existing_hash = ""
         if target.exists():
             existing_rec, _present = _read_witness_file(
                 str(target))
@@ -4540,7 +4920,35 @@ class MemberRegistry:
                     "witness_hash", "")
             _existing_hash = (existing_rec or {}).get(
                 "witness_hash", "")
-            if existing_rec is not None and (
+            if existing_rec is None:
+                # Malformed existing file: only the
+                # attested malformed-supersede door may
+                # replace it, bound to the exact bytes
+                # hash previewed (quarantine copy first,
+                # in that door).  A plain write names the
+                # malformed hash and refuses.
+                _minfo, _ = _malformed_witness_info(
+                    str(target))
+                _malformed_hash = (_minfo or {}).get(
+                    "malformed_hash", "")
+                if expected_malformed_witness_hash \
+                        and _malformed_hash \
+                        and expected_malformed_witness_hash \
+                        == _malformed_hash:
+                    _supersede = True
+                else:
+                    return {"ok": False,
+                            "error":
+                                "purge_witness_malformed",
+                            "malformed_hash":
+                                _malformed_hash,
+                            "malformed_size":
+                                (_minfo or {}).get(
+                                    "size"),
+                            "supersede_door":
+                                "supersede_malformed_"
+                                "purge_witness"}
+            elif existing_rec is not None and (
                     expected_existing_witness_hash
                     == _existing_hash
                     and expected_existing_witness_hash
@@ -4567,7 +4975,9 @@ class MemberRegistry:
             parent.mkdir(parents=True, exist_ok=True)
             for _try in range(8):
                 _cand = parent / (
-                    ".witness-" + secrets.token_hex(8)
+                    ".witness-"
+                    + _value_hash(str(target))[:16]
+                    + "-" + secrets.token_hex(8)
                     + ".tmp")
                 try:
                     fd = os.open(
@@ -4584,13 +4994,20 @@ class MemberRegistry:
                 return {"ok": False,
                         "error": "witness_write_failed"}
             try:
-                os.fchmod(fd, 0o600)
-                view = data
-                while view:
-                    view = view[os.write(fd, view):]
-                os.fsync(fd)
-            finally:
-                os.close(fd)
+                import fcntl as _fcntl
+                _fcntl.flock(
+                    fd, _fcntl.LOCK_EX
+                    | _fcntl.LOCK_NB)
+            except (ImportError, OSError):
+                pass
+            os.fchmod(fd, 0o600)
+            view = data
+            while view:
+                view = view[os.write(fd, view):]
+            os.fsync(fd)
+            # fd (and flock) held through link/replace:
+            # residue cleanup try-locks and skips a live
+            # writer instead of deleting its temp.
             if _supersede:
                 # Re-verify the record being replaced is
                 # still the bound one: a swap between the
@@ -4598,7 +5015,24 @@ class MemberRegistry:
                 # silently overwritten.
                 _now_rec, _now_present = \
                     _read_witness_file(str(target))
-                if not _now_present or _now_rec is None \
+                if _malformed_hash:
+                    _ninfo, _ = _malformed_witness_info(
+                        str(target))
+                    if not _now_present \
+                            or _now_rec is not None \
+                            or (_ninfo or {}).get(
+                                "malformed_hash", "") \
+                            != _malformed_hash:
+                        return {"ok": False,
+                                "error":
+                                    "witness_exists_"
+                                    "different",
+                                "malformed_hash":
+                                    (_ninfo or {}).get(
+                                        "malformed_hash",
+                                        "")}
+                elif not _now_present \
+                        or _now_rec is None \
                         or _now_rec["witness_hash"] \
                         != _existing_hash:
                     return {"ok": False,
@@ -4624,6 +5058,7 @@ class MemberRegistry:
                 os.fsync(_dfd)
             finally:
                 os.close(_dfd)
+                os.close(fd)
         except FileExistsError:
             return {"ok": False,
                     "error": "witness_exists_different"}
@@ -4635,7 +5070,14 @@ class MemberRegistry:
                 try:
                     os.unlink(str(_tmp))
                 except OSError:
-                    pass
+                    # Residue is named, never silent:
+                    # status scans the witness directory
+                    # and reports count/age/owed.
+                    self._witness_temp_residue_last = \
+                        _tmp.name
+                    _log.warning(
+                        "registry: witness temp "
+                        "residue %s", _tmp.name)
         # Verify what landed parses and is this record;
         # bookkeeping only on verified bytes.
         _landed, _lpresent = _read_witness_file(
@@ -4646,9 +5088,20 @@ class MemberRegistry:
             return {"ok": False,
                     "error": "witness_write_unverified",
                     "witness_hash": rec["witness_hash"]}
-        self._witness_written_locked(rec, target)
+        _configured = str(Path(getattr(
+            self, "_purge_witness_path", "") or "")
+            .expanduser())
+        self._witness_written_locked(
+            rec, target,
+            clear_alarms=bool(_configured)
+            and str(target) == _configured)
         return {"ok": True, "written": True,
                 "superseded": _supersede,
+                "superseded_malformed": bool(
+                    _malformed_hash),
+                "temp_residue": _witness_temp_residue(
+                    parent, self._now(),
+                    _value_hash(str(target))[:16]),
                 "witness_hash": rec["witness_hash"]}
 
     def write_purge_witness(
@@ -4672,6 +5125,610 @@ class MemberRegistry:
                 expected_existing_witness_hash=
                 expected_existing_witness_hash)
 
+    def compact_store_lineage(
+            self, *, attestor: str,
+            confirm: bool = False, keep_tail: int = 8,
+            expected_lineage_hash: str = "",
+            expected_preview_hash: str = "") -> dict:
+        """Attested lineage cap compaction: fold a prefix
+        into one checkpoint entry (the folded tail id,
+        parent ''), keeping the newest ``keep_tail``
+        entries verbatim.  Previously depth 32 was a dead
+        end — fork/repair refused lineage_over_cap with
+        no exit.  The folded prefix is bound by hash and
+        its id fingerprints are retained in a cumulative
+        compaction record, so duplicate/cycle refusal
+        survives compaction; the prefix entries themselves
+        leave the chain (named evidence reduction, owned
+        by the attestor — hash binding is tamper-evidence,
+        not authentication).  Dry-run unless confirm binds
+        the previewed lineage + preview hashes; persist is
+        CAS on the exact lineage bytes previewed."""
+        if attestor not in ("operator",
+                            "owner-confirmed"):
+            return {"ok": False,
+                    "error": "attestor_not_allowlisted"}
+        if isinstance(keep_tail, bool) or not isinstance(
+                keep_tail, int) \
+                or not 1 <= keep_tail <= 16:
+            return {"ok": False,
+                    "error": "keep_tail_invalid"}
+        with self._lock:
+            if self._live_identity_stale_locked():
+                return {"ok": False,
+                        "error":
+                            "store_identity_stale_"
+                            "restart_required"}
+            current = getattr(self, "_store_id", "")
+            if not _store_id_ok(current):
+                return {"ok": False,
+                        "error":
+                            "store_id_malformed_"
+                            "repair_first"}
+            row = self._db.execute(
+                "SELECT value FROM meta WHERE"
+                " key='registry_store_lineage'"
+            ).fetchone()
+            raw = str(row[0]) if row else ""
+            lineage = _parse_lineage(raw) if raw \
+                else None
+            if lineage is None:
+                return {"ok": False,
+                        "error": "store_lineage_malformed",
+                        "repair_door":
+                            "repair_store_lineage"}
+            if lineage[-1]["store_id"] != current:
+                return {"ok": False,
+                        "error": "store_lineage_mismatch"}
+            comp_row = self._db.execute(
+                "SELECT value FROM meta WHERE key="
+                "'registry_store_lineage_compaction'"
+            ).fetchone()
+            comp = None
+            if comp_row is not None:
+                comp = _parse_lineage_compaction(
+                    str(comp_row[0]))
+                if comp is None:
+                    # Never overwrite compaction evidence
+                    # we cannot parse.
+                    return {"ok": False,
+                            "error":
+                                "store_lineage_"
+                                "compaction_malformed"}
+            depth = len(lineage)
+            if depth < 28 or depth <= keep_tail + 1:
+                # Near-cap only: compaction is ancestry
+                # reduction, not routine housekeeping.
+                return {"ok": False,
+                        "error":
+                            "lineage_compaction_"
+                            "not_needed",
+                        "lineage_depth": depth,
+                        "keep_tail": keep_tail,
+                        "min_depth": 28}
+            prefix = lineage[:depth - keep_tail]
+            tail = lineage[depth - keep_tail:]
+            checkpoint = {
+                "store_id": prefix[-1]["store_id"],
+                "parent_store_id": "",
+                "kind": "checkpoint",
+                "at": prefix[-1]["at"],
+                "by": attestor}
+            new_lineage = [checkpoint] + tail
+            if _parse_lineage(
+                    json.dumps(new_lineage)) is None:
+                return {"ok": False,
+                        "error":
+                            "lineage_compaction_invalid"}
+            prefix_hash = _value_hash(json.dumps(
+                prefix, sort_keys=True))
+            lineage_hash = _value_hash(raw)
+            preview_hash = _value_hash(json.dumps({
+                "lineage_hash": lineage_hash,
+                "keep_tail": keep_tail,
+                "prefix_hash": prefix_hash,
+                "current_store_id": current,
+                "compaction_hash": _value_hash(
+                    str(comp_row[0])
+                    if comp_row else ""),
+            }, sort_keys=True))
+            fps_after = sorted(
+                set((comp or {}).get(
+                    "compacted_id_fps", []))
+                | {_store_id_fp(e["store_id"])
+                   for e in prefix})
+            preview = {
+                "ok": True, "dry_run": not confirm,
+                "lineage_depth": depth,
+                "keep_tail": keep_tail,
+                "folded_count": len(prefix),
+                "new_depth": len(new_lineage),
+                "lineage_hash": lineage_hash,
+                "prefix_hash": prefix_hash,
+                "preview_hash": preview_hash,
+                "compacted_count_after": len(fps_after),
+                "evidence_reduction":
+                    "prefix_entries_folded_hash_bound",
+                "origin_kind": (comp or {}).get(
+                    "origin_kind")
+                or lineage[0]["kind"],
+                "one_way_schema":
+                    "pre_checkpoint_binaries_must_not_"
+                    "run_repair_doors"}
+            if not confirm:
+                return preview
+            if expected_lineage_hash != lineage_hash:
+                return {"ok": False,
+                        "error": "lineage_hash_mismatch",
+                        "lineage_hash": lineage_hash}
+            if expected_preview_hash != preview_hash:
+                return {"ok": False,
+                        "error": "preview_hash_mismatch",
+                        "preview_hash": preview_hash}
+            record = {
+                "schema": _LINEAGE_COMPACTION_SCHEMA,
+                "compactions": int((comp or {}).get(
+                    "compactions", 0)) + 1,
+                "total_folded": int((comp or {}).get(
+                    "total_folded", 0)) + len(prefix),
+                "compacted_id_fps": fps_after,
+                "last_prefix_hash": prefix_hash,
+                "last_through_fp": _store_id_fp(
+                    prefix[-1]["store_id"]),
+                "origin_kind": (comp or {}).get(
+                    "origin_kind")
+                or lineage[0]["kind"],
+                "prev_record_hash": _value_hash(
+                    str(comp_row[0])) if comp_row else "",
+                "at": self._now(), "by": attestor}
+            cur = self._db.execute(
+                "UPDATE meta SET value=? WHERE"
+                " key='registry_store_lineage'"
+                " AND value=?",
+                (json.dumps(new_lineage), raw))
+            if cur.rowcount != 1:
+                self._db.rollback()
+                return {"ok": False,
+                        "error":
+                            "store_identity_stale_"
+                            "restart_required"}
+            self._db.execute(
+                "INSERT INTO meta(key, value) VALUES"
+                "('registry_store_lineage_compaction',"
+                " ?) ON CONFLICT(key) DO UPDATE SET"
+                " value=excluded.value",
+                (json.dumps(record),))
+            self._db.commit()
+            self._store_lineage = new_lineage
+            self._lineage_compaction = record
+            self._lineage_compaction_malformed = False
+            preview.update({"dry_run": False,
+                            "compacted": True})
+            return preview
+
+    def supersede_malformed_purge_witness(
+            self, path: str, *, attestor: str,
+            confirm: bool = False,
+            expected_malformed_hash: str = "",
+            expected_preview_hash: str = "",
+            acknowledge_fps_drop: bool = False,
+            acknowledge_foreign_or_future: bool = False,
+            quarantine_clear: bool = False) -> dict:
+        """Attested exit for a malformed witness file
+        (torn legacy write, corruption): previously every
+        write/preflight refused purge_witness_malformed
+        forever and purge itself blocked on preflight.
+        Preview classifies the malformation and salvages
+        fps/store/at it still names; confirm binds the
+        exact malformed bytes hash + preview hash.
+        Salvaged fps the new record does not carry refuse
+        unless acknowledge_fps_drop; unknown-schema /
+        hash-mismatch classes (possible foreign or future
+        evidence) refuse unless
+        acknowledge_foreign_or_future.  Confirm hardlinks
+        the exact bytes to a hash-named quarantine sibling
+        (0600, fsync, hash-verified) and vacates the
+        target before publishing, so a swap after preview
+        ends quarantined/recoverable, never destroyed;
+        residual dir-write TOCTOU is the trust boundary.
+        quarantine_clear mode leaves the path absent (no
+        new record) — the first-purge unblock when no
+        tombstone exists yet to mint from.  A parseable
+        witness refuses here.  Alarm clears only when the
+        superseded path is the configured witness path."""
+        if attestor not in ("operator",
+                            "owner-confirmed"):
+            return {"ok": False,
+                    "error": "attestor_not_allowlisted"}
+        if not str(path or "").strip():
+            return {"ok": False,
+                    "error": "witness_path_required"}
+        with self._lock:
+            if self._live_identity_stale_locked():
+                return {"ok": False,
+                        "error":
+                            "store_identity_stale_"
+                            "restart_required"}
+            try:
+                _raw = Path(path).expanduser()
+                parent = _raw.parent.resolve()
+                target = parent / _raw.name
+                db_dir = Path(self._path).expanduser() \
+                    .parent.resolve()
+            except (OSError, RuntimeError):
+                return {"ok": False,
+                        "error": "witness_path_invalid"}
+            if parent == db_dir or str(parent).startswith(
+                    str(db_dir) + os.sep):
+                return {"ok": False,
+                        "error": "witness_must_be_external"}
+            if target.is_symlink():
+                return {"ok": False,
+                        "error": "witness_path_symlink"}
+            info, present = _malformed_witness_info(
+                str(target))
+            if not present:
+                return {"ok": False,
+                        "error": "purge_witness_missing"}
+            if info is None:
+                return {"ok": False,
+                        "error": "witness_not_malformed",
+                        "write_door": "write_purge_witness"}
+            if info.get("error"):
+                return {"ok": False,
+                        "error": info["error"],
+                        "malformed_size": info.get("size")}
+            new_hash = ""
+            new_fps = set()
+            if not quarantine_clear:
+                rec_out = self.purge_witness_record()
+                if not rec_out.get("ok"):
+                    rec_out["quarantine_clear_door"] = \
+                        "quarantine_clear=True"
+                    return rec_out
+                new_hash = rec_out["witness"][
+                    "witness_hash"]
+                new_fps = set(rec_out["witness"][
+                    "purged_fps"])
+            salvaged = set(info.get("salvaged_fps", []))
+            fps_drop = sorted(salvaged - new_fps) \
+                if not quarantine_clear else sorted(
+                    salvaged)
+            classification = info.get(
+                "classification", "invalid")
+            loaded_hash = (getattr(
+                self, "_purge_witness", None) or {}).get(
+                    "witness_hash", "")
+            quarantine_name = (
+                target.name + ".malformed-"
+                + info["malformed_hash"][:16])
+            preview_hash = _value_hash(json.dumps({
+                "malformed_hash": info["malformed_hash"],
+                "size": info["size"],
+                "classification": classification,
+                "salvaged_fps": sorted(salvaged),
+                "new_witness_hash": new_hash,
+                "quarantine_clear": quarantine_clear,
+                "store_id": getattr(
+                    self, "_store_id", ""),
+                "target_name": target.name,
+            }, sort_keys=True))
+            preview = {
+                "ok": True, "dry_run": not confirm,
+                "malformed_hash": info["malformed_hash"],
+                "malformed_size": info["size"],
+                "classification": classification,
+                "salvaged_fps": sorted(salvaged),
+                "salvaged_store_fp": info.get(
+                    "salvaged_store_fp", ""),
+                "salvaged_at": info.get("salvaged_at"),
+                "fps_would_drop": fps_drop,
+                "loaded_witness_hash": loaded_hash,
+                "new_witness_hash": new_hash,
+                "quarantine_name": quarantine_name,
+                "quarantine_clear": quarantine_clear,
+                "evidence_loss_possible": True,
+                "preview_hash": preview_hash}
+            if not confirm:
+                return preview
+            if expected_malformed_hash \
+                    != info["malformed_hash"]:
+                return {"ok": False,
+                        "error":
+                            "malformed_hash_mismatch",
+                        "malformed_hash":
+                            info["malformed_hash"]}
+            if expected_preview_hash != preview_hash:
+                return {"ok": False,
+                        "error": "preview_hash_mismatch",
+                        "preview_hash": preview_hash}
+            if fps_drop and not acknowledge_fps_drop:
+                return {"ok": False,
+                        "error": "witness_fps_would_drop",
+                        "fps_would_drop": fps_drop}
+            if classification in (
+                    "unknown_schema",
+                    "hash_mismatch_or_invalid_shape") \
+                    and not acknowledge_foreign_or_future:
+                return {"ok": False,
+                        "error":
+                            "malformed_foreign_or_"
+                            "future_ack_required",
+                        "classification": classification}
+            quarantine = parent / quarantine_name
+            if quarantine.is_symlink():
+                return {"ok": False,
+                        "error": "witness_path_symlink"}
+            # Quarantine exact bytes by hardlink (same
+            # inode), verify, then vacate target.  A
+            # pre-existing quarantine must hash-match.
+            try:
+                if quarantine.exists():
+                    qinfo, _ = _malformed_witness_info(
+                        str(quarantine))
+                    if not qinfo or qinfo.get(
+                            "malformed_hash") \
+                            != info["malformed_hash"]:
+                        return {"ok": False,
+                                "error":
+                                    "quarantine_exists_"
+                                    "different"}
+                else:
+                    os.link(str(target), str(quarantine))
+                    os.chmod(str(quarantine), 0o600)
+                    qinfo, _ = _malformed_witness_info(
+                        str(quarantine))
+                    if not qinfo or qinfo.get(
+                            "malformed_hash") \
+                            != info["malformed_hash"]:
+                        return {"ok": False,
+                                "error":
+                                    "quarantine_unverified",
+                                "quarantine_name":
+                                    quarantine_name}
+                # Vacate only the exact inode quarantined.
+                if os.lstat(str(target)).st_ino \
+                        != os.lstat(
+                            str(quarantine)).st_ino:
+                    # Target swapped after preview: the
+                    # swapped bytes are NOT quarantined;
+                    # refuse, destroy nothing.
+                    return {"ok": False,
+                            "error": "malformed_changed",
+                            "malformed_hash":
+                                info["malformed_hash"],
+                            "quarantine_name":
+                                quarantine_name}
+                os.unlink(str(target))
+                dfd = os.open(str(parent), os.O_RDONLY)
+                try:
+                    os.fsync(dfd)
+                finally:
+                    os.close(dfd)
+            except OSError:
+                return {"ok": False,
+                        "error": "quarantine_write_failed",
+                        "quarantine_name": quarantine_name}
+            configured = str(Path(getattr(
+                self, "_purge_witness_path", "") or "")
+                .expanduser())
+            is_configured = bool(configured) \
+                and str(target) == configured
+            if quarantine_clear:
+                if is_configured and getattr(
+                        self, "_purge_witness_alarm",
+                        "") == "purge_witness_malformed":
+                    self._purge_witness_alarm = \
+                        "purge_witness_missing"
+                out = {"ok": True, "cleared": True,
+                       "witness_hash": ""}
+            else:
+                out = self._write_witness_locked(
+                    str(target))
+                if not out.get("ok"):
+                    # Restore malformed bytes to the
+                    # vacated name if still absent.
+                    try:
+                        os.link(str(quarantine),
+                                str(target))
+                    except OSError:
+                        pass
+                    out["quarantine_name"] = \
+                        quarantine_name
+                    return out
+            self._db.execute(
+                "INSERT INTO meta(key, value) VALUES"
+                "('registry_witness_malformed_"
+                "supersede', ?) ON CONFLICT(key) DO"
+                " UPDATE SET value=excluded.value",
+                (json.dumps({
+                    "malformed_hash":
+                        info["malformed_hash"],
+                    "size": info["size"],
+                    "classification": classification,
+                    "salvaged_fps": sorted(salvaged),
+                    "quarantine_name": quarantine_name,
+                    "quarantine_clear": quarantine_clear,
+                    "new_witness_hash": new_hash,
+                    "at": self._now(),
+                    "by": attestor}),))
+            self._db.commit()
+            preview.update({
+                "dry_run": False, "superseded": True,
+                "cleared": quarantine_clear,
+                "witness_hash": out.get(
+                    "witness_hash", ""),
+                "temp_residue": out.get(
+                    "temp_residue")})
+            return preview
+
+    def cleanup_witness_temp_residue(
+            self, path: str, *, attestor: str,
+            confirm: bool = False,
+            expected_list_hash: str = "") -> dict:
+        """Attested cleanup of stale witness publish
+        temps for ONE target.  Residue is named in status
+        by default and never auto-deleted: a young temp
+        may be a live writer (flock held through publish;
+        cleanup try-locks and skips locked), legacy
+        unattributable temps are never candidates, and a
+        residue parsing as a witness with fps/foreign
+        store the current record does not carry refuses
+        (sole evidence).  Dry-run lists candidates;
+        confirm binds the list hash.  Per candidate:
+        direct child of the resolved external dir, exact
+        target-bound name, regular non-symlink, owner
+        euid, size cap, age > 1h, flock free; rename to
+        quarantine name, inode re-verify, then unlink."""
+        if attestor not in ("operator",
+                            "owner-confirmed"):
+            return {"ok": False,
+                    "error": "attestor_not_allowlisted"}
+        if not str(path or "").strip():
+            return {"ok": False,
+                    "error": "witness_path_required"}
+        with self._lock:
+            try:
+                _raw = Path(path).expanduser()
+                parent = _raw.parent.resolve()
+                target = parent / _raw.name
+                db_dir = Path(self._path).expanduser() \
+                    .parent.resolve()
+            except (OSError, RuntimeError):
+                return {"ok": False,
+                        "error": "witness_path_invalid"}
+            if parent == db_dir or str(parent).startswith(
+                    str(db_dir) + os.sep):
+                return {"ok": False,
+                        "error": "witness_must_be_external"}
+            target_fp = _value_hash(str(target))[:16]
+            now = self._now()
+            current_fps = set((getattr(
+                self, "_purge_witness", None) or {}).get(
+                    "purged_fps", []))
+            candidates = []
+            refused = []
+            try:
+                names = os.listdir(str(parent))
+            except OSError:
+                return {"ok": False,
+                        "error":
+                            "witness_temp_residue_"
+                            "unscannable"}
+            for name in sorted(names)[:4096]:
+                m = _WITNESS_TEMP_RE.match(name)
+                if not m or m.group(2) is None \
+                        or m.group(1) != target_fp:
+                    continue
+                cand = parent / name
+                try:
+                    st = os.lstat(str(cand))
+                except OSError:
+                    continue
+                import stat as _stat
+                age = now - st.st_mtime
+                entry = {"name": name,
+                         "size": int(st.st_size),
+                         "age_s": round(max(0.0, age), 3)}
+                if not _stat.S_ISREG(st.st_mode) \
+                        or cand.is_symlink():
+                    refused.append({**entry, "error":
+                                    "not_regular_file"})
+                    continue
+                if st.st_uid != os.geteuid():
+                    refused.append({**entry, "error":
+                                    "not_owned"})
+                    continue
+                if st.st_size > 65536:
+                    refused.append({**entry, "error":
+                                    "too_large"})
+                    continue
+                if age <= 3600:
+                    refused.append({**entry, "error":
+                                    "too_recent"})
+                    continue
+                rec, _present = _read_witness_file(
+                    str(cand))
+                if rec is not None and (
+                        not set(rec["purged_fps"])
+                        <= current_fps
+                        or (rec.get("store_id")
+                            and rec["store_id"] !=
+                            getattr(self, "_store_id",
+                                    ""))):
+                    refused.append({**entry, "error":
+                                    "witness_fps_"
+                                    "would_drop"})
+                    continue
+                entry["inode"] = int(st.st_ino)
+                candidates.append(entry)
+            list_hash = _value_hash(json.dumps(
+                [{k: e[k] for k in
+                  ("name", "size", "inode")}
+                 for e in candidates],
+                sort_keys=True))
+            preview = {"ok": True,
+                       "dry_run": not confirm,
+                       "candidates": candidates,
+                       "refused": refused,
+                       "list_hash": list_hash}
+            if not confirm:
+                return preview
+            if expected_list_hash != list_hash:
+                return {"ok": False,
+                        "error": "list_hash_mismatch",
+                        "list_hash": list_hash}
+            deleted = []
+            skipped = []
+            for entry in candidates:
+                cand = parent / entry["name"]
+                try:
+                    fd = os.open(
+                        str(cand), os.O_RDONLY
+                        | getattr(os, "O_NOFOLLOW", 0))
+                except OSError:
+                    skipped.append(entry["name"])
+                    continue
+                try:
+                    import fcntl as _fcntl
+                    try:
+                        _fcntl.flock(
+                            fd, _fcntl.LOCK_EX
+                            | _fcntl.LOCK_NB)
+                    except OSError:
+                        skipped.append(entry["name"])
+                        continue
+                    st = os.fstat(fd)
+                    if int(st.st_ino) != entry["inode"]:
+                        skipped.append(entry["name"])
+                        continue
+                    quarantine = parent / (
+                        entry["name"] + ".cleanup-"
+                        + secrets.token_hex(4))
+                    os.rename(str(cand), str(quarantine))
+                    if os.lstat(str(quarantine)).st_ino \
+                            != entry["inode"]:
+                        skipped.append(entry["name"])
+                        continue
+                    os.unlink(str(quarantine))
+                    deleted.append(entry["name"])
+                except OSError:
+                    skipped.append(entry["name"])
+                finally:
+                    os.close(fd)
+            try:
+                dfd = os.open(str(parent), os.O_RDONLY)
+                try:
+                    os.fsync(dfd)
+                finally:
+                    os.close(dfd)
+            except OSError:
+                pass
+            preview.update({"dry_run": False,
+                            "deleted": deleted,
+                            "skipped": skipped})
+            return preview
+
     def _live_identity_stale_locked(self) -> bool:
         """Another process forked/repaired since boot:
         cached id/lineage no longer match meta.  Doors
@@ -4688,7 +5745,8 @@ class MemberRegistry:
 
     def _persist_store_identity_locked(
             self, new_id, lineage, kind, attestor,
-            repair_record=None):
+            repair_record=None,
+            expected_lineage_raw=None):
         """Caller holds lock.  Persist id+lineage (+repair
         record) atomically, then re-judge the loaded
         witness against the new identity: a witness bound
@@ -4707,12 +5765,34 @@ class MemberRegistry:
             self._db.rollback()
             raise RuntimeError(
                 "store_identity_cas_failed")
-        self._db.execute(
-            "INSERT INTO meta(key, value) VALUES"
-            "('registry_store_lineage', ?)"
-            " ON CONFLICT(key) DO UPDATE SET"
-            " value=excluded.value",
-            (json.dumps(lineage),))
+        if expected_lineage_raw == "":
+            _lcur = self._db.execute(
+                "INSERT INTO meta(key, value) VALUES"
+                "('registry_store_lineage', ?)"
+                " ON CONFLICT(key) DO NOTHING",
+                (json.dumps(lineage),))
+            if _lcur.rowcount != 1:
+                self._db.rollback()
+                raise RuntimeError(
+                    "store_lineage_cas_failed")
+        elif expected_lineage_raw is not None:
+            _lcur = self._db.execute(
+                "UPDATE meta SET value=? WHERE"
+                " key='registry_store_lineage'"
+                " AND value=?",
+                (json.dumps(lineage),
+                 expected_lineage_raw))
+            if _lcur.rowcount != 1:
+                self._db.rollback()
+                raise RuntimeError(
+                    "store_lineage_cas_failed")
+        else:
+            self._db.execute(
+                "INSERT INTO meta(key, value) VALUES"
+                "('registry_store_lineage', ?)"
+                " ON CONFLICT(key) DO UPDATE SET"
+                " value=excluded.value",
+                (json.dumps(lineage),))
         self._db.execute(
             "INSERT INTO meta(key, value) VALUES"
             "('witness_min_schema', '2')"
@@ -4954,19 +6034,36 @@ class MemberRegistry:
             _restore_tail = bool(
                 lineage and lineage[-1]["store_id"]
                 == new_id)
-            if not _restore_tail and any(
-                    e["store_id"] == new_id
-                    for e in lineage):
+            _compacted_fps = set((getattr(
+                self, "_lineage_compaction", None)
+                or {}).get("compacted_id_fps", []))
+            if not adopt_rec:
+                while _store_id_fp(new_id) \
+                        in _compacted_fps or any(
+                            e["store_id"] == new_id
+                            for e in lineage):
+                    new_id = "mrs_" + \
+                        secrets.token_hex(16)
+            if not _restore_tail and (
+                    any(e["store_id"] == new_id
+                        for e in lineage)
+                    or _store_id_fp(new_id)
+                    in _compacted_fps):
                 # Duplicate id would make lineage parse
-                # refuse on next boot (cycle).
+                # refuse on next boot (cycle); a folded
+                # id re-entering is the same cycle with
+                # the evidence compacted away.
                 return {"ok": False,
                         "error":
                             "store_id_already_in_"
                             "lineage"}
             if not _restore_tail:
-                if len(lineage) >= 32:
+                if len(lineage) >= _LINEAGE_CAP:
                     return {"ok": False,
-                            "error": "lineage_over_cap"}
+                            "error": "lineage_over_cap",
+                            "lineage_depth": len(lineage),
+                            "compaction_door":
+                                "compact_store_lineage"}
                 lineage.append({
                     "store_id": new_id,
                     "parent_store_id":
@@ -4987,7 +6084,9 @@ class MemberRegistry:
                     _lin_malformed_hash}
             self._persist_store_identity_locked(
                 new_id, lineage, preview["mode"],
-                attestor, repair_record=record)
+                attestor, repair_record=record,
+                expected_lineage_raw=str(_lin_row2[0])
+                if _lin_row2 else "")
             if adopt_rec is not None:
                 self._purge_witness = adopt_rec
                 self._purge_witness_path = str(
@@ -5017,7 +6116,7 @@ class MemberRegistry:
         hash-bound preview; malformed lineage is
         quarantined by hash and lineage reseeds as
         origin_unknown for the current id.  Cap
-        compaction remains owed by name."""
+        compaction is compact_store_lineage."""
         if attestor not in ("operator",
                             "owner-confirmed"):
             return {"ok": False,
@@ -5069,7 +6168,8 @@ class MemberRegistry:
                 "new_store_id": current}
             self._persist_store_identity_locked(
                 current, lineage, "lineage", attestor,
-                repair_record=record)
+                repair_record=record,
+                expected_lineage_raw=raw)
             preview.update({"dry_run": False,
                             "repaired": True})
             return preview
@@ -5115,6 +6215,20 @@ class MemberRegistry:
                     != current:
                 return {"ok": False,
                         "error": "store_lineage_mismatch"}
+            _lin_row = self._db.execute(
+                "SELECT value FROM meta WHERE"
+                " key='registry_store_lineage'"
+            ).fetchone()
+            _lin_raw = str(_lin_row[0]) \
+                if _lin_row else ""
+            if _lin_raw and _parse_lineage(_lin_raw) \
+                    != lineage:
+                # Another process compacted/forked since
+                # boot; cached lineage would erase it.
+                return {"ok": False,
+                        "error":
+                            "store_identity_stale_"
+                            "restart_required"}
             _wit = getattr(self, "_purge_witness",
                            None) or {}
             preview = {
@@ -5124,7 +6238,11 @@ class MemberRegistry:
                 "witness_bound_to_current": bool(
                     _wit.get("store_id") == current),
                 "witness_remint_owed_after": bool(
-                    _wit.get("store_id"))}
+                    _wit.get("store_id")),
+                "lineage_at_cap": len(lineage)
+                >= _LINEAGE_CAP,
+                "compaction_door":
+                    "compact_store_lineage"}
             if not confirm:
                 return preview
             if expected_store_id != current:
@@ -5137,17 +6255,28 @@ class MemberRegistry:
                     "parent_store_id": "",
                     "kind": "origin_unknown",
                     "at": self._now(), "by": attestor}]
-            if len(lineage) >= 32:
+            if len(lineage) >= _LINEAGE_CAP:
                 return {"ok": False,
-                        "error": "lineage_over_cap"}
+                        "error": "lineage_over_cap",
+                        "lineage_depth": len(lineage),
+                        "compaction_door":
+                            "compact_store_lineage"}
+            _compacted_fps = set((getattr(
+                self, "_lineage_compaction", None)
+                or {}).get("compacted_id_fps", []))
             new_id = "mrs_" + secrets.token_hex(16)
+            while _store_id_fp(new_id) in _compacted_fps \
+                    or any(e["store_id"] == new_id
+                           for e in lineage):
+                new_id = "mrs_" + secrets.token_hex(16)
             lineage.append({
                 "store_id": new_id,
                 "parent_store_id": current,
                 "kind": "fork",
                 "at": self._now(), "by": attestor})
             self._persist_store_identity_locked(
-                new_id, lineage, "fork", attestor)
+                new_id, lineage, "fork", attestor,
+                expected_lineage_raw=_lin_raw)
             preview.update({
                 "dry_run": False, "forked": True,
                 "new_store_id": new_id,
