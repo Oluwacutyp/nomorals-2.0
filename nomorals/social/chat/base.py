@@ -68,21 +68,27 @@ def is_owner_chat(chat: Any, *, owner_chats: Any = (), db_is_owner: bool = False
 
     ``owner_chats`` is the configured ``partner.owner_chats`` key set;
     ``db_is_owner`` is the chat registry row's stored flag. The
-    local/web console (``*:console``) is always the owner's own terminal.
+    local/web console (``local:console``/``web:console``) is always the
+    owner's own terminal — scoped to those platforms, because a
+    webhook POST claiming ``chat_id="console"`` must not mint owner.
     A bare id in ``owner_chats`` (owner wrote ``5478650254`` without a
     platform prefix) matches any platform whose chat id equals it —
     the owner's Telegram user id is the same number on
-    ``telegram``/``telegram-bot``/``telegram-personal`` in DMs.
+    ``telegram``/``telegram-bot``/``telegram-personal`` in DMs — except
+    ``webhook``, where chat_id is caller-asserted JSON: there only an
+    explicit full ``webhook:<id>`` owner_chats entry counts.
     """
     key = str(getattr(chat, "key", "") or "")
     if key and key in set(owner_chats or ()):
         return True
+    platform = str(getattr(chat, "platform", "") or "")
     chat_id = str(getattr(chat, "chat_id", "") or "")
-    if chat_id and chat_id in set(owner_chats or ()):
+    if chat_id and platform != "webhook" \
+            and chat_id in set(owner_chats or ()):
         return True
     if db_is_owner:
         return True
-    return key.endswith(":console")
+    return platform in ("local", "web") and key.endswith(":console")
 
 
 def location_shape_error(latitude: Any, longitude: Any) -> str:

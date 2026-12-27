@@ -1071,6 +1071,12 @@ class ChatSettings:
     webhook_host: str = "127.0.0.1"
     webhook_port: int = 0
     webhook_token: str = ""
+    # HMAC signing secret for inbound webhooks: when set, POSTs must
+    # carry X-Webhook-Signature t=<unix>,v1=<hmac-sha256(secret,
+    # "<t>.<raw-body>")> inside a 300s replay window — the payload
+    # sender is only trustworthy in this mode. Empty = legacy token
+    # (or open) mode, named as such in message meta/health.
+    webhook_signing_secret: str = ""
     webhook_reply_url: str = ""
     # Web console surface (gapfix R3-50): the browser console as a view of
     # the same partner. The adapter serves its own HTTP in the bot process
@@ -2655,6 +2661,7 @@ _ENV_MAP: dict[str, str] = {
     "NM_CHAT_WEBHOOK_HOST": "chat.webhook_host",
     "NM_CHAT_WEBHOOK_PORT": "chat.webhook_port",
     "NM_CHAT_WEBHOOK_TOKEN": "chat.webhook_token",
+    "NM_CHAT_WEBHOOK_SIGNING_SECRET": "chat.webhook_signing_secret",
     "NM_CHAT_WEBHOOK_REPLY_URL": "chat.webhook_reply_url",
     "NM_CHAT_WEB_CONSOLE_ENABLED": "chat.web_console_enabled",
     "NM_CHAT_WEB_CONSOLE_HOST": "chat.web_console_host",

@@ -9,29 +9,95 @@ platform, so the brain, memory, gating and rate limits all apply exactly
 like any other chat. Replies go to the configured ``reply_url`` when one
 is set, otherwise they're captured for ``take_parts(key)`` polling.
 
-Authentication is a shared secret: ``?token=`` query param or the
-``X-Webhook-Token`` header must match ``chat.webhook_token`` when one is
-configured. Binds to localhost by default; opening it wider is the
-operator's call.
+Authentication, strongest first:
+
+* ``chat.webhook_signing_secret`` set: every POST must carry
+  ``X-Webhook-Signature: t=<unix>,v1=<hmac>`` where ``v1`` is
+  HMAC-SHA256(secret, ``"<t>.<raw-body>"``), verified over the raw
+  bytes before JSON parsing, constant-time, inside a replay window
+  (default 300s). A captured request cannot be replayed outside the
+  window and the body cannot be altered. This is the mode that makes
+  the payload's ``sender`` trustworthy — without it, anyone who can
+  reach the port can claim any sender.
+* else ``chat.webhook_token`` set: ``X-Webhook-Token`` header (or the
+  legacy ``?token=`` query param, which leaks into logs — prefer the
+  header) must match. The token authenticates the caller, not the
+  body; a captured request replays forever.
+* else open: accepted, and named ``webhook_auth="open"`` in message
+  meta and health so downstream never mistakes it for verified.
+
+Binds to localhost by default; opening it wider is the operator's
+call — and without a signing secret, an unwise one.
 """
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import json
 import threading
 import time
 import urllib.parse
 import urllib.request
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 from ...core.logging_setup import get_logger
 from .base import ChatAdapter, ChatKind, ChatMessage, ChatRef, IncomingHandler, SendResult
 
-__all__ = ["WebhookAdapter"]
+__all__ = ["WebhookAdapter", "sign_payload", "verify_signature"]
 
 _log = get_logger(__name__)
+
+#: Default replay window for signed webhooks (seconds).
+DEFAULT_REPLAY_WINDOW_S = 300.0
+_MAX_IDENTITY_LEN = 128
+_MAX_SEEN_EVENTS = 4096
+
+
+def sign_payload(secret: str, body: bytes, *, ts: float | None = None) -> str:
+    """Build an ``X-Webhook-Signature`` header value for ``body``."""
+    stamp = str(int(time.time() if ts is None else ts))
+    mac = hmac.new(secret.encode("utf-8"),
+                   stamp.encode("ascii") + b"." + body,
+                   hashlib.sha256).hexdigest()
+    return f"t={stamp},v1={mac}"
+
+
+def verify_signature(secret: str, body: bytes, header: str, *,
+                     replay_window_s: float = DEFAULT_REPLAY_WINDOW_S,
+                     now: float | None = None) -> str:
+    """Verify a signed webhook. Returns "" on success, else the refusal
+    reason (never echoing the secret or the given MAC)."""
+    if not secret:
+        return "no signing secret configured"
+    parts: dict[str, str] = {}
+    for chunk in (header or "").split(","):
+        if "=" in chunk:
+            k, v = chunk.split("=", 1)
+            parts[k.strip()] = v.strip()
+    stamp, given = parts.get("t", ""), parts.get("v1", "")
+    if not stamp or not given:
+        return "malformed signature (want t=<unix>,v1=<hmac>)"
+    try:
+        ts = float(stamp)
+    except ValueError:
+        return "signature timestamp is not numeric"
+    if replay_window_s and abs((time.time() if now is None else now) - ts) > replay_window_s:
+        return "signature timestamp outside replay window"
+    expected = hmac.new(secret.encode("utf-8"),
+                        stamp.encode("utf-8", "surrogatepass") + b"." + body,
+                        hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected.encode("ascii"),
+                               given.encode("utf-8", "surrogatepass")):
+        return "signature mismatch"
+    return ""
+
+
+def _identity_ok(value: str) -> bool:
+    return (0 < len(value) <= _MAX_IDENTITY_LEN
+            and all(ord(c) >= 0x20 and ord(c) != 0x7F for c in value))
 
 
 class _HookHandler(BaseHTTPRequestHandler):
@@ -54,15 +120,11 @@ class _HookHandler(BaseHTTPRequestHandler):
         if len(parts) != 2 or parts[0] != "hook" or not parts[1]:
             self._send_json(404, {"ok": False, "error": "want POST /hook/<key>"})
             return
-        key = parts[1]
+        key = urllib.parse.unquote(parts[1])
         adapter = self.adapter
-        if adapter.token:
-            query = urllib.parse.parse_qs(parsed.query)
-            given = (query.get("token", [""])[0]
-                     or self.headers.get("X-Webhook-Token", ""))
-            if not hmac.compare_digest(given, adapter.token):
-                self._send_json(403, {"ok": False, "error": "bad token"})
-                return
+        if not _identity_ok(key):
+            self._send_json(400, {"ok": False, "error": "bad hook key"})
+            return
         try:
             length = int(self.headers.get("Content-Length", "0") or 0)
         except ValueError:
@@ -71,8 +133,42 @@ class _HookHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"ok": False, "error": "empty or oversized body"})
             return
         try:
-            payload = json.loads(self.rfile.read(length))
-        except (ValueError, OSError):
+            raw = self.rfile.read(length)
+        except OSError:
+            self._send_json(400, {"ok": False, "error": "unreadable body"})
+            return
+        if len(raw) != length:
+            self._send_json(400, {"ok": False, "error": "truncated body"})
+            return
+        # Authenticate before parsing: signature over the raw bytes
+        # when a signing secret is set; else the legacy shared token;
+        # else open (named as such in meta/health, never as verified).
+        if adapter.signing_secret:
+            reason = verify_signature(
+                adapter.signing_secret, raw,
+                self.headers.get("X-Webhook-Signature", ""),
+                replay_window_s=adapter.replay_window_s)
+            if reason:
+                self._send_json(403, {"ok": False, "error": reason})
+                return
+            auth = "hmac"
+        elif adapter.token:
+            query = urllib.parse.parse_qs(parsed.query)
+            given = (self.headers.get("X-Webhook-Token", "")
+                     or query.get("token", [""])[0])
+            # Bytes compare: compare_digest on str raises TypeError
+            # for non-ASCII, which used to kill the handler thread.
+            if not hmac.compare_digest(
+                    given.encode("utf-8", "surrogatepass"),
+                    adapter.token.encode("utf-8", "surrogatepass")):
+                self._send_json(403, {"ok": False, "error": "bad token"})
+                return
+            auth = "token"
+        else:
+            auth = "open"
+        try:
+            payload = json.loads(raw)
+        except ValueError:
             self._send_json(400, {"ok": False, "error": "invalid JSON"})
             return
         if not isinstance(payload, dict):
@@ -86,18 +182,40 @@ class _HookHandler(BaseHTTPRequestHandler):
             return
         sender = str(payload.get("sender", "") or key)
         chat_id = str(payload.get("chat_id", "") or key)
+        title = str(payload.get("title", "") or key)
+        if chat_id == "console" or chat_id.endswith(":console"):
+            # Reserved: the local/web console chat is always-owner;
+            # a webhook must never claim it, signed or not.
+            self._send_json(400, {"ok": False,
+                                  "error": "chat_id 'console' is reserved"})
+            return
+        if not (_identity_ok(sender) and _identity_ok(chat_id)
+                and len(title) <= _MAX_IDENTITY_LEN):
+            self._send_json(400, {"ok": False,
+                                  "error": "sender/chat_id/title too long or control chars"})
+            return
+        event_id = str(payload.get("event_id", "") or "")
+        if event_id:
+            if not _identity_ok(event_id):
+                self._send_json(400, {"ok": False, "error": "bad event_id"})
+                return
+            if adapter._seen_event(key, event_id):
+                self._send_json(200, {"ok": True, "duplicate": True})
+                return
         kind = ChatKind.GROUP if payload.get("group") else ChatKind.DM
         message = ChatMessage(
             chat=ChatRef(platform=adapter.name, chat_id=chat_id, kind=kind,
-                         title=str(payload.get("title", "") or key), peer=sender),
+                         title=title, peer=sender),
             incoming=True,
             text=text,
             sender=sender,
-            message_id=f"wh-{int(time.time() * 1000)}",
-            meta={"hook_key": key},
+            message_id=f"wh-{uuid.uuid4().hex}",
+            meta={"hook_key": key, "webhook_auth": auth,
+                  "event_id": event_id},
         )
         adapter._deliver(adapter._handler, message)
-        self._send_json(200, {"ok": True, "chat": message.chat.key})
+        self._send_json(200, {"ok": True, "chat": message.chat.key,
+                              "auth": auth})
 
     def do_GET(self) -> None:  # noqa: N802 - stdlib naming
         if self.path.rstrip("/") == "/health":
@@ -118,6 +236,8 @@ class WebhookAdapter(ChatAdapter):
         host: str = "127.0.0.1",
         port: int = 0,
         token: str = "",
+        signing_secret: str = "",
+        replay_window_s: float = DEFAULT_REPLAY_WINDOW_S,
         reply_url: str = "",
         media_dir: str = "data/media/webhook",
     ) -> None:
@@ -125,11 +245,39 @@ class WebhookAdapter(ChatAdapter):
         self.host = host
         self.port = port
         self.token = token
+        self.signing_secret = signing_secret
+        self.replay_window_s = replay_window_s
         self.reply_url = reply_url
+        self._seen: dict[tuple[str, str], float] = {}
         self._server: ThreadingHTTPServer | None = None
         self._handler: IncomingHandler | None = None
         self._parts: dict[str, list[str]] = {}
         self._lock = threading.Lock()
+
+    @property
+    def auth_mode(self) -> str:
+        """Strongest configured inbound auth: hmac > token > open."""
+        if self.signing_secret:
+            return "hmac"
+        return "token" if self.token else "open"
+
+    def _seen_event(self, key: str, event_id: str) -> bool:
+        """True if (key,event_id) already delivered; else mark it.
+        Bounded in-memory dedupe for at-least-once senders."""
+        now = time.time()
+        with self._lock:
+            if len(self._seen) >= _MAX_SEEN_EVENTS:
+                cutoff = now - 86400.0
+                self._seen = {k: ts for k, ts in self._seen.items()
+                              if ts > cutoff}
+                if len(self._seen) >= _MAX_SEEN_EVENTS:
+                    oldest = sorted(self._seen, key=self._seen.get)
+                    for k in oldest[:len(self._seen) - _MAX_SEEN_EVENTS + 1]:
+                        del self._seen[k]
+            if (key, event_id) in self._seen:
+                return True
+            self._seen[(key, event_id)] = now
+            return False
 
     # ── lifecycle ───────────────────────────────────────────────────────────
     def run(self, handler: IncomingHandler) -> None:
@@ -209,4 +357,5 @@ class WebhookAdapter(ChatAdapter):
     def health(self) -> dict[str, Any]:
         info = super().health()
         info["listening"] = f"{self.host}:{self.port}" if self._server else ""
+        info["auth"] = self.auth_mode
         return info

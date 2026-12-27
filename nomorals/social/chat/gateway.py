@@ -1206,6 +1206,12 @@ class ChatGateway:
             owner_chats=self.owner_chats,
             db_is_owner=bool(row.get("is_owner")),
         ) and str(getattr(message.chat, "kind", "") or "") == "dm"
+        # Webhook chat_id is caller-asserted JSON: chat proof counts
+        # only for HMAC-signed posts. Token/open callers claiming an
+        # owner chat_id are participants, never the owner.
+        if str(getattr(message.chat, "platform", "") or "") == "webhook" \
+                and (message.meta or {}).get("webhook_auth") != "hmac":
+            _chat_proof = False
         is_owner = _chat_proof \
             or (message.meta or {}).get("self_chat") is True \
             or (message.meta or {}).get("owner_command") is True \

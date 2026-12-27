@@ -282,6 +282,7 @@ def build_adapter(settings: Any, name: str, *, on_new_member: Any = None,
                 host=chat.webhook_host,
                 port=chat.webhook_port,
                 token=chat.webhook_token,
+                signing_secret=getattr(chat, "webhook_signing_secret", ""),
                 reply_url=chat.webhook_reply_url,
                 media_dir=str(settings.resolve("data/media/webhook")),
             )
