@@ -29,6 +29,7 @@ Honesty rules, load-bearing:
 
 from __future__ import annotations
 
+import calendar
 import contextlib
 import contextvars
 import inspect
@@ -5285,6 +5286,77 @@ _PREFETCHED_QUOTES = contextvars.ContextVar(
     "septorch_prefetched_quotes", default=None)
 MAX_PREFETCH_AGE_S = 20.0
 _PREFETCH_ATTEMPTS = 3
+#: Rung as_of max age per kind. Fetch age alone (above)
+#: let a rung returning an ancient timestamp trade as
+#: fresh: quote_age_s measured our fetch, not the price.
+#: Bounds honour each rung's cadence, named: crypto
+#: closeTime is seconds old (600s is skew/lag slack);
+#: stock regularMarketTime is the last trade (weekend +
+#: holiday stretch inside 7d, halted beyond refuses);
+#: forex is a daily ECB value date and NGX a daily close
+#: (date-only as_of parsed as 00:00 UTC, so age overstates
+#: intraday by <1d; 7d/10d cover weekend/holiday gaps).
+#: Beyond bound = stale_quote refused, never executed,
+#: and WITHOUT the _prefetch_stale marker: refetching the
+#: same ancient rung in the door retry loop cannot fix
+#: a closed/halted market, so no retry burn.
+MAX_AS_OF_AGE_S = {"crypto": 600.0,
+                   "stock": 7 * 86400.0,
+                   "forex": 7 * 86400.0,
+                   "ngx": 10 * 86400.0}
+#: Future-dated as_of tolerance: clock skew for instant
+#: rungs; a full day for date-only rungs (value date can
+#: be tomorrow in UTC terms from the publisher's zone).
+_AS_OF_FUTURE_SKEW_S = {"crypto": 300.0, "stock": 300.0,
+                        "forex": 86400.0, "ngx": 86400.0}
+
+
+def _as_of_age_s(as_of):
+    """Seconds since rung as_of, or None if unparseable.
+
+    Only the two shapes our rungs emit: ISO-Z instant
+    (crypto/stock) and date-only (forex/NGX). Anything
+    else is not a timestamp we can bound — refuse, never
+    guess a parse.
+    """
+    text = str(as_of or "").strip()
+    for fmt in ("%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%d"):
+        try:
+            ts = calendar.timegm(time.strptime(text, fmt))
+        except ValueError:
+            continue
+        return time.time() - ts
+    return None
+
+
+def _as_of_verdict(kind, sym, as_of):
+    """(age_s, None) if within bound, else (age, err)."""
+    age = _as_of_age_s(as_of)
+    bound = MAX_AS_OF_AGE_S.get(kind)
+    if age is None or bound is None:
+        return age, {**_err(
+            "stale_quote",
+            f"{sym} rung as_of {as_of!r} is not a "
+            "boundable timestamp — refused, no price "
+            "invented"), "retryable": True, "live": False,
+            "as_of": as_of, "as_of_age_s": None}
+    if age < -_AS_OF_FUTURE_SKEW_S.get(kind, 300.0):
+        return age, {**_err(
+            "stale_quote",
+            f"{sym} rung price is future-dated as of "
+            f"{as_of} ({-age:.0f}s ahead) — refused, "
+            "no price invented"), "retryable": True,
+            "live": False, "as_of": as_of,
+            "as_of_age_s": round(age, 3)}
+    if age > bound:
+        return age, {**_err(
+            "stale_quote",
+            f"{sym} rung price is as of {as_of} "
+            f"({age:.0f}s old, bound {bound:.0f}s for "
+            f"{kind}) — refused stale, nothing charged"),
+            "retryable": True, "live": False,
+            "as_of": as_of, "as_of_age_s": round(age, 3)}
+    return age, None
 
 
 def _fetch_deadline_s() -> float:
@@ -5423,8 +5495,15 @@ def quote(symbol: str, *, fetcher: Any = None,
         if not _entry[1].get("ok"):
             # Aged rung_down stays rung_down: ageing an
             # error into stale_quote refetches a down rung
-            # and masks the named verdict.
+            # and masks the named verdict. (An as_of
+            # refusal cached at prefetch likewise keeps
+            # its name and carries no retry marker.)
             return dict(_entry[1])
+        _as_of_age, _as_of_err = _as_of_verdict(
+            _entry[1].get("kind"), sym,
+            _entry[1].get("as_of"))
+        if _as_of_err is not None:
+            return _as_of_err
         _age = time.monotonic() - _entry[0]
         if not 0 <= _age <= MAX_PREFETCH_AGE_S:
             return {**_err(
@@ -5437,7 +5516,8 @@ def quote(symbol: str, *, fetcher: Any = None,
                 "live": False}
         return {**_entry[1],
                 "prefetched_outside_flock": True,
-                "quote_age_s": round(_age, 3)}
+                "quote_age_s": round(_age, 3),
+                "as_of_age_s": round(_as_of_age, 3)}
     kind, rung_id = MARKETS[sym]
     fetched = _iso(_now())
     try:
@@ -5491,15 +5571,19 @@ def quote(symbol: str, *, fetcher: Any = None,
     if not price > 0:
         return _err("rung_down", f"{sym} rung returned non-positive "
                                  "price — refused")
+    _as_of_age, _as_of_err = _as_of_verdict(kind, sym, as_of)
+    if _as_of_err is not None:
+        return _as_of_err
     return {"ok": True, "symbol": sym,
             "display_symbol": _market_display(sym),
             "kind": kind, "price": price,
             "unit": unit, "provider": provider, "url": url,
             "fetched_at": fetched, "as_of": as_of,
+            "as_of_age_s": round(_as_of_age, 3),
             "live": kind == "crypto", "real_money": False}
 
 
-def _prefetch_trade_quotes(action, symbol, item, key,
+def _prefetch_trade_quotes_inner(action, symbol, item, key,
                            store_path, fetcher, op_id="",
                            qty=0, leverage=1, amount=0):
     """Fetch trade prices BEFORE the main flock.
@@ -5613,6 +5697,15 @@ def _prefetch_trade_quotes(action, symbol, item, key,
     finally:
         if tok is not None:
             _DOOR_DEADLINE.reset(tok)
+
+
+def _prefetch_trade_quotes(*args: Any, **kw: Any):
+    _prior = _PREFETCHED_QUOTES.get()
+    _PREFETCHED_QUOTES.set(None)
+    try:
+        return _prefetch_trade_quotes_inner(*args, **kw)
+    finally:
+        _PREFETCHED_QUOTES.set(_prior)
 
 
 def bulk_quotes(symbols: Any, *, fetcher: Any = None,
@@ -5766,6 +5859,20 @@ def bulk_quotes(symbols: Any, *, fetcher: Any = None,
                         "live": False, "real_money": False}
         except Exception:
             pass  # fallback names each down rung; diff is rows
+    for _bs, _brow in list(rows.items()):
+        if _brow.get("ok"):
+            _bage, _berr = _as_of_verdict(
+                _brow.get("kind"), _bs, _brow.get("as_of"))
+            if _berr is not None:
+                rows[_bs] = {"ok": False, "symbol": _bs,
+                             "error_kind":
+                                 _berr["error_kind"],
+                             "error": _berr["error"],
+                             "as_of": _brow.get("as_of"),
+                             "as_of_age_s":
+                                 _berr["as_of_age_s"]}
+            else:
+                _brow["as_of_age_s"] = round(_bage, 3)
     for s in syms:
         if s in resolve_errors:
             rows[s] = {"ok": False, "symbol": s,
@@ -6437,7 +6544,7 @@ def _shop_price(state: dict[str, Any], slug: str) -> int:
 
 # ---------------------------------------------------------------- core
 
-def _septorch_dispatch(action: str = "status", *,
+def _septorch_dispatch_inner(action: str = "status", *,
                        player: str = "",
              target: str = "", symbol: str = "", amount: Any = 0,
              qty: Any = 0, leverage: Any = 1, item: str = "",
@@ -7838,13 +7945,17 @@ def _septorch_dispatch(action: str = "status", *,
                                "price": q["price"], "unit": q["unit"],
                                "provider": q["provider"],
                                "as_of": q["as_of"],
+                               "as_of_age_s": q.get(
+                                   "as_of_age_s"),
                                "quote_age_s": q.get(
                                    "quote_age_s"),
                                "prefetched_outside_flock": bool(
                                    q.get(
                                        "prefetched_outside_flock")),
                                "ngn": _ngn(cost)},
-                              {"quote_age_s": q.get(
+                              {"as_of_age_s": q.get(
+                                  "as_of_age_s"),
+                               "quote_age_s": q.get(
                                   "quote_age_s"),
                                "prefetched_outside_flock":
                                bool(q.get(
@@ -7877,11 +7988,14 @@ def _septorch_dispatch(action: str = "status", *,
                    "opened_at": _iso(_now())}
             p["positions"].append(pos)
             return finish(
-                {**pos, "quote_age_s": q.get(
+                {**pos, "as_of_age_s": q.get(
+                    "as_of_age_s"),
+                 "quote_age_s": q.get(
                     "quote_age_s"),
                  "prefetched_outside_flock": bool(
                      q.get("prefetched_outside_flock"))},
                 {"position": pos,
+                 "as_of_age_s": q.get("as_of_age_s"),
                  "quote_age_s": q.get("quote_age_s"),
                  "prefetched_outside_flock": bool(
                      q.get("prefetched_outside_flock"))})
@@ -7911,6 +8025,7 @@ def _septorch_dispatch(action: str = "status", *,
             p["positions"].remove(pos)
             p["wallet_kobo"] += int(round(payout * 100))
             return finish({"position": pos["id"],
+                           "as_of_age_s": q.get("as_of_age_s"),
                            "quote_age_s": q.get("quote_age_s"),
                            "provider": q["provider"],
                            "as_of": q["as_of"],
@@ -7918,6 +8033,8 @@ def _septorch_dispatch(action: str = "status", *,
                            "payout_ngn": round(payout, 2),
                            "liquidated": liquidated},
                           {"pnl_ngn": round(pnl, 2),
+                           "as_of_age_s": q.get(
+                               "as_of_age_s"),
                            "quote_age_s": q.get(
                                "quote_age_s"),
                            "prefetched_outside_flock":
@@ -10796,6 +10913,26 @@ def _septorch_dispatch(action: str = "status", *,
             return finish({"target": tkey, **outcome},
                           {"outcome": outcome})
     return _err("bad_input", f"unhandled action {action}")
+
+
+def _septorch_dispatch(*args: Any, **kw: Any) -> dict[str, Any]:
+    """Dispatch with prefetch-cache ownership.
+
+    The inner body sets _PREFETCHED_QUOTES at the trade
+    point and returns from dozens of branches; the door
+    wrapper restored it, but a direct dispatch caller
+    leaked the cache into the ambient context, where a
+    later quote() served stale/miss instead of fetching
+    and a later non-trade dispatch inherited a dead
+    cache. Save/restore here so every caller — door,
+    tap execute, direct — leaves the context exactly as
+    found, nested dispatch included.
+    """
+    _prior = _PREFETCHED_QUOTES.get()
+    try:
+        return _septorch_dispatch_inner(*args, **kw)
+    finally:
+        _PREFETCHED_QUOTES.set(_prior)
 
 
 def septorch(action: str = "status", *, player: str = "",

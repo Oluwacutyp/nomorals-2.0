@@ -37,10 +37,10 @@ class T(unittest.TestCase):
             fh.close()
         if "binance" in url:
             return json.dumps({"lastPrice": "100000",
-                               "closeTime": 1767225600000})
+                               "closeTime": int(time.time() * 1000)})
         if "frankfurter" in url:
             return json.dumps([{"rate": 1500,
-                                "date": "2026-12-27"}])
+                                "date": time.strftime("%Y-%m-%d", time.gmtime())}])
         raise AssertionError(url)
 
     def wallet(self):
@@ -163,7 +163,7 @@ class T(unittest.TestCase):
                 self.calls.append(url)
                 return json.dumps(
                     {"lastPrice": "3000",
-                     "closeTime": 1767225600000})
+                     "closeTime": int(time.time() * 1000)})
             return self.fetcher(url)
 
         r = septorch("close", player="ada",

@@ -139,7 +139,7 @@ class T(unittest.TestCase):
         def aware(url, timeout_s=None):
             seen["timeout_s"] = timeout_s
             return json.dumps({"lastPrice": "100",
-                               "closeTime": 1767225600000})
+                               "closeTime": int(time.time() * 1000)})
 
         q = sx.quote("BTC", fetcher=aware)
         self.assertTrue(q.get("ok"), q)
@@ -150,7 +150,7 @@ class T(unittest.TestCase):
         def kwargs_fetcher(url, **kw):
             seen["kw"] = kw.get("timeout_s")
             return json.dumps({"lastPrice": "100",
-                               "closeTime": 1767225600000})
+                               "closeTime": int(time.time() * 1000)})
 
         q = sx.quote("BTC", fetcher=kwargs_fetcher)
         self.assertTrue(q.get("ok"), q)
@@ -160,7 +160,7 @@ class T(unittest.TestCase):
     def test_legacy_fetcher_unchanged(self):
         def legacy(url):
             return json.dumps({"lastPrice": "100",
-                               "closeTime": 1767225600000})
+                               "closeTime": int(time.time() * 1000)})
 
         q = sx.quote("BTC", fetcher=legacy)
         self.assertTrue(q.get("ok"), q)
@@ -230,7 +230,7 @@ class T(unittest.TestCase):
                 "transfer", player="ada", target="ada",
                 amount=1, store_path=self.store)
             return json.dumps({"lastPrice": "100",
-                               "closeTime": 1767225600000})
+                               "closeTime": int(time.time() * 1000)})
 
         q = sx.quote("BTC", fetcher=evil)
         self.assertTrue(q.get("ok"), q)
