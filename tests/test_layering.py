@@ -668,6 +668,8 @@ MODULE_PINS: dict[str, int] = {
     "nomorals.tools.expansion_planner": 5,  # universal expansion planner, local planning receipts only
     "nomorals.tools.agent_society": 5,  # society receipts surface, pure stdlib, no static importers below L5
     "nomorals.tools.self_evolving_dev": 5,  # gap/experiment/proposal/evaluator organ, deterministic local
+    "nomorals.tools.universal_devon": 5,  # Universal God Devon verification organ, local receipts only
+    "nomorals.tools.space_observatory": 5,    # space surface over CelesTrak/LaunchLibrary/JPL/SWPC/ExoplanetArchive rungs
     "nomorals.tools.card_arena": 5,    # card-game surface over AniList catalog rung + local store
     "nomorals.tools.composition": 5,   # planner surface over graph declarations + live registry
     "nomorals.tools.planetary_observatory": 5,  # Earth-systems surface over USGS/Open-Meteo/GBIF rungs

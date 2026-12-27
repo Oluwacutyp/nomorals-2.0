@@ -852,10 +852,10 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/septorch": "Septorch writes POST-only + reads (JSON {action, player, actor, target, symbol, amount, qty, leverage, item, country, op_id, query, page, limit, kind, symbols, clan, hours, setting, value, sort, surface, scope, quote}; NGX/bulk/seasons/gangs(clans)/gang-wars/federations(alliances)/tournaments/ranked/assassins/depot/settings/trainall-hireall bulk units/armoury mech+10vehicles/awakening/movement/kidnap-ransom (max qty+unit+total quote confirm, atomic)/shops/browse; tickets batch reward-suggestions/retroactive-decoration/hunt/business/daily/upgrade/rebalance/tools-stacking/petroleum-ecosystem (combined faucet cap 75k/24h queued named, seeded ordinal random no reroll, quote-confirm atomic); unified settings have-all ON by default per player off/on/reset, commands stay; gang treasury + federation vault shares in state/portfolio/leaderboard equity, same-gang/federation nuke+assassin refused uncharged; leverage cap 5x refused, op_id scoped dedupe + payload fingerprint conflict 409, real_money=false)",
     "GET /v1/devon/verify-fabric": "Verification fabric status/contract/generate/mutate reads only (?action=contract&tool=card_arena | ?action=generate&tool=card_arena&seed=7; text/plain words and run/fuzz execution are POST-only in every casing, proof labelled fixture/live/unknown by derived provenance)",
     "POST /v1/devon/verify-fabric": "Verification fabric run/fuzz/ask POST-only (JSON {action, tool, text, seed, count, deadline_s, total_budget_s}; only allowlisted or author-opted-in safe tools execute through registry dispatch under one total budget, unsafe refused by name)",
-    "GET /v1/devon/plain-word": "Plain-word intent compiler status/compile/render/parity (?action=compile&text=search+memory+for+tide+then+summarise&surface=whatsapp; entities, candidate tools, ambiguity questions, plan receipt, unknowns named never defaulted)",
-    "POST /v1/devon/plain-word": "Plain-word intent compiler (JSON {action, text, surface, max_candidates, answers})",
-    "GET /v1/devon/team-os": "Team OS pure reads only: snapshot/train/verify/members/lanes/decisions (?action=snapshot|train|verify; reads sweep nothing, generate nothing and save nothing — the writing status board is POST-only)",
-    "POST /v1/devon/team-os": "Team OS mutations + writing status board (JSON {action, member, actor, lane, title, department, departments, files, blocker_kind, detail, evidence, reason, to, decision, proposal, stance, argument, outcome, ref, depends_on, ttl_seconds, override, query}; member required, register update actor required, lane owner unless override=true recorded, blocked/landed lanes emit successor lanes)",
+    "GET /v1/devon/plain-word": "Plain-word intent compiler status/compile/render/parity/handoff (?action=compile&text=search+memory+for+tide+then+summarise&surface=whatsapp; entities, candidate tools, ambiguity questions, plan receipt, unknowns named never defaulted; brain_check/goal_execution/learned_audit/learned_lifecycle/learned_apply POST-only)",
+    "POST /v1/devon/plain-word": "Plain-word intent compiler + brain validate/dry-run (JSON {action, text, surface, max_candidates, answers, authorize, goal, have, policy, allow_derived, allow_widening}; brain_check validates + dry-runs only; goal_execution returns awaiting-brain-runner receipt, learned_audit audits caller-supplied learned entries without reuse authorization, learned_lifecycle proposes promotion/quarantine/retirement without applying it, learned_apply validates an approval binding in dry-run preview only (applying and atomic host persistence are host library calls with explicit authorize+approval+path; no path is accepted over HTTP), neither executes over HTTP)",
+    "GET /v1/devon/team-os": "Team OS pure reads only: snapshot/train/verify/members/lanes/decisions/transport_status/delivery_status/delivery_dead_letters/delivery_ack_audit/delivery_ack_remediation_plan/delivery_reconcile/delivery_watch/delivery_retention_plan (?action=snapshot|train|verify|transport_status|delivery_status|delivery_dead_letters|delivery_ack_audit|delivery_ack_remediation_plan|delivery_reconcile|delivery_watch|delivery_retention_plan; reads sweep nothing, generate nothing and save nothing — the writing status board, board export/rendering and board sync/diff are POST-only, snapshots and delivery plans (envelope/recipients) never ride a query string — delivery_plan and delivery_retention_execute_verify (supplied execution receipt) are pure reads over POST, delivery/replay/delivery_retention_execute are POST-only writes; watch alerts and the retention plan execute/purge nothing, retention execution purges only eligible terminal records under strict-boolean authorization with hash tombstones, pending/dead-lettered/failed/orphan never purged)",
+    "POST /v1/devon/team-os": "Team OS mutations + writing status board + hash-verified board export/import + three-way live board sync diff/merge + legacy claim migration + markdown/html/ascii board rendering + sync transport pack/receive/mark-sent/status/retry-plan/encode/decode (snapshot/diff/ack/nack envelopes, sequence/replay/out-of-order/ack/retry, pure file/http-payload/telegram/whatsapp encode/decode, no external send, encoded != delivered) + sync delivery/replay/delivery_replay_batch/plan/delivery_reconcile/delivery_watch/delivery_retention_plan/delivery_retention_execute/delivery_retention_execute_verify (strict-boolean authorized per batch, board-member/channel allowlist, secret-shaped payloads refused, hash-chained chunk receipts, bounded ack-timeout retry, per-recipient partial delivery, dead-letter queue, batch replay preflights seam/member/cap per letter and skipped letters keep entries, reconcile/watch/retention-plan are pure reads naming ledger-vs-board discrepancies, threshold alerts and purge-eligible terminal records (plan only, nothing purged), retention execution purges only eligible terminal records under strict authorization leaving hash tombstones and verify re-derives the receipt; HTTP carries no sender seam, so delivery/batch-replay names sender_not_injected/skipped_sender_not_injected and never fakes a send — real sending is the Python caller injected seam; handed_off != applied) (JSON {action, member, actor, lane, title, department, departments, files, blocker_kind, detail, evidence, reason, to, decision, proposal, stance, argument, outcome, ref, depends_on, ttl_seconds, override, board, base_board, claims, dry_run, conflict_policy refuse|skip|remote|local, source, create_members, emit_successors, format, max_items, envelope, envelope_kind, sender, recipient, sequence, channel, chunks, payload, ack_for, ack_status, accept_baseline, base_delay_seconds, max_delay_seconds, max_attempts, authorized, recipients, allowed_channels, ack_timeout_seconds, max_total_sleep_seconds, delivery_key, envelope_hash, delivery_keys, stale_after_seconds, retention_after_seconds, retention, execution}; member required, lane owner unless override=true recorded, import/sync/migration actor known to the board unless dry_run, sync conflicts named never silent overwrite, blocked/landed lanes emit successor lanes) delivery_ack_audit/delivery_ack_audit_verify/delivery_ack_remediation_plan/delivery_ack_remediation_verify/delivery_ack_remediation_execute/delivery_ack_remediation_execute_verify also POST (audit, remediation, max_steps fields; execute requires strict authorized + injected seam, HTTP has none so replay steps skip named).",
     "POST /v1/devon/hot-patch": "Devon hot-patch writes POST-only (JSON {action, user, organ, ticket_id, symptom, scope, patch, requirement, op_id, confirm}; ticket/propose/reload/rollback/tag, high-radius never hot-patches)",
     "GET /v1/devon/hot-patch": "Devon hot-patch reads: status/diagnose/gate/test/shadow/canary/health/receipts/verify_chain/benchmark (?action=status; high-radius never hot-patches)",
     "GET /v1/devon/devon-canary": "Devon canary status/verify/receipts/verify_chain/latency reads (?action=verify&name=judge-artifact; tamper catch by hash, chained receipts)",
@@ -4937,7 +4937,7 @@ class DevonEndpoints:
         src = request.json() if is_post else request.query
         if not isinstance(src, dict):
             raise HttpError(400, "bad_input", "body must be an object")
-        allowed = {"action", "query", "q", "member", "lane", "title",
+        allowed = {"action", "query", "q", "member", "actor", "lane", "title",
                    "department", "departments", "files",
                    "blocker_kind", "detail", "evidence", "reason",
                    "to", "decision", "proposal", "stance", "argument",
@@ -4954,12 +4954,10 @@ class DevonEndpoints:
                    "allowed_channels", "ack_timeout_seconds",
                    "max_total_sleep_seconds", "delivery_key",
                    "envelope_hash", "delivery_keys",
-                   "stale_after_seconds",
+                   "stale_after_seconds", "audit",
+                   "remediation", "max_steps",
                    "retention_after_seconds", "retention",
-                   "execution", "previous", "audit",
-                   "cooldown_seconds", "watch_delivery",
-                   "audit_watch_delivery",
-                   "audit_watch_delivery_audit_watch_delivery"}
+                   "execution"}
         unknown = sorted(set(src) - allowed)
         if unknown:
             raise HttpError(
@@ -4980,7 +4978,13 @@ class DevonEndpoints:
             "sync retry plan", "transport retry plan",
             "sync delivery status", "delivery status",
             "sync dead letters", "dead letters",
-            "delivery dead letters",
+            "delivery dead letters", "sync ack audit",
+            "ack audit", "delivery ack audit",
+            "audit sync delivery",
+            "sync ack remediation plan",
+            "ack remediation plan",
+            "delivery ack remediation plan",
+            "remediation plan for sync delivery",
             "reconcile sync delivery", "delivery reconcile",
             "delivery observability",
             "sync delivery observability",
@@ -4997,8 +5001,10 @@ class DevonEndpoints:
                 "read-only); GET reads are "
                 "snapshot/train/verify/members/lanes/decisions/"
                 "transport_status/delivery_status/"
-                "delivery_dead_letters/delivery_reconcile/"
-                "delivery_watch/delivery_retention_plan")
+                "delivery_dead_letters/delivery_ack_audit/"
+                "delivery_ack_remediation_plan/"
+                "delivery_reconcile/delivery_watch/"
+                "delivery_retention_plan")
         if not is_post:
             content = sorted(set(src) - {"action", "q", "query"}
                              if plain_read else set(src)
@@ -5009,7 +5015,7 @@ class DevonEndpoints:
                     f"{', '.join(content)} is POST-only and never "
                     "rides a query string")
         fields: dict[str, Any] = {}
-        for name in ("query", "member", "lane", "title",
+        for name in ("query", "member", "actor", "lane", "title",
                      "department", "blocker_kind", "detail",
                      "evidence", "reason", "to", "decision",
                      "proposal", "stance", "argument", "outcome",
@@ -5053,9 +5059,8 @@ class DevonEndpoints:
                       "max_delay_seconds", "max_attempts",
                       "ack_timeout_seconds",
                       "max_total_sleep_seconds",
-                      "stale_after_seconds",
-                      "retention_after_seconds",
-                      "cooldown_seconds"):
+                      "stale_after_seconds", "max_steps",
+                      "retention_after_seconds"):
             raw_int = src.get(field)
             if raw_int is not None and (isinstance(raw_int, bool)
                                         or not isinstance(raw_int, int)):
@@ -5101,19 +5106,13 @@ class DevonEndpoints:
             delivery_keys=src.get("delivery_keys"),
             stale_after_seconds=transport_ints[
                 "stale_after_seconds"],
+            audit=src.get("audit"),
+            remediation=src.get("remediation"),
             retention_after_seconds=transport_ints[
                 "retention_after_seconds"],
             retention=src.get("retention"),
             execution=src.get("execution"),
-            previous=src.get("previous"),
-            audit=src.get("audit"),
-            cooldown_seconds=transport_ints.get(
-                "cooldown_seconds", 0),
-            watch_delivery=src.get("watch_delivery"),
-            audit_watch_delivery=src.get(
-                "audit_watch_delivery"),
-            audit_watch_delivery_audit_watch_delivery=src.get(
-                "audit_watch_delivery_audit_watch_delivery"),
+            max_steps=transport_ints["max_steps"],
             **fields)
         if not out.get("ok"):
             status = {"bad_input": 400, "not_found": 404,
