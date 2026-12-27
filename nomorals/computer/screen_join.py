@@ -42,6 +42,10 @@ and DOM/browser navigation (a separate round owns it).
 
 from __future__ import annotations
 
+import hashlib
+import json
+import math
+import re
 import time
 from typing import Any
 
@@ -89,6 +93,95 @@ def _refuse(service: Any, session_id: str, error: str,
     return out
 
 
+_HEX64 = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _is_int(raw: Any) -> bool:
+    return isinstance(raw, int) and not isinstance(raw, bool)
+
+
+def _window_norm(win: Any) -> dict[str, Any] | None:
+    """One window as identity/geometry, title hashed never echoed."""
+    if not isinstance(win, dict):
+        return None
+    wid, title = win.get("id"), win.get("title")
+    geom = [win.get(k) for k in ("x", "y", "width", "height")]
+    focused, pid = win.get("focused"), win.get("pid", 0)
+    if (not _is_int(wid) or wid < 0 or not isinstance(title, str)
+            or len(title) > 512 or not all(_is_int(v) for v in geom)
+            or geom[2] <= 0 or geom[3] <= 0
+            or not isinstance(focused, bool)
+            or not _is_int(pid) or pid < 0):
+        return None
+    return {"id": wid, "x": geom[0], "y": geom[1],
+            "width": geom[2], "height": geom[3],
+            "focused": focused, "pid": pid,
+            "title_sha256": hashlib.sha256(
+                title.encode("utf-8", "replace")).hexdigest()}
+
+
+def _pointed_frame(seen: dict[str, Any], width: int,
+                   height: int) -> dict[str, Any] | None:
+    """Frame identity a point was read from; None when unprovable.
+
+    Dimensions + focused window + window identity/geometry/title
+    hashes (z-order preserved). Pixel hash is deliberately absent:
+    a clock ticking must not stale every point, but a window that
+    moved, closed, retitled or lost focus must.
+    """
+    windows_raw = seen.get("windows")
+    focused_id = seen.get("focused_id")
+    if (not isinstance(windows_raw, list) or len(windows_raw) > 256
+            or not _is_int(focused_id) or focused_id < 0):
+        return None
+    windows = [_window_norm(w) for w in windows_raw]
+    if any(w is None for w in windows):
+        return None
+    payload = json.dumps([width, height, focused_id, windows],
+                         sort_keys=True, separators=(",", ":"))
+    return {"width": width, "height": height,
+            "focused_id": focused_id, "windows": windows,
+            "fingerprint": hashlib.sha256(
+                payload.encode("utf-8")).hexdigest()}
+
+
+def _validate_pointed_frame(raw: Any) -> dict[str, Any]:
+    """Strict pointed_frame; garbage is bad_input, never echoed."""
+    if not isinstance(raw, dict) or set(raw) != {
+            "width", "height", "focused_id", "windows",
+            "fingerprint"}:
+        raise ValueError("bad_input: pointed_frame")
+    width, height = raw.get("width"), raw.get("height")
+    focused_id, windows = raw.get("focused_id"), raw.get("windows")
+    fingerprint = raw.get("fingerprint")
+    if (not _is_int(width) or not _is_int(height)
+            or width <= 0 or height <= 0
+            or not _is_int(focused_id) or focused_id < 0
+            or not isinstance(windows, list) or len(windows) > 256
+            or not isinstance(fingerprint, str)
+            or not _HEX64.match(fingerprint)):
+        raise ValueError("bad_input: pointed_frame")
+    for win in windows:
+        if not isinstance(win, dict) or set(win) != {
+                "id", "x", "y", "width", "height", "focused",
+                "pid", "title_sha256"}:
+            raise ValueError("bad_input: pointed_frame")
+        if (not _is_int(win["id"]) or win["id"] < 0
+                or not all(_is_int(win[k]) for k in
+                           ("x", "y", "width", "height", "pid"))
+                or win["width"] <= 0 or win["height"] <= 0
+                or win["pid"] < 0
+                or not isinstance(win["focused"], bool)
+                or not isinstance(win["title_sha256"], str)
+                or not _HEX64.match(win["title_sha256"])):
+            raise ValueError("bad_input: pointed_frame")
+    payload = json.dumps([width, height, focused_id, windows],
+                         sort_keys=True, separators=(",", ":"))
+    if hashlib.sha256(payload.encode("utf-8")).hexdigest() != fingerprint:
+        raise ValueError("bad_input: pointed_frame")
+    return raw
+
+
 def _expectation(expect: Any, px: int, py: int) -> list[Any]:
     """The verification checks for a click, as expectation objects.
 
@@ -110,14 +203,10 @@ def _expectation(expect: Any, px: int, py: int) -> list[Any]:
         if expect.startswith("title:"):
             return [_loop.PointerAt(px, py),
                     _loop.TitleIs(expect[len("title:"):])]
-        raise ValueError(
-            "screen join click expect must be 'pixels', 'pointer', "
-            f"'window:<substr>' or 'title:<title>', got {expect!r}")
+        raise ValueError("bad_input: expect")
     if hasattr(expect, "describe") and hasattr(expect, "check"):
         return [_loop.PointerAt(px, py), expect]
-    raise ValueError(
-        "screen join click expect must be a string or an expectation "
-        f"object, got {type(expect).__name__}")
+    raise ValueError("bad_input: expect")
 
 
 def _check_all(checks: list[Any], before: Any,
@@ -231,6 +320,7 @@ def screenshot_to_overlay(service: Any,
             "spec": spec,
             "windows": seen.get("windows") or [],
             "focused_id": seen.get("focused_id") or 0,
+            "pointed_frame": _pointed_frame(seen, width, height),
             "pointer": pointer}
 
 
@@ -239,7 +329,9 @@ def screenshot_to_overlay(service: Any,
 def click_point(service: Any, session_id: str = "",
                 x: float = 0.0, y: float = 0.0, screen: int = 1,
                 label: str = "", expect: Any = None,
-                button: str = "left", clicks: int = 1
+                button: str = "left", clicks: int = 1,
+                pointed_frame: dict[str, Any] | None = None,
+                pointed_window_id: int | None = None
                 ) -> dict[str, Any]:
     """The deliberate actuation verb: click at normalized (x, y).
 
@@ -251,8 +343,45 @@ def click_point(service: Any, session_id: str = "",
     afterwards. A refusal, an out-of-bounds coordinate, or an
     out-of-range screen says so in words and nothing moves.
     """
-    base = {"session": session_id, "screen": int(screen or 1),
-            "x": float(x), "y": float(y), "label": label or ""}
+    # Garbage refuses by field, value never echoed, nothing moves.
+    # bool is not a coordinate, a string is not a number, and a
+    # secret-shaped button/expect/screen must not ride an error.
+    def _bad(field: str) -> dict[str, Any]:
+        return _refuse(service, session_id if isinstance(
+            session_id, str) else "", f"bad_input: {field}",
+            {"code": "bad_input", "field": field})
+
+    if not isinstance(session_id, str) or len(session_id) > 128:
+        return _bad("session_id")
+    for _field, _val in (("x", x), ("y", y)):
+        if (isinstance(_val, bool)
+                or not isinstance(_val, (int, float))
+                or not math.isfinite(_val)):
+            return _bad(_field)
+    if not _is_int(screen):
+        return _bad("screen")
+    if not isinstance(label, str) or len(label) > 200:
+        return _bad("label")
+    if button not in ("left", "right", "middle"):
+        return _bad("button")
+    if not _is_int(clicks) or not 1 <= clicks <= 3:
+        return _bad("clicks")
+    if pointed_window_id is not None and (
+            not _is_int(pointed_window_id) or pointed_window_id < 0):
+        return _bad("pointed_window_id")
+    pointed = None
+    if pointed_frame is not None:
+        try:
+            pointed = _validate_pointed_frame(pointed_frame)
+        except ValueError:
+            return _bad("pointed_frame")
+    if isinstance(expect, str) and (
+            len(expect) > 200
+            or (expect.startswith(("window:", "title:"))
+                and not expect.split(":", 1)[1].strip())):
+        return _bad("expect")
+    base = {"session": session_id, "screen": screen,
+            "x": float(x), "y": float(y), "label": label}
     # Profile gate: no desktop facility, no click — in words.
     try:
         avail = service.availability()
@@ -265,19 +394,14 @@ def click_point(service: Any, session_id: str = "",
                        str(avail.get("reason") or
                            "this profile has no desktop facility"), base)
     # Screen mapping: one display per session.
-    if int(screen or 1) != SESSION_SCREEN:
+    if screen != SESSION_SCREEN:
         return _refuse(
             service, session_id,
-            f"screen {int(screen)} does not exist here — this session "
+            f"screen {screen} does not exist here — this session "
             f"drives a single display (screen 1, "
             f"{avail.get('profile', '')} profile)", base)
     # Bounds: refuse, never clamp silently.
-    try:
-        fx, fy = float(x), float(y)
-    except (TypeError, ValueError):
-        return _refuse(service, session_id,
-                       f"click coordinates must be numbers, "
-                       f"got x={x!r} y={y!r}", base)
+    fx, fy = float(x), float(y)
     if not 0.0 <= fx <= 1.0 or not 0.0 <= fy <= 1.0:
         return _refuse(
             service, session_id,
@@ -314,16 +438,71 @@ def click_point(service: Any, session_id: str = "",
     # the far edge still lands on the screen.
     px = min(px, width - 1)
     py = min(py, height - 1)
+    # Stale-target: the point was read from a named frame; if the
+    # desktop moved since (resolution, focus, any window identity/
+    # geometry/title), refuse — never click whatever is there now.
+    fresh_frame = _pointed_frame(before_seen, width, height)
+    if pointed is not None:
+        if fresh_frame is None:
+            return _refuse(
+                service, session_id,
+                "identity_unverifiable: fresh frame identity "
+                "cannot be proven; re-point first",
+                {**base, "code": "identity_unverifiable"})
+        if (pointed["width"] != width
+                or pointed["height"] != height):
+            return _refuse(
+                service, session_id,
+                "stale_layout: frame size changed since pointing; "
+                "re-point in the new layout",
+                {**base, "code": "stale_layout"})
+        if fresh_frame["fingerprint"] != pointed["fingerprint"]:
+            return _refuse(
+                service, session_id,
+                "stale_target: windows/focus changed since "
+                "pointing; re-point, refusing to click the "
+                "replacement desktop",
+                {**base, "code": "stale_target"})
+    if pointed_window_id is not None:
+        if fresh_frame is None:
+            return _refuse(
+                service, session_id,
+                "identity_unverifiable: pointed window cannot "
+                "be re-resolved; re-point first",
+                {**base, "code": "identity_unverifiable"})
+        wins = fresh_frame["windows"]
+        target = next((w for w in wins
+                       if w["id"] == pointed_window_id), None)
+        if target is None or not (
+                target["x"] <= px < target["x"] + target["width"]
+                and target["y"] <= py < target["y"] + target["height"]):
+            return _refuse(
+                service, session_id,
+                "stale_target: pointed window moved or closed "
+                "since pointing; re-point first",
+                {**base, "code": "stale_target"})
+        for win in wins:
+            if win["id"] == pointed_window_id:
+                break
+            if (win["x"] <= px < win["x"] + win["width"]
+                    and win["y"] <= py < win["y"] + win["height"]):
+                return _refuse(
+                    service, session_id,
+                    "occluded: another window covers the pointed "
+                    "target; refusing to click through it",
+                    {**base, "code": "occluded"})
     try:
         checks = _expectation(expect, px, py)
     except ValueError as exc:
-        return _refuse(service, session_id, str(exc), base)
+        return _refuse(service, session_id, str(exc),
+                       {**base, "code": "bad_input",
+                        "field": "expect"})
     before = _perception_of(before_seen, rec.id)
     try:
         result = service.manager.act(
             rec, "mouse_click",
-            {"x": px, "y": py, "button": button or "left",
-             "clicks": max(1, int(clicks or 1))})
+            {"x": px, "y": py, "button": button,
+             "clicks": clicks})
     except GateRefused as refused:
         return _refuse(service, session_id, str(refused),
                        {**base, "session": rec.id,
@@ -348,10 +527,12 @@ def click_point(service: Any, session_id: str = "",
         "machine": _machine_line(),
         "display": rec.display,
         "session": rec.id,
-        "screen": int(screen or 1),
+        "screen": screen,
         "x": fx, "y": fy, "px": px, "py": py,
-        "label": label or "",
-        "button": button or "left", "clicks": max(1, int(clicks or 1)),
+        "label": label,
+        "button": button, "clicks": clicks,
+        "pointed_fingerprint": (pointed or {}).get("fingerprint"),
+        "fresh_fingerprint": (fresh_frame or {}).get("fingerprint"),
         "driver": result,
         "verified": verified,
         "verification": verification,
@@ -364,7 +545,7 @@ def click_point(service: Any, session_id: str = "",
     except Exception:  # noqa: BLE001 — the click already happened
         pass
     return {"ok": True, "session": rec.id, "display": rec.display,
-            "screen": int(screen or 1), "x": fx, "y": fy,
+            "screen": screen, "x": fx, "y": fy,
             "px": px, "py": py, "label": label or "",
             "result": result, "verified": verified,
             "verification": verification,
@@ -455,9 +636,31 @@ def drive_click(service: Any, x: float = 0.0, y: float = 0.0,
                 "error": str(overlay.get("error") or
                              "could not render the overlay"),
                 "opened": opened, "overlay": overlay}
+    pointed = overlay.get("pointed_frame")
+    if pointed is None:
+        return {"ok": False, "refused": True,
+                "code": "identity_unverifiable",
+                "error": "identity_unverifiable: overlay frame "
+                         "identity cannot be proven; re-point",
+                "opened": opened, "overlay": overlay,
+                "verified": False,
+                "verification": "refused before any click"}
+    pointed_window_id = None
+    if isinstance(pointed, dict) and isinstance(
+            x, (int, float)) and not isinstance(x, bool) \
+            and isinstance(y, (int, float)) \
+            and not isinstance(y, bool):
+        px = x * int(overlay.get("width") or 0)
+        py = y * int(overlay.get("height") or 0)
+        for win in pointed.get("windows") or []:
+            if (win["x"] <= px < win["x"] + win["width"]
+                    and win["y"] <= py < win["y"] + win["height"]):
+                pointed_window_id = win["id"]
+                break
     clicked = click_point(service, overlay.get("session") or sid,
                           x=x, y=y, screen=screen, label=label,
-                          expect=expect)
+                          expect=expect, pointed_frame=pointed,
+                          pointed_window_id=pointed_window_id)
     return {"ok": bool(clicked.get("ok")),
             "refused": bool(clicked.get("refused")),
             "error": clicked.get("error"),

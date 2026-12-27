@@ -321,6 +321,83 @@ class TestClickGlueRefusals:
                    for event, _, _ in svc.manager.journaled)
 
 
+class TestPointedFrameStaleTarget:
+    """Windows/live stale-target: point frame vs fresh desktop."""
+
+    _WIN = {"id": 1, "title": "App", "x": 0, "y": 0, "width": 128,
+            "height": 64, "focused": True, "pid": 10}
+
+    def _svc(self, tmp_path, windows=None, width=128, height=64,
+             focused=1):
+        svc = _FakeService(tmp_path)
+        wins = [dict(self._WIN)] if windows is None else windows
+
+        def perceive(session_id=""):
+            return {"ok": True, "session": "sess-1", "width": width,
+                    "height": height,
+                    "frame_path": str(svc._before_png),
+                    "frame_hash": "a" * 64, "windows": list(wins),
+                    "focused_id": focused,
+                    "pointer": {"x": 64, "y": 32}}
+
+        svc.perceive = perceive
+        return svc
+
+    def test_overlay_pointed_frame_hashes_titles(self, tmp_path):
+        svc = self._svc(tmp_path, windows=[
+            dict(self._WIN, title="Secret Title")])
+        overlay = screenshot_to_overlay(svc)
+        assert isinstance(overlay["pointed_frame"], dict)
+        assert "Secret Title" not in str(overlay["pointed_frame"])
+
+    def test_identical_frame_clicks_moved_frame_refuses(
+            self, tmp_path):
+        overlay = screenshot_to_overlay(self._svc(tmp_path))
+        pointed = overlay["pointed_frame"]
+        svc = self._svc(tmp_path)
+        out = click_point(svc, "sess-1", x=0.5, y=0.5,
+                          pointed_frame=pointed, pointed_window_id=1)
+        assert out["ok"] is True, out
+        moved = self._svc(tmp_path, windows=[
+            dict(self._WIN, x=10, width=100)])
+        out = click_point(moved, "sess-1", x=0.5, y=0.5,
+                          pointed_frame=pointed)
+        assert out["code"] == "stale_target"
+        assert moved.manager.calls == []
+
+    def test_resize_is_stale_layout_and_cover_is_occluded(
+            self, tmp_path):
+        overlay = screenshot_to_overlay(self._svc(tmp_path))
+        pointed = overlay["pointed_frame"]
+        big = self._svc(tmp_path, width=256, height=128)
+        out = click_point(big, "sess-1", x=0.5, y=0.5,
+                          pointed_frame=pointed)
+        assert out["code"] == "stale_layout"
+        assert big.manager.calls == []
+        cover = dict(self._WIN, id=2, title="Cover", pid=11)
+        svc = self._svc(tmp_path, windows=[cover, dict(self._WIN)],
+                        focused=2)
+        out = click_point(svc, "sess-1", x=0.5, y=0.5,
+                          pointed_window_id=1)
+        assert out["code"] == "occluded"
+        assert svc.manager.calls == []
+
+    def test_garbage_is_bad_input_never_echoed(self, tmp_path):
+        for kwargs in ({"x": True, "y": 0.5},
+                       {"x": "0.5", "y": 0.5},
+                       {"x": 0.5, "y": 0.5, "screen": "SECRET"},
+                       {"x": 0.5, "y": 0.5, "button": "SECRET"},
+                       {"x": 0.5, "y": 0.5, "clicks": 999},
+                       {"x": 0.5, "y": 0.5, "expect": "bogus:SECRET"},
+                       {"x": 0.5, "y": 0.5,
+                        "pointed_frame": {"x": "SECRET"}}):
+            svc = self._svc(tmp_path)
+            out = click_point(svc, "sess-1", **kwargs)
+            assert out["code"] == "bad_input", out
+            assert "SECRET" not in str(out)
+            assert svc.manager.calls == []
+
+
 class TestOpenAppHonesty:
     def test_unknown_app_is_an_honest_no_match_not_a_guessed_binary(
             self, tmp_path):
