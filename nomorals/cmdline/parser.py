@@ -4237,27 +4237,32 @@ def _build_cmd_weather_99(sub: Any, _shared: dict[str, Any]) -> None:
     """Parser wiring for: weather."""
     wx = sub.add_parser("weather", aliases=CLI_ALIASES["weather"],
         help="live weather + USA situations + timezone utilities (keyless)",
-        description=("nm weather now [PLACE]\n"
-                     "nm weather forecast [PLACE] [--days N]\n"
-                     "nm weather alerts [PLACE]\n"
-                     "nm weather usa\n"
-                     "nm weather tz [YYYY-MM-DD HH:MM [FROM] [TO]]"),
+        description=("nm weather [status|home] [--json]\n"
+                     "nm weather now|alerts [PLACE...] "
+                     "[--units metric|imperial] [--json]\n"
+                     "nm weather forecast [PLACE...] [--days N] "
+                     "[--units metric|imperial] [--json]\n"
+                     "nm weather usa [--json]\n"
+                     "nm weather tz [WHEN [FROM_ZONE [TO_ZONE]]] "
+                     "[--json]"),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    wx_sub = wx.add_subparsers(dest="weather_action", required=True)
-    w_now = wx_sub.add_parser("now", help="current conditions + alerts")
-    w_now.add_argument("place", nargs="?", default=None)
-    w_fc = wx_sub.add_parser("forecast", help="daily forecast")
-    w_fc.add_argument("place", nargs="?", default=None)
-    w_fc.add_argument("--days", type=int, default=3)
-    w_al = wx_sub.add_parser("alerts", help="active weather alerts")
-    w_al.add_argument("place", nargs="?", default=None)
-    wx_sub.add_parser("usa", help="USA national situations overview")
-    w_tz = wx_sub.add_parser("tz", help="timezone conversion / owner clock")
-    w_tz.add_argument("when", nargs="?", default=None,
-                      help="YYYY-MM-DD HH:MM, ISO, or unix ts")
-    w_tz.add_argument("from_zone", nargs="?", default=None)
-    w_tz.add_argument("to_zone", nargs="?", default=None)
+    # No argparse choices/subparsers: unknown actions and garbage
+    # flags must reach the handler so they refuse by name
+    # (bad_input, no echo) through the weather_query composition
+    # door, identically to chat/HTTP/brain — not as a bare
+    # argparse error, a clamped --days, or a silent default city.
+    wx.add_argument("weather_action", nargs="?", default="status",
+                    help="status|home|now|forecast|alerts|usa|tz")
+    wx.add_argument("weather_rest", nargs="*", default=[],
+                    help="place words, or WHEN [FROM_ZONE [TO_ZONE]]")
+    # String, not type=int: garbage refuses named in the handler.
+    wx.add_argument("--days", default=None,
+                    help="forecast days 1-7 (default 3)")
+    wx.add_argument("--units", default=None,
+                    help="metric|imperial (default imperial)")
+    wx.add_argument("--json", action="store_true",
+                    help="Output as JSON")
 
 
 def _build_cmd_scene_100(sub: Any, _shared: dict[str, Any]) -> None:
