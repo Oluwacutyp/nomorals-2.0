@@ -46,6 +46,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from ...core.cross_stack_bridge import whatsapp_id_kind
+
 #: Telegram's anonymous-admin bot account: a reply to an
 #: anonymous admin's message names THIS, never the human.
 ANONYMOUS_ADMIN_ID = "1087968824"
@@ -477,8 +479,11 @@ class MemberResolver:
                 continue
             jid = str(row.get("jid") or "")
             name_hit = str(row.get("name") or "").lower() == want
+            # Number token matches ONLY a phone JID — a LID
+            # whose digits equal the number is a stranger.
             number_hit = bool(digits) \
-                and jid.split("@")[0] == digits
+                and whatsapp_id_kind(jid) == "phone_jid" \
+                and jid.split("@")[0].split(":")[0] == digits
             if name_hit or number_hit:
                 return ResolvedMember(
                     user_id=jid,

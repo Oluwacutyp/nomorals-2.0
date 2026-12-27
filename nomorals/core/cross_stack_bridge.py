@@ -46,6 +46,8 @@ __all__ = [
     "BRIDGE_STACKS",
     "BRIDGE_BASES",
     "canon_platform",
+    "whatsapp_id_kind",
+    "canon_surface_id",
     "registry_stamp_for_surface",
     "live_registry_canonical",
     "bridge_identity",
@@ -88,25 +90,73 @@ def canon_platform(platform: Any) -> str:
     return _PLATFORM_ALIASES.get(plat, plat)
 
 
+#: WhatsApp id namespaces.  Only ``phone_jid`` carries a
+#: phone number; a LID is an opaque id whose digits must
+#: never enter the phone keyspace, and bare digits assert
+#: nothing until an attested bridge mapping joins them.
+_WA_PHONE_DOMAINS = ("s.whatsapp.net", "c.us")
+_WA_NONPERSON_DOMAINS = ("g.us", "broadcast", "newsletter")
+
+
+def whatsapp_id_kind(platform_id: Any) -> str:
+    """Classify a WhatsApp surface id: ``phone_jid`` | ``lid``
+    | ``group`` | ``bare`` | ``other``."""
+    text = str(platform_id or "").strip()
+    if "@" not in text:
+        return "bare" if text.isdigit() else "other"
+    _local, _, domain = text.partition("@")
+    domain = domain.strip().lower()
+    if domain in _WA_PHONE_DOMAINS:
+        return "phone_jid"
+    if domain == "lid":
+        return "lid"
+    if domain in _WA_NONPERSON_DOMAINS:
+        return "group"
+    return "other"
+
+
+def canon_surface_id(platform: Any, platform_id: Any) -> str:
+    """Canonical stored surface form.  WhatsApp: device
+    suffix stripped, ``@c.us`` folded to
+    ``@s.whatsapp.net``, domain lowered.  Bare digits stay
+    bare and LIDs stay LIDs — rewriting either into a phone
+    JID would assert a phone nobody authenticated."""
+    plat = canon_platform(platform)
+    text = str(platform_id or "").strip()
+    if plat != "whatsapp" or "@" not in text:
+        return text
+    local, _, domain = text.partition("@")
+    local = local.split(":", 1)[0]
+    domain = domain.strip().lower()
+    if domain == "c.us":
+        domain = "s.whatsapp.net"
+    return f"{local}@{domain}"
+
+
 def _surface_candidates(platform: str, user_id: str) -> list:
-    """Registered-surface spellings a host sender may be stored
-    under.  WhatsApp senders arrive as bare digits, phone JIDs
-    or LIDs depending on the adapter; each candidate is still
-    verified as an actually-registered surface row, so trying
-    spellings mints nothing."""
+    """Registered-surface spellings a host sender may be
+    stored under.  Each candidate is still verified as an
+    actually-registered surface row, so trying spellings
+    mints nothing — but spellings never cross namespaces:
+    a LID tries ONLY its LID form (its digits as a bare id
+    or phone JID could stamp a stranger whose number
+    equals the LID), a phone JID tries its JID + bare
+    digits, bare digits try bare + phone JID, never a LID.
+    Bare<->JID / bare<->LID / JID<->LID joins need the
+    attested bridge door, not candidate guessing."""
     user = str(user_id or "").strip()
-    out = [user] if user else []
-    if platform == "whatsapp" and user:
-        local = user.split("@", 1)[0].split(":", 1)[0]
-        digits = "".join(c for c in local if c.isdigit())
-        for cand in (digits,
-                     f"{digits}@s.whatsapp.net" if digits else "",
-                     f"{digits}@lid" if digits else "",
-                     user.split(":", 1)[0]
-                     if user.endswith("@lid") else ""):
-            if cand and cand not in out:
-                out.append(cand)
-    return out
+    if platform != "whatsapp" or not user:
+        return [user] if user else []
+    canon = canon_surface_id(platform, user)
+    kind = whatsapp_id_kind(canon)
+    # LID and phone-JID stay in-namespace.  A bare host
+    # sender is the adapter asserting a phone number
+    # (senderPn), so bare may try its phone-JID row —
+    # named trust in the adapter, never LID digits: an
+    # adapter must present LIDs as @lid, never stripped.
+    if kind == "bare":
+        return [canon, f"{canon}@s.whatsapp.net"]
+    return [canon]
 
 
 def registry_stamp_for_surface(registry: Any, platform: Any,

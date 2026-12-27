@@ -105,7 +105,9 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Protocol
 
 from ..core.cross_stack_bridge import (
-    canon_platform as _bridge_canon_platform)
+    canon_platform as _bridge_canon_platform,
+    canon_surface_id as _canon_surface_id,
+    whatsapp_id_kind as _whatsapp_id_kind)
 
 __all__ = [
     "ACTIVITY_KINDS",
@@ -854,7 +856,8 @@ class MemberRegistry:
         phone HMAC.  Caller holds the lock; no commit here."""
         now = self._now(at)
         platform = _canon_platform(platform)
-        user_id = str(user_id or "").strip()
+        user_id = _canon_surface_id(
+            platform, str(user_id or "").strip())
         name = redact_phone_shaped(name)
         username = redact_phone_shaped(username)
         # Provenance: a phone arriving AS a WhatsApp JID (the
@@ -1068,7 +1071,8 @@ class MemberRegistry:
         devon_agent alias resolution reads: one person, one
         canonical id, across platforms."""
         platform = _canon_platform(platform)
-        user_id = str(user_id or "").strip()
+        user_id = _canon_surface_id(
+            platform, str(user_id or "").strip())
         phone_h = self._phone_hmac(phone, lookup=True)
         if not phone_h and platform == "whatsapp" \
                 and user_id.endswith("@s.whatsapp.net"):
@@ -1271,6 +1275,107 @@ class MemberRegistry:
         out = self.merge_identities(keep, drop, reason=reason)
         out["already_joined"] = False
         return out
+
+    def bridge_whatsapp_surfaces(
+            self, first_user_id: str, second_user_id: str, *,
+            attestor: str, reason: str = "") -> dict[str, Any]:
+        """Attested bare / phone-JID / LID bridge mapping.
+
+        The registry twin of the IdentityStore door: one
+        human as bare digits, phone JID, and opaque LID is
+        three canonicals until an operator/adapter that
+        observed the mapping (Baileys lid-mapping /
+        senderPn) attests it by name.  Both surfaces must
+        already be registered (nothing minted), group /
+        broadcast / newsletter refuse, bare<->phone-JID
+        requires equal digits, LID digits are never
+        compared to a phone.  Kinds only in the result —
+        digits never echoed."""
+        attestor = str(attestor or "").strip()
+        if attestor not in ("baileys-lid-mapping",
+                            "adapter-pn", "operator",
+                            "owner-confirmed"):
+            return {"ok": False,
+                    "error": "attestor_not_allowlisted"}
+        sides = []
+        for raw in (first_user_id, second_user_id):
+            sid = _canon_surface_id(
+                "whatsapp", str(raw or ""))
+            kind = _whatsapp_id_kind(sid)
+            if kind not in ("phone_jid", "lid", "bare"):
+                return {"ok": False,
+                        "error": f"surface_kind_refused:{kind}"}
+            local = sid.split("@", 1)[0]
+            if kind == "bare" and not strong_phone_digits(
+                    sid, platform_jid=True):
+                return {"ok": False,
+                        "error": "bare_id_not_strong_digits"}
+            if kind == "phone_jid" and not (
+                    local.isdigit() and strong_phone_digits(
+                        sid, platform_jid=True)):
+                return {"ok": False,
+                        "error": "phone_jid_not_strong_digits"}
+            if kind == "lid" and not local.isdigit():
+                return {"ok": False,
+                        "error": "lid_not_digit_id"}
+            sides.append((sid, kind))
+        (a_id, a_kind), (b_id, b_kind) = sides
+        if a_id == b_id:
+            return {"ok": False, "error": "same_surface"}
+        if {a_kind, b_kind} not in (
+                {"bare", "phone_jid"}, {"lid", "phone_jid"},
+                {"lid", "bare"}):
+            return {"ok": False,
+                    "error": "kind_pair_refused"}
+        if {a_kind, b_kind} == {"bare", "phone_jid"}:
+            bare = a_id if a_kind == "bare" else b_id
+            jid = b_id if a_kind == "bare" else a_id
+            if bare != jid.split("@", 1)[0]:
+                return {"ok": False,
+                        "error": "bare_jid_digit_mismatch"}
+        keep_id, drop_id = (a_id, b_id) \
+            if a_kind == "phone_jid" else (b_id, a_id)
+        _ca = self._surface_canonical("whatsapp", a_id)
+        _cb = self._surface_canonical("whatsapp", b_id)
+        if _ca and _cb and _ca != _cb:
+            with self._lock:
+                if self._identity_opted_out("*", _ca) or \
+                        self._identity_opted_out("*", _cb):
+                    return {"ok": False,
+                            "error": "bridge_opted_out"}
+                _phones = set()
+                for _cid in (_ca, _cb):
+                    for _r in self._db.execute(
+                            "SELECT surface_user_id FROM "
+                            "identity_surfaces WHERE "
+                            "canonical_id=? AND "
+                            "platform='whatsapp'",
+                            (_cid,)):
+                        _sid = str(_r["surface_user_id"])
+                        if _whatsapp_id_kind(_sid) == \
+                                "phone_jid":
+                            _phones.add(
+                                _sid.split("@", 1)[0])
+                if len(_phones) > 1:
+                    return {"ok": False,
+                            "error": "bridge_phone_conflict"}
+        audit = (f"whatsapp-bridge {a_kind}<->{b_kind} "
+                 f"attested by {attestor}")
+        if reason:
+            audit += f": {str(reason)[:200]}"
+        out = self.join_surfaces(
+            "whatsapp", keep_id, "whatsapp", drop_id,
+            reason=audit)
+        if not out.get("ok"):
+            return out
+        return {"ok": True,
+                "canonical_id": out.get("canonical_id", ""),
+                "merged": bool(out.get("merged", True)),
+                "already_joined": bool(
+                    out.get("already_joined")),
+                "kinds": [a_kind, b_kind],
+                "basis": "bridge_attested",
+                "attestor": attestor}
 
     def merge_identities(self, keep: str, drop: str, *,
                          reason: str = "") -> dict[str, Any]:
@@ -1912,7 +2017,8 @@ class MemberRegistry:
         never created — skips the feed entirely (no profile
         refresh, no alias growth, no last-seen touch)."""
         plat = _canon_platform(platform)
-        uid = str(user_id or "").strip()
+        uid = _canon_surface_id(
+            plat, str(user_id or "").strip())
         if not plat or plat == "unknown" or not uid:
             return {"ok": False, "fed": False,
                     "error": "surface_identity_required",
@@ -1922,6 +2028,11 @@ class MemberRegistry:
                 for c in plat + uid):
             return {"ok": False, "fed": False,
                     "error": "surface_identity_malformed",
+                    "canonical_id": ""}
+        if plat == "whatsapp" and _whatsapp_id_kind(uid) \
+                in ("group", "other"):
+            return {"ok": False, "fed": False,
+                    "error": "surface_kind_refused",
                     "canonical_id": ""}
         scope = str(group_key or "").strip() or "*"
         with self._lock:

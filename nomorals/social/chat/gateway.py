@@ -38,6 +38,7 @@ from ...core.ids import new_id, new_short_id
 from ...core.logging_setup import get_logger, scrub_secrets
 from ...core.retry import BackoffPolicy
 from ...storage.db import Database
+from ...core.cross_stack_bridge import canon_surface_id
 from ..identity import IdentityStore
 from .base import (
     ChatAdapter,
@@ -1324,7 +1325,19 @@ class ChatGateway:
         # the store's HIGH-confidence signals (phone match, owner
         # flag); weak signals are suggestions, never merges. Identity
         # bookkeeping never drops a message.
-        if self.identity_store is not None and message.sender_id:
+        _id_skip = bool(
+            (message.meta or {}).get("service")
+            or (message.meta or {}).get("sender_is_bot") is True
+            or str(message.sender_id or "") in
+            self._REGISTRY_SHARED_SENDER_IDS
+            or str(message.sender_id or "").lower().endswith(
+                ("@g.us", "@broadcast", "@newsletter"))
+            or (str(getattr(message.chat, "platform", "")
+                     or "").strip().lower() == "webhook"
+                and (message.meta or {}).get(
+                    "webhook_auth") != "hmac"))
+        if self.identity_store is not None \
+                and message.sender_id and not _id_skip:
             try:
                 person = self.identity_store.register(
                     message.chat.platform, message.sender_id,
@@ -1761,9 +1774,14 @@ class ChatGateway:
                     "tg": "telegram", "wa": "whatsapp",
                     "baileys": "whatsapp",
                 }.get(platform, platform)
-                sender_id = str(
-                    getattr(ident, "platform_id", "")
-                    or "").strip()
+                # Same canon as live feeding: device suffix
+                # stripped, @c.us folded — a stored device
+                # JID backfills onto the live surface row,
+                # never a split twin.  Bare/LID stay themselves.
+                sender_id = canon_surface_id(
+                    platform, str(
+                        getattr(ident, "platform_id", "")
+                        or "").strip())
                 if platform not in self._REGISTRY_PLATFORMS \
                         or platform == "webhook" \
                         or not sender_id \
@@ -1792,9 +1810,15 @@ class ChatGateway:
                     skipped += 1
                     continue
                 fed += 1
-                link = links.get(f"{platform}:{sender_id}")
+                link = links.get(f"{platform}:{sender_id}") \
+                    or links.get(
+                        f"{platform}:{getattr(ident, 'platform_id', '')}")
+                _sig = str(link.get("signal") or "") \
+                    if isinstance(link, dict) else ""
                 high = isinstance(link, dict) and str(
-                    link.get("confidence") or "") == "high"
+                    link.get("confidence") or "") == "high" \
+                    and (_sig.startswith("owner-confirmed")
+                         or "whatsapp-bridge" in _sig)
                 if anchor is None:
                     anchor = (platform, sender_id)
                 elif high:
@@ -1810,7 +1834,8 @@ class ChatGateway:
                             "gateway.member_registry."
                             "backfill_join", exc)
                         continue
-                    if isinstance(res, dict) and res.get("ok"):
+                    if isinstance(res, dict) and res.get("ok") \
+                            and not res.get("already_joined"):
                         joined += 1
         return {"ok": True, "fed": fed, "joined": joined,
                 "skipped": skipped,

@@ -8,9 +8,15 @@ times without knowing it.
 The fix: identity resolution. Link platform identities into one person
 record, mined from actual signals — never guessed:
 
-* **Phone number** — the strongest link. A WhatsApp JID
-  (2348012345678@s.whatsapp.net) IS a phone number; a Telegram contact
-  sharing the same number is the same person. Deterministic.
+* **Phone number** — the strongest link. A WhatsApp *phone* JID
+  (2348012345678@s.whatsapp.net / @c.us) IS a phone number; a Telegram
+  contact sharing the same number is the same person. Deterministic.
+  A WhatsApp LID (…@lid), group/broadcast/newsletter id, bare digit
+  id, or any other platform's numeric id is NEVER a phone: LID digits
+  stored as a phone auto-merged strangers whose number happened to
+  equal the LID. Bare-digit / phone-JID / LID surfaces of one human
+  join only through the attested bridge door
+  (:meth:`PersonIdentityStore.bridge_whatsapp_surfaces`).
 * **Username** — @handle on Telegram matching a Discord username, or an
   explicit owner-confirmed link. Strong but not deterministic alone.
 * **Display name** — weak signal, used only to *suggest* links, never to
@@ -34,6 +40,11 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..core.cross_stack_bridge import (
+    canon_platform as _bridge_canon_platform,
+    canon_surface_id as _bridge_canon_surface_id,
+    whatsapp_id_kind,
+)
 from ..core.logging_setup import get_logger
 
 _log = get_logger(__name__)
@@ -41,7 +52,13 @@ _log = get_logger(__name__)
 #: Confidence tiers. Only HIGH links merge automatically.
 CONF_HIGH = "high"      # phone-number match, owner confirmation
 CONF_MEDIUM = "medium"  # username match across platforms
-CONF_LOW = "low"        # display-name similarity (suggest only, never merge)
+CONF_LOW = "low"
+#: Who may attest a bare/JID/LID bridge mapping.  Closed
+#: enum, never caller free text — an exposed bridge door
+#: with a user-supplied attestor is a merge-anyone primitive.
+BRIDGE_ATTESTORS = frozenset({
+    "baileys-lid-mapping", "adapter-pn", "operator",
+    "owner-confirmed"})        # display-name similarity (suggest only, never merge)
 
 
 @dataclass
@@ -53,6 +70,9 @@ class PlatformIdentity:
     display_name: str = ""
     username: str = ""
     phone: str = ""  # digits only, when known
+    #: "whatsapp_jid" | "explicit" | "" (legacy unlabelled).
+    #: A phone key is only as trustworthy as its provenance.
+    phone_source: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -61,6 +81,7 @@ class PlatformIdentity:
             "display_name": self.display_name,
             "username": self.username,
             "phone": self.phone,
+            "phone_source": self.phone_source,
         }
 
 
@@ -82,14 +103,18 @@ class Person:
             "person_id": self.person_id,
             "display_name": self.display_name,
             "identities": [i.to_dict() for i in self.identities],
+            "links": self.links,
             "is_owner": self.is_owner,
             "notes": self.notes,
             "created_at": self.created_at,
         }
 
     def has_platform(self, platform: str, platform_id: str) -> bool:
+        plat = _canon_platform(platform)
+        sid = _canon_surface_id(plat, str(platform_id))
         return any(
-            i.platform == platform and i.platform_id == str(platform_id)
+            _canon_platform(i.platform) == plat
+            and _canon_surface_id(i.platform, i.platform_id) == sid
             for i in self.identities
         )
 
@@ -98,11 +123,89 @@ def _digits(phone: str) -> str:
     return re.sub(r"\D", "", phone or "")
 
 
+def _canon_platform(platform: str) -> str:
+    return _bridge_canon_platform(platform)
+
+
+def _canon_surface_id(platform: str, platform_id: str) -> str:
+    return _bridge_canon_surface_id(platform, platform_id)
+
+
+def _strong_digits(digits: str) -> str:
+    """Full-international digits usable as a phone strong key."""
+    return digits if 10 <= len(digits) <= 15 \
+        and not digits.startswith("0") else ""
+
+
 def _phone_from_jid(jid: str) -> str:
-    """2348012345678@s.whatsapp.net -> 2348012345678."""
-    local = (jid or "").split("@")[0]
-    digits = _digits(local)
-    return digits if len(digits) >= 7 else ""
+    """2348012345678@s.whatsapp.net -> 2348012345678.
+
+    ONLY the phone-JID namespaces.  ``…@lid`` / ``@g.us`` /
+    ``@broadcast`` / bare digits / foreign JIDs return ``""`` —
+    their digits are an opaque id, never a phone number."""
+    text = str(jid or "").strip()
+    if whatsapp_id_kind(text) != "phone_jid":
+        return ""
+    local = text.split("@", 1)[0].split(":", 1)[0]
+    if not local.isdigit():
+        return ""
+    return _strong_digits(local)
+
+
+def _explicit_phone(phone: str) -> str:
+    """Caller-supplied phone strong key, or ``""``.
+
+    Stored/merged on only when unambiguously international
+    (``+``/``00`` prefix, 10-15 digits, phone charset only) —
+    bare digits collide with national forms and with LIDs, so
+    a bare ``phone=`` claim is discarded, never stored."""
+    raw = str(phone or "").strip()
+    if not re.fullmatch(r"\+?[\d\s().-]+", raw):
+        return ""
+    digits = _digits(raw)
+    if raw.startswith("+"):
+        return _strong_digits(digits)
+    if raw.startswith("00"):
+        return _strong_digits(digits[2:])
+    return ""
+
+
+def _lookup_phone(phone: str) -> str:
+    """Digits for a find_by_phone lookup: explicit forms, or
+    bare full-international (11-15) against labelled owners."""
+    explicit = _explicit_phone(phone)
+    if explicit:
+        return explicit
+    raw = str(phone or "").strip()
+    if raw.isdigit() and 11 <= len(raw) <= 15 \
+            and not raw.startswith("0"):
+        return raw
+    return ""
+
+
+def _trusted_phone(ident: "PlatformIdentity") -> str:
+    """The stored phone digits a merge may trust, or ``""``.
+
+    Legacy rows predate provenance: a stored phone equal to
+    the surface's own id digits on any surface that is not a
+    WhatsApp phone JID is the LID/id-as-phone poison and is
+    never trusted (an explicit number coincidentally equal
+    to a numeric platform id is sacrificed fail-closed)."""
+    digits = _digits(ident.phone)
+    if not _strong_digits(digits):
+        return ""
+    jid_phone = _phone_from_jid(ident.platform_id) \
+        if _canon_platform(ident.platform) == "whatsapp" else ""
+    if jid_phone:
+        return digits if digits == jid_phone else ""
+    local = str(ident.platform_id or "").split("@", 1)[0] \
+        .split(":", 1)[0]
+    if digits == _digits(local) and local.strip("+").isdigit():
+        return ""
+    # Tier discipline (registry mirror): only a labelled
+    # explicit claim trusts; legacy-unlabelled / forged
+    # source labels never absorb or resolve a person.
+    return digits if ident.phone_source == "explicit" else ""
 
 
 class PersonIdentityStore:
@@ -129,15 +232,31 @@ class PersonIdentityStore:
                     is_owner=bool(prow.get("is_owner")),
                     notes=prow.get("notes", ""),
                     created_at=prow.get("created_at", time.time()),
+                    links=dict(prow.get("links") or {}),
                 )
                 for irow in prow.get("identities") or []:
+                    _plat = _canon_platform(
+                        irow.get("platform", ""))
                     ident = PlatformIdentity(
-                        platform=irow.get("platform", ""),
-                        platform_id=str(irow.get("platform_id", "")),
+                        platform=_plat,
+                        platform_id=_canon_surface_id(
+                            _plat,
+                            str(irow.get("platform_id", ""))),
                         display_name=irow.get("display_name", ""),
                         username=irow.get("username", ""),
                         phone=_digits(irow.get("phone", "")),
+                        phone_source=str(
+                            irow.get("phone_source", "") or ""),
                     )
+                    # Scrub legacy LID/id-as-phone poison on
+                    # load so it can never merge or backfill.
+                    if ident.phone and not _trusted_phone(ident):
+                        ident.phone = ""
+                        ident.phone_source = ""
+                    elif ident.phone and not ident.phone_source \
+                            and _phone_from_jid(
+                                ident.platform_id) == ident.phone:
+                        ident.phone_source = "whatsapp_jid"
                     person.identities.append(ident)
                     self._by_platform[(ident.platform, ident.platform_id)] = pid
                 self._people[pid] = person
@@ -167,22 +286,28 @@ class PersonIdentityStore:
         return list(self._people.values())
 
     def find(self, platform: str, platform_id: str) -> Person | None:
-        pid = self._by_platform.get((platform, str(platform_id)))
+        plat = _canon_platform(platform)
+        pid = self._by_platform.get(
+            (plat, _canon_surface_id(plat, str(platform_id))))
         return self._people.get(pid) if pid else None
 
     def find_by_phone(self, phone: str) -> Person | None:
-        digits = _digits(phone)
+        digits = _lookup_phone(phone)
         if not digits:
             return None
+        owners = []
         for person in self._people.values():
             for ident in person.identities:
-                if ident.phone and ident.phone == digits:
-                    return person
-                if ident.platform == "whatsapp" and _phone_from_jid(
-                    ident.platform_id
-                ) == digits:
-                    return person
-        return None
+                if _trusted_phone(ident) == digits or (
+                        _canon_platform(ident.platform)
+                        == "whatsapp" and _phone_from_jid(
+                            ident.platform_id) == digits):
+                    if person not in owners:
+                        owners.append(person)
+                    break
+        # Ambiguous owners never absorb: caller registers
+        # as self instead of first-in-dict winning.
+        return owners[0] if len(owners) == 1 else None
 
     def owner(self) -> Person | None:
         for person in self._people.values():
@@ -203,13 +328,23 @@ class PersonIdentityStore:
     ) -> Person:
         """Register (or fetch) a platform identity. Auto-links on HIGH
         confidence signals only — phone match or owner flag."""
-        platform_id = str(platform_id)
+        platform = _canon_platform(platform)
+        platform_id = _canon_surface_id(
+            platform, str(platform_id))
         existing = self.find(platform, platform_id)
         if existing:
             return existing
 
-        # HIGH-confidence auto-link: same phone number.
-        digits = _digits(phone) or _phone_from_jid(platform_id)
+        # HIGH-confidence auto-link: same phone number.  The
+        # number comes from an explicit international claim
+        # or from THIS surface being a WhatsApp phone JID —
+        # never from LID/group/bare/foreign id digits.
+        digits = _explicit_phone(phone)
+        source = "explicit" if digits else ""
+        if platform == "whatsapp":
+            jid_phone = _phone_from_jid(platform_id)
+            if jid_phone:
+                digits, source = jid_phone, "whatsapp_jid"
         if digits and not is_owner:
             linked = self.find_by_phone(digits)
             if linked:
@@ -220,6 +355,7 @@ class PersonIdentityStore:
                         display_name=display_name,
                         username=username,
                         phone=digits,
+                        phone_source=source,
                     )
                 )
                 self._by_platform[(platform, platform_id)] = linked.person_id
@@ -247,6 +383,7 @@ class PersonIdentityStore:
                 display_name=display_name,
                 username=username,
                 phone=digits,
+                phone_source=source,
             )
         )
         self._people[pid] = person
@@ -276,15 +413,32 @@ class PersonIdentityStore:
                 "identity: refusing %s-confidence link for %s", confidence, person_id
             )
             return False
-        platform_id = str(platform_id)
+        platform = _canon_platform(platform)
+        platform_id = _canon_surface_id(
+            platform, str(platform_id))
+        owner = self.find(platform, platform_id)
+        if owner is not None and owner.person_id != person_id:
+            # A surface belongs to one person; linking must
+            # never silently steal it (merge/bridge instead).
+            _log.warning(
+                "identity: refusing link steal %s:%s",
+                platform, platform_id)
+            return False
         if not person.has_platform(platform, platform_id):
+            digits = _explicit_phone(phone)
+            source = "explicit" if digits else ""
+            if platform == "whatsapp":
+                jid_phone = _phone_from_jid(platform_id)
+                if jid_phone:
+                    digits, source = jid_phone, "whatsapp_jid"
             person.identities.append(
                 PlatformIdentity(
                     platform=platform,
                     platform_id=platform_id,
                     display_name=display_name,
                     username=username,
-                    phone=_digits(phone),
+                    phone=digits,
+                    phone_source=source,
                 )
             )
             self._by_platform[(platform, platform_id)] = person_id
@@ -347,6 +501,9 @@ class PersonIdentityStore:
                 "signal": f"merged from {absorb_id}: {signal}",
                 "confidence": CONF_HIGH,
                 "ts": time.time(),
+                "basis": "whatsapp-bridge"
+                if signal.startswith("whatsapp-bridge")
+                else "merge",
             }
         if not keep.display_name and absorb.display_name:
             keep.display_name = absorb.display_name
@@ -368,17 +525,118 @@ class PersonIdentityStore:
                 seen.append(ident.platform)
         return seen
 
+    def bridge_whatsapp_surfaces(
+            self, first_id: str, second_id: str, *,
+            attestor: str, signal: str = "") -> dict[str, Any]:
+        """Attested bare / phone-JID / LID bridge mapping.
+
+        One human arrives as bare digits from one adapter, a
+        phone JID from another, and an opaque LID from a
+        third.  No digit comparison can join them honestly —
+        LID digits are not a phone, and bare digits assert
+        nothing — so the ONLY join is an attestation: an
+        operator / adapter that observed the mapping (e.g.
+        Baileys ``lid-mapping`` / ``senderPn``) names itself
+        in ``attestor`` and both already-registered surfaces
+        merge with that audit trail.  Unknown surfaces refuse
+        (nothing minted), group/broadcast/newsletter refuse,
+        bare<->phone-JID requires equal digits, LID digits
+        are never compared to a phone.  Returns kinds only —
+        phone/LID digits are never echoed."""
+        attestor = str(attestor or "").strip()
+        if attestor not in BRIDGE_ATTESTORS:
+            return {"ok": False,
+                    "error": "attestor_not_allowlisted"}
+        sides = []
+        for raw in (first_id, second_id):
+            sid = _canon_surface_id("whatsapp", str(raw or ""))
+            kind = whatsapp_id_kind(sid)
+            if kind not in ("phone_jid", "lid", "bare"):
+                return {"ok": False,
+                        "error": f"surface_kind_refused:{kind}"}
+            local = sid.split("@", 1)[0]
+            if kind == "bare" and not _strong_digits(sid):
+                return {"ok": False,
+                        "error": "bare_id_not_strong_digits"}
+            if kind == "phone_jid" and not _phone_from_jid(sid):
+                return {"ok": False,
+                        "error": "phone_jid_not_strong_digits"}
+            if kind == "lid" and not local.isdigit():
+                return {"ok": False,
+                        "error": "lid_not_digit_id"}
+            sides.append((sid, kind))
+        (a_id, a_kind), (b_id, b_kind) = sides
+        if a_id == b_id:
+            return {"ok": False, "error": "same_surface"}
+        if {a_kind, b_kind} not in (
+                {"bare", "phone_jid"}, {"lid", "phone_jid"},
+                {"lid", "bare"}):
+            return {"ok": False,
+                    "error": "kind_pair_refused"}
+        if {a_kind, b_kind} == {"bare", "phone_jid"}:
+            bare = a_id if a_kind == "bare" else b_id
+            jid = b_id if a_kind == "bare" else a_id
+            if bare != _phone_from_jid(jid):
+                return {"ok": False,
+                        "error": "bare_jid_digit_mismatch"}
+        first = self.find("whatsapp", a_id)
+        second = self.find("whatsapp", b_id)
+        if first is None or second is None:
+            return {"ok": False,
+                    "error": "unknown_surface",
+                    "first_found": first is not None,
+                    "second_found": second is not None}
+        # Conflict never absorbs: different trusted phones
+        # (incl. LID already bridged to JID-A, now claimed
+        # for JID-B) or owner+non-owner refuse by name.
+        phones = {
+            _trusted_phone(i) or _phone_from_jid(i.platform_id)
+            for person in (first, second)
+            for i in person.identities} - {""}
+        if len(phones) > 1:
+            return {"ok": False,
+                    "error": "bridge_phone_conflict"}
+        if first.is_owner != second.is_owner and \
+                attestor != "owner-confirmed":
+            return {"ok": False,
+                    "error": "bridge_owner_conflict"}
+        if first.person_id == second.person_id:
+            return {"ok": True, "merged": False,
+                    "already_joined": True,
+                    "person_id": first.person_id,
+                    "kinds": [a_kind, b_kind],
+                    "basis": "bridge_attested"}
+        keep, absorb = (first, second) \
+            if a_kind == "phone_jid" else (second, first)
+        audit = (f"whatsapp-bridge {a_kind}<->{b_kind} "
+                 f"attested by {attestor}")
+        if signal:
+            audit += f": {str(signal)[:200]}"
+        if not self.merge(keep.person_id, absorb.person_id,
+                          signal=audit):
+            return {"ok": False, "error": "merge_refused"}
+        return {"ok": True, "merged": True,
+                "already_joined": False,
+                "person_id": keep.person_id,
+                "kinds": [a_kind, b_kind],
+                "basis": "bridge_attested",
+                "attestor": attestor}
+
     def unlink(self, person_id: str, platform: str, platform_id: str) -> bool:
         """Split a wrong merge. The identity becomes its own person."""
         person = self._people.get(person_id)
         if person is None:
             return False
-        platform_id = str(platform_id)
+        platform = _canon_platform(platform)
+        platform_id = _canon_surface_id(
+            platform, str(platform_id))
         ident = next(
             (
                 i
                 for i in person.identities
-                if i.platform == platform and i.platform_id == platform_id
+                if _canon_platform(i.platform) == platform
+                and _canon_surface_id(
+                    i.platform, i.platform_id) == platform_id
             ),
             None,
         )
