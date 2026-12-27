@@ -66,6 +66,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -112,6 +113,8 @@ GANGS36_DEFAULTS: dict[str, Any] = {
     "prestige": {"chapter": 5, "war_win": 25, "hq_tier": 10},
     "claim_code_minutes": 30,
 }
+
+_M_CANONICAL_RE = re.compile(r"^m_[A-Za-z0-9_-]{4,120}$")
 
 _TIER_LEVELS: dict[str, int] = {
     name: len(TIER_LADDER) - i for i, (_n, name) in
@@ -327,9 +330,13 @@ class GangRegistry:
                         registry_canonical: str = ""
                         ) -> dict[str, Any]:
         """Cross-stack bridge identity for a gang person:
-        roster claim binding is the basis unless the caller
-        passes a registry canonical it verified upstream
-        (verify_canonical_proof) — never name-matched here."""
+        roster claim binding is the basis unless the person's
+        own live registry stamp joins them cross-stack.  A
+        caller-passed ``registry_canonical`` is NEVER trusted
+        on the caller's word (untrusted callers could mint a
+        registry_m join onto any victim ``m_``): it counts
+        only when it equals that live stamp, and otherwise
+        refuses by name — never name-matched here."""
         data = self._load()
         key = self.resolve_person(person, data)
         if not key:
@@ -355,13 +362,28 @@ class GangRegistry:
         # contradicts the live stamp refuses by name.
         live = _live_registry_canonical(
             self._registry, stamped)
-        if registry_canonical and live and \
-                registry_canonical != live:
-            return {"ok": False,
-                    "reason": "registry_canonical_mismatch"}
+        if registry_canonical:
+            # Garbage refuses as bad_input naming the field,
+            # never echoed; a well-formed but unverified
+            # claim (no live stamp, dead stamp, unbound
+            # registry, or someone else's canonical) refuses
+            # as unverified — the caller string alone never
+            # mints the cross-stack join.
+            if not isinstance(registry_canonical, str) \
+                    or registry_canonical \
+                    != registry_canonical.strip() \
+                    or not _M_CANONICAL_RE.match(
+                        registry_canonical):
+                return {"ok": False,
+                        "reason":
+                        "bad_input: registry_canonical"}
+            if registry_canonical != live:
+                return {"ok": False,
+                        "reason":
+                        "registry_canonical_unverified"}
         return _bridge_identity(
             "gang", key,
-            registry_canonical=registry_canonical or live,
+            registry_canonical=live,
             basis="roster_claim" if bound else "local_only")
 
     def bridge_receipt(self, person: str, action: str, *,

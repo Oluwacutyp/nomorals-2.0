@@ -132,9 +132,13 @@ def test_gang_and_guild_bridge_doors(tmp_path):
     ident = gang.bridge_identity("telegram:42")
     assert ident["ok"] and ident["stack"] == "gang"
     assert ident["basis"] == "local_only"
+    # Caller-passed canonical is never trusted on its own:
+    # no live stamp for this person, so it refuses by name
+    # instead of minting the cross-stack join.
     reg = gang.bridge_identity(
         "telegram:42", registry_canonical="m_abc12345")
-    assert reg["cross_stack"] is True
+    assert reg == {"ok": False, "reason":
+                   "registry_canonical_unverified"}
     env = gang.bridge_receipt(
         "telegram:42", "war_declare", op_id="w1",
         detail={"target": "g2"})
@@ -170,7 +174,9 @@ def test_gang_and_guild_bridge_doors(tmp_path):
     hall.bind_registry(_LiveRegistry())
     joined = hall.bridge_identity("t1", "ada")
     assert joined["basis"] == "registry_m"
-    assert joined["bridge_key"] == reg["bridge_key"]
+    assert joined["bridge_key"] == bridge_identity(
+        "gang", "telegram:42",
+        registry_canonical="m_abc12345")["bridge_key"]
 
 
 def test_guild_link_proof_not_opt_in(tmp_path):
@@ -250,3 +256,77 @@ def test_verify_seen_scopes_garbage_named():
         out = verify_bridge_receipt(env, seen_scopes=bad)
         assert out == {"ok": False,
                        "reason": "bridge_seen_scopes_bad"}, bad
+
+
+def _gang_door(registry=None, stamp=""):
+    from nomorals.community.group_gangs import GangRegistry
+    gang = object.__new__(GangRegistry)
+    gang._registry = registry
+    entry = {"platforms": {"telegram": "42"}}
+    if stamp:
+        entry["registry_canonical"] = stamp
+    data = {"gangs": {"g1": {"roster": {"ada": entry}}}}
+    gang._load = lambda: data
+    return gang
+
+
+class _LiveRegistry:
+    def canonical_live(self, canonical):
+        return canonical if canonical in (
+            "m_abc12345", "m_other999") else ""
+
+
+def test_gang_door_never_trusts_caller_canonical():
+    # No registry bound, no stamp: a caller string alone
+    # must not mint the cross-stack registry_m join.
+    gang = _gang_door()
+    out = gang.bridge_identity(
+        "ada", registry_canonical="m_victim99")
+    assert out == {"ok": False, "reason":
+                   "registry_canonical_unverified"}
+    receipt = gang.bridge_receipt(
+        "ada", "transfer", op_id="o1",
+        registry_canonical="m_victim99")
+    assert receipt["ok"] is False
+    assert receipt["reason"] == (
+        "registry_canonical_unverified")
+    # Dead/unbound stamp degrades the same way.
+    gang = _gang_door(stamp="m_abc12345")
+    assert gang.bridge_identity(
+        "ada", registry_canonical="m_abc12345"
+    )["reason"] == "registry_canonical_unverified"
+    # Someone else's live canonical is not this person's.
+    gang = _gang_door(_LiveRegistry(), "m_abc12345")
+    assert gang.bridge_identity(
+        "ada", registry_canonical="m_other999"
+    )["reason"] == "registry_canonical_unverified"
+
+
+def test_gang_door_live_stamp_is_the_only_join():
+    gang = _gang_door(_LiveRegistry(), "m_abc12345")
+    ident = gang.bridge_identity(
+        "ada", registry_canonical="m_abc12345")
+    assert ident["ok"] and ident["basis"] == "registry_m"
+    assert ident["cross_stack"] is True
+    # No caller claim: the live stamp still joins.
+    assert gang.bridge_identity("ada")["bridge_key"] == (
+        ident["bridge_key"])
+    receipt = gang.bridge_receipt(
+        "ada", "transfer", op_id="o1")
+    assert receipt["ok"] and verify_bridge_receipt(
+        receipt, expect_stack="gang")["ok"]
+    # No stamp, no claim: honest roster_claim, scoped.
+    ident = _gang_door().bridge_identity("ada")
+    assert ident["ok"] and ident["basis"] == "roster_claim"
+    assert ident["cross_stack"] is False
+
+
+def test_gang_door_garbage_canonical_bad_input_no_echo():
+    gang = _gang_door(_LiveRegistry(), "m_abc12345")
+    for bad in ("garbage!!", " m_abc12345", 12345,
+                ["m_abc12345"], {"m": "m_abc12345"}):
+        out = gang.bridge_identity(
+            "ada", registry_canonical=bad)
+        assert out == {"ok": False, "reason":
+                       "bad_input: registry_canonical"}, bad
+        assert "garbage" not in str(out)
