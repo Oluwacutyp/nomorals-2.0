@@ -1587,7 +1587,7 @@ class Wave15AssassinDepotTests(unittest.TestCase):
         out = self.run_("shops", limit=50)
         self.assertTrue(out["ok"], out)
         self.assertEqual(out["total"], 17)
-        self.assertEqual(out["coverage"]["covered"], 657)
+        self.assertEqual(out["coverage"]["covered"], 659)
         self.assertEqual(out["coverage"]["catalog_total"],
                          CATALOG_COUNTS["total"])
         self.assertTrue(out["coverage"]["complete"])
@@ -1596,10 +1596,10 @@ class Wave15AssassinDepotTests(unittest.TestCase):
         self.assertEqual(depts["living"]["shops"], 12)
         self.assertEqual(depts["living"]["items"], 120)
         self.assertEqual(depts["exchange"]["shops"], 4)
-        self.assertEqual(depts["exchange"]["items"], 462)
+        self.assertEqual(depts["exchange"]["items"], 464)
         self.assertEqual(depts["land"]["items"], 75)
         self.assertEqual(sum(d["items"]
-                             for d in out["departments"]), 657)
+                             for d in out["departments"]), 659)
         names = [r["name"] for r in out["rows"]]
         self.assertEqual(len(names), len(set(names)))
         self.assertTrue(all(n.startswith("Devon ")
@@ -1619,7 +1619,7 @@ class Wave15AssassinDepotTests(unittest.TestCase):
             if not out["has_more"]:
                 break
             page += 1
-        self.assertEqual(len(seen), 657)
+        self.assertEqual(len(seen), 659)
         self.assertEqual(len(seen), len(set(seen)))
         war = self.run_("browse", kind="war", limit=50)
         self.assertEqual(war["total"], 10)
@@ -1642,7 +1642,7 @@ class Wave15AssassinDepotTests(unittest.TestCase):
             self.assertFalse(out["ok"], kw)
         beyond = self.run_("browse", page=999)
         self.assertFalse(beyond["ok"])
-        self.assertEqual(beyond["total"], 657)
+        self.assertEqual(beyond["total"], 659)
         self.assertIn("beyond end", beyond["error"])
         ok = self.run_("browse", page=2.0, limit=10.0)
         self.assertTrue(ok["ok"], ok)
@@ -1749,7 +1749,7 @@ class Wave15AssassinDepotTests(unittest.TestCase):
                   for x in shops["other_devon_shops"]}
         self.assertIn("commerce-real", others)
         self.assertTrue(others["commerce-real"]["real_money"])
-        self.assertEqual(shops["coverage"]["covered"], 657)
+        self.assertEqual(shops["coverage"]["covered"], 659)
 
 
 class MusterYardTests(unittest.TestCase):

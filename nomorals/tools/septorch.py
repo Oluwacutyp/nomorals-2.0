@@ -102,6 +102,7 @@ def _live_stamp(link: Any) -> str:
 __all__ = ["register", "septorch", "septorch_query",
            "format_septorch_query", "SEPTORCH_ACTIONS",
            "septorch_is_write", "bulk_quotes", "CATALOG_COUNTS",
+           "catalog_census",
            "PARITY_ROWS", "parity_matrix", "living_benchmark",
            "ux_card", "instant_feedback", "UX_SURFACES",
            "ux_host_plan"]
@@ -162,7 +163,7 @@ TRAIN_UNITS = {
                    "cap": 8, "mech": True},
 }
 #: 10 functional vehicles (armoury roster, not shop slugs, so
-#: the 657 catalog denominator does not move): speed cuts
+#: the 659 catalog denominator does not move): speed cuts
 #: movement fare/time, armor is presence defense (capped),
 #: caps refused not clamped, quote-confirm atomic buy.
 VEHICLES = {
@@ -436,12 +437,32 @@ _NGX = ("DANGCEM MTNN GTCO ZENITHBANK ACCESSCORP UBA FBNH STANBIC "
  "MANSARD NEM LASACO SOVRENINS ROYALEX WEMABANK FIDELITYBK JAIZBANK "
  "UNITYBNK STERLINGNG FCMB ETI AFRIPRUD UCAP NGXGROUP MEYER CUTIX "
  "CHAMS CWG DAARCOMM TIP AIRTELAFRI MTNNG").split()
+#: Declared V4 market catalog, in admission order.  A display
+#: symbol may legitimately exist in two markets (DASH crypto
+#: and stock; NEM stock and NGX): canonical keys qualify only
+#: those collisions, so no declared entry is overwritten.
+_MARKET_DECLARED = (
+    [("crypto", _s, _s + "USDT") for _s in _CRYPTO]
+    + [("forex", _c + "NGN", _c + "/NGN") for _c in _FX_NGN]
+    + [("forex", _s, _s[:3] + "/" + _s[3:]) for _s in _FX_MAJ]
+    + [("stock", _s, _s) for _s in _STOCKS]
+    + [("ngx", _s, _s) for _s in _NGX])
+_MARKET_SYMBOL_KINDS: dict[str, list[str]] = {}
+for _kind, _sym, _rung in _MARKET_DECLARED:
+    _MARKET_SYMBOL_KINDS.setdefault(_sym, []).append(_kind)
 MARKETS: dict[str, tuple[str, str]] = {}
-for _s in _CRYPTO: MARKETS[_s] = ("crypto", _s + "USDT")
-for _c in _FX_NGN: MARKETS[_c + "NGN"] = ("forex", _c + "/NGN")
-for _s in _FX_MAJ: MARKETS[_s] = ("forex", _s[:3] + "/" + _s[3:])
-for _s in _STOCKS: MARKETS[_s] = ("stock", _s)
-for _s in _NGX: MARKETS[_s] = ("ngx", _s)
+for _kind, _sym, _rung in _MARKET_DECLARED:
+    _key = (f"{_kind}:{_sym}"
+            if len(_MARKET_SYMBOL_KINDS[_sym]) > 1 else _sym)
+    MARKETS[_key] = (_kind, _rung)
+#: Bare symbols in pre-census stores resolved to the last
+#: declared kind because it overwrote the earlier entry.
+#: Legacy holdings/positions keep that meaning; new bare
+#: quotes/trades refuse as ambiguous instead of guessing.
+_LEGACY_MARKET_KEYS = {
+    _sym: f"{_kinds[-1]}:{_sym}"
+    for _sym, _kinds in _MARKET_SYMBOL_KINDS.items()
+    if len(_kinds) > 1}
 _SHOP_ROWS = [
  ("defense","bunker bunker2 shield sandbags watchtower air-defense missile-defense vault safe-upgrade guard-dog"),
  ("health","icu medkit antibiotics vaccine clinic-bed ambulance surgery health-insurance vitamins therapy"),
@@ -500,10 +521,99 @@ CATALOG_COUNTS = {"markets":len(MARKETS),"crypto":len(_CRYPTO),
  "shop":len(SHOP),"land":len(COUNTRIES),"ngx":len(_NGX),
  "total":len(MARKETS)+len(SHOP)+len(COUNTRIES)}
 
+def _market_display(key: str) -> str:
+    return key.split(":", 1)[1] if ":" in key else key
+
+
+def _resolve_market(raw: Any, *, legacy: bool = False):
+    """Canonical market key or a named bad_input refusal.
+
+    Qualified ``kind:SYMBOL`` always names one entry.  A bare
+    colliding symbol is ambiguous for new work; ``legacy``
+    preserves the pre-census overwrite meaning for stored
+    holdings/positions only.  Garbage is never echoed.
+    """
+    if not isinstance(raw, str):
+        return {"ok": False, "error_kind": "bad_input",
+                "error": "symbol must be text — use "
+                         "action=catalog&query=...",
+                "real_money": False}
+    sym = raw.strip().upper().replace("/", "")
+    if not sym or len(sym) > 32 or any(
+            ord(c) < 32 for c in sym):
+        return {"ok": False, "error_kind": "bad_input",
+                "error": "symbol must be 1-32 printable chars",
+                "real_money": False}
+    if ":" in sym:
+        kind, _, display = sym.partition(":")
+        key = f"{kind.lower()}:{display}"
+        if key in MARKETS:
+            return key
+        return {"ok": False, "error_kind": "bad_input",
+                "error": "unknown qualified symbol — use "
+                         "action=catalog&query=...",
+                "real_money": False}
+    if sym in MARKETS:
+        return sym
+    kinds = _MARKET_SYMBOL_KINDS.get(sym, [])
+    if len(kinds) > 1:
+        if legacy:
+            return _LEGACY_MARKET_KEYS[sym]
+        choices = ", ".join(f"{k}:{sym}" for k in kinds)
+        return {"ok": False, "error_kind": "bad_input",
+                "error": f"ambiguous symbol {sym} — qualify "
+                         f"as one of: {choices}",
+                "real_money": False}
+    return {"ok": False, "error_kind": "bad_input",
+            "error": "unknown symbol — use "
+                     "action=catalog&query=...",
+            "real_money": False}
+
+
+def catalog_census() -> dict[str, Any]:
+    """Reconcile declared V4 entries with reachable entries.
+
+    Every declared market/shop/land entry must be reachable
+    exactly once under a canonical id; colliding display
+    symbols are named with their qualified ids, never
+    silently overwritten or double-counted.
+    """
+    declared: dict[str, int] = {}
+    for kind, _sym, _rung in _MARKET_DECLARED:
+        declared[kind] = declared.get(kind, 0) + 1
+    reachable: dict[str, int] = {}
+    for kind, _rung in MARKETS.values():
+        reachable[kind] = reachable.get(kind, 0) + 1
+    problems = []
+    if declared != reachable:
+        problems.append("declared market counts do not "
+                        "reconcile with reachable markets")
+    if len(MARKETS) != len(_MARKET_DECLARED):
+        problems.append("canonical market ids are not "
+                        "one per declared entry")
+    if CATALOG_COUNTS["total"] != (
+            len(MARKETS) + len(SHOP) + len(COUNTRIES)):
+        problems.append("catalog total does not reconcile")
+    collisions = [
+        {"symbol": sym,
+         "canonical_ids": [f"{k}:{sym}" for k in kinds]}
+        for sym, kinds in sorted(_MARKET_SYMBOL_KINDS.items())
+        if len(kinds) > 1]
+    return {"declared_markets": declared,
+            "reachable_markets": reachable,
+            "markets": len(MARKETS), "shop": len(SHOP),
+            "land": len(COUNTRIES),
+            "total": CATALOG_COUNTS["total"],
+            "collisions": collisions,
+            "legacy_bare_symbols": dict(_LEGACY_MARKET_KEYS),
+            "problems": problems,
+            "complete": not problems, "silent_drops": 0}
+
+
 #: Many shops, categories, browse — cover everything. Septorch
 #: floor has one shop list; Devon has a market of shops: 12
 #: living-market category shops (120 items) + 4 exchange shops
-#: (crypto/forex/stocks/NGX, 462 symbols) + land shop (75
+#: (crypto/forex/stocks/NGX, 464 symbols) + land shop (75
 #: countries) = every catalog entry reachable by browsing, with
 #: distinct canonical ids (shop:/market:/land:) so aliases and
 #: creative shop names contribute 0 to coverage. Market rows
@@ -547,11 +657,11 @@ SHOPS["land"] = {"name": "Devon World Plots",
                  "department": "land", "category": "land"}
 #: Cross-shop index: every other Devon shop, named with its own
 #: currency/honesty class. Listed, never merged into the septorch
-#: 657 denominator or totals; bought only through its own organ.
+#: 659 denominator or totals; bought only through its own organ.
 #: Real-money commerce/deals stay verbally separate from play.
 OTHER_DEVON_SHOPS = (
     {"shop": "arena-floor", "organ": "arena/septorch_floor.py",
-     "items": 12, "currency": "coins", "real_money": False,
+     "items": 292, "currency": "coins", "real_money": False,
      "note": "separate economy, same names different prices"},
     {"shop": "games-coin", "organ": "games/economy.py",
      "items": 20, "currency": "coins", "real_money": False,
@@ -625,7 +735,9 @@ def _browse_rows(state: dict[str, Any]) -> list[dict[str, Any]]:
             "next": f"shop_quote item={slug} qty=1"})
     for sym, (mk, pair) in sorted(MARKETS.items()):
         rows.append({
-            "id": f"market:{sym}", "slug": sym, "name": sym,
+            "id": f"market:{sym}", "slug": sym,
+            "symbol": _market_display(sym),
+            "canonical_id": sym, "name": sym,
             "shop": mk, "shop_name": SHOPS[mk]["name"],
             "department": "exchange", "category": mk,
             "pair": pair, "price_ngn": None,
@@ -1084,6 +1196,7 @@ def parity_matrix() -> dict[str, Any]:
             "live_rung_rows": sum(1 for r in rows
                                   if r["status"] == "live_rung"),
             "catalog_counts": CATALOG_COUNTS,
+            "catalog_census": catalog_census(),
             "reference_catalog_floor": REFERENCE_CATALOG_FLOOR,
             "catalog_surpass": CATALOG_COUNTS["total"]
                 > REFERENCE_CATALOG_FLOOR,
@@ -3709,12 +3822,13 @@ def _fetch(url: str, fetcher: Any = None) -> str:
         return resp.read(2_000_000).decode("utf-8", "replace")
 
 
-def quote(symbol: str, *, fetcher: Any = None) -> dict[str, Any]:
+def quote(symbol: str, *, fetcher: Any = None,
+          _legacy: bool = False) -> dict[str, Any]:
     """One pinned rung per market; down is named, never invented."""
-    sym = str(symbol or "").strip().upper().replace("/", "")
-    if sym not in MARKETS:
-        return _err("bad_input",
-                    "unknown symbol — use action=catalog&query=...")
+    resolved = _resolve_market(symbol, legacy=_legacy)
+    if isinstance(resolved, dict):
+        return resolved
+    sym = resolved
     kind, rung_id = MARKETS[sym]
     fetched = _iso(_now())
     try:
@@ -3768,7 +3882,9 @@ def quote(symbol: str, *, fetcher: Any = None) -> dict[str, Any]:
     if not price > 0:
         return _err("rung_down", f"{sym} rung returned non-positive "
                                  "price — refused")
-    return {"ok": True, "symbol": sym, "kind": kind, "price": price,
+    return {"ok": True, "symbol": sym,
+            "display_symbol": _market_display(sym),
+            "kind": kind, "price": price,
             "unit": unit, "provider": provider, "url": url,
             "fetched_at": fetched, "as_of": as_of,
             "live": kind == "crypto", "real_money": False}
@@ -3792,6 +3908,15 @@ def bulk_quotes(symbols: Any, *, fetcher: Any = None,
         x = x.strip().upper().replace("/", "")
         if x and x not in syms:
             syms.append(x)
+    resolved_syms, resolve_errors = [], {}
+    for x in syms:
+        resolved = _resolve_market(x)
+        if isinstance(resolved, dict):
+            resolve_errors[x] = resolved
+            resolved_syms.append(x)
+        elif resolved not in resolved_syms:
+            resolved_syms.append(resolved)
+    syms = resolved_syms
     if not syms:
         return _err("bad_input", "symbols required — e.g. "
                                  "BTC,ETH,USDNGN,DANGCEM")
@@ -3858,7 +3983,7 @@ def bulk_quotes(symbols: Any, *, fetcher: Any = None,
             data = json.loads(_fetch(url, fetcher))
             by_sym = {r.get("Symbol"): r for r in data}
             for s in ngx:
-                r = by_sym.get(s)
+                r = by_sym.get(MARKETS[s][1])
                 if r and float(r["ClosePrice"]) > 0:
                     rows[s] = {"ok": True, "symbol": s,
                         "kind": "ngx",
@@ -3876,13 +4001,16 @@ def bulk_quotes(symbols: Any, *, fetcher: Any = None,
     for i in range(0, len(stocks), 20):  # spark cap 20 proven
         chunk = stocks[i:i + 20]
         url = ("https://query1.finance.yahoo.com/v7/finance/"
-               "spark?symbols=" + ",".join(chunk)
+               "spark?symbols=" + ",".join(
+                       MARKETS[s][1] for s in chunk)
                + "&range=1d&interval=15m")
         try:
             data = json.loads(_fetch(url, fetcher))
             for entry in data["spark"]["result"]:
                 meta = entry["response"][0]["meta"]
-                s = entry["symbol"]
+                s = next((k for k in chunk
+                          if MARKETS[k][1] == entry["symbol"]),
+                         entry["symbol"])
                 if s in chunk and float(
                         meta["regularMarketPrice"]) > 0:
                     rows[s] = {"ok": True, "symbol": s,
@@ -3899,7 +4027,12 @@ def bulk_quotes(symbols: Any, *, fetcher: Any = None,
         except Exception:
             pass  # fallback names each down rung; diff is rows
     for s in syms:
-        if s not in rows:
+        if s in resolve_errors:
+            rows[s] = {"ok": False, "symbol": s,
+                       "error_kind":
+                           resolve_errors[s]["error_kind"],
+                       "error": resolve_errors[s]["error"]}
+        elif s not in rows:
             q = quote(s, fetcher=fetcher)
             rows[s] = q if q.get("ok") else {
                 "ok": False, "symbol": s,
@@ -4588,6 +4721,7 @@ def septorch(action: str = "status", *, player: str = "",
         return {"ok": True, "action": action,
                 "actions": list(SEPTORCH_ACTIONS),
                 "catalog_counts": CATALOG_COUNTS,
+                "catalog_census": catalog_census(),
                 "starting_ngn": STARTING_NGN,
                 "max_leverage": MAX_LEVERAGE,
                 "currency": "NGN (play)", "real_money": False,
@@ -4611,6 +4745,7 @@ def septorch(action: str = "status", *, player: str = "",
                 "reads": reads, "writes_post_only":
                 sorted(_WRITE_ACTIONS),
                 "catalog_counts": CATALOG_COUNTS,
+                "catalog_census": catalog_census(),
                 "caps": {"max_leverage": MAX_LEVERAGE,
                          "max_order_ngn": MAX_ORDER_NGN},
                 "examples": ["help", "catalog query=btc",
@@ -4722,23 +4857,49 @@ def septorch(action: str = "status", *, player: str = "",
                               limit=limit)
             return _browse(state, kind=kind or item, query=query,
                            page=page, limit=limit, sort=sort)
+    if action in ("catalog", "market"):
+        params = _browse_page_params(page, limit)
+        if isinstance(params, dict):
+            return params
+        page, limit = params
+        if not isinstance(query, str) or len(query) > 64 or any(
+                ord(c) < 32 for c in query):
+            return _err("bad_input",
+                        "query must be <=64 printable chars")
+        if not isinstance(kind, str):
+            return _err("bad_input", "kind must be text")
+        want_kind = kind.strip().lower()
+        valid_kinds = ({"crypto", "forex", "stock", "ngx",
+                        "shop", "land"}
+                       | {v["kind"] for v in SHOP.values()})
+        if want_kind and want_kind not in valid_kinds:
+            return _err("bad_input",
+                        "unknown catalog kind — use crypto|"
+                        "forex|stock|ngx|shop|land or a shop "
+                        "category")
     if action == "catalog":
-        rows = ([{"kind": v[0], "symbol": k}
+        rows = ([{"kind": v[0], "symbol": _market_display(k),
+                  "canonical_id": k}
                  for k, v in sorted(MARKETS.items())]
-                + [{"kind": "shop", "symbol": k, "category": v["kind"]}
+                + [{"kind": "shop", "symbol": k,
+                    "canonical_id": f"shop:{k}",
+                    "category": v["kind"]}
                    for k, v in sorted(SHOP.items())]
-                + [{"kind": "land", "symbol": k}
+                + [{"kind": "land", "symbol": k,
+                    "canonical_id": f"land:{k}"}
                    for k in sorted(COUNTRIES)])
-        if kind:
-            rows = [r for r in rows if r["kind"] == kind.lower()
-                    or r.get("category") == kind.lower()]
+        if want_kind:
+            rows = [r for r in rows if r["kind"] == want_kind
+                    or r.get("category") == want_kind]
         rows, meta = _page(rows, query, page, limit)
         return {"ok": True, "action": action, "rows": rows,
                 **meta, "catalog_counts": CATALOG_COUNTS,
+                "catalog_census": catalog_census(),
                 "real_money": False}
     if action == "market":
         syms = [s for s in sorted(MARKETS)
-                if not kind or MARKETS[s][0] == kind.lower()]
+                if not want_kind
+                or MARKETS[s][0] == want_kind]
         syms, meta = _page(syms, query, page, limit)
         bulk = bulk_quotes(syms, fetcher=fetcher)
         return {"ok": True, "action": action,
@@ -5789,6 +5950,16 @@ def septorch(action: str = "status", *, player: str = "",
                 return q
             sym = q["symbol"]
             if action in ("buy", "sell"):
+                bare = _market_display(sym)
+                if (sym in _LEGACY_MARKET_KEYS.values()
+                        and bare in p["holdings"]):
+                    legacy_held = p["holdings"].pop(bare)
+                    held_now = p["holdings"].get(
+                        sym, {"units": 0.0})
+                    held_now["units"] = round(
+                        held_now["units"]
+                        + legacy_held.get("units", 0.0), 8)
+                    p["holdings"][sym] = held_now
                 try:
                     units = float(qty)
                 except (TypeError, ValueError):
@@ -5841,7 +6012,8 @@ def septorch(action: str = "status", *, player: str = "",
             pos = {"id": hashlib.sha256(
                        f"{key}{_now()}{len(p['positions'])}"
                        .encode()).hexdigest()[:12],
-                   "symbol": sym, "direction": action,
+                   "symbol": sym, "kind": q["kind"],
+                   "direction": action,
                    "leverage": lev, "margin_ngn": _ngn(kobo),
                    "entry": q["price"], "unit": q["unit"],
                    "liquidation": round(liq, 8),
@@ -5859,7 +6031,8 @@ def septorch(action: str = "status", *, player: str = "",
                 if not match:
                     return _err("not_found", f"no position {item}")
                 pos = match[0]
-            q = quote(pos["symbol"], fetcher=fetcher)
+            q = quote(pos["symbol"], fetcher=fetcher,
+                      _legacy=True)
             if not q.get("ok"):
                 return q
             direction = 1 if pos["direction"] == "long" else -1
@@ -9473,7 +9646,7 @@ def register(registry: Any) -> None:
             "withdraw fee sink, stored items unusable); "
             "many shops/categories browse (17 shops: 12 living-"
             "market category shops + crypto/forex/stocks/NGX "
-            "exchanges + land, covering all 657 catalog "
+            "exchanges + land, covering all 659 catalog "
             "entries distinct canonical ids, strict "
             "pagination/search/sort refused-not-clamped, "
             "market price live-rung quote-first never "

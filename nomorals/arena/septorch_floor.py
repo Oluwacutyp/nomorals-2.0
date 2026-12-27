@@ -55,7 +55,7 @@ __all__ = ["Floor", "parse_floor_text", "FLOOR_COMMANDS",
            "WAVE10_COMMANDS", "WAVE12_COMMANDS",
            "SHOP", "COUNTRIES", "ASSETS", "UNITS", "ARSENAL",
            "STRUCTURES", "DISTRICTS", "CATALOG_COUNTS",
-           "catalog_rows", "dynamic_help",
+           "catalog_rows", "catalog_census", "dynamic_help",
            "SAFE_LABEL", "PURSE_LABEL", "SAFE_PROTECTION",
            "VAULT_LABEL", "VAULT_PROTECTION"]
 
@@ -1025,21 +1025,93 @@ CATALOG_COUNTS = {"assets": len(ASSETS), "shop": len(SHOP),
  + len(STRUCTURES)+len(UNITS)+len(ARSENAL)}
 
 
+_CATALOG_SECRET = re.compile(
+    r"(api[_-]?key|secret|token|password|passwd|bearer)"
+    r"\s*[:=]", re.I)
+
+
+def _catalog_all_rows():
+    groups = (
+        [(v["market"], k) for k, v in sorted(ASSETS.items())]
+        + [("shop", k) for k in sorted(SHOP)]
+        + [("land", k) for k in sorted(COUNTRIES)]
+        + [("structure", k) for k in sorted(STRUCTURES)]
+        + [("unit", k) for k in sorted(UNITS)]
+        + [("arsenal", k) for k in sorted(ARSENAL)])
+    return [{"kind": kind, "symbol": symbol,
+             "id": f"{kind}:{symbol}"}
+            for kind, symbol in groups]
+
+
+def catalog_census() -> dict[str, Any]:
+    """Reconcile floor catalog + command/help census.
+
+    Canonical ids are kind:symbol, so a display symbol reused
+    across kinds (warehouse shop/structure) is named, never
+    silently merged or double-counted as one entry.
+    """
+    rows = _catalog_all_rows()
+    by_symbol: dict[str, list[str]] = {}
+    for row in rows:
+        by_symbol.setdefault(row["symbol"], []).append(row["id"])
+    help_commands = [e["command"] for e in _help_entries()]
+    problems = []
+    if len(rows) != CATALOG_COUNTS["total"]:
+        problems.append("catalog total does not reconcile")
+    if len({r["id"] for r in rows}) != len(rows):
+        problems.append("canonical catalog ids are not unique")
+    if sorted(help_commands) != sorted(FLOOR_COMMANDS):
+        problems.append("help census does not reconcile "
+                        "with floor commands")
+    return {"counts": dict(CATALOG_COUNTS),
+            "total": len(rows),
+            "unique_canonical_ids":
+                len({r["id"] for r in rows}),
+            "duplicate_symbols": [
+                {"symbol": symbol, "canonical_ids": ids}
+                for symbol, ids in sorted(by_symbol.items())
+                if len(ids) > 1],
+            "commands": len(FLOOR_COMMANDS),
+            "help_entries": len(help_commands),
+            "problems": problems,
+            "complete": not problems, "silent_drops": 0}
+
+
 def catalog_rows(query: str = "", page: int = 1, limit: int = 20):
-    rows = ([{"kind": v["market"], "symbol": k}
-             for k, v in sorted(ASSETS.items())]
-            + [{"kind": "shop", "symbol": k} for k in sorted(SHOP)]
-            + [{"kind": "land", "symbol": k}
-               for k in sorted(COUNTRIES)]
-            + [{"kind": "structure", "symbol": k}
-               for k in sorted(STRUCTURES)]
-            + [{"kind": "unit", "symbol": k} for k in sorted(UNITS)]
-            + [{"kind": "arsenal", "symbol": k}
-               for k in sorted(ARSENAL)])
-    q = str(query or "").strip().lower()
+    """Strict catalog page; garbage raises bad_input by field.
+
+    No clamping and no echo of the offending value.  Internal
+    shop/support callers pass only a text query and defaults.
+    """
+    if not isinstance(query, str) or len(query) > 64 or any(
+            ord(c) < 32 for c in query):
+        raise ValueError(
+            "bad_input: query must be <=64 printable chars")
+    if _CATALOG_SECRET.search(query):
+        raise ValueError(
+            "bad_input: secret-shaped query refused, "
+            "not echoed")
+    for label, raw, cap in (("page", page, 10000),
+                            ("limit", limit, 50)):
+        if isinstance(raw, bool) or not isinstance(
+                raw, (int, float)) or (
+                isinstance(raw, float)
+                and (raw != raw or raw in (
+                    float("inf"), float("-inf"))
+                     or raw != int(raw))):
+            raise ValueError(
+                f"bad_input: {label} must be a whole number")
+        if int(raw) < 1 or int(raw) > cap:
+            raise ValueError(
+                f"bad_input: {label} must be 1..{cap} — "
+                "refused, not clamped")
+    page, limit = int(page), int(limit)
+    rows = _catalog_all_rows()
+    q = query.strip().lower()
     if q:
-        rows = [r for r in rows if q in str(r).lower()]
-    page = max(1, int(page or 1)); limit = min(50, max(1, int(limit or 20)))
+        rows = [r for r in rows
+                if q in r["id"].lower()
+                or q in r["symbol"].lower()]
     total = len(rows); start = (page-1)*limit
     return rows[start:start+limit], total
 
@@ -2292,7 +2364,8 @@ class Floor:
                 + "\n".join(f"• {r['kind']}: {r['symbol']}"
                             for r in rows) + f"\n{total} matches",
                 {"rows": rows, "total": total,
-                 "catalog_counts": CATALOG_COUNTS})
+                 "catalog_counts": CATALOG_COUNTS,
+                 "catalog_census": catalog_census()})
         surge = self._inflation(state, now)
         lines = ["🛒 DEVON ARENA SHOP",
                  f"👛 {PURSE_LABEL} pocket (wallet) "
@@ -3604,6 +3677,7 @@ class Floor:
                             for r in rows)
                 + f"\n{total} matches",
                 {"catalog_counts": CATALOG_COUNTS, "rows": rows,
+                 "catalog_census": catalog_census(),
                  "total": total})
         if low_issue in ("triage", "queue"):
             queue = [t for t in state["tickets"]
