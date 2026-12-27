@@ -74,6 +74,7 @@ on:
       - tests/test_capability_gate.py
       - tests/test_deterministic_review.py
       - tests/test_review_changeset.py
+      - tests/test_review_live_fetch.py
       - tests/test_merge_gate_wiring.py
       - tests/test_ocr_cap_wiring.py
       - docs/capability-ledger-baseline.json
@@ -149,6 +150,7 @@ on:
       - tests/test_capability_gate.py
       - tests/test_deterministic_review.py
       - tests/test_review_changeset.py
+      - tests/test_review_live_fetch.py
       - tests/test_merge_gate_wiring.py
       - tests/test_ocr_cap_wiring.py
       - docs/capability-ledger-baseline.json

@@ -24,7 +24,7 @@ EXPECTED = {
     "ocr-repo-changeset": "compose_from_existing",
     "capability-solve": "compose_from_existing",
     "capability-ledger-baseline": "compose_from_existing",
-    "review-live-github-fetch": "build_new_organ",
+    "review-live-github-fetch": "compose_from_existing",
     "credentialed-external-review": "honest_blocker",
 }
 
@@ -86,7 +86,7 @@ class GateTests(unittest.TestCase):
     def test_tampered_baseline_digest_refused(self):
         doc = json.loads(BASELINE.read_text(encoding="utf-8"))
         doc["entries"]["review-live-github-fetch"] = (
-            "compose_from_existing")
+            "build_new_organ")
         with tempfile.TemporaryDirectory() as tmp:
             path = pathlib.Path(tmp) / "baseline.json"
             path.write_text(json.dumps(doc), encoding="utf-8")

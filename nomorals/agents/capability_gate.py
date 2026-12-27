@@ -68,8 +68,9 @@ def _organ(name: str, provides: list[str], evidence_path: str,
 
 
 # Fixed probe sites.  Verdicts at seeding (slice 5): the four wired
-# capabilities compose; live GitHub fetch inside the review door is
-# still a build (named residual since slice 3, not silently dropped);
+# capabilities compose; live GitHub fetch inside the review door
+# was a build then and tightened to compose when review_live_plan
+# landed (evidence: connector fetch methods + the door action);
 # a credentialed external reviewer with no credential held is an
 # honest blocker.  Improvements must tighten the committed baseline
 # through propose_gate_update, never by hand-editing entries (the
@@ -131,11 +132,18 @@ PROBE_SITES: tuple[dict[str, Any], ...] = (
     {
         "id": "review-live-github-fetch",
         "capability": "live_github_fetch_in_review_door",
-        "needs": ["changeset.build", "github.live_fetch"],
+        "needs": ["changeset.build", "github.live_fetch",
+                  "review.door"],
         "inventory": [
             _organ("review_changeset", ["changeset.build"],
                    "nomorals/agents/review_changeset.py",
                    "def changeset_from_github_compare"),
+            _organ("github_connector", ["github.live_fetch"],
+                   "nomorals/connectors/github.py",
+                   "def get_compare"),
+            _organ("merge_gate", ["review.door"],
+                   "nomorals/tools/merge_gate.py",
+                   "review_live_plan"),
         ],
         "constraints": {},
     },

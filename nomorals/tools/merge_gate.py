@@ -9,8 +9,9 @@ landed as pure slices wired into library doors
 tool, CLI command or department intent reached those doors: the
 organs were library-only.  This module is the brain/http surface.
 
-Actions (all pure, read-only, deterministic; nothing here merges,
-writes files, posts, or authorizes a gate):
+Actions (read-only; nothing here merges, writes files, posts, or
+authorizes a gate.  All but ``review_live_plan`` are pure/local;
+that one fetches GitHub through the connected connector):
 
 * ``status`` — organs, doors and honesty pins, named.
 * ``verdict`` — ``synthesize_verdicts`` over seat ballots JSON;
@@ -58,6 +59,17 @@ writes files, posts, or authorizes a gate):
   pagination-cap and compare-ceiling incompleteness is named and
   downgrades a ready plan to partial; the built change set (and
   its patch text) is never echoed back through this door.
+* ``review_live_plan`` — live GitHub fetch inside the review
+  door: request JSON names ``repo`` plus either ``base``/``head``
+  refs (compare) or ``pull_number``; the registered tool fetches
+  through the connected GitHub connector (``get_compare`` /
+  ``get_pull_request`` + ``list_pull_files``), re-checks the PR
+  head after listing files so a moved head is ``stale_head``
+  with zero packets, then plans exactly as ``review_repo_plan``.
+  Fetch/auth/rate failures are named verdicts, never fake plans;
+  patch text and exception detail are never echoed.  This is
+  the one network action (``net.out``); every other action is
+  narrowed to ``verify.run``.
 
 Garbage is refused by field name (``bad_input``), never defaulted
 and never echoed: JSON parse failures name the field only, so a
@@ -69,14 +81,15 @@ from __future__ import annotations
 import json
 from typing import Any
 
-__all__ = ["merge_gate", "register", "MERGE_GATE_ACTIONS"]
+__all__ = ["merge_gate", "register", "MERGE_GATE_ACTIONS",
+           "review_live_plan"]
 
 MERGE_GATE_ACTIONS = (
     "status", "verdict", "packet", "semantic_merge",
     "debt", "debt_ratchet", "review_plan", "review_anchor",
     "capability_solve", "capability_ledger",
     "capability_baseline_check", "capability_baseline_propose",
-    "review_repo_plan",
+    "review_repo_plan", "review_live_plan",
 )
 _MAX_JSON_CHARS = 1_000_000
 _STR_FIELDS = (
@@ -140,6 +153,191 @@ def _inventory_adapter(value: Any):
             for n in names], None
 
 
+_REPO_RE = None  # compiled lazily with the ref check below
+_ACQUIRE = object()  # sentinel: build the connector from context
+
+
+def _valid_repo(repo: Any) -> bool:
+    import re
+    return isinstance(repo, str) and bool(re.fullmatch(
+        r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/"
+        r"[A-Za-z0-9._-]{1,100}", repo)) \
+        and ".." not in repo and not repo.endswith(".git")
+
+
+def _valid_ref(ref: Any) -> bool:
+    return isinstance(ref, str) and 0 < len(ref) <= 255 \
+        and ref.strip() == ref \
+        and not ref.startswith(("-", "/", ".")) \
+        and not ref.endswith(("/", ".", ".lock")) \
+        and ".." not in ref and "@{" not in ref \
+        and "//" not in ref \
+        and not any(c in ref for c in " \t\r\n\x00~^:?*[\\")
+
+
+def _fetch_refusal(exc: Exception) -> dict[str, Any]:
+    """Named fetch verdict; exception detail is never echoed."""
+    status = getattr(exc, "status_code", 0)
+    if not isinstance(status, int) or isinstance(status, bool):
+        status = 0
+    text = str(exc).lower()
+    if status == 429 or (status in (0, 403)
+                         and "rate limit" in text) \
+            or type(exc).__name__ == "ConnectorRateLimitError":
+        kind = "github_rate_limited"
+    elif status == 401 or "not connected" in text \
+            or "vault" in type(exc).__name__.lower() \
+            or "credential" in text:
+        kind = "github_not_connected"
+    elif status == 404:
+        kind = "github_not_found"
+    elif status == 403:
+        kind = "github_forbidden"
+    else:
+        kind = "github_fetch_failed"
+    out: dict[str, Any] = {"ok": False,
+                           "action": "review_live_plan",
+                           "error_kind": kind,
+                           "error": f"live GitHub fetch refused: {kind}"}
+    if status:
+        out["status_code"] = status
+    return out
+
+
+def _plan_built(built: dict[str, Any], action: str,
+                extra: dict[str, Any]) -> dict[str, Any]:
+    from ..agents.deterministic_review import plan_review
+    if built.get("status") == "bad_input":
+        return {"ok": False, "action": action, "result": built,
+                **extra}
+    plan = plan_review(built["change_set"])
+    status = plan.get("status")
+    if built["incomplete"] and status == "ready":
+        status = "partial"
+        plan = {**plan, "status": "partial",
+                "detail": "change set incomplete (named in "
+                          "incomplete); " + plan.get("detail", "")}
+    return {"ok": status in ("ready", "partial"),
+            "action": action, "result": plan,
+            "source": built["source"],
+            "incomplete": built["incomplete"],
+            "counts": built["counts"], **extra}
+
+
+def review_live_plan(request: str = "", constraints: str = "",
+                     connector: Any = _ACQUIRE,
+                     context: Any = None) -> dict[str, Any]:
+    """Fetch a compare/PR from GitHub and plan its review.
+
+    ``connector`` is injectable for tests; the registered tool
+    passes the registry context and the connected GitHub
+    connector is built through the service bridge (vault-held
+    credential, never a chat-supplied token).  ``connector=None``
+    is the pure-door shape: named refusal, no network attempt.
+    """
+    parsed, err = _parse_json(request, "request", dict)
+    if err:
+        return err
+    options: dict[str, Any] = {}
+    if constraints.strip():
+        options, err = _parse_json(constraints, "constraints", dict)
+        if err:
+            return err
+    allowed = {"repo", "base", "head", "pull_number",
+               "current_head_sha"}
+    unknown = sorted(set(parsed) - allowed)
+    if unknown:
+        return _bad("request", f"unknown request fields: {unknown}")
+    repo = parsed.get("repo")
+    if not _valid_repo(repo):
+        return _bad("request.repo",
+                    "repo must be 'owner/name' with safe characters")
+    current = parsed.get("current_head_sha", "")
+    if current != "" and not isinstance(current, str):
+        return _bad("request.current_head_sha",
+                    "current_head_sha must be a string")
+    has_compare = "base" in parsed or "head" in parsed
+    has_pull = "pull_number" in parsed
+    if has_compare == has_pull:
+        return _bad("request", "name exactly one of base+head "
+                               "(compare) or pull_number")
+    if has_compare:
+        for field in ("base", "head"):
+            if not _valid_ref(parsed.get(field)):
+                return _bad(f"request.{field}",
+                            f"{field} must be a safe git ref")
+    else:
+        number = parsed.get("pull_number")
+        if not isinstance(number, int) \
+                or isinstance(number, bool) or number <= 0:
+            return _bad("request.pull_number",
+                        "pull_number must be a positive integer")
+    if connector is None:
+        return {"ok": False, "action": "review_live_plan",
+                "error_kind": "github_not_connected",
+                "error": "live fetch needs the registered tool "
+                         "with a connected GitHub connector"}
+    if connector is _ACQUIRE:
+        try:
+            from .services import _get_connector_instance
+            connector = _get_connector_instance("github", context)
+            status = connector.status()
+            if not bool(getattr(status, "connected", False)):
+                res = connector.connect()
+                if not bool(getattr(res, "ok", False)):
+                    return {"ok": False,
+                            "action": "review_live_plan",
+                            "error_kind": "github_not_connected",
+                            "error": "github is not connected; "
+                                     "connect it first"}
+        except Exception as exc:  # noqa: BLE001 - named, not echoed
+            return _fetch_refusal(exc)
+    from ..agents.review_changeset import build_review_request
+    try:
+        if has_compare:
+            payload = connector.get_compare(
+                repo, parsed["base"], parsed["head"])
+            built = build_review_request(
+                {"compare": payload,
+                 "current_head_sha": current},
+                options or None)
+            return _plan_built(built, "review_live_plan",
+                               {"repo": repo, "fetched": "compare"})
+        number = parsed["pull_number"]
+        pull = connector.get_pull_request(repo, number)
+        if not isinstance(pull, dict):
+            return _fetch_refusal(
+                RuntimeError("pull request payload not an object"))
+        changed = pull.get("changed_files")
+        limit = changed if isinstance(changed, int) \
+            and not isinstance(changed, bool) and changed > 0 else 100
+        files = connector.list_pull_files(
+            repo, number, limit=min(limit, 300))
+        # Re-check the head after listing: files fetched under a
+        # head that has since moved must never plan as current.
+        again = connector.get_pull_request(repo, number)
+        head_before = pull.get("head_sha") or ""
+        head_after = again.get("head_sha") or "" \
+            if isinstance(again, dict) else ""
+        if head_before and head_after and head_before != head_after:
+            return {"ok": False, "action": "review_live_plan",
+                    "repo": repo, "fetched": "pull_request",
+                    "result": {"status": "stale_head", "packets": [],
+                               "detail": "pull request head moved "
+                                         "during fetch; refusing "
+                                         "to plan mixed files"}}
+        built = build_review_request(
+            {"pull_request": pull, "files": files,
+             "current_head_sha": current},
+            options or None)
+        return _plan_built(built, "review_live_plan",
+                           {"repo": repo,
+                            "fetched": "pull_request",
+                            "pull_number": number})
+    except Exception as exc:  # noqa: BLE001 - named, not echoed
+        return _fetch_refusal(exc)
+
+
 def merge_gate(action: str = "status", ballots: str = "",
                packet: str = "", policy: str = "advisory",
                author_seat: str = "", subject: str = "",
@@ -185,9 +383,14 @@ def merge_gate(action: str = "status", ballots: str = "",
                     "agents.capability_ledger (slice 4)",
                 "review_changeset":
                     "agents.review_changeset (OCR slice 3)",
+                "github_live_fetch":
+                    "connectors.github get_compare/"
+                    "get_pull_request/list_pull_files "
+                    "(review_live_plan)",
             },
             "actions": list(MERGE_GATE_ACTIONS),
             "read_only": True, "writes": False, "merges": False,
+            "live_fetch_action": "review_live_plan",
             "gating_authorized": False,
             "verified_facts": "not_accepted_asserted_only",
             "live_proven": False,
@@ -271,6 +474,13 @@ def merge_gate(action: str = "status", ballots: str = "",
                 "source": built["source"],
                 "incomplete": built["incomplete"],
                 "counts": built["counts"]}
+    if action == "review_live_plan":
+        # Pure door: no connector/context here, so this is the
+        # named refusal shape; the registered tool intercepts
+        # this action and fetches through the connector.
+        return review_live_plan(request=request,
+                                constraints=constraints,
+                                connector=None)
     if action == "capability_solve":
         parsed_req, err = _parse_json(request, "request", dict)
         if err:
@@ -362,7 +572,9 @@ def register(registry: Any) -> None:
             "merge, same-definition edits conflict by name, "
             "nothing written), and accountable TODO/FIXME/HACK/"
             "XXX debt-marker scan plus ratchet (new marker "
-            "regresses even when total falls). Pure, read-only, "
+            "regresses even when total falls), and live GitHub "
+            "fetch review planning (review_live_plan, net.out). "
+            "Read-only, "
             "never merges or authorizes a gate. Plain words: "
             "'synthesize these seat verdicts', 'judge this merge "
             "packet', 'semantic merge these modules', 'scan for "
@@ -372,19 +584,23 @@ def register(registry: Any) -> None:
             "capability ledger', 'check the capability baseline', "
             "'propose a capability baseline update', "
             "'plan this repo change "
-            "deterministically'. Actions: "
+            "deterministically', 'fetch this pull request "
+            "from GitHub and plan its review'. Actions: "
             + ", ".join(MERGE_GATE_ACTIONS)),
-        capability=Capability.VERIFY_RUN,
+        capability=Capability.NET_OUT,
         action_capabilities={
-            name: Capability.VERIFY_RUN
+            name: (Capability.NET_OUT
+                   if name == "review_live_plan"
+                   else Capability.VERIFY_RUN)
             for name in MERGE_GATE_ACTIONS},
         needs_brain=False,
-        annotations={"idempotent": True, "read_only": True,
-                     "open_world": False},
+        annotations={"idempotent": False, "read_only": True,
+                     "open_world": True},
         metadata={"graph": {
             "inputs": ["verdict.ballots", "merge.packet",
                        "code.module", "code.sources",
                        "review.changeset", "review.repo_payload",
+                       "github.repo",
                        "capability.request",
                        "capability.inventory",
                        "capability.baseline"],
@@ -392,9 +608,9 @@ def register(registry: Any) -> None:
                         "code.merged", "debt.scan",
                         "review.packets", "capability.verdict",
                         "capability.ledger"],
-            "cost": ["local"],
-            "latency": ["local"],
-            "idempotency": "true",
+            "cost": ["local", "network"],
+            "latency": ["local", "network"],
+            "idempotency": "false",
             "surfaces": ["brain", "http"],
         }},
         parameters={
@@ -414,9 +630,11 @@ def register(registry: Any) -> None:
                         "document (capability_baseline_*)",
             "today": "str — YYYY-MM-DD override (debt)",
             "request": "str — change-set, repo payload (compare/"
-                       "pull_request+files/diff) or capability "
-                       "request JSON object (review_plan/"
-                       "review_repo_plan/capability_solve)",
+                       "pull_request+files/diff), live fetch "
+                       "{repo, base+head | pull_number} or "
+                       "capability request JSON object "
+                       "(review_plan/review_repo_plan/"
+                       "review_live_plan/capability_solve)",
             "inventory": "str — organ list or registry adapter "
                          "JSON (capability_solve)",
             "constraints": "str — constraints/options JSON "
@@ -443,7 +661,9 @@ def register(registry: Any) -> None:
                   "check the capability ledger",
                   "check the capability baseline",
                   "propose a capability baseline update",
-                  "plan this repo change deterministically"],
+                  "plan this repo change deterministically",
+                  "fetch this pull request from GitHub and "
+                  "plan its review"],
     )
     def merge_gate_tool(action: str = "status", ballots: str = "",
                         packet: str = "", policy: str = "advisory",
@@ -456,6 +676,10 @@ def register(registry: Any) -> None:
                         constraints: str = "", plan: str = "",
                         comments: str = "", head_sha: str = "",
                         current: str = "") -> dict[str, Any]:
+        if action == "review_live_plan":
+            return review_live_plan(
+                request=request, constraints=constraints,
+                context=getattr(registry, "context", None))
         return merge_gate(
             action=action, ballots=ballots, packet=packet,
             policy=policy, author_seat=author_seat,
