@@ -74,6 +74,105 @@ def _guard_fetch_url(url: str) -> None:
         raise MediaError(f"ssrf_block: {exc}") from exc
 
 
+#: Extraction-egress bounds (slice 7).  yt-dlp's own page/API
+#: fetches happen inside the extractor: the initial URL is
+#: SSRF-checked and an explicit proxy is threaded, but yt-dlp
+#: offers no hook to SSRF-check extractor-discovered or redirect
+#: URLs, and no wall-clock cap on the python API.  What IS
+#: controllable is bounded here: per-socket timeout (hardened
+#: opts / CLI flag), retry counts on every backend, the CLI
+#: extraction wall + JSON size, and garbage refusal before any
+#: egress.  The uncontrollable remainder stays named in result
+#: provenance as ``extractor_internal_redirects``.
+_EXTRACT_SOCKET_TIMEOUT_S = 30
+_EXTRACT_RETRIES = 3
+_EXTRACT_CLI_TIMEOUT_S = 120.0
+_EXTRACT_JSON_LIMIT = 16 * 1024 * 1024
+_URL_IN_TEXT = re.compile(r"https?://\S+")
+
+
+def _redact_urls(text: str) -> str:
+    """Strip URLs (signed queries, credentials) from error text."""
+    return _URL_IN_TEXT.sub("[url]", text or "")
+
+
+def _valid_timeout(timeout: float, field: str = "timeout") -> float:
+    if isinstance(timeout, bool) \
+            or not isinstance(timeout, (int, float)) \
+            or not (0 < float(timeout) <= 86400):
+        raise MediaError(
+            f"bad_input: {field} must be a positive number")
+    return float(timeout)
+
+
+def _valid_extraction_inputs(url: str, *, proxy: str = "",
+                             format_spec: str = "",
+                             cookies_file: str = "") -> None:
+    """Refuse garbage before any extraction egress, by field.
+
+    Values are never echoed: a credentialed URL or proxy must not
+    reach yt-dlp, argv, logs or errors.  Embedded URL credentials
+    are refused outright (cookies_file is the credential door);
+    proxy credentials are legitimate route auth and are allowed
+    but never logged or returned.
+    """
+    if not isinstance(url, str) or not url.strip() \
+            or any(c.isspace() or ord(c) < 32 for c in url):
+        raise MediaError("bad_input: url must be a non-empty "
+                         "string without whitespace")
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        raise MediaError("bad_input: url is unparseable") from None
+    if parts.username or parts.password:
+        raise MediaError(
+            "bad_input: url must not embed credentials — "
+            "use cookies_file")
+    if not isinstance(proxy, str) or any(
+            c.isspace() or ord(c) < 32 for c in proxy):
+        raise MediaError("bad_input: proxy must be a string "
+                         "without whitespace")
+    if proxy:
+        try:
+            pp = urllib.parse.urlsplit(proxy)
+            _ = pp.port
+        except ValueError:
+            raise MediaError(
+                "bad_input: proxy is unparseable") from None
+        if pp.scheme.lower() not in ("http", "https", "socks5",
+                                     "socks5h") or not pp.hostname:
+            raise MediaError(
+                "bad_input: proxy scheme must be http/https/"
+                "socks5/socks5h with a host")
+    if format_spec and (not isinstance(format_spec, str)
+                        or len(format_spec) > 200
+                        or format_spec.lstrip().startswith("-")
+                        or any(ord(c) < 32 for c in format_spec)):
+        raise MediaError("bad_input: format_spec is invalid")
+    if not isinstance(cookies_file, str) or any(
+            ord(c) < 32 for c in cookies_file):
+        raise MediaError("bad_input: cookies_file is invalid")
+
+
+def _extract_cli_bounds() -> list[str]:
+    """Socket/retry bounds for every yt-dlp CLI invocation."""
+    return ["--socket-timeout", str(_EXTRACT_SOCKET_TIMEOUT_S),
+            "--retries", str(_EXTRACT_RETRIES),
+            "--extractor-retries", str(_EXTRACT_RETRIES),
+            "--fragment-retries", str(_EXTRACT_RETRIES)]
+
+
+def _stamp_extraction(result: dict[str, Any], proxy: str,
+                      route: str) -> dict[str, Any]:
+    """Name the extraction egress route; never the proxy value."""
+    result["extraction_route"] = route
+    result["extraction_proxy"] = "explicit" if proxy else "ambient"
+    if route != "none_direct":
+        result["extraction_residual"] = \
+            "extractor_internal_redirects"
+    return result
+
+
 def _clean(name: str, limit: int = 120) -> str:
     cleaned = _SAFE_NAME.sub("_", name).strip(" ._")
     return cleaned[:limit] or "media"
@@ -226,8 +325,18 @@ def _looks_like_media(head: bytes) -> bool:
 
 
 def probe(url: str, *, timeout: float = 60.0,
-          cookies_file: str = "") -> dict[str, Any]:
-    """Fetch metadata without downloading."""
+          cookies_file: str = "",
+          proxy: str = "") -> dict[str, Any]:
+    """Fetch metadata without downloading.
+
+    Extraction egress is bounded like download extraction
+    (slice 7): initial URL SSRF-checked, explicit ``proxy``
+    threaded to BOTH backends, socket/retry bounds, garbage
+    refused by field before any egress.
+    """
+    _valid_extraction_inputs(url, proxy=proxy,
+                             cookies_file=cookies_file)
+    timeout = _valid_timeout(timeout)
     _guard_fetch_url(url)
     from ..media.cookies import (
         ytdlp_cookie_args_for,
@@ -241,26 +350,48 @@ def probe(url: str, *, timeout: float = 60.0,
             opts["noplaylist"] = True
             opts.update({"cookiefile": cookies_file} if cookies_file
                         else ytdlp_cookie_opts_for(url))
+            opts.update({"retries": _EXTRACT_RETRIES,
+                         "extractor_retries": _EXTRACT_RETRIES,
+                         "fragment_retries": _EXTRACT_RETRIES})
+            if proxy:
+                opts["proxy"] = proxy
             with module.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(url, download=False)
-            return _summarize(info)
+            return _stamp_extraction(
+                _summarize(info), proxy,
+                "ytdlp_extract_initial_guarded")
+        except MediaError:
+            raise
         except Exception as exc:  # noqa: BLE001 - fall through to the CLI
-            _log.debug("yt_dlp python API probe failed: %s", exc)
+            _log.debug("yt_dlp python API probe failed: %s",
+                       type(exc).__name__)
     if which("yt-dlp"):
         try:
             argv = (["yt-dlp", "--dump-single-json", "--no-download",
-                     "--no-playlist"]
+                     "--no-playlist"] + _extract_cli_bounds()
                     + (["--cookies", cookies_file] if cookies_file
-                       else ytdlp_cookie_args_for(url)) + ["--", url])
+                       else ytdlp_cookie_args_for(url))
+                    + (["--proxy", proxy] if proxy else [])
+                    + ["--", url])
             completed = subprocess.run(
                 argv,
                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, check=False,
             )
             if completed.returncode == 0:
-                return _summarize(json.loads(completed.stdout))
+                if len(completed.stdout) > _EXTRACT_JSON_LIMIT:
+                    raise MediaError(
+                        "extract_failed: extraction_response_"
+                        "too_large")
+                return _stamp_extraction(
+                    _summarize(json.loads(completed.stdout)),
+                    proxy, "ytdlp_extract_initial_guarded")
+        except MediaError:
+            raise
         except (subprocess.TimeoutExpired, json.JSONDecodeError, OSError) as exc:
-            _log.debug("yt-dlp CLI probe failed: %s", exc)
-    raise MediaError(f"could not probe {url}: install yt-dlp for site extraction")
+            _log.debug("yt-dlp CLI probe failed: %s",
+                       type(exc).__name__)
+    raise MediaError("could not probe: install yt-dlp for "
+                     "site extraction")
 
 
 def _summarize(info: dict[str, Any]) -> dict[str, Any]:
@@ -527,12 +658,18 @@ def _extract_info(
     proxy: str = "",
     playlist: bool = False,
     playlist_cap: int | None = None,
+    timeout: float = _EXTRACT_CLI_TIMEOUT_S,
 ) -> dict[str, Any]:
     """Extract yt-dlp info only; never download file bytes here.
 
     ``playlist=True`` (slice 4) lifts ``noplaylist`` so the info
     carries ``entries``; bytes still never ride yt-dlp — each entry
     is re-resolved and fetched guarded by the caller."""
+    _valid_extraction_inputs(url, proxy=proxy,
+                             format_spec=format_spec,
+                             cookies_file=cookies_file)
+    timeout = min(_valid_timeout(timeout),
+                  _EXTRACT_CLI_TIMEOUT_S)
     _guard_fetch_url(url)
     from ..media.cookies import (
         ytdlp_cookie_args_for,
@@ -546,7 +683,10 @@ def _extract_info(
         try:
             opts = ytdlp_hardened_opts()
             opts.update({"format": format_spec,
-                         "noplaylist": not playlist})
+                         "noplaylist": not playlist,
+                         "retries": _EXTRACT_RETRIES,
+                         "extractor_retries": _EXTRACT_RETRIES,
+                         "fragment_retries": _EXTRACT_RETRIES})
             if playlist and playlist_cap:
                 opts["playlistend"] = int(playlist_cap)
             opts.update({"cookiefile": cookies_file} if cookies_file
@@ -559,7 +699,8 @@ def _extract_info(
         except MediaError:
             raise
         except Exception as exc:  # noqa: BLE001 - fall through to CLI
-            _log.debug("yt_dlp python API resolve failed: %s", exc)
+            _log.debug("yt_dlp python API resolve failed: %s",
+                       type(exc).__name__)
             last_error = exc
     if which("yt-dlp"):
         try:
@@ -569,7 +710,8 @@ def _extract_info(
                    if playlist_cap else [])
                 if playlist else ["--no-playlist"])
             argv = (["yt-dlp", "--dump-single-json", "--no-download",
-                     "--format", format_spec] + playlist_args
+                     "--format", format_spec]
+                    + _extract_cli_bounds() + playlist_args
                     + (["--cookies", cookies_file] if cookies_file
                        else ytdlp_cookie_args_for(url))
                     + (["--proxy", proxy] if proxy else [])
@@ -577,24 +719,30 @@ def _extract_info(
             completed = subprocess.run(
                 argv,
                 capture_output=True, text=True, encoding="utf-8",
-                errors="replace", timeout=120.0, check=False,
+                errors="replace", timeout=timeout, check=False,
             )
             if completed.returncode == 0:
-                info = json.loads(completed.stdout)
-                return info if isinstance(info, dict) else {}
-            last_error = RuntimeError(
-                f"yt-dlp exited {completed.returncode}: "
-                f"{(completed.stderr or '').strip()[:200]}")
+                if len(completed.stdout) > _EXTRACT_JSON_LIMIT:
+                    last_error = RuntimeError(
+                        "extraction_response_too_large")
+                else:
+                    info = json.loads(completed.stdout)
+                    return info if isinstance(info, dict) else {}
+            elif last_error is None:
+                last_error = RuntimeError(
+                    f"yt-dlp exited {completed.returncode}: "
+                    f"{_redact_urls((completed.stderr or '').strip())[:200]}")
         except (subprocess.TimeoutExpired, json.JSONDecodeError,
                 OSError) as exc:
-            _log.debug("yt-dlp CLI resolve failed: %s", exc)
+            _log.debug("yt-dlp CLI resolve failed: %s",
+                       type(exc).__name__)
             last_error = exc
     if last_error is not None:
         raise MediaError(
-            f"could not resolve a file URL for {url}: "
-            f"{str(last_error)[:200]}")
+            "could not resolve a file URL: "
+            f"{_redact_urls(str(last_error))[:200]}")
     raise MediaError(
-        f"could not resolve a file URL for {url}: install yt-dlp "
+        "could not resolve a file URL: install yt-dlp "
         "for site extraction")
 
 
@@ -605,6 +753,7 @@ def resolve_file_url(
     audio_only: bool = False,
     cookies_file: str = "",
     proxy: str = "",
+    timeout: float = _EXTRACT_CLI_TIMEOUT_S,
 ) -> dict[str, Any]:
     """Resolve *url* to its single direct file URL, without downloading.
 
@@ -618,7 +767,7 @@ def resolve_file_url(
         format_spec = "bestaudio/best"
     info = _extract_info(
         url, format_spec=format_spec, cookies_file=cookies_file,
-        proxy=proxy)
+        proxy=proxy, timeout=timeout)
     return _guard_resolved(_pick_file_url(info))
 
 
@@ -628,6 +777,7 @@ def resolve_download_plan(
     format_spec: str = "bestvideo*+bestaudio/best",
     cookies_file: str = "",
     proxy: str = "",
+    timeout: float = _EXTRACT_CLI_TIMEOUT_S,
 ) -> dict[str, Any]:
     """Resolve *url* once to a single or merged guarded plan.
 
@@ -638,7 +788,7 @@ def resolve_download_plan(
     """
     info = _extract_info(
         url, format_spec=format_spec, cookies_file=cookies_file,
-        proxy=proxy)
+        proxy=proxy, timeout=timeout)
     return _guard_resolved(_pick_download_plan(info))
 
 
@@ -702,11 +852,13 @@ def _playlist_entries(info: dict[str, Any],
 def _resolve_playlist_entries(
     url: str, *, format_spec: str, cookies_file: str, proxy: str,
     playlist_cap: int | None,
+    timeout: float = _EXTRACT_CLI_TIMEOUT_S,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Extract playlist entry targets only; fetch nothing."""
     info = _extract_info(
         url, format_spec=format_spec, cookies_file=cookies_file,
-        proxy=proxy, playlist=True, playlist_cap=playlist_cap)
+        proxy=proxy, playlist=True, playlist_cap=playlist_cap,
+        timeout=timeout)
     return (str(info.get("title") or ""),
             _playlist_entries(info, playlist_cap))
 
@@ -1706,7 +1858,7 @@ def _download_guarded_playlist(
             "convert locally — refused before guarded fetch")
     title, rows = _resolve_playlist_entries(
         url, format_spec=format_spec, cookies_file=cookies_file,
-        proxy=proxy, playlist_cap=playlist_cap)
+        proxy=proxy, playlist_cap=playlist_cap, timeout=timeout)
     paths: list[str] = []
     failures: list[dict[str, Any]] = []
     total_bytes = 0
@@ -1730,7 +1882,8 @@ def _download_guarded_playlist(
                        _url: str = entry_url) -> dict[str, Any]:
             fresh = resolve_download_plan(
                 _url, format_spec=format_spec,
-                cookies_file=cookies_file, proxy=proxy)
+                cookies_file=cookies_file, proxy=proxy,
+                timeout=timeout)
             if fresh.get("kind") != kind:
                 raise MediaError(
                     "guarded_extract_failed: re-resolved shape "
@@ -1742,7 +1895,8 @@ def _download_guarded_playlist(
         try:
             plan = resolve_download_plan(
                 entry_url, format_spec=format_spec,
-                cookies_file=cookies_file, proxy=proxy)
+                cookies_file=cookies_file, proxy=proxy,
+                timeout=timeout)
             if audio_only:
                 result = _download_guarded_audio(
                     entry_url, target_dir, plan, cap=cap,
@@ -1858,6 +2012,10 @@ def download(
         raise MediaError(
             "bad_input: playlist must be 'single' or 'all'")
     _valid_playlist_cap(playlist_cap)
+    _valid_extraction_inputs(url, proxy=proxy,
+                             format_spec=format_spec,
+                             cookies_file=cookies_file)
+    timeout = _valid_timeout(timeout)
     _guard_fetch_url(url)
     cap = _positive_cap(max_bytes)
     target_dir = Path(destination).expanduser()
@@ -1877,13 +2035,14 @@ def download(
         # once entries are known, guarded failures are terminal
         # per entry (partial named, all-fail raises).
         try:
-            return _download_guarded_playlist(
+            return _stamp_extraction(_download_guarded_playlist(
                 url, target_dir, format_spec=format_spec, cap=cap,
                 proxy=proxy, started=started, timeout=timeout,
                 cookies_file=cookies_file,
                 playlist_cap=_valid_playlist_cap(playlist_cap),
                 progress_event=progress_event,
-                audio_only=audio_only)
+                audio_only=audio_only), proxy,
+                "ytdlp_extract_initial_guarded")
         except MediaError as exc:
             if str(exc).startswith(("bad_input", "playlist_failed",
                                      "ssrf_block")) \
@@ -1908,7 +2067,8 @@ def download(
         try:
             plan = resolve_download_plan(
                 url, format_spec=format_spec,
-                cookies_file=cookies_file, proxy=proxy)
+                cookies_file=cookies_file, proxy=proxy,
+                timeout=timeout)
         except MediaError as exc:
             if str(exc).startswith("ssrf_block"):
                 raise
@@ -1919,7 +2079,8 @@ def download(
             def _reresolve(kind: str) -> dict[str, Any]:
                 fresh = resolve_download_plan(
                     url, format_spec=format_spec,
-                    cookies_file=cookies_file, proxy=proxy)
+                    cookies_file=cookies_file, proxy=proxy,
+                timeout=timeout)
                 if fresh.get("kind") != kind:
                     raise MediaError(
                         "guarded_extract_failed: re-resolved shape "
@@ -1930,14 +2091,15 @@ def download(
 
             if audio_only:
                 try:
-                    return _download_guarded_audio(
+                    return _stamp_extraction(_download_guarded_audio(
                         url, target_dir, plan, cap=cap,
                         proxy=proxy, started=started,
                         timeout=timeout,
                         progress_event=progress_event,
                         progress_segments=progress_segments,
                         reresolve=lambda: _reresolve(
-                            str(plan.get("kind") or "single")))
+                            str(plan.get("kind") or "single"))),
+                        proxy, "ytdlp_extract_initial_guarded")
                 except (_AudioUnsupported,
                         _SegmentedUnsupported) as exc:
                     residual = _failure_code(exc)
@@ -1953,12 +2115,13 @@ def download(
                               "route, residual named", residual)
             elif plan.get("kind") == "segmented":
                 try:
-                    return _download_guarded_segmented(
+                    return _stamp_extraction(_download_guarded_segmented(
                         url, target_dir, plan, cap=cap, proxy=proxy,
                         started=started,
                         progress_event=progress_event,
                         progress_segments=progress_segments,
-                        reresolve=lambda: _reresolve("segmented"))
+                        reresolve=lambda: _reresolve("segmented")),
+                        proxy, "ytdlp_extract_initial_guarded")
                 except _SegmentedUnsupported as exc:
                     residual = _failure_code(exc)
                     _log.info("yt-dlp segmented guarded route "
@@ -1966,11 +2129,12 @@ def download(
                               "residual named", residual)
             elif plan.get("kind") == "merged":
                 try:
-                    return _download_guarded_merged(
+                    return _stamp_extraction(_download_guarded_merged(
                         url, target_dir, plan, cap=cap, proxy=proxy,
                         started=started, timeout=timeout,
                         progress_event=progress_event,
-                        reresolve=lambda: _reresolve("merged"))
+                        reresolve=lambda: _reresolve("merged")),
+                        proxy, "ytdlp_extract_initial_guarded")
                 except MediaError as exc:
                     if not str(exc).startswith("ffmpeg_missing"):
                         raise
@@ -1979,10 +2143,11 @@ def download(
                               "unavailable (%s) — internal route, "
                               "residual named", residual)
             elif plan.get("kind") != "segmented":
-                return _download_guarded_extract(
+                return _stamp_extraction(_download_guarded_extract(
                     url, target_dir, plan, cap=cap, proxy=proxy,
                     started=started, progress_event=progress_event,
-                    reresolve=lambda: _reresolve("single"))
+                    reresolve=lambda: _reresolve("single")),
+                    proxy, "ytdlp_extract_initial_guarded")
     elif audio_only:
         # No yt-dlp backend to extract with: the internal/direct
         # route below keeps the residual named, never silent.
@@ -1996,8 +2161,9 @@ def download(
     else:
         result = _download_direct(url, target_dir, progress, started, progress_event, proxy=proxy, max_bytes=cap)
         result["fetch_route"] = "guarded_direct"
-        return result
+        return _stamp_extraction(result, proxy, "none_direct")
     result["fetch_route"] = "ytdlp_internal"
+    _stamp_extraction(result, proxy, "ytdlp_internal_extract")
     result["ssrf_residual"] = "extractor_internal"
     if residual:
         result["residual_reason"] = residual
@@ -2032,7 +2198,9 @@ def _download_python_api(
         "quiet": True,
         "no_warnings": True,
         "noprogress": progress is None,
-        "retries": 3,
+        "retries": _EXTRACT_RETRIES,
+        "extractor_retries": _EXTRACT_RETRIES,
+        "fragment_retries": _EXTRACT_RETRIES,
         "concurrent_fragment_downloads": 4,
         "continuedl": True,
         # Bounded network ops (the sweep hang, 2026-11-14): a stalled
@@ -2137,7 +2305,8 @@ def _download_python_api(
             # clean.
             from ..core.text import strip_ansi
             raise MediaError(
-                f"download failed: {strip_ansi(str(exc))}") from exc
+                "download failed: "
+                f"{_redact_urls(strip_ansi(str(exc)))}") from exc
 
     try:
         info, filename = _extract(options)
@@ -2173,8 +2342,7 @@ def _download_python_api(
             # next step — once, and only when cookies were actually
             # used.  A bare failure stands: the original error is
             # re-raised, never the retry's.
-            _log.info("yt-dlp 403 with cookies for %s — retrying "
-                      "bare", url)
+            _log.info("yt-dlp 403 with cookies — retrying bare")
             bare_options = {k: v for k, v in options.items()
                             if k != "cookiefile"}
             try:
@@ -2254,8 +2422,8 @@ def _download_cli(
     # service post-check is the size_cap backstop).
     argv = [
         "yt-dlp", "-f", format_spec, "-o", str(target_dir / "%(title).120B [%(id)s].%(ext)s"),
-        "--retries", "3", "--newline",
-    ] + playlist_args + _cookie_args \
+        "--newline",
+    ] + _extract_cli_bounds() + playlist_args + _cookie_args \
         + (["--proxy", proxy] if proxy else []) \
         + (["--max-filesize", str(cap)] if cap else [])
     if audio_only:
@@ -2328,8 +2496,8 @@ def _download_cli(
         # message a chat surface will show.
         from ..core.text import strip_ansi
         raise MediaError(
-            f"yt-dlp failed: "
-            f"{strip_ansi((first_stderr or '').strip())[-400:]}")
+            "yt-dlp failed: "
+            f"{_redact_urls(strip_ansi((first_stderr or '').strip()))[-400:]}")
     # Attribute the result to THIS run: files yt-dlp named on stdout
     # (Destination / already-downloaded / merge target) inside the
     # target dir win; otherwise the largest file that is new/changed
