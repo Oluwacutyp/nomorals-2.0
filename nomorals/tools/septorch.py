@@ -1230,14 +1230,16 @@ def parity_matrix() -> dict[str, Any]:
 
 
 def _op_fingerprint(action, key, target, symbol, amount, qty,
-                    leverage, item, country, clan, hours):
+                    leverage, item, country, clan, hours,
+                    query=""):
     body = {"action": action, "player": key,
             "target": _canon(str(target or "")),
             "symbol": str(symbol or "").strip().upper(),
             "amount": amount, "qty": qty, "leverage": leverage,
             "item": str(item or "").strip().lower(),
             "country": str(country or "").strip().lower(),
-            "clan": _canon(str(clan or "")), "hours": hours}
+            "clan": _canon(str(clan or "")), "hours": hours,
+            "query": str(query or "").strip().lower()}
     return hashlib.sha256(json.dumps(
         body, sort_keys=True, default=str).encode()).hexdigest()
 
@@ -2968,6 +2970,33 @@ def _ux_tap(player, actor, query, kind, op_id, store_path,
         return _err("bad_input",
                     "close button must name its position "
                     "— tap a fresh card")
+
+    _named_btn = {
+        "ranked_accept": "duel-", "ranked_decline": "duel-",
+        "ranked_surrender": "duel-", "ranked_settle": "duel-",
+        "ranked_strike": "duel-", "war_accept": "war-",
+        "war_decline": "war-", "war_cancel": "war-",
+        "war_surrender": "war-", "war_settle": "war-",
+        "war_strike": "war-", "war_joint_open": "war-",
+        "war_joint_join": "joint-",
+        "war_joint_fire": "joint-",
+        "tourney_cancel": "tourney-",
+        "tourney_start": "tourney-",
+        "tourney_settle": "tourney-",
+        "tourney_strike": "tourney-",
+        "tourney_join": "tourney-"}
+    if action in _named_btn and not any(
+            isinstance(params.get(k), str)
+            and params[k].strip().lower().startswith(
+                _named_btn[action])
+            and params[k].strip() == params[k]
+            for k in ("item", "query")):
+        # Unnamed button would act on whichever duel/war/
+        # tourney is open at tap time, TTL after the card.
+        return _err("bad_input",
+                    f"{action} button must name its "
+                    f"{_named_btn[action]}id (item/query) "
+                    "— tap a fresh card")
     if action == "land_sell" and not (
             isinstance(params.get("item"), str)
             and params["item"]
@@ -3813,6 +3842,24 @@ def _ux_plan(player, actor, query, surface, scope,
             return _err("bad_input",
                         "close button must name its "
                         "position — tap a fresh card")
+        if _act in {
+                "ranked_accept", "ranked_decline",
+                "ranked_surrender", "ranked_settle",
+                "ranked_strike", "war_accept",
+                "war_decline", "war_cancel",
+                "war_surrender", "war_settle",
+                "war_strike", "war_joint_open",
+                "war_joint_join", "war_joint_fire",
+                "tourney_cancel", "tourney_start",
+                "tourney_settle", "tourney_strike",
+                "tourney_join"} and not any(
+                isinstance(_params.get(k), str)
+                and _params[k].strip() == _params[k]
+                and "-" in _params[k]
+                for k in ("item", "query")):
+            return _err("bad_input",
+                        f"{_act} button must name its id "
+                        "(item/query) — tap a fresh card")
         if _act == "land_sell" and not (
                 isinstance(_params.get("item"), str)
                 and _params["item"]
@@ -4878,8 +4925,10 @@ def _war_public(state: dict[str, Any], war: dict[str, Any],
 
 def _open_war(state: dict[str, Any], clan_key: str):
     for war in state.get("wars", {}).values():
-        if war["status"] in ("challenged", "active") and \
-                clan_key in (war["attacker"], war["defender"]):
+        if isinstance(war, dict) and war.get(
+                "status") in ("challenged", "active") and \
+                clan_key in (war.get("attacker"),
+                             war.get("defender")):
             return war
     return None
 
@@ -4952,6 +5001,9 @@ def _lazy_wars(state: dict[str, Any]) -> bool:
     changed = False
     clans = state.get("clans", {})
     for war in state.get("wars", {}).values():
+        if not isinstance(war, dict) or not isinstance(
+                war.get("status"), str):
+            continue
         if war["status"] == "challenged" and \
                 now > war["accept_deadline"]:
             if war["attacker"] in clans:
@@ -5147,7 +5199,12 @@ def _lazy_tourneys(state):
     now, changed = _now(), False
     clans = state.get("clans", {})
     for t in state.get("tournaments", {}).values():
-        if t["status"] == "registering" and now > t["reg_deadline"]:
+        if not isinstance(t, dict) or not isinstance(
+                t.get("status"), str) or not isinstance(
+                t.get("entrants"), list):
+            continue
+        if t["status"] == "registering" and now > t.get(
+                "reg_deadline", now + 1):
             n = len(t["entrants"])
             if n >= 4:
                 keep = 16 if n >= 16 else 8 if n >= 8 else 4
@@ -5194,6 +5251,115 @@ def _duel_public(state, d):
             "ends_at": _iso(d["ends_at"]) if d.get("ends_at")
             else None, "hash": d.get("hash"),
             "real_money": False}
+
+
+def _records_corrupt(records, kind, fields):
+    """Malformed/duplicate-id records are store_corrupt by
+    name, never a crash or a silent substitute."""
+    if not isinstance(records, dict):
+        return _err("store_corrupt", f"{kind} store corrupt")
+    seen = set()
+    for rid, rec in records.items():
+        if not isinstance(rec, dict) \
+                or rec.get("id") != rid or rid in seen \
+                or any(not isinstance(rec.get(f), str)
+                       or not rec.get(f) for f in fields):
+            return _err("store_corrupt",
+                        f"{kind} record {rid!r} corrupt — "
+                        "nothing was used")
+        seen.add(rid)
+    return None
+
+
+def _named_or_open(records, named, open_rec, kind):
+    """(record, intent_source, err). A named id resolves
+    exactly or refuses — never the open substitute."""
+    if not named:
+        if open_rec is None:
+            return None, "open", _err(
+                "not_found", f"no open {kind}")
+        return open_rec, "open", None
+    rec = records.get(named)
+    if rec is None:
+        return None, "named", _err(
+            "not_found",
+            f"no {kind} named {named} — no other {kind} "
+            "was used")
+    return rec, "named", None
+
+
+def _id_candidates(item, query, symbol, prefix):
+    """Named-id candidates from item/query/symbol.
+    Returns (named, err): differing names refuse."""
+    names = []
+    for raw in (item, query, symbol):
+        v = str(raw or "").strip()
+        if v and v.lower().startswith(prefix):
+            names.append(v)
+    if len(set(names)) > 1:
+        return "", _err("bad_input",
+                        "item/query/symbol name different "
+                        f"{prefix}ids — nothing was used")
+    return (names[0] if names else ""), None
+
+
+def _strike_slug(item, symbol, record_id):
+    """Strike war-item slug from item or symbol.
+    Returns (slug, err). symbol=nuke used to be silently
+    ignored and a basic strike charged instead; item and
+    symbol naming different items refuses. item naming
+    the record itself is the id, not an item."""
+    a = str(item or "").strip().lower()
+    b = str(symbol or "").strip().lower()
+    if a == str(record_id or "").lower():
+        a = ""
+    if b == str(record_id or "").lower():
+        b = ""
+    if a and b and a != b:
+        return "", _err("bad_input",
+                        "item and symbol name different "
+                        "strike items — nothing charged"), ""
+    slug = a or b
+    if slug == "basic":
+        return "", None, "basic_named"
+    if slug and slug not in _WAR_ITEM_POWER:
+        return "", _err("bad_input", "war item must be "
+                        "one of basic, " + ", ".join(
+                            sorted(_WAR_ITEM_POWER))), ""
+    return slug, None, ("item" if a else
+                        "symbol" if b else "basic_default")
+
+
+def _bind_amount_qty(kobo, qty, expected_kobo):
+    """amount=0/qty=0 legacy unbound; named amount must
+    equal exact debit, qty 0 or 1 — never ignored."""
+    if isinstance(qty, bool) or qty not in (
+            0, 1, 0.0, 1.0, "", None):
+        return _err("bad_input",
+                    "qty must be 1 — one action, "
+                    "nothing charged")
+    if kobo and kobo != expected_kobo:
+        return _err("bad_input",
+                    "amount does not bind the exact "
+                    f"debit {_ngn(expected_kobo):,.0f} NGN "
+                    "— nothing charged")
+    return None
+
+
+def _counter_corrupt(state, records, counter, prefix):
+    cur = state.get(counter, 0)
+    if isinstance(cur, bool) or not isinstance(cur, int) \
+            or cur < 0:
+        return _err("store_corrupt",
+                    f"{counter} corrupt — nothing created")
+    for rid in records:
+        tail = str(rid)[len(prefix):] if str(
+            rid).startswith(prefix) else ""
+        if tail.isdigit() and int(tail) > cur:
+            return _err("store_corrupt",
+                        f"{counter} behind {rid} — "
+                        "nothing overwritten")
+    return None
 
 
 def _open_duel(state, player_key):
@@ -5261,6 +5427,9 @@ def _lazy_duels(state):
             players[k]["wallet_kobo"] += queue[k]["stake_kobo"]
         del queue[k]; changed = True
     for d in state.get("duels", {}).values():
+        if not isinstance(d, dict) or not isinstance(
+                d.get("status"), str):
+            continue
         if d["status"] == "challenged" and                 now > d["accept_deadline"]:
             if d["challenger"] in players:
                 players[d["challenger"]]["wallet_kobo"] +=                     d["stake_kobo"]
@@ -7018,6 +7187,13 @@ def _septorch_dispatch_inner(action: str = "status", *,
             if action in ("tournaments", "tournament"):
                 ts = state.get("tournaments", {})
                 if action == "tournament":
+                    if str(item or "").strip() and str(
+                            query or "").strip() and str(
+                            item).strip() != str(
+                            query).strip():
+                        return _err("bad_input",
+                                    "item/query name "
+                                    "different tournaments")
                     tid = str(item or query or "").strip()
                     t = ts.get(tid)
                     if t is None:
@@ -7459,7 +7635,7 @@ def _septorch_dispatch_inner(action: str = "status", *,
         scoped = f"{key}|{action}|{op_id}"
         fp = _op_fingerprint(action, key, target, symbol, amount,
                              qty, leverage, item, country, clan,
-                             hours)
+                             hours, query)
         if op_id and scoped in state["ops"]:
             prior = state["ops"][scoped]
             if isinstance(prior, dict):
@@ -7990,6 +8166,13 @@ def _septorch_dispatch_inner(action: str = "status", *,
                     extra = {**extra,
                              "quote_age_s": _cages[0][0],
                              "as_of_age_s": _cages[0][1]}
+            if extra is not None:
+                for _k in ("intent_source", "duel_id",
+                           "war_id", "tourney_id",
+                           "rally_id"):
+                    if _k in detail and _k not in extra:
+                        extra = {**extra,
+                                 _k: detail[_k]}
             pts = _SEASON_POINTS.get(action, 0)
             if pts:
                 p["season_points"] = p.get("season_points", 0) + pts
@@ -9739,10 +9922,30 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 if _open_tourney_clan(state, mine):
                     return _err("refused", "clan already in an "
                                 "open tournament — one bracket")
-                try:
-                    size = int(float(qty or 4))
-                except (TypeError, ValueError):
-                    return _err("bad_input", "qty=size 4|8|16")
+                if str(symbol or "").strip() or str(
+                        target or "").strip() or str(
+                        clan or "").strip():
+                    return _err("bad_input",
+                                "tourney_create symbol/"
+                                "target/clan name nothing")
+                if str(item or "").strip() and str(
+                        query or "").strip() and " ".join(
+                        str(item).split()) != " ".join(
+                        str(query).split()):
+                    return _err("bad_input",
+                                "item/query name different "
+                                "tournaments — nothing "
+                                "created")
+                _bad = _counter_corrupt(
+                    state, ts, "tourney_counter",
+                    "tourney-")
+                if _bad:
+                    return _bad
+                if isinstance(qty, bool) or qty not in (
+                        0, 4, 8, 16, 4.0, 8.0, 16.0):
+                    return _err("bad_input",
+                                "qty=size 4|8|16 exactly")
+                size = int(qty or 4)
                 if size not in TOURNEY_SIZES:
                     return _err("refused", "size 4/8/16 — "
                                 "refused, not clamped")
@@ -9777,13 +9980,51 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 return finish({"tourney_id": tid, "size": size,
                                "entry_ngn": _ngn(kobo)},
                     {"tourney_id": tid, "tournament": _tourney_public(state, ts[tid])})
-            tid = str(query or "").strip()
-            t = ts.get(tid) or _open_tourney_clan(state, mine)
+            _bad = _records_corrupt(
+                ts, "tournament", ("status", "host"))
+            if _bad:
+                return _bad
+            _tnamed, _terr = _id_candidates(
+                item, query, symbol, "tourney-")
+            if _terr:
+                return _terr
+            if action != "tourney_strike" and str(
+                    item or "").strip() and not str(
+                    item).strip().lower().startswith(
+                    "tourney-"):
+                return _err("bad_input",
+                            f"{action} item names no "
+                            "tournament — nothing was used")
+            if action != "tourney_strike" and str(
+                    symbol or "").strip() and not str(
+                    symbol).strip().lower().startswith(
+                    "tourney-"):
+                return _err("bad_input",
+                            f"{action} symbol names no "
+                            "tournament — nothing was used")
+            t, _tisrc, _terr = _named_or_open(
+                ts, _tnamed,
+                _open_tourney_clan(state, mine),
+                "tournament")
             if action == "tourney_join":
-                t = ts.get(str(item or query or "").strip())
-                if t is None:
-                    return _err("not_found", "no registering "
-                                "tournament — tourney_create")
+                if not _tnamed:
+                    return _err("bad_input",
+                                "tourney_join must name "
+                                "its tourney- id")
+                if _terr:
+                    return _terr
+                _bad = _bind_amount_qty(
+                    kobo, qty, t["entry_kobo"])
+                if _bad:
+                    return _bad
+                if str(clan or "").strip() and _canon(
+                        str(clan)) != mine:
+                    return _err("bad_input",
+                                "clan is not your clan")
+                if str(target or "").strip():
+                    return _err("bad_input",
+                                "tourney_join target names "
+                                "nothing")
                 if not (is_leader or is_officer):
                     return _err("refused", "leader/officer only")
                 if t["status"] != "registering":
@@ -9805,9 +10046,30 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 return finish({"tourney_id": t["id"],
                                "entrants": len(t["entrants"])},
                     {"tournament": _tourney_public(state, t)})
-            if t is None:
-                return _err("not_found", "no open tournament "
-                            "for your clan")
+            if _terr:
+                return _terr
+            if str(clan or "").strip() and _canon(
+                    str(clan)) != mine:
+                return _err("bad_input",
+                            "clan is not your clan — "
+                            "nothing was used")
+            if action != "tourney_strike" and str(
+                    target or "").strip():
+                return _err("bad_input",
+                            f"{action} target names "
+                            "nothing — nothing was used")
+            _exp = t["entry_kobo"] if action == \
+                "tourney_join" else 0
+            if action == "tourney_strike":
+                _s0, _e0, _i0 = _strike_slug(
+                    item, symbol, t["id"])
+                if _e0:
+                    return _e0
+                _exp = 0 if _s0 else \
+                    WAR_BASIC_STRIKE_NGN * 100
+            _bad = _bind_amount_qty(kobo, qty, _exp)
+            if _bad:
+                return _bad
             if action == "tourney_cancel":
                 if t["host"] != mine or not is_leader:
                     return _err("refused", "host clan leader only")
@@ -9820,6 +10082,7 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 t["status"] = "cancelled"
                 t["settled_how"] = "host_cancel_refund_all"
                 return finish({"tourney_id": t["id"],
+                               "intent_source": _tisrc,
                                "cancelled": True},
                     {"tournament": _tourney_public(state, t)})
             if action == "tourney_start":
@@ -9836,9 +10099,14 @@ def _septorch_dispatch_inner(action: str = "status", *,
                                 "auto-start/trim")
                 _start_tourney(state, t)
                 return finish({"tourney_id": t["id"],
+                               "intent_source": _tisrc,
                                "started": True},
                     {"tournament": _tourney_public(state, t)})
             if action == "tourney_settle":
+                if mine not in t["entrants"]:
+                    return _err("refused",
+                                "entrant clan only — "
+                                "not your tournament")
                 if t["status"] == "settled":
                     return {"ok": True, "action": action,
                             "already_settled": True,
@@ -9849,6 +10117,7 @@ def _septorch_dispatch_inner(action: str = "status", *,
                     return _err("refused", "no match expired "
                                 "yet — bracket still running")
                 return finish({"tourney_id": t["id"],
+                               "intent_source": _tisrc,
                                "status": t["status"]},
                     {"tournament": _tourney_public(state, t)})
             if action == "tourney_strike":
@@ -9891,11 +10160,10 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 if used >= WAR_MAX_STRIKES_PER_PLAYER:
                     return _err("refused", "strike cap per "
                                 "player per match")
-                slug = str(item or "").strip().lower()
-                if slug and slug not in _WAR_ITEM_POWER:
-                    return _err("bad_input", "war item must "
-                                "be one of " + ", ".join(
-                                    sorted(_WAR_ITEM_POWER)))
+                slug, _serr, _isrc_item = _strike_slug(
+                    item, symbol, t["id"])
+                if _serr:
+                    return _serr
                 if slug:
                     if p["inventory"].get(slug, 0) <= 0:
                         return _err("insufficient",
@@ -9914,9 +10182,10 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 if tp["shield_until"] > now or \
                         tp["bunker_level"] >= 2:
                     outcome = {"blocked": True, "points": 0,
-                               "item": slug or "basic",
+                               "item": slug or "basic", "item_source": _isrc_item,
                                "cost_ngn": cost_ngn}
                     return finish({"tourney_id": t["id"],
+                                   "intent_source": _tisrc,
                                    "target": tkey, **outcome},
                         {"outcome": outcome, "tournament":
                          _tourney_public(state, t)})
@@ -9928,18 +10197,34 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 if tp["hp"] <= 0:
                     tp["icu"], tp["hp"] = True, 10
                 outcome = {"blocked": False, "points": points,
-                           "item": slug or "basic",
+                           "item": slug or "basic", "item_source": _isrc_item,
                            "cost_ngn": cost_ngn,
                            "target_hp": tp["hp"]}
                 return finish({"tourney_id": t["id"],
+                               "intent_source": _tisrc,
                                "target": tkey, **outcome},
                     {"outcome": outcome, "tournament":
                      _tourney_public(state, t)})
         if action.startswith("ranked_"):
             duels = state.setdefault("duels", {})
             queue = state.setdefault("ranked_queue", {})
+            if action in ("ranked_queue_leave",
+                          "ranked_queue",
+                          "ranked_challenge") and any(
+                    str(x or "").strip() for x in
+                    (item, query, symbol, clan)):
+                return _err("bad_input",
+                            f"{action} item/query/symbol/"
+                            "clan name nothing — nothing "
+                            "was used")
             if action == "ranked_queue_leave":
-                q = queue.pop(key, None)
+                q = queue.get(key)
+                if q is not None:
+                    _bad = _bind_amount_qty(
+                        kobo, qty, q["stake_kobo"])
+                    if _bad:
+                        return _bad
+                    del queue[key]
                 if q is None:
                     return _err("not_found", "not in ranked queue")
                 p["wallet_kobo"] += q["stake_kobo"]
@@ -9983,6 +10268,10 @@ def _septorch_dispatch_inner(action: str = "status", *,
                                    "cooldown respected"},
                                   {"queued": True})
                 del queue[opp_key]
+                _bad = _counter_corrupt(
+                    state, duels, "duel_counter", "duel-")
+                if _bad:
+                    return _bad
                 state["duel_counter"] = \
                     state.get("duel_counter", 0) + 1
                 did = f"duel-{state['duel_counter']}"
@@ -10034,6 +10323,10 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 bad = spend("wallet_kobo", kobo)
                 if bad:
                     return bad
+                _bad = _counter_corrupt(
+                    state, duels, "duel_counter", "duel-")
+                if _bad:
+                    return _bad
                 state["duel_counter"] = \
                     state.get("duel_counter", 0) + 1
                 did = f"duel-{state['duel_counter']}"
@@ -10052,13 +10345,56 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 return finish({"duel_id": did,
                                "stake_ngn": _ngn(kobo)},
                     {"duel_id": did, "duel": _duel_public(state, duels[did])})
-            did = str(item or query or "").strip()
-            d = duels.get(did) or _open_duel(state, key)
-            if d is None:
-                return _err("not_found", "no open duel — "
-                            "ranked_challenge or ranked_queue")
+            _bad = _records_corrupt(
+                duels, "duel",
+                ("status", "challenger", "opponent"))
+            if _bad:
+                return _bad
+            _dnamed, _derr = _id_candidates(
+                item, query, symbol, "duel-")
+            if _derr:
+                return _derr
+            if action != "ranked_strike":
+                for _raw, _what in ((item, "item"),
+                                    (query, "query"),
+                                    (symbol, "symbol")):
+                    if str(_raw or "").strip() and not str(
+                            _raw).strip().lower(
+                            ).startswith("duel-"):
+                        return _err(
+                            "bad_input",
+                            f"{action} {_what} names no "
+                            "duel — nothing was used")
+            d, _disrc, _derr = _named_or_open(
+                duels, _dnamed, _open_duel(state, key),
+                "duel")
+            if _derr:
+                return _derr
             if key not in (d["challenger"], d["opponent"]):
                 return _err("refused", "not your duel")
+            if str(clan or "").strip():
+                return _err("bad_input",
+                            "ranked clan names nothing — "
+                            "nothing was used")
+            _enemy0 = d["opponent"] if key == \
+                d["challenger"] else d["challenger"]
+            if str(target or "").strip() and _canon(
+                    str(target)) != _enemy0:
+                return _err("bad_input",
+                            "target is not your duel "
+                            "opponent — nothing was used")
+            _exp = d["stake_kobo"] if action == \
+                "ranked_accept" else 0
+            if action == "ranked_strike":
+                _s0, _e0, _i0 = _strike_slug(
+                    item, symbol, d["id"])
+                if _e0:
+                    return _e0
+                _exp = 0 if _s0 else \
+                    WAR_BASIC_STRIKE_NGN * 100
+            _bad = _bind_amount_qty(kobo, qty, _exp)
+            if _bad:
+                return _bad
             enemy = d["opponent"] if key == d["challenger"] \
                 else d["challenger"]
             if action in ("ranked_accept", "ranked_decline"):
@@ -10073,6 +10409,7 @@ def _septorch_dispatch_inner(action: str = "status", *,
                     d["status"] = "declined"
                     d["settled_how"] = "declined_refund"
                     return finish({"duel_id": d["id"],
+                                   "intent_source": _disrc,
                                    "declined": True},
                         {"duel": _duel_public(state, d)})
                 bad = spend("wallet_kobo", d["stake_kobo"])
@@ -10081,6 +10418,7 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 d["status"] = "active"
                 d["ends_at"] = _now() + d["duration_s"]
                 return finish({"duel_id": d["id"],
+                               "intent_source": _disrc,
                                "matched_ngn":
                                _ngn(d["stake_kobo"])},
                     {"duel": _duel_public(state, d)})
@@ -10091,6 +10429,7 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 d["surrender_winner"] = enemy
                 _settle_duel(state, d, "surrender")
                 return finish({"duel_id": d["id"],
+                               "intent_source": _disrc,
                                "winner": enemy},
                     {"duel": _duel_public(state, d)})
             if action == "ranked_settle":
@@ -10108,6 +10447,7 @@ def _septorch_dispatch_inner(action: str = "status", *,
                                 f"{_iso(d['ends_at'])}")
                 _settle_duel(state, d, "time_score")
                 return finish({"duel_id": d["id"],
+                               "intent_source": _disrc,
                                "winner": d["winner"]},
                     {"duel": _duel_public(state, d)})
             if action == "ranked_strike":
@@ -10132,14 +10472,10 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 used = d["strikes_by"].get(key, 0)
                 if used >= WAR_MAX_STRIKES_PER_PLAYER:
                     return _err("refused", "strike cap per duel")
-                slug = str(item or "").strip().lower()
-                # item may carry duel id; only war slugs are items
-                if slug == d["id"]:
-                    slug = ""
-                if slug and slug not in _WAR_ITEM_POWER:
-                    return _err("bad_input", "war item must "
-                                "be one of " + ", ".join(
-                                    sorted(_WAR_ITEM_POWER)))
+                slug, _serr, _isrc_item = _strike_slug(
+                    item, symbol, d["id"])
+                if _serr:
+                    return _serr
                 if slug:
                     if p["inventory"].get(slug, 0) <= 0:
                         return _err("insufficient",
@@ -10158,9 +10494,10 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 if tp["shield_until"] > now or \
                         tp["bunker_level"] >= 2:
                     outcome = {"blocked": True, "points": 0,
-                               "item": slug or "basic",
+                               "item": slug or "basic", "item_source": _isrc_item,
                                "cost_ngn": cost_ngn}
                     return finish({"duel_id": d["id"],
+                                   "intent_source": _disrc,
                                    **outcome},
                         {"outcome": outcome,
                          "duel": _duel_public(state, d)})
@@ -10174,10 +10511,12 @@ def _septorch_dispatch_inner(action: str = "status", *,
                     d["ko_winner"] = key
                     _settle_duel(state, d, "ko")
                 outcome = {"blocked": False, "points": points,
-                           "item": slug or "basic",
+                           "item": slug or "basic", "item_source": _isrc_item,
                            "cost_ngn": cost_ngn,
                            "opponent_hp": tp["hp"], "ko": ko}
-                return finish({"duel_id": d["id"], **outcome},
+                return finish({"duel_id": d["id"],
+                               "intent_source": _disrc,
+                               **outcome},
                     {"outcome": outcome,
                      "duel": _duel_public(state, d)})
         if action.startswith("war_"):
@@ -10193,6 +10532,26 @@ def _septorch_dispatch_inner(action: str = "status", *,
             if action == "war_declare":
                 if not (is_leader or is_officer):
                     return _err("refused", "leader/officer only")
+                if str(clan or "").strip() and str(
+                        item or "").strip() and _canon(
+                        str(clan)) != _canon(str(item)):
+                    return _err("bad_input",
+                                "clan and item name "
+                                "different defenders — "
+                                "nothing declared")
+                if any(str(x or "").strip() for x in
+                       (query, symbol, target)):
+                    return _err("bad_input",
+                                "war_declare query/symbol/"
+                                "target name nothing — "
+                                "nothing declared")
+                _bad = _bind_amount_qty(kobo, qty, kobo)
+                if _bad:
+                    return _bad
+                _bad = _counter_corrupt(
+                    state, wars, "war_counter", "war-")
+                if _bad:
+                    return _bad
                 dname = " ".join(str(clan or item or "").split())
                 dkey = _canon(dname)
                 if dkey == mine:
@@ -10263,6 +10622,27 @@ def _septorch_dispatch_inner(action: str = "status", *,
                         "participants": list(r["participants"]),
                         "status": r["status"],
                         "expires_at": _iso(r["expires_at"])}
+            if action in ("war_joint_list",
+                          "war_joint_join") and (
+                    str(symbol or "").strip() or str(
+                        target or "").strip() or (
+                        str(clan or "").strip() and _canon(
+                            str(clan)) != mine)):
+                return _err("bad_input",
+                            f"{action} symbol/target/clan "
+                            "name nothing — nothing "
+                            "was used")
+            if action == "war_joint_join":
+                _bad = _bind_amount_qty(kobo, qty, 0)
+                if _bad:
+                    return _bad
+                _jn = {str(x).strip() for x in
+                       (item, query)
+                       if str(x or "").strip()}
+                if len(_jn) > 1:
+                    return _err("bad_input",
+                                "item/query name different "
+                                "rallies — nothing joined")
             if action == "war_joint_list":
                 rows = [_rally_public(r)
                         for r in rallies.values()
@@ -10304,15 +10684,86 @@ def _septorch_dispatch_inner(action: str = "status", *,
                     {"rally_id": r["id"],
                      "participants": len(r["participants"])},
                     {"rally": _rally_public(r)})
-            wid = str(item or query or "").strip()
-            war = wars.get(wid) or _open_war(state, mine)
-            if war is None:
-                return _err("not_found", "no open war for "
-                            "your clan — war_declare first")
+            _bad = _records_corrupt(
+                wars, "war",
+                ("status", "attacker", "defender"))
+            if _bad:
+                return _bad
+            if action == "war_joint_fire":
+                # item/query name the rally; the war is
+                # derived from the rally below, never the
+                # open-war substitute.
+                _r0 = rallies.get(str(
+                    item or query or "").strip())
+                if _r0 is None or _r0.get(
+                        "status") != "open":
+                    return _err("not_found",
+                                "no open joint rally "
+                                "to fire")
+                war = wars.get(_r0.get("war_id") or "")
+                if war is None:
+                    return _err("store_corrupt",
+                                "rally war record missing "
+                                "— nothing charged")
+                _wisrc = "named"
+            else:
+                _wnamed, _werr = _id_candidates(
+                    item, query, symbol, "war-")
+                if _werr:
+                    return _werr
+                if action != "war_strike":
+                    for _raw, _what in ((item, "item"),
+                                        (query, "query"),
+                                        (symbol, "symbol")):
+                        if str(_raw or "").strip() \
+                                and not str(_raw).strip(
+                                ).lower().startswith(
+                                "war-"):
+                            return _err(
+                                "bad_input",
+                                f"{action} {_what} names "
+                                "no war — nothing "
+                                "was used")
+                war, _wisrc, _werr = _named_or_open(
+                    wars, _wnamed,
+                    _open_war(state, mine), "war")
+                if _werr:
+                    return _werr
             if mine not in (war["attacker"], war["defender"]):
                 return _err("refused", "not your clan's war")
             enemy = (war["defender"] if mine == war["attacker"]
                      else war["attacker"])
+            if str(clan or "").strip() and _canon(
+                    str(clan)) != mine:
+                return _err("bad_input",
+                            "clan is not your clan — "
+                            "nothing was used")
+            if action not in ("war_strike",
+                              "war_joint_open",
+                              "war_joint_fire") and str(
+                    target or "").strip():
+                return _err("bad_input",
+                            f"{action} target names "
+                            "nothing — nothing was used")
+            _exp = war["stake_kobo"] if action == \
+                "war_accept" else 0
+            if action == "war_strike":
+                _s0, _e0, _i0 = _strike_slug(
+                    item, symbol, war["id"])
+                if _e0:
+                    return _e0
+                _exp = 0 if _s0 else \
+                    WAR_BASIC_STRIKE_NGN * 100
+            if action == "war_joint_fire":
+                _exp = WAR_BASIC_STRIKE_NGN * 100
+                if str(target or "").strip() and _canon(
+                        str(target)) != _r0.get("target"):
+                    return _err("bad_input",
+                                "target is not the rally "
+                                "target — nothing charged")
+            _bad = _bind_amount_qty(kobo, qty, _exp)
+            if _bad:
+                return _bad
             if action == "war_joint_open":
                 if war["status"] != "active":
                     return _err("refused", f"war is "
@@ -10338,7 +10789,9 @@ def _septorch_dispatch_inner(action: str = "status", *,
                     "status": "open",
                     "expires_at": _now() + 3600}
                 return finish(
-                    {"rally_id": rid, "target": tkey,
+                    {"rally_id": rid, "war_id": war["id"],
+                     "intent_source": _wisrc,
+                     "target": tkey,
                      "next": "allies war_joint_join, then "
                              "leader war_joint_fire"},
                     {"rally": _rally_public(rallies[rid]),
@@ -10461,6 +10914,7 @@ def _septorch_dispatch_inner(action: str = "status", *,
                     war["status"] = "declined"
                     war["settled_how"] = "declined_refund"
                     return finish({"war_id": war["id"],
+                                   "intent_source": _wisrc,
                                    "declined": True},
                         {"war": _war_public(state, war)})
                 if c["treasury_kobo"] < war["stake_kobo"]:
@@ -10471,6 +10925,7 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 war["status"] = "active"
                 war["ends_at"] = _now() + war["duration_s"]
                 return finish({"war_id": war["id"],
+                               "intent_source": _wisrc,
                                "matched_ngn":
                                _ngn(war["stake_kobo"])},
                     {"war": _war_public(state, war)})
@@ -10487,6 +10942,7 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 war["status"] = "cancelled"
                 war["settled_how"] = "cancelled_refund"
                 return finish({"war_id": war["id"],
+                               "intent_source": _wisrc,
                                "cancelled": True},
                     {"war": _war_public(state, war)})
             if action == "war_surrender":
@@ -10499,6 +10955,7 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 war["surrender_winner"] = enemy
                 _settle_war(state, war, "surrender")
                 return finish({"war_id": war["id"],
+                               "intent_source": _wisrc,
                                "surrendered": True,
                                "winner": enemy},
                     {"war": _war_public(state, war)})
@@ -10516,6 +10973,7 @@ def _septorch_dispatch_inner(action: str = "status", *,
                                 f"until {_iso(war['ends_at'])}")
                 _settle_war(state, war, "time_score")
                 return finish({"war_id": war["id"],
+                               "intent_source": _wisrc,
                                "winner": war["winner"]},
                     {"war": _war_public(state, war)})
             if action == "war_strike":
@@ -10558,11 +11016,10 @@ def _septorch_dispatch_inner(action: str = "status", *,
                     return _err("refused", f"strike cap "
                                 f"{WAR_MAX_STRIKES_PER_PLAYER} "
                                 "per player per war")
-                slug = str(item or "").strip().lower()
-                if slug and slug not in _WAR_ITEM_POWER:
-                    return _err("bad_input", "war item must "
-                                "be one of " + ", ".join(
-                                    sorted(_WAR_ITEM_POWER)))
+                slug, _serr, _isrc_item = _strike_slug(
+                    item, symbol, war["id"])
+                if _serr:
+                    return _serr
                 if slug:
                     if p["inventory"].get(slug, 0) <= 0:
                         return _err("insufficient",
@@ -10592,9 +11049,10 @@ def _septorch_dispatch_inner(action: str = "status", *,
                     outcome = {"blocked": True,
                         "by": "shield" if
                         t["shield_until"] > now else "bunker2",
-                        "points": 0, "item": slug or "basic",
+                        "points": 0, "item": slug or "basic", "item_source": _isrc_item,
                         "cost_ngn": cost_ngn}
                     return finish({"war_id": war["id"],
+                                   "intent_source": _wisrc,
                                    "target": tkey, **outcome},
                         {"outcome": outcome,
                          "war": _war_public(state, war)})
@@ -10606,13 +11064,14 @@ def _septorch_dispatch_inner(action: str = "status", *,
                 if t["hp"] <= 0:
                     t["icu"], t["hp"] = True, 10
                 outcome = {"blocked": False, "points": points,
-                    "item": slug or "basic",
+                    "item": slug or "basic", "item_source": _isrc_item,
                     "cost_ngn": cost_ngn,
                     "target_hp": t["hp"],
                     "target_icu": t["icu"],
                     "bunker1_halved":
                         t["bunker_level"] == 1}
                 return finish({"war_id": war["id"],
+                               "intent_source": _wisrc,
                                "target": tkey, **outcome},
                     {"outcome": outcome,
                      "war": _war_public(state, war)})
