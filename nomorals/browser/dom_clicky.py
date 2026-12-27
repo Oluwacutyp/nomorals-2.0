@@ -15,6 +15,7 @@ carries an audit record; an optional journal callable receives it.
 from __future__ import annotations
 
 import hashlib
+import inspect
 import math
 import time
 import re
@@ -140,7 +141,10 @@ def _driver_identity(driver: Any, ref: str) -> dict[str, Any] | None:
     hook = getattr(driver, "identity_for_ref", None)
     if not callable(hook):
         return None
-    return _identity_norm(hook(ref))
+    raw = hook(ref)
+    if raw is None:
+        return None
+    return _identity_norm(raw)
 
 
 def _layout_norm(raw: Any, field: str = "layout") -> dict[str, Any]:
@@ -183,18 +187,31 @@ def _driver_layout(driver: Any) -> dict[str, Any]:
 def _occlusion(driver: Any, ref: str, box: dict[str, float]) -> str | None:
     """Hit-test the centre; refusal code or None when clear/no hook.
 
-    ``hit_test(x, y)`` / ``element_at_point(x, y)`` may return
+    ``hit_test(x, y, ref)`` / ``element_at_point(x, y)`` may return
     ``{ref|hit_ref, occluded}``, a hit ref string, True (target hit),
-    False/None (nothing/target not hit). An overlay covering the
-    centre is ``occluded`` — the pixel click would land on it, so
-    it is refused, never clicked through or chased to an edge.
+    False/None (nothing/target not hit). The ref is passed when the
+    hook accepts it (elementFromPoint alone cannot name the target
+    it should clear); two-arg hooks keep working. An overlay
+    covering the centre is ``occluded`` — the pixel click would
+    land on it, so it is refused, never clicked through or chased
+    to an edge.
     """
     hook = getattr(driver, "hit_test", None) or getattr(
         driver, "element_at_point", None)
     if not callable(hook):
         return None
     try:
-        hit = hook(box["center_x"], box["center_y"])
+        try:
+            params = inspect.signature(hook).parameters.values()
+            takes_ref = any(
+                q.kind is inspect.Parameter.VAR_POSITIONAL
+                or q.kind in (inspect.Parameter.POSITIONAL_ONLY,
+                              inspect.Parameter.POSITIONAL_OR_KEYWORD)
+                for q in list(params)[2:])
+        except (TypeError, ValueError):
+            takes_ref = False
+        hit = (hook(box["center_x"], box["center_y"], ref) if takes_ref
+               else hook(box["center_x"], box["center_y"]))
     except Exception:  # noqa: BLE001 - named refusal, no echo
         return "occlusion_unverifiable"
     if hit is True:
@@ -215,6 +232,30 @@ def _occlusion(driver: Any, ref: str, box: dict[str, float]) -> str | None:
     return None if norm(hit_ref) == norm(ref) else "occluded"
 
 
+def _capture_identity_layout(driver: Any, ref: str,
+                             out: dict[str, Any]) -> dict[str, Any]:
+    """Attach pointed identity/layout when the driver can prove them.
+
+    A hook that fails or returns garbage leaves the field absent —
+    pointing still stands, and a later click that was handed a
+    pointed identity/layout refuses unverifiable by name instead
+    of assuming. Nothing is invented here.
+    """
+    try:
+        identity = _driver_identity(driver, ref)
+    except Exception:  # noqa: BLE001 - absent, never assumed
+        identity = None
+    if identity is not None:
+        out["identity"] = identity
+    try:
+        layout = _driver_layout(driver)
+    except Exception:  # noqa: BLE001 - absent, never assumed
+        layout = {}
+    if layout:
+        out["layout"] = layout
+    return out
+
+
 def point_at_ref(driver: Any, ref: str, *, label: str = "",
                  viewport: Any = None) -> dict[str, Any]:
     """Overlay spec for a ref. Points only; nothing is clicked."""
@@ -222,13 +263,7 @@ def point_at_ref(driver: Any, ref: str, *, label: str = "",
     out = {"ok": True, **_overlay(ref, _box(driver, ref),
                                   _label(label),
                                   _viewport(driver, viewport))}
-    identity = _driver_identity(driver, ref)
-    if identity is not None:
-        out["identity"] = identity
-    layout = _driver_layout(driver)
-    if layout:
-        out["layout"] = layout
-    return out
+    return _capture_identity_layout(driver, ref, out)
 
 
 def _fingerprint(driver: Any) -> dict[str, str]:
@@ -301,7 +336,9 @@ def click_ref_gated(driver: Any, ref: str, *, label: str = "",
             return refuse("identity_unverifiable",
                           "pointed identity cannot be re-resolved "
                           "at click time; re-point first")
-        if current != want:
+        if (current["role"] != want["role"]
+                or current["name"] != want["name"]
+                or (want["frame"] and current["frame"] != want["frame"])):
             return refuse("identity_changed",
                           "ref now resolves to a different element "
                           "than pointed at; refusing, never clicking "
@@ -486,13 +523,16 @@ def point_at_a11y(driver: Any, name: str, *, role: str = "",
     if box.get("ok") is False:
         return {**box, "node": node}
     label = f"{node['role']} {node['name']}".strip()
-    return {"ok": True, "grounding": grounded,
-            **_overlay(node["ref"], box, _label(label),
-                       _viewport(driver, viewport))}
+    out = {"ok": True, "grounding": grounded,
+           **_overlay(node["ref"], box, _label(label),
+                      _viewport(driver, viewport))}
+    return _capture_identity_layout(driver, node["ref"], out)
 
 
 def click_a11y_gated(driver: Any, name: str, *, role: str = "",
-                     viewport: Any = None, degraded: bool = False,
+                     viewport: Any = None,
+                     pointed_layout: dict[str, Any] | None = None,
+                     degraded: bool = False,
                      owner_stop: bool = False,
                      journal: Callable[[dict[str, Any]], Any] | None = None,
                      ) -> dict[str, Any]:
@@ -517,6 +557,7 @@ def click_a11y_gated(driver: Any, name: str, *, role: str = "",
         viewport=viewport, pointed_box=box,
         pointed_identity={"role": node["role"], "name": node["name"]}
         if callable(getattr(driver, "identity_for_ref", None)) else None,
+        pointed_layout=pointed_layout,
         degraded=degraded, owner_stop=owner_stop, journal=journal)
     out["grounding"] = grounded
     return out
@@ -581,9 +622,10 @@ def snap_point_to_a11y(driver: Any, x: Any, y: Any, *,
                          "lies within max_distance; raw point refused",
                 "actuated": False}
     label = f"{summary['role']} {summary['name']}".strip()
-    return {"ok": True, "snap": snap, "node": summary,
-            **_overlay(summary["ref"], box, _label(label),
-                       _viewport(driver, viewport))}
+    out = {"ok": True, "snap": snap, "node": summary,
+           **_overlay(summary["ref"], box, _label(label),
+                      _viewport(driver, viewport))}
+    return _capture_identity_layout(driver, summary["ref"], out)
 
 
 
@@ -823,6 +865,7 @@ def parse_voice_command(utterance: Any) -> dict[str, Any]:
 
 def execute_voice_command(driver: Any, utterance: Any, *,
                           viewport: Any = None,
+                          pointed: dict[str, Any] | None = None,
                           degraded: bool = False,
                           owner_stop: bool = False,
                           journal: Callable[[dict[str, Any]], Any] | None = None,
@@ -834,18 +877,27 @@ def execute_voice_command(driver: Any, utterance: Any, *,
     stale/occluded/identity/layout) from the click path.
     """
     parsed = parse_voice_command(utterance)
+    # A prior point (same session) carries its box/identity/layout
+    # into the click verb; a mismatched ref carries nothing.
+    prior = pointed if isinstance(pointed, dict) else {}
     if parsed["target_kind"] == "ref":
+        same = str(prior.get("ref") or "") == parsed["ref"]
         out = (point_at_ref(driver, parsed["ref"], viewport=viewport)
                if parsed["intent"] == "point" else
-               click_ref_gated(driver, parsed["ref"], viewport=viewport,
-                               degraded=degraded, owner_stop=owner_stop,
-                               journal=journal))
+               click_ref_gated(
+                   driver, parsed["ref"], viewport=viewport,
+                   pointed_box=prior.get("box") if same else None,
+                   pointed_identity=prior.get("identity") if same else None,
+                   pointed_layout=prior.get("layout") if same else None,
+                   degraded=degraded, owner_stop=owner_stop,
+                   journal=journal))
     else:
         out = (point_at_a11y(driver, parsed["name"],
                              role=parsed["role"], viewport=viewport)
                if parsed["intent"] == "point" else
                click_a11y_gated(driver, parsed["name"],
                                 role=parsed["role"], viewport=viewport,
+                                pointed_layout=prior.get("layout"),
                                 degraded=degraded,
                                 owner_stop=owner_stop, journal=journal))
     return {**out, "voice": parsed}

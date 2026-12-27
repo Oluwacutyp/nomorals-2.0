@@ -380,3 +380,55 @@ def test_webnav_voice_step_parse():
         ["observe", "voice", "point", "at", "button", "Buy", "now"])
     assert steps[-1] == {"action": "voice",
                          "utterance": "point at button Buy now"}
+
+
+# -- driver hooks contract -------------------------------------------------
+
+def test_hit_hook_receives_ref_and_two_arg_hook_still_works():
+    seen = []
+
+    class ThreeArg(_guarded().__class__):
+        def hit_test(self, x, y, ref=""):
+            seen.append(ref)
+            return {"ref": ref, "occluded": False}
+
+    nodes = [_node("button", "Buy now", "e3")]
+    d = ThreeArg(nodes, {"ref:e3": dict(_BOX)},
+                 identity={"role": "button", "name": "Buy now"})
+    assert click_ref_gated(d, "ref:e3")["ok"] and seen == ["ref:e3"]
+    # GuardedDriver's two-arg hit_test keeps working (existing tests).
+    assert click_ref_gated(_guarded(hit="ref:e3"), "ref:e3")["ok"]
+
+
+def test_identity_frame_only_compared_when_pointed():
+    d = _guarded(hit="ref:e3")
+    d._identity = {"role": "button", "name": "Buy now",
+                   "frame": ["iframe#pay"]}
+    # click_a11y-style pointed identity carries no frame: the
+    # grounded role/name is the identity, frame is not invented.
+    out = click_ref_gated(
+        d, "ref:e3",
+        pointed_identity={"role": "button", "name": "Buy now"})
+    assert out["ok"] and d.clicks
+    d2 = _guarded(hit="ref:e3")
+    d2._identity = {"role": "button", "name": "Buy now",
+                    "frame": ["iframe#other"]}
+    out = click_ref_gated(
+        d2, "ref:e3",
+        pointed_identity={"role": "button", "name": "Buy now",
+                          "frame": ["iframe#pay"]})
+    assert out["code"] == "identity_changed" and d2.clicks == []
+
+
+def test_voice_click_carries_pointed_identity():
+    d = _guarded(hit="ref:e3")
+    pointed = execute_voice_command(d, "point at ref e3")
+    assert pointed["ok"] and pointed["identity"]["name"] == "buy now"
+    d._identity = {"role": "button", "name": "Delete everything"}
+    out = execute_voice_command(d, "click ref e3", pointed=pointed)
+    assert out["code"] == "identity_changed" and d.clicks == []
+    # A pointed record for a different ref carries nothing.
+    d2 = _guarded(hit="ref:e3")
+    out = execute_voice_command(
+        d2, "click ref e3", pointed={**pointed, "ref": "ref:e9"})
+    assert out["ok"] and d2.clicks

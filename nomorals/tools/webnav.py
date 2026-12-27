@@ -325,6 +325,8 @@ def webnav_run(url: str, steps: list[dict[str, Any]] | None = None, *,
     steps = list(steps or [{"action": "observe"}])
     done: list[dict[str, Any]] = []
     point_claims: Any = None
+    pointed_by_ref: dict[str, dict[str, Any]] = {}
+    last_pointed: dict[str, Any] | None = None
     driver: Any = None
     try:
         driver = DomDriver(
@@ -437,15 +439,30 @@ def webnav_run(url: str, steps: list[dict[str, Any]] | None = None, *,
                     elif action == "voice":
                         out = execute_voice_command(
                             driver, str(step.get("utterance") or ""),
-                            viewport=vp)
+                            viewport=vp, pointed=last_pointed)
                     elif action == "clicky_a11y":
                         out = click_a11y_gated(
                             driver, str(step.get("name") or ""),
-                            role=str(step.get("role") or ""), viewport=vp)
+                            role=str(step.get("role") or ""), viewport=vp,
+                            pointed_layout=(last_pointed or {}).get(
+                                "layout"))
                     else:
+                        prior = pointed_by_ref.get(
+                            str(step.get("target") or ""), {})
                         out = click_ref_gated(
                             driver, str(step.get("target") or ""),
-                            viewport=vp)
+                            viewport=vp,
+                            pointed_box=prior.get("box"),
+                            pointed_identity=prior.get("identity"),
+                            pointed_layout=prior.get("layout"))
+                    # A point/ground/snap/voice-point in this session
+                    # carries its box/identity/layout into the next
+                    # click verb for the same ref — that is what
+                    # makes identity/layout enforcement real in a
+                    # multi-step flow instead of capture-only.
+                    if out.get("ok") and out.get("ref") and out.get("box"):
+                        pointed_by_ref[str(out["ref"])] = out
+                        last_pointed = out
                 else:
                     out = {"ok": False, "code": "unsupported",
                            "error": str(step.get("error") or

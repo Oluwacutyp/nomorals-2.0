@@ -52,8 +52,10 @@ The ref → coordinates bridge is :meth:`DomDriver.box_for_ref`:
 a snapshot ref maps to a viewport bounding box / centre point
 (reusing ``RenderedTab.element_box()`` / the raw page locator's
 ``bounding_box()``). That is the missing link to the Clicky join
-and to canvas / pixel-only controls — the join itself is NOT built
-here; a separate round owns it.
+and to canvas / pixel-only controls. The enforcement hooks the
+join checks at click time live here too: ``identity_for_ref``
+(fresh re-observe), ``hit_test`` (elementFromPoint against the
+ref's element), and ``layout_epoch`` / ``device_pixel_ratio``.
 
 Session persistence reuses Playwright ``storage_state`` per service
 session and the existing cookie estate
@@ -82,7 +84,9 @@ user's Windows box Chromium uses direct internet. See
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
+import math
 import os
 import re
 import time
@@ -114,6 +118,7 @@ __all__ = [
 ERROR_CODES = frozenset(
     {
         "action_failed",
+        "bad_input",
         "challenge_wall",
         "login_wall",
         "no_playwright",
@@ -1943,6 +1948,205 @@ class DomDriver:
         box["ref"] = self._ref_key(ref)
         return box
 
+    # -- Clicky enforcement hooks ---------------------------------------------
+    # dom_clicky enforces identity/layout/occlusion when the driver
+    # exposes these hooks; without them a pointed identity/layout
+    # refuses unverifiable and occlusion goes unchecked. These are
+    # the real-driver implementations: fresh re-resolve, never a
+    # cached snapshot slot assumed to still mean the same element.
+
+    def identity_for_ref(self, ref: str) -> dict[str, Any] | None:
+        """Fresh ``{role, name, frame}`` for a ref, or None.
+
+        Re-observes first: a ref is a snapshot slot, and the same
+        slot/box can be reused by a different element after a
+        re-render. Unknown or unnamed refs return None (identity
+        unverifiable, named by the click verb) — never a guess.
+        """
+        key = self._ref_key(ref) if isinstance(ref, str) else ""
+        if not key:
+            raise DomDriverError("bad_input", "identity_for_ref needs a ref")
+        self.observe(scroll_reveal=False)
+        for node in self._last_nodes:
+            if str(getattr(node, "ref", "") or "") != key:
+                continue
+            name = str(getattr(node, "name", "") or "").strip()
+            if not name:
+                return None
+            spec = self._refs.get(key) or {}
+            return {
+                "role": str(getattr(node, "role", "") or "").strip().lower(),
+                "name": name,
+                "frame": [str(f) for f in (spec.get("frame") or [])],
+            }
+        return None
+
+    def _layout_probe(self) -> dict[str, Any] | None:
+        """Viewport/DPR/scale/href from the live page, or None."""
+        try:
+            data = self._evaluate(
+                "() => ({w: window.innerWidth, h: window.innerHeight,"
+                " dpr: window.devicePixelRatio,"
+                " scale: window.visualViewport"
+                " ? window.visualViewport.scale : 1,"
+                " href: String(location.href || '')})"
+            )
+        except Exception:  # noqa: BLE001 - no probe, no claim
+            return None
+        if not isinstance(data, dict):
+            return None
+        out: dict[str, Any] = {}
+        for field in ("w", "h", "dpr", "scale"):
+            val = data.get(field)
+            if (isinstance(val, bool) or not isinstance(val, (int, float))
+                    or not math.isfinite(val) or val <= 0):
+                return None
+            out[field] = float(val)
+        out["href"] = str(data.get("href") or "")
+        return out
+
+    def layout_epoch(self) -> str | None:
+        """Layout epoch: hashed page + viewport + visual scale.
+
+        Changes when the page navigates, the viewport resizes, or
+        pinch-zoom scale moves — everything that silently changes
+        what a CSS-pixel centre means. The href is hashed, never
+        echoed (query strings can carry secrets). None when the
+        page cannot be probed: epoch unverifiable, never invented.
+        """
+        probe = self._layout_probe()
+        if probe is None:
+            return None
+        raw = (f"{probe['href']}\n{probe['w']:.0f}x{probe['h']:.0f}"
+               f"\n{probe['scale']:.4f}")
+        return hashlib.sha256(raw.encode("utf-8", "replace")).hexdigest()[:16]
+
+    def device_pixel_ratio(self) -> float | None:
+        """Live ``window.devicePixelRatio``, or None unprobeable."""
+        probe = self._layout_probe()
+        return probe["dpr"] if probe is not None else None
+
+    def _frame_offset(self, frames: list[str]) -> tuple[float, float] | None:
+        """Cumulative iframe content offset in main-viewport pixels."""
+        page = self._raw_page()
+        if page is None:
+            return None
+        js = ("(el) => { const r = el.getBoundingClientRect();"
+              " return {x: r.left + el.clientLeft,"
+              " y: r.top + el.clientTop}; }")
+        ox = oy = 0.0
+        try:
+            for depth, selector in enumerate(frames):
+                if depth == 0:
+                    locator = page.locator(selector)
+                else:
+                    current = page.frame_locator(frames[0])
+                    for inner in frames[1:depth]:
+                        current = current.frame_locator(inner)
+                    locator = current.locator(selector)
+                data = locator.evaluate(js)
+                if not isinstance(data, dict):
+                    return None
+                x, y = data.get("x"), data.get("y")
+                if (isinstance(x, bool) or isinstance(y, bool)
+                        or not isinstance(x, (int, float))
+                        or not isinstance(y, (int, float))
+                        or not math.isfinite(x) or not math.isfinite(y)):
+                    return None
+                ox += float(x)
+                oy += float(y)
+        except Exception:  # noqa: BLE001 - offset unverifiable
+            return None
+        return ox, oy
+
+    def hit_test(self, x: float, y: float, ref: str = "") -> dict[str, Any]:
+        """elementFromPoint at (x, y) against the ref's element.
+
+        Returns ``{ref, occluded: False}`` only when the topmost
+        element at the point is the target or inside it (a child
+        span of a button is the button hit); ``{occluded: True}``
+        when something else covers the point; ``{}`` when it
+        cannot be verified (unknown ref, no locator/evaluate,
+        cross-origin frame) — the click verb names that
+        ``occlusion_unverifiable`` rather than guessing. Garbage
+        coordinates are ``bad_input``, never echoed or clamped.
+        """
+        for val in (x, y):
+            if (isinstance(val, bool) or not isinstance(val, (int, float))
+                    or not math.isfinite(val)):
+                raise DomDriverError(
+                    "bad_input", "hit_test needs finite coordinates")
+        if not isinstance(ref, str):
+            raise DomDriverError("bad_input", "hit_test ref must be text")
+        key = self._ref_key(ref) if ref.strip() else ""
+        if not key:
+            return {}
+        spec = self._resolve_spec(ref) if self._is_ref(ref) else None
+        if spec is None:
+            return {}
+        frames = [str(f) for f in (spec.get("frame") or [])]
+        locator = self._locator(spec)
+        evaluate = getattr(locator, "evaluate", None) if locator else None
+        if callable(evaluate):
+            local_x, local_y = float(x), float(y)
+            if frames:
+                offset = self._frame_offset(frames)
+                if offset is None:
+                    return {}
+                local_x -= offset[0]
+                local_y -= offset[1]
+            try:
+                data = evaluate(
+                    "(el, arg) => {"
+                    " const hit = document.elementFromPoint(arg.x, arg.y);"
+                    " if (!hit) return {hit: false, occluded: true};"
+                    " const inside = hit === el || el.contains(hit)"
+                    " || (hit.shadowRoot && hit.shadowRoot.contains(el));"
+                    " return {hit: true, occluded: !inside,"
+                    " tag: String(hit.tagName || '').toLowerCase()}; }",
+                    {"x": local_x, "y": local_y},
+                )
+            except Exception:  # noqa: BLE001 - unverifiable, named upstream
+                return {}
+            if not isinstance(data, dict) or not isinstance(
+                    data.get("occluded"), bool):
+                return {}
+            if data["occluded"]:
+                return {"occluded": True}
+            return {"ref": key, "occluded": False}
+        selector = str(spec.get("selector") or "")
+        if not selector or selector.startswith(("aria-ref=", "text=")):
+            return {}
+        try:
+            data = self._evaluate(
+                "(arg) => { let doc = document;"
+                " let x = arg.x, y = arg.y;"
+                " for (const sel of arg.frames) {"
+                " const frame = doc.querySelector(sel);"
+                " if (!frame || !frame.contentDocument) return null;"
+                " const r = frame.getBoundingClientRect();"
+                " x -= r.left + frame.clientLeft;"
+                " y -= r.top + frame.clientTop;"
+                " doc = frame.contentDocument; }"
+                " const target = doc.querySelector(arg.selector);"
+                " if (!target) return null;"
+                " const hit = doc.elementFromPoint(x, y);"
+                " if (!hit) return {hit: false, occluded: true};"
+                " const inside = hit === target || target.contains(hit)"
+                " || (hit.shadowRoot && hit.shadowRoot.contains(target));"
+                " return {hit: true, occluded: !inside}; }",
+                {"selector": selector, "frames": frames,
+                 "x": float(x), "y": float(y)},
+            )
+        except Exception:  # noqa: BLE001 - unverifiable, named upstream
+            return {}
+        if not isinstance(data, dict) or not isinstance(
+                data.get("occluded"), bool):
+            return {}
+        if data["occluded"]:
+            return {"occluded": True}
+        return {"ref": key, "occluded": False}
+
     def click_at(self, x: float, y: float) -> dict[str, Any]:
         """Click at viewport CSS pixels (the Clicky hand)."""
         page = self._raw_page()
@@ -2406,12 +2610,16 @@ def dom_driver_sync(
                 out = click_a11y_gated(
                     driver, str(kwargs.get("name", "") or target),
                     role=str(kwargs.get("role", "") or ""), viewport=vp,
+                    pointed_layout=kwargs.get("pointed_layout"),
                     degraded=bool(kwargs.get("degraded", False)),
                     owner_stop=bool(kwargs.get("owner_stop", False)))
             else:
                 out = click_ref_gated(
                     driver, target, viewport=vp,
                     label=str(kwargs.get("label", "") or ""),
+                    pointed_box=kwargs.get("pointed_box"),
+                    pointed_identity=kwargs.get("pointed_identity"),
+                    pointed_layout=kwargs.get("pointed_layout"),
                     degraded=bool(kwargs.get("degraded", False)),
                     owner_stop=bool(kwargs.get("owner_stop", False)))
         elif kind == "extract":

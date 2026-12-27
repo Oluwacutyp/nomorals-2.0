@@ -79,6 +79,9 @@ class FakeTab:
         self._scrolls = 0
         self._wait_timeout = False
         self._added_cookies: list[dict] = []
+        self.layout = {"w": 1280, "h": 800, "dpr": 2.0, "scale": 1.0,
+                       "href": "https://example.com/"}
+        self.occluded = False
         self._refs = {
             "e1": "aria-ref=e1",
             "e2": "aria-ref=e2",
@@ -174,8 +177,18 @@ class FakeTab:
         self.calls.append(("wait_for_url", pattern))
         return {"ok": True, "url": self.url}
 
+    def click_at_px(self, x, y):
+        self.calls.append(("click_at_px", x, y))
+
     def evaluate(self, js: str, arg=None):
         self.calls.append(("evaluate", str(js)[:40], arg))
+        if "devicePixelRatio" in js:
+            page = getattr(self, "_page", None)
+            return dict(getattr(page, "layout", self.layout))
+        if "elementFromPoint" in js:
+            page = getattr(self, "_page", None)
+            return {"hit": True,
+                    "occluded": getattr(page, "occluded", self.occluded)}
         if "shadowRoot" in js:
             return {
                 "elements": [
@@ -329,9 +342,13 @@ DOM_DOCUMENT = {
 
 
 class _FakeCDPSession:
+    def __init__(self, page=None):
+        self._page = page
+
     def send(self, method, params=None):
         if method == "Accessibility.getFullAXTree":
-            return {"nodes": AX_NODES}
+            nodes = getattr(self._page, "ax_nodes", AX_NODES)
+            return {"nodes": nodes}
         if method == "DOM.getDocument":
             return {"root": DOM_DOCUMENT}
         raise RuntimeError(f"unknown CDP method {method}")
@@ -379,6 +396,15 @@ class _FakeLocator:
     def bounding_box(self):
         return {"x": 10.0, "y": 20.0, "width": 100.0, "height": 40.0}
 
+    def evaluate(self, js, arg=None):
+        self._page.calls.append(("locator.evaluate", self.selector, arg))
+        if "elementFromPoint" in js:
+            self._page.hit_args = arg
+            return {"hit": True, "occluded": self._page.occluded}
+        if "getBoundingClientRect" in js:
+            return {"x": 10.0, "y": 5.0}
+        return None
+
     def click(self):
         self._page.calls.append(("locator.click", self.selector))
 
@@ -419,6 +445,11 @@ class _FakePage:
         self.mouse = _FakeMouse(self)
         self.viewport_size = {"width": 1280, "height": 800}
         self._goto_error: Exception | None = None
+        self.layout = {"w": 1280, "h": 800, "dpr": 2.0, "scale": 1.0,
+                       "href": "https://example.com/"}
+        self.occluded = False
+        self.hit_args = None
+        self.ax_nodes = json.loads(json.dumps(AX_NODES))
 
     def title(self):
         return "Example Domain"
@@ -451,6 +482,8 @@ class _FakePage:
 
     def evaluate(self, js, arg=None):
         self.calls.append(("evaluate", str(js)[:40], arg))
+        if "devicePixelRatio" in js:
+            return dict(self.layout)
         if "shadowRoot" in js:
             return {"elements": [], "skipped": 0}
         if "kind === 'tables'" in js:
@@ -514,7 +547,7 @@ class _FakeContext:
         return page
 
     def new_cdp_session(self, page):
-        return _FakeCDPSession()
+        return _FakeCDPSession(page)
 
     def storage_state(self):
         return {"cookies": list(self._cookies), "origins": []}
@@ -1153,3 +1186,120 @@ def test_live_extract_table():
             driver.close()
 
     _live_attempts(_run)
+
+
+# ---------------------------------------------------------------------------
+# Clicky enforcement hooks on the real driver
+# ---------------------------------------------------------------------------
+
+def _hooked_driver():
+    """DomDriver over a fake tab whose page serves AX + layout + hit."""
+    tab = FakeTab()
+    page = _FakePage(_FakeContext())
+    tab._page = page
+    driver = DomDriver(tab=tab)
+    driver.observe()
+    return driver, tab, page
+
+
+def test_identity_for_ref_fresh_re_resolve_and_unknown():
+    driver, _tab, page = _hooked_driver()
+    assert driver.identity_for_ref("ref:ax2") == {
+        "role": "button", "name": "Search", "frame": []}
+    # Same slot, different element after a re-render: fresh identity.
+    page.ax_nodes[1]["name"] = {"type": "string", "value": "Delete"}
+    assert driver.identity_for_ref("ax2")["name"] == "Delete"
+    assert driver.identity_for_ref("ref:ax99") is None
+    with pytest.raises(DomDriverError) as exc:
+        driver.identity_for_ref("")
+    assert exc.value.code == "bad_input"
+
+
+def test_layout_epoch_and_dpr_probe_no_href_echo():
+    driver, _tab, page = _hooked_driver()
+    epoch = driver.layout_epoch()
+    assert epoch and driver.device_pixel_ratio() == 2.0
+    page.layout["href"] = "https://example.com/?token=SECRETVALUE"
+    moved = driver.layout_epoch()
+    assert moved != epoch and "SECRETVALUE" not in moved
+    page.layout["w"] = 900
+    assert driver.layout_epoch() != moved
+    page.layout = {"w": "big", "h": 800, "dpr": 2.0, "scale": 1.0,
+                   "href": "https://example.com/"}
+    assert driver.layout_epoch() is None
+    assert driver.device_pixel_ratio() is None
+
+
+def test_hit_test_clear_occluded_and_frame_offset():
+    driver, _tab, page = _hooked_driver()
+    assert driver.hit_test(60, 40, "ref:ax2") == {
+        "ref": "ax2", "occluded": False}
+    page.occluded = True
+    assert driver.hit_test(60, 40, "ref:ax2") == {"occluded": True}
+    assert driver.hit_test(60, 40, "ref:ax99") == {}
+    assert driver.hit_test(60, 40) == {}
+    # Frame refs hit-test in frame-local coordinates.
+    page.occluded = False
+    driver._refs["js2"] = {"selector": "a",
+                           "frame": ["iframe#frame1", "iframe#inner"],
+                           "source": "js"}
+    assert driver.hit_test(60, 40, "ref:js2")["occluded"] is False
+    assert page.hit_args == {"x": 40.0, "y": 30.0}
+    with pytest.raises(DomDriverError) as exc:
+        driver.hit_test("SECRETVALUE", 40, "ref:ax2")
+    assert exc.value.code == "bad_input"
+    assert "SECRETVALUE" not in str(exc.value)
+
+
+def test_point_then_clicky_enforced_on_real_driver():
+    from nomorals.browser.dom_clicky import click_ref_gated, point_at_ref
+
+    driver, tab, page = _hooked_driver()
+    pointed = point_at_ref(driver, "ref:ax2")
+    assert pointed["identity"] == {
+        "role": "button", "name": "search", "frame": []}
+    assert pointed["layout"]["dpr"] == 2.0 and pointed["layout"]["epoch"]
+    out = click_ref_gated(
+        driver, "ref:ax2", pointed_box=pointed["box"],
+        pointed_identity=pointed["identity"],
+        pointed_layout=pointed["layout"])
+    assert out["ok"] and out["actuated"] is True
+    assert ("click_at_px", 60.0, 40.0) in tab.calls
+
+    driver2, tab2, page2 = _hooked_driver()
+    pointed2 = point_at_ref(driver2, "ref:ax2")
+    page2.occluded = True
+    out = click_ref_gated(
+        driver2, "ref:ax2", pointed_identity=pointed2["identity"],
+        pointed_layout=pointed2["layout"])
+    assert out["code"] == "occluded"
+    assert not any(c[0] == "click_at_px" for c in tab2.calls)
+
+    driver3, tab3, page3 = _hooked_driver()
+    pointed3 = point_at_ref(driver3, "ref:ax2")
+    page3.layout["w"] = 900
+    out = click_ref_gated(
+        driver3, "ref:ax2", pointed_identity=pointed3["identity"],
+        pointed_layout=pointed3["layout"])
+    assert out["code"] == "stale_layout"
+    assert not any(c[0] == "click_at_px" for c in tab3.calls)
+
+
+def test_dom_driver_sync_point_then_clicky_pointed_kwargs():
+    tab = FakeTab()
+    page = _FakePage(_FakeContext())
+    tab._page = page
+    observed = dom_driver_sync("observe", tab=tab)
+    assert observed["ok"]
+    pointed = dom_driver_sync("point", target="ref:ax2", tab=tab,
+                              url="https://example.com")
+    assert pointed["ok"] and pointed["identity"]["name"] == "search"
+    page.ax_nodes[1]["name"] = {"type": "string", "value": "Delete"}
+    out = dom_driver_sync(
+        "clicky_click", target="ref:ax2", tab=tab,
+        url="https://example.com",
+        pointed_box=pointed["box"],
+        pointed_identity=pointed["identity"],
+        pointed_layout=pointed["layout"])
+    assert out["code"] == "identity_changed"
+    assert not any(c[0] == "click_at_px" for c in tab.calls)
