@@ -33,6 +33,7 @@ the conservative annotation default as if it were knowledge.
 
 from __future__ import annotations
 
+import inspect
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -203,8 +204,54 @@ def _derive(spec: Any, dimension: str) -> GraphDeclaration:
                 for pname, pspec in parameters.items()))
             return GraphDeclaration(
                 dimension, DERIVED, value, "derived:parameters-schema")
-        # No parameters declared: indistinguishable from an
-        # undeclared input contract, so unknown — not "no inputs".
+        # No parameter schema: the handler signature itself may
+        # still determine the input contract. A variadic-only
+        # handler (the shape _infer_parameters used to advertise
+        # as required "args"/"kwargs" params, removed by the
+        # schema-handler guard) takes open variadic input; a
+        # positional-only handler takes named positional input
+        # keyword dispatch cannot pass; a no-parameter handler
+        # takes none. Each is labelled derived, never dressed as
+        # a typed schema a planner could chain on. A handler
+        # WITH keyword parameters but no schema stays unknown:
+        # the schema hides a contract nobody declared.
+        fn = getattr(spec, "fn", None)
+        if fn is not None:
+            try:
+                params = [
+                    param for pname, param in
+                    inspect.signature(fn).parameters.items()
+                    if pname not in {"self", "cls"}]
+            except (TypeError, ValueError):
+                params = None
+            if params is not None:
+                kinds = {param.kind for param in params}
+                variadic = []
+                if inspect.Parameter.VAR_POSITIONAL in kinds:
+                    variadic.append("open:positional-variadic")
+                if inspect.Parameter.VAR_KEYWORD in kinds:
+                    variadic.append("open:keyword-variadic")
+                keyword_capable = kinds & {
+                    inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                    inspect.Parameter.KEYWORD_ONLY}
+                if variadic and not keyword_capable:
+                    return GraphDeclaration(
+                        dimension, DERIVED, tuple(variadic),
+                        "derived:variadic-handler")
+                if params and kinds == {
+                        inspect.Parameter.POSITIONAL_ONLY}:
+                    return GraphDeclaration(
+                        dimension, DERIVED,
+                        tuple(f"positional-only:{param.name}"
+                              for param in params),
+                        "derived:positional-only-handler")
+                if not params:
+                    return GraphDeclaration(
+                        dimension, DERIVED, ("none",),
+                        "derived:no-parameter-handler")
+        # No parameters declared and no signature verdict:
+        # indistinguishable from an undeclared input contract,
+        # so unknown — not "no inputs".
         return GraphDeclaration(dimension, UNKNOWN)
 
     if dimension == "outputs":
