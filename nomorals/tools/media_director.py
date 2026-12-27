@@ -57,6 +57,7 @@ def register(registry: Any) -> None:
                      "verdict — pass, consider, or recommend — with "
                      "reasons. Give script_text or script_path."),
         capability=Capability.FS_WRITE,
+        needs_brain=True,
     )
     def script_coverage(script_text: str = "", script_path: str = "",
                         title: str = "") -> dict[str, Any]:
@@ -79,6 +80,7 @@ def register(registry: Any) -> None:
                      "review before anything is generated. Give "
                      "script_text or script_path."),
         capability=Capability.FS_WRITE,
+        needs_brain=True,
     )
     def movie_plan(script_text: str = "", script_path: str = "",
                    title: str = "", style_pack: str = "neutral",
@@ -107,6 +109,7 @@ def register(registry: Any) -> None:
                      "run the frame/Seer QA loop on each clip. Omit "
                      "shot_ids to shoot everything planned."),
         capability=Capability.FS_WRITE,
+        needs_brain=True,
     )
     def movie_shoot(production_id: str, shot_ids: str = "",
                     backend: str = "auto", model: str = "",
@@ -131,6 +134,7 @@ def register(registry: Any) -> None:
                      "notes), then re-run QA. Each shot gets exactly "
                      "one regeneration."),
         capability=Capability.FS_WRITE,
+        needs_brain=True,
     )
     def movie_regen(production_id: str, shot_id: str,
                     backend: str = "auto", model: str = ""

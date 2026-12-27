@@ -1772,6 +1772,7 @@ def register(registry: Any) -> None:
             "specific files' contents in the model's context."
         ),
         capability=Capability.FS_WRITE,
+        needs_brain=True,
         parameters={
             "instruction": "str — what to improve/change in the framework",
             "research_id": "str (optional) — from evolve_research storage key",
@@ -1800,6 +1801,7 @@ def register(registry: Any) -> None:
             "recommendations, stored for audit."
         ),
         capability=Capability.FS_READ,
+        needs_brain=True,
         parameters={"topic": "str — what to research"},
     )
     def evolve_research(topic: str) -> dict[str, Any]:
@@ -1900,6 +1902,7 @@ def register(registry: Any) -> None:
             "changes."
         ),
         capability=Capability.FS_WRITE,
+        needs_brain=True,
         parameters={"steps": "int (optional, 3, max 10)"},
     )
     def evolve_auto(*, steps: str = "") -> dict[str, Any]:
@@ -1963,6 +1966,7 @@ def register(registry: Any) -> None:
             "verify=false skips the gate — power mode + explicit force only."
         ),
         capability=Capability.FS_WRITE,
+        needs_brain=True,
         parameters={
             "proposal_id": "str — from evolve_plan",
             "commit": "bool (optional) — git commit the verified change",

@@ -614,6 +614,7 @@ def register(registry: Any) -> None:
             "from then on. No second step is needed."
         ),
         capability=Capability.NET_OUT,
+        needs_brain=True,
         parameters={
             "url_or_title": "str — archive URL or story title",
             "source": "str (optional) — restrict title search to one source",
@@ -798,6 +799,7 @@ def register(registry: Any) -> None:
             "to digest chapters published since."
         ),
         capability=Capability.NET_OUT,
+        needs_brain=True,
         parameters={
             "slug": "str — the followed story slug",
             "chapters": "int (optional, 6) — retained for compatibility; digestion always runs to the story's end",
@@ -817,6 +819,7 @@ def register(registry: Any) -> None:
             "pastes what Devon should continue from)."
         ),
         capability=Capability.FS_WRITE,
+        needs_brain=True,
         parameters={
             "title": "str — the story title",
             "text": "str — the story text so far",
@@ -854,6 +857,7 @@ def register(registry: Any) -> None:
             "network reach is the one declared."
         ),
         capability=Capability.NET_OUT,
+        needs_brain=True,
         parameters={
             "slug": "str — the followed story slug",
             "n": "int (optional, 1) — how many chapters to write",
@@ -1233,6 +1237,7 @@ def register(registry: Any) -> None:
             "otherwise the template composer writes and the report says so."
         ),
         capability=Capability.FS_READ,
+        needs_brain=True,
         parameters={
             "slug": "str (optional) — followed novel slug, else the fixture",
             "use_model": "bool (optional, false) — write with a live model",
@@ -1522,6 +1527,7 @@ def register(registry: Any) -> None:
             "metrics. Long-running."
         ),
         capability=Capability.NET_OUT,
+        needs_brain=True,
         parameters={
             "title": "str (optional) — novel title; omit for the "
                      "built-in original premise",
@@ -2738,6 +2744,7 @@ def register(registry: Any) -> None:
         "write_expand",
         description="Expand a beat/passage into a fuller scene (Sudowrite Expand).",
         capability=Capability.FS_READ,
+        needs_brain=True,
         parameters={
             "text": "str — the passage",
             "target_words": "int (optional, 300)",
@@ -2755,6 +2762,7 @@ def register(registry: Any) -> None:
         "write_describe",
         description="Sensory description of a subject (Sudowrite Describe).",
         capability=Capability.FS_READ,
+        needs_brain=True,
         parameters={
             "subject": "str",
             "mood": "str (optional)",
@@ -2769,6 +2777,7 @@ def register(registry: Any) -> None:
         "write_rewrite",
         description="Directed rewrite of a passage (Sudowrite Rewrite).",
         capability=Capability.FS_READ,
+        needs_brain=True,
         parameters={
             "text": "str — the passage",
             "instruction": "str — e.g. 'tighter', 'more lyrical'",

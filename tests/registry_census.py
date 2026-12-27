@@ -195,7 +195,13 @@ NEEDS_BRAIN_CENSUS = 84
 #: ceiling unchanged (1188 - 8 - 13 = 1167).
 #: Places parity: +1 declared-False (13 -> 14), undeclared
 #: ceiling unchanged (1189 - 8 - 14 = 1167).
-NEEDS_BRAIN_DECLARED_TRUE = 9
+#: Braindispatch tranches 2+3 landed 2026-12-27 (anu branch
+#: a8fb33cd grafted onto current main): 9 books + 4 evolution +
+#: 4 media_director derived-True tools now declare
+#: needs_brain=True. Declared-True 9 -> 26, derived-True ceiling
+#: 75 -> 58 (84 - 26), undeclared ceiling 1167 -> 1149
+#: (1207 - 26 - 32); needs-brain census total still 84.
+NEEDS_BRAIN_DECLARED_TRUE = 26
 #: Verification fabric: +1 declared-False (15 -> 16), undeclared
 #: ceiling unchanged (1191 - 8 - 16 = 1167).
 #: Planetary + general_agent declared-True: declared-False 20 -> 21,
@@ -205,8 +211,8 @@ NEEDS_BRAIN_DECLARED_TRUE = 9
 #: Drain batch4 union: +5 declared-False (23 -> 28),
 #: undeclared 1166 under ceiling 1167 (1203 - 9 - 28 = 1166).
 NEEDS_BRAIN_DECLARED_FALSE = 32
-NEEDS_BRAIN_DERIVED_TRUE_CEILING = 75
-NEEDS_BRAIN_UNDECLARED_CEILING = 1167
+NEEDS_BRAIN_DERIVED_TRUE_CEILING = 58
+NEEDS_BRAIN_UNDECLARED_CEILING = 1149
 
 #: Chat command catalog: len(CONTROL_COMMANDS).
 #: 770 recomputed at six-branch merge 2026-12-13.
