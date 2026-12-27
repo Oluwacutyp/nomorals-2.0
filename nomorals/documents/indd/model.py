@@ -195,6 +195,7 @@ __all__ = [
     "Reader",
 ]
 
+import contextlib
 import math
 import struct
 from dataclasses import dataclass, field
@@ -295,12 +296,10 @@ def percent_decode(s: str) -> str:
     i = 0
     while i < len(s):
         if s[i] == "%" and i + 3 <= len(s):
-            try:
+            with contextlib.suppress(ValueError):
                 out.append(int(s[i + 1:i + 3], 16))
                 i += 3
                 continue
-            except ValueError:
-                pass
         out.append(ord(s[i]))
         i += 1
     return bytes(out).decode("utf-8", errors="replace")
@@ -8539,7 +8538,7 @@ class Reader:
                 data = self.raw_data(c.u32())
                 # Then the stamp, the modification time, the file
                 # size, a byte and the format name.
-                try:
+                with contextlib.suppress(InddError):
                     n = c.u32()
                     c.segments(n)
                     c.skip(8)
@@ -8547,8 +8546,6 @@ class Reader:
                     fmt = c.name().name
                     link.size = size
                     link.format = fmt
-                except InddError:
-                    pass
         link.embedded = data is not None
         c = self.cursor(info)
         try:
@@ -8562,7 +8559,7 @@ class Reader:
         if modified is not None and shown is not None:
             link.modified = {0: True, 1: False}.get(modified)
             link.shown = {0: False, 1: True}.get(shown)
-            try:
+            with contextlib.suppress(InddError):
                 n = c.u32()
                 stamp = c.segments(n)
                 def time():
@@ -8570,8 +8567,6 @@ class Reader:
                 times = [time(), time()]
                 link.stamp = stamp if stamp else None
                 link.times = times
-            except InddError:
-                pass
         data = self.chunk(uid, Chunk.LINK_PDF_IDENTIFIER)
         if data is not None and len(data) >= 4:
             link.pdf_identifier = self.cursor(data).u32()

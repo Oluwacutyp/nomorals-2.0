@@ -839,10 +839,8 @@ class Workbook:
 
     def shared_string_id(self, text: str) -> int:
         """Find or append a shared string; returns its index."""
-        try:
+        with contextlib.suppress(ValueError):
             return self._shared_strings.index(text)
-        except ValueError:
-            pass
         self._shared_strings.append(text)
         self._shared_dirty = True
         return len(self._shared_strings) - 1

@@ -21,6 +21,7 @@ __all__ = [
     "Attrs",
 ]
 
+import contextlib
 from dataclasses import dataclass
 
 from .errors import InddError
@@ -572,12 +573,10 @@ def _decode(enc: Encoding, attr_id: int, type_code: int,
         if x is not None and y is not None:
             return Value.point(x, y)
     if type_code in (Ty.STRING, Ty.FORM_STRING):
-        try:
+        with contextlib.suppress(InddError):
             cursor = enc.cursor(data)
             cursor.flag()
             return Value.string(cursor.string())
-        except InddError:
-            pass
     if len(data) == 4:
         value = enc.u32_at(data, 0)
         if value is not None:

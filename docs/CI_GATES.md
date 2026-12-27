@@ -9,6 +9,7 @@ call the same modules; there is one implementation of each gate.
 ```sh
 make gates
 # = python3 -m nomorals.tools.ruff_ratchet
+#   python3 -m nomorals.tools.error_scan --ratchet
 #   python3 -m nomorals.tools.secret_scan
 ```
 
@@ -44,7 +45,7 @@ blocking and honest (no `continue-on-error`, ceilings unchanged);
 decoupling only stops it from hiding the suite's verdict. The layering
 contract is decoupled the same way into its own `layering` gate job
 (it was the next in-shard blocker once the ratchet split landed), and
-the remaining in-shard gates (error scan, E101, collection) carry
+the remaining in-shard gate (collection) carries
 `if: !cancelled()` so no gate failure can skip the offline suite; the
 shard still fails if any gate fails.
 
@@ -60,6 +61,47 @@ it will report drift; re-measure deliberately (`--update` refuses under
 drift against an existing record: edit the pin and delete/replace the
 record in the same commit), and expect counts to move because the rule
 set changed, not because the code did.
+
+## 1b. The error-debt ratchet — swallowed exceptions only ever decrease
+
+Standing error-handling debt gets the same treatment as lint debt.
+`error-ratchet.json` (repo root) records ceilings for the error rules
+of `nomorals.tools.error_scan`: **E101 (bare `except:`) stays 0**,
+E102 (`except BaseException`) and E103 (swallowed `except: pass`) sit
+at their measured counts, and E103 is additionally ceilinged **per
+department** (first path component under `nomorals/`) so debt cannot
+migrate between departments under a green total. Vendored voice trees
+(`nomorals/voice/rvc_runtime`, `nomorals/voice/vits`) are excluded,
+matching the old E101 step. The gate
+(`python3 -m nomorals.tools.error_scan --ratchet`, its own
+`error-ratchet (gate)` CI job) fails when any rule or department
+rises above its ceiling, a department with E103 appears unrecorded, a
+ceiling goes stale (paid down but not tightened), a file cannot be
+parsed, or the recorded `scanner_version` drifts from the scanner.
+Green is `ok_at_ceiling` — debt did not grow — **never "clean"**;
+the verdict line always prints the standing debt.
+
+**Paying debt down:** fix sites department by department, then
+tighten in the same commit:
+
+```sh
+python3 -m nomorals.tools.error_scan --ratchet --update
+```
+
+`--update` is tighten-only: it refuses, writing nothing, if any live
+count exceeds its ceiling — it can never bless new debt or raise a
+ceiling. (A hand-edited raise in the JSON is caught by review, same
+as the ruff ratchet; any ceiling increase needs an explicit ruling.)
+Per-site shapes, in preference order: handle it (narrow the type, log
+with `exc_info=True`, record/classify); `contextlib.suppress(Specific)`
+where failure is genuinely expected (`suppress(Exception)` is the
+same swallow in disguise — forbidden); a named sentinel the caller
+checks; or a justified `# noqa: S110 - <reason>`. Shape-swaps
+(`pass` → `...`/docstring/bare `return`) are gaming, not paydown.
+E103 fixes also move ruff SIM105, so a tranche runs **both**
+ratchets and tightens both records in the same PR, ceilings down
+only. End state: E103 = E102 = 0 recorded at 0, and the gate becomes
+the hard zero gate.
 
 ## 2. The committed-secret gate — and the disclosure playbook
 

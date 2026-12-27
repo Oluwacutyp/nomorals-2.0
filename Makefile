@@ -32,8 +32,9 @@ lint: ## Ruff check (absent tool FAILS in CI, honest skip locally)
 		$(PYTHON) -m ruff check $(PKG) tests; \
 	fi
 
-gates: ## The gates CI enforces: ruff ratchet + committed-secret scan + personal-surface laws (docs/CI_GATES.md)
+gates: ## The gates CI enforces: ruff ratchet + error-debt ratchet + committed-secret scan + personal-surface laws (docs/CI_GATES.md)
 	@$(PYTHON) -m nomorals.tools.ruff_ratchet
+	@$(PYTHON) -m nomorals.tools.error_scan --ratchet
 	@$(PYTHON) -m nomorals.tools.secret_scan
 	@$(PYTHON) -m unittest tests.test_surface_laws
 

@@ -146,7 +146,7 @@ path's 24-hour `live_unlocks` table). Now there is one live state:
   the `live_unlocks` DB table when a DB handle is present, else
   `live_unlock.json` in the finance home for DB-less desks. A grant
   made through either path authorises the other; `revoke()` clears
-  both. Default TTL 24h (`settings.trading.unlock_ttl_hours`).
+  both. Default TTL 24h (`settings.trading.unlock_ttl_hours`). The desk's `live_unlocked` mirror is never persisted and a hand-edited state file cannot arm it; restart/expiry re-locks (bare-desk fallback is in-memory, same 24h TTL).
 - **One status:** `/trade live status` and `/trade live unlock <phrase>`
   in chat; `nm trade live status`; `finance_trade` `live_status`;
   `trading` `live_status`. Status reports live/unlocked, expiry, the

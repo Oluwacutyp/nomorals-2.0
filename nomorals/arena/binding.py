@@ -1475,6 +1475,25 @@ def _hub_session_claims(session, raw: str) -> bool:
         action_id = resolve_wire_action_id(bare)
     elif bare.startswith("arena:"):
         action_id = bare.split(":", 1)[1].strip()
+    # paginated hub session (schema v1): claim nav ids and
+    # current-page digits/labels only — a digit printed on
+    # another page is not this menu's reply.  Unknown schema
+    # claims nothing here; the hub refuses it by name.
+    pagination = session.get("pagination")
+    if isinstance(pagination, dict):
+        try:
+            from .menu_pagination import session_from_dict
+            page_session = session_from_dict(pagination)
+        except Exception:  # noqa: BLE001 - peek never raises
+            return bool(action_id.startswith("menuPage"))
+        if page_session.paginated.paginated:
+            if action_id:
+                if page_session.paginated.nav_target(
+                        action_id) is not None:
+                    return True
+                return any(a.get("id") == action_id
+                           for a in actions)
+            return page_session.parse_reply(bare) is not None
     if action_id:
         return any(a.get("id") == action_id for a in actions)
     if bare.isdigit():
@@ -1484,6 +1503,33 @@ def _hub_session_claims(session, raw: str) -> bool:
                        str(a.get("command") or "").lower(),
                        str(a.get("label") or "").lower())
                for a in actions)
+
+
+def _core_session_claims(session, raw: str) -> bool:
+    """Does the live core menu session resolve the reply?
+    Paginated sessions (schema v1) claim nav ids and
+    current-page digits/labels only; unknown schema claims
+    nav-shaped taps only so the engine refuses by name.
+    Legacy sessions keep the full-menu parse."""
+    if not session or not session.get("live"):
+        return False
+    pagination = session.get("pagination")
+    if isinstance(pagination, dict):
+        try:
+            from .menu_pagination import session_from_dict
+            page_session = session_from_dict(pagination)
+        except Exception:  # noqa: BLE001 - peek never raises
+            bare = raw.lstrip("/")
+            action_id = ""
+            if bare.startswith("ix:"):
+                action_id = _ix_action_id(bare)
+            elif bare.startswith("arena:"):
+                action_id = bare.split(":", 1)[1].strip()
+            return action_id.startswith("menuPage")
+        return page_session.parse_reply(raw) is not None
+    from .menus import build_menu, parse_reply
+    menu = build_menu(str(session.get("menu") or "home"))
+    return parse_reply(raw, menu) is not None
 
 
 def _session_opened_at(session) -> float:
@@ -1618,12 +1664,7 @@ def handle_arena_menu_text(
     else:
         session = engine.menu_session(ctx.tenant, ctx.member,
                                       now=now)
-        core_claims = False
-        if session.get("live"):
-            from .menus import build_menu, parse_reply
-            menu = build_menu(
-                str(session.get("menu") or "home"))
-            core_claims = parse_reply(raw, menu) is not None
+        core_claims = _core_session_claims(session, raw)
         hub = None
         hub_session = None
         try:

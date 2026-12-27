@@ -3,7 +3,7 @@
 import textwrap
 import unittest
 
-from nomorals.tools.error_scan import Finding, scan
+from nomorals.tools.error_scan import Finding, check_ratchet, scan, update_ratchet
 
 
 def run_scan(source: str) -> list[Finding]:
@@ -235,6 +235,136 @@ class TestErrorScan(unittest.TestCase):
             os.unlink(path)
         self.assertEqual(report.files_failed, 1)
         self.assertEqual(report.findings, [])
+
+
+class TestErrorRatchet(unittest.TestCase):
+    """Ratchet semantics on a synthetic tree: at-ceiling / overrun /
+    unrecorded / stale / drift / files-failed / update-refuses-raise."""
+
+    def _tree(self, files, record):
+        import json
+        import tempfile
+        from pathlib import Path
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        for rel, src in files.items():
+            path = root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(textwrap.dedent(src), encoding="utf-8")
+        if record is not None:
+            (root / "error-ratchet.json").write_text(
+                json.dumps(record), encoding="utf-8")
+        return str(root)
+
+    def _record(self, ceilings=None, depts=None, **kw):
+        rec = {"schema": 1, "scanner_version": 1,
+               "paths": ["nomorals/"],
+               "exclude": ["nomorals/voice/rvc_runtime",
+                           "nomorals/voice/vits"],
+               "ceilings": ceilings or {"E101": 0, "E102": 0, "E103": 1},
+               "e103_by_department": depts if depts is not None else {"core": 1},
+               "total_error_debt": 1, "note": "test"}
+        rec.update(kw)
+        return rec
+
+    SWALLOW = """
+        try:
+            x()
+        except ValueError:
+            pass
+    """
+
+    def test_trystar_swallow_is_scanned(self):
+        f = run_scan("""
+            try:
+                x()
+            except* ValueError:
+                pass
+        """)
+        self.assertIn("E103", rules(f))
+
+    def test_at_ceiling_is_ok_but_named_debt(self):
+        root = self._tree({"nomorals/core/a.py": self.SWALLOW},
+                          self._record())
+        v = check_ratchet(root)
+        self.assertTrue(v["ok_at_ceiling"], v["detail"])
+        self.assertIn("not zero", v["detail"])
+
+    def test_overrun_fails(self):
+        root = self._tree(
+            {"nomorals/core/a.py": self.SWALLOW + self.SWALLOW},
+            self._record())
+        v = check_ratchet(root)
+        self.assertFalse(v["ok_at_ceiling"])
+        self.assertTrue(v["overruns"])
+
+    def test_unrecorded_department_fails(self):
+        root = self._tree({"nomorals/media/a.py": self.SWALLOW},
+                          self._record())
+        v = check_ratchet(root)
+        self.assertFalse(v["ok_at_ceiling"])
+        self.assertEqual(v["unrecorded"][0]["department"], "media")
+
+    def test_stale_ceiling_fails_then_update_tightens(self):
+        root = self._tree(
+            {"nomorals/core/a.py": "x = 1\n"},
+            self._record())
+        v = check_ratchet(root)
+        self.assertFalse(v["ok_at_ceiling"])
+        self.assertTrue(v["stale_ceilings"])
+        u = update_ratchet(root)
+        self.assertTrue(u["updated"], u["detail"])
+        self.assertTrue(check_ratchet(root)["ok_at_ceiling"])
+
+    def test_update_refuses_raise(self):
+        import json
+        from pathlib import Path
+        root = self._tree(
+            {"nomorals/core/a.py": self.SWALLOW + self.SWALLOW},
+            self._record())
+        before = (Path(root) / "error-ratchet.json").read_text()
+        u = update_ratchet(root)
+        self.assertFalse(u["updated"])
+        self.assertEqual((Path(root) / "error-ratchet.json").read_text(),
+                         before)
+        self.assertEqual(json.loads(before)["ceilings"]["E103"], 1)
+
+    def test_scanner_drift_and_missing_baseline(self):
+        root = self._tree({"nomorals/core/a.py": self.SWALLOW},
+                          self._record(scanner_version=99))
+        self.assertTrue(check_ratchet(root)["scanner_drift"])
+        root = self._tree({"nomorals/core/a.py": self.SWALLOW}, None)
+        v = check_ratchet(root)
+        self.assertTrue(v["scanner_drift"])
+        self.assertFalse(update_ratchet(root)["updated"])
+
+    def test_files_failed_fails_gate(self):
+        root = self._tree(
+            {"nomorals/core/a.py": self.SWALLOW,
+             "nomorals/core/broken.py": "def broken(:\n"},
+            self._record())
+        v = check_ratchet(root)
+        self.assertEqual(v["files_failed"], 1)
+        self.assertFalse(v["ok_at_ceiling"])
+
+    def test_vendored_excluded(self):
+        root = self._tree(
+            {"nomorals/core/a.py": self.SWALLOW,
+             "nomorals/voice/vits/v.py": "try:\n    x()\nexcept:\n    pass\n"},
+            self._record())
+        self.assertTrue(check_ratchet(root)["ok_at_ceiling"])
+
+    def test_real_tree_matches_baseline(self):
+        # The committed baseline must describe this tree exactly:
+        # at ceiling, no overrun/unrecorded/stale, nothing unparseable.
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[1]
+        if not (root / "error-ratchet.json").is_file():
+            self.skipTest("no baseline in this tree")
+        v = check_ratchet(str(root))
+        self.assertTrue(v["ok_at_ceiling"], v["detail"])
+        self.assertEqual(v["live"]["E101"], 0)
 
 
 if __name__ == "__main__":

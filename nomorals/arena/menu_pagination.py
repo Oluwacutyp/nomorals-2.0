@@ -42,13 +42,15 @@ Wiring: :meth:`Arena.open_menu` stores the current page in
 the member's arena menu session at menu-send time and renders
 page 1; :meth:`Arena.handle_menu_reply` intercepts the nav
 leaf (``arena:menuPage<n>``) before leaf dispatch and
-re-renders that page under the same fixed session expiry, so
-a >10 menu paginates at the live chat door instead of keeping
-PR #371's named-omission.  Menus of at most 10 actions keep
-the legacy renders byte-for-byte.  Live proof is still owed:
-a Telegram + WhatsApp walk of a >10 menu (Next/Back, tap a
-past-10 action) — nothing here is live-proven until then.
-This module renders and parses; it moves no money and sends
+re-renders that page under the same fixed session expiry.
+W1 hub wiring additionally stores the session dict (schema
+v1, unknown schemas refused by name) in the hub's persisted
+menu sessions and intercepts nav leaves before leaf
+dispatch.  Menus of at most 10 actions keep the legacy
+renders byte-for-byte.  Live proof is still owed: a Telegram
++ WhatsApp walk of a >10 menu (Next/Back, tap a past-10
+action) — nothing here is live-proven until then.  This
+module renders and parses; it moves no money and sends
 nothing.
 """
 from __future__ import annotations
@@ -57,14 +59,37 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from .menus import (Menu, MenuAction, WA_LIST_MAX, bind_menu,
+from .menus import (Menu, MenuAction, TG_CALLBACK_MAX,
+                    WA_LIST_MAX, bind_menu,
                     parse_reply as _menu_parse_reply,
                     render_telegram, render_whatsapp)
 
 __all__ = [
-    "PAGE_MAX", "NAV_COMMAND", "MenuPage", "PaginatedMenu",
+    "PAGE_MAX", "NAV_COMMAND", "SESSION_SCHEMA",
+    "TG_SIGNED_BUDGET", "MenuPage", "PaginatedMenu",
     "PaginatedMenuSession", "paginate_menu",
+    "session_to_dict", "session_from_dict",
+    "tg_signed_budget",
 ]
+
+#: Persisted hub-session schema.  Readers refuse any other
+#: value by name — a future/foreign session shape must never
+#: be guessed into leaf dispatch authority.
+SESSION_SCHEMA = "menu-pagination-session/v1"
+
+#: Signed Telegram callback budget.  PR #371 lowers
+#: ``menus.TG_CALLBACK_MAX`` 64 -> 47; stacked before it
+#: lands, this module enforces 47 itself so an unbound
+#: ``arena:<long id>`` button is omitted by name, never
+#: silently kept past the signed budget or dropped unnamed.
+TG_SIGNED_BUDGET = 47
+
+
+def tg_signed_budget() -> int:
+    """Effective TG callback budget: the stricter of the
+    menus constant (47 once PR #371 lands, 64 before) and
+    the signed budget this module guarantees."""
+    return min(int(TG_CALLBACK_MAX), TG_SIGNED_BUDGET)
 
 #: Actions per page ceiling: the bound-spec cap itself.  Nav
 #: actions live inside it, never on top of it.
@@ -198,6 +223,9 @@ class PaginatedMenu:
                 f"platform {platform!r} has no menu render; "
                 "use telegram|whatsapp")
         rendered = dict(rendered)
+        if platform == "telegram":
+            rendered = _guard_telegram_budget(
+                rendered, page.menu)
         rendered["text"] = self.render_text(index)
         rendered["pagination"] = {
             "menu_id": self.source.id,
@@ -245,6 +273,50 @@ class PaginatedMenu:
                         resolved in page.nav:
                     return resolved
         return None
+
+
+def _guard_telegram_budget(rendered, menu):
+    """Enforce the 47-byte signed budget on a TG render even
+    when ``menus.TG_CALLBACK_MAX`` is still 64 (pre-PR371
+    stack): over-budget buttons are omitted **by name** in
+    ``omitted``/``gaps`` (PR371 shape), never silently.
+    Bound renders already fit by indirection; this is a
+    no-op for them and once PR371 lands."""
+    budget = tg_signed_budget()
+    keyboard = rendered.get("keyboard") or []
+    kept_rows, omitted = [], []
+    present = set()
+    for row in keyboard:
+        kept = []
+        for button in row:
+            data = str(button.get("callback_data") or "")
+            if len(data.encode()) > budget:
+                omitted.append(data)
+            else:
+                kept.append(button)
+                present.add(data)
+        if kept:
+            kept_rows.append(kept)
+    # Buttons menus.py already dropped at its own (64) cap
+    # are named here too when they bust the signed budget.
+    for action in menu.actions:
+        data = f"arena:{action.id}"
+        if len(data.encode()) > budget \
+                and data not in present \
+                and data not in omitted:
+            omitted.append(data)
+    if not omitted:
+        return rendered
+    rendered = dict(rendered)
+    rendered["keyboard"] = kept_rows
+    names = [d.split(":", 1)[1] if ":" in d else d
+             for d in omitted]
+    rendered["omitted"] = list(
+        rendered.get("omitted") or []) + names
+    rendered["gaps"] = list(rendered.get("gaps") or []) + [
+        f"{name}: callback over {budget}-byte signed "
+        "budget, numbered fallback only" for name in names]
+    return rendered
 
 
 def _nav_prefix(menu: Menu) -> str:
@@ -348,6 +420,10 @@ class PaginatedMenuSession:
     platform: str = "telegram"
     expires_at: float = 0.0
     current_page: int = 1
+    opened_at: float = 0.0
+    #: Stored hub action dicts (handler/args ride along);
+    #: empty for a bare core session.
+    actions: tuple = ()
 
     @classmethod
     def open(cls, menu: Menu, *, tenant: str, room: str,
@@ -359,7 +435,7 @@ class PaginatedMenuSession:
         moment = time.time() if now is None else now
         return cls(paginated=paginate_menu(menu, page_size),
                    tenant=tenant, room=room, member=member,
-                   platform=platform,
+                   platform=platform, opened_at=moment,
                    expires_at=moment + ttl_s)
 
     def live(self, now: float | None = None) -> bool:
@@ -414,3 +490,113 @@ class PaginatedMenuSession:
         :meth:`PaginatedMenu.parse_reply`)."""
         return self.paginated.parse_reply(
             text, current_page=self.current_page)
+
+
+# ── persisted session serde (schema v1) ──
+
+_ACTION_KEYS = ("id", "label", "command", "args", "handler")
+
+
+def _clean_actions(actions, source: Menu) -> list:
+    """Stored action dicts, JSON-safe and complete: hub
+    dicts when given (handler/args preserved), else the
+    MenuAction projection.  Refuses incomplete/duplicate
+    rows by name — a stored session is dispatch authority."""
+    if not actions:
+        actions = [{"id": a.id, "label": a.label,
+                    "command": a.command, "args": "",
+                    "handler": "command"}
+                   for a in source.actions]
+    cleaned, seen = [], set()
+    for row in actions:
+        if not isinstance(row, dict) or not row.get("id"):
+            raise ValueError(
+                "menu pagination session action row "
+                f"incomplete: {row!r}")
+        clean = {k: str(row.get(k) or "")
+                 for k in _ACTION_KEYS}
+        if clean["id"] in seen:
+            raise ValueError(
+                "menu pagination session duplicate action "
+                f"id {clean['id']!r}")
+        seen.add(clean["id"])
+        cleaned.append(clean)
+    if seen != set(source.action_ids()):
+        raise ValueError(
+            "menu pagination session actions do not match "
+            f"menu {source.id!r}")
+    return cleaned
+
+
+def session_to_dict(session: PaginatedMenuSession,
+                    *, actions=None) -> dict[str, Any]:
+    """JSON-safe persisted form (schema v1).  Pages are not
+    stored: reconstruction from the full action list is
+    deterministic (same actions -> same pages/nav prefix)."""
+    source = session.paginated.source
+    return {
+        "schema": SESSION_SCHEMA,
+        "menu_id": source.id,
+        "title": source.title,
+        "body": source.body,
+        "actions": _clean_actions(
+            actions if actions is not None
+            else session.actions, source),
+        "current_page": int(session.current_page),
+        "opened_at": float(session.opened_at),
+        "expires_at": float(session.expires_at),
+        "nav_prefix": session.paginated.nav_prefix,
+        "tenant": session.tenant,
+        "room": session.room,
+        "member": session.member,
+        "platform": session.platform,
+    }
+
+
+def session_from_dict(data: Any) -> PaginatedMenuSession:
+    """Rebuild a persisted session.  Unknown schema, missing
+    fields, action drift or a nav-prefix mismatch refuse by
+    name (``ValueError``) — never guessed, never clamped."""
+    if not isinstance(data, dict):
+        raise ValueError(
+            "menu pagination session is not a mapping")
+    schema = data.get("schema")
+    if schema != SESSION_SCHEMA:
+        raise ValueError(
+            f"unknown menu pagination session schema "
+            f"{schema!r}; refusing")
+    actions = data.get("actions")
+    if not isinstance(actions, list) or not actions:
+        raise ValueError(
+            "menu pagination session has no actions")
+    menu = Menu(
+        id=str(data.get("menu_id") or ""),
+        title=str(data.get("title") or ""),
+        body=str(data.get("body") or ""),
+        actions=[MenuAction(
+            id=str(a.get("id") or ""),
+            label=str(a.get("label") or a.get("id") or ""),
+            command=str(a.get("command") or ""))
+            for a in actions if isinstance(a, dict)])
+    if not menu.id or len(menu.actions) != len(actions):
+        raise ValueError(
+            "menu pagination session menu incomplete")
+    cleaned = _clean_actions(actions, menu)
+    paginated = paginate_menu(menu)
+    if str(data.get("nav_prefix") or "") != \
+            paginated.nav_prefix:
+        raise ValueError(
+            "menu pagination session nav prefix mismatch; "
+            "refusing stale session")
+    current = int(data.get("current_page") or 0)
+    paginated.page(current)  # raises IndexError if OOR
+    return PaginatedMenuSession(
+        paginated=paginated,
+        tenant=str(data.get("tenant") or ""),
+        room=str(data.get("room") or ""),
+        member=str(data.get("member") or ""),
+        platform=str(data.get("platform") or "telegram"),
+        opened_at=float(data.get("opened_at") or 0),
+        expires_at=float(data.get("expires_at") or 0),
+        current_page=current,
+        actions=tuple(cleaned))
