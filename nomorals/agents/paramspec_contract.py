@@ -4,27 +4,29 @@ Pure stdlib, parse-only judge of same-source ``typing`` /
 ``typing_extensions`` ``ParamSpec`` uses.  It never imports or
 executes the sources it scans: input is a mapping of path -> text.
 
-Scoped claim: no existing organ statically judges ParamSpec
-construction shape (exactly one name, positional or ``name=``;
-name provably a string when literal/literal-bound; only
-``bound``/``covariant``/``contravariant`` keywords; not both
-variance flags literally true), use as a decorator, use of the
-marker itself in annotation position, ``ParamSpec[...]``
+Scoped claim (rescoped fix-forward, Merlin seam BROKEN
+8107964736): marker placement only -- use as a decorator, use of
+the marker itself in annotation position, ``ParamSpec[...]``
 subscripting, subclassing it, isinstance/issubclass against it,
-or a bare value load -- ratcheted by identity with well-shaped
-constructions counted safe (alias and attribute markers included).
-Bad shape/subscript/base/decorator raise TypeError/ValueError at
-runtime (CPython 3.12 verified; ``default=`` is invalid in 3.12);
-annotation/isinstance/bare-load placement is the typing contract,
-named for second-seat falsification.  Distinct from TypeVar W103,
-reveal_type W116 and assert_type W115.
+or a bare value load -- ratcheted by identity (alias and attribute
+markers included; a plain alias assignment is the one safe
+placement).  Construction shape is NOT judged here: TypeVar
+contract W103 (``typevar_contract``) owns ParamSpec construction
+(name, keywords incl. ``infer_variance``/``default``, variance,
+definition position, redefinition), so constructions are counted
+as ``construction_sites`` delegated to W103, never safe, never a
+violation here -- one organ, one verdict per source.  Subscript/
+base/decorator placement raises TypeError at runtime;
+annotation/isinstance/bare-load placement is the typing contract.
 
 Honesty rules: foreign markers are outside the denominator and
 never counted safe; shadowed/unimported/star-imported/conditional/
-parse shapes are unknown and block clean; starred or unprovable-name
-shapes are ``dynamic_skipped``, not safe; ``no_sites`` is never
-clean; garbage input is ``bad_input`` and an empty mapping is
-``no_sources``.  Identities are line-move stable and carry no raw
+parse shapes are unknown and block clean; ``clean`` means a trusted
+marker was present and no placement violation/unknown was found
+(construction verdict belongs to W103); no trusted marker at all
+is ``no_sites``, never clean; garbage input (non-iterable
+exclusions/baseline, malformed violations) is ``bad_input``, never
+a raise, and an empty mapping is ``no_sources``.  Identities are line-move stable and carry no raw
 source.  The ratchet is tighten-only and an unknown scan cannot
 pass.  Test files are exempt and counted unless ``include_tests``;
 exclusions are counted and unused ones named.
@@ -37,7 +39,6 @@ import hashlib
 __all__ = ["scan", "check_ratchet", "KINDS"]
 
 KINDS = (
-    "paramspec_shape",
     "paramspec_as_decorator",
     "paramspec_annotation",
     "paramspec_subscript",
@@ -88,6 +89,8 @@ class _File:
         self.dynamic_skipped = 0
         self.dynamic_sites = 0
         self.foreign = 0
+        self.construction_sites = 0
+        self.marker_present = False
         self._alias_rhs = set()
         self._collect()
 
@@ -158,6 +161,8 @@ class _File:
             if a.name == "ParamSpec":
                 if module in _TYPING_MODULES and node.level == 0:
                     self.markers[local] = "trusted" if trusted else "unknown"
+                    if trusted:
+                        self.marker_present = True
                 elif node.level == 0:
                     self.markers[local] = "foreign"
 
@@ -192,6 +197,7 @@ class _File:
         })
 
     def _site(self, node, kinds, dynamic=False):
+        self.marker_present = True
         self.denominator += 1
         for kind in kinds:
             self._violation(kind, node)
@@ -202,45 +208,10 @@ class _File:
             self.dynamic_sites += 1
 
     def _judge_call(self, node):
-        starred = any(isinstance(a, ast.Starred) for a in node.args) \
-            or any(k.arg is None for k in node.keywords)
-        if starred:
-            self._site(node, [], dynamic=True)
-        else:
-            kws = {k.arg: k.value for k in node.keywords}
-            bad = len(node.args) > 1 or len(kws) != len(node.keywords)
-            bad = bad or bool(set(kws) - {"name", "bound", "covariant",
-                                           "contravariant"})
-            name = node.args[0] if node.args else kws.get("name")
-            if node.args and "name" in kws:
-                bad = True
-            if name is None:
-                bad = True
-            dynamic = False
-            if name is not None:
-                val = name
-                if isinstance(val, ast.Name) and val.id in self.assignments:
-                    val = self.assignments[val.id]
-                if isinstance(val, ast.Constant):
-                    bad = bad or not isinstance(val.value, str)
-                elif isinstance(val, (ast.List, ast.Tuple, ast.Set,
-                                      ast.Dict, ast.Lambda)):
-                    bad = True
-                else:
-                    dynamic = True
-            for flag in ("covariant", "contravariant"):
-                pass
-            cov, con = kws.get("covariant"), kws.get("contravariant")
-            if isinstance(cov, ast.Constant) and cov.value is True \
-                    and isinstance(con, ast.Constant) \
-                    and con.value is True:
-                bad = True
-            if bad:
-                self._site(node, ["paramspec_shape"])
-            elif dynamic:
-                self._site(node, [], dynamic=True)
-            else:
-                self._site(node, [])
+        # Construction shape is W103's verdict, not this organ's:
+        # count the delegated site, judge only nested placement.
+        self.construction_sites += 1
+        self.marker_present = True
         for a in node.args:
             self._visit(a)
         for k in node.keywords:
@@ -414,6 +385,7 @@ class _File:
             state = self._marker_state(node)
             if state == "trusted":
                 if id(node) in self._alias_rhs:
+                    self._site(node, [])  # alias assignment: safe
                     return
                 self._site(node, ["bare_paramspec"])
                 return
@@ -433,13 +405,20 @@ def scan(sources, exclusions=(), include_tests=False):
     """Judge ParamSpec uses in ``sources`` (path -> text)."""
     empty = {"denominator": 0, "safe": 0, "violations": [], "unknown": [],
              "dynamic_skipped": 0, "foreign_markers": 0, "excluded": 0,
-             "unused_exclusions": [], "test_exempt": 0}
+             "unused_exclusions": [], "test_exempt": 0,
+             "construction_sites": 0}
     if not isinstance(sources, dict) or not all(
             isinstance(k, str) and isinstance(v, str)
             for k, v in sources.items()):
         return {"verdict": "bad_input", **empty}
-    if isinstance(exclusions, (str, bytes)) or not all(
-            isinstance(e, str) for e in exclusions):
+    if isinstance(exclusions, (str, bytes, dict)) \
+            or not isinstance(include_tests, bool):
+        return {"verdict": "bad_input", **empty}
+    try:
+        exclusions = list(exclusions)
+    except TypeError:
+        return {"verdict": "bad_input", **empty}
+    if not all(isinstance(e, str) for e in exclusions):
         return {"verdict": "bad_input", **empty}
     if not sources:
         return {"verdict": "no_sources", **empty,
@@ -448,7 +427,8 @@ def scan(sources, exclusions=(), include_tests=False):
     used_exclusions = set()
     violations, unknown = [], []
     denominator = violation_sites = dynamic = foreign = dynamic_sites = 0
-    excluded = test_exempt = 0
+    excluded = test_exempt = construction = 0
+    marker_present = False
     for path in sorted(sources):
         hit = [e for e in exclusions
                if path == e or path.startswith(e.rstrip("/") + "/")]
@@ -472,12 +452,14 @@ def scan(sources, exclusions=(), include_tests=False):
         dynamic += f.dynamic_skipped
         dynamic_sites += f.dynamic_sites
         foreign += f.foreign
+        construction += f.construction_sites
+        marker_present = marker_present or f.marker_present
 
     if violations:
         verdict = "violations"
     elif unknown:
         verdict = "unknown"
-    elif denominator == 0:
+    elif denominator == 0 and not marker_present:
         verdict = "no_sites"
     else:
         verdict = "clean"
@@ -493,22 +475,36 @@ def scan(sources, exclusions=(), include_tests=False):
         "unused_exclusions": [e for e in exclusions
                               if e not in used_exclusions],
         "test_exempt": test_exempt,
+        "construction_sites": construction,
     }
 
 
 def check_ratchet(result, baseline_ids):
     """Tighten-only ratchet: new violation identities are a regression,
     an unknown scan cannot pass, stale baseline ids are named."""
-    if not isinstance(result, dict) or "verdict" not in result \
-            or isinstance(baseline_ids, (str, bytes)) \
-            or not all(isinstance(b, str) for b in baseline_ids):
+    if not isinstance(result, dict) \
+            or not isinstance(result.get("verdict"), str) \
+            or isinstance(baseline_ids, (str, bytes, dict)):
+        return {"verdict": "bad_input", "regressions": [],
+                "stale_baseline": []}
+    try:
+        baseline_ids = list(baseline_ids)
+    except TypeError:
+        return {"verdict": "bad_input", "regressions": [],
+                "stale_baseline": []}
+    violations = result.get("violations", [])
+    if not all(isinstance(b, str) for b in baseline_ids) \
+            or not isinstance(violations, list) \
+            or not all(isinstance(v, dict)
+                       and isinstance(v.get("identity"), str)
+                       for v in violations):
         return {"verdict": "bad_input", "regressions": [],
                 "stale_baseline": []}
     if result["verdict"] in ("unknown", "bad_input", "no_sources",
                              "no_sites"):
         return {"verdict": "unknown", "regressions": [],
                 "stale_baseline": sorted(set(baseline_ids))}
-    current = {v["identity"] for v in result.get("violations", [])}
+    current = {v["identity"] for v in violations}
     baseline = set(baseline_ids)
     regressions = sorted(current - baseline)
     return {

@@ -102,6 +102,23 @@ class ScoreboardTests(unittest.TestCase):
         self.assertEqual(out["matches"], [])
         self.assertIn("no scoreboard matches", out["text"])
 
+    def test_placeholder_competitor_not_counted_as_match(self):
+        # Striker Breaker 8107910942 variants: empty competitor
+        # identity / whitespace-only name is still a placeholder.
+        for event in (
+                {"competitions": [{"competitors": [{}]}]},
+                {"competitions": [{"competitors": [{"team": {}}]}]},
+                {"name": "  ", "competitions": [
+                    {"competitors": [{"team": {"name": " "}}]}]}):
+            out = sports.sports(
+                "scoreboard", sport="cricket", league="ipl",
+                fetcher=lambda url, e=event: _board(
+                    [e], slug="8048", name="Indian Premier League"))
+            self.assertTrue(out["ok"], event)
+            self.assertEqual(out["count"], 0, event)
+            self.assertEqual(out["board_total"], 0, event)
+            self.assertEqual(out["matches"], [], event)
+
     def test_cricket_series_id_and_linescores(self):
         seen = []
         event = _event("in", "Mumbai Indians", "Chennai Super Kings",

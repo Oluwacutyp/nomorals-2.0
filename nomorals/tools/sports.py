@@ -132,40 +132,63 @@ def _resolve(sport: str, league: str) -> tuple[str, str, str] | dict:
                 f"sport must be football or cricket, got {sport!r}")
 
 
+def _clean(value: Any) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
 def _competitor_row(competitor: dict[str, Any]) -> dict[str, Any]:
-    team = competitor.get("team") or {}
+    team = competitor.get("team")
+    if not isinstance(team, dict):
+        team = {}
     return {
-        "name": team.get("displayName") or team.get("name") or "",
-        "short": team.get("shortDisplayName")
-        or team.get("abbreviation") or "",
+        "name": _clean(team.get("displayName"))
+        or _clean(team.get("name")),
+        "short": _clean(team.get("shortDisplayName"))
+        or _clean(team.get("abbreviation")),
         "home_away": competitor.get("homeAway") or "",
         "score": competitor.get("score"),
         "winner": bool(competitor.get("winner")),
         "linescores": [
             ls.get("displayValue", ls.get("value"))
-            for ls in (competitor.get("linescores") or [])
+            for ls in (competitor.get("linescores")
+                       if isinstance(competitor.get("linescores"),
+                                     list) else [])
             if isinstance(ls, dict)],
     }
 
 
 def _event_row(event: dict[str, Any]) -> dict[str, Any]:
-    competitions = event.get("competitions") or [{}]
-    competition = competitions[0] if competitions else {}
-    status = (competition.get("status") or event.get("status")
-              or {})
+    competitions = event.get("competitions")
+    if not isinstance(competitions, list) or not competitions \
+            or not isinstance(competitions[0], dict):
+        competitions = [{}]
+    competition = competitions[0]
+    status = competition.get("status") or event.get("status") or {}
+    if not isinstance(status, dict):
+        status = {}
     status_type = status.get("type") or {}
+    if not isinstance(status_type, dict):
+        status_type = {}
     state = str(status_type.get("state") or "")
-    competitors = [_competitor_row(c)
-                   for c in (competition.get("competitors") or [])
-                   if isinstance(c, dict)]
-    venue = (competition.get("venue") or {}).get("fullName") or ""
+    raw_competitors = competition.get("competitors")
+    competitors = [row for row in (
+        _competitor_row(c)
+        for c in (raw_competitors
+                  if isinstance(raw_competitors, list) else [])
+        if isinstance(c, dict)) if row["name"] or row["short"]]
+    venue_obj = competition.get("venue")
+    venue = _clean(venue_obj.get("fullName")) \
+        if isinstance(venue_obj, dict) else ""
     description = str(status_type.get("description") or "")
     halted = any(word in description.lower() for word in
                  ("postponed", "cancelled", "canceled", "suspended",
                   "abandoned", "delayed"))
     return {
-        "id": str(event.get("id") or ""),
-        "name": event.get("name") or event.get("shortName") or "",
+        "id": _clean(event.get("id"))
+        or (str(event["id"]) if isinstance(event.get("id"),
+                                           (int, float)) else ""),
+        "name": _clean(event.get("name"))
+        or _clean(event.get("shortName")),
         "date": event.get("date"),
         "state": state,  # pre | in | post, as the rung states it
         # state "in" + Postponed/Cancelled is not live.
@@ -235,9 +258,10 @@ def scoreboard(sport: str = "football", league: str = "",
                 f"{identity or 'nothing'!r} — board not "
                 "mislabelled")
     # Live proof 2026-12-25: ESPN cricket off-season returns
-    # events=[{}] placeholder. An event with no id, name or
-    # competitors is not a match; counting it dressed an empty
-    # board as "1 match(es)".
+    # events=[{}] placeholder. An event with no stripped id/name
+    # and no competitor with a non-empty name/short is not a
+    # match (Striker Breaker 8107910942: empty competitor identity
+    # one nesting level down dressed an empty board as a match).
     rows = [row for row in (_event_row(e) for e in events
                             if isinstance(e, dict))
             if row["id"] or row["name"] or row["competitors"]]
