@@ -94,6 +94,33 @@ def _full_build(value: Any, field: str) -> str | None:
     return value
 
 
+def _owed(expected, stamped):
+    """Exact-head demand still owed, named not implied clean."""
+    if expected is not None:
+        return []
+    owed = ["exact_build_sha_demand_owed"]
+    if not stamped:
+        owed.append("build_sha_unconfigured_owed")
+    return owed
+
+
+def _claimed_live(data):
+    """Claimed live/green top-level or nested provenance."""
+    scopes = [data]
+    prov = data.get("provenance")
+    if isinstance(prov, Mapping):
+        scopes.append(prov)
+    for scope in scopes:
+        for key in ("live_allowed", "green", "live_proven",
+                    "live"):
+            value = scope.get(key)
+            if value is True or value == 1 and not isinstance(
+                    value, bool) or isinstance(value, str) \
+                    and value.strip().lower() == "true":
+                return True
+    return False
+
+
 def classify_fetch_error(exc: BaseException, mode: str) -> str:
     """Named fetch-failure kind; exception text never echoed."""
     status = getattr(exc, "status_code", 0) or 0
@@ -197,7 +224,8 @@ def load_board_snapshot(path: Any = None, *,
                   "max_log_id": None, "build_sha": None,
                   "build_identity_status": "unconfigured",
                   "build_sha_match": False,
-                  "live_allowed": False, "green": False}
+                  "live_allowed": False, "green": False,
+                  "owed": _owed(expected_build_sha, None)}
     empty = {"board_log": [], "board_claims": [],
              "provenance": provenance}
     if not path:
@@ -312,8 +340,9 @@ def load_board_snapshot(path: Any = None, *,
                 {"finding": "board_snapshot_build_mismatch"})
         else:
             provenance["build_sha_match"] = True
-    if any(data.get(k) is True for k in
-           ("live_allowed", "green", "live_proven", "live")):
+    provenance["owed"] = _owed(
+        expected_build_sha, provenance["build_sha"])
+    if _claimed_live(data):
         # A snapshot can never claim its own live/green proof;
         # provenance stays false and the claim is named.
         findings.append(
@@ -426,7 +455,8 @@ def write_board_snapshot(payload: Any, path: Any = None, *,
         "build_sha_match": bool(
             expected_build_sha is not None
             and build_sha == expected_build_sha),
-        "live_allowed": False, "green": False}}
+        "live_allowed": False, "green": False,
+        "owed": _owed(expected_build_sha, build_sha)}}
 
 
 def operator_drop_board_snapshot(source_path: Any,

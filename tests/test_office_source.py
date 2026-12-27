@@ -339,3 +339,41 @@ def test_operator_drop_redacts_emails_claimed_live_named(tmp_path):
         f["finding"] for f in out["findings"]]
     assert out["provenance"]["live_allowed"] is False
     assert out["provenance"]["green"] is False
+
+def test_no_demand_owed_nested_claimed_live_named(tmp_path):
+    from nomorals.agents.office_source import (
+        operator_drop_board_snapshot)
+    build = "d" * 40
+    src = tmp_path / "export.json"
+    src.write_text(json.dumps(
+        {"log": [{"id": 1, "text": "hi"}], "claims": []}))
+    dest = tmp_path / "board.json"
+    # No stamp, no demand: ok but exact demand owed, never clean-exact.
+    written = operator_drop_board_snapshot(
+        str(src), str(dest), now_s=NOW)
+    assert written["provenance"]["owed"] == [
+        "exact_build_sha_demand_owed",
+        "build_sha_unconfigured_owed"]
+    out = load_board_snapshot(str(dest), now_s=NOW)
+    assert out["provenance"]["owed"] == written["provenance"]["owed"]
+    assert out["provenance"]["live_allowed"] is False
+    assert out["provenance"]["green"] is False
+    # Exact demand clears owed.
+    operator_drop_board_snapshot(
+        str(src), str(dest), now_s=NOW, build_sha=build,
+        expected_build_sha=build)
+    out = load_board_snapshot(
+        str(dest), now_s=NOW, expected_build_sha=build)
+    assert out["findings"] == []
+    assert out["provenance"]["owed"] == []
+    # Nested/truthy claimed live is named, never clean.
+    doc = json.loads(dest.read_text())
+    doc["provenance"] = {"live_allowed": True, "green": True}
+    doc["live"] = "true"; doc["green"] = 1
+    dest.write_text(json.dumps(doc))
+    out = load_board_snapshot(
+        str(dest), now_s=NOW, expected_build_sha=build)
+    assert "board_snapshot_claimed_live_unproven" in [
+        f["finding"] for f in out["findings"]]
+    assert out["provenance"]["live_allowed"] is False
+    assert out["provenance"]["green"] is False
