@@ -174,7 +174,7 @@ EXPECTED_ALIAS_LIKE_METADATA = {}
 # scene_kernel from the registry module list (first stands;
 # tool set and hash unchanged by that removal).
 EXPECTED_TOOL_NAMES_SHA256 = (
-    "fb1673b9f8e7bfb8d32ac4f101e8b3229795aeef98a02cc3e87ba042c6ba80cc")
+    "ec2aa1fe273d0640c7cf18173b4f001fab9b17294c8b3218a4f965b5897336cc")
 EXPECTED_NEEDS_BRAIN_NAMES_SHA256 = (
     "f64871584d23c82c13a7d0274900b4a9a855d2a748e09869f28dc48c55e6c9bd")
 

@@ -163,7 +163,10 @@ from __future__ import annotations
 #: 1221 after hot_patch (Devon hot-patch support
 #: AI, declared needs_brain=False, graph author-declared;
 #: direct-main).
-TOOL_CENSUS = 1221
+#: 1222 after merge_gate (536/545/558 wiring door,
+#: declared needs_brain=False, graph author-declared;
+#: direct-main, measured exact tree eb7ba593 + slice).
+TOOL_CENSUS = 1222
 
 #: Tools whose derived needs-brain flag is set, same registry.
 #: Slice 42 fixed the voice_status derivation (it used to raise
@@ -239,7 +242,9 @@ NEEDS_BRAIN_DECLARED_TRUE = 26
 #: so declared-False 37 -> 46 at 1221 tools (measured exact tree
 #: 4cfb25b9, 0 failed) and the undeclared ceiling tightens
 #: 1151 -> 1149 (1221 - 26 - 46). Pin was 44, stale.
-NEEDS_BRAIN_DECLARED_FALSE = 46
+#: Merge-gate wiring: +1 declared-False (46 -> 47 at 1222
+#: tools), undeclared ceiling unchanged (1222 - 26 - 47).
+NEEDS_BRAIN_DECLARED_FALSE = 47
 NEEDS_BRAIN_DERIVED_TRUE_CEILING = 58
 NEEDS_BRAIN_UNDECLARED_CEILING = 1149
 
@@ -339,13 +344,16 @@ NEEDS_BRAIN_UNDECLARED_CEILING = 1149
 #: unknown drop is derivation rules (capability-local/read/
 #: send, parameters-schema, registry-membership) covering
 #: tools the 1182-tool ceilings left unknown.
+#: Merge-gate wiring: merge_gate declares every dimension,
+#: so declared +1 per dimension at 1222 tools; unknown
+#: ceilings unchanged (declared tool adds no unknown).
 GRAPH_DECLARED = {
-    "inputs": 32,
-    "outputs": 35,
-    "cost": 35,
-    "latency": 35,
-    "idempotency": 48,
-    "surfaces": 32,
+    "inputs": 33,
+    "outputs": 36,
+    "cost": 36,
+    "latency": 36,
+    "idempotency": 49,
+    "surfaces": 33,
 }
 GRAPH_UNKNOWN_CEILING = {
     "inputs": 0,

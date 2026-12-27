@@ -10,7 +10,7 @@ browser-takeover frame server, Go for the WhatsApp bridge. No forced Python.
 
 ```
 python3 -m nomorals doctor     # what can this machine actually do?
-python3 -m nomorals tools      # 1221 tools, each capability-gated (census 2026-12-22 wave-14M final reconciler on god-tier/wave-1-proof-and-learning; pinned in tests/registry_census.py, proven live by tests/test_audit_fix_policy.py, doc numbers derived by tests/test_stale_numbers.py — requires the optional deps numpy/Pillow, see docs/SUITE_RUNTIME.md)
+python3 -m nomorals tools      # 1222 tools, each capability-gated (census 2026-12-22 wave-14M final reconciler on god-tier/wave-1-proof-and-learning; pinned in tests/registry_census.py, proven live by tests/test_audit_fix_policy.py, doc numbers derived by tests/test_stale_numbers.py — requires the optional deps numpy/Pillow, see docs/SUITE_RUNTIME.md)
 python3 -m nomorals ask "hi"   # chat with the active model
 python3 -m nomorals run "research X and write a report"
 python3 -m nomorals missions --start "long goal" --budget-wall 3600
@@ -47,7 +47,7 @@ Legend (ARCHITECTURE.md §12, verbatim): ✅ implemented & tested · 🟡 implem
 status, not a claim that the full suite has been run green — a full sharded
 pytest run is still owed (see [`docs/SUITE_RUNTIME.md`](docs/SUITE_RUNTIME.md)).
 
-**71,512 test functions across 3,534 test files** (measured 2026-12-27 exact-tree recount on main 511996fd); `grep -rhE '^\\s*(async )?def test_' tests | wc -l`;
+**71,520 test functions across 3,535 test files** (measured 2026-12-27 exact-tree recount on main 511996fd); `grep -rhE '^\\s*(async )?def test_' tests | wc -l`;
 `tests/test_stale_numbers.py` re-derives this and every other count
 quoted here, so a stale number fails the suite). `python3 -m pytest tests`
 — the suite runs offline by default (network calls are mocked); see `tests/taxonomy.py` for the unit/integration/live tier map and the `NM_RUN_INTEGRATION=1` gate for live tests. Suite shape is recorded in [`docs/SUITE_RUNTIME.md`](docs/SUITE_RUNTIME.md).
@@ -117,7 +117,7 @@ through one gate (`agents/partner/brain_dispatch.py`, in front of the
 557-branch dispatch chain in `agents/partner/runtime.py`) that classifies the
 command from the live code — a handler needs the brain when it makes a direct
 model call, uses a model-backed organ, or invokes a needs-brain tool
-(84 of 1221 tools). The gate never consults a pasted table; the classification
+(84 of 1222 tools). The gate never consults a pasted table; the classification
 is derived from the dispatch chain's own source and the live implementation.
 
 Agents are the `Agent` shape (`agents/base.py`): plan → run tools → persist
@@ -229,7 +229,7 @@ backups.
 ## Honest status
 
 This is a working system — past the 100,000-line target it was designed
-around. 3,533,811 non-blank, non-comment lines of Python across 7,962 files (2,366,425 lines in `nomorals/` across 4,386 files), with 71,512 test functions in 3,534 test files. Measured 2026-12-27 exact tree main 511996fd with
+around. 3,535,709 non-blank, non-comment lines of Python across 7,968 files (2,368,111 lines in `nomorals/` across 4,390 files), with 71,520 test functions in 3,535 test files. Measured 2026-12-27 exact tree main 511996fd with
 `scripts/count_lines.py` (non-blank, non-comment lines — the method
 `scripts/count_claims.py` uses; the older 2,381,223 figure counted blank
 lines and comments too, so the two numbers are not comparable).
@@ -256,7 +256,7 @@ See [`ROADMAP.md`](ROADMAP.md).
 ## Development
 
 ```bash
-python3 -m pytest tests            # 71,512 test functions (measured 2026-12-27 exact-tree recount main 511996fd); full run still owed, see docs/SUITE_RUNTIME.md)
+python3 -m pytest tests            # 71,520 test functions (measured 2026-12-27 exact-tree recount main 511996fd); full run still owed, see docs/SUITE_RUNTIME.md)
 python3 -m nomorals doctor                   # environment report
 ```
 
