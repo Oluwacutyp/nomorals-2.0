@@ -13,7 +13,9 @@ as such.
 from __future__ import annotations
 
 import contextlib
+import datetime
 import json
+import math
 import re
 import shutil
 import subprocess
@@ -574,7 +576,9 @@ def _stream_role(chosen: dict[str, Any]) -> str:
     return "unknown"
 
 
-def _pick_merged_streams(info: dict[str, Any]) -> dict[str, Any]:
+def _pick_merged_streams(
+        info: dict[str, Any], *, live: bool = False,
+        live_seconds: float | None = None) -> dict[str, Any]:
     """Pick exactly one video + one audio stream for guarded merge.
 
     Slice 3 closes the common best-quality shape without letting
@@ -584,7 +588,8 @@ def _pick_merged_streams(info: dict[str, Any]) -> dict[str, Any]:
     beside another, segmented streams) keeps its named shape
     residual instead of being silently downgraded.
     """
-    _check_single_shape(info)
+    if not live:
+        _check_single_shape(info)
     requested = info.get("requested_formats")
     if isinstance(requested, list) and requested and (
             len(requested) != 2 or any(
@@ -607,11 +612,17 @@ def _pick_merged_streams(info: dict[str, Any]) -> dict[str, Any]:
             "video and one audio stream, extractor returned roles "
             + "+".join(roles))
     streams = [
-        _stream_from_format(info, candidate, role)
+        _stream_from_format(info, candidate, role,
+                            segmented_ok=live)
         for candidate, role in zip(candidates, roles)
     ]
+    if live and not all(stream.get("segmented")
+                        for stream in streams):
+        raise MediaError(
+            "shape_live_merged_direct: live merged direct streams "
+            "have no segment window to bound guarded capture")
     streams.sort(key=lambda stream: 0 if stream["role"] == "video" else 1)
-    return {
+    plan = {
         "kind": "merged",
         "title": str(info.get("title") or ""),
         "extractor": str(info.get("extractor_key")
@@ -621,6 +632,10 @@ def _pick_merged_streams(info: dict[str, Any]) -> dict[str, Any]:
             stream["format_id"] for stream in streams
             if stream["format_id"]),
     }
+    if live:
+        plan["live"] = True
+        plan["live_seconds"] = _valid_live_seconds(live_seconds)
+    return plan
 
 
 def _pick_download_plan(
@@ -628,12 +643,15 @@ def _pick_download_plan(
         live_seconds: float | None = None) -> dict[str, Any]:
     """Pick a single, merged, segmented, or live guarded plan.
 
-    Slice 10: a live stream whose chosen format is one segmented
-    (HLS/DASH) manifest gets a bounded live-capture plan — the
-    segmented downloader takes a named window from the live edge.
-    Live merged streams and live direct files keep the named
-    ``shape_live`` residual: no segment window exists to bound
-    them guarded, so they are never silently downgraded.
+    Slice 10/11: a live stream whose chosen format is one
+    segmented (HLS/DASH) manifest — or exactly one video + one
+    audio segmented manifest — gets a bounded live-capture plan;
+    the segmented downloader takes a named window from the live
+    edge and merged parts merge locally.  Live direct files keep
+    the precise ``shape_live_direct`` residual: the guarded kit
+    has no time-bounded streaming capture, and raw HTTP would
+    bypass its SSRF/proxy guards, so they are never silently
+    downgraded or fetched unbounded.
     """
     window = _valid_live_seconds(live_seconds)
     if isinstance(info.get("entries"), list):
@@ -645,16 +663,20 @@ def _pick_download_plan(
         raise MediaError(
             "shape_no_url: the extractor returned no file URL")
     if info.get("is_live"):
+        if len(candidates) == 2:
+            return _pick_merged_streams(
+                info, live=True, live_seconds=window)
         if len(candidates) != 1:
             raise MediaError(
-                "shape_live: live merged streams need a merge the "
-                "bounded live capture does not do")
+                "shape_live_merged_direct: live capture needs one "
+                "segmented stream or one video + one audio "
+                "segmented pair")
         plan = _stream_from_format(info, candidates[0],
                                    segmented_ok=True)
         if not plan.get("segmented"):
             raise MediaError(
-                "shape_live: a live direct file has no segment "
-                "window to bound guarded capture")
+                "shape_live_direct: a live direct file has no "
+                "segment window to bound guarded capture")
         plan["kind"] = "segmented"
         plan["live"] = True
         plan["live_seconds"] = window
@@ -691,8 +713,10 @@ def _guard_resolved(resolved: dict[str, Any]) -> dict[str, Any]:
     return resolved
 
 
-_SHAPE_CODES = ("shape_playlist", "shape_live", "shape_no_url",
-                "shape_merged_streams", "shape_segmented")
+_SHAPE_CODES = ("shape_playlist", "shape_live_direct",
+                "shape_live_merged_direct", "shape_live",
+                "shape_no_url", "shape_merged_streams",
+                "shape_segmented")
 
 
 def _shape_code(exc: Exception) -> str:
@@ -1134,6 +1158,7 @@ def _download_guarded_merged(
     progress_event: Callable[[int, int | None], None] | None,
     reresolve: Callable[[], dict[str, Any]],
     label: str = "",
+    live_seconds: float | None = None,
 ) -> dict[str, Any]:
     """Dual-fetch merged streams guarded, then merge locally.
 
@@ -1154,6 +1179,15 @@ def _download_guarded_merged(
         raise MediaError(
             "shape_merged_streams: guarded merge plan must carry "
             "exactly one video and one audio stream")
+    live = bool(plan.get("live"))
+    window = _valid_live_seconds(
+        live_seconds if live_seconds is not None
+        else plan.get("live_seconds")) if live else 0.0
+    if live and not all(stream.get("segmented")
+                        for stream in streams):
+        raise MediaError(
+            "shape_live_merged_direct: live merged direct streams "
+            "have no segment window to bound guarded capture")
     ffmpeg = which("ffmpeg")
     if not ffmpeg:
         raise MediaError(
@@ -1187,6 +1221,9 @@ def _download_guarded_merged(
             if all(size is not None for size in exact_sizes) else None
         fetched = 0
         reports: list[Any] = []
+        part_paths: list[Path] = []
+        captured: list[float] = []
+        segment_count = 0
         try:
             for stream, part in zip(current_streams, parts):
                 remaining = None
@@ -1205,11 +1242,54 @@ def _download_guarded_merged(
                     if progress_event is not None:
                         progress_event(_base + done, exact_total)
 
-                report = _fetch_merged_stream(
-                    stream, part, cap=remaining, proxy=proxy,
-                    progress=_progress if progress_event else None)
-                reports.append(report)
-                fetched += part.stat().st_size
+                if live:
+                    role = str(stream.get("role") or "")
+                    subplan = {**stream, "kind": "segmented",
+                               "title": str(
+                                   current.get("title")
+                                   or stream.get("title")
+                                   or "media"),
+                               "live": True,
+                               "live_seconds": window}
+
+                    def _stream_reresolve(
+                            _role: str = role) -> dict[str, Any]:
+                        fresh = reresolve()
+                        for candidate in fresh.get("streams") or []:
+                            if candidate.get("role") == _role:
+                                return {**candidate,
+                                        "kind": "segmented",
+                                        "title": str(
+                                            fresh.get("title")
+                                            or "media"),
+                                        "live": True,
+                                        "live_seconds": window}
+                        raise MediaError(
+                            "guarded_extract_failed: re-resolved "
+                            "live merged shape lost a stream — "
+                            "no unguarded fallback")
+
+                    result = _download_guarded_segmented(
+                        url, target_dir, subplan, cap=remaining,
+                        proxy=proxy, started=started,
+                        progress_event=(
+                            _progress if progress_event else None),
+                        reresolve=_stream_reresolve,
+                        label=(f"{label} {role}".strip()),
+                        live_seconds=window)
+                    part_paths.append(Path(str(result["path"])))
+                    captured.append(float(
+                        result.get("live_captured_seconds") or 0.0))
+                    segment_count += int(
+                        result.get("segments") or 0)
+                    fetched += int(result.get("bytes") or 0)
+                else:
+                    report = _fetch_merged_stream(
+                        stream, part, cap=remaining, proxy=proxy,
+                        progress=_progress if progress_event else None)
+                    reports.append(report)
+                    part_paths.append(part)
+                    fetched += part.stat().st_size
                 if cap and fetched > cap:
                     raise MediaError(
                         "size_cap: merged streams exceeded the named "
@@ -1226,8 +1306,9 @@ def _download_guarded_merged(
             _check_merged_disk(current, target_dir)
             continue
         _run_ffmpeg_merge(
-            ffmpeg, parts[0], parts[1], dest, timeout=timeout)
-        for part in parts:
+            ffmpeg, part_paths[0], part_paths[1], dest,
+            timeout=timeout)
+        for part in part_paths:
             part.unlink(missing_ok=True)
         return {
             "url": url, "path": str(dest), "paths": [str(dest)],
@@ -1235,7 +1316,13 @@ def _download_guarded_merged(
             "title": str(current.get("title") or ""),
             "extractor": str(current.get("extractor") or "yt_dlp"),
             "seconds": round(time.perf_counter() - started, 2),
-            "fetch_route": "guarded_extract_merged",
+            "fetch_route": ("guarded_extract_live" if live
+                            else "guarded_extract_merged"),
+            **({"live": True,
+                "live_window_seconds": window,
+                "live_captured_seconds": (
+                    min(captured) if captured else 0.0),
+                "segments": segment_count} if live else {}),
             "merged": True,
             "container": container,
             "format_id": str(current.get("format_id") or ""),
@@ -1323,6 +1410,7 @@ def _parse_hls(text: str, manifest_url: str,
             "manifest is not an HLS playlist")
     variants: list[tuple[int, str]] = []
     init_url = ""
+    target_duration = 0.0
     media: list[tuple[str, float]] = []
     pending_bandwidth: int | None = None
     pending_duration = 0.0
@@ -1335,6 +1423,12 @@ def _parse_hls(text: str, manifest_url: str,
                 pending_bandwidth = int(attrs.get("BANDWIDTH") or 0)
             except ValueError:
                 pending_bandwidth = 0
+        elif line.startswith("#EXT-X-TARGETDURATION"):
+            raw = line.split(":", 1)[1] if ":" in line else ""
+            try:
+                target_duration = max(0.0, float(raw))
+            except ValueError:
+                target_duration = 0.0
         elif line.startswith("#EXT-X-MEDIA"):
             attrs = _hls_attrs(line.split(":", 1)[1]
                                if ":" in line else "")
@@ -1397,14 +1491,32 @@ def _parse_hls(text: str, manifest_url: str,
             "HLS playlist carries no segments")
     if not ended:
         if not any(duration > 0 for _, duration in media):
-            raise _unsupported(
-                "shape_live",
-                "live HLS playlist carries no EXTINF durations "
-                "to bound a capture window by")
+            if target_duration <= 0:
+                raise _unsupported(
+                    "shape_live",
+                    "live HLS playlist carries no EXTINF "
+                    "durations or TARGETDURATION to bound a "
+                    "capture window by")
+            # TARGETDURATION is the spec maximum segment
+            # duration: tail count bounds the window, captured
+            # seconds stay an explicitly named estimate, never
+            # presented as measured.
+            count = min(len(media), max(
+                1, math.ceil(window / target_duration)))
+            tail = [url for url, _ in media[-count:]]
+            segments = ([init_url] if init_url else []) + tail
+            return {"variant": "", "segments": segments,
+                    "live": True, "captured_seconds": 0.0,
+                    "captured_seconds_estimate":
+                        count * target_duration,
+                    "duration_basis": "targetduration_estimate",
+                    "live_window_seconds": window}
         tail, captured = _live_window_tail(media, window)
         segments = ([init_url] if init_url else []) + tail
         return {"variant": "", "segments": segments,
                 "live": True, "captured_seconds": captured,
+                "captured_seconds_estimate": 0.0,
+                "duration_basis": "extinf",
                 "live_window_seconds": window}
     segments = ([init_url] if init_url else []) + \
         [url for url, _ in media]
@@ -1441,21 +1553,52 @@ def _iso8601_seconds(text: str) -> float:
             + int(minutes or 0) * 60 + float(seconds or 0))
 
 
+def _dash_ast_epoch(root: Any) -> float | None:
+    """availabilityStartTime epoch, or None when absent/garbage."""
+    raw = str(root.get("availabilityStartTime") or "").strip()
+    if not raw:
+        return None
+    try:
+        parsed = datetime.datetime.fromisoformat(
+            raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+    return parsed.timestamp()
+
+
 def _parse_dash(text: str, manifest_url: str,
-                live_seconds: float | None = None) -> dict[str, Any]:
+                live_seconds: float | None = None,
+                now_epoch: float | None = None) -> dict[str, Any]:
     """DASH MPD (single-rendition subset) -> segment URLs.
 
     SegmentTemplate (timeline or duration) and SegmentList are
     fetched guarded; separate audio/video adaptation sets,
     ContentProtection and SegmentBase are named unsupported.
-    Highest-bandwidth representation wins.  Slice 10: a dynamic
-    (live) MPD whose timeline/duration template enumerates a
-    finite segment window captures the bounded tail from the
-    live edge; an open-ended timeline (``r="-1"``) or a live
-    shape with no segment durations to bound by keeps a precise
-    named residual instead of an unbounded internal download.
+    Highest-bandwidth representation wins.  Slice 10/11: a
+    dynamic (live) MPD captures the bounded tail from the live
+    edge.  An open-ended timeline (``r="-1"``) or duration
+    template without a presentation duration is bounded only
+    when ``availabilityStartTime`` anchors segment availability
+    to wall clock (complete segments only, timeShiftBufferDepth
+    honoured); without that anchor it keeps the precise named
+    residual instead of guessing segment numbers.  SegmentList
+    ``duration``/``timescale`` bounds a dynamic list the same
+    way; a dynamic shape with no durations at all keeps
+    ``shape_live_dash_unknown_duration``.
     """
     window = _valid_live_seconds(live_seconds)
+    if now_epoch is None:
+        now = time.time()
+    elif isinstance(now_epoch, bool) \
+            or not isinstance(now_epoch, (int, float)) \
+            or not math.isfinite(float(now_epoch)):
+        raise _unsupported(
+            "shape_segmented_unsupported",
+            "DASH live clock is not a finite epoch")
+    else:
+        now = float(now_epoch)
     try:
         root = ET.fromstring(text)
     except ET.ParseError:
@@ -1515,12 +1658,35 @@ def _parse_dash(text: str, manifest_url: str,
               "Bandwidth": _bandwidth(rep)}
     segments: list[tuple[str, float]] = []
     init_url = ""
+    ast = _dash_ast_epoch(root)
+    period_start = _iso8601_seconds(period.get("start") or "")
+    buffer_depth = _iso8601_seconds(
+        root.get("timeShiftBufferDepth") or "")
+
+    def _url(template: str, extra: dict[str, Any]) -> str:
+        return urllib.parse.urljoin(
+            base, _dash_template(template, {**values, **extra}))
 
     def _add(template: str, extra: dict[str, Any],
              duration_s: float = 0.0) -> None:
-        segments.append((urllib.parse.urljoin(
-            base, _dash_template(template, {**values, **extra})),
-            duration_s))
+        segments.append((_url(template, extra), duration_s))
+
+    def _live_result(tail: list[str], captured: float,
+                     basis: str = "segment_durations"
+                     ) -> dict[str, Any]:
+        return {"variant": "",
+                "segments": ([init_url] if init_url else []) + tail,
+                "live": True, "captured_seconds": captured,
+                "captured_seconds_estimate": 0.0,
+                "duration_basis": basis,
+                "live_window_seconds": window}
+
+    def _tail_count(seg_seconds: float, available: int) -> int:
+        count = max(1, math.ceil(window / seg_seconds))
+        if buffer_depth > 0:
+            count = min(count, max(
+                1, math.ceil(buffer_depth / seg_seconds)))
+        return min(available, count)
 
     template_elem = None
     for holder in (rep, adaptation, period):
@@ -1541,10 +1707,8 @@ def _parse_dash(text: str, manifest_url: str,
                 "shape_segmented_unsupported",
                 "DASH SegmentTemplate carries no media template")
         if template_elem.get("initialization"):
-            init_url = urllib.parse.urljoin(
-                base, _dash_template(
-                    template_elem.get("initialization") or "",
-                    values))
+            init_url = _url(
+                template_elem.get("initialization") or "", {})
         try:
             start = int(template_elem.get("startNumber") or 1)
             timescale = int(template_elem.get("timescale") or 1)
@@ -1554,57 +1718,204 @@ def _parse_dash(text: str, manifest_url: str,
                 "shape_segmented_unsupported",
                 "DASH SegmentTemplate numbers are not integers"
             ) from None
+        if timescale <= 0:
+            raise _unsupported(
+                "shape_segmented_unsupported",
+                "DASH SegmentTemplate timescale is not positive")
         timelines = _children(template_elem, "SegmentTimeline")
         if timelines:
-            number = start
-            clock = 0
+            entries: list[tuple[int, int, int | None]] = []
             for entry in _children(timelines[0], "S"):
                 try:
                     repeat = int(entry.get("r") or 0)
                     seg_duration = int(entry.get("d") or 0)
-                    if entry.get("t"):
-                        clock = int(entry.get("t") or 0)
+                    entry_t = (int(entry.get("t"))
+                               if entry.get("t") else None)
                 except ValueError:
                     raise _unsupported(
                         "shape_segmented_unsupported",
                         "DASH SegmentTimeline numbers are not "
                         "integers") from None
-                if repeat < 0:
+                entries.append((repeat, seg_duration, entry_t))
+            open_ended = any(repeat < 0 for repeat, _, _ in entries)
+            if open_ended:
+                if not dynamic or len(entries) < 1 \
+                        or entries[-1][0] >= 0 \
+                        or entries[-1][1] <= 0:
                     raise _unsupported(
                         "shape_live_dash_open_timeline",
                         "open-ended DASH SegmentTimeline cannot "
                         "enumerate a bounded live window guarded")
+                if ast is None:
+                    raise _unsupported(
+                        "shape_live_dash_open_timeline",
+                        "open-ended DASH SegmentTimeline without "
+                        "availabilityStartTime cannot anchor a "
+                        "bounded live window guarded")
+                prior_count = 0
+                clock = 0
+                for repeat, seg_duration, entry_t in entries[:-1]:
+                    if entry_t is not None:
+                        clock = entry_t
+                    prior_count += repeat + 1
+                    clock += (repeat + 1) * seg_duration
+                repeat, seg_duration, entry_t = entries[-1]
+                if entry_t is not None:
+                    clock = entry_t
+                elapsed = now - ast - period_start
+                complete = math.floor(
+                    (elapsed * timescale - clock) / seg_duration)
+                if complete <= 0:
+                    raise _unsupported(
+                        "shape_live_dash_open_timeline",
+                        "open-ended DASH live edge has no "
+                        "complete segment yet")
+                seg_seconds = seg_duration / timescale
+                count = _tail_count(seg_seconds, complete)
+                first = complete - count
+                tail = [
+                    _url(media, {
+                        "Number": start + prior_count + offset,
+                        "Time": clock + offset * seg_duration})
+                    for offset in range(first, complete)]
+                return _live_result(tail, count * seg_seconds)
+            total_count = sum(repeat + 1
+                              for repeat, _, _ in entries)
+            if not dynamic and total_count > _SEGMENT_LIMIT:
+                raise _unsupported(
+                    "shape_segmented_too_many",
+                    f"DASH manifest carries {total_count} "
+                    f"segments, over the guarded limit "
+                    f"{_SEGMENT_LIMIT}")
+            if dynamic:
+                # Generate only the bounded tail, however long
+                # the finite timeline enumerates: count the tail
+                # from the live edge arithmetically, then emit
+                # just those segments in timeline order.
+                take_total = 0
+                chosen_seconds = 0.0
+                for repeat, seg_duration, _ in reversed(entries):
+                    seg_seconds = (seg_duration / timescale
+                                   if seg_duration > 0 else 0.0)
+                    take = 0
+                    while take < repeat + 1:
+                        if take_total and seg_seconds > 0 and \
+                                chosen_seconds + seg_seconds \
+                                > window:
+                            break
+                        take += 1
+                        chosen_seconds += seg_seconds
+                        if chosen_seconds >= window:
+                            break
+                    take_total += take
+                    if chosen_seconds >= window:
+                        break
+                ordered: list[tuple[str, float]] = []
+                skip = total_count - take_total
+                seen = 0
+                clock = 0
+                for repeat, seg_duration, entry_t in entries:
+                    if entry_t is not None:
+                        clock = entry_t
+                    entry_count = repeat + 1
+                    first = max(0, skip - seen)
+                    for offset in range(first, entry_count):
+                        ordered.append((
+                            _url(media, {
+                                "Number": start + seen + offset,
+                                "Time": clock
+                                + offset * seg_duration}),
+                            seg_duration / timescale
+                            if seg_duration > 0 else 0.0))
+                    seen += entry_count
+                    clock += entry_count * seg_duration
+                if not ordered or not any(
+                        dur > 0 for _, dur in ordered):
+                    raise _unsupported(
+                        "shape_live_dash_unknown_duration",
+                        "dynamic DASH manifest carries no "
+                        "segment durations to bound a capture "
+                        "window by")
+                return _live_result(
+                    [url for url, _ in ordered],
+                    sum(dur for _, dur in ordered))
+            number = start
+            clock = 0
+            for repeat, seg_duration, entry_t in entries:
+                if entry_t is not None:
+                    clock = entry_t
                 for _ in range(repeat + 1):
                     _add(media, {"Number": number, "Time": clock},
-                         seg_duration / timescale
-                         if timescale > 0 else 0.0)
+                         seg_duration / timescale)
                     number += 1
                     clock += seg_duration
-        elif duration > 0 and timescale > 0:
+        elif duration > 0:
+            seg_seconds = duration / timescale
             total = _iso8601_seconds(
                 root.get("mediaPresentationDuration") or "")
-            if total <= 0:
-                if dynamic:
+            if dynamic:
+                counts: list[int] = []
+                if total > 0:
+                    counts.append(math.ceil(
+                        total * timescale / duration))
+                if ast is not None:
+                    elapsed = now - ast - period_start
+                    counts.append(math.floor(
+                        elapsed * timescale / duration))
+                if not counts:
                     raise _unsupported(
                         "shape_live_dash_open_timeline",
                         "dynamic DASH duration template without "
-                        "a presentation duration cannot enumerate "
+                        "a presentation duration or "
+                        "availabilityStartTime cannot enumerate "
                         "a bounded live window guarded")
+                available = min(counts)
+                if available <= 0:
+                    raise _unsupported(
+                        "shape_live_dash_open_timeline",
+                        "dynamic DASH live edge has no complete "
+                        "segment yet")
+                count = _tail_count(seg_seconds, available)
+                first = available - count
+                tail = [
+                    _url(media, {
+                        "Number": start + offset,
+                        "Time": offset * duration})
+                    for offset in range(first, available)]
+                return _live_result(tail, count * seg_seconds)
+            if total <= 0:
                 raise _unsupported(
                     "shape_segmented_unsupported",
                     "DASH duration template without a presentation "
                     "duration")
             count = int(-(-total * timescale // duration))
+            if count > _SEGMENT_LIMIT:
+                raise _unsupported(
+                    "shape_segmented_too_many",
+                    f"DASH manifest carries {count} segments, "
+                    f"over the guarded limit {_SEGMENT_LIMIT}")
             for offset in range(count):
                 _add(media, {"Number": start + offset,
                              "Time": offset * duration},
-                     duration / timescale)
+                     seg_seconds)
         else:
             raise _unsupported(
                 "shape_segmented_unsupported",
                 "DASH SegmentTemplate carries neither timeline "
                 "nor duration")
     elif list_elem is not None:
+        try:
+            list_timescale = int(
+                list_elem.get("timescale") or 1)
+            list_duration = int(list_elem.get("duration") or 0)
+        except ValueError:
+            raise _unsupported(
+                "shape_segmented_unsupported",
+                "DASH SegmentList numbers are not integers"
+            ) from None
+        seg_seconds = (list_duration / list_timescale
+                       if list_duration > 0
+                       and list_timescale > 0 else 0.0)
         for init in _children(list_elem, "Initialization"):
             if init.get("sourceURL") and not init_url:
                 init_url = urllib.parse.urljoin(
@@ -1617,7 +1928,7 @@ def _parse_dash(text: str, manifest_url: str,
                     "guarded")
             if seg.get("media"):
                 segments.append((urllib.parse.urljoin(
-                    base, seg.get("media") or ""), 0.0))
+                    base, seg.get("media") or ""), seg_seconds))
     else:
         raise _unsupported(
             "shape_segmented_unsupported",
@@ -1634,10 +1945,7 @@ def _parse_dash(text: str, manifest_url: str,
                 "dynamic DASH manifest carries no segment "
                 "durations to bound a capture window by")
         tail, captured = _live_window_tail(segments, window)
-        return {"variant": "",
-                "segments": ([init_url] if init_url else []) + tail,
-                "live": True, "captured_seconds": captured,
-                "live_window_seconds": window}
+        return _live_result(tail, captured)
     urls = ([init_url] if init_url else []) + \
         [url for url, _ in segments]
     if len(urls) > _SEGMENT_LIMIT:
@@ -1841,7 +2149,11 @@ def _download_guarded_segmented(
                 "live_window_seconds":
                     parsed.get("live_window_seconds", window),
                 "live_captured_seconds":
-                    parsed.get("captured_seconds", 0.0)}
+                    parsed.get("captured_seconds", 0.0),
+                "live_captured_seconds_estimate":
+                    parsed.get("captured_seconds_estimate", 0.0),
+                "live_duration_basis":
+                    parsed.get("duration_basis", "")}
                if parsed.get("live") else {}),
             "format_id": str(current.get("format_id") or ""),
             "reresolved": attempt == 2,
@@ -1950,7 +2262,8 @@ def _download_guarded_audio(
             url, target_dir, plan, cap=cap, proxy=proxy,
             started=started, timeout=timeout,
             progress_event=progress_event,
-            reresolve=reresolve, label=source_label)
+            reresolve=reresolve, label=source_label,
+            live_seconds=live_seconds)
     elif plan.get("kind") == "segmented":
         result = _download_guarded_segmented(
             url, target_dir, plan, cap=cap, proxy=proxy,
@@ -2089,7 +2402,7 @@ def _download_guarded_playlist(
                     started=started, timeout=timeout,
                     progress_event=_progress if progress_event else None,
                     reresolve=lambda: _reresolve("merged"),
-                    label=label)
+                    label=label, live_seconds=live_seconds)
             else:
                 result = _download_guarded_extract(
                     entry_url, target_dir, plan, cap=cap, proxy=proxy,
@@ -2308,7 +2621,8 @@ def download(
                         url, target_dir, plan, cap=cap, proxy=proxy,
                         started=started, timeout=timeout,
                         progress_event=progress_event,
-                        reresolve=lambda: _reresolve("merged")),
+                        reresolve=lambda: _reresolve("merged"),
+                        live_seconds=live_seconds),
                         proxy, "ytdlp_extract_initial_guarded")
                 except MediaError as exc:
                     if not str(exc).startswith("ffmpeg_missing"):

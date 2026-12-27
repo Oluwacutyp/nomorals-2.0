@@ -75,13 +75,15 @@ class LivePlanTests(unittest.TestCase):
             media._pick_file_url(info)
         self.assertIn("shape_live", str(ctx.exception))
 
-    def test_live_direct_and_merged_keep_named_residual(self):
+    def test_live_direct_residual_merged_segmented_plan(self):
+        # Slice 11: live merged segmented is a bounded plan;
+        # live direct keeps the precise named residual.
         direct = {"title": "L", "is_live": True,
                   "url": "https://cdn.example.com/x.mp4",
                   "protocol": "https", "ext": "mp4"}
         with self.assertRaises(MediaError) as ctx:
             media._pick_download_plan(direct)
-        self.assertIn("shape_live", str(ctx.exception))
+        self.assertIn("shape_live_direct", str(ctx.exception))
         merged = {"title": "L", "is_live": True,
                   "requested_formats": [
                       {"url": "https://cdn.example.com/v.m3u8",
@@ -90,9 +92,9 @@ class LivePlanTests(unittest.TestCase):
                       {"url": "https://cdn.example.com/a.m3u8",
                        "protocol": "m3u8_native", "vcodec": "none",
                        "acodec": "aac", "ext": "m4a"}]}
-        with self.assertRaises(MediaError) as ctx:
-            media._pick_download_plan(merged)
-        self.assertIn("shape_live", str(ctx.exception))
+        plan = media._pick_download_plan(merged)
+        self.assertEqual(plan["kind"], "merged")
+        self.assertTrue(plan["live"])
 
     def test_garbage_live_seconds_bad_input_no_echo(self):
         for bad in (0, -5, "soon-secret", True, 999999):
