@@ -494,6 +494,29 @@ class TestWindowsLiveExactBuild:
             assert "SECRET" not in str(out)
             assert svc.manager.calls == []
 
+    def test_preflight_no_demand_never_ready_without_exact(
+            self, tmp_path):
+        # Ready proves an exact head even with no demand.
+        svc = self._svc(tmp_path)
+        out = windows_live_preflight(svc, "sess-1", env={})
+        assert out["ready"] is True and out["actuated"] is False
+        assert out["live_allowed"] is False
+        assert out["green"] is False
+        for build, env, named in (
+                (self._A[:8], {}, "bad_input: build_identity"),
+                (None, {}, "build_sha_unconfigured"),
+                ("1.2.3", {}, "bad_input: service.build_sha"),
+                ("ghp_SECRET", {"NM_BUILD_SHA": self._A},
+                 "bad_input: service.build_sha")):
+            svc = self._svc(tmp_path, build=build)
+            out = windows_live_preflight(svc, "sess-1", env=env)
+            assert out["ready"] is False, out
+            assert named in out["errors"], out
+            assert "SECRET" not in str(out)
+            assert out["live_allowed"] is False
+            assert out["green"] is False
+            assert svc.manager.calls == []
+
 
 class TestOpenAppHonesty:
     def test_unknown_app_is_an_honest_no_match_not_a_guessed_binary(

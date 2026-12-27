@@ -359,6 +359,15 @@ def windows_live_preflight(service: Any, session_id: str = "",
     errors: list[str] = list(identity["build_identity_findings"])
     if code:
         errors.append(code)
+    # Ready must prove an exact head even with no demand: a prefix
+    # stamp or an unconfigured build is named, never ready.
+    _build = identity.get("build_sha") or ""
+    if identity["build_identity_status"] == "unconfigured":
+        if "build_sha_unconfigured" not in errors:
+            errors.append("build_sha_unconfigured")
+    elif _build and len(_build) != 40:
+        if "bad_input: build_identity" not in errors:
+            errors.append("bad_input: build_identity")
     available = False
     profile = None
     try:
