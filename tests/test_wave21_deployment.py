@@ -447,3 +447,83 @@ def test_smoke_refuses_remote_base_url(capsys):
         ["--base-url", "https://deployment.example"]) == 1
     out = capsys.readouterr().out
     assert "refused" in out
+
+
+def test_build_identity_invalid_and_secret_never_echoed():
+    garbage = build_identity(
+        SimpleNamespace(),
+        env={"NM_BUILD_SHA": "not a sha; sekrit"})
+    assert garbage["build_identity_status"] == "invalid"
+    assert garbage["build_identity_findings"] == [
+        "bad_input: NM_BUILD_SHA"]
+    assert "sekrit" not in json.dumps(garbage)
+    secret = build_identity(
+        SimpleNamespace(),
+        env={"NM_BUILD_SHA": "ghp_1234567890abcdef"})
+    assert secret["build_identity_status"] == "invalid"
+    assert "ghp_" not in json.dumps(secret)
+    unset = build_identity(SimpleNamespace(), env={})
+    assert unset["build_identity_status"] == "unconfigured"
+    assert unset["build_identity_findings"] == []
+    good = build_identity(
+        SimpleNamespace(), env={"NM_BUILD_SHA": "dc895074"})
+    assert good["build_identity_status"] == "configured"
+
+
+def test_smoke_expected_build_rejects_package_and_mismatch():
+    results = smoke._Results()
+    smoke._check_version_shape(
+        results, 200,
+        {"ok": True, "version": "1.0", "package_version": "1.0",
+         "build_source": "package",
+         "build_identity_status": "unconfigured",
+         "live_claim": "not_attested_here"},
+        "{}", expected_build="dc895074")
+    assert results.ok is False
+    assert "package" in results.rows[-1]["detail"]
+    results2 = smoke._Results()
+    smoke._check_version_shape(
+        results2, 200,
+        {"ok": True, "version": "aaaa1111",
+         "package_version": "1.0",
+         "build_source": "env.NM_BUILD_SHA",
+         "build_identity_status": "configured",
+         "live_claim": "not_attested_here"},
+        "{}", expected_build="dc895074")
+    assert results2.ok is False
+    assert "mismatch" in results2.rows[-1]["detail"]
+    assert smoke.main(
+        ["--base-url", "http://127.0.0.1:9",
+         "--expected-build", "bad;sekrit"]) == 2
+
+
+def test_version_late_gateway_wires_verdict_doors():
+    server = make_server(build_sha="dc895074")
+    status, payload = server.dispatch(
+        "GET", "/version", {}, {}, principal=OWNER_PRINCIPAL)
+    assert status == 200
+    assert payload["wiring"]["gateway_present"] is False
+    assert payload["wiring"]["gateway_verdict_doors"] == []
+
+    class _Gateway:
+        def send(self, *a, **k):
+            return SimpleNamespace(ok=True, message_id="m")
+
+        def broadcast(self, *a, **k):
+            return {}
+
+        def escalate_stale_notifications(self, *a, **k):
+            return {}
+
+        def resolve_notification_unknown(self, *a, **k):
+            return {}
+
+    server.context.gateway = _Gateway()
+    status, payload = server.dispatch(
+        "GET", "/version", {}, {}, principal=OWNER_PRINCIPAL)
+    assert payload["wiring"]["gateway_present"] is True
+    assert payload["wiring"]["gateway_verdict_doors"] == [
+        "broadcast", "escalate_stale_notifications",
+        "resolve_notification_unknown", "send"]
+    assert payload["wiring"]["parity_remedy_senders"] == [
+        "card_sender", "private_sender", "room_sender"]

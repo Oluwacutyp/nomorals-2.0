@@ -116,7 +116,7 @@ def plan_text() -> str:
         "  modes:",
         "    --synthetic          ephemeral localhost server, "
         "synthetic WA runner + gateway, full ack/dedupe checks",
-        "    --base-url URL       localhost-only deployment, shape "
+        "    --base-url URL [--expected-build SHA]  localhost-only, shape "
         "checks only, never posts a valid probe",
         "                         (bearer from NM_SMOKE_BEARER env "
         "if set; value never printed)",
@@ -177,7 +177,8 @@ def _json_or_empty(raw: str) -> dict[str, Any]:
 
 
 def _check_version_shape(results: _Results, status: int,
-                         payload: dict[str, Any], raw: str) -> None:
+                         payload: dict[str, Any], raw: str,
+                         expected_build: str = "") -> None:
     problems = []
     if status != 200:
         problems.append(f"HTTP {status}")
@@ -194,6 +195,21 @@ def _check_version_shape(results: _Results, status: int,
         problems.append("no build_source (identity provenance)")
     if payload.get("live_claim") != "not_attested_here":
         problems.append("live_claim is not not_attested_here")
+    if payload.get("build_identity_status") == "invalid":
+        problems.append(
+            "build_identity_status=invalid findings="
+            f"{payload.get('build_identity_findings')}")
+    if expected_build:
+        # Exact deploy proof: package fallback or a different
+        # build is a stale/unconfigured deploy, not a pass.
+        if payload.get("build_source") == "package":
+            problems.append(
+                "expected build but build_source=package "
+                "(unconfigured/stale deploy)")
+        elif version != expected_build:
+            problems.append(
+                f"build mismatch: deployed {version} "
+                f"!= expected {expected_build}")
     if _SECRET_SHAPED.search(raw):
         problems.append("secret-shaped string in response")
     results.check(
@@ -414,7 +430,8 @@ def run_synthetic() -> _Results:
     return results
 
 
-def run_base_url(base_url: str, env: Any) -> _Results:
+def run_base_url(base_url: str, env: Any,
+                 expected_build: str = "") -> _Results:
     results = _Results()
     parsed = urlparse(base_url)
     if parsed.scheme not in ("http", "https") \
@@ -429,7 +446,8 @@ def run_base_url(base_url: str, env: Any) -> _Results:
     base = base_url.rstrip("/")
     token = str(env.get("NM_SMOKE_BEARER", "") or "")
     status, payload, raw = _http("GET", f"{base}/version", token=token)
-    _check_version_shape(results, status, payload, raw)
+    _check_version_shape(results, status, payload, raw,
+                         expected_build)
     status, _payload, _raw = _http("GET", f"{base}/version")
     # A tokenless loopback deployment resolves the bounded local
     # principal (200) — that is a named posture, not a pass/fail
@@ -462,9 +480,22 @@ def main(argv: list[str] | None = None,
     mode.add_argument("--base-url", default=None,
                       help="localhost deployment base URL; shape "
                            "checks only, never a valid probe")
+    parser.add_argument(
+        "--expected-build", default="",
+        help="exact build SHA/version /version must report "
+             "(package fallback or mismatch fails; use after "
+             "deploy so a stale process cannot pass shape)")
     parser.add_argument("--json", action="store_true",
                         help="machine-readable report")
     args = parser.parse_args(argv)
+    expected_build = str(args.expected_build or "").strip()
+    if expected_build and not re.match(
+            r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$",
+            expected_build):
+        # Usage error, value never echoed.
+        print("usage error: bad_input: --expected-build",
+              file=sys.stderr)
+        return 2
 
     if not args.synthetic and not args.base_url:
         print(plan_text())
@@ -475,7 +506,8 @@ def main(argv: list[str] | None = None,
         mode_name = "synthetic (localhost, fake runner/gateway)"
     else:
         results = run_base_url(
-            args.base_url, os.environ if env is None else env)
+            args.base_url, os.environ if env is None else env,
+            expected_build)
         mode_name = "base-url (localhost shape checks only)"
 
     if args.json:

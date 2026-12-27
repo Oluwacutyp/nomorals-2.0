@@ -121,6 +121,12 @@ _BUILD_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _ENV_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+#: Secret-shaped values are never a build identity, even when they
+#: match the token shape above: echoing one to /version would leak
+#: the very credential the operator pasted into the wrong env var.
+_SECRET_BUILD_RE = re.compile(
+    r"(?i)^(sk-|ghp_|gho_|github_pat_|xox[baprs]-|bearer|"
+    r"akia|-----begin)")
 
 _PROBE_COMMAND = "/help"
 _PROBE_TARGET = "self"
@@ -133,7 +139,13 @@ _RECORDS_MAX = 64
 
 def _clean_build(value: Any) -> str:
     text = str(value or "").strip()
-    return text if _BUILD_RE.match(text) else ""
+    if not _BUILD_RE.match(text) or _SECRET_BUILD_RE.match(text):
+        return ""
+    return text
+
+
+def _raw_build_present(value: Any) -> bool:
+    return bool(str(value or "").strip())
 
 
 def build_identity(context: Any,
@@ -149,20 +161,37 @@ def build_identity(context: Any,
     version is only the package version, never a claimed SHA.
     """
     environ = os.environ if env is None else env
+    findings: list[str] = []
     for attr in ("build_sha", "deployment_version", "build_version"):
-        build = _clean_build(getattr(context, attr, ""))
+        raw = getattr(context, attr, "")
+        build = _clean_build(raw)
         if build:
             return {"version": build, "build": build, "sha": build,
                     "commit": build, "package_version": __version__,
-                    "build_source": f"context.{attr}"}
+                    "build_source": f"context.{attr}",
+                    "build_identity_status": "configured",
+                    "build_identity_findings": findings}
+        if _raw_build_present(raw):
+            findings.append(f"bad_input: context.{attr}")
     for name in ("NM_BUILD_SHA", "NM_DEPLOYMENT_VERSION"):
-        build = _clean_build(environ.get(name, ""))
+        raw = environ.get(name, "")
+        build = _clean_build(raw)
         if build:
             return {"version": build, "build": build, "sha": build,
                     "commit": build, "package_version": __version__,
-                    "build_source": f"env.{name}"}
+                    "build_source": f"env.{name}",
+                    "build_identity_status": "configured",
+                    "build_identity_findings": findings}
+        if _raw_build_present(raw):
+            findings.append(f"bad_input: {name}")
+    # Garbage configured identity is invalid, never a silent
+    # package success: a stale/unconfigured deploy must not read
+    # as the build Stephanie asked to verify.  Values never echo.
     return {"version": __version__, "package_version": __version__,
-            "build_source": "package"}
+            "build_source": "package",
+            "build_identity_status": (
+                "invalid" if findings else "unconfigured"),
+            "build_identity_findings": findings}
 
 
 def _environment_label(context: Any,
@@ -465,16 +494,27 @@ def register_deployment_routes(
     probe_state = state if state is not None else DeploymentProbeState()
     server.deployment_probe_state = probe_state
 
-    resolved_gateway = gateway if gateway is not None else getattr(
-        context, "gateway", None)
-    senders: dict[str, Any] = {}
-    if resolved_gateway is not None and callable(
-            getattr(resolved_gateway, "send", None)):
-        try:
-            senders = gateway_remedy_senders(resolved_gateway)
-        except Exception:  # noqa: BLE001 - wiring must not break API
-            senders = {}
-    server.deployment_parity_senders = senders
+    def _gateway() -> Any:
+        # Per request: the runtime may attach the gateway after
+        # the API server starts (adapter pairing is async), so a
+        # registration-time capture would report parity unwired
+        # forever on a correctly deployed process.
+        return gateway if gateway is not None else getattr(
+            context, "gateway", None)
+
+    def _senders() -> dict[str, Any]:
+        resolved = _gateway()
+        senders: dict[str, Any] = {}
+        if resolved is not None and callable(
+                getattr(resolved, "send", None)):
+            try:
+                senders = gateway_remedy_senders(resolved)
+            except Exception:  # noqa: BLE001 - wiring must not break API
+                senders = {}
+        server.deployment_parity_senders = senders
+        return senders
+
+    _senders()
 
     def _runner() -> Callable[..., Any] | None:
         # Resolved per request: the runtime may attach its runner
@@ -507,7 +547,16 @@ def register_deployment_routes(
             },
             "wiring": {
                 "whatsapp_probe_runner": _runner() is not None,
-                "parity_remedy_senders": sorted(senders),
+                "parity_remedy_senders": sorted(_senders()),
+                "gateway_present": _gateway() is not None,
+                # Verdict doors Stephanie's tap path exercises;
+                # presence only, never a live claim.
+                "gateway_verdict_doors": sorted(
+                    name for name in (
+                        "send", "broadcast",
+                        "escalate_stale_notifications",
+                        "resolve_notification_unknown")
+                    if callable(getattr(_gateway(), name, None))),
             },
             "whatsapp_probe_records": len(probe_state.records),
             # This endpoint attests build identity only.  Live
