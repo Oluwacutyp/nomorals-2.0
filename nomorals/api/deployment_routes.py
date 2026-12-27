@@ -107,10 +107,19 @@ from ..version import __version__
 
 __all__ = [
     "DeploymentProbeState",
+    "GATEWAY_VERDICT_DOORS",
+    "attach_gateway",
     "build_identity",
+    "gateway_attachment",
     "gateway_remedy_senders",
     "register_deployment_routes",
 ]
+
+#: Verdict doors Stephanie's gateway tap path exercises.  Presence
+#: is wiring evidence only, never a live claim.
+GATEWAY_VERDICT_DOORS = (
+    "send", "broadcast", "escalate_stale_notifications",
+    "resolve_notification_unknown")
 
 SCHEMA = "nomorals.deployment/v1"
 
@@ -148,6 +157,22 @@ def _raw_build_present(value: Any) -> bool:
     return bool(str(value or "").strip())
 
 
+def _safe_getattr(obj: Any, name: str) -> tuple[Any, bool]:
+    """getattr that never lets a raising property crash /version
+    or echo its message (messages can carry session material)."""
+    try:
+        return getattr(obj, name, None), False
+    except Exception:  # noqa: BLE001 - named by caller, no echo
+        return None, True
+
+
+def _safe_env_get(env: Mapping[str, str], name: str) -> tuple[Any, bool]:
+    try:
+        return env.get(name, ""), False
+    except Exception:  # noqa: BLE001 - named by caller, no echo
+        return "", True
+
+
 def build_identity(context: Any,
                    env: Mapping[str, str] | None = None,
                    ) -> dict[str, Any]:
@@ -163,7 +188,10 @@ def build_identity(context: Any,
     environ = os.environ if env is None else env
     findings: list[str] = []
     for attr in ("build_sha", "deployment_version", "build_version"):
-        raw = getattr(context, attr, "")
+        raw, raised = _safe_getattr(context, attr)
+        if raised:
+            findings.append(f"bad_input: context.{attr}")
+            continue
         build = _clean_build(raw)
         if build:
             return {"version": build, "build": build, "sha": build,
@@ -174,7 +202,10 @@ def build_identity(context: Any,
         if _raw_build_present(raw):
             findings.append(f"bad_input: context.{attr}")
     for name in ("NM_BUILD_SHA", "NM_DEPLOYMENT_VERSION"):
-        raw = environ.get(name, "")
+        raw, raised = _safe_env_get(environ, name)
+        if raised:
+            findings.append(f"bad_input: {name}")
+            continue
         build = _clean_build(raw)
         if build:
             return {"version": build, "build": build, "sha": build,
@@ -196,9 +227,12 @@ def build_identity(context: Any,
 
 def _environment_label(context: Any,
                        env: Mapping[str, str]) -> str:
-    for candidate in (getattr(context, "deployment_env", ""),
-                      env.get("NM_DEPLOYMENT_ENV", ""),
-                      env.get("LIVE_PROOF_DEPLOYMENT_ENV", "")):
+    ctx_env, _raised = _safe_getattr(context, "deployment_env")
+    candidates = [ctx_env]
+    for name in ("NM_DEPLOYMENT_ENV", "LIVE_PROOF_DEPLOYMENT_ENV"):
+        value, _raised = _safe_env_get(env, name)
+        candidates.append(value)
+    for candidate in candidates:
         text = str(candidate or "").strip()
         if _ENV_RE.match(text):
             return text
@@ -304,13 +338,14 @@ class DeploymentProbeState:
 
 
 def _runner_from_context(context: Any) -> Callable[..., Any] | None:
-    for holder in (context, getattr(context, "partner_runtime", None),
-                   getattr(context, "runtime", None)):
+    partner, _r1 = _safe_getattr(context, "partner_runtime")
+    runtime, _r2 = _safe_getattr(context, "runtime")
+    for holder in (context, partner, runtime):
         if holder is None:
             continue
         for attr in ("whatsapp_selfchat_probe",
                      "deployment_whatsapp_probe"):
-            runner = getattr(holder, attr, None)
+            runner, _raised = _safe_getattr(holder, attr)
             if callable(runner):
                 return runner
     return None
@@ -386,6 +421,157 @@ def _failure_ack(error_code: str, detail: str) -> dict[str, Any]:
             "error": detail, "deduped": False}
 
 
+# ── operator gateway attachment ─────────────────────────────────────
+
+def _gateway_doors(gateway: Any) -> tuple[dict[str, bool], list[str]]:
+    doors: dict[str, bool] = {}
+    errors: list[str] = []
+    for name in GATEWAY_VERDICT_DOORS:
+        value, raised = _safe_getattr(gateway, name)
+        if raised:
+            errors.append(f"bad_input: gateway.{name}")
+            doors[name] = False
+        elif value is not None and not callable(value):
+            errors.append(f"bad_input: gateway.{name}")
+            doors[name] = False
+        else:
+            doors[name] = callable(value)
+    return doors, errors
+
+
+def gateway_attachment(context: Any = None, gateway: Any = None, *,
+                       expected_build: str = "",
+                       env: Mapping[str, str] | None = None,
+                       ) -> dict[str, Any]:
+    """Non-running current gateway attachment report.
+
+    Proves which verdict doors are wired and whether the process
+    build identity exact-matches ``expected_build`` without
+    invoking any door (a send is live traffic, not a check).
+    Garbage/secret expected builds and raising properties are
+    named ``bad_input`` findings; values are never echoed.
+    ``ready`` requires every door, no wiring errors, a configured
+    build identity, and an exact match when one is expected.
+    """
+    environ = os.environ if env is None else env
+    errors: list[str] = []
+    source = "explicit" if gateway is not None else "none"
+    resolved = gateway
+    if resolved is None and context is not None:
+        resolved, raised = _safe_getattr(context, "gateway")
+        if raised:
+            errors.append("bad_input: context.gateway")
+            resolved = None
+        elif resolved is not None:
+            source = "context.gateway"
+    if resolved is not None and isinstance(
+            resolved, (str, bytes, bytearray, Mapping, list, tuple, set)):
+        errors.append("bad_input: gateway")
+        resolved = None
+        source = "none"
+    doors, door_errors = _gateway_doors(resolved) \
+        if resolved is not None else (
+            {name: False for name in GATEWAY_VERDICT_DOORS}, [])
+    errors.extend(door_errors)
+    identity = build_identity(context, environ) \
+        if context is not None else build_identity(None, environ)
+    findings: list[str] = list(errors)
+    expected = str(expected_build or "").strip()
+    build_match: bool | None = None
+    if expected:
+        if not _clean_build(expected):
+            findings.append("bad_input: expected_build")
+            build_match = False
+        elif identity["build_identity_status"] != "configured":
+            findings.append(
+                "build_" + identity["build_identity_status"])
+            build_match = False
+        elif identity.get("version") != expected:
+            findings.append("build_mismatch")
+            build_match = False
+        else:
+            build_match = True
+    missing = sorted(name for name, wired in doors.items()
+                     if not wired)
+    ready = bool(resolved is not None and not missing
+                 and not errors
+                 and identity["build_identity_status"] == "configured"
+                 and build_match is not False)
+    return {
+        "ok": ready,
+        "verdict": "ready" if ready else "incomplete",
+        "gateway_present": resolved is not None,
+        "gateway_source": source,
+        "doors": doors,
+        "doors_wired": sorted(name for name, wired in doors.items()
+                               if wired),
+        "missing_doors": missing,
+        "wiring_errors": errors,
+        "findings": findings,
+        "build_identity_status": identity["build_identity_status"],
+        "build_source": identity["build_source"],
+        "build_match": build_match,
+        "live_claim": "not_attested_here",
+    }
+
+
+def attach_gateway(context: Any, gateway: Any, *,
+                   expected_build: str = "",
+                   env: Mapping[str, str] | None = None,
+                   ) -> dict[str, Any]:
+    """Operator entry: attach a late-paired gateway, exact-build.
+
+    Validates everything before mutating ``context.gateway``:
+    garbage/secret gateway, non-callable or raising verdict door,
+    and missing/garbage/mismatched/unconfigured expected build
+    all refuse ``bad_input``/named findings with no echo and no
+    mutation (the previous gateway stays attached).  Partial
+    door sets attach and report ``incomplete`` — named, never
+    minted ready.  No door is invoked.
+    """
+    environ = os.environ if env is None else env
+
+    def refused(findings: list[str]) -> dict[str, Any]:
+        report = gateway_attachment(
+            context, expected_build=expected_build, env=environ)
+        report.update({"ok": False, "verdict": "refused",
+                       "attached": False, "findings": findings})
+        return report
+
+    if context is None:
+        return refused(["bad_input: context"])
+    if gateway is None or isinstance(
+            gateway, (str, bytes, bytearray, Mapping, list, tuple, set)):
+        return refused(["bad_input: gateway"])
+    expected = str(expected_build or "").strip()
+    if not expected or not _clean_build(expected):
+        return refused(["bad_input: expected_build"])
+    identity = build_identity(context, environ)
+    if identity["build_identity_status"] != "configured":
+        return refused(
+            ["build_" + identity["build_identity_status"]])
+    if identity.get("version") != expected:
+        return refused(["build_mismatch"])
+    _doors, door_errors = _gateway_doors(gateway)
+    if door_errors:
+        return refused(door_errors)
+    previous, raised = _safe_getattr(context, "gateway")
+    if raised:
+        return refused(["bad_input: context.gateway"])
+    try:
+        context.gateway = gateway
+    except Exception:  # noqa: BLE001 - named, value never echoed
+        try:
+            context.gateway = previous
+        except Exception:  # noqa: BLE001 - best-effort restore
+            pass
+        return refused(["bad_input: context.gateway"])
+    report = gateway_attachment(
+        context, expected_build=expected, env=environ)
+    report["attached"] = True
+    return report
+
+
 # ── parity remedy senders (wave-20 dispatcher seam) ─────────────────
 
 def _platform_for_surface(surface: str) -> str:
@@ -418,7 +604,9 @@ def gateway_remedy_senders(
     """
     import inspect
 
-    send = gateway.send
+    send, raised = _safe_getattr(gateway, "send")
+    if raised or not callable(send):
+        raise ValueError("bad_input: gateway.send")
     try:
         params = inspect.signature(send).parameters
         accepts_send_id = "send_id" in params or any(
@@ -499,14 +687,17 @@ def register_deployment_routes(
         # the API server starts (adapter pairing is async), so a
         # registration-time capture would report parity unwired
         # forever on a correctly deployed process.
-        return gateway if gateway is not None else getattr(
-            context, "gateway", None)
+        if gateway is not None:
+            return gateway
+        resolved, raised = _safe_getattr(context, "gateway")
+        return None if raised else resolved
 
     def _senders() -> dict[str, Any]:
         resolved = _gateway()
         senders: dict[str, Any] = {}
-        if resolved is not None and callable(
-                getattr(resolved, "send", None)):
+        send, raised = _safe_getattr(resolved, "send") \
+            if resolved is not None else (None, False)
+        if resolved is not None and not raised and callable(send):
             try:
                 senders = gateway_remedy_senders(resolved)
             except Exception:  # noqa: BLE001 - wiring must not break API
@@ -534,6 +725,8 @@ def register_deployment_routes(
                 query: dict[str, str]) -> dict[str, Any]:
         _require_capability(server._current_principal(),  # noqa: SLF001
                             Capability.DB_READ)
+        _attachment = gateway_attachment(
+            context, gateway=_gateway(), env=environ)
         payload: dict[str, Any] = {
             "ok": True,
             "service": "nomorals",
@@ -550,13 +743,12 @@ def register_deployment_routes(
                 "parity_remedy_senders": sorted(_senders()),
                 "gateway_present": _gateway() is not None,
                 # Verdict doors Stephanie's tap path exercises;
-                # presence only, never a live claim.
-                "gateway_verdict_doors": sorted(
-                    name for name in (
-                        "send", "broadcast",
-                        "escalate_stale_notifications",
-                        "resolve_notification_unknown")
-                    if callable(getattr(_gateway(), name, None))),
+                # presence only, never a live claim.  Raising or
+                # non-callable doors are named wiring errors.
+                "gateway_verdict_doors": _attachment["doors_wired"],
+                "gateway_missing_doors": _attachment["missing_doors"],
+                "gateway_ready": _attachment["ok"],
+                "gateway_wiring_errors": _attachment["wiring_errors"],
             },
             "whatsapp_probe_records": len(probe_state.records),
             # This endpoint attests build identity only.  Live

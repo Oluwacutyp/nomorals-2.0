@@ -527,3 +527,99 @@ def test_version_late_gateway_wires_verdict_doors():
         "resolve_notification_unknown", "send"]
     assert payload["wiring"]["parity_remedy_senders"] == [
         "card_sender", "private_sender", "room_sender"]
+
+
+def test_attach_gateway_exact_build_and_refusals():
+    from nomorals.api.deployment_routes import (
+        attach_gateway, gateway_attachment)
+
+    class _Gateway:
+        def send(self, *a, **k):
+            return SimpleNamespace(ok=True, message_id="m")
+
+        def broadcast(self, *a, **k):
+            return {}
+
+        def escalate_stale_notifications(self, *a, **k):
+            return {}
+
+        def resolve_notification_unknown(self, *a, **k):
+            return {}
+
+    context = SimpleNamespace(build_sha="dc895074", gateway=None)
+    report = attach_gateway(context, _Gateway(),
+                            expected_build="dc895074", env={})
+    assert report["attached"] is True
+    assert report["verdict"] == "ready"
+    assert report["build_match"] is True
+    attached = context.gateway
+    secret = "sk-" + "B" * 20
+    refused = attach_gateway(context, secret,
+                             expected_build="dc895074", env={})
+    assert refused["verdict"] == "refused"
+    assert context.gateway is attached
+    assert secret not in json.dumps(refused)
+    mismatch = attach_gateway(context, _Gateway(),
+                              expected_build="aaaa1111", env={})
+    assert mismatch["findings"] == ["build_mismatch"]
+    assert context.gateway is attached
+    assert gateway_attachment(
+        context, expected_build="dc895074",
+        env={})["verdict"] == "ready"
+
+
+def test_gateway_attachment_raising_and_partial_named():
+    from nomorals.api.deployment_routes import (
+        attach_gateway, gateway_attachment)
+
+    class _Raising:
+        @property
+        def build_sha(self):
+            raise RuntimeError("sekrit-build")
+
+        @property
+        def gateway(self):
+            raise RuntimeError("sekrit-gateway")
+
+    identity = build_identity(_Raising(), env={})
+    assert identity["build_identity_status"] == "invalid"
+    assert "sekrit" not in json.dumps(identity)
+    report = gateway_attachment(_Raising(), env={})
+    assert "bad_input: context.gateway" in report["wiring_errors"]
+    assert "sekrit" not in json.dumps(report)
+
+    class _Partial:
+        def send(self, *a, **k):
+            return True
+
+    context = SimpleNamespace(build_sha="dc895074", gateway=None)
+    partial = attach_gateway(context, _Partial(),
+                             expected_build="dc895074", env={})
+    assert partial["attached"] is True
+    assert partial["verdict"] == "incomplete"
+    assert len(partial["missing_doors"]) == 3
+
+
+def test_smoke_secret_expected_and_synthetic_refused(capsys):
+    secret = "sk-" + "A" * 20
+    assert smoke.main(
+        ["--base-url", "http://127.0.0.1:9",
+         "--expected-build", secret]) == 2
+    assert secret not in capsys.readouterr().err
+    assert smoke.main(
+        ["--synthetic", "--expected-build", "dc895074"]) == 2
+    results = smoke._Results()
+    smoke._check_version_shape(
+        results, 200,
+        {"ok": True, "version": "aaaa1111",
+         "package_version": "1.0",
+         "build_source": "env.NM_BUILD_SHA",
+         "build_identity_status": "configured",
+         "live_claim": "not_attested_here"},
+        "{}", expected_build=secret)
+    assert secret not in json.dumps(results.rows)
+    refused = smoke.run_base_url(
+        "http://127.0.0.1:9", {}, "dc895074")
+    assert refused.ok is False
+    assert any("HTTP 0" in row["detail"]
+               for row in refused.rows)

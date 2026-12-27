@@ -166,6 +166,10 @@ def _http(method: str, url: str, *, token: str = "",
     except urllib.error.HTTPError as exc:
         raw = exc.read().decode("utf-8", "replace")
         return exc.code, _json_or_empty(raw), raw
+    except (urllib.error.URLError, OSError):
+        # Deploy down / refused: a named failed shape (HTTP 0),
+        # never a traceback echoing the URL or bearer.
+        return 0, {}, ""
 
 
 def _json_or_empty(raw: str) -> dict[str, Any]:
@@ -207,15 +211,16 @@ def _check_version_shape(results: _Results, status: int,
                 "expected build but build_source=package "
                 "(unconfigured/stale deploy)")
         elif version != expected_build:
-            problems.append(
-                f"build mismatch: deployed {version} "
-                f"!= expected {expected_build}")
+            # Codes only: a secret pasted as expected/deployed
+            # build must never be echoed into the report.
+            problems.append("build mismatch: deployed build "
+                            "!= expected build")
     if _SECRET_SHAPED.search(raw):
         problems.append("secret-shaped string in response")
     results.check(
         "version_shape", not problems,
         "; ".join(problems) or
-        f"version={version} build_source="
+        f"version={'<redacted>' if _SECRET_SHAPED.search(version) else version} build_source="
         f"{payload.get('build_source')} environment="
         f"{payload.get('environment')}")
 
@@ -489,12 +494,24 @@ def main(argv: list[str] | None = None,
                         help="machine-readable report")
     args = parser.parse_args(argv)
     expected_build = str(args.expected_build or "").strip()
-    if expected_build and not re.match(
+    if expected_build and (not re.match(
             r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$",
-            expected_build):
+            expected_build)
+            or _SECRET_SHAPED.search(expected_build)
+            or re.match(r"(?i)^(sk-|ghp_|gho_|github_pat_|"
+                        r"xox[baprs]-|bearer|akia|-----begin)",
+                        expected_build)):
         # Usage error, value never echoed.
         print("usage error: bad_input: --expected-build",
               file=sys.stderr)
+        return 2
+
+    if args.synthetic and expected_build:
+        # Synthetic build identity is fake by construction; an
+        # exact-build expectation there would silently pass a
+        # stale deploy.  Refuse usage, value never echoed.
+        print("usage error: bad_input: --expected-build "
+              "requires --base-url", file=sys.stderr)
         return 2
 
     if not args.synthetic and not args.base_url:
