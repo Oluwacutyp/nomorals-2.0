@@ -1,0 +1,126 @@
+"""Devon canary: judge sabotage catch/repair/reexecute/receipts."""
+import tempfile
+import unittest
+from pathlib import Path
+
+from nomorals.tools.devon_canary import (
+    devon_canary, devon_canary_is_write, format_devon_canary_query)
+
+
+class TestDevonCanary(unittest.TestCase):
+    def setUp(self):
+        self.store = tempfile.mkdtemp()
+
+    def run_(self, action, **kw):
+        kw.setdefault("store_path", self.store)
+        return devon_canary(action, **kw)
+
+    def test_judge_flip_byte_full_loop(self):
+        out = self.run_("judge", mode="flip_byte",
+                        content="judge artifact alpha beta alpha\n")
+        self.assertTrue(out["ok"], out)
+        self.assertTrue(out["caught"])
+        self.assertIn("artifact_hash_mismatch", out["findings"])
+        self.assertTrue(out["repaired"])
+        self.assertTrue(out["identical"])
+        self.assertFalse(out["fixture"])
+        self.assertEqual(out["receipts"],
+                         ["seal", "tamper_detected", "repair",
+                          "reexecute"])
+        self.assertTrue(out["chain"]["ok"])
+        self.assertGreaterEqual(out["total_latency_ms"], 0)
+        self.assertIn("detect", out["latency_ms"])
+
+    def test_judge_each_sabotage_mode_caught(self):
+        for mode in ("truncate", "swap", "delete",
+                     "forge_manifest", "replay_receipt"):
+            out = self.run_("judge", name=f"a-{mode}", mode=mode,
+                            content="external bytes here\n")
+            self.assertTrue(out["caught"], (mode, out))
+            self.assertTrue(out["identical"], (mode, out))
+
+    def test_tamper_vault_repair_refuses_poison(self):
+        out = self.run_("judge", mode="tamper_vault",
+                        content="vault guard\n")
+        self.assertTrue(out["caught"])
+        self.assertFalse(out["ok"])
+        self.assertIn("vault", out["error"])
+
+    def test_external_tamper_outside_process_caught(self):
+        self.run_("seal", content="sealed external\n")
+        p = Path(self.store) / "judge-artifact.artifact"
+        p.write_bytes(b"judge edited this directly\n")
+        v = self.run_("verify")
+        self.assertTrue(v["tampered"])
+        self.assertNotEqual(v["expected_sha256"],
+                            v["actual_sha256"])
+        r = self.run_("repair")
+        self.assertTrue(r["identical"])
+        self.assertEqual(p.read_bytes(), b"sealed external\n")
+
+    def test_fixture_labelled_and_latency_budget(self):
+        out = self.run_("judge", budget_ms=60000)
+        self.assertTrue(out["fixture"])
+        self.assertTrue(out["within_budget"])
+        lat = self.run_("latency", budget_ms=60000)
+        self.assertIn("reexecute", lat["stage_latency_ms"])
+        self.assertTrue(lat["within_budget"])
+
+    def test_op_id_dedupes_repair(self):
+        self.run_("seal", content="once only\n")
+        self.run_("sabotage", mode="swap")
+        first = self.run_("repair", op_id="op-1")
+        second = self.run_("repair", op_id="op-1")
+        self.assertTrue(first["repaired"])
+        self.assertTrue(second["deduped"])
+
+    def test_chain_verify_and_receipts(self):
+        self.run_("judge", content="chain me\n")
+        vc = self.run_("verify_chain")
+        self.assertTrue(vc["chain"]["ok"])
+        self.assertEqual(vc["chain"]["receipts"], 4)
+        rec = self.run_("receipts")
+        stages = [r["stage"] for r in rec["receipts"]]
+        self.assertEqual(stages[-1], "reexecute")
+        for r in rec["receipts"]:
+            self.assertIn("latency_ms", r)
+            self.assertIn("receipt_hash", r)
+
+    def test_caps_refuse_not_clamp(self):
+        big = self.run_("seal", content="x" * 1_000_001)
+        self.assertFalse(big["ok"])
+        self.assertEqual(big["error_kind"], "refused")
+        bad = self.run_("seal", name="../escape", content="x")
+        self.assertFalse(bad["ok"])
+        mode = self.run_("judge", mode="explode")
+        self.assertFalse(mode["ok"])
+
+    def test_secret_refused_not_echoed(self):
+        secret = "ghp_" + "A" * 30
+        out = self.run_("seal", content=f"key {secret}")
+        self.assertFalse(out["ok"])
+        self.assertNotIn(secret, str(out))
+
+    def test_write_classification_and_format(self):
+        self.assertTrue(devon_canary_is_write("judge"))
+        self.assertTrue(devon_canary_is_write("seal"))
+        self.assertFalse(devon_canary_is_write("verify"))
+        out = self.run_("judge", content="format me\n")
+        txt = format_devon_canary_query(out)
+        self.assertIn("caught=True", txt)
+        self.assertIn("identical=True", txt)
+
+    def test_untampered_repair_is_noop_identical(self):
+        self.run_("seal", content="clean\n")
+        r = self.run_("repair")
+        self.assertFalse(r["tampered"])
+        self.assertTrue(r["identical"])
+
+    def test_unknown_action_named(self):
+        out = self.run_("dance")
+        self.assertFalse(out["ok"])
+        self.assertIn("judge", out["error"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,527 @@
+"""Devon canary — judge-sabotage proof organ for Hack-mas.
+
+Plain words: "canary judge", "seal this artifact", "verify the
+canary", "repair and reexecute", "canary latency".
+
+The demo a judge can sabotage live: Devon seals an external
+artifact (content hash + vault copy + manifest), the judge tampers
+the on-disk artifact any way they like — flip bytes, truncate,
+swap, delete, forge the manifest, replay a stale receipt — and
+Devon catches it by hash, self-repairs from the sealed vault,
+re-executes the deterministic task over the restored bytes, and
+proves the output is byte-identical to the pre-tamper run. Every
+stage (seal, tamper_detected, repair, reexecute) is a receipt in
+one hash chain; verify_chain re-derives every link, so a forged
+or replayed receipt breaks the chain by name. Each stage carries
+measured latency_ms (perf_counter, never estimated) and the judge
+run reports total latency against a named budget.
+
+Honesty rules, load-bearing:
+* The vault copy is what repair restores from; if the vault itself
+  is tampered, repair refuses by name instead of restoring poison.
+* Unkeyed SHA-256 chaining is tamper-evidence, not authenticity:
+  it catches sabotage of artifact/manifest/receipts against the
+  sealed chain, it does not prove who sealed it. Named, not hidden.
+* Fixture sample content is labelled fixture=True; caller-supplied
+  content is the external artifact. Latency is measured on this
+  host for this run, never a promised SLA.
+* Caps refuse by name, never clamp: oversize artifact, traversal
+  names, secret-shaped content (refused, never echoed), unknown
+  sabotage mode. op_id dedupes repair/judge retries exactly-once.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import os
+import re
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+__all__ = ["register", "devon_canary", "devon_canary_query",
+           "format_devon_canary_query", "DEVON_CANARY_ACTIONS",
+           "devon_canary_is_write"]
+
+_LOCK = threading.RLock()
+MAX_ARTIFACT_BYTES = 1_000_000
+DEFAULT_BUDGET_MS = 1000.0
+DEVON_CANARY_ACTIONS = (
+    "status", "seal", "verify", "sabotage", "repair", "reexecute",
+    "judge", "receipts", "verify_chain", "latency",
+)
+_WRITE_ACTIONS = frozenset({"seal", "sabotage", "repair", "judge"})
+SABOTAGE_MODES = ("flip_byte", "truncate", "swap", "delete",
+                  "forge_manifest", "replay_receipt", "tamper_vault")
+_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_SECRET_RE = re.compile(
+    r"(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
+    r"sk-[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|"
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----)")
+_SAMPLE = (b"devon-canary judge artifact\n"
+           b"tamper me, I catch it, repair, reexecute identical.\n")
+
+
+def devon_canary_is_write(action: str) -> bool:
+    return str(action or "").strip().lower() in _WRITE_ACTIONS
+
+
+def _err(kind: str, msg: str) -> dict[str, Any]:
+    return {"ok": False, "error_kind": kind, "error": msg}
+
+
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _canon(obj: Any) -> bytes:
+    return json.dumps(obj, sort_keys=True,
+                      separators=(",", ":")).encode()
+
+
+def _store_dir(store_path: str = "") -> Path:
+    raw = store_path or os.environ.get("NM_DEVON_CANARY_STORE", "")
+    return Path(raw) if raw else Path.home() / ".nomorals" / "devon_canary"
+
+
+def _paths(store: Path, name: str) -> dict[str, Path]:
+    return {"artifact": store / f"{name}.artifact",
+            "vault": store / f"{name}.vault",
+            "manifest": store / f"{name}.manifest.json",
+            "ledger": store / f"{name}.ledger.json"}
+
+
+def _load_ledger(p: Path) -> list[dict[str, Any]]:
+    try:
+        data = json.loads(p.read_text())
+        return data if isinstance(data, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def _save_ledger(p: Path, ledger: list[dict[str, Any]]) -> None:
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(ledger, indent=1, sort_keys=True))
+    os.replace(tmp, p)
+
+
+def _receipt(ledger: list[dict[str, Any]], stage: str,
+             detail: dict[str, Any], latency_ms: float,
+             op_id: str = "") -> dict[str, Any]:
+    prev = ledger[-1]["receipt_hash"] if ledger else "GENESIS"
+    body = {"seq": len(ledger), "stage": stage, "detail": detail,
+            "latency_ms": round(latency_ms, 3), "op_id": op_id,
+            "prev_hash": prev, "at": round(time.time(), 3)}
+    body["receipt_hash"] = _sha(_canon(body))
+    ledger.append(body)
+    return body
+
+
+def _task(data: bytes) -> dict[str, Any]:
+    """Deterministic re-execution task over artifact bytes."""
+    text = data.decode("utf-8", errors="replace")
+    words = text.split()
+    return {"sha256": _sha(data), "bytes": len(data),
+            "lines": text.count("\n"), "words": len(words),
+            "word_freq_top": sorted(
+                ((w, words.count(w)) for w in set(words)),
+                key=lambda kv: (-kv[1], kv[0]))[:5]}
+
+
+def _seal(store: Path, name: str, data: bytes, fixture: bool,
+          op_id: str) -> dict[str, Any]:
+    t0 = time.perf_counter()
+    store.mkdir(parents=True, exist_ok=True)
+    p = _paths(store, name)
+    p["artifact"].write_bytes(data)
+    p["vault"].write_bytes(data)
+    manifest = {"name": name, "sha256": _sha(data), "bytes": len(data),
+                "fixture": fixture, "task": _task(data)}
+    manifest["manifest_hash"] = _sha(_canon(manifest))
+    p["manifest"].write_text(json.dumps(manifest, indent=1,
+                                         sort_keys=True))
+    ledger: list[dict[str, Any]] = []
+    r = _receipt(ledger, "seal",
+                 {"sha256": manifest["sha256"], "bytes": len(data),
+                  "fixture": fixture,
+                  "manifest_hash": manifest["manifest_hash"]},
+                 (time.perf_counter() - t0) * 1000, op_id)
+    _save_ledger(p["ledger"], ledger)
+    return {"ok": True, "action": "seal", "name": name,
+            "sha256": manifest["sha256"], "bytes": len(data),
+            "fixture": fixture, "task": manifest["task"],
+            "receipt": r}
+
+
+def _check(store: Path, name: str) -> dict[str, Any]:
+    """Verify artifact+manifest+vault against sealed chain."""
+    p = _paths(store, name)
+    if not p["manifest"].exists():
+        return {"sealed": False, "tampered": False,
+                "findings": ["not_sealed"]}
+    findings: list[str] = []
+    try:
+        manifest = json.loads(p["manifest"].read_text())
+    except (OSError, ValueError):
+        return {"sealed": True, "tampered": True,
+                "findings": ["manifest_unreadable"]}
+    claimed = manifest.pop("manifest_hash", "")
+    if _sha(_canon(manifest)) != claimed:
+        findings.append("manifest_forged")
+    ledger = _load_ledger(p["ledger"])
+    seal_r = next((r for r in ledger if r.get("stage") == "seal"),
+                  None)
+    if seal_r is None:
+        findings.append("seal_receipt_missing")
+    elif seal_r["detail"].get("manifest_hash") != claimed:
+        findings.append("manifest_vs_chain_mismatch")
+    sealed_sha = (seal_r["detail"].get("sha256") if seal_r
+                  else manifest.get("sha256"))
+    if manifest.get("sha256") != sealed_sha:
+        findings.append("manifest_sha_vs_chain_mismatch")
+    if not p["artifact"].exists():
+        findings.append("artifact_deleted")
+        actual = None
+    else:
+        actual = _sha(p["artifact"].read_bytes())
+        if actual != sealed_sha:
+            findings.append("artifact_hash_mismatch")
+    vault_ok = (p["vault"].exists()
+                and _sha(p["vault"].read_bytes()) == sealed_sha)
+    if not vault_ok:
+        findings.append("vault_hash_mismatch")
+    if not _chain_ok(ledger)["ok"]:
+        findings.append("receipt_chain_broken")
+    return {"sealed": True, "tampered": bool(findings),
+            "findings": findings, "expected_sha256": sealed_sha, "actual_sha256": actual,
+            "vault_ok": vault_ok, "manifest": manifest,
+            "chain_ok": _chain_ok(ledger)["ok"]}
+
+
+def _chain_ok(ledger: list[dict[str, Any]]) -> dict[str, Any]:
+    prev = "GENESIS"
+    for i, r in enumerate(ledger):
+        body = {k: v for k, v in r.items() if k != "receipt_hash"}
+        if r.get("seq") != i or r.get("prev_hash") != prev:
+            return {"ok": False, "broken_at": i,
+                    "reason": "seq_or_prev_mismatch"}
+        if _sha(_canon(body)) != r.get("receipt_hash"):
+            return {"ok": False, "broken_at": i,
+                    "reason": "receipt_hash_mismatch"}
+        prev = r["receipt_hash"]
+    return {"ok": True, "receipts": len(ledger), "head": prev}
+
+
+def _sabotage(store: Path, name: str, mode: str) -> dict[str, Any]:
+    p = _paths(store, name)
+    if mode not in SABOTAGE_MODES:
+        return _err("bad_input", f"unknown sabotage mode {mode!r}; "
+                    f"modes: {', '.join(SABOTAGE_MODES)}")
+    if not p["artifact"].exists() and mode != "delete":
+        return _err("not_found", f"artifact {name} not sealed")
+    if mode == "flip_byte":
+        data = bytearray(p["artifact"].read_bytes())
+        if not data:
+            return _err("bad_input", "empty artifact, nothing to flip")
+        data[len(data) // 2] ^= 0xFF
+        p["artifact"].write_bytes(bytes(data))
+    elif mode == "truncate":
+        data = p["artifact"].read_bytes()
+        p["artifact"].write_bytes(data[: max(0, len(data) // 2)])
+    elif mode == "swap":
+        p["artifact"].write_bytes(b"judge swapped artifact\n" * 4)
+    elif mode == "delete":
+        p["artifact"].unlink(missing_ok=True)
+    elif mode == "forge_manifest":
+        m = json.loads(p["manifest"].read_text())
+        m["sha256"] = _sha(b"forged")
+        p["manifest"].write_text(json.dumps(m, indent=1,
+                                             sort_keys=True))
+    elif mode == "replay_receipt":
+        ledger = _load_ledger(p["ledger"])
+        if not ledger:
+            return _err("not_found", "no receipts to replay")
+        ledger.append(dict(ledger[0]))
+        _save_ledger(p["ledger"], ledger)
+    elif mode == "tamper_vault":
+        data = bytearray(p["vault"].read_bytes())
+        data[0] ^= 0xFF
+        p["vault"].write_bytes(bytes(data))
+    return {"ok": True, "action": "sabotage", "name": name,
+            "mode": mode, "note": "judge rehearsal sabotage applied "
+            "to on-disk artifact; verify must catch it"}
+
+
+def _repair(store: Path, name: str, op_id: str) -> dict[str, Any]:
+    p = _paths(store, name)
+    ledger = _load_ledger(p["ledger"])
+    if op_id and any(r.get("op_id") == op_id
+                     and r.get("stage") == "reexecute"
+                     for r in ledger):
+        return {"ok": True, "action": "repair", "name": name,
+                "deduped": True, "note": "op_id already repaired+"
+                "reexecuted; exactly-once, no second restore"}
+    t0 = time.perf_counter()
+    chk = _check(store, name)
+    detect_ms = (time.perf_counter() - t0) * 1000
+    if not chk["sealed"]:
+        return _err("not_found", f"artifact {name} not sealed")
+    if not chk["tampered"]:
+        out = _task(p["artifact"].read_bytes())
+        return {"ok": True, "action": "repair", "name": name,
+                "tampered": False, "findings": [],
+                "reexecuted": out, "identical": True,
+                "latency_ms": {"detect": round(detect_ms, 3)}}
+    if not chk["vault_ok"] or "manifest_forged" in chk["findings"] \
+            or "manifest_vs_chain_mismatch" in chk["findings"]:
+        # Restore manifest from chain-sealed hash only if vault is
+        # intact; poisoned vault or forged manifest with bad vault
+        # refuses instead of restoring poison.
+        if not chk["vault_ok"]:
+            _receipt(ledger, "repair_refused",
+                     {"findings": chk["findings"]}, detect_ms, op_id)
+            _save_ledger(p["ledger"], ledger)
+            return _err("refused", "vault tampered; repair refuses "
+                        "to restore poison, findings: "
+                        + ",".join(chk["findings"]))
+    t1 = time.perf_counter()
+    data = p["vault"].read_bytes()
+    # Rebuild manifest from vault bytes + chain seal receipt.
+    manifest = {"name": name, "sha256": _sha(data),
+                "bytes": len(data),
+                "fixture": chk["manifest"].get("fixture", False),
+                "task": _task(data)}
+    manifest["manifest_hash"] = _sha(_canon(manifest))
+    p["artifact"].write_bytes(data)
+    p["manifest"].write_text(json.dumps(manifest, indent=1,
+                                         sort_keys=True))
+    repair_ms = (time.perf_counter() - t1) * 1000
+    _receipt(ledger, "tamper_detected",
+             {"findings": chk["findings"],
+              "expected_sha256": chk["expected_sha256"],
+              "actual_sha256": chk["actual_sha256"]},
+             detect_ms, op_id)
+    _receipt(ledger, "repair",
+             {"restored_sha256": manifest["sha256"],
+              "bytes": len(data)}, repair_ms, op_id)
+    t2 = time.perf_counter()
+    out = _task(p["artifact"].read_bytes())
+    reexec_ms = (time.perf_counter() - t2) * 1000
+    identical = out == manifest["task"]
+    r = _receipt(ledger, "reexecute",
+                 {"task_sha256": out["sha256"],
+                  "identical_to_sealed": identical},
+                 reexec_ms, op_id)
+    _save_ledger(p["ledger"], ledger)
+    total = detect_ms + repair_ms + reexec_ms
+    return {"ok": True, "action": "repair", "name": name,
+            "tampered": True, "caught": True,
+            "findings": chk["findings"], "repaired": True,
+            "reexecuted": out, "identical": identical,
+            "latency_ms": {"detect": round(detect_ms, 3),
+                           "repair": round(repair_ms, 3),
+                           "reexecute": round(reexec_ms, 3),
+                           "total": round(total, 3)},
+            "receipt": r, "chain": _chain_ok(ledger)}
+
+
+def devon_canary(action: str = "status", name: str = "judge-artifact",
+                 content: str = "", content_b64: str = "",
+                 mode: str = "flip_byte", op_id: str = "",
+                 budget_ms: float = DEFAULT_BUDGET_MS,
+                 store_path: str = "", **_kw: Any) -> dict[str, Any]:
+    action = str(action or "status").strip().lower()
+    name = str(name or "judge-artifact").strip()
+    if action not in DEVON_CANARY_ACTIONS:
+        return _err("bad_input", f"unknown action {action!r}; "
+                    f"actions: {', '.join(DEVON_CANARY_ACTIONS)}")
+    if not _NAME_RE.match(name) or ".." in name:
+        return _err("bad_input", "name must be a simple slug, "
+                    "no traversal")
+    if isinstance(budget_ms, bool) or not isinstance(
+            budget_ms, (int, float)) or budget_ms <= 0:
+        return _err("bad_input", "budget_ms must be a positive number")
+    store = _store_dir(store_path)
+    with _LOCK:
+        if action == "status":
+            chk = _check(store, name)
+            return {"ok": True, "action": "status", "name": name,
+                    "sealed": chk["sealed"],
+                    "tampered": chk["tampered"],
+                    "findings": chk["findings"],
+                    "actions": list(DEVON_CANARY_ACTIONS),
+                    "sabotage_modes": list(SABOTAGE_MODES),
+                    "authenticity": "unkeyed sha256 chain = "
+                    "tamper-evidence, not signer authenticity"}
+        if action == "seal":
+            if content_b64:
+                try:
+                    data = base64.b64decode(content_b64, validate=True)
+                except ValueError:
+                    return _err("bad_input", "content_b64 not base64")
+                fixture = False
+            elif content:
+                data = content.encode()
+                fixture = False
+            else:
+                data, fixture = _SAMPLE, True
+            if len(data) > MAX_ARTIFACT_BYTES:
+                return _err("refused", f"artifact {len(data)} bytes "
+                            f"over cap {MAX_ARTIFACT_BYTES}, refused "
+                            "not clamped")
+            if _SECRET_RE.search(data.decode("utf-8", "ignore")):
+                return _err("refused", "secret-shaped content "
+                            "refused, never echoed or sealed")
+            return _seal(store, name, data, fixture, op_id)
+        if action == "verify":
+            t0 = time.perf_counter()
+            chk = _check(store, name)
+            ms = (time.perf_counter() - t0) * 1000
+            return {"ok": True, "action": "verify", "name": name,
+                    "sealed": chk["sealed"],
+                    "tampered": chk["tampered"],
+                    "caught": chk["tampered"],
+                    "findings": chk["findings"],
+                    "expected_sha256": chk.get("expected_sha256"),
+                    "actual_sha256": chk.get("actual_sha256"),
+                    "vault_ok": chk.get("vault_ok"),
+                    "chain_ok": chk.get("chain_ok"),
+                    "latency_ms": round(ms, 3)}
+        if action == "sabotage":
+            return _sabotage(store, name, str(mode).strip().lower())
+        if action in ("repair", "reexecute"):
+            return _repair(store, name, op_id)
+        if action == "judge":
+            t0 = time.perf_counter()
+            sealed = devon_canary("seal", name=name, content=content,
+                                  content_b64=content_b64,
+                                  store_path=store_path)
+            if not sealed.get("ok"):
+                return sealed
+            sab = _sabotage(store, name, str(mode).strip().lower())
+            if not sab.get("ok"):
+                return sab
+            chk = _check(store, name)
+            rep = _repair(store, name, op_id)
+            total = (time.perf_counter() - t0) * 1000
+            p = _paths(store, name)
+            ledger = _load_ledger(p["ledger"])
+            return {"ok": bool(rep.get("ok")), "action": "judge",
+                    "name": name, "mode": mode,
+                    "fixture": sealed["fixture"],
+                    "sealed_sha256": sealed["sha256"],
+                    "caught": chk["tampered"],
+                    "findings": chk["findings"],
+                    "repaired": rep.get("repaired", False),
+                    "identical": rep.get("identical"),
+                    "reexecuted": rep.get("reexecuted"),
+                    "latency_ms": rep.get("latency_ms"),
+                    "total_latency_ms": round(total, 3),
+                    "budget_ms": float(budget_ms),
+                    "within_budget": total <= float(budget_ms),
+                    "chain": _chain_ok(ledger),
+                    "receipts": [r["stage"] for r in ledger],
+                    "error": rep.get("error")}
+        if action == "receipts":
+            ledger = _load_ledger(_paths(store, name)["ledger"])
+            return {"ok": True, "action": "receipts", "name": name,
+                    "receipts": ledger, "chain": _chain_ok(ledger)}
+        if action == "verify_chain":
+            ledger = _load_ledger(_paths(store, name)["ledger"])
+            return {"ok": True, "action": "verify_chain",
+                    "name": name, "chain": _chain_ok(ledger)}
+        if action == "latency":
+            ledger = _load_ledger(_paths(store, name)["ledger"])
+            stages = {r["stage"]: r["latency_ms"] for r in ledger}
+            total = round(sum(stages.values()), 3)
+            return {"ok": True, "action": "latency", "name": name,
+                    "stage_latency_ms": stages,
+                    "total_latency_ms": total,
+                    "budget_ms": float(budget_ms),
+                    "within_budget": total <= float(budget_ms),
+                    "measured": "perf_counter on this host, this run"}
+    return _err("bad_input", f"unhandled action {action!r}")
+
+
+def devon_canary_query(**kw: Any) -> dict[str, Any]:
+    return devon_canary(**kw)
+
+
+def format_devon_canary_query(out: dict[str, Any]) -> str:
+    if not out.get("ok"):
+        return f"canary refused: {out.get('error', 'failed')}"
+    if out.get("action") == "judge":
+        return (f"judge sabotage {out['mode']}: caught="
+                f"{out['caught']} {out['findings']} repaired="
+                f"{out['repaired']} reexecute identical="
+                f"{out['identical']} total {out['total_latency_ms']}ms "
+                f"budget {out['budget_ms']}ms within="
+                f"{out['within_budget']} chain {out['receipts']}")
+    return (f"canary {out.get('action')} {out.get('name')}: "
+            f"tampered={out.get('tampered')} "
+            f"findings={out.get('findings', [])}")
+
+
+def register(registry: Any) -> None:
+    from ..core.policy import Capability
+
+    @registry.register(
+        "devon_canary",
+        description=(
+            "Hack-mas judge-sabotage canary: seal an external "
+            "artifact, judge tampers it (flip/truncate/swap/delete/"
+            "forge manifest/replay receipt), Devon catches by hash, "
+            "self-repairs from sealed vault (poisoned vault "
+            "refused), re-executes deterministic task byte-"
+            "identical, every stage a hash-chained receipt with "
+            "measured latency vs budget. Unkeyed chain = tamper-"
+            "evidence not authenticity, fixture labelled. Plain "
+            "words: 'canary judge', 'seal this artifact', 'repair "
+            "and reexecute', 'canary latency'. Actions: "
+            + ", ".join(DEVON_CANARY_ACTIONS)),
+        capability=Capability.VERIFY_RUN,
+        action_capabilities={
+            "seal": Capability.FS_WRITE,
+            "sabotage": Capability.FS_WRITE,
+            "repair": Capability.FS_WRITE,
+            "judge": Capability.FS_WRITE,
+            "verify": Capability.FS_READ,
+            "receipts": Capability.FS_READ,
+            "verify_chain": Capability.VERIFY_RUN,
+            "latency": Capability.VERIFY_RUN,
+        },
+        needs_brain=False,
+        annotations={"idempotent": False, "open_world": False},
+        metadata={"graph": {
+            "inputs": ["artifact.bytes", "text.query"],
+            "outputs": ["canary.receipt", "canary.verdict"],
+            "cost": ["local"],
+            "latency": ["local"],
+            "idempotency": "false",
+            "surfaces": ["brain", "http"],
+        }},
+        parameters={
+            "action": "str — " + "|".join(DEVON_CANARY_ACTIONS),
+            "name": "str — artifact slug",
+            "content": "str — external artifact text to seal",
+            "content_b64": "str — external artifact bytes base64",
+            "mode": "str — sabotage mode for judge/sabotage",
+            "op_id": "str — idempotency key, retry dedupes",
+            "budget_ms": "number — latency budget, verdict honest",
+        },
+        examples=["canary judge", "seal this artifact",
+                  "repair and reexecute", "canary latency"],
+    )
+    def devon_canary_tool(action: str = "status",
+                          name: str = "judge-artifact",
+                          content: str = "", content_b64: str = "",
+                          mode: str = "flip_byte", op_id: str = "",
+                          budget_ms: float = DEFAULT_BUDGET_MS,
+                          ) -> dict[str, Any]:
+        return devon_canary(action=action, name=name,
+                            content=content,
+                            content_b64=content_b64, mode=mode,
+                            op_id=op_id, budget_ms=budget_ms)

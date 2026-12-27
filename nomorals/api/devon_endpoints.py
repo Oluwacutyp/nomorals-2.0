@@ -377,6 +377,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/search-everything", "devon_search_everything"),
     ("GET", "/v1/devon/septorch", "devon_septorch"),
     ("POST", "/v1/devon/septorch", "devon_septorch"),
+    ("GET", "/v1/devon/devon-canary", "devon_canary"),
+    ("POST", "/v1/devon/devon-canary", "devon_canary"),
     ("GET", "/v1/devon/verify-fabric", "devon_verify_fabric"),
     ("POST", "/v1/devon/verify-fabric", "devon_verify_fabric"),
     ("POST", "/v1/devon/translate", "devon_translate"),
@@ -794,6 +796,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/plain-word": "Plain-word intent compiler (JSON {action, text, surface, max_candidates, answers})",
     "GET /v1/devon/team-os": "Team OS pure reads only: snapshot/train/verify/members/lanes/decisions (?action=snapshot|train|verify; reads sweep nothing, generate nothing and save nothing — the writing status board is POST-only)",
     "POST /v1/devon/team-os": "Team OS mutations + writing status board (JSON {action, member, actor, lane, title, department, departments, files, blocker_kind, detail, evidence, reason, to, decision, proposal, stance, argument, outcome, ref, depends_on, ttl_seconds, override, query}; member required, register update actor required, lane owner unless override=true recorded, blocked/landed lanes emit successor lanes)",
+    "GET /v1/devon/devon-canary": "Devon canary status/verify/receipts/verify_chain/latency reads (?action=verify&name=judge-artifact; tamper catch by hash, chained receipts)",
+    "POST /v1/devon/devon-canary": "Devon canary seal/sabotage/repair/judge writes (JSON {action, name, content, content_b64, mode, op_id, budget_ms}; judge sabotages external artifact, Devon catches, vault self-repairs, reexecutes identical, chained receipt + measured latency)",
     "POST /v1/devon/card-arena": "Anime card arena pack/trade (JSON {action, player, sub, partner, give, want, trade_id, limit, offset})",
     "GET /v1/devon/route-place-chem": "Geocode/reverse/places/route/matrix/nearest (OSM/OSRM), periodic table, PubChem compound, molar mass, constants, unit conversion (?action=route&origin=Lagos&destination=Ibadan | ?action=places&category=pharmacy&latitude=6.52&longitude=3.38 | ?action=element&q=iron | ?action=ask&text=convert+5+miles+to+km; provenance per row, rung-down named, caps refused not clamped)",
     "POST /v1/devon/route-place-chem": "Routing/places/chemistry/constants (JSON {action, q, text, latitude, longitude, category, radius_m, limit, profile, points, origins, destinations, origin, destination, formula, value, from_unit, to_unit, zoom})",
@@ -3270,6 +3274,38 @@ class DevonEndpoints:
                           str(out.get("error_kind")), 502)
             raise HttpError(status, str(out.get("error_kind")),
                             str(out.get("error") or "septorch failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_canary(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools.devon_canary import (
+            devon_canary_is_write, devon_canary_query)
+        params = dict(request.query)
+        is_post = request.handler.command == "POST"
+        if is_post:
+            params.update(request.json())
+        action = str(params.get("action") or "status").strip()
+        if not is_post and devon_canary_is_write(action):
+            raise HttpError(405, "method_not_allowed",
+                            f"devon_canary {action} is POST-only")
+        raw_budget = params.get("budget_ms", 1000)
+        if isinstance(raw_budget, bool):
+            raise HttpError(400, "bad_input", "budget_ms must be a number")
+        try:
+            budget = float(raw_budget)
+        except (TypeError, ValueError):
+            raise HttpError(400, "bad_input",
+                            "budget_ms must be a number") from None
+        out = devon_canary_query(
+            action=action, name=str(params.get("name") or "judge-artifact"),
+            content=str(params.get("content") or ""),
+            content_b64=str(params.get("content_b64") or ""),
+            mode=str(params.get("mode") or "flip_byte"),
+            op_id=str(params.get("op_id") or ""), budget_ms=budget)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403}.get(str(out.get("error_kind")), 502)
+            raise HttpError(status, str(out.get("error_kind")),
+                            str(out.get("error") or "canary failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_anime(self, request: Request) -> tuple[int, str, bytes]:
