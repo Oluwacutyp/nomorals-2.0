@@ -1,0 +1,48 @@
+# Gate attribution — THIN CALLER (thin-caller contract, census §3B.4).
+#
+# Compares the failing check set on a head against its base and
+# attributes every failure (new / pre-existing recorded debt /
+# unattributed) before fix effort or a merge exception.  On pull
+# requests it runs evidence-only (head checks may still be queued, so
+# pending is allowed and the artifact is the record); on manual
+# dispatch it is the gate: pending, new, unattributed, unrecorded or
+# expired debt all fail the run.  Nothing is cancelled by this
+# workflow; it only reads check runs.
+
+name: gate-attribution
+
+on:
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+    inputs:
+      head_sha:
+        description: "Head commit SHA to attribute"
+        required: true
+        type: string
+      base_sha:
+        description: "Base commit SHA to attribute against"
+        required: true
+        type: string
+      allow_pending:
+        description: "Allow pending head gates (evidence-only run)"
+        required: false
+        default: "false"
+        type: string
+
+permissions:
+  contents: read
+  checks: read
+  actions: read
+
+concurrency:
+  group: gate-attribution-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  attribute:
+    uses: ./.github/workflows/shared-gate-attribution.yml
+    with:
+      head-sha: ${{ github.event.pull_request.head.sha || inputs.head_sha }}
+      base-sha: ${{ github.event.pull_request.base.sha || inputs.base_sha }}
+      allow-pending: ${{ github.event_name == 'pull_request' && 'true' || inputs.allow_pending }}
