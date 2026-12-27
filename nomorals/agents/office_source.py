@@ -37,8 +37,8 @@ from nomorals.agents.office_feed import adapt_feed
 from nomorals.agents.office_truth import OfficeTruthError
 
 __all__ = ["fetch_github_source", "load_board_snapshot",
-           "bind_live_sources", "classify_fetch_error",
-           "BOARD_SNAPSHOT_ENV"]
+           "write_board_snapshot", "bind_live_sources",
+           "classify_fetch_error", "BOARD_SNAPSHOT_ENV"]
 
 #: Server-side board snapshot path (operator-set, never a request
 #: parameter: the HTTP door must not choose files to read).
@@ -138,7 +138,8 @@ def load_board_snapshot(path: Any = None) -> dict:
         path = os.environ.get(BOARD_SNAPSHOT_ENV, "")
     provenance = {"source": "board_snapshot",
                   "configured": bool(path), "log_rows": 0,
-                  "claim_rows": 0}
+                  "claim_rows": 0, "exported_at": None,
+                  "max_log_id": None}
     empty = {"board_log": [], "board_claims": [],
              "provenance": provenance}
     if not path:
@@ -194,12 +195,115 @@ def load_board_snapshot(path: Any = None) -> dict:
                   for row in claims if isinstance(row, Mapping)]
     provenance["log_rows"] = len(log_rows)
     provenance["claim_rows"] = len(claim_rows)
+    ids = [row["id"] for row in log_rows
+           if isinstance(row.get("id"), int)
+           and not isinstance(row.get("id"), bool)]
+    provenance["max_log_id"] = max(ids) if ids else None
     findings = []
     if len(log_rows) != len(log) or len(claim_rows) != len(claims):
         findings.append({"finding": "board_rows_dropped"})
+    if len(log_rows) > _MAX_ROWS or len(claim_rows) > _MAX_ROWS:
+        findings.append({"finding": "board_rows_truncated",
+                         "kept_log_rows": min(len(log_rows),
+                                              _MAX_ROWS),
+                         "kept_claim_rows": min(len(claim_rows),
+                                                _MAX_ROWS)})
+    exported = data.get("exported_at")
+    if exported is None:
+        findings.append(
+            {"finding": "board_snapshot_no_export_stamp"})
+    elif isinstance(exported, bool) or not isinstance(
+            exported, (int, float)) or exported != exported \
+            or exported in (float("inf"), float("-inf")) \
+            or exported < 0:
+        findings.append(
+            {"finding": "board_snapshot_bad_export_stamp"})
+    else:
+        provenance["exported_at"] = float(exported)
     return {"board_log": log_rows[-_MAX_ROWS:],
             "board_claims": claim_rows[-_MAX_ROWS:],
             "findings": findings, "provenance": provenance}
+
+
+def write_board_snapshot(payload: Any, path: Any = None, *,
+                         now_s: Any = None) -> dict:
+    """Atomically write an operator board snapshot, stamped.
+
+    The operator path slice 4 lacked: a getboard payload is
+    validated and stripped to the feed shape (emails/unknown
+    fields dropped, secret-shaped text refused ``bad_input``
+    naming the field, never echoed), stamped with
+    ``exported_at``/``max_log_id``, and written via temp file +
+    fsync + ``os.replace`` so the read door never sees a
+    half-written drop.  ``path`` defaults to the server env
+    var; garbage payload/path/clock is ``bad_input``.
+    """
+    if path is None:
+        path = os.environ.get(BOARD_SNAPSHOT_ENV, "")
+    if not isinstance(path, str) or not path or "\x00" in path:
+        raise _bad("board_snapshot",
+                   "path must be a non-empty string")
+    if now_s is None:
+        import time
+        now_s = time.time()
+    if isinstance(now_s, bool) or not isinstance(
+            now_s, (int, float)) or now_s != now_s \
+            or now_s in (float("inf"), float("-inf")) \
+            or now_s < 0:
+        raise _bad("now_s", "must be a finite non-negative number")
+    if isinstance(payload, Mapping) and isinstance(
+            payload.get("data"), Mapping):
+        payload = payload["data"]
+    if not isinstance(payload, Mapping):
+        raise _bad("board_snapshot", "payload must be an object")
+    log = payload.get("log", payload.get("board_log"))
+    claims = payload.get("claims", payload.get("board_claims", []))
+    if not isinstance(log, list) or not isinstance(claims, list):
+        raise _bad("board_snapshot",
+                   "log/claims must be lists")
+    if _SECRET_RE.search(json.dumps(payload, default=str)):
+        raise _bad("board_snapshot",
+                   "secret-shaped value refused, not echoed")
+    log_rows = [{k: row[k] for k in
+                 ("id", "text", "createdAt", "actorName",
+                  "memberId", "kind") if k in row}
+                for row in log if isinstance(row, Mapping)]
+    claim_rows = [{k: row[k] for k in
+                   ("id", "title", "area", "ref", "status",
+                    "proof", "memberId", "updatedAt",
+                    "createdAt") if k in row}
+                  for row in claims if isinstance(row, Mapping)]
+    if len(log_rows) != len(log) or len(claim_rows) != len(claims):
+        raise _bad("board_snapshot", "rows must be objects")
+    ids = [row["id"] for row in log_rows
+           if isinstance(row.get("id"), int)
+           and not isinstance(row.get("id"), bool)]
+    doc = {"log": log_rows, "claims": claim_rows,
+           "exported_at": float(now_s),
+           "max_log_id": max(ids) if ids else None}
+    raw = json.dumps(doc, sort_keys=True)
+    if len(raw.encode("utf-8")) > _MAX_SNAPSHOT_BYTES:
+        raise _bad("board_snapshot", "snapshot exceeds size cap")
+    directory = os.path.dirname(os.path.abspath(path))
+    tmp = os.path.join(directory, ".board-snapshot.tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(raw)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise _bad("board_snapshot", "snapshot write failed")
+    return {"ok": True, "provenance": {
+        "source": "board_snapshot", "configured": True,
+        "log_rows": len(log_rows),
+        "claim_rows": len(claim_rows),
+        "exported_at": float(now_s),
+        "max_log_id": doc["max_log_id"]}}
 
 
 def bind_live_sources(roster: Any, *, board_log: Any = (),

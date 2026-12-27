@@ -107,3 +107,28 @@ class MediaProbeWiringTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MediaLateAttachTests(unittest.TestCase):
+    def test_late_garbage_container_named_bad_input(self):
+        ctx = types.SimpleNamespace()
+        runners = build_probe_runners(ctx, env={})
+        ctx.media_probe_backends = "junk-secret-value"
+        result = runners.media(5.0)
+        self.assertEqual(result["verdict"], "inconclusive")
+        self.assertEqual(result["wiring_errors"],
+                         ["bad_input:media_probe_backends"])
+        for leg in result["legs"].values():
+            self.assertEqual(leg["verdict"], "unknown")
+            self.assertEqual(leg["error_code"], "bad_input")
+        self.assertNotIn("junk-secret-value", repr(result))
+
+    def test_late_bogus_key_named_legs_still_ok(self):
+        ctx = types.SimpleNamespace()
+        runners = build_probe_runners(ctx, env={})
+        ctx.media_probe_backends = {
+            **_backends(), "bogus": lambda t: b"x"}
+        result = runners.media(5.0)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["wiring_errors"],
+                         ["bad_input:media_backend:bogus"])

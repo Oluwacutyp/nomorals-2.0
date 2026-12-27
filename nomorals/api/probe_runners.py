@@ -1088,11 +1088,23 @@ def _media_runner(context: Any, config: ProbeRunnerConfig, *,
     def run(timeout_s: float) -> dict[str, Any]:
         from .media_probe import run_media_probe
 
-        backends, _errors = _media_backends(context, injected)
+        backends, errors = _media_backends(context, injected)
         sha = ("" if config.media_sha256_error
                else config.media_download_sha256.lower())
         result = run_media_probe(
             backends, timeout_s, download_sha256=sha)
+        if errors:
+            # Per-call attachment garbage is named, never
+            # discarded: a late-attached junk container reads
+            # bad_input on unwired legs (not backend_not_wired),
+            # and every wiring error code rides the result.
+            # Codes only — values never echoed; unknown legs
+            # stay unknown, overall never mints.
+            result["wiring_errors"] = list(errors)
+            if "bad_input:media_probe_backends" in errors:
+                for leg in result["legs"].values():
+                    if leg.get("error_code") == "backend_not_wired":
+                        leg["error_code"] = "bad_input"
         if config.media_sha256_error:
             result["legs"]["download"] = {
                 "verdict": "unknown", "bytes": 0, "sha256": "",

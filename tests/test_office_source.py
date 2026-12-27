@@ -149,3 +149,41 @@ def test_live_action_end_to_end(tmp_path, monkeypatch):
     # Sender spoof through HTTP params refused by name.
     out = office_query({"action": "live", "sender": "merlin"})
     assert out["ok"] is False and "sender" in out["error"]
+
+
+def test_snapshot_truncation_and_stamp_named(tmp_path):
+    from nomorals.agents.office_source import write_board_snapshot
+    rows = [{"id": i, "text": "striker CLAIM x",
+             "createdAt": NOW} for i in range(600)]
+    snap = tmp_path / "board.json"
+    snap.write_text(json.dumps({"log": rows, "claims": []}))
+    out = load_board_snapshot(str(snap))
+    assert len(out["board_log"]) == 512
+    assert out["provenance"]["log_rows"] == 600
+    assert out["provenance"]["max_log_id"] == 599
+    names = [f["finding"] for f in out["findings"]]
+    assert "board_rows_truncated" in names
+    assert "board_snapshot_no_export_stamp" in names
+    # Atomic stamped writer round-trips; emails stripped.
+    written = write_board_snapshot(
+        {"data": {"log": [dict(LOG[0], updatedBy="a@example.com")],
+                  "claims": []}},
+        str(snap), now_s=NOW)
+    assert written["provenance"]["exported_at"] == NOW
+    assert written["provenance"]["max_log_id"] == 660
+    out = load_board_snapshot(str(snap))
+    assert out["findings"] == []
+    assert out["provenance"]["exported_at"] == NOW
+    assert "example.com" not in json.dumps(out)
+    # Garbage refused by field, secret never echoed/written.
+    for payload, kw in (
+            ({"log": [{"id": 1, "text": "token=abc123"}]}, {}),
+            ({"log": "junk"}, {}), ({"log": []}, {"now_s": "x"})):
+        try:
+            write_board_snapshot(payload, str(snap), **kw)
+        except OfficeTruthError as exc:
+            assert exc.code == "bad_input"
+            assert "abc123" not in exc.message
+        else:
+            raise AssertionError("garbage snapshot accepted")
+    assert load_board_snapshot(str(snap))["findings"] == []
