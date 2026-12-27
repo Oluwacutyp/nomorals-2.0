@@ -1262,6 +1262,174 @@ class LivingEconomyBenchmarkTests(unittest.TestCase):
         # 500k deposit - 250k founding cost, no loot added.
         self.assertEqual(alpha["treasury_ngn"], 250_000)
 
+    # ---- SUP-FLJX qty above cap, empty slots -> fill button
+    def _seed_tickets(self, n):
+        state = json.loads(Path(self.store).read_text())
+        key = list(state["players"])[0]
+        state["players"][key]["tickets"] = n
+        Path(self.store).write_text(json.dumps(state))
+
+    def test_fill_slots_above_order_cap_no_retype(self):
+        self.run_("join", player="Anu")
+        over = septorch_query("quick_buy", player="Anu",
+                             item="rice-bag", qty=80,
+                             store_path=self.store,
+                             fetcher=fake_fetch)
+        self.assertFalse(over["ok"])
+        self.assertEqual(over["error_kind"], "qty_above_cap")
+        self.assertEqual(over["requested_qty"], 80)
+        self.assertEqual(over["executed_qty"], 0)
+        self.assertEqual(over["empty_slots"], 500)
+        self.assertFalse(over["max_reached"])
+        self.assertEqual(over["fill_qty"], 50)
+        self.assertIn("not reached", over["error"])
+        bal = self.run_("balance", player="Anu")
+        self.assertEqual(bal["wallet_ngn"], 1_000_000)
+        self.assertEqual(bal["inventory"], {})
+        fill = over["ux"]["buttons"][0]
+        self.assertIn("Fill x50 toward cap", fill["label"])
+        self.assertEqual(fill["action"], "quick_buy")
+        self.assertEqual(fill["params"]["qty"], 50)
+        self.assertEqual(fill["params"]["amount"],
+                         over["fill_quote"]["total_ngn"])
+        done = self.run_("tap", player="Anu", actor="Anu",
+                         query=json.dumps(fill["payload"]))
+        self.assertTrue(done["executed"], done)
+        self.assertEqual(done["result"]["qty"], 50)
+        self.assertEqual(
+            self.run_("balance", player="Anu")
+            ["inventory"]["rice-bag"], 50)
+        twice = self.run_("tap", player="Anu", actor="Anu",
+                          query=json.dumps(fill["payload"]))
+        self.assertEqual(twice["state"], "already_done")
+        tampered = json.loads(json.dumps(fill["payload"]))
+        tampered["params"]["qty"] = 80
+        bad = self.run_("tap", player="Anu", actor="Anu",
+                        query=json.dumps(tampered))
+        self.assertFalse(bad["ok"])
+        self.assertIn("tampered", bad["error"])
+        # shop_quote above cap offers the same fill, charges 0
+        oq = septorch_query("shop_quote", player="Anu",
+                           item="rice-bag", qty=51,
+                           store_path=self.store,
+                           fetcher=fake_fetch)
+        self.assertFalse(oq["ok"])
+        self.assertEqual(oq["fill_qty"], 50)
+        self.assertIn("Fill x50 toward cap",
+                      oq["ux"]["buttons"][0]["label"])
+        self.assertIn("no retyping",
+                      format_septorch_query(oq))
+
+    def test_fill_slots_holding_cap_and_max_reached(self):
+        self.run_("join", player="Anu")
+        self._seed_tickets(490)
+        q = septorch_query("shop_quote", player="Anu",
+                           item="ticket", qty=30,
+                           store_path=self.store,
+                           fetcher=fake_fetch)
+        self.assertTrue(q["ok"], q)
+        self.assertFalse(q["within_caps"])
+        self.assertEqual(q["empty_slots"], 10)
+        self.assertEqual(q["fill_qty"], 10)
+        self.assertIn("10 empty slots",
+                      format_septorch_query(q))
+        self.assertIn("Fill cap x10",
+                      q["ux"]["buttons"][0]["label"])
+        over = septorch_query("quick_buy", player="Anu",
+                             item="ticket", qty=30,
+                             amount=q["total_ngn"],
+                             store_path=self.store,
+                             fetcher=fake_fetch)
+        self.assertFalse(over["ok"])
+        self.assertEqual(over["executed_qty"], 0)
+        self.assertEqual(over["fill_qty"], 10)
+        self.assertEqual(
+            self.run_("balance", player="Anu")["tickets"], 490)
+        fill = over["ux"]["buttons"][0]
+        done = self.run_("tap", player="Anu", actor="Anu",
+                         query=json.dumps(fill["payload"]))
+        self.assertTrue(done["executed"], done)
+        self.assertEqual(done["result"]["qty"], 10)
+        self.assertEqual(
+            self.run_("balance", player="Anu")["tickets"], 500)
+        # max truly reached: honest, no fill button
+        full = septorch_query("quick_buy", player="Anu",
+                              item="ticket", qty=5,
+                              store_path=self.store,
+                              fetcher=fake_fetch)
+        self.assertFalse(full["ok"])
+        self.assertTrue(full["max_reached"])
+        self.assertEqual(full["empty_slots"], 0)
+        self.assertEqual(full["fill_qty"], 0)
+        self.assertIn("max reached", full["error"])
+        self.assertFalse(any(
+            "Fill" in b["label"]
+            for b in full["ux"]["buttons"]))
+        self.assertIn("Max reached",
+                      format_septorch_query(full))
+
+    def test_fill_slots_group_redacted_stale_slots(self):
+        self.run_("join", player="Anu")
+        self._seed_tickets(495)
+        over = septorch_query("quick_buy", player="Anu",
+                             item="ticket", qty=30,
+                             store_path=self.store,
+                             fetcher=fake_fetch)
+        self.assertEqual(over["fill_qty"], 5)
+        grp = ux_card(over, actor="Anu", scope="group")
+        joined = " ".join(grp["lines"])
+        self.assertNotIn("495", joined)
+        self.assertNotIn("slots", joined)
+        self.assertEqual(grp["buttons"], [])
+        # slots fill meanwhile: stale fill tap refuses whole
+        # with a fresh honest offer, never a silent partial
+        fill = over["ux"]["buttons"][0]
+        self._seed_tickets(499)
+        done = self.run_("tap", player="Anu", actor="Anu",
+                         query=json.dumps(fill["payload"]))
+        res = done.get("result") or done
+        self.assertFalse(res.get("ok"), done)
+        self.assertEqual(
+            self.run_("balance", player="Anu")["tickets"], 499)
+        fresh = self.run_("quick_buy", player="Anu",
+                          item="ticket", qty=5)
+        self.assertEqual(fresh["fill_qty"], 1)
+        self.assertEqual(fresh["empty_slots"], 1)
+        # slots grow after issuance: stale fill refuses whole
+        self._seed_tickets(490)
+        over3 = septorch_query("quick_buy", player="Anu",
+                              item="ticket", qty=30,
+                              store_path=self.store,
+                              fetcher=fake_fetch)
+        fill3 = over3["ux"]["buttons"][0]
+        self.assertIn("Fill cap x10", fill3["label"])
+        self._seed_tickets(480)
+        stale = self.run_("tap", player="Anu", actor="Anu",
+                          query=json.dumps(fill3["payload"]))
+        sres = stale.get("result") or stale
+        self.assertFalse(sres.get("ok"), stale)
+        self.assertEqual(sres.get("error_kind"),
+                         "stale_slots")
+        self.assertEqual(sres.get("fill_qty"), 20)
+        self.assertEqual(
+            self.run_("balance", player="Anu")["tickets"], 480)
+        # order cap enforced at execution, genuine quote or not
+        oq2 = self.run_("shop_quote", player="Anu",
+                        item="private-jet", qty=50)
+        self.assertGreater(oq2["total_ngn"], 50_000_000)
+        oc = self.run_("quick_buy", player="Anu",
+                       item="private-jet", qty=50,
+                       amount=oq2["total_ngn"])
+        self.assertFalse(oc["ok"])
+        self.assertEqual(oc["error_kind"], "order_cap")
+        self.assertEqual(oc["executed_qty"], 0)
+        # non-repeatable above cap: no fill offer
+        nr = self.run_("quick_buy", player="Anu",
+                       item="bunker", qty=80)
+        self.assertFalse(nr["ok"])
+        self.assertEqual(nr.get("fill_qty"), 0)
+
+
 if __name__ == "__main__":
     unittest.main()
 

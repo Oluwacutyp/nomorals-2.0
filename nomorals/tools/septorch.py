@@ -987,7 +987,7 @@ UX_CARD_MAX_LINES = 12
 _UX_PARAM_KEYS = frozenset({
     "player", "target", "symbol", "amount", "qty", "leverage",
     "item", "country", "query", "page", "limit", "kind",
-    "symbols", "clan", "hours", "sort"})
+    "symbols", "clan", "hours", "sort", "fill_slots"})
 _UX_PRIVATE_ACTIONS = frozenset({
     "balance", "state", "history", "portfolio", "positions",
     "tickets", "ranked", "depot", "assassinate", "settings",
@@ -1108,6 +1108,14 @@ def ux_card(out: dict[str, Any], *, surface: str = "whatsapp",
     who = actor or str(out.get("player") or "")
     # Group surface: private detail never renders; DM pointer only.
     if scope == "group" and action in (
+            "quick_buy", "shop_quote") and not ok and \
+            out.get("fill_qty") is not None:
+        # Empty-slot counts are private inventory detail.
+        lines = ["\U0001f512 Private \u2014 sent to your DM, "
+                 "not shown in the group."]
+        state = "failed"
+        specs = []
+    elif scope == "group" and action in (
             "quick_buy", "shop_quote") and ok:
         # Group sees item xN + total + state only; wallet,
         # held counts and affordability stay in DM.
@@ -1166,18 +1174,37 @@ def ux_card(out: dict[str, Any], *, surface: str = "whatsapp",
                 specs = specs + list(_UX_NEXT.get("shop", []))
             if action == "shop_quote" and out.get("item"):
                 unit = int(out.get("unit_price_ngn") or 0)
-                specs = [(
-                    f"Confirm x{out.get('qty', 1)} "
-                    f"₦{int(out.get('total_ngn') or 0):,}",
-                    "quick_buy",
-                    {"item": out["item"],
-                     "qty": int(out.get("qty") or 1),
-                     "amount": int(out.get("total_ngn")
-                                   or 0)})] + [
-                    (f"x{n} ₦{unit * n:,}", "shop_quote",
-                     {"item": out["item"], "qty": n})
-                    for n in BULK_QTY_BUTTONS
-                    if n != out.get("qty")] + specs
+                fill = int(out.get("fill_qty") or 0)
+                if not out.get("within_caps", True) and \
+                        0 < fill < int(out.get("qty") or 0):
+                    specs = [(
+                        f"Fill cap x{fill} "
+                        f"\u20a6{unit * fill:,} "
+                        f"({out.get('empty_slots')} slots)",
+                        "quick_buy",
+                        {"item": out["item"], "qty": fill,
+                         "amount": unit * fill,
+                         "fill_slots": int(
+                             out.get("empty_slots")
+                             or fill)})] + [
+                        (f"x{n} \u20a6{unit * n:,}",
+                         "shop_quote",
+                         {"item": out["item"], "qty": n})
+                        for n in BULK_QTY_BUTTONS
+                        if n != out.get("qty")] + specs
+                else:
+                    specs = [(
+                        f"Confirm x{out.get('qty', 1)} "
+                        f"₦{int(out.get('total_ngn') or 0):,}",
+                        "quick_buy",
+                        {"item": out["item"],
+                         "qty": int(out.get("qty") or 1),
+                         "amount": int(out.get("total_ngn")
+                                       or 0)})] + [
+                        (f"x{n} ₦{unit * n:,}", "shop_quote",
+                         {"item": out["item"], "qty": n})
+                        for n in BULK_QTY_BUTTONS
+                        if n != out.get("qty")] + specs
             if action == "shops":
                 specs = [(f"{r['name']} ({r['items']})",
                           "browse", {"kind": r["shop"]})
@@ -1221,6 +1248,32 @@ def ux_card(out: dict[str, Any], *, surface: str = "whatsapp",
                 str(out.get("error_kind") or ""),
                 [("Help", "help", {}),
                  ("Balance", "balance", {})]))
+            fq = out.get("fill_quote") or {}
+            if out.get("error_kind") == "qty_above_cap" and \
+                    int(out.get("fill_qty") or 0) > 0 and fq:
+                # One tap fills the empty slots at the quoted
+                # total — no retyping the quantity. Unaffordable
+                # or over order cap routes to the quote card,
+                # never a charge the card did not show.
+                fill = int(out["fill_qty"])
+                total = int(fq.get("total_ngn") or 0)
+                empty = int(out.get("empty_slots") or fill)
+                label = (f"Fill cap x{fill}" if fill >= empty
+                         else f"Fill x{fill} toward cap "
+                              f"({empty - fill} slots remain)")
+                if fq.get("affordable") is False or \
+                        total > MAX_ORDER_NGN:
+                    specs = [(f"{label} quote "
+                              f"\u20a6{total:,}",
+                              "shop_quote",
+                              {"item": out["item"],
+                               "qty": fill})] + specs
+                else:
+                    specs = [(f"{label} \u20a6{total:,}",
+                              "quick_buy",
+                              {"item": out["item"],
+                               "qty": fill, "amount": total,
+                               "fill_slots": empty})] + specs
     prefs = _settings_of({"settings": settings}
                          if isinstance(settings, dict) else {})
     cap = UX_SURFACES[surface] if prefs["ux_buttons"] else 0
@@ -2326,9 +2379,13 @@ def _bulk_qty(qty: Any) -> int | dict[str, Any]:
     if qty < 1:
         return _err("bad_input", "quantity must be at least 1")
     if qty > MAX_BULK_QTY:
-        return _err("refused",
-                    f"bulk cap {MAX_BULK_QTY} per order — "
-                    "refused, not clamped")
+        return {**_err("qty_above_cap",
+                       f"bulk cap {MAX_BULK_QTY} per order — "
+                       "refused whole, not clamped, "
+                       "nothing charged"),
+                "requested_qty": qty,
+                "max_qty_per_order": MAX_BULK_QTY,
+                "executed_qty": 0}
     return qty
 
 
@@ -2369,8 +2426,60 @@ def _shop_quote(state: dict[str, Any], slug: str, qty: int,
         "within_caps": qty <= MAX_BULK_QTY
         and held + qty <= MAX_INVENTORY_PER_ITEM
         and total <= MAX_ORDER_NGN,
+        "empty_slots": max(0, MAX_INVENTORY_PER_ITEM - held),
+        "max_reached": held >= MAX_INVENTORY_PER_ITEM,
+        "fill_qty": min(MAX_BULK_QTY,
+                        max(0, MAX_INVENTORY_PER_ITEM - held)),
         "atomic": True, "partial_fill": False,
         "real_money": False}
+
+
+def _fill_slots(state, slug, requested, player_key=""):
+    """SUP-FLJX: quantity above a cap while empty slots remain is
+    NOT max reached. Refuse whole (executed 0, never a silent
+    partial/clamp) but hand back the honest fill: empty slots,
+    fill_qty = min(per-order cap, empty slots) and its total
+    quote, so one tap fills without retyping the quantity.
+    Max truly reached (0 slots) gets no fill button."""
+    probe = _shop_quote(state, slug, 1, player_key)
+    empty = probe["empty_slots"]
+    fill = probe["fill_qty"] if slug not in _NON_REPEATABLE else 0
+    out = {"item": slug, "requested_qty": requested,
+           "executed_qty": 0, "held_now": probe["held_now"],
+           "empty_slots": empty, "fill_qty": fill,
+           "max_reached": empty == 0,
+           "caps": probe["caps"], "atomic": True,
+           "partial_fill": False}
+    if fill > 0:
+        out["fill_quote"] = _shop_quote(state, slug, fill,
+                                        player_key)
+    return out
+
+
+def _qty_cap_err(state, slug, requested, player_key, action):
+    """Above-cap refusal enriched with the fill-slots offer."""
+    slots = _fill_slots(state, slug, requested, player_key)
+    if slots["max_reached"]:
+        msg = (f"{slug} max reached: hold "
+               f"{slots['held_now']}/"
+               f"{MAX_INVENTORY_PER_ITEM}, 0 empty slots — "
+               f"x{requested} refused whole, nothing charged")
+    elif slots["fill_qty"] > 0:
+        fq = slots["fill_quote"]
+        msg = (f"x{requested} is above the cap (bulk cap "
+               f"{MAX_BULK_QTY} per order, inventory cap "
+               f"{MAX_INVENTORY_PER_ITEM} per item), but max "
+               f"is not reached: {slots['empty_slots']} "
+               f"empty slots (hold {slots['held_now']}/"
+               f"{MAX_INVENTORY_PER_ITEM}) — tap Fill "
+               f"x{slots['fill_qty']} \u20a6{fq['total_ngn']:,} "
+               "to fill the slots, no retyping; refused "
+               "whole for now, nothing charged")
+    else:
+        msg = (f"x{requested} refused whole — {slug} is not "
+               "quantity-repeatable; nothing charged")
+    return {**_err("qty_above_cap", msg), "action": action,
+            **slots}
 
 
 def _shop_price(state: dict[str, Any], slug: str) -> int:
@@ -2387,6 +2496,7 @@ def septorch(action: str = "status", *, player: str = "",
              query: str = "", page: Any = 1, limit: Any = 20,
              kind: str = "", symbols: Any = "", clan: str = "",
              hours: Any = 24, setting: str = "",
+             fill_slots: Any = 0,
              value: Any = None, sort: str = "name",
              store_path: str = "", fetcher: Any = None,
              **_kw: Any) -> dict[str, Any]:
@@ -2769,9 +2879,11 @@ def septorch(action: str = "status", *, player: str = "",
                         f"unknown shop item {slug!r} — "
                         "search action=shop")
         qty_n = _bulk_qty(qty)
-        if isinstance(qty_n, dict):
+        if isinstance(qty_n, dict) and \
+                qty_n.get("error_kind") != "qty_above_cap":
             return qty_n
-        if slug in _NON_REPEATABLE and qty_n > 1:
+        if isinstance(qty_n, int) and \
+                slug in _NON_REPEATABLE and qty_n > 1:
             return _err("refused",
                         f"{slug} is not quantity-repeatable "
                         "(state effect, one at a time) — "
@@ -2787,6 +2899,10 @@ def septorch(action: str = "status", *, player: str = "",
                 return _err("not_joined",
                             f"{player} has not joined — "
                             "action=join first")
+            if isinstance(qty_n, dict):
+                return _qty_cap_err(
+                    state, slug, qty_n["requested_qty"],
+                    pkey, "shop_quote")
             q = _shop_quote(state, slug, qty_n, pkey)
         return {"ok": True, "action": action, **q,
                 "confirm": "quick_buy item=" + slug
@@ -3155,6 +3271,10 @@ def septorch(action: str = "status", *, player: str = "",
                             f"{', '.join(sorted(SHOP))}")
             qty_n = _bulk_qty(qty)
             if isinstance(qty_n, dict):
+                if qty_n.get("error_kind") == "qty_above_cap":
+                    return _qty_cap_err(
+                        state, slug, qty_n["requested_qty"],
+                        key, "quick_buy")
                 return qty_n
             if slug in _NON_REPEATABLE and qty_n > 1:
                 return _err("refused",
@@ -3193,13 +3313,27 @@ def septorch(action: str = "status", *, player: str = "",
             # SUP-7Q84 quantity bulk buy: validate EVERYTHING
             # before spending — atomic, no silent partial fill.
             quote_q = _shop_quote(state, slug, qty_n, key)
+            if fill_slots:
+                # Fill tap: slots must be exactly as issued —
+                # shrunk or grown slots refuse stale whole with
+                # a fresh offer, never a silent partial/bump.
+                if isinstance(fill_slots, bool) or not                         isinstance(fill_slots, (int, float))                         or int(fill_slots) !=                         quote_q["empty_slots"] or qty_n !=                         quote_q["fill_qty"]:
+                    return {**_qty_cap_err(
+                        state, slug, qty_n, key, "quick_buy"),
+                        "error_kind": "stale_slots"}
+            if quote_q["total_ngn"] > MAX_ORDER_NGN:
+                return {**_err(
+                    "order_cap",
+                    f"order cap {MAX_ORDER_NGN:,} NGN — "
+                    f"x{qty_n} total "
+                    f"{quote_q['total_ngn']:,} refused whole, "
+                    "nothing charged"),
+                    "action": "quick_buy", "item": slug,
+                    "requested_qty": qty_n, "executed_qty": 0,
+                    "fresh_quote": quote_q}
             if quote_q["held_after"] > MAX_INVENTORY_PER_ITEM:
-                return _err("refused",
-                            f"inventory cap "
-                            f"{MAX_INVENTORY_PER_ITEM} per "
-                            f"item: hold {quote_q['held_now']}, "
-                            f"x{qty_n} would exceed — "
-                            "refused whole, nothing charged")
+                return _qty_cap_err(state, slug, qty_n, key,
+                                    "quick_buy")
             if qty_n > 1 and not amount:
                 return {**_err(
                     "quote_required",
@@ -4719,6 +4853,17 @@ def septorch_query(action: str = "status", **kw: Any) -> dict[str, Any]:
 def format_septorch_query(out: dict[str, Any]) -> str:
     """WhatsApp/Telegram plain words, same rendering both surfaces."""
     if not out.get("ok"):
+        if out.get("error_kind") == "qty_above_cap":
+            fq = out.get("fill_quote") or {}
+            if int(out.get("fill_qty") or 0) > 0 and fq:
+                return (f"❌ {out.get('error')}\n"
+                        f"↪ Tap Fill x{out['fill_qty']} "
+                        f"₦{int(fq['total_ngn']):,} — fills "
+                        "the empty slots, no retyping quantity.")
+            if out.get("max_reached"):
+                return (f"❌ {out.get('error')}\n"
+                        "↪ Max reached — use or sell some "
+                        "first, then buy again.")
         nxt = {"not_joined": "Tap Join, or say 'join septorch'.",
                "insufficient": "Check balance, or pick a smaller "
                                "amount.",
@@ -4764,6 +4909,15 @@ def format_septorch_query(out: dict[str, Any]) -> str:
                 f"{out['held_after']} "
                 f"(cap {out['caps']['max_inventory_per_item']}, "
                 f"max x{out['caps']['max_qty_per_order']}/order)"
+                + (f"\n{out['empty_slots']} empty slots"
+                   + (" — max not reached, tap Fill "
+                      f"x{out['fill_qty']} instead of "
+                      "retyping"
+                      if not out.get("within_caps", True)
+                      and 0 < int(out.get("fill_qty") or 0)
+                      < int(out.get("qty") or 0) else "")
+                   if out.get("empty_slots") is not None
+                   else "")
                 + ("\n⚠ wallet short of the total"
                    if out.get("affordable") is False else "")
                 + "\nTap Confirm — whole order or nothing, "
