@@ -160,7 +160,10 @@ from __future__ import annotations
 #: (anu/expansion-audit-escalation c436cb97):
 #: + expansion_planner tool, declared needs_brain=False,
 #: graph dimensions author-declared.
-TOOL_CENSUS = 1220
+#: 1221 after hot_patch (Devon hot-patch support
+#: AI, declared needs_brain=False, graph author-declared;
+#: direct-main).
+TOOL_CENSUS = 1221
 
 #: Tools whose derived needs-brain flag is set, same registry.
 #: Slice 42 fixed the voice_status derivation (it used to raise
@@ -227,7 +230,7 @@ NEEDS_BRAIN_DECLARED_TRUE = 26
 #: ceiling unchanged (1209 - 26 - 34 = 1149).
 #: Expansion planner: +1 declared-False (34 -> 35), undeclared
 #: ceiling unchanged (1210 - 26 - 35 = 1149).
-NEEDS_BRAIN_DECLARED_FALSE = 43
+NEEDS_BRAIN_DECLARED_FALSE = 44
 NEEDS_BRAIN_DERIVED_TRUE_CEILING = 58
 NEEDS_BRAIN_UNDECLARED_CEILING = 1151
 
@@ -307,12 +310,12 @@ NEEDS_BRAIN_UNDECLARED_CEILING = 1151
 #: dimension, each declared count +1 (idempotency 34 -> 35),
 #: unknown ceilings unchanged.
 GRAPH_DECLARED = {
-    "inputs": 21,
-    "outputs": 24,
-    "cost": 24,
-    "latency": 24,
-    "idempotency": 37,
-    "surfaces": 21,
+    "inputs": 22,
+    "outputs": 25,
+    "cost": 25,
+    "latency": 25,
+    "idempotency": 38,
+    "surfaces": 22,
 }
 GRAPH_UNKNOWN_CEILING = {
     "inputs": 129,

@@ -4198,6 +4198,7 @@ class ToolRegistry:
             "self_evolving_dev",  # gap discovery/experiments/proposals/evaluator/learned memory, manual merge only
             "septorch",  # Septorch WhatsApp economy game: NGN wallet/bank/safe, markets 5x, nuke/insurance/bunker/ICU, land
             "devon_canary",  # Hack-mas judge-sabotage canary: tamper catch, vault self-repair, reexecute, chained receipts + latency
+            "hot_patch",  # Devon hot-patch support AI: ticket->diagnose->gate (high-radius never)->test/shadow/canary->live reload no restart->health->promote/auto-rollback->tag user
             "devon_agent",  # Devon herself personal agent: chat, owner memory, daily life, GitHub via Sprites connector, living on Sprite
             "verification_fabric",  # contract/property/fuzz/mutation proof harness over registry tools
             "team_os",  # agent society: claims/heartbeat/roles/debate/merge-train/successor lanes

@@ -390,6 +390,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/septorch", "devon_septorch"),
     ("GET", "/v1/devon/devon-canary", "devon_canary"),
     ("POST", "/v1/devon/devon-canary", "devon_canary"),
+    ("GET", "/v1/devon/hot-patch", "devon_hot_patch"),
+    ("POST", "/v1/devon/hot-patch", "devon_hot_patch"),
     ("GET", "/v1/devon/agent", "devon_agent"),
     ("POST", "/v1/devon/agent", "devon_agent"),
     ("GET", "/v1/devon/verify-fabric", "devon_verify_fabric"),
@@ -854,6 +856,7 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/plain-word": "Plain-word intent compiler (JSON {action, text, surface, max_candidates, answers})",
     "GET /v1/devon/team-os": "Team OS pure reads only: snapshot/train/verify/members/lanes/decisions (?action=snapshot|train|verify; reads sweep nothing, generate nothing and save nothing — the writing status board is POST-only)",
     "POST /v1/devon/team-os": "Team OS mutations + writing status board (JSON {action, member, actor, lane, title, department, departments, files, blocker_kind, detail, evidence, reason, to, decision, proposal, stance, argument, outcome, ref, depends_on, ttl_seconds, override, query}; member required, register update actor required, lane owner unless override=true recorded, blocked/landed lanes emit successor lanes)",
+    "GET /v1/devon/hot-patch": "Devon hot-patch reads: status/diagnose/gate/test/shadow/canary/health/receipts/verify_chain/benchmark (?action=status; high-radius never hot-patches)",
     "GET /v1/devon/devon-canary": "Devon canary status/verify/receipts/verify_chain/latency reads (?action=verify&name=judge-artifact; tamper catch by hash, chained receipts)",
     "GET /v1/devon/agent": "Devon herself reads: status/help/tools/sprite/recall/daily/tasks/profile/verify/measure/connectors/github_issues (?action=recall&owner=<user>&include_superseded=true for history; recall current-only default, measure fixture canary P/R gating never authorized, owner memory scope-aware, GitHub public/connector labelled)",
     "POST /v1/devon/agent": "Devon herself chat/remember/forget/task/remind/onboard/learn/connector_set/github writes POST-only (JSON {action, owner, text, query, scope, repo, title, body, number, confirm, due_in_hours, op_id, supersedes, include_superseded, field, connector, account, present}; each user learned never hardcoded, per-user namespace+connectors, credential never accepted; remember supersedes=<id> same owner+scope single successor, github writes owner+confirm+connector or refused named, secrets refused no echo)",
@@ -7688,6 +7691,43 @@ class DevonEndpoints:
                       "refused": 403}.get(str(out.get("error_kind")), 502)
             raise HttpError(status, str(out.get("error_kind")),
                             str(out.get("error") or "canary failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_hot_patch(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools.hot_patch import (
+            hot_patch_is_write, hot_patch_query)
+        params = dict(request.query)
+        is_post = request.handler.command == "POST"
+        if is_post:
+            params.update(request.json())
+        action = str(params.get("action") or "status").strip()
+        if not is_post and hot_patch_is_write(action):
+            raise HttpError(405, "method_not_allowed",
+                            f"hot_patch {action} is POST-only")
+        patch = params.get("patch")
+        if patch is not None and not isinstance(patch, list):
+            raise HttpError(400, "bad_input",
+                            "patch must be a list of ops")
+        req = params.get("requirement")
+        if req is not None and not isinstance(req, dict):
+            raise HttpError(400, "bad_input",
+                            "requirement must be an object")
+        out = hot_patch_query(
+            action=action, user=str(params.get("user") or ""),
+            organ=str(params.get("organ") or ""),
+            ticket_id=str(params.get("ticket_id") or ""),
+            symptom=str(params.get("symptom") or ""),
+            scope=str(params.get("scope") or "dm"),
+            patch=patch, requirement=req,
+            op_id=str(params.get("op_id") or ""),
+            confirm=params.get("confirm", False))
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403, "conflict": 409}.get(
+                          str(out.get("error_kind")), 502)
+            raise HttpError(status, str(out.get("error_kind")),
+                            str(out.get("error")
+                                or "hot_patch failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_agent(self, request: Request) -> tuple[int, str, bytes]:
