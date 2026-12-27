@@ -868,6 +868,7 @@ class WhatsAppAdapter(ChatAdapter):
     by default, or the Node bridge/whatsapp-bridge.mjs)."""
 
     name = "whatsapp"
+    supports_lid_mapping = True
     supported_kinds = (ChatKind.DM, ChatKind.GROUP, ChatKind.CHANNEL)
 
     def __init__(

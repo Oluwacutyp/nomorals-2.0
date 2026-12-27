@@ -63,18 +63,21 @@ def test_member_typed_never_absorbs_or_resolves(tmp_path):
     store2.register(
         "telegram", "111", phone="+" + PHONE,
         phone_provenance="explicit_contact_share")
+    claim = store2.find("telegram", "111")
     assert claim.identities[0].phone_source == \
         "explicit_contact_share"
     assert store2.find_by_phone(
         "+" + PHONE).person_id == claim.person_id
     store2.register("telegram", "111", phone="+" + PHONE)
+    claim = store2.find("telegram", "111")
     assert claim.identities[0].phone_source == \
         "explicit_contact_share"
     # different number never overwrites on upgrade door
     store2.register(
         "telegram", "111", phone="+2348099999999",
         phone_provenance="explicit_operator_asserted")
-    assert claim.identities[0].phone == PHONE
+    assert store2.find(
+        "telegram", "111").identities[0].phone == PHONE
 
 
 def test_member_typed_claim_kept_on_load_forged_scrubbed(

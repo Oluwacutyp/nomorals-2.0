@@ -39,7 +39,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import secrets
 import threading
 from typing import Any
 
@@ -155,6 +157,202 @@ _PLATFORM_ALIASES = {
     "wa": "whatsapp", "whatsapp": "whatsapp",
     "baileys": "whatsapp",
 }
+
+
+# ── separated phone-HMAC salt ────────────────────────────────
+# A salt persisted beside the HMACs it keys is a dictionary
+# oracle if that one file/DB leaks (phone space is small).
+# Resolution: env var > 0600 salt file beside (not inside)
+# the store > legacy co-located value migrated into the
+# salt file.  The store itself keeps only a fingerprint,
+# checked on boot: salt-file loss / env disappearance with
+# existing HMACs alarms by name instead of minting fresh
+# silently.  Legacy salts differing from the primary are
+# persisted verify-only in ``<salt_path>.legacy`` so
+# dual-verify survives boots; callers strip the co-located
+# copy ONLY when ``strip_legacy_ok``.
+
+def salt_fingerprint(salt: str) -> str:
+    return hashlib.sha256(
+        f"phone-salt-fp:{salt}".encode()).hexdigest()[:16]
+
+
+def _valid_salt(value: str) -> bool:
+    return bool(re.fullmatch(r"[0-9a-f]{32,128}", value or ""))
+
+
+def _read_salt_file(path: str) -> str:
+    try:
+        fd = os.open(path, os.O_RDONLY
+                     | getattr(os, "O_NOFOLLOW", 0))
+    except OSError:
+        return ""
+    try:
+        os.fchmod(fd, 0o600)
+        raw = os.read(fd, 256)
+    except OSError:
+        return ""
+    finally:
+        os.close(fd)
+    try:
+        value = raw.decode("utf-8").strip()
+    except UnicodeDecodeError:
+        return ""
+    return value if _valid_salt(value) else ""
+
+
+def _read_legacy_salts(path: str) -> list:
+    try:
+        fd = os.open(path, os.O_RDONLY
+                     | getattr(os, "O_NOFOLLOW", 0))
+    except OSError:
+        return []
+    try:
+        os.fchmod(fd, 0o600)
+        raw = os.read(fd, 4096)
+    except OSError:
+        return []
+    finally:
+        os.close(fd)
+    try:
+        lines = raw.decode("utf-8").splitlines()
+    except UnicodeDecodeError:
+        return []
+    return [v.strip() for v in lines
+            if _valid_salt(v.strip())]
+
+
+def _write_salt_file(path: str, salt: str) -> tuple:
+    """(ok, winner): race loser adopts the winner's salt."""
+    try:
+        parent = os.path.dirname(path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                     0o600)
+    except FileExistsError:
+        winner = _read_salt_file(path)
+        return (bool(winner), winner)
+    except OSError:
+        return (False, "")
+    try:
+        data = (salt + "\n").encode()
+        while data:
+            data = data[os.write(fd, data):]
+        os.fsync(fd)
+    except OSError:
+        return (False, "")
+    finally:
+        os.close(fd)
+    try:
+        dfd = os.open(parent or ".", os.O_RDONLY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    except OSError:
+        pass
+    return (True, salt)
+
+
+def _persist_legacy_salts(path: str, salts: list) -> bool:
+    """Verify-only secondaries in <salt>.legacy, 0600."""
+    want = sorted(set(salts))
+    if not want:
+        return True
+    have = _read_legacy_salts(path)
+    if set(want) <= set(have):
+        return True
+    merged = sorted(set(have) | set(want))
+    tmp = path + ".tmp"
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+                     | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+            data = ("\n".join(merged) + "\n").encode()
+            while data:
+                data = data[os.write(fd, data):]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, path)
+        return set(want) <= set(_read_legacy_salts(path))
+    except OSError:
+        return False
+
+
+def resolve_separated_salt(*, env_name: str, salt_path: str,
+                           legacy_salt: str = "",
+                           expected_fingerprint: str = ""
+                           ) -> dict:
+    """Resolve a phone-HMAC salt OUTSIDE its store.
+
+    Returns {salt, source, legacy_salts, fingerprint,
+    strip_legacy_ok, fingerprint_mismatch}.  ``legacy_salts``
+    are verify-only secondaries (identity dual-verifies;
+    registry lookups cannot, so that caller keeps a prior
+    salt primary itself).  ``strip_legacy_ok`` is the ONLY
+    licence to delete the co-located legacy copy: the value
+    is migrated, equal to the primary, or persisted in the
+    .legacy file.  An invalid env salt raises — silently
+    falling back would lie about the separation.
+    """
+    legacy_raw = str(legacy_salt or "")
+    legacy = legacy_raw if _valid_salt(legacy_raw) else ""
+    legacy_path = salt_path + ".legacy"
+    secondaries = _read_legacy_salts(legacy_path)
+    env = (os.environ.get(env_name) or "").strip()
+    filed = _read_salt_file(salt_path)
+    if env:
+        if not _valid_salt(env):
+            raise ValueError(
+                f"{env_name} must be 32-128 lowercase hex "
+                "characters (generate: secrets.token_hex(32))")
+        primary, source = env, "env"
+    elif filed:
+        primary, source = filed, "salt_file"
+    elif legacy:
+        ok, winner = _write_salt_file(salt_path, legacy)
+        if ok and winner == legacy:
+            primary, source = legacy, "salt_file_migrated"
+        elif ok and winner:
+            primary, source = winner, "salt_file"
+        else:
+            primary, source = legacy, "legacy_colocated"
+    else:
+        fresh = secrets.token_hex(32)
+        ok, winner = _write_salt_file(salt_path, fresh)
+        if ok:
+            primary, source = winner, "salt_file"
+        else:
+            primary, source = fresh, "ephemeral_unpersisted"
+    for cand in (legacy, filed):
+        if cand and cand != primary \
+                and cand not in secondaries:
+            secondaries.append(cand)
+    secondaries = [v for v in secondaries if v != primary]
+    persisted = _persist_legacy_salts(
+        legacy_path, secondaries)
+    if not legacy_raw:
+        strip_ok = True
+    elif not legacy:
+        strip_ok = False  # unknown format: preserve, named
+    elif legacy == primary:
+        strip_ok = source != "legacy_colocated"
+    else:
+        strip_ok = persisted and legacy in secondaries
+    mismatch = bool(
+        expected_fingerprint
+        and expected_fingerprint
+        != salt_fingerprint(primary)
+        and expected_fingerprint not in {
+            salt_fingerprint(v) for v in secondaries})
+    return {"salt": primary, "source": source,
+            "legacy_salts": secondaries,
+            "fingerprint": salt_fingerprint(primary),
+            "strip_legacy_ok": strip_ok,
+            "fingerprint_mismatch": mismatch}
 
 
 def canon_platform(platform: Any) -> str:

@@ -890,16 +890,30 @@ class ChatAdapter(ABC):
         #: (set_lid_mapping_handler).  None = unwired:
         #: mapping events journal and drop, never guess.
         self._lid_mapping_handler: Any = None
+        self._lid_mapping_owner: Any = None
 
-    def set_lid_mapping_handler(self, fn: Any) -> None:
+    #: Type gate for lid-mapping wiring: only adapter
+    #: TYPES that actually speak WhatsApp LID<->PN set
+    #: this (WhatsAppAdapter).  A seat merely NAMED
+    #: whatsapp on another type never gets the door.
+    supports_lid_mapping = False
+
+    def set_lid_mapping_handler(self, fn: Any,
+                                owner: Any = None) -> None:
         """Gateway wiring: fn(event_dict) -> verdict for
         adapter lid-mapping events (WhatsApp LID <-> PN).
         Adapter-internal trust — the gateway only wires
         the WhatsApp seat, and the coordinator fixes the
-        attestor itself."""
+        attestor itself.  ``owner`` is the wiring gateway:
+        only that owner may unwire, so a superseded
+        gateway cannot kill a successor's handler."""
         self._lid_mapping_handler = fn
+        self._lid_mapping_owner = owner if fn else None
 
     def _emit_lid_mapping(self, event: dict[str, Any]) -> None:
+        if getattr(self, "_stopped", None) is not None \
+                and self._stopped.is_set():
+            return
         fn = getattr(self, "_lid_mapping_handler", None)
         if not callable(fn):
             return
@@ -1123,6 +1137,12 @@ class ChatAdapter(ABC):
 
     def stop(self) -> None:
         self._stopped.set()
+        # Clear-on-stop: a stopped adapter must not keep
+        # feeding lid mappings into a gateway that may
+        # have moved on (stale handler = merges from a
+        # dead seat).  Restart re-wires via the gateway.
+        self._lid_mapping_handler = None
+        self._lid_mapping_owner = None
 
     @property
     def stopped(self) -> bool:

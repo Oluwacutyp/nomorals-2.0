@@ -110,7 +110,12 @@ from ..core.cross_stack_bridge import (
     normalize_explicit_phone_provenance
     as _normalize_phone_provenance,
     phone_provenance_tier as _phone_tier,
+    resolve_separated_salt as _resolve_salt,
+    salt_fingerprint as _salt_fp,
     whatsapp_id_kind as _whatsapp_id_kind)
+from ..core.logging_setup import get_logger
+
+_log = get_logger(__name__)
 
 __all__ = [
     "ACTIVITY_KINDS",
@@ -951,16 +956,87 @@ class MemberRegistry:
                     self._db.execute(
                         f"ALTER TABLE {_table} ADD COLUMN"
                         " phone_source TEXT NOT NULL DEFAULT ''")
+            # Phone-HMAC salt SEPARATED from the DB: env
+            # NM_MEMBER_REGISTRY_PHONE_SALT or the 0600
+            # ``<db>.phone-salt`` file; meta keeps only a
+            # fingerprint.  Legacy meta salt migrates to
+            # the file and the row is deleted.  Registry
+            # lookups are hash-equality queries, so a
+            # differing env/file salt CANNOT dual-verify:
+            # legacy stays primary (rotation needs a
+            # re-attestation migration, named) rather than
+            # silently orphaning every stored phone_hmac.
             row = self._db.execute(
                 "SELECT value FROM meta WHERE key='phone_salt'"
             ).fetchone()
-            if row is None:
-                self._salt = secrets.token_hex(32)
+            _legacy = str(row["value"]) if row else ""
+            _fp_row = self._db.execute(
+                "SELECT value FROM meta"
+                " WHERE key='phone_salt_fp'").fetchone()
+            _expected_fp = (str(_fp_row["value"])
+                            if _fp_row else "")
+            try:
+                _resolved = _resolve_salt(
+                    env_name="NM_MEMBER_REGISTRY_PHONE_SALT",
+                    salt_path=str(self._path) + ".phone-salt",
+                    legacy_salt=_legacy,
+                    expected_fingerprint=_expected_fp)
+            except Exception:
+                self._db.close()
+                raise
+            _priors = ([_legacy] if _legacy else []) + [
+                v for v in _resolved["legacy_salts"]
+                if v != _legacy]
+            _prior = next(
+                (v for v in _priors
+                 if v != _resolved["salt"]), "")
+            _has_hmacs = bool(self._db.execute(
+                "SELECT 1 FROM identities"
+                " WHERE phone_hmac<>'' LIMIT 1").fetchone()
+                or self._db.execute(
+                    "SELECT 1 FROM identity_surfaces"
+                    " WHERE phone_hmac<>'' LIMIT 1"
+                ).fetchone())
+            if _prior and _has_hmacs:
+                self._salt = _prior
+                self._salt_source = (
+                    "legacy_primary_rotation_owed")
+                _log.warning(
+                    "registry: env/file phone salt differs "
+                    "from prior; prior stays primary, "
+                    "rotation migration owed")
+            else:
+                # No stored HMACs: rotation adopts cleanly.
+                self._salt = _resolved["salt"]
+                self._salt_source = _resolved["source"]
+                if _legacy and \
+                        _resolved["strip_legacy_ok"]:
+                    self._db.execute(
+                        "DELETE FROM meta"
+                        " WHERE key='phone_salt'")
+            self._salt_fp_mismatch = bool(
+                _expected_fp
+                and _expected_fp != _salt_fp(self._salt)
+                and _has_hmacs)
+            if self._salt_fp_mismatch:
+                _log.error(
+                    "registry: phone salt fingerprint "
+                    "mismatch (salt file lost or env "
+                    "unset?); stored phone_hmac joins may "
+                    "not verify until salt restored")
+            elif not _prior or not _has_hmacs:
                 self._db.execute(
                     "INSERT INTO meta(key, value) VALUES"
-                    "('phone_salt', ?)", (self._salt,))
-            else:
-                self._salt = str(row["value"])
+                    "('phone_salt_fp', ?)"
+                    " ON CONFLICT(key) DO UPDATE"
+                    " SET value=excluded.value",
+                    (_salt_fp(self._salt),))
+            if self._salt_source in (
+                    "legacy_colocated",
+                    "ephemeral_unpersisted"):
+                _log.warning(
+                    "registry: phone salt %s "
+                    "(separation owed)", self._salt_source)
             self._db.commit()
             self._db.execute("BEGIN IMMEDIATE")
             try:

@@ -755,13 +755,24 @@ class ChatGateway:
                 reason = scrub_secrets(str(exc))
                 self.preflight_errors[name] = reason
                 _log.warning("chat preflight failed for %s: %s", name, reason)
+                self._unwire_lid_mapping(adapter)
                 with self._adapters_guard:
                     self.adapters.pop(name, None)
         started: list[str] = []
         for name, adapter in self._snapshot_adapters().items():
             self._wire_lid_mapping(name, adapter)
-            if adapter.start(self._on_inbound):
+            try:
+                _started = adapter.start(self._on_inbound)
+            except Exception:
+                self._unwire_lid_mapping(adapter)
+                raise
+            if _started:
                 started.append(name)
+            elif not (adapter._thread is not None
+                      and adapter._thread.is_alive()):
+                # Already-running False keeps the live
+                # seat wired; only a dead start unwires.
+                self._unwire_lid_mapping(adapter)
         _log.info("chat gateway up: %s (dry_run=%s)", ",".join(started) or "none", self.dry_run)
         return started
 
@@ -832,6 +843,7 @@ class ChatGateway:
             except Exception as exc:  # noqa: BLE001
                 record_failure("gateway.outbox_lanes_stop", exc)
         for adapter in self._snapshot_adapters().values():
+            self._unwire_lid_mapping(adapter)
             try:
                 adapter.stop()
             except Exception as exc:  # noqa: BLE001
@@ -910,7 +922,15 @@ class ChatGateway:
                 reason = scrub_secrets(str(exc))
                 self.preflight_errors[name] = reason
                 self.adapters.pop(name, None)
+                self._unwire_lid_mapping(adapter)
                 return {"ok": False, "error": reason}
+        if not started and not (
+                adapter._thread is not None
+                and adapter._thread.is_alive()):
+            self._unwire_lid_mapping(adapter)
+            with self._adapters_guard:
+                if self.adapters.get(name) is adapter:
+                    self.adapters.pop(name, None)
         if started:
             _log.info("chat platform started on demand: %s", name)
             return {"ok": True, "platform": name}
@@ -925,6 +945,7 @@ class ChatGateway:
             adapter = self.adapters.pop(name, None)
         if adapter is None:
             return {"ok": False, "error": f"{name} is not running"}
+        self._unwire_lid_mapping(adapter)
         try:
             adapter.stop()
         except Exception as exc:  # noqa: BLE001
@@ -1788,10 +1809,29 @@ class ChatGateway:
         if str(name or "").strip().lower() not in (
                 "whatsapp", "baileys", "wa"):
             return
+        # Wire-by-type, not seat name alone: only adapter
+        # types declaring supports_lid_mapping (the
+        # WhatsApp adapter) receive the door.
+        if getattr(type(adapter), "supports_lid_mapping",
+                   False) is not True:
+            return
         setter = getattr(adapter, "set_lid_mapping_handler",
                          None)
         if callable(setter):
-            setter(self.apply_lid_mapping_event)
+            setter(self.apply_lid_mapping_event, owner=self)
+
+    def _unwire_lid_mapping(self, adapter: Any) -> None:
+        # Only the wiring owner unwires.
+        if getattr(adapter, "_lid_mapping_owner",
+                   None) is not self:
+            return
+        setter = getattr(adapter, "set_lid_mapping_handler",
+                         None)
+        if callable(setter):
+            try:
+                setter(None)
+            except Exception:  # noqa: BLE001
+                pass
 
     def _identity_event_guard(
             self, message: ChatMessage) -> str:

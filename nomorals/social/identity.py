@@ -38,7 +38,6 @@ import copy
 import hashlib
 import hmac
 import json
-import secrets
 import threading
 import re
 import time
@@ -52,6 +51,7 @@ from ..core.cross_stack_bridge import (
     normalize_explicit_phone_provenance
     as _normalize_phone_provenance,
     phone_provenance_tier as _phone_tier,
+    resolve_separated_salt as _resolve_salt,
     whatsapp_id_kind,
 )
 from ..core.logging_setup import get_logger
@@ -248,26 +248,70 @@ class PersonIdentityStore:
         self.path = path
         self._people: dict[str, Person] = {}
         self._by_platform: dict[tuple[str, str], str] = {}
-        #: Salt for tier-0 phone-claim HMACs, persisted in
-        #: the JSON root beside the people it protects.
+        #: Salt for tier-0 phone-claim HMACs.  SEPARATED:
+        #: env NM_IDENTITY_PHONE_CLAIM_SALT or the 0600
+        #: ``<path>.claim-salt`` file — never again in the
+        #: JSON beside the claims (one leaked file was a
+        #: dictionary oracle).  Legacy JSON salt migrates
+        #: to the file on load and is stripped on save;
+        #: the JSON keeps only a fingerprint.  A differing
+        #: env/file salt dual-verifies legacy claims.
         self._claim_salt = ""
+        self._claim_salt_legacy: list = []
+        self._claim_salt_source = "unresolved"
+        self._claim_salt_strip_ok = True
+        self._claim_salt_legacy_raw = ""
+        self._claim_salt_fp_mismatch = False
         #: One lock for every mutation + save: adapter
         #: reader threads (lid event, inbound register,
         #: contact attestation) race on the same .tmp
         #: path otherwise.  RLock: bridge -> merge -> save.
         self._lock = threading.RLock()
         self._load()
+        if not self._claim_salt:
+            # No store file yet: resolve env/file salt now
+            # so an invalid env salt fails at boot, not at
+            # first claim.
+            self._resolve_claim_salt("")
 
     # ── tier-0 phone claims (HMAC only, never plaintext) ──
-    def _claim_hmac(self, digits: str) -> str:
+    def _claim_hmac(self, digits: str,
+                    salt: str = "") -> str:
         if not digits:
             return ""
         if not self._claim_salt:
-            self._claim_salt = secrets.token_hex(32)
+            self._resolve_claim_salt("")
         return hmac.new(
-            self._claim_salt.encode(),
+            (salt or self._claim_salt).encode(),
             f"phone-claim:{digits}".encode(),
             hashlib.sha256).hexdigest()
+
+    def _resolve_claim_salt(self, legacy_salt: str,
+                            expected_fp: str = "") -> None:
+        resolved = _resolve_salt(
+            env_name="NM_IDENTITY_PHONE_CLAIM_SALT",
+            salt_path=self.path + ".claim-salt",
+            legacy_salt=legacy_salt,
+            expected_fingerprint=expected_fp)
+        self._claim_salt = resolved["salt"]
+        self._claim_salt_legacy = resolved["legacy_salts"]
+        self._claim_salt_source = resolved["source"]
+        self._claim_salt_strip_ok = \
+            resolved["strip_legacy_ok"]
+        self._claim_salt_legacy_raw = legacy_salt
+        self._claim_salt_fp_mismatch = \
+            resolved["fingerprint_mismatch"]
+        if resolved["source"] in (
+                "legacy_colocated", "ephemeral_unpersisted"):
+            _log.warning(
+                "identity: claim salt %s (separation owed)",
+                resolved["source"])
+        if self._claim_salt_fp_mismatch:
+            _log.error(
+                "identity: claim salt fingerprint mismatch "
+                "(salt file lost or env unset?); existing "
+                "tier-0 claims may not verify, new tier-0 "
+                "claims refused until salt restored")
 
     def _phone_fields(self, digits: str,
                       source: str) -> dict[str, str]:
@@ -280,6 +324,9 @@ class PersonIdentityStore:
         if _phone_tier(source) >= 1:
             return {"phone": digits, "phone_source": source,
                     "phone_claim_hmac": ""}
+        if self._claim_salt_fp_mismatch:
+            raise RuntimeError(
+                "claim_salt_fingerprint_mismatch")
         return {"phone": "", "phone_source": source,
                 "phone_claim_hmac": self._claim_hmac(digits)}
 
@@ -296,8 +343,20 @@ class PersonIdentityStore:
             return False
         if _digits(ident.phone) == digits:
             return True
-        return bool(ident.phone_claim_hmac) and hmac.compare_digest(
-            ident.phone_claim_hmac, self._claim_hmac(digits))
+        if not ident.phone_claim_hmac:
+            return False
+        if hmac.compare_digest(
+                ident.phone_claim_hmac,
+                self._claim_hmac(digits)):
+            return True
+        # Legacy-salt claims dual-verify after an env/file
+        # rotation; the tier>=1 upgrade that follows this
+        # match rewrites the row under the primary salt.
+        return any(
+            hmac.compare_digest(
+                ident.phone_claim_hmac,
+                self._claim_hmac(digits, legacy))
+            for legacy in self._claim_salt_legacy)
 
     # ── persistence ──────────────────────────────────────────────
     def _load(self) -> None:
@@ -308,8 +367,15 @@ class PersonIdentityStore:
             return
         _folded = False
         _salt = str(raw.get("phone_claim_salt") or "")
-        if re.fullmatch(r"[0-9a-f]{32,128}", _salt):
-            self._claim_salt = _salt
+        self._resolve_claim_salt(
+            _salt,
+            str(raw.get("phone_claim_salt_fp") or ""))
+        if _salt and self._claim_salt_strip_ok:
+            # Legacy co-located salt migrated/persisted
+            # elsewhere: strip from disk now, same
+            # discipline as folded plaintext digits.  When
+            # strip is NOT ok the only copy stays put.
+            _folded = True
         for pid, prow in (raw.get("people") or {}).items():
             try:
                 person = Person(
@@ -480,10 +546,21 @@ class PersonIdentityStore:
 
         try:
             os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
+            if not self._claim_salt:
+                self._resolve_claim_salt("")
+            from ..core.cross_stack_bridge import (
+                salt_fingerprint as _salt_fp)
             tmp = self.path + ".tmp"
             with open(tmp, "w", encoding="utf-8") as fh:
                 json.dump(
-                    {"phone_claim_salt": self._claim_salt,
+                    # Fingerprint only — the salt itself
+                    # lives in env / the 0600 salt file.
+                    {"phone_claim_salt_fp": _salt_fp(
+                        self._claim_salt),
+                     **({} if self._claim_salt_strip_ok
+                         or not self._claim_salt_legacy_raw
+                         else {"phone_claim_salt":
+                               self._claim_salt_legacy_raw}),
                      "people": {p: q.to_dict() for p, q in self._people.items()}},
                     fh,
                     ensure_ascii=False,
@@ -498,15 +575,28 @@ class PersonIdentityStore:
     def people(self) -> list[Person]:
         """Snapshot of every person record (backfill /
         integrator door — callers never reach into _people)."""
-        return copy.deepcopy(list(self._people.values()))
+        with self._lock:
+            return copy.deepcopy(
+                list(self._people.values()))
 
-    def find(self, platform: str, platform_id: str) -> Person | None:
+    def _find_live(self, platform: str,
+                   platform_id: str) -> Person | None:
         plat = _canon_platform(platform)
         pid = self._by_platform.get(
             (plat, _canon_surface_id(plat, str(platform_id))))
         return self._people.get(pid) if pid else None
 
-    def find_by_phone(self, phone: str) -> Person | None:
+    def find(self, platform: str,
+             platform_id: str) -> Person | None:
+        """Snapshot copy — mutating the result (identities,
+        links, quarantine, is_owner) never touches the
+        store.  Internal mutation paths use _find_live."""
+        with self._lock:
+            person = self._find_live(platform, platform_id)
+            return copy.deepcopy(person) if person else None
+
+    def _find_by_phone_live(
+            self, phone: str) -> Person | None:
         digits = _lookup_phone(phone)
         if not digits:
             return None
@@ -526,16 +616,23 @@ class PersonIdentityStore:
         # as self instead of first-in-dict winning.
         return owners[0] if len(owners) == 1 else None
 
+    def find_by_phone(self, phone: str) -> Person | None:
+        with self._lock:
+            person = self._find_by_phone_live(phone)
+            return copy.deepcopy(person) if person else None
+
     def owner(self) -> Person | None:
-        for person in self._people.values():
-            if person.is_owner and not person.quarantine:
-                return person
-        return None
+        with self._lock:
+            for person in self._people.values():
+                if person.is_owner and not person.quarantine:
+                    return copy.deepcopy(person)
+            return None
 
     # ── registration ─────────────────────────────────────────────
     def register(self, *args: Any, **kwargs: Any) -> Person:
         with self._lock:
-            return self._register_locked(*args, **kwargs)
+            return copy.deepcopy(
+                self._register_locked(*args, **kwargs))
 
     def _register_locked(
         self,
@@ -554,7 +651,7 @@ class PersonIdentityStore:
         platform = _canon_platform(platform)
         platform_id = _canon_surface_id(
             platform, str(platform_id))
-        existing = self.find(platform, platform_id)
+        existing = self._find_live(platform, platform_id)
         if existing:
             # Provenance upgrade on the SAME surface: a
             # contact-share/operator assertion for the
@@ -649,7 +746,7 @@ class PersonIdentityStore:
                 digits, source = "", ""
         if digits and not is_owner and phone_absorb \
                 and _phone_tier(source) >= 1:
-            linked = self.find_by_phone(digits)
+            linked = self._find_by_phone_live(digits)
             if linked:
                 linked.identities.append(
                     PlatformIdentity(
@@ -722,7 +819,7 @@ class PersonIdentityStore:
         platform = _canon_platform(platform)
         platform_id = _canon_surface_id(
             platform, str(platform_id))
-        owner = self.find(platform, platform_id)
+        owner = self._find_live(platform, platform_id)
         if owner is not None and owner.person_id != person_id:
             # A surface belongs to one person; linking must
             # never silently steal it (merge/bridge instead).
@@ -769,7 +866,7 @@ class PersonIdentityStore:
     def suggest_links(self, platform: str, platform_id: str) -> list[dict[str, Any]]:
         """LOW-confidence suggestions (display-name similarity). Never merge
         automatically — returned for the owner to confirm."""
-        target = self.find(platform, platform_id)
+        target = self._find_live(platform, platform_id)
         if target is None or target.quarantine:
             return []
         suggestions: list[dict[str, Any]] = []
@@ -902,8 +999,8 @@ class PersonIdentityStore:
             if bare != _phone_from_jid(jid):
                 return {"ok": False,
                         "error": "bare_jid_digit_mismatch"}
-        first = self.find("whatsapp", a_id)
-        second = self.find("whatsapp", b_id)
+        first = self._find_live("whatsapp", a_id)
+        second = self._find_live("whatsapp", b_id)
         if (first is not None and first.quarantine) or \
                 (second is not None and second.quarantine):
             # Known-side quarantine outranks unknown: the

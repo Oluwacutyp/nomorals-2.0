@@ -42,6 +42,8 @@ def _gateway(registry, identity_store=None, name="whatsapp"):
             return {"ok": True}
 
     FakeAdapter.name = name
+    FakeAdapter.supports_lid_mapping = name in (
+        "whatsapp", "baileys", "wa")
     adapter = FakeAdapter()
     gw = ChatGateway(
         {name: adapter}, identity_store=identity_store,
@@ -81,6 +83,7 @@ def test_typed_claim_hmac_only_on_disk(tmp_path):
     store2.register(
         "telegram", "111", phone="+" + OTHER,
         phone_provenance="explicit_operator_asserted")
+    again = store2.find("telegram", "111")
     assert again.identities[0].phone == ""
     assert again.identities[0].phone_source == \
         "explicit_member_typed"
@@ -88,6 +91,7 @@ def test_typed_claim_hmac_only_on_disk(tmp_path):
     store2.register(
         "telegram", "111", phone="+" + PHONE,
         phone_provenance="explicit_contact_share")
+    again = store2.find("telegram", "111")
     assert again.identities[0].phone == PHONE
     assert again.identities[0].phone_claim_hmac == ""
     assert store2.find_by_phone(
@@ -346,7 +350,8 @@ def test_coordinator_refusal_mints_nothing(tmp_path):
     reg = _reg(tmp_path)
     store = _store(tmp_path)
     # quarantine the JID person in identity store
-    human = store.register("whatsapp", JID)
+    store.register("whatsapp", JID)
+    human = store._find_live("whatsapp", JID)
     human.quarantine = {"reason": "legacy_merged_poison",
                         "suspect_surfaces": ["whatsapp:" + JID],
                         "status": "pending_split_review"}
