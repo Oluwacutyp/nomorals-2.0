@@ -164,19 +164,19 @@ class MediaOperatorAttachTests(unittest.TestCase):
         backends["stt"] = lambda a, t: calls.append("stt") or "x"
         ctx = types.SimpleNamespace()
         bad = attach_media_backends(
-            ctx, backends, expected_build="98e84222", env={})
+            ctx, backends, expected_build="98e842226e3d339a1a543566b9b8b832eba2a51f", env={})
         self.assertEqual(bad["verdict"], "bad_input")
         self.assertIn("build_unconfigured", bad["findings"])
         self.assertFalse(hasattr(ctx, "media_probe_backends"))
         ok = attach_media_backends(
-            ctx, backends, expected_build="98e84222",
-            env={"NM_BUILD_SHA": "98e84222"})
+            ctx, backends, expected_build="98e842226e3d339a1a543566b9b8b832eba2a51f",
+            env={"NM_BUILD_SHA": "98e842226e3d339a1a543566b9b8b832eba2a51f"})
         self.assertTrue(ok["ok"])
         self.assertEqual(ok["verdict"], "ready")
         self.assertTrue(ok["build_match"])
         report = media_backend_attachment(
-            ctx, expected_build="98e84222",
-            env={"NM_BUILD_SHA": "98e84222"})
+            ctx, expected_build="98e842226e3d339a1a543566b9b8b832eba2a51f",
+            env={"NM_BUILD_SHA": "98e842226e3d339a1a543566b9b8b832eba2a51f"})
         self.assertTrue(report["ok"])
         self.assertEqual(calls, [])
         garbage = media_backend_attachment(
@@ -185,6 +185,33 @@ class MediaOperatorAttachTests(unittest.TestCase):
         self.assertIn("bad_input:expected_build",
                       garbage["findings"])
         self.assertNotIn("sk-secret", repr(garbage))
+
+    def test_prefix_expected_build_bad_input_no_mutation(self):
+        from nomorals.api.probe_runners import (
+            attach_media_backends, media_backend_attachment)
+        ctx = types.SimpleNamespace()
+        report = attach_media_backends(
+            ctx, _backends(), expected_build="98e84222",
+            env={"NM_BUILD_SHA": "98e84222"})
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["verdict"], "bad_input")
+        self.assertIn("bad_input:expected_build",
+                      report["findings"])
+        self.assertFalse(hasattr(ctx, "media_probe_backends"))
+        self.assertFalse(report["live_allowed"])
+        self.assertFalse(report["green"])
+        full = "98e842226e3d339a1a543566b9b8b832eba2a51f"
+        ok = attach_media_backends(
+            ctx, _backends(), expected_build=full,
+            env={"NM_BUILD_SHA": full})
+        self.assertTrue(ok["ok"])
+        self.assertTrue(ok["build_match"])
+        prefix_stamped = media_backend_attachment(
+            ctx, expected_build=full,
+            env={"NM_BUILD_SHA": "98e84222"})
+        self.assertFalse(prefix_stamped["ok"])
+        self.assertIn("build_mismatch",
+                      prefix_stamped["findings"])
 
     def test_noncallable_and_raising_backend_named_unknown(self):
         ctx = types.SimpleNamespace(media_probe_backends={

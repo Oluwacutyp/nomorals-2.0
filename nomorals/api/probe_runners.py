@@ -1033,6 +1033,7 @@ _BUILD_TOKEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$")
 _SECRET_BUILD_RE = re.compile(
     r"(?i)^(sk-|ghp_|gho_|github_pat_|xox[baprs]-|bearer|"
     r"akia|-----begin)")
+_FULL40_BUILD_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 
 
 def _safe_attr(holder: Any, attr: str) -> tuple[bool, Any]:
@@ -1061,7 +1062,10 @@ def _media_build(context: Any, env: Mapping[str, str] | None,
     garbage/secret-shaped configured identity is ``invalid`` and
     never echoed.  ``expected_build`` garbage is
     ``bad_input:expected_build``; mismatch/unconfigured/invalid
-    are named, never a silent pass.
+    are named, never a silent pass.  The demand is a full-40
+    hex head only: a prefix matching a prefix-stamped build
+    proves no exact head, so it refuses like garbage.  This
+    report never mints live/green.
     """
     environ = os.environ if env is None else env
     findings: list[str] = []
@@ -1097,8 +1101,7 @@ def _media_build(context: Any, env: Mapping[str, str] | None,
         if isinstance(expected_build, str) else ""
     match: bool | None = None
     if expected_build not in (None, ""):
-        if not expected or not _BUILD_TOKEN_RE.match(expected) \
-                or _SECRET_BUILD_RE.match(expected):
+        if not _FULL40_BUILD_RE.match(expected):
             findings.append("bad_input:expected_build")
             match = False
         elif status != "configured":
@@ -1111,7 +1114,8 @@ def _media_build(context: Any, env: Mapping[str, str] | None,
             match = True
     return {"build": build, "build_source": source or "package",
             "build_identity_status": status,
-            "build_match": match, "findings": findings}
+            "build_match": match, "findings": findings,
+            "live_allowed": False, "green": False}
 
 
 def _media_backends_detailed(
