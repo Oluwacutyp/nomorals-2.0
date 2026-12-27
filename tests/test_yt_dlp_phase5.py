@@ -94,8 +94,15 @@ class HlsParseTests(unittest.TestCase):
             "https://cdn.example.com/hi/init.mp4",
             "https://cdn.example.com/hi/seg1.m4s",
             "https://cdn.example.com/hi/seg2.m4s"])
+        # Slice 10: no ENDLIST is bounded live capture, not refused.
+        live = media._parse_hls(
+            MEDIA.replace("#EXT-X-ENDLIST", ""),
+            "https://cdn.example.com/hi/index.m3u8", live_seconds=4)
+        self.assertTrue(live["live"])
+        self.assertEqual(live["segments"], [
+            "https://cdn.example.com/hi/init.mp4",
+            "https://cdn.example.com/hi/seg2.m4s"])
         for text, code in [
-                (MEDIA.replace("#EXT-X-ENDLIST", ""), "shape_live"),
                 ("#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"k\"\n"
                  "#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n",
                  "shape_segmented_encrypted"),
@@ -116,11 +123,14 @@ class DashParseTests(unittest.TestCase):
             "https://cdn.example.com/seg-0003.m4s"])
 
     def test_dynamic_and_garbage_named(self):
-        with self.assertRaises(MediaError) as ctx:
-            media._parse_dash(MPD.replace('type="static"',
-                                          'type="dynamic"'),
-                              "https://cdn.example.com/x.mpd")
-        self.assertIn("shape_live", str(ctx.exception))
+        # Slice 10: dynamic MPD captures a bounded live tail.
+        live = media._parse_dash(
+            MPD.replace('type="static"', 'type="dynamic"'),
+            "https://cdn.example.com/x.mpd", live_seconds=4)
+        self.assertTrue(live["live"])
+        self.assertEqual(live["segments"], [
+            "https://cdn.example.com/init-v2.mp4",
+            "https://cdn.example.com/seg-0003.m4s"])
         with self.assertRaises(MediaError) as ctx:
             media._parse_dash("not xml", "https://cdn.example.com/x.mpd")
         self.assertIn("shape_segmented_unsupported",
