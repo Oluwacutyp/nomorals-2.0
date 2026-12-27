@@ -2242,24 +2242,46 @@ class PartnerBrain:
                 for _obs in (getattr(_step, "observations", None) or []):
                     if str(_obs).strip():
                         tool_observations.append(str(_obs))
-        # UX producer: if a tool step returned a septorch result
-        # carrying a ux envelope, stash it for the gateway to
-        # auto-send as a tappable card after this reply. Only
-        # tool-trace observations count (never model text); the
-        # gateway re-derives actor from platform+sender and
-        # ux_plan refuses any button bound to someone else, so
-        # a forged observation cannot issue another person's
-        # card. Last septorch result wins; consumed once.
-        for _obs in tool_observations:
-            try:
-                _parsed = json.loads(_obs)
-            except Exception:  # noqa: BLE001 - not JSON, skip
-                continue
-            if isinstance(_parsed, dict) and _parsed.get(
-                    "action") and isinstance(
-                    _parsed.get("ux"), dict) and \
-                    _parsed.get("real_money") is False:
-                message.meta["ux_producer_result"] = _parsed
+        # UX producer: stash a septorch result carrying a ux
+        # envelope for the gateway to auto-send as a tappable
+        # card after this reply. Structured trace provenance
+        # ONLY: entries captured at _invoke time from a real
+        # septorch execution this turn. Observation strings are
+        # prefixed + trace-truncated and model text is never
+        # parsed, so neither can forge a card. The gateway
+        # re-derives actor from platform+sender and ux_plan
+        # refuses buttons bound to someone else. Last wins;
+        # consumed once by the gateway.
+        if tool_loop_result is not None:
+            for _step in (getattr(tool_loop_result, "trace", None)
+                          or []):
+                for _entry in (getattr(
+                        _step, "structured_results", None) or []):
+                    if not isinstance(_entry, dict) or _entry.get(
+                            "tool") != "septorch":
+                        continue
+                    _stamp = _entry.get("stamp") or {}
+                    if _stamp.get("chat_key") and _stamp.get(
+                            "chat_key") != str(getattr(
+                                message.chat, "key", "") or ""):
+                        continue
+                    if _stamp.get("sender_id") and _stamp.get(
+                            "sender_id") != str(getattr(
+                                message, "sender_id", "") or ""):
+                        continue
+                    _val = _entry.get("value")
+                    _scope = str((_val.get("ux") or {}).get(
+                        "scope") or "") if isinstance(
+                        _val, dict) else ""
+                    _kind = "group" if str(getattr(
+                        message.chat, "kind", "")).lower()                         == "group" else "dm"
+                    if _scope in ("dm", "group")                             and _scope != _kind:
+                        continue
+                    if isinstance(_val, dict) and _val.get(
+                            "action") and isinstance(
+                            _val.get("ux"), dict) and _val.get(
+                            "real_money") is False:
+                        message.meta["ux_producer_result"] = _val
         parts, _abstained = self._apply_abstention_gate(
             parts, message, bundle,
             evidence_texts=(list(memories) + list(proactive_lines)

@@ -12,8 +12,8 @@ shard records its executed-vs-collected counts.
 
 - **Date:** 2026-12-27, exact tree main `67356738`
 - **Census re-measured** at main `67356738` (full recursive tree 10,735 entries, every `.py` blob sha-verified; compare-delta recount from b56e7535 census; +3 tests/+38 lines census-pin branch delta).
-- **Test files:** 3,589 (`tests/test_*.py`)
-- **Test functions:** 72,090 test functions (`def test_` in
+- **Test files:** 3,590 (`tests/test_*.py`)
+- **Test functions:** 72,095 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
@@ -318,5 +318,5 @@ executed 66,656, passed 66,656, failed 0, errors 0,
 skipped 1,091.** Recorded green at wave-80 tree; live proof
 with Stephanie still owed (WA buttons tap, sparks, arena).
 
-Census 72,090 test functions / 3,589 test files; commands 1330
+Census 72,095 test functions / 3,589 test files; commands 1330
 (874 public), parity missing 0.

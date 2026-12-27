@@ -114,6 +114,11 @@ class ToolLoopTrace:
     model_text: str
     tool_calls: list[ToolCall] = field(default_factory=list)
     observations: list[str] = field(default_factory=list)
+    #: Structured tool returns captured at execution time (never
+    #: parsed back out of observation strings, which are prefixed
+    #: and trace-truncated). Only card-producer-shaped septorch
+    #: results are captured; see _invoke.
+    structured_results: list[dict] = field(default_factory=list)
     latency_ms: float = 0.0
 
 
@@ -592,6 +597,7 @@ class ToolCallingLoop:
         actor: str,
         capabilities: Any = None,
         loop_ctx: dict[str, Any] | None = None,
+        _structured_sink: list | None = None,
     ) -> str:
         """Run one tool call synchronously. Never raises — failures are text.
 
@@ -708,6 +714,52 @@ class ToolCallingLoop:
         try:
             if hasattr(outcome, "ok") and outcome.ok:
                 value = outcome.value if hasattr(outcome, "value") else outcome
+                # Structured provenance: capture the raw return
+                # before rendering/truncation, but ONLY a real
+                # septorch card result: ok, non-internal action,
+                # non-empty ux lines, <=8 buttons. Model text and
+                # other tools (even identically shaped) never
+                # enter the sink. Projection only (action/ok/
+                # real_money/ux), size-checked encoded, JSON-pure
+                # deep copy. Sealed sink: parked jobs completing
+                # after the turn drop capture (named), never
+                # mutate a returned trace or another chat.
+                if _structured_sink is not None                         and not _structured_sink.get("sealed")                         and call.name == "septorch"                         and isinstance(value, dict)                         and value.get("ok") is True                         and isinstance(value.get("action"), str)                         and value["action"] not in {
+                            "ux_plan", "ux_tap_host", "tap",
+                            "ux_activate", "ux_deactivate",
+                            "link_begin", "link_redeem",
+                            "link_status", "link_unlink",
+                            "link_restamp"}                         and isinstance(value.get("ux"), dict)                         and value.get("real_money") is False:
+                    _ux = value["ux"]
+                    _lines = _ux.get("lines")
+                    _btns = _ux.get("buttons") or []
+                    if isinstance(_lines, list) and _lines                             and all(isinstance(x, str)
+                                    for x in _lines)                             and isinstance(_btns, list)                             and len(_btns) <= 8 and all(
+                                isinstance(b, dict)
+                                and b.get("id")
+                                and isinstance(
+                                    b.get("payload"), dict)
+                                for b in _btns):
+                        try:
+                            _proj = {
+                                "action": value["action"],
+                                "ok": True,
+                                "real_money": False,
+                                "ux": _ux}
+                            _enc = json.dumps(_proj)
+                            if len(_enc.encode()) <= 32768:
+                                _entries = _structured_sink[
+                                    "entries"]
+                                _entries.append({
+                                    "tool": call.name,
+                                    "stamp": dict(
+                                        _structured_sink.get(
+                                            "stamp") or {}),
+                                    "value": json.loads(_enc)})
+                                del _entries[:-4]
+                        except Exception as e:
+                            record_failure(
+                                "tool_loop.structured_capture", e)
                 text = self._render_value(value, 0, self.observation_chars,
                                           self.remainder_limit)
                 return f"[tool ok] '{call.name}' returned:\n{text}"
@@ -734,11 +786,14 @@ class ToolCallingLoop:
 
     def _submit_job(self, call: ToolCall, *, actor: str,
                     capabilities: Any = None,
-                    loop_ctx: dict[str, Any] | None = None):
+                    loop_ctx: dict[str, Any] | None = None,
+                    _structured_sink: list | None = None):
         """Run one tool call as a background job. Returns immediately."""
         def _run() -> str:
-            return self._invoke(call, actor=actor,
-                                capabilities=capabilities, loop_ctx=loop_ctx)
+            return self._invoke(
+                call, actor=actor, capabilities=capabilities,
+                loop_ctx=loop_ctx,
+                _structured_sink=_structured_sink)
 
         return self._jobs.submit(_run, tool=call.name,
                                  args=dict(call.args),
@@ -772,6 +827,7 @@ class ToolCallingLoop:
         actor: str,
         capabilities: Any = None,
         loop_ctx: dict[str, Any] | None = None,
+        _structured_sink: list | None = None,
     ) -> str:
         """Run one tool call as a background job. Never raises — failures are text.
 
@@ -788,11 +844,15 @@ class ToolCallingLoop:
         no still-running tool.
         """
         if self._is_isolated(call.name):
+            # Forked child: structured sink cannot cross back.
+            # Isolated tools never produce cards (named, honest).
             return self._execute_isolated(
                 call, actor=actor, capabilities=capabilities,
                 loop_ctx=loop_ctx)
-        job = self._submit_job(call, actor=actor,
-                               capabilities=capabilities, loop_ctx=loop_ctx)
+        job = self._submit_job(
+            call, actor=actor, capabilities=capabilities,
+            loop_ctx=loop_ctx,
+            _structured_sink=_structured_sink)
         finished = self._jobs.collect(job.id, timeout=self.park_after_s)
         if finished is not None:
             obs = self._job_observation(call, finished)
@@ -857,6 +917,7 @@ class ToolCallingLoop:
         capabilities: Any = None,
         loop_ctx: dict[str, Any] | None = None,
         iteration: int = 0,
+        structured_out: list | None = None,
     ) -> list[str]:
         """Execute one turn's calls, observations in original call order.
 
@@ -865,26 +926,45 @@ class ToolCallingLoop:
         concurrently in the pool — smolagents ToolCallingAgent style —
         which suits independent lookups.
         """
+        _stamp = {
+            "chat_key": str((loop_ctx or {}).get(
+                "chat_key") or ""),
+            "sender_id": str((loop_ctx or {}).get(
+                "sender_id") or "")}
         if not self.parallel_per_turn or len(calls) < 2:
+            _sink = {"sealed": False, "entries": [],
+                     "stamp": _stamp}
             out: list[str] = []
             for call in calls:
                 self._emit("tool_start", iteration=iteration,
                            tool_name=call.name)
                 obs = self._execute(
                     call, actor=actor, capabilities=capabilities,
-                    loop_ctx=loop_ctx)
+                    loop_ctx=loop_ctx,
+                    _structured_sink=_sink)
                 self._emit("tool_end", iteration=iteration,
                            tool_name=call.name,
                            detail=obs[:120].replace("\n", " "))
                 out.append(obs)
+            # Seal before return: a parked job completing later
+            # drops capture, never mutates this trace/chat.
+            _sink["sealed"] = True
+            if structured_out is not None:
+                structured_out.extend(
+                    list(_sink["entries"]))
             return out
         # Parallel: one background job per call (never _execute — that would
         # nest pool submissions and deadlock the 4-worker executor).
+        # Per-call indexed sinks: completion order never
+        # decides last-wins; flattened in call order, sealed.
+        _sinks = [{"sealed": False, "entries": [],
+                   "stamp": _stamp} for _ in calls]
         pending = [
-            (call, self._submit_job(call, actor=actor,
-                                    capabilities=capabilities,
-                                    loop_ctx=loop_ctx))
-            for call in calls
+            (call, self._submit_job(
+                call, actor=actor, capabilities=capabilities,
+                loop_ctx=loop_ctx,
+                _structured_sink=_sinks[i]))
+            for i, call in enumerate(calls)
         ]
         for call, _ in pending:
             self._emit("tool_start", iteration=iteration, tool_name=call.name)
@@ -906,6 +986,10 @@ class ToolCallingLoop:
             self._emit("tool_end", iteration=iteration, tool_name=call.name,
                        detail=str(obs)[:120].replace("\n", " "))
             out.append(obs)
+        for _s in _sinks:
+            _s["sealed"] = True
+            if structured_out is not None:
+                structured_out.extend(list(_s["entries"]))
         return out
 
     def _note_tool_weakness(self, tool_name: str, error: str) -> None:
@@ -1200,9 +1284,12 @@ class ToolCallingLoop:
 
             # Execute tools, feed observations back.
             messages.append(Message.assistant(text))
+            _structured: list[dict] = []
             observations = self._execute_turn(
                 calls, actor=actor, capabilities=capabilities,
-                loop_ctx=loop_ctx, iteration=iteration)
+                loop_ctx=loop_ctx, iteration=iteration,
+                structured_out=_structured)
+            step.structured_results = _structured
             for call, obs in zip(calls, observations):
                 tools_used.append(call.name)
                 step.observations.append(obs[:500])

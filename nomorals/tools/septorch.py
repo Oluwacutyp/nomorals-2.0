@@ -1651,6 +1651,16 @@ def living_benchmark() -> dict[str, Any]:
 # and named; this organ proves the card/tap contract, not live UX.
 UX_SURFACES = {"whatsapp": 3, "telegram": 8, "plain": 0}
 UX_BUTTON_TTL_S = 120
+# Pending (registered, card verdict unproven) buttons expire on
+# the same clock as the payload: activation after this refuses
+# and marks inactive, so a queued/held card can never arm late.
+UX_PENDING_TTL_S = UX_BUTTON_TTL_S
+# Pending quotas: a plan that would exceed either refuses whole
+# (no partial registration), bounding registry growth from
+# cards that never land.
+UX_PENDING_PER_ACTOR = 16
+UX_PENDING_GLOBAL = 256
+UX_TOTAL_PER_ACTOR = 64
 UX_CARD_MAX_LINES = 12
 _UX_PARAM_KEYS = frozenset({
     "player", "target", "symbol", "amount", "qty", "leverage",
@@ -2954,6 +2964,36 @@ def _link_unlink(player, actor, target, scope, op_id, store_path):
                     "nothing moved", "real_money": False}
 
 
+def _ux_pending_expired(entry, now):
+    _raw = entry.get("registered_at")
+    try:
+        reg_at = float(_raw) if not isinstance(
+            _raw, bool) else 0.0
+    except (TypeError, ValueError):
+        reg_at = 0.0
+    return (reg_at <= 0 or reg_at > now + 60
+            or now >= reg_at + UX_PENDING_TTL_S)
+
+
+def _ux_expire_pending(reg, now):
+    """Mark stale pending buttons inactive. Returns count.
+
+    Fail closed: pending with missing/invalid registered_at
+    expires too. Inactive is terminal (never reactivates);
+    the existing expires_at prune eventually deletes rows.
+    """
+    n = 0
+    for entry in reg.values():
+        if not isinstance(entry, dict) or entry.get(
+                "state") != "pending":
+            continue
+        if _ux_pending_expired(entry, now):
+            entry["state"] = "inactive"
+            entry["expired_pending_at"] = int(now)
+            n += 1
+    return n
+
+
 def _ux_plan(player, actor, query, surface, scope,
              store_path, chat_key=""):
     try:
@@ -3013,6 +3053,29 @@ def _ux_plan(player, actor, query, surface, scope,
             return _err("bad_input", "duplicate button id in "
                         "envelope refused")
         _seen_ids.add(_expect)
+        # Envelope age: an old envelope never resurrects, even
+        # after its inactive entry was pruned/evicted.
+        try:
+            _issued = float(_pl.get("issued_at"))
+        except (TypeError, ValueError):
+            return _err("refused", "button issued_at missing "
+                        "— tap a fresh card")
+        if _issued < _now() - UX_BUTTON_TTL_S                 or _issued > _now() + 60:
+            return _err("refused", "card expired — tap a "
+                        "fresh card, nothing charged")
+    # Shown-only registration: overflow/plain/collision buttons
+    # are never tappable, so they never register or burn quota.
+    _wa_collision = False
+    _reg_buttons = buttons[:UX_SURFACES[surface]]
+    if surface == "whatsapp" and _reg_buttons:
+        _titles = [(str(b.get("label") or "Open")[:19] + "…"
+                    if len(str(b.get("label") or "Open")) > 20
+                    else str(b.get("label") or "Open"))
+                   for b in _reg_buttons]
+        if len(set(_titles)) != len(_titles):
+            surface = "plain"
+            _reg_buttons = []
+            _wa_collision = True
     path = _store_path(store_path)
     with _LOCK, _store_lock(path):
         state = _load(path)
@@ -3025,6 +3088,50 @@ def _ux_plan(player, actor, query, surface, scope,
                     and v.get("expires_at")
                     and float(v["expires_at"]) < now - 3600]:
             del reg[bid]
+        if _ux_expire_pending(reg, now):
+            _save(path, state)  # sweep persists even
+            # if quota then refuses the plan
+        # Pending quota gate, before any registration mutation:
+        # only genuinely new ids count (re-plan of an existing
+        # pending/active id adds nothing).
+        _new_ids = [str(b["id"]) for b in _reg_buttons
+                    if str(b["id"]) not in reg]
+        if _new_ids:
+            _pending = [v for v in reg.values()
+                        if isinstance(v, dict)
+                        and v.get("state") == "pending"]
+            _mine = [v for v in _pending
+                     if _alias_resolved(
+                         store_path, str(
+                             (v.get("payload") or {}).get(
+                                 "actor") or ""))
+                     == _alias_resolved(store_path, who)]
+            if len(_mine) + len(_new_ids) \
+                    > UX_PENDING_PER_ACTOR:
+                return _err(
+                    "refused", "pending card quota for this "
+                    "person reached — tap or let a card expire "
+                    "first, nothing registered")
+            _mine_total = [v for v in reg.values()
+                           if isinstance(v, dict)
+                           and v.get("state") in (
+                               "pending", "active")
+                           and _alias_resolved(
+                               store_path, str(
+                                   (v.get("payload") or {}
+                                    ).get("actor") or ""))
+                           == _alias_resolved(
+                               store_path, who)]
+            if len(_mine_total) + len(_new_ids) > UX_TOTAL_PER_ACTOR:
+                return _err(
+                    "refused", "card quota for this person "
+                    "reached - tap or let a card expire "
+                    "first, nothing registered")
+            if len(_pending) + len(_new_ids) \
+                    > UX_PENDING_GLOBAL:
+                return _err(
+                    "refused", "pending card quota reached — "
+                    "try again shortly, nothing registered")
         # Two-phase activation: buttons register PENDING and
         # are not tappable until the host proves the card send
         # verdict via ux_activate with this plan's token (only
@@ -3036,7 +3143,7 @@ def _ux_plan(player, actor, query, surface, scope,
         _act_token = _secrets.token_hex(16)
         _act_hash = hashlib.sha256(
             _act_token.encode()).hexdigest()
-        for b in buttons:
+        for b in _reg_buttons:
             _existing = reg.get(str(b["id"]))
             if isinstance(_existing, dict) and _existing.get(
                     "payload") != b["payload"]:
@@ -3055,6 +3162,7 @@ def _ux_plan(player, actor, query, surface, scope,
                     continue
                 if _existing.get("state") == "pending":
                     _existing["activation_hash"] = _act_hash
+                    _existing["registered_at"] = int(now)
                     continue
             reg[str(b["id"])] = {
                 "payload": b["payload"], "label": b.get("label", ""),
@@ -3065,7 +3173,16 @@ def _ux_plan(player, actor, query, surface, scope,
                 "activation_hash": _act_hash,
                 "registered_at": int(now)}
         while len(reg) > 1000:
-            reg.pop(next(iter(reg)))
+            _evict = next(
+                (k for k, v in reg.items()
+                 if not isinstance(v, dict)
+                 or v.get("state") == "inactive"
+                 or (v.get("expires_at")
+                     and float(v["expires_at"]) < now)),
+                None)
+            if _evict is None:
+                break  # never evict live pending/active
+            del reg[_evict]
         _save(path, state)
     lines = [str(x) for x in env["lines"]][:UX_CARD_MAX_LINES]
     quote = env.get("quote_context") or {}
@@ -3074,6 +3191,10 @@ def _ux_plan(player, actor, query, surface, scope,
         lines = ["↩ " + str(quote["text"])] + lines
     text = "\n".join(lines)
     warnings, sends = [], []
+    if _wa_collision:
+        warnings.append("WhatsApp truncated labels collide - "
+                        "plain numbered fallback, no ambiguous "
+                        "buttons")
     fb = env.get("feedback") or {}
     if fb.get("host_must_send_ack_first") and fb.get("ack_text"):
         sends.append({"order": 0, "kind": "ack",
@@ -3134,14 +3255,17 @@ def _ux_plan(player, actor, query, surface, scope,
         if surface in ("whatsapp", "telegram") else []
     return {"ok": True, "action": "ux_plan", "surface": surface,
             "scope": scope, "sends": sends,
-            "buttons_registered": len(buttons),
+            "buttons_registered": len(_reg_buttons),
             "buttons_shown": len(shown),
-            "button_ids": [str(b["id"]) for b in buttons],
+            "button_ids": [str(b["id"])
+                           for b in _reg_buttons],
             "shown_button_ids": _shown_ids,
             "activation_token": _act_token,
             "activation": "pending — host must ux_activate "
                           "shown ids after card send verdict, "
                           "ux_deactivate on failure",
+            "pending_ttl_s": UX_PENDING_TTL_S,
+            "pending_quota_per_actor": UX_PENDING_PER_ACTOR,
             "overflow_named": [str(b.get("label", ""))
                                for b in overflow],
             "warnings": warnings, "silent_drops": 0,
@@ -3217,6 +3341,8 @@ def _ux_activation(player, actor, query, store_path,
         if state.get("_corrupt"):
             return _err("store_corrupt", "septorch store corrupt")
         reg = state.get("ux_buttons", {}) or {}
+        _expired = 0
+        _act_now = _now()
         for bid in ids:
             entry = reg.get(bid)
             if not isinstance(entry, dict):
@@ -3231,6 +3357,13 @@ def _ux_activation(player, actor, query, store_path,
                     or (chat_key and str(
                         entry.get("host_chat") or "")
                         != str(chat_key)):
+                refused.append(bid)
+                continue
+            if activate and entry.get("state") == "pending" and _ux_pending_expired(entry, _act_now):
+                # Auth passed above; only now mark expired.
+                entry["state"] = "inactive"
+                entry["expired_pending_at"] = int(_act_now)
+                _expired += 1
                 refused.append(bid)
                 continue
             if activate:
@@ -3248,7 +3381,7 @@ def _ux_activation(player, actor, query, store_path,
                     flipped.append(bid)
                 else:
                     refused.append(bid)
-        if flipped:
+        if flipped or _expired:
             _save(path, state)
     return {"ok": bool(flipped) and not refused,
             "action": "ux_activate" if activate

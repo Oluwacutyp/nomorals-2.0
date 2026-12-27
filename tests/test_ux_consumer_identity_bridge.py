@@ -144,7 +144,8 @@ class T(unittest.TestCase):
         def _btn(label, nonce):
             body = {"action": "balance", "params": {},
                     "actor": "ada", "scope": "dm",
-                    "issued_at": 1, "nonce": nonce}
+                    "issued_at": int(__import__("time").time()),
+                    "nonce": nonce}
             bid = "uxb_" + _h.sha256(json.dumps(
                 body, sort_keys=True).encode()).hexdigest()[:16]
             return {"id": bid, "label": label,
