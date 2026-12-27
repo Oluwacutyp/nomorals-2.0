@@ -122,6 +122,8 @@ __all__ = [
     "scrub_phone_text",
     "normalize_name",
     "normalize_phone",
+    "phone_provenance_label",
+    "PHONE_SOURCES",
     "render_rminactive",
 ]
 
@@ -143,6 +145,7 @@ CREATE TABLE IF NOT EXISTS identities (
     is_bot INTEGER NOT NULL DEFAULT 0,
     account_deleted INTEGER NOT NULL DEFAULT 0,
     phone_hmac TEXT NOT NULL DEFAULT '',
+    phone_source TEXT NOT NULL DEFAULT '',
     aliases_json TEXT NOT NULL DEFAULT '[]',
     first_seen_at REAL,
     merged_into TEXT NOT NULL DEFAULT '',
@@ -154,6 +157,7 @@ CREATE TABLE IF NOT EXISTS identity_surfaces (
     canonical_id TEXT NOT NULL,
     username TEXT NOT NULL DEFAULT '',
     phone_hmac TEXT NOT NULL DEFAULT '',
+    phone_source TEXT NOT NULL DEFAULT '',
     first_seen_at REAL,
     last_seen_at REAL,
     PRIMARY KEY (platform, surface_user_id));
@@ -639,6 +643,41 @@ def _canon_platform(platform: Any) -> str:
     return plat
 
 
+#: Closed phone-provenance vocabulary.  A stored phone HMAC is
+#: only as trustworthy as where the number came from, so every
+#: phone key carries its source; '' on a present HMAC means a
+#: legacy row written before provenance existed (labelled, never
+#: silently upgraded to a trusted source).
+PHONE_SOURCES = ("explicit", "whatsapp_jid")
+_PHONE_SOURCE_LABELS = {
+    "explicit": "caller-supplied phone (HMAC only)",
+    "whatsapp_jid": "derived from WhatsApp phone JID",
+    "": "legacy_unlabelled",
+}
+
+
+def mask_surface_id(platform: Any, user_id: Any) -> str:
+    """Surface id safe to render: WhatsApp phone JIDs and bare
+    phone-shaped WhatsApp ids carry the number itself, so they
+    render masked.  Other ids pass through."""
+    text = str(user_id or "")
+    if text.endswith("@s.whatsapp.net"):
+        return "[phone hidden]@s.whatsapp.net"
+    if _canon_platform(platform) == "whatsapp" \
+            and is_phone_shaped(text):
+        return "[phone hidden]"
+    return text
+
+
+def phone_provenance_label(source: Any, *, present: bool) -> str:
+    """Human label for a phone key's provenance.  Never returns
+    digits or the HMAC itself."""
+    if not present:
+        return "none"
+    return _PHONE_SOURCE_LABELS.get(str(source or ""),
+                                    "legacy_unlabelled")
+
+
 class MemberRegistry:
     """The member-registry department: registration, reconcile,
     identity, coverage, and the rminactive core.  Thread-safe;
@@ -671,6 +710,16 @@ class MemberRegistry:
             self._db.execute("PRAGMA busy_timeout=5000")
             self._db.execute("PRAGMA synchronous=NORMAL")
             self._db.executescript(_SCHEMA)
+            # Additive migration: phone provenance columns on
+            # stores created before they existed.  Existing
+            # HMACs keep source '' = legacy_unlabelled.
+            for _table in ("identities", "identity_surfaces"):
+                _cols = {r[1] for r in self._db.execute(
+                    f"PRAGMA table_info({_table})")}
+                if "phone_source" not in _cols:
+                    self._db.execute(
+                        f"ALTER TABLE {_table} ADD COLUMN"
+                        " phone_source TEXT NOT NULL DEFAULT ''")
             row = self._db.execute(
                 "SELECT value FROM meta WHERE key='phone_salt'"
             ).fetchone()
@@ -728,12 +777,25 @@ class MemberRegistry:
         user_id = str(user_id or "").strip()
         name = redact_phone_shaped(name)
         username = redact_phone_shaped(username)
-        phone_h = self._phone_hmac(phone)
-        if not phone_h and user_id.endswith("@s.whatsapp.net"):
-            # WhatsApp phone JIDs carry the phone in the id itself.
-            # LIDs and other platforms' numeric ids are NOT phones
-            # and must never hash into the phone keyspace.
-            phone_h = self._phone_hmac(user_id)
+        # Provenance: a phone arriving AS a WhatsApp JID (the
+        # runtime/roster paths pass phone=<jid>) is platform-
+        # derived, not caller-supplied.  Bare digit ids are NOT
+        # phones here — a bare LID is indistinguishable from a
+        # number and must never hash into the phone keyspace.
+        jid_h = self._phone_hmac(user_id) if user_id.endswith(
+            "@s.whatsapp.net") else ""
+        phone_text = str(phone or "").strip()
+        if phone_text.endswith("@s.whatsapp.net"):
+            phone_h, phone_source = self._phone_hmac(phone_text), \
+                "whatsapp_jid"
+        else:
+            phone_h = self._phone_hmac(phone)
+            phone_source = "explicit" if phone_h else ""
+        if jid_h:
+            # The surface's own JID number wins; a conflicting
+            # caller-supplied number is discarded, never stored
+            # against a surface asserting a different phone.
+            phone_h, phone_source = jid_h, "whatsapp_jid"
         canonical = ""
         if user_id:
             row = self._db.execute(
@@ -741,39 +803,48 @@ class MemberRegistry:
                 " WHERE platform=? AND surface_user_id=?",
                 (platform, user_id)).fetchone()
             if row is not None:
-                canonical = str(row["canonical_id"])
-        if not canonical and phone_h:
+                canonical = self._follow_merged(
+                    str(row["canonical_id"]))
+        phone_owner = ""
+        if phone_h:
             row = self._db.execute(
                 "SELECT canonical_id FROM identity_surfaces"
-                " WHERE phone_hmac=? LIMIT 1", (phone_h,)).fetchone()
+                " WHERE phone_hmac=? ORDER BY canonical_id"
+                " LIMIT 1", (phone_h,)).fetchone()
             if row is None:
                 row = self._db.execute(
                     "SELECT canonical_id FROM identities"
                     " WHERE phone_hmac=? AND merged_into=''"
-                    " LIMIT 1", (phone_h,)).fetchone()
+                    " ORDER BY canonical_id LIMIT 1",
+                    (phone_h,)).fetchone()
             if row is not None:
-                canonical = str(row["canonical_id"])
-        if canonical:
-            merged = self._db.execute(
-                "SELECT merged_into FROM identities"
-                " WHERE canonical_id=?", (canonical,)).fetchone()
-            hops = 0
-            while merged is not None and merged["merged_into"] \
-                    and hops < 16:
-                canonical = str(merged["merged_into"])
-                merged = self._db.execute(
-                    "SELECT merged_into FROM identities"
-                    " WHERE canonical_id=?", (canonical,)).fetchone()
-                hops += 1
+                phone_owner = self._follow_merged(
+                    str(row["canonical_id"]))
+        if phone_owner and canonical and phone_owner != canonical:
+            # Phone already bound to another live person: never
+            # duplicate the HMAC onto this identity/surface.
+            phone_h, phone_source = "", ""
+        elif phone_owner and not canonical:
+            if phone_source == "whatsapp_jid":
+                # Platform-authenticated number: same WhatsApp
+                # account, linking is the strong-key design.
+                canonical = phone_owner
+            else:
+                # Caller-supplied phone must not pre-claim /
+                # absorb another person's identity.  The new
+                # surface registers as itself, phone unstored;
+                # joining needs the confirmed merge path.
+                phone_h, phone_source = "", ""
         if not canonical:
             canonical = "m_" + secrets.token_hex(8)
             self._db.execute(
                 "INSERT INTO identities(canonical_id, display_name,"
                 " username, is_bot, account_deleted, phone_hmac,"
-                " aliases_json, first_seen_at, created_at,"
-                " updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                " phone_source, aliases_json, first_seen_at,"
+                " created_at, updated_at)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                 (canonical, name, username, int(is_bot),
-                 int(deleted), phone_h,
+                 int(deleted), phone_h, phone_source,
                  json.dumps([name] if name else []), now, now, now))
         else:
             row = self._db.execute(
@@ -791,42 +862,56 @@ class MemberRegistry:
                 " account_deleted=MAX(account_deleted, ?),"
                 " phone_hmac=CASE WHEN phone_hmac='' THEN ?"
                 " ELSE phone_hmac END,"
+                " phone_source=CASE WHEN phone_hmac='' THEN ?"
+                " WHEN phone_hmac=? AND ?='whatsapp_jid'"
+                " AND phone_source<>'whatsapp_jid' THEN ?"
+                " ELSE phone_source END,"
                 " aliases_json=?,"
                 " first_seen_at=MIN(COALESCE(first_seen_at, ?), ?),"
                 " updated_at=? WHERE canonical_id=?",
                 (name, name, username, username, int(is_bot),
-                 int(deleted), phone_h, json.dumps(aliases),
+                 int(deleted), phone_h, phone_source, phone_h,
+                 phone_source, phone_source, json.dumps(aliases),
                  now, now, now, canonical))
         if user_id:
             self._db.execute(
                 "INSERT INTO identity_surfaces(platform,"
                 " surface_user_id, canonical_id, username,"
-                " phone_hmac, first_seen_at, last_seen_at)"
-                " VALUES(?,?,?,?,?,?,?)"
+                " phone_hmac, phone_source, first_seen_at,"
+                " last_seen_at) VALUES(?,?,?,?,?,?,?,?)"
                 " ON CONFLICT(platform, surface_user_id) DO UPDATE"
                 " SET canonical_id=excluded.canonical_id,"
                 " username=CASE WHEN excluded.username<>''"
                 " THEN excluded.username ELSE username END,"
+                " phone_source=CASE WHEN phone_hmac=''"
+                " THEN excluded.phone_source"
+                " WHEN phone_hmac=excluded.phone_hmac"
+                " AND excluded.phone_source='whatsapp_jid'"
+                " AND phone_source<>'whatsapp_jid'"
+                " THEN excluded.phone_source"
+                " ELSE phone_source END,"
                 " phone_hmac=CASE WHEN phone_hmac=''"
                 " THEN excluded.phone_hmac ELSE phone_hmac END,"
                 " last_seen_at=excluded.last_seen_at",
                 (platform, user_id, canonical, username, phone_h,
-                 now, now))
+                 phone_source, now, now))
         return canonical
 
     # -- canonical join (read door for alias consumers) ----------
 
     def _follow_merged(self, canonical: str) -> str:
-        hops = 0
-        while canonical and hops < 16:
+        seen: set[str] = set()
+        while canonical and canonical not in seen:
+            seen.add(canonical)
             row = self._db.execute(
                 "SELECT merged_into FROM identities"
                 " WHERE canonical_id=?", (canonical,)).fetchone()
-            if row is None or not row["merged_into"]:
-                return canonical if row is not None else ""
+            if row is None:
+                return ""
+            if not row["merged_into"]:
+                return canonical
             canonical = str(row["merged_into"])
-            hops += 1
-        return canonical
+        return ""  # cycle: no live person at the end
 
     def canonical_for(self, platform: str, user_id: str, *,
                       phone: Any = "") -> str:
@@ -842,9 +927,6 @@ class MemberRegistry:
         phone_h = self._phone_hmac(phone)
         if not phone_h and user_id.endswith("@s.whatsapp.net"):
             phone_h = self._phone_hmac(user_id)
-        if not phone_h and platform == "whatsapp" \
-                and user_id.isdigit():
-            phone_h = self._phone_hmac(user_id)
         with self._lock:
             canonical = ""
             if user_id:
@@ -857,8 +939,8 @@ class MemberRegistry:
             if not canonical and phone_h:
                 row = self._db.execute(
                     "SELECT canonical_id FROM identity_surfaces"
-                    " WHERE phone_hmac=? LIMIT 1",
-                    (phone_h,)).fetchone()
+                    " WHERE phone_hmac=? ORDER BY canonical_id"
+                    " LIMIT 1", (phone_h,)).fetchone()
                 if row is None:
                     row = self._db.execute(
                         "SELECT canonical_id FROM identities"
@@ -882,18 +964,26 @@ class MemberRegistry:
         if not canonical:
             return {"ok": True, "found": False,
                     "canonical_id": "", "surfaces": [],
-                    "memberships": []}
+                    "memberships": [],
+                    "phone": {"present": False,
+                              "provenance": "none"}}
         with self._lock:
             ident = self._db.execute(
                 "SELECT display_name, username, aliases_json,"
-                " is_bot, account_deleted FROM identities"
+                " is_bot, account_deleted, phone_hmac,"
+                " phone_source FROM identities"
                 " WHERE canonical_id=?", (canonical,)).fetchone()
             surfaces = [{
                 "platform": str(r["platform"]),
-                "user_id": str(r["surface_user_id"]),
+                "user_id": mask_surface_id(r["platform"],
+                                       r["surface_user_id"]),
                 "username": str(r["username"] or ""),
+                "phone_provenance": phone_provenance_label(
+                    r["phone_source"],
+                    present=bool(r["phone_hmac"])),
             } for r in self._db.execute(
-                "SELECT platform, surface_user_id, username"
+                "SELECT platform, surface_user_id, username,"
+                " phone_hmac, phone_source"
                 " FROM identity_surfaces WHERE canonical_id=?"
                 " ORDER BY platform, surface_user_id",
                 (canonical,)).fetchall()]
@@ -912,6 +1002,14 @@ class MemberRegistry:
             if ident else "",
             "aliases": json.loads(ident["aliases_json"] or "[]")
             if ident else [],
+            # Provenance only: presence + where the number came
+            # from.  Digits and the HMAC never leave the store.
+            "phone": {
+                "present": bool(ident and ident["phone_hmac"]),
+                "provenance": phone_provenance_label(
+                    ident["phone_source"] if ident else "",
+                    present=bool(ident and ident["phone_hmac"])),
+            },
             "surfaces": surfaces,
             "memberships": memberships,
         }
@@ -997,17 +1095,48 @@ class MemberRegistry:
         """Explicitly merge two canonical identities (the human /
         integrator-confirmed path for name-only matches).  The
         dropped identity's surfaces and memberships move to the
-        kept one; activity truth merges by max, first-seen by min."""
+        kept one; activity truth merges by max, first-seen by min.
+
+        History and opt-outs carry too — they belong to the
+        PERSON, not the dropped id.  Leaving them behind meant
+        the kept identity lost its name history and, worse, an
+        opt-out recorded against the dropped id stopped applying
+        (history recording resumed for someone who opted out).
+        Opt-outs union onto the kept id and history in an
+        opted-out scope is purged, never resurrected by the carry.
+        """
         with self._lock:
             now = self._now()
+            self._db.execute("SAVEPOINT merge_identities")
+            try:
+                return self._merge_identities_locked(
+                    keep, drop, reason=reason, now=now)
+            except Exception:
+                self._db.execute(
+                    "ROLLBACK TO merge_identities")
+                self._db.execute("RELEASE merge_identities")
+                raise
+
+    def _merge_identities_locked(self, keep: str, drop: str, *,
+                                 reason: str,
+                                 now: float) -> dict[str, Any]:
             for cid in (keep, drop):
-                if self._db.execute(
-                        "SELECT 1 FROM identities"
-                        " WHERE canonical_id=?", (cid,)).fetchone() \
-                        is None:
+                row = self._db.execute(
+                    "SELECT merged_into FROM identities"
+                    " WHERE canonical_id=?", (cid,)).fetchone()
+                if row is None:
+                    self._db.execute(
+                        "RELEASE merge_identities")
                     return {"ok": False,
                             "error": f"unknown identity {cid}"}
+                if row["merged_into"]:
+                    self._db.execute(
+                        "RELEASE merge_identities")
+                    return {"ok": False,
+                            "error": "identity_merged_away — merge"
+                                     " the live canonical id"}
             if keep == drop:
+                self._db.execute("RELEASE merge_identities")
                 return {"ok": True, "canonical_id": keep,
                         "merged": False}
             self._db.execute(
@@ -1032,6 +1161,17 @@ class MemberRegistry:
                     " DO UPDATE SET"
                     " status=CASE WHEN excluded.status='present'"
                     " THEN 'present' ELSE memberships.status END,"
+                    " role=CASE WHEN memberships.role='member'"
+                    " THEN excluded.role ELSE memberships.role END,"
+                    " display_name=CASE WHEN"
+                    " memberships.display_name=''"
+                    " THEN excluded.display_name"
+                    " ELSE memberships.display_name END,"
+                    " username=CASE WHEN memberships.username=''"
+                    " THEN excluded.username"
+                    " ELSE memberships.username END,"
+                    " left_at=CASE WHEN excluded.status='present'"
+                    " THEN NULL ELSE memberships.left_at END,"
                     " first_seen_at=MIN(COALESCE("
                     "memberships.first_seen_at, excluded.first_seen_at),"
                     " COALESCE(excluded.first_seen_at,"
@@ -1070,28 +1210,137 @@ class MemberRegistry:
             self._db.execute(
                 "DELETE FROM memberships WHERE canonical_id=?",
                 (drop,))
+            # Opt-outs union onto keep (earliest wins), then
+            # history carries and opted scopes purge.  A global
+            # '*' opt-out on either side purges all carried
+            # history; a group opt-out purges that group only.
+            optouts = self._db.execute(
+                "SELECT group_key, scope, at, canonical_id"
+                " FROM identity_optouts"
+                " WHERE canonical_id IN (?,?)",
+                (keep, drop)).fetchall()
+            optouts_from_drop = sum(
+                1 for o in optouts
+                if o["canonical_id"] == drop)
+            for opt in optouts:
+                self._db.execute(
+                    "INSERT INTO identity_optouts(group_key,"
+                    " canonical_id, scope, at) VALUES(?,?,?,?)"
+                    " ON CONFLICT(group_key, canonical_id, scope)"
+                    " DO UPDATE SET at=MIN(at, excluded.at)",
+                    (opt["group_key"], keep, opt["scope"],
+                     opt["at"]))
+            self._db.execute(
+                "DELETE FROM identity_optouts"
+                " WHERE canonical_id=?", (drop,))
+            history_moved = self._db.execute(
+                "UPDATE identity_history SET canonical_id=?"
+                " WHERE canonical_id=?", (keep, drop)).rowcount
+            purged = 0
+            for opt in optouts:
+                if opt["group_key"] == "*":
+                    purged += self._db.execute(
+                        "DELETE FROM identity_history"
+                        " WHERE canonical_id=?",
+                        (keep,)).rowcount
+                else:
+                    purged += self._db.execute(
+                        "DELETE FROM identity_history"
+                        " WHERE group_key=? AND canonical_id=?",
+                        (opt["group_key"], keep)).rowcount
+            # Checker opt-outs (injected policy, no registry row)
+            # bind the person too: evaluate both sides' surfaces
+            # per group holding history and purge those groups,
+            # so unwiring the checker cannot resurrect history.
+            if self.identity_optout_checker is not None:
+                hist_groups = [r["group_key"] for r in
+                               self._db.execute(
+                                   "SELECT DISTINCT group_key"
+                                   " FROM identity_history"
+                                   " WHERE canonical_id=?",
+                                   (keep,)).fetchall()]
+                for grp in hist_groups:
+                    if self._identity_opted_out(grp, keep):
+                        purged += self._db.execute(
+                            "DELETE FROM identity_history"
+                            " WHERE group_key=? AND canonical_id=?",
+                            (grp, keep)).rowcount
+            # Exact-duplicate history rows from both surfaces
+            # collapse to one observation.
+            self._db.execute(
+                "DELETE FROM identity_history WHERE canonical_id=?"
+                " AND id NOT IN (SELECT MIN(id)"
+                " FROM identity_history WHERE canonical_id=?"
+                " GROUP BY group_key, field, old_value,"
+                " new_value, source, observed_at)",
+                (keep, keep))
+            # Removal audit is the person's record too; same-plan
+            # rows for both ids collapse to the kept one.
+            self._db.execute(
+                "INSERT OR IGNORE INTO removal_audit(plan_id,"
+                " group_key, canonical_id, outcome, reason, actor,"
+                " at) SELECT plan_id, group_key, ?, outcome,"
+                " reason, actor, at FROM removal_audit"
+                " WHERE canonical_id=?", (keep, drop))
+            self._db.execute(
+                "DELETE FROM removal_audit WHERE canonical_id=?",
+                (drop,))
             keep_row = self._db.execute(
-                "SELECT aliases_json FROM identities"
-                " WHERE canonical_id=?", (keep,)).fetchone()
+                "SELECT * FROM identities WHERE canonical_id=?",
+                (keep,)).fetchone()
             drop_row = self._db.execute(
-                "SELECT aliases_json, display_name FROM identities"
-                " WHERE canonical_id=?", (drop,)).fetchone()
+                "SELECT * FROM identities WHERE canonical_id=?",
+                (drop,)).fetchone()
             aliases = json.loads(keep_row["aliases_json"] or "[]")
             for alias in json.loads(drop_row["aliases_json"]
                                     or "[]") + \
                     [drop_row["display_name"]]:
                 if alias and alias not in aliases:
                     aliases.append(alias)
+            # Identity fields fill from drop only where keep has
+            # nothing; phone provenance travels with its HMAC.
+            phone_h = keep_row["phone_hmac"] \
+                or drop_row["phone_hmac"]
+            if keep_row["phone_hmac"] and \
+                    keep_row["phone_hmac"] == \
+                    drop_row["phone_hmac"] and \
+                    drop_row["phone_source"] == "whatsapp_jid":
+                phone_source = "whatsapp_jid"
+            elif keep_row["phone_hmac"]:
+                phone_source = keep_row["phone_source"]
+            else:
+                phone_source = drop_row["phone_source"]
+            first_seen = min(
+                [t for t in (keep_row["first_seen_at"],
+                             drop_row["first_seen_at"])
+                 if t is not None], default=None)
             self._db.execute(
-                "UPDATE identities SET aliases_json=?, updated_at=?"
+                "UPDATE identities SET aliases_json=?,"
+                " display_name=CASE WHEN display_name='' THEN ?"
+                " ELSE display_name END,"
+                " username=CASE WHEN username='' THEN ?"
+                " ELSE username END,"
+                " is_bot=MAX(is_bot, ?),"
+                " account_deleted=MAX(account_deleted, ?),"
+                " phone_hmac=?, phone_source=?,"
+                " first_seen_at=?, updated_at=?"
                 " WHERE canonical_id=?",
-                (json.dumps(aliases), now, keep))
+                (json.dumps(aliases), drop_row["display_name"],
+                 drop_row["username"], drop_row["is_bot"],
+                 drop_row["account_deleted"], phone_h,
+                 phone_source, first_seen, now, keep))
             self._db.execute(
                 "UPDATE identities SET merged_into=?, updated_at=?"
                 " WHERE canonical_id=?", (keep, now, drop))
+            self._db.execute("RELEASE merge_identities")
             self._db.commit()
             return {"ok": True, "canonical_id": keep,
-                    "merged": True, "reason": reason}
+                    "merged": True, "reason": reason,
+                    "history_carried": int(history_moved or 0),
+                    "history_purged_optout": int(purged or 0),
+                    "optouts_carried": optouts_from_drop,
+                    "phone_provenance": phone_provenance_label(
+                        phone_source, present=bool(phone_h))}
 
     def merge_candidates(self, group_key: str) -> list[dict[str, Any]]:
         """Possible same-person pairs in a group by normalised
@@ -1292,14 +1541,30 @@ class MemberRegistry:
         is resolved so the later registration lands opted out.
         """
         now = self._now(at)
+        if scope != "all":
+            return {"ok": False,
+                    "error": "optout_scope_unsupported — only"
+                             " scope='all' is implemented"}
         with self._lock:
             canonical = str(canonical_id or "")
+            if canonical:
+                # An opt-out named against a merged-away id must
+                # bind the live person, not the dead pointer.
+                canonical = self._follow_merged(canonical) \
+                    or canonical
             if not canonical and platform and user_id:
                 canonical = self._resolve_identity(
                     platform=platform, user_id=user_id, at=now)
             if not canonical:
                 return {"ok": False,
                         "error": "no member identity given"}
+            if self._db.execute(
+                    "SELECT 1 FROM identities"
+                    " WHERE canonical_id=?",
+                    (canonical,)).fetchone() is None:
+                return {"ok": False,
+                        "error": "unknown identity — opt-out"
+                                 " refused, nothing written"}
             if opted_out:
                 self._db.execute(
                     "INSERT INTO identity_optouts (group_key,"
@@ -1857,11 +2122,13 @@ class MemberRegistry:
         # current per-group snapshot.  The global identity's
         # alias list never renders into a tenant's record.
         aliases: list[str] = []
-        for hist in self._db.execute(
+        opted_out = self._identity_opted_out(
+            row["group_key"], row["canonical_id"])
+        for hist in ([] if opted_out else self._db.execute(
                 "SELECT old_value, new_value FROM identity_history"
                 " WHERE group_key=? AND canonical_id=?"
                 " AND field='name' ORDER BY observed_at, id",
-                (row["group_key"], row["canonical_id"])):
+                (row["group_key"], row["canonical_id"]))):
             for value in (hist["old_value"], hist["new_value"]):
                 value = redact_phone_shaped(value)
                 if value and value not in aliases:
@@ -1921,7 +2188,9 @@ class MemberRegistry:
             # this group's username, on this group's platform;
             # other surfaces carry no username into this tenant.
             "surfaces": [{"platform": s["platform"],
-                          "surface_user_id": s["surface_user_id"],
+                          "surface_user_id": mask_surface_id(
+                              s["platform"],
+                              s["surface_user_id"]),
                           "username": member_username
                           if _norm_platform(s["platform"])
                           == group_platform else ""}
@@ -1976,6 +2245,9 @@ class MemberRegistry:
         """
         canonical = str(canonical_id or "")
         with self._lock:
+            if canonical:
+                canonical = self._follow_merged(canonical) \
+                    or canonical
             if not canonical and platform and user_id:
                 row = self._db.execute(
                     "SELECT canonical_id FROM identity_surfaces"
