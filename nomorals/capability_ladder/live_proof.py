@@ -670,7 +670,8 @@ def plan_exact_ci_completion(*, repo: Any, head_sha: Any, runs: Any,
                 "exact_ci_complete": False, "green": False,
                 "live_proven": False, "live_allowed": False,
                 "reasons": [f"bad_input:{field}"], "missing": [],
-                "cancel_candidates": [], "dispatch_candidates": []}
+                "owed": [], "cancel_candidates": [],
+                "dispatch_candidates": []}
     for f, v in (("repo", repo), ("head_sha", head_sha),
                  ("runs", runs), ("required_workflows", required_workflows),
                  ("open_pr_heads", open_pr_heads)):
@@ -692,10 +693,25 @@ def plan_exact_ci_completion(*, repo: Any, head_sha: Any, runs: Any,
     protected = {h.lower() for h in open_pr_heads} | {head}
     if not isinstance(runs, (list, tuple)):
         return bad("runs")
+    def _claimed(value):
+        # Truthy/nested claimed green/live is unproven assertion,
+        # never evidence: True, 1, "true", or nested claim maps.
+        if isinstance(value, Mapping):
+            return any((str(k).lower() in ("live_allowed", "green",
+                        "live_proven", "exact_ci_complete")
+                        and _claimed(v)) or _claimed(v)
+                       for k, v in value.items())
+        if isinstance(value, (list, tuple)):
+            return any(_claimed(v) for v in value)
+        return value is True or value == 1 or (
+            isinstance(value, str)
+            and value.strip().lower() in ("true", "yes", "green",
+                                          "live", "complete"))
     for r in runs:
-        if not isinstance(r, Mapping) or any(r.get(k) is True for k in
+        if not isinstance(r, Mapping) or any(
+                _claimed(r.get(k)) for k in
                 ("live_allowed", "green", "live_proven",
-                 "exact_ci_complete")):
+                 "exact_ci_complete", "claim", "claims")):
             return bad("runs")
         rid = r.get("id")
         if rid is not None and (isinstance(rid, bool) or not isinstance(rid, int) or rid <= 0):
@@ -753,6 +769,10 @@ def plan_exact_ci_completion(*, repo: Any, head_sha: Any, runs: Any,
             "exact_ci_complete": complete, "green": False,
             "live_proven": False, "live_allowed": False,
             "repo": repo, "head_sha": head, "workflows": states,
-            "missing": missing, "cancel_candidates": cancel,
+            "missing": missing,
+            "owed": [f"exact_ci_success_owed:{wf}"
+                     for wf in required_workflows
+                     if states[wf] != "success"],
+            "cancel_candidates": cancel,
             "dispatch_candidates": [], "debt444": "superseded_never_redispatch",
             "note": "queued/pending/cancelled never green; cancel only queued superseded, never exact/open-PR/pending/in-progress"}

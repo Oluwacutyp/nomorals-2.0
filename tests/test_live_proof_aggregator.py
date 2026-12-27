@@ -227,3 +227,29 @@ def test_exact_ci_planner_duplicate_id_and_claimed_green():
         assert bad["verdict"] == "bad_input", field
         assert bad["cancel_candidates"] == []
         assert bad["green"] is False and bad["live_allowed"] is False
+
+
+def test_exact_ci_planner_owed_and_claimed_truthy():
+    def run(rid, head, **over):
+        rec = {"id": rid, "repo": REPO, "head_sha": head,
+               "head_branch": "main", "event": "push",
+               "status": "queued", "conclusion": None, "name": "ci"}
+        rec.update(over)
+        return rec
+    plan = plan_exact_ci_completion(
+        repo=REPO, head_sha=HEAD, runs=[run(1, HEAD)])
+    assert plan["owed"] == ["exact_ci_success_owed:ci",
+                            "exact_ci_success_owed:Registry measurement"]
+    done = plan_exact_ci_completion(
+        repo=REPO, head_sha=HEAD, runs=_runs())
+    assert done["owed"] == [] and done["green"] is False
+    for over in ({"green": "true"}, {"live_allowed": 1},
+                 {"claim": {"green": True}},
+                 {"claims": [{"live_proven": "yes"}]}):
+        bad = plan_exact_ci_completion(
+            repo=REPO, head_sha=HEAD,
+            runs=[run(8, "e" * 40, **over)])
+        assert bad["verdict"] == "bad_input", over
+        assert bad["cancel_candidates"] == []
+        assert bad["owed"] == []
+        assert bad["green"] is False and bad["live_allowed"] is False
