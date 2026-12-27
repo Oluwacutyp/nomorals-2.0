@@ -30,6 +30,20 @@ writes files, posts, or authorizes a gate):
   text never echoed (PR558).
 * ``debt_ratchet`` — scan plus ``check_ratchet`` against a
   baseline JSON; a new marker regresses even when total falls.
+* ``review_plan`` — ``plan_review`` over a change-set JSON
+  (deterministic_review, PR676 Alibaba OCR port): selection,
+  grouping and per-file rules decided before dispatch, stale
+  head refused with zero packets, no-rule-match named partial.
+* ``review_anchor`` — ``anchor_comments`` over a plan JSON plus
+  comments JSON at an exact head; sibling-packet snippets are
+  refused, never relocated across the isolation wall.
+* ``capability_solve`` — ``solve_capability_gap`` over request +
+  inventory JSON (capability_gap, PR736): compose / build /
+  honest-blocker. Inventory may be an organ list, or a registry
+  adapter object ``{"tool_names": [...], "provides": {...}}``
+  whose names become registered/trusted/ok organs.
+* ``capability_ledger`` — ``check_ledger`` tighten-only ratchet
+  over baseline/current verdict maps; regression named.
 
 Garbage is refused by field name (``bad_input``), never defaulted
 and never echoed: JSON parse failures name the field only, so a
@@ -45,13 +59,15 @@ __all__ = ["merge_gate", "register", "MERGE_GATE_ACTIONS"]
 
 MERGE_GATE_ACTIONS = (
     "status", "verdict", "packet", "semantic_merge",
-    "debt", "debt_ratchet",
+    "debt", "debt_ratchet", "review_plan", "review_anchor",
+    "capability_solve", "capability_ledger",
 )
 _MAX_JSON_CHARS = 1_000_000
 _STR_FIELDS = (
     "action", "ballots", "packet", "policy", "author_seat",
     "subject", "base", "ours", "theirs", "sources", "baseline",
-    "today",
+    "today", "request", "inventory", "constraints", "plan",
+    "comments", "head_sha", "current",
 )
 
 
@@ -79,12 +95,45 @@ def _parse_json(raw: str, field: str, kind: type):
     return value, None
 
 
+def _inventory_adapter(value: Any):
+    """Organ list as-is, or registry adapter object -> organ list."""
+    if isinstance(value, list):
+        return value, None
+    if not isinstance(value, dict):
+        return None, _bad("inventory", "inventory must be a JSON "
+                          "list or registry adapter object")
+    names = value.get("tool_names")
+    provides = value.get("provides", {})
+    if not isinstance(names, list) or not all(
+            isinstance(n, str) and n.strip() for n in names):
+        return None, _bad("inventory", "tool_names must be a list "
+                          "of non-empty strings")
+    if not isinstance(provides, dict) or not all(
+            isinstance(v, list) and all(
+                isinstance(x, str) and x.strip() for x in v)
+            for v in provides.values()):
+        return None, _bad("inventory", "provides must map name to "
+                          "a list of non-empty strings")
+    unknown = sorted(set(provides) - set(names))
+    if unknown:
+        return None, _bad("inventory", "provides names not in "
+                          f"tool_names: {unknown}")
+    return [{"name": n, "provides": list(provides.get(n, [])),
+             "state": "registered", "trust": "trusted",
+             "health": "ok", "credential": "none"}
+            for n in names], None
+
+
 def merge_gate(action: str = "status", ballots: str = "",
                packet: str = "", policy: str = "advisory",
                author_seat: str = "", subject: str = "",
                base: str = "", ours: str = "", theirs: str = "",
                sources: str = "", baseline: str = "",
-               today: str = "") -> dict[str, Any]:
+               today: str = "", request: str = "",
+               inventory: str = "", constraints: str = "",
+               plan: str = "", comments: str = "",
+               head_sha: str = "",
+               current: str = "") -> dict[str, Any]:
     """Dispatch one merge-gate action.  See module docstring."""
     given = {
         "action": action, "ballots": ballots, "packet": packet,
@@ -92,6 +141,10 @@ def merge_gate(action: str = "status", ballots: str = "",
         "subject": subject, "base": base, "ours": ours,
         "theirs": theirs, "sources": sources,
         "baseline": baseline, "today": today,
+        "request": request, "inventory": inventory,
+        "constraints": constraints, "plan": plan,
+        "comments": comments, "head_sha": head_sha,
+        "current": current,
     }
     for field in _STR_FIELDS:
         if not isinstance(given[field], str):
@@ -109,6 +162,9 @@ def merge_gate(action: str = "status", ballots: str = "",
                 "semantic_merge": "agents.semantic_merge (PR545)",
                 "debt_markers": "agents.debt_markers (PR558)",
                 "merge_packet": "agents.merge_packet (PR895)",
+                "deterministic_review":
+                    "agents.deterministic_review (PR676)",
+                "capability_gap": "agents.capability_gap (PR736)",
             },
             "actions": list(MERGE_GATE_ACTIONS),
             "read_only": True, "writes": False, "merges": False,
@@ -142,6 +198,66 @@ def merge_gate(action: str = "status", ballots: str = "",
         return {"ok": result.get("verdict") == "merged",
                 "action": action, "result": result,
                 "written": None}
+    if action == "review_plan":
+        parsed, err = _parse_json(request, "request", dict)
+        if err:
+            return err
+        from ..agents.deterministic_review import plan_review
+        result = plan_review(parsed)
+        return {"ok": result.get("status") in ("ready", "partial"),
+                "action": action, "result": result}
+    if action == "review_anchor":
+        parsed_plan, err = _parse_json(plan, "plan", dict)
+        if err:
+            return err
+        parsed_comments, err = _parse_json(
+            comments, "comments", list)
+        if err:
+            return err
+        from ..agents.deterministic_review import anchor_comments
+        result = anchor_comments(parsed_plan, parsed_comments,
+                                 head_sha)
+        return {"ok": result.get("status") in
+                ("anchored", "partial"),
+                "action": action, "result": result}
+    if action == "capability_solve":
+        parsed_req, err = _parse_json(request, "request", dict)
+        if err:
+            return err
+        if not inventory.strip():
+            return _bad("inventory", "inventory JSON is required")
+        if len(inventory) > _MAX_JSON_CHARS:
+            return _bad("inventory", "inventory exceeds cap; "
+                        "refused before parse, not echoed")
+        try:
+            raw_inventory = json.loads(inventory)
+        except (ValueError, RecursionError):
+            return _bad("inventory", "inventory is not valid JSON")
+        organs, err = _inventory_adapter(raw_inventory)
+        if err:
+            return err
+        parsed_constraints = {}
+        if constraints.strip():
+            parsed_constraints, err = _parse_json(
+                constraints, "constraints", dict)
+            if err:
+                return err
+        from ..agents.capability_gap import solve_capability_gap
+        result = solve_capability_gap(
+            parsed_req, organs, parsed_constraints or None)
+        return {"ok": result.get("verdict") != "bad_input",
+                "action": action, "result": result}
+    if action == "capability_ledger":
+        parsed_base, err = _parse_json(baseline, "baseline", dict)
+        if err:
+            return err
+        parsed_current, err = _parse_json(current, "current", dict)
+        if err:
+            return err
+        from ..agents.capability_gap import check_ledger
+        result = check_ledger(parsed_base, parsed_current)
+        return {"ok": result.get("verdict") == "ledger_ok",
+                "action": action, "result": result}
     # debt / debt_ratchet
     parsed, err = _parse_json(sources, "sources", dict)
     if err:
@@ -179,7 +295,10 @@ def register(registry: Any) -> None:
             "never merges or authorizes a gate. Plain words: "
             "'synthesize these seat verdicts', 'judge this merge "
             "packet', 'semantic merge these modules', 'scan for "
-            "debt markers'. Actions: "
+            "debt markers', 'plan this review "
+            "deterministically', 'anchor these review comments', "
+            "'can we compose this capability', 'check the "
+            "capability ledger'. Actions: "
             + ", ".join(MERGE_GATE_ACTIONS)),
         capability=Capability.VERIFY_RUN,
         action_capabilities={
@@ -190,9 +309,12 @@ def register(registry: Any) -> None:
                      "open_world": False},
         metadata={"graph": {
             "inputs": ["verdict.ballots", "merge.packet",
-                       "code.module", "code.sources"],
+                       "code.module", "code.sources",
+                       "review.changeset", "capability.request",
+                       "capability.inventory"],
             "outputs": ["verdict.synthesis", "merge.decision",
-                        "code.merged", "debt.scan"],
+                        "code.merged", "debt.scan",
+                        "review.packets", "capability.verdict"],
             "cost": ["local"],
             "latency": ["local"],
             "idempotency": "true",
@@ -213,11 +335,29 @@ def register(registry: Any) -> None:
             "baseline": "str — debt baseline JSON object "
                         "(debt_ratchet)",
             "today": "str — YYYY-MM-DD override (debt)",
+            "request": "str — change-set or capability request "
+                       "JSON object (review_plan/capability_solve)",
+            "inventory": "str — organ list or registry adapter "
+                         "JSON (capability_solve)",
+            "constraints": "str — constraints JSON object "
+                           "(capability_solve)",
+            "plan": "str — review plan JSON object "
+                    "(review_anchor)",
+            "comments": "str — comments JSON list "
+                        "(review_anchor)",
+            "head_sha": "str — exact current head SHA "
+                        "(review_anchor)",
+            "current": "str — current ledger JSON object "
+                       "(capability_ledger)",
         },
         examples=["synthesize these seat verdicts",
                   "judge this merge packet",
                   "semantic merge these modules",
-                  "scan for debt markers"],
+                  "scan for debt markers",
+                  "plan this review deterministically",
+                  "anchor these review comments",
+                  "can we compose this capability",
+                  "check the capability ledger"],
     )
     def merge_gate_tool(action: str = "status", ballots: str = "",
                         packet: str = "", policy: str = "advisory",
@@ -225,9 +365,17 @@ def register(registry: Any) -> None:
                         base: str = "", ours: str = "",
                         theirs: str = "", sources: str = "",
                         baseline: str = "",
-                        today: str = "") -> dict[str, Any]:
+                        today: str = "", request: str = "",
+                        inventory: str = "",
+                        constraints: str = "", plan: str = "",
+                        comments: str = "", head_sha: str = "",
+                        current: str = "") -> dict[str, Any]:
         return merge_gate(
             action=action, ballots=ballots, packet=packet,
             policy=policy, author_seat=author_seat,
             subject=subject, base=base, ours=ours, theirs=theirs,
-            sources=sources, baseline=baseline, today=today)
+            sources=sources, baseline=baseline, today=today,
+            request=request, inventory=inventory,
+            constraints=constraints, plan=plan,
+            comments=comments, head_sha=head_sha,
+            current=current)
