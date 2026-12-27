@@ -113,8 +113,11 @@ EXPECTED_ALIAS_LIKE_METADATA = {}
 # drain run (registry-measurement.txt). Needs-brain 84 measured:
 # general_agent declared True (brain-directed), derived-True back
 # to ceiling 75, cost/latency unknown back to ceilings.
+# Wave-4 living world rebase onto main a5062276 (1196 names,
+# pin 7aa4b796a875...) + living_world = 1197 names;
+# needs-brain hash unchanged (declared False).
 EXPECTED_TOOL_NAMES_SHA256 = (
-    "7aa4b796a8756877f397d2970f9ff49b1c797d35d4a64d0ebe02d01ca651640a")
+    "3efb7205e93b96822b113240427162c2a36b733ab7d39698711e96878f7c9f84")
 EXPECTED_NEEDS_BRAIN_NAMES_SHA256 = (
     "f64871584d23c82c13a7d0274900b4a9a855d2a748e09869f28dc48c55e6c9bd")
 

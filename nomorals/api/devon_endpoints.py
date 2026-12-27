@@ -383,6 +383,8 @@ ROUTES: list[tuple[str, str, str]] = [
     ("POST", "/v1/devon/devon-canary", "devon_canary"),
     ("GET", "/v1/devon/verify-fabric", "devon_verify_fabric"),
     ("POST", "/v1/devon/verify-fabric", "devon_verify_fabric"),
+    ("GET", "/v1/devon/living-world", "devon_living_world"),
+    ("POST", "/v1/devon/living-world", "devon_living_world"),
     ("POST", "/v1/devon/translate", "devon_translate"),
     ("GET", "/v1/devon/anime", "devon_anime"),
     ("GET", "/v1/devon/shows", "devon_shows"),
@@ -805,6 +807,8 @@ ROUTE_DOCS: dict[str, str] = {
     "POST /v1/devon/planetary-observatory": "Earth-systems observatory earthquakes/air_quality/climate/species/sky/place_brief/ask (JSON {action, q, text, latitude, longitude, radius_km, days, min_magnitude, limit, offset, start, end, baseline_start, baseline_end, on}; coordinates in body, strict numeric casting refuses bool/non-integral, schema-drift rungs fail named)",
     "GET /v1/devon/route-place-chem": "Geocode/reverse/places/route/matrix/nearest (OSM/OSRM), periodic table, PubChem compound, molar mass, constants, unit conversion (?action=route&origin=Lagos&destination=Ibadan | ?action=places&category=pharmacy&latitude=6.52&longitude=3.38 | ?action=element&q=iron | ?action=ask&text=convert+5+miles+to+km; provenance per row, rung-down named, caps refused not clamped)",
     "POST /v1/devon/route-place-chem": "Routing/places/chemistry/constants (JSON {action, q, text, latitude, longitude, category, radius_m, limit, profile, points, origins, destinations, origin, destination, formula, value, from_unit, to_unit, zoom})",
+    "GET /v1/devon/living-world": "Wave-4 persistent living world status/list/feed/snapshot (?action=status&world=lagos-2 | ?action=snapshot&world=lagos-2; local simulation)",
+    "POST /v1/devon/living-world": "Living world create/tick/spawn/move/event/delete (JSON {action, world, name, seed, steps, entity, kind, x, y, text, request_id})",
     "POST /v1/devon/translate": "Translate text via Devon's chat router",
     "GET /v1/devon/anime": "Anime/manga title/character/staff/studio/cast/episodes/trailer/streaming/review/next/recommend/top/popular/trending/airing/upcoming/season/random/quote/genres/genre/status, paged lines+picks (?q=frieren | ?action=trending&kind=manga&limit=5&offset=5 | ?action=status; AniList + Jikan cross-check)",
     "GET /v1/devon/shows": "Devon shows list/show/episodes/rss/status paged (?action=list&limit=5&offset=5 | ?action=episodes&target=<show_id> | ?action=status)",
@@ -3373,6 +3377,41 @@ class DevonEndpoints:
                       "refused": 403}.get(str(out.get("error_kind")), 502)
             raise HttpError(status, str(out.get("error_kind")),
                             str(out.get("error") or "canary failed")[:400])
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_living_world(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.tools import living_world as world_tool
+
+        params = dict(request.query)
+        if request.handler.command == "POST":
+            params.update({k: str(v) for k, v in request.json().items()})
+        numbers: dict[str, int | None] = {}
+        for name in ("seed", "steps", "x", "y", "limit", "offset"):
+            raw = params.get(name)
+            try:
+                numbers[name] = int(raw) if raw not in (None, "") else None
+            except ValueError:
+                raise HttpError(400, "bad_input",
+                                f"{name} must be an integer") from None
+        out = world_tool.living_world(
+            action=(params.get("action") or "status").strip(),
+            world=(params.get("world") or "").strip(),
+            name=(params.get("name") or "").strip(),
+            seed=numbers["seed"],
+            steps=numbers["steps"] if numbers["steps"] is not None else 1,
+            entity=(params.get("entity") or "").strip(),
+            kind=(params.get("kind") or "").strip(),
+            x=numbers["x"], y=numbers["y"],
+            text=(params.get("text") or "").strip(),
+            request_id=(params.get("request_id") or "").strip(),
+            limit=numbers["limit"] if numbers["limit"] is not None else 20,
+            offset=numbers["offset"] or 0)
+        if not out.get("ok"):
+            status = {"bad_input": 400, "not_found": 404,
+                      "refused": 403}.get(str(out.get("error_kind")), 502)
+            code = "bad_input" if status == 400 else "living_world_failed"
+            raise HttpError(status, code,
+                            str(out.get("error") or "living world failed")[:400])
         return 200, "application/json", _json_bytes(out)
 
     def h_devon_anime(self, request: Request) -> tuple[int, str, bytes]:

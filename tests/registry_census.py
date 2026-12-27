@@ -137,7 +137,10 @@ from __future__ import annotations
 #: needs_brain=False, graph author-declared; direct-main batch).
 #: 1196 after planetary observatory (+ planetary_observatory,
 #: declared needs_brain=False; PR55 drain union).
-TOOL_CENSUS = 1196
+#: 1197 after Wave-4 living world rebase onto main a5062276
+#: (+ living_world, declared needs_brain=False,
+#: graph author-declared; needs-brain 84 unchanged).
+TOOL_CENSUS = 1197
 
 #: Tools whose derived needs-brain flag is set, same registry.
 #: Slice 42 fixed the voice_status derivation (it used to raise
@@ -194,7 +197,9 @@ NEEDS_BRAIN_DECLARED_TRUE = 9
 #: ceiling unchanged (1191 - 8 - 16 = 1167).
 #: Planetary + general_agent declared-True: declared-False 20 -> 21,
 #: undeclared 1166 under ceiling 1167 (1196 - 9 - 21 = 1166).
-NEEDS_BRAIN_DECLARED_FALSE = 21
+#: Wave-4 living world: +1 declared-False (21 -> 22),
+#: undeclared 1166 under ceiling 1167.
+NEEDS_BRAIN_DECLARED_FALSE = 22
 NEEDS_BRAIN_DERIVED_TRUE_CEILING = 75
 NEEDS_BRAIN_UNDECLARED_CEILING = 1167
 
@@ -266,12 +271,12 @@ NEEDS_BRAIN_UNDECLARED_CEILING = 1167
 #: dimension, each declared count +1 (idempotency 22 -> 23),
 #: unknown ceilings unchanged.
 GRAPH_DECLARED = {
-    "inputs": 10,
-    "outputs": 10,
-    "cost": 10,
-    "latency": 10,
-    "idempotency": 23,
-    "surfaces": 10,
+    "inputs": 11,
+    "outputs": 11,
+    "cost": 11,
+    "latency": 11,
+    "idempotency": 24,
+    "surfaces": 11,
 }
 GRAPH_UNKNOWN_CEILING = {
     "inputs": 129,
