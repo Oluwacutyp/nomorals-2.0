@@ -30,6 +30,7 @@ Honesty rules, load-bearing:
 from __future__ import annotations
 
 import contextlib
+import tempfile
 import hashlib
 import json
 import os
@@ -45,7 +46,8 @@ from typing import Any
 
 __all__ = ["register", "septorch", "septorch_query",
            "format_septorch_query", "SEPTORCH_ACTIONS",
-           "septorch_is_write", "bulk_quotes", "CATALOG_COUNTS"]
+           "septorch_is_write", "bulk_quotes", "CATALOG_COUNTS",
+           "PARITY_ROWS", "parity_matrix", "living_benchmark"]
 
 _LOCK = threading.RLock()
 _UA = "nomorals-devon-septorch/1.0"
@@ -232,7 +234,7 @@ SEPTORCH_ACTIONS = (
     "tourney_cancel", "ranked_board", "ranked", "duels",
     "ranked_challenge", "ranked_accept", "ranked_decline",
     "ranked_strike", "ranked_surrender", "ranked_settle",
-    "ranked_queue", "ranked_queue_leave",
+    "ranked_queue", "ranked_queue_leave", "parity", "benchmark",
 )
 _WRITE_ACTIONS = frozenset({
     "join", "deposit", "withdraw", "safe_deposit", "safe_withdraw",
@@ -256,6 +258,271 @@ _WRITE_ACTIONS = frozenset({
 _SECRET = re.compile(
     r"(api[_-]?key|secret|password|passwd|token|private[_-]?key|"
     r"seed phrase|mnemonic)\s*[:=]", re.I)
+
+
+#: Living-economy parity: reference floor feature -> Devon creative
+#: name -> canonical capability id -> proving actions. Creative
+#: names contribute 0 to the numerator; only distinct canonical
+#: ids with distinct actions count (alias inflation refused).
+#: status: parity = reference feature present stronger;
+#: surpass = Devon-only, reference absent; live_rung = price truth
+#: is a named live rung, never proven by the fixture benchmark.
+PARITY_ROWS = (
+ ("wallet", "Devon \u00c0p\u00f2 Purse", "wallet", ("balance",), "parity"),
+ ("bank", "Devon Kudi Bank", "bank", ("deposit", "withdraw"), "parity"),
+ ("safe", "Devon \u00ccpam\u1ecd Safe", "safe", ("safe_deposit", "safe_withdraw"), "parity"),
+ ("balance", "Devon Net-Worth Mirror", "balance", ("state", "portfolio"), "parity"),
+ ("transfer", "Devon Hand-to-Hand", "transfer", ("transfer",), "parity"),
+ ("crypto exchange", "Devon Coin Bazaar", "crypto", ("buy", "sell"), "parity"),
+ ("forex exchange", "Devon Naira Bridge", "forex", ("quote",), "parity"),
+ ("stocks exchange", "Devon Equity Yard", "stocks", ("positions",), "parity"),
+ ("NGX listed names", "Devon Lagos Board", "ngx", ("market",), "surpass"),
+ ("live prices", "Devon Named-Rung Ticker", "live_prices", ("quotes",), "live_rung"),
+ ("bulk quotes", "Devon Market Sweep", "bulk_quotes", ("quotes",), "surpass"),
+ ("CBN policy rate", "Devon Policy Pulse", "cbn", ("cbn",), "parity"),
+ ("inflation", "Devon Price-Weather", "inflation", ("inflation",), "parity"),
+ ("leverage 5x", "Devon Five-Times Lever", "leverage", ("long", "short", "close"), "parity"),
+ ("shop", "Devon Living Market", "shop", ("shop",), "parity"),
+ ("quick-buy menus", "Devon One-Tap Stall", "quick_buy", ("quick_buy",), "parity"),
+ ("state tickets", "Devon Ticket Gate", "tickets", ("ticket_buy", "tickets"), "parity"),
+ ("land countries", "Devon World Plots", "land", ("land", "land_buy", "land_sell"), "parity"),
+ ("land rent", "Devon Rent Rain", "rent", ("rent",), "parity"),
+ ("nuke", "Devon Sky Hammer", "nuke", ("nuke",), "parity"),
+ ("insurance", "Devon Shield Policy", "insurance", ("insurance",), "parity"),
+ ("bunker", "Devon Deep Bunker", "bunker", ("bunker",), "parity"),
+ ("ICU", "Devon Recovery Ward", "icu", ("icu",), "parity"),
+ ("seasons", "Devon Season Wheel", "seasons", ("season", "season_board", "season_claim"), "parity"),
+ ("clans", "Devon Houses", "clans", ("clans", "clan_create", "clan_join"), "parity"),
+ ("clan wars", "Devon House Wars", "clan_wars", ("wars", "war_declare", "war_strike"), "parity"),
+ ("alliances", "Devon Federations", "alliances", ("alliances", "alliance_create"), "parity"),
+ ("tournaments", "Devon Bracket Arena", "tournaments", ("tournaments", "tourney_create", "tourney_join"), "parity"),
+ ("ranked ladder", "Devon Elo Ladder", "ranked", ("ranked", "ranked_queue", "ranked_challenge"), "parity"),
+ ("leaderboard", "Devon Equity Board", "leaderboard", ("leaderboard",), "parity"),
+ ("help/catalog", "Devon Living Atlas", "catalog", ("help", "catalog"), "parity"),
+ ("hash-chained receipts", "Devon Receipt Chain", "receipts", ("verify", "history"), "surpass"),
+ ("exactly-once benchmark", "Devon Surpass Bench", "benchmark", ("benchmark", "parity"), "surpass"),
+)
+#: Reference catalog floor (Septorch V4 rendered entries).
+REFERENCE_CATALOG_FLOOR = 289
+
+
+def parity_matrix() -> dict[str, Any]:
+    rows, seen_ids, seen_names, bad = [], set(), set(), []
+    for ref, name, cid, actions, status in PARITY_ROWS:
+        if cid in seen_ids:
+            bad.append(f"duplicate canonical id {cid}")
+        if _canon(name) in seen_names:
+            bad.append(f"duplicate creative name {name}")
+        seen_ids.add(cid); seen_names.add(_canon(name))
+        missing = [a for a in actions if a not in SEPTORCH_ACTIONS]
+        if missing:
+            bad.append(f"{cid} actions absent {missing}")
+        rows.append({"reference": ref, "devon_name": name,
+                     "canonical_id": cid, "actions": list(actions),
+                     "status": status,
+                     "counts_toward_numerator": not missing})
+    denom_hash = hashlib.sha256(json.dumps(
+        [r[0] for r in PARITY_ROWS], sort_keys=True).encode()).hexdigest()
+    return {"rows": rows, "reference_total": len(PARITY_ROWS),
+            "denominator_hash": denom_hash,
+            "distinct_canonical_ids": len(seen_ids),
+            "distinct_creative_names": len(seen_names),
+            "surpass_rows": sum(1 for r in rows
+                                if r["status"] == "surpass"),
+            "live_rung_rows": sum(1 for r in rows
+                                  if r["status"] == "live_rung"),
+            "catalog_counts": CATALOG_COUNTS,
+            "reference_catalog_floor": REFERENCE_CATALOG_FLOOR,
+            "catalog_surpass": CATALOG_COUNTS["total"]
+                > REFERENCE_CATALOG_FLOOR,
+            "problems": bad, "silent_drops": 0,
+            "fixture_counts_as_live": False, "real_money": False}
+
+
+def _op_fingerprint(action, key, target, symbol, amount, qty,
+                    leverage, item, country, clan, hours):
+    body = {"action": action, "player": key,
+            "target": _canon(str(target or "")),
+            "symbol": str(symbol or "").strip().upper(),
+            "amount": amount, "qty": qty, "leverage": leverage,
+            "item": str(item or "").strip().lower(),
+            "country": str(country or "").strip().lower(),
+            "clan": _canon(str(clan or "")), "hours": hours}
+    return hashlib.sha256(json.dumps(
+        body, sort_keys=True, default=str).encode()).hexdigest()
+
+
+@contextlib.contextmanager
+def _store_lock(path):
+    """Interprocess flock so exactly-once holds across processes,
+    not only threads. Falls back to thread lock where flock absent."""
+    try:
+        import fcntl
+    except ImportError:
+        yield
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fh = open(str(path) + ".lock", "a+")
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(fh, fcntl.LOCK_UN)
+        fh.close()
+
+
+def living_benchmark() -> dict[str, Any]:
+    """Fixture benchmark on an isolated temp store. Proves
+    exactly-once / conservation / parity accounting in-run;
+    fixture=True, live=False, gating_authorized=False always.
+    The caller store is never touched."""
+    t0 = time.time()
+    scenarios = []
+
+    def check(name, ok, detail=""):
+        scenarios.append({"scenario": name, "pass": bool(ok),
+                          "detail": str(detail)[:200]})
+
+    with tempfile.TemporaryDirectory() as td:
+        store = str(Path(td) / "bench.json")
+
+        def run(action, **kw):
+            kw.setdefault("store_path", store)
+            return septorch(action, **kw)
+
+        def snap():
+            st = _load(Path(store))
+            body = {k: st.get(k) for k in
+                    ("players", "ledger", "ops", "last_hash",
+                     "shop_sales", "inflation_index")}
+            return hashlib.sha256(json.dumps(
+                body, sort_keys=True, default=str).encode()).hexdigest()
+
+        run("join", player="BenchA"); run("join", player="BenchB")
+        first = run("transfer", player="BenchA", target="BenchB",
+                    amount=100_000, op_id="bench-1")
+        replay = run("transfer", player="BenchA", target="BenchB",
+                     amount=100_000, op_id="bench-1")
+        bal_b = run("balance", player="BenchB")["wallet_ngn"]
+        check("replay_same_payload_deduped",
+              first.get("ok") and replay.get("deduped")
+              and replay.get("receipt_hash")
+              == first.get("receipt_hash")
+              and bal_b == STARTING_NGN + 100_000, bal_b)
+        before = snap()
+        conflict = run("transfer", player="BenchA", target="BenchB",
+                       amount=10_000, op_id="bench-1")
+        check("replay_different_payload_conflict_refused",
+              not conflict.get("ok")
+              and conflict.get("error_kind") == "conflict"
+              and snap() == before, conflict.get("error_kind"))
+        other = run("transfer", player="BenchB", target="BenchA",
+                    amount=5_000, op_id="bench-1")
+        check("cross_player_same_op_id_scoped_no_receipt_leak",
+              other.get("ok") and not other.get("deduped")
+              and other.get("receipt_hash")
+              != first.get("receipt_hash"))
+        before = snap()
+        bad_ids = [run("transfer", player="BenchA", target="BenchB",
+                       amount=1, op_id=x)
+                   for x in (" bench-2", "bench-2\u200b", "bench 2")]
+        check("noncanonical_op_id_refused_state_unchanged",
+              all(not b.get("ok") for b in bad_ids)
+              and snap() == before)
+        before = snap()
+        bad_amts = [run("transfer", player="BenchA",
+                        target="BenchB", amount=x, op_id=f"bad-{i}")
+                    for i, x in enumerate(
+                        (-100, 0, float("nan"), float("inf"),
+                         0.001, True))]
+        check("invalid_amounts_refused_state_unchanged",
+              all(not b.get("ok") for b in bad_amts)
+              and snap() == before,
+              [b.get("error_kind") for b in bad_amts])
+        # concurrent same op_id: exactly one applied mutation
+        results = []
+        def same_op():
+            results.append(run("transfer", player="BenchA",
+                               target="BenchB", amount=1_000,
+                               op_id="bench-conc"))
+        threads = [threading.Thread(target=same_op)
+                   for _ in range(20)]
+        [t.start() for t in threads]; [t.join() for t in threads]
+        applied = sum(1 for r in results
+                      if r.get("ok") and not r.get("deduped"))
+        check("concurrent_same_op_id_exactly_once",
+              applied == 1 and len(results) == 20, applied)
+        # concurrent distinct op_ids overdraw: affordable subset wins
+        run("join", player="BenchC")
+        outs = []
+        def spend_all(i):
+            outs.append(run("transfer", player="BenchC",
+                            target="BenchA", amount=400_000,
+                            op_id=f"bench-spend-{i}"))
+        threads = [threading.Thread(target=spend_all, args=(i,))
+                   for i in range(5)]
+        [t.start() for t in threads]; [t.join() for t in threads]
+        wins = sum(1 for r in outs if r.get("ok"))
+        bal_c = run("balance", player="BenchC")["wallet_ngn"]
+        check("concurrent_overdraw_no_negative",
+              wins == 2 and bal_c == 200_000, f"{wins} {bal_c}")
+        # conservation: cash + named sinks == minted genesis
+        run("deposit", player="BenchA", amount=50_000,
+            op_id="bench-dep")
+        buy = run("quick_buy", player="BenchA", item="generator",
+                  op_id="bench-buy")
+        sink = 150_000  # generator base price, index 1.0 at bench
+        cash = sum(run("balance", player=n)["net_worth_ngn"]
+                   for n in ("BenchA", "BenchB", "BenchC"))
+        minted = 3 * STARTING_NGN
+        check("conservation_cash_plus_sinks_equals_minted",
+              buy.get("ok") and cash + sink == minted,
+              f"cash={cash} sink={sink} minted={minted}")
+        ver = run("verify", player="BenchA")
+        check("ledger_chain_verifies",
+              ver.get("ok") and ver.get("broken_links") == 0, ver)
+        # tamper: flip a historical amount, verify must fail
+        st = _load(Path(store))
+        st["ledger"][0]["detail"]["starting_ngn"] = 9_999_999
+        _save(Path(store), st)
+        ver2 = run("verify", player="BenchA")
+        check("tampered_ledger_detected",
+              not ver2.get("ok")
+              and ver2.get("broken_links", 0) >= 1, ver2)
+        secret = run("transfer", player="BenchA", target="BenchB",
+                     amount=1, op_id="api_key=benchcanary")
+        check("secret_shaped_refused_no_echo",
+              not secret.get("ok")
+              and "benchcanary" not in json.dumps(secret))
+    pm = parity_matrix()
+    check("parity_distinct_canonical_no_alias_inflation",
+          not pm["problems"]
+          and pm["distinct_canonical_ids"] == pm["reference_total"]
+          and pm["distinct_creative_names"] == pm["reference_total"]
+          and pm["silent_drops"] == 0, pm["problems"])
+    check("catalog_surpasses_reference_floor",
+          pm["catalog_surpass"],
+          f"{pm['catalog_counts']['total']} > "
+          f"{pm['reference_catalog_floor']}")
+    passed = sum(1 for s in scenarios if s["pass"])
+    return {"ok": passed == len(scenarios), "action": "benchmark",
+            "scenarios": scenarios, "passed": passed,
+            "total": len(scenarios),
+            "exact_fraction": f"{passed}/{len(scenarios)}",
+            "parity": {k: pm[k] for k in
+                       ("reference_total", "denominator_hash",
+                        "distinct_canonical_ids", "surpass_rows",
+                        "live_rung_rows", "catalog_counts",
+                        "reference_catalog_floor",
+                        "catalog_surpass", "silent_drops")},
+            "claim": ("fixture benchmark pass + catalog surpass; "
+                      "not live proof" if passed == len(scenarios)
+                      else "partial — failures listed, no surpass "
+                      "claim"),
+            "fixture": True, "live": False,
+            "gating_authorized": False, "real_money": False,
+            "ms": round((time.time() - t0) * 1000, 3)}
+
 
 
 def septorch_is_write(action: str) -> bool:
@@ -374,7 +641,8 @@ def _new_player(name: str) -> dict[str, Any]:
 
 
 def _receipt(state: dict[str, Any], player: str, action: str,
-             detail: dict[str, Any], op_id: str) -> dict[str, Any]:
+             detail: dict[str, Any], op_id: str,
+             fp: str = "") -> dict[str, Any]:
     body = {"player": player, "action": action, "detail": detail,
             "op_id": op_id, "at": _iso(_now()),
             "prev": state["last_hash"]}
@@ -384,7 +652,8 @@ def _receipt(state: dict[str, Any], player: str, action: str,
     state["ledger"].append(entry)
     state["last_hash"] = digest
     if op_id:
-        state["ops"][f"{player}|{action}|{op_id}"] = digest
+        state["ops"][f"{player}|{action}|{op_id}"] = {
+            "hash": digest, "fp": fp}
     return {"receipt_hash": digest, "ledger_len": len(state["ledger"])}
 
 
@@ -1214,7 +1483,7 @@ def septorch(action: str = "status", *, player: str = "",
                 "currency": "NGN (play)", "real_money": False,
                 "plain_words": ["my septorch balance", "shop",
                                 "quick buy bunker", "long btc 50000 5x",
-                                "buy land in ghana", "nuke <player>"]}
+                                "buy land in ghana", "nuke <player>", "septorch benchmark", "septorch parity"]}
     if action == "help":
         reads = [a for a in SEPTORCH_ACTIONS
                  if a not in _WRITE_ACTIONS]
@@ -1229,6 +1498,10 @@ def septorch(action: str = "status", *, player: str = "",
                     "long btc 50000 5x", "buy land in ghana"],
                 "next": "catalog search, then quote, then trade",
                 "real_money": False}
+    if action == "parity":
+        return {"ok": True, "action": action, **parity_matrix()}
+    if action == "benchmark":
+        return living_benchmark()
     if action == "catalog":
         rows = ([{"kind": v[0], "symbol": k}
                  for k, v in sorted(MARKETS.items())]
@@ -1517,8 +1790,14 @@ def septorch(action: str = "status", *, player: str = "",
     if actor and action in _WRITE_ACTIONS and _canon(actor) != key:
         return _err("refused", "actor does not match player — "
                     "impersonation refused")
+    if op_id and (str(op_id) != str(op_id).strip()
+                  or any(ord(c) < 33 or ord(c) == 127
+                         or unicodedata.category(c) == "Cf"
+                         for c in str(op_id))):
+        return _err("bad_input", "op_id must be canonical: no "
+                    "whitespace, control or zero-width chars")
     path = _store_path(store_path)
-    with _LOCK:
+    with _LOCK, _store_lock(path):
         state = _load(path)
         if state.get("_corrupt"):
             return _err("store_corrupt",
@@ -1526,9 +1805,23 @@ def septorch(action: str = "status", *, player: str = "",
         _roll_season(state)
         _lazy_all(state)
         scoped = f"{key}|{action}|{op_id}"
+        fp = _op_fingerprint(action, key, target, symbol, amount,
+                             qty, leverage, item, country, clan,
+                             hours)
         if op_id and scoped in state["ops"]:
+            prior = state["ops"][scoped]
+            if isinstance(prior, dict):
+                if prior.get("fp") and prior["fp"] != fp:
+                    return _err("conflict", "op_id already used "
+                                "with a different payload — "
+                                "refused, original preserved")
+                return {"ok": True, "action": action,
+                        "deduped": True,
+                        "receipt_hash": prior.get("hash", ""),
+                        "real_money": False}
             return {"ok": True, "action": action, "deduped": True,
-                    "receipt_hash": state["ops"][scoped],
+                    "receipt_hash": prior,
+                    "fingerprint_unverified_legacy": True,
                     "real_money": False}
         players = state["players"]
         if action == "join":
@@ -1538,7 +1831,7 @@ def septorch(action: str = "status", *, player: str = "",
                         **_public(players[key])}
             players[key] = _new_player(name)
             rec = _receipt(state, key, action,
-                           {"starting_ngn": STARTING_NGN}, op_id)
+                           {"starting_ngn": STARTING_NGN}, op_id, fp)
             _save(path, state)
             return {"ok": True, "action": action, **rec,
                     **_public(players[key])}
@@ -1640,7 +1933,7 @@ def septorch(action: str = "status", *, player: str = "",
                 p["season_points"] = p.get("season_points", 0) + pts
                 detail = {**detail, "season_points_awarded": pts,
                           "season_id": state["season_id"]}
-            rec = _receipt(state, key, action, detail, op_id)
+            rec = _receipt(state, key, action, detail, op_id, fp)
             _save(path, state)
             return {"ok": True, "action": action, **rec,
                     **(extra or {}), **_public(p)}
@@ -2984,6 +3277,22 @@ def format_septorch_query(out: dict[str, Any]) -> str:
                 f"bank -₦{o.get('bank_loss_ngn', 0):,.0f}, insurance "
                 f"+₦{o.get('insurance_payout_ngn', 0):,.0f}, "
                 "target in ICU 🏥")
+    if action == "benchmark":
+        lines = [f"\U0001f3c1 Devon Surpass Bench "
+                 f"{out['exact_fraction']} (fixture, not live)"]
+        lines += [("✅ " if s["pass"] else "❌ ") + s["scenario"]
+                  for s in out["scenarios"]]
+        lines.append(out["claim"])
+        return "\n".join(lines)
+    if action == "parity":
+        lines = [f"\U0001f5fa Devon Living Atlas parity "
+                 f"{out['distinct_canonical_ids']}/"
+                 f"{out['reference_total']} canonical, "
+                 f"catalog {out['catalog_counts']['total']} vs "
+                 f"floor {out['reference_catalog_floor']}"]
+        lines += [f"• {r['reference']} → {r['devon_name']} "
+                  f"[{r['status']}]" for r in out["rows"]]
+        return "\n".join(lines)
     if action == "help":
         return ("🆘 Septorch help\nReads: "
                 + ", ".join(out["reads"])
@@ -3132,7 +3441,14 @@ def register(registry: Any) -> None:
             "with vault and no friendly war, seeded clan "
             "tournaments 4/8/16 escrowed entry, ranked Elo "
             "duels + queue with tiers Bronze..God and clan "
-            "rating from wars/tournaments. Actions: " + ", ".join(SEPTORCH_ACTIONS)),
+            "rating from wars/tournaments. Living-economy "
+            "parity matrix with Devon creative names (distinct "
+            "canonical ids, alias inflation refused, denominator "
+            "hash-pinned) + fixture benchmark proving exactly-once "
+            "replay/conflict/concurrency, conservation and ledger "
+            "tamper detection (fixture, not live, gating not "
+            "authorized); op_id payload fingerprint, conflict "
+            "refused, interprocess flock. Actions: " + ", ".join(SEPTORCH_ACTIONS)),
         capability=Capability.SOCIAL_PLAY,
         action_capabilities={
             "market": Capability.NET_OUT, "quote": Capability.NET_OUT,
@@ -3161,6 +3477,8 @@ def register(registry: Any) -> None:
             "catalog": Capability.DB_READ,
             "history": Capability.DB_READ,
             "portfolio": Capability.DB_READ,
+            "parity": Capability.DB_READ,
+            "benchmark": Capability.VERIFY_RUN,
         },
         needs_brain=False,
         annotations={"idempotent": False, "open_world": True},
@@ -3195,7 +3513,8 @@ def register(registry: Any) -> None:
                      "1..72, refused outside",
         },
         examples=["my septorch balance", "quick buy bunker",
-                  "long btc 50000 5x", "buy land in ghana"],
+                  "long btc 50000 5x", "buy land in ghana",
+                  "septorch benchmark", "septorch parity"],
     )
     def septorch_tool(action: str = "status", player: str = "",
                       target: str = "", symbol: str = "",

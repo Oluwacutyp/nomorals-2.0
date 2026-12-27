@@ -739,5 +739,113 @@ class SeptorchTests(unittest.TestCase):
 
 
 
+class LivingEconomyBenchmarkTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.store = str(Path(self.dir) / "s.json")
+
+    def run_(self, action, **kw):
+        kw.setdefault("store_path", self.store)
+        kw.setdefault("fetcher", fake_fetch)
+        return septorch(action, **kw)
+
+    def test_benchmark_fixture_pass_labels(self):
+        out = self.run_("benchmark")
+        self.assertTrue(out["ok"], out["scenarios"])
+        self.assertEqual(out["passed"], out["total"])
+        self.assertTrue(out["fixture"])
+        self.assertFalse(out["live"])
+        self.assertFalse(out["gating_authorized"])
+        self.assertFalse(out["real_money"])
+        self.assertIn("not live proof", out["claim"])
+        names = {s["scenario"] for s in out["scenarios"]}
+        self.assertIn("concurrent_same_op_id_exactly_once", names)
+        self.assertIn("conservation_cash_plus_sinks_equals_minted",
+                      names)
+        self.assertIn("tampered_ledger_detected", names)
+
+    def test_benchmark_never_touches_caller_store(self):
+        self.run_("join", player="Anu")
+        before = Path(self.store).read_text()
+        self.run_("benchmark")
+        self.assertEqual(Path(self.store).read_text(), before)
+
+    def test_parity_creative_names_distinct_canonical(self):
+        out = self.run_("parity")
+        self.assertEqual(out["problems"], [])
+        self.assertEqual(out["distinct_canonical_ids"],
+                         out["reference_total"])
+        self.assertEqual(out["distinct_creative_names"],
+                         out["reference_total"])
+        self.assertEqual(out["silent_drops"], 0)
+        self.assertTrue(out["catalog_surpass"])
+        self.assertGreater(out["catalog_counts"]["total"],
+                           out["reference_catalog_floor"])
+        self.assertFalse(out["fixture_counts_as_live"])
+        names = [r["devon_name"] for r in out["rows"]]
+        self.assertEqual(len(names), len(set(names)))
+        self.assertTrue(all(n.startswith("Devon ") for n in names))
+        again = self.run_("parity")
+        self.assertEqual(out["denominator_hash"],
+                         again["denominator_hash"])
+
+    def test_op_id_conflict_refused_state_unchanged(self):
+        self.run_("join", player="Anu")
+        self.run_("join", player="Bee")
+        first = self.run_("transfer", player="Anu", target="Bee",
+                          amount=100_000, op_id="op-1")
+        self.assertTrue(first["ok"], first)
+        before = Path(self.store).read_text()
+        conflict = self.run_("transfer", player="Anu",
+                             target="Bee", amount=10_000,
+                             op_id="op-1")
+        self.assertFalse(conflict["ok"])
+        self.assertEqual(conflict["error_kind"], "conflict")
+        self.assertEqual(Path(self.store).read_text(), before)
+        replay = self.run_("transfer", player="Anu", target="Bee",
+                           amount=100_000, op_id="op-1")
+        self.assertTrue(replay["deduped"])
+        self.assertEqual(replay["receipt_hash"],
+                         first["receipt_hash"])
+        self.assertEqual(self.run_("balance", player="Bee")
+                         ["wallet_ngn"], 1_100_000)
+
+    def test_noncanonical_op_id_refused(self):
+        self.run_("join", player="Anu")
+        self.run_("join", player="Bee")
+        for bad in (" op-2", "op-2\u200b", "op 2", "op\t2"):
+            out = self.run_("transfer", player="Anu",
+                            target="Bee", amount=1, op_id=bad)
+            self.assertFalse(out["ok"], bad)
+        self.assertEqual(self.run_("balance", player="Bee")
+                         ["wallet_ngn"], 1_000_000)
+
+    def test_legacy_ops_entry_dedupes_named(self):
+        self.run_("join", player="Anu")
+        self.run_("join", player="Bee")
+        state = json.loads(Path(self.store).read_text())
+        state["ops"]["anu|transfer|legacy-1"] = "abc123"
+        Path(self.store).write_text(json.dumps(state))
+        out = self.run_("transfer", player="Anu", target="Bee",
+                        amount=5_000, op_id="legacy-1")
+        self.assertTrue(out["deduped"])
+        self.assertTrue(out["fingerprint_unverified_legacy"])
+        self.assertEqual(self.run_("balance", player="Bee")
+                         ["wallet_ngn"], 1_000_000)
+
+    def test_benchmark_parity_reads_and_plain_words(self):
+        self.assertFalse(septorch_is_write("benchmark"))
+        self.assertFalse(septorch_is_write("parity"))
+        help_ = self.run_("help")
+        self.assertIn("benchmark", help_["reads"])
+        self.assertIn("parity", help_["reads"])
+        text = format_septorch_query(self.run_("benchmark"))
+        self.assertIn("Devon Surpass Bench", text)
+        self.assertIn("fixture, not live", text)
+        text = format_septorch_query(self.run_("parity"))
+        self.assertIn("Devon Living Atlas", text)
+        self.assertIn("Devon Lagos Board", text)
+
+
 if __name__ == "__main__":
     unittest.main()
