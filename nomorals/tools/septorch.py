@@ -667,7 +667,17 @@ def ux_card(out: dict[str, Any], *, surface: str = "whatsapp",
     ok = bool(out.get("ok"))
     who = actor or str(out.get("player") or "")
     # Group surface: private detail never renders; DM pointer only.
-    if scope == "group" and action in _UX_PRIVATE_ACTIONS and ok:
+    if scope == "group" and action in (
+            "quick_buy", "shop_quote") and ok:
+        # Group sees item xN + total + state only; wallet,
+        # held counts and affordability stay in DM.
+        lines = [f"{out.get('item', 'item')} "
+                 f"x{out.get('qty', 1)} — "
+                 f"₦{int(out.get('total_ngn') or 0):,} "
+                 f"({'confirmed' if action == 'quick_buy' else 'quoted'})"]
+        state = "confirmed"
+        specs = []
+    elif scope == "group" and action in _UX_PRIVATE_ACTIONS and ok:
         lines = ["\U0001f512 Private \u2014 sent to your DM, "
                  "not shown in the group."]
         state = "confirmed"
@@ -2543,6 +2553,15 @@ def septorch(action: str = "status", *, player: str = "",
                             f"item: hold {quote_q['held_now']}, "
                             f"x{qty_n} would exceed — "
                             "refused whole, nothing charged")
+            if qty_n > 1 and not amount:
+                return {**_err(
+                    "quote_required",
+                    "bulk buy needs a total quote first — "
+                    "confirm with amount=total_ngn from "
+                    "shop_quote; nothing charged"),
+                    "executed_qty": 0,
+                    "requested_qty": qty_n,
+                    "fresh_quote": quote_q}
             if amount:
                 # Confirm binds the quoted total: a moved
                 # price refuses stale instead of charging
@@ -2555,6 +2574,8 @@ def septorch(action: str = "status", *, player: str = "",
                         "stale_quote",
                         "quoted total moved — nothing "
                         "charged; fresh quote attached"),
+                        "executed_qty": 0,
+                        "requested_qty": qty_n,
                         "fresh_quote": quote_q}
             price = quote_q["total_ngn"] * 100
             bad = spend("wallet_kobo", price)

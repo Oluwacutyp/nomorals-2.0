@@ -1042,8 +1042,16 @@ class LivingEconomyBenchmarkTests(unittest.TestCase):
         self.assertEqual(bal["wallet_ngn"], 1_000_000)
         self.assertEqual(bal["inventory"], {})
         # integral float qty (endpoint coercion) works
+        noquote = self.run_("quick_buy", player="Anu",
+                            item="ticket", qty=3)
+        self.assertFalse(noquote["ok"])
+        self.assertEqual(noquote["error_kind"],
+                         "quote_required")
+        self.assertEqual(noquote["executed_qty"], 0)
+        tq = self.run_("shop_quote", player="Anu",
+                       item="ticket", qty=3)
         ok = self.run_("quick_buy", player="Anu", item="ticket",
-                       qty=3.0)
+                       qty=3.0, amount=tq["total_ngn"])
         self.assertTrue(ok["ok"], ok)
         self.assertEqual(ok["tickets"], 3)
 
@@ -1110,22 +1118,32 @@ class LivingEconomyBenchmarkTests(unittest.TestCase):
         key = [k for k in state["players"]][0]
         state["players"][key]["tickets"] = 495
         _P(self.store).write_text(_json.dumps(state))
+        oq = self.run_("shop_quote", player="Anu",
+                       item="ticket", qty=10)
         over = self.run_("quick_buy", player="Anu",
-                         item="ticket", qty=10)
+                         item="ticket", qty=10,
+                         amount=oq["total_ngn"])
         self.assertFalse(over["ok"])
         self.assertIn("inventory cap", over["error"])
         self.assertEqual(
             self.run_("balance", player="Anu")["tickets"], 495)
+        aq = self.run_("shop_quote", player="Anu",
+                       item="ticket", qty=5)
         at = self.run_("quick_buy", player="Anu", item="ticket",
-                       qty=5)
+                       qty=5, amount=aq["total_ngn"])
         self.assertTrue(at["ok"], at)
         self.assertEqual(at["tickets"], 500)
         over2 = self.run_("quick_buy", player="Anu",
                           item="ticket", qty=1)
         self.assertFalse(over2["ok"])
         # shield bulk = days; bunker rebuy refused not charged
+        sq = self.run_("shop_quote", player="Anu",
+                       item="shield", qty=3)
         sh = self.run_("quick_buy", player="Anu", item="shield",
-                       qty=3)
+                       qty=3, amount=sq["total_ngn"])
+        grp = ux_card(sh, actor="Anu", scope="group")
+        self.assertNotIn("Wallet", " ".join(grp["lines"]))
+        self.assertIn("x3", grp["lines"][0])
         self.assertTrue(sh["ok"], sh)
         self.assertEqual(sh["held_after"], 3)
 
