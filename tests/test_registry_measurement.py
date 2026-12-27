@@ -125,18 +125,18 @@ EXPECTED_ALIAS_LIKE_METADATA = {}
 # needs-brain hash unchanged (all declared False).
 # Land-branches batch (422/407/503/509/504) adds exactly
 # personal_calendar + personal_health + personal_finance
-# (1204 -> 1207): hash recompute from the measured name-list
-# artifact is owed (helper cannot fetch the artifact zip;
-# inventing a hash would fake the identity pin). Owed: run
-# measurement, diff (only those three additions), update from
-# the measured 1207 list. Needs-brain hash unchanged (all
-# three declare needs_brain=False).
-# Composition graft adds exactly composition (1207 -> 1208):
-# hash recompute from the measured name-list artifact still
-# owed, same as above; inventing a hash would fake the pin.
-# Needs-brain hash unchanged (composition declares False).
+# (1204 -> 1207), composition graft adds exactly composition
+# (1207 -> 1208). Hash measured 2026-12-27 on main 031e4a93:
+# register_builtins() over the exact tree (all 4,367
+# nomorals/**/*.py blobs sha-verified) in a sandbox, 1208
+# tools, 0 failed modules; the measured list minus those four
+# additions re-hashes to the previous 1204 pin 59d9312c...,
+# proving the diff is exactly those four names and nothing
+# else. Needs-brain hash unchanged (all four declare
+# needs_brain=False; braindispatch declarations were already
+# derived-True, so the needs-brain name set did not move).
 EXPECTED_TOOL_NAMES_SHA256 = (
-    "59d9312c16931623d91ad12a896d7b689281431c1f1917dc720fa72c3ccd8a85")
+    "c0a02e4a6c0765e95b086590ed5a6ce74c7c34b08e27bd570dca8e27edc2a335")
 EXPECTED_NEEDS_BRAIN_NAMES_SHA256 = (
     "f64871584d23c82c13a7d0274900b4a9a855d2a748e09869f28dc48c55e6c9bd")
 
