@@ -633,6 +633,11 @@ class GitHubConnector(Connector):
             "author": (raw.get("user") or {}).get("login", ""),
             "head": head.get("ref", "") if isinstance(head, dict) else "",
             "base": base.get("ref", "") if isinstance(base, dict) else "",
+            # Exact SHAs: the deterministic-review repo door
+            # (agents/review_changeset) plans against these, and a
+            # ref name alone can never prove freshness.
+            "head_sha": head.get("sha", "") if isinstance(head, dict) else "",
+            "base_sha": base.get("sha", "") if isinstance(base, dict) else "",
             "mergeable": raw.get("mergeable"),
             "merged": raw.get("merged", False),
             "additions": raw.get("additions", 0),
@@ -670,16 +675,86 @@ class GitHubConnector(Connector):
             f"/repos/{full_name}/pulls/{number}/files",
             {"per_page": 100}, limit=limit,
         )
-        return [
-            {
+        out = []
+        for i in items:
+            patch = i.get("patch") or ""
+            out.append({
                 "filename": i.get("filename", ""),
+                "previous_filename": i.get(
+                    "previous_filename", ""),
                 "status": i.get("status", ""),
                 "additions": i.get("additions", 0),
                 "deletions": i.get("deletions", 0),
-                "patch": (i.get("patch") or "")[:4000],
-            }
-            for i in items
-        ]
+                "changes": i.get("changes", 0),
+                "patch": patch[:4000],
+                # Truncation is named, never silent: a consumer
+                # anchoring review comments past the cut must
+                # know the patch it holds is incomplete.
+                "patch_truncated": len(patch) > 4000,
+                "patch_chars": len(patch),
+            })
+        return out
+
+    def get_compare(
+        self, full_name: str, base: str, head: str
+    ) -> dict[str, Any]:
+        """Compare two refs: the repo door's GitHub payload.
+
+        Returns the shape ``agents.review_changeset`` consumes:
+        merge-base/base SHAs, commit SHAs, and per-file
+        status/churn/patch.  Patch truncation and GitHub's
+        300-file compare ceiling are named in the payload
+        (``patch_truncated`` per file, ``files_at_ceiling``),
+        never silently dropped.  Read-only.
+        """
+        for field, ref in (("base", base), ("head", head)):
+            if (not isinstance(ref, str) or not ref.strip()
+                    or ref.strip() != ref
+                    or any(c in ref for c in " \t\r\n\x00")
+                    or ".." in ref or ref.startswith("-")):
+                raise GitHubError(
+                    f"invalid compare {field} ref")
+        raw = self._api(
+            "GET",
+            f"/repos/{full_name}/compare/{base}...{head}")
+        if not isinstance(raw, dict):
+            raise GitHubError("github compare returned no object")
+        files = []
+        for i in raw.get("files") or []:
+            if not isinstance(i, dict):
+                continue
+            patch = i.get("patch") or ""
+            files.append({
+                "filename": i.get("filename", ""),
+                "previous_filename": i.get(
+                    "previous_filename", ""),
+                "status": i.get("status", ""),
+                "additions": i.get("additions", 0),
+                "deletions": i.get("deletions", 0),
+                "changes": i.get("changes", 0),
+                "patch": patch[:4000],
+                "patch_truncated": len(patch) > 4000,
+                "patch_chars": len(patch),
+            })
+        commits = [
+            {"sha": c.get("sha", "")}
+            for c in raw.get("commits") or []
+            if isinstance(c, dict)]
+        return {
+            "status": raw.get("status", ""),
+            "ahead_by": raw.get("ahead_by", 0),
+            "behind_by": raw.get("behind_by", 0),
+            "total_commits": raw.get("total_commits", 0),
+            "base_commit": {
+                "sha": (raw.get("base_commit") or {}).get(
+                    "sha", "")},
+            "merge_base_commit": {
+                "sha": (raw.get("merge_base_commit") or {}).get(
+                    "sha", "")},
+            "commits": commits,
+            "files": files,
+            "files_at_ceiling": len(files) >= 300,
+        }
 
     def create_pull_request(
         self, full_name: str, head: str, base: str, title: str,

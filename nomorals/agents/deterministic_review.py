@@ -34,8 +34,10 @@ cannot leak into another or back into the plan. Anchored comments are
 validated against the packet's own files only; a snippet that matches only
 in a sibling file is refused, never relocated across the isolation wall.
 
-Pure stdlib, no I/O, no wiring. Slice 2 (not here): repo door that builds
-the change set from git/GitHub, a baseline, and a CI gate.
+Pure stdlib, no I/O. Wiring: ``merge_gate review_plan`` (slice 2);
+repo door building the change set from git/GitHub payloads:
+``agents/review_changeset`` + ``merge_gate review_repo_plan``
+(slice 3). Still owed: baseline persistence and a CI gate.
 """
 
 from __future__ import annotations
@@ -329,6 +331,12 @@ def plan_review(request: Any) -> dict[str, Any]:
             "binary": bool(f.get("binary", False)),
             "diff": f.get("diff", "") if isinstance(f.get("diff", ""), str) else "",
             "hunks": copy.deepcopy(f.get("hunks", [])) if isinstance(f.get("hunks", []), list) else [],
+            # Repo-door builders (agents/review_changeset) name the
+            # pre-rename path; retain it so a packet reviewer can
+            # see where a renamed file came from.  Invalid shapes
+            # drop to None rather than echoing garbage.
+            "previous_path": f.get("previous_path")
+            if _valid_path(f.get("previous_path")) else None,
         })
 
     selected, excluded = [], []

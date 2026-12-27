@@ -44,6 +44,13 @@ writes files, posts, or authorizes a gate):
   whose names become registered/trusted/ok organs.
 * ``capability_ledger`` — ``check_ledger`` tighten-only ratchet
   over baseline/current verdict maps; regression named.
+* ``review_repo_plan`` — repo door (OCR slice 3): build the
+  change set from a GitHub compare payload, a PR object + files
+  list, or a unified git diff (``agents/review_changeset``),
+  then ``plan_review`` it in one step.  Patch-missing/truncated,
+  pagination-cap and compare-ceiling incompleteness is named and
+  downgrades a ready plan to partial; the built change set (and
+  its patch text) is never echoed back through this door.
 
 Garbage is refused by field name (``bad_input``), never defaulted
 and never echoed: JSON parse failures name the field only, so a
@@ -61,6 +68,7 @@ MERGE_GATE_ACTIONS = (
     "status", "verdict", "packet", "semantic_merge",
     "debt", "debt_ratchet", "review_plan", "review_anchor",
     "capability_solve", "capability_ledger",
+    "review_repo_plan",
 )
 _MAX_JSON_CHARS = 1_000_000
 _STR_FIELDS = (
@@ -165,6 +173,8 @@ def merge_gate(action: str = "status", ballots: str = "",
                 "deterministic_review":
                     "agents.deterministic_review (PR676)",
                 "capability_gap": "agents.capability_gap (PR736)",
+                "review_changeset":
+                    "agents.review_changeset (OCR slice 3)",
             },
             "actions": list(MERGE_GATE_ACTIONS),
             "read_only": True, "writes": False, "merges": False,
@@ -220,6 +230,37 @@ def merge_gate(action: str = "status", ballots: str = "",
         return {"ok": result.get("status") in
                 ("anchored", "partial"),
                 "action": action, "result": result}
+    if action == "review_repo_plan":
+        parsed, err = _parse_json(request, "request", dict)
+        if err:
+            return err
+        options = {}
+        if constraints.strip():
+            options, err = _parse_json(
+                constraints, "constraints", dict)
+            if err:
+                return err
+        from ..agents.deterministic_review import plan_review
+        from ..agents.review_changeset import build_review_request
+        built = build_review_request(parsed, options or None)
+        if built.get("status") == "bad_input":
+            return {"ok": False, "action": action,
+                    "result": built}
+        plan = plan_review(built["change_set"])
+        status = plan.get("status")
+        if built["incomplete"] and status == "ready":
+            # A patchless/truncated/capped change set is never a
+            # clean ready plan, however well it grouped.
+            status = "partial"
+            plan = {**plan, "status": "partial",
+                    "detail": "change set incomplete (named in "
+                              "incomplete); " + plan.get(
+                                  "detail", "")}
+        return {"ok": status in ("ready", "partial"),
+                "action": action, "result": plan,
+                "source": built["source"],
+                "incomplete": built["incomplete"],
+                "counts": built["counts"]}
     if action == "capability_solve":
         parsed_req, err = _parse_json(request, "request", dict)
         if err:
@@ -298,7 +339,8 @@ def register(registry: Any) -> None:
             "debt markers', 'plan this review "
             "deterministically', 'anchor these review comments', "
             "'can we compose this capability', 'check the "
-            "capability ledger'. Actions: "
+            "capability ledger', 'plan this repo change "
+            "deterministically'. Actions: "
             + ", ".join(MERGE_GATE_ACTIONS)),
         capability=Capability.VERIFY_RUN,
         action_capabilities={
@@ -310,7 +352,8 @@ def register(registry: Any) -> None:
         metadata={"graph": {
             "inputs": ["verdict.ballots", "merge.packet",
                        "code.module", "code.sources",
-                       "review.changeset", "capability.request",
+                       "review.changeset", "review.repo_payload",
+                       "capability.request",
                        "capability.inventory"],
             "outputs": ["verdict.synthesis", "merge.decision",
                         "code.merged", "debt.scan",
@@ -335,12 +378,15 @@ def register(registry: Any) -> None:
             "baseline": "str — debt baseline JSON object "
                         "(debt_ratchet)",
             "today": "str — YYYY-MM-DD override (debt)",
-            "request": "str — change-set or capability request "
-                       "JSON object (review_plan/capability_solve)",
+            "request": "str — change-set, repo payload (compare/"
+                       "pull_request+files/diff) or capability "
+                       "request JSON object (review_plan/"
+                       "review_repo_plan/capability_solve)",
             "inventory": "str — organ list or registry adapter "
                          "JSON (capability_solve)",
-            "constraints": "str — constraints JSON object "
-                           "(capability_solve)",
+            "constraints": "str — constraints/options JSON "
+                           "object (capability_solve/"
+                           "review_repo_plan rules+globs+caps)",
             "plan": "str — review plan JSON object "
                     "(review_anchor)",
             "comments": "str — comments JSON list "
@@ -357,7 +403,8 @@ def register(registry: Any) -> None:
                   "plan this review deterministically",
                   "anchor these review comments",
                   "can we compose this capability",
-                  "check the capability ledger"],
+                  "check the capability ledger",
+                  "plan this repo change deterministically"],
     )
     def merge_gate_tool(action: str = "status", ballots: str = "",
                         packet: str = "", policy: str = "advisory",
